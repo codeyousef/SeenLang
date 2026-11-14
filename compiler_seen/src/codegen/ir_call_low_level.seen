@@ -133,9 +133,9 @@ fun emitIndirectBuiltinCallImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 // The target is captured before argument evaluation by the prepared path.
-// This helper deliberately implements only the existing all-word ABI.
-// Concrete Copy-inout callbacks retain their actual pointer/scalar/aggregate
-// signature; this is independent of the legacy erased-word adapter.
+// Resolved callbacks keep their checked pointer/scalar/aggregate signature.
+// The platform ABI passes also rewrite stored function addresses to internal
+// Seen-signature thunks, so this is the same value ABI used by direct calls.
 fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
     functionReg: String, returnType: String, args: Array<String>, types: Array<String>) r: String {
     if args.length() != types.length() or returnType == "" { abort("error[E_FUNCTION_VALUE_ABI]: incomplete concrete callback signature") }
@@ -145,7 +145,14 @@ fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
     var i = 0
     while i < args.length() {
         if i > 0 { arguments = arguments + ", " }
-        arguments = arguments + types[i] + " " + args[i]
+        var argument = args[i]
+        if types[i] == "double" or types[i] == "float" {
+            if not argument.startsWith("%") and argument != "undef" and
+                not argument.contains(".") and not argument.contains("e") and
+                not argument.contains("E") and not argument.startsWith("0x") and
+                not argument.startsWith("0X") { argument = argument + ".0" }
+        }
+        arguments = arguments + types[i] + " " + argument
         i = i + 1
     }
     if returnType == "void" {

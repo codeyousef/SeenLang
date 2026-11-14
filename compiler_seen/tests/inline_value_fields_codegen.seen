@@ -5,7 +5,8 @@ import codegen.ir_drop_glue.{dropLogicalFieldLayoutMatches}
 import codegen.ir_autofree_state.{dropRegionalPlaceOwnerState, dropVariableExprNamed}
 import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterOwner}
-import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
+import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl, emitIndirectTypedValueCallImpl}
+import codegen.ir_win64_abi.{lowerWin64AggregateAbi, lowerSysVStringAbi, lowerAArch64StringAbi}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
 import codegen.ir_option_aggregate.{emitSourceOptionIntoSomeImpl, emitOptionExpectCheckImpl, emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths}
@@ -164,8 +165,49 @@ fun capturedIndirectWordCallIR() r: Bool {
     return valid
 }
 
+fun capturedIndirectTypedCallIR() r: Bool {
+    let output = StringBuilder.new()
+    let registers = [0]
+    let arguments = ["%text", "%number", "%values"]
+    let types = ["%SeenString", "float", "ptr"]
+    emitIndirectTypedValueCallImpl(output, registers, "%capturedTarget",
+        "%SeenString", arguments, types)
+    emitIndirectTypedValueCallImpl(output, registers, "%arrayTarget",
+        "ptr", ["%values"], ["ptr"])
+    emitIndirectTypedValueCallImpl(output, registers, "%floatTarget",
+        "float", ["2"], ["float"])
+    let ir = output.toString()
+    let valid = ir.contains("inttoptr i64 %capturedTarget to ptr") and
+        ir.contains("call %SeenString") and
+        ir.contains("(%SeenString %text, float %number, ptr %values)") and
+        ir.contains("call ptr") and ir.contains("call float") and
+        ir.contains("(float 2.0)") and not ir.contains("(i64 %text")
+    arguments.free()
+    types.free()
+    registers.free()
+    output.free()
+    return valid
+}
+
+fun indirectStringPlatformAddressIR() r: Bool {
+    let source = "%SeenString = type { i64, ptr }\ndefine %SeenString @callbackText(%SeenString %text, float %number) {\nentry:\n  ret %SeenString %text\n}\ndefine i64 @callbackAddress() {\nentry:\n  %target = ptrtoint ptr @callbackText to i64\n  ret i64 %target\n}\n"
+    let windows = lowerWin64AggregateAbi(source)
+    let sysv = lowerSysVStringAbi(source)
+    let arm = lowerAArch64StringAbi(source)
+    return windows.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
+        windows.contains("sret(%SeenString)") and
+        windows.contains("define internal %SeenString @__seen_w64n.callbackText(%SeenString %text, float %number)") and
+        sysv.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
+        sysv.contains("define { i64, ptr } @callbackText(i64") and
+        sysv.contains("define internal %SeenString @__seen_w64n.callbackText(%SeenString %text, float %number)") and
+        arm.contains("ptrtoint ptr @__seen_w64n.callbackText to i64") and
+        arm.contains("define [2 x i64] @callbackText([2 x i64]")
+}
+
 fun main() r: Int {
     expectValueFields(capturedIndirectWordCallIR(), "captured callback target/word arguments changed")
+    expectValueFields(capturedIndirectTypedCallIR(), "typed callback parameter/result ABI changed")
+    expectValueFields(indirectStringPlatformAddressIR(), "stored callback address must preserve the internal Seen String ABI")
     if not optionExtractionStorageIR() { return 120 }
     setDropModeEnabled(true)
     dropResetFunctionState()

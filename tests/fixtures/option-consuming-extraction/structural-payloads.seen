@@ -5,8 +5,63 @@ fun makeStructuralNullable(number: Int, text: String) r: Int? {
     let value: Int? = number + 1
     return value
 }
+fun makeTypedFloat(number: Float32, text: String) r: Float32 {
+    if text != "271828" { abort("typed float String argument changed") }
+    return number
+}
+fun makeTypedNullableFloat(number: Float32, text: String) r: Float32? {
+    if text != "271828" { abort("nullable float String argument changed") }
+    let value: Float32? = number
+    return value
+}
+fun makeTypedText(text: String) r: String { return text + "!" }
+fun makeTypedNullableText(text: String) r: String? {
+    let value: String? = text + "?"
+    return value
+}
+fun makeTypedValues(number: Int, text: String) r: Array<Int> {
+    if text != "271828" { abort("typed Array String argument changed") }
+    let values = Array<Int>()
+    values.push(number)
+    return values
+}
+fun makeTypedNullableValues(number: Int, text: String) r: Array<Int>? {
+    if text != "271828" { abort("nullable Array String argument changed") }
+    let values = Array<Int>()
+    values.push(number)
+    let wrapped: Array<Int>? = values
+    return wrapped
+}
+fun structuralTypedCalls() r: Void {
+    let markerNumber = 271828
+    let marker = markerNumber.toString()
+    let floating: (Float32, String) -> Float32 = makeTypedFloat
+    let nullableFloating: (Float32, String) -> Float32? = makeTypedNullableFloat
+    let number = 3.25 as Float32
+    if floating(number, marker) != number { abort("typed Float32 callback result changed") }
+    if nullableFloating(number, marker).intoSome() != number { abort("typed nullable Float32 callback result changed") }
+    let text: (String) -> String = makeTypedText
+    let nullableText: (String) -> String? = makeTypedNullableText
+    let result = text(marker)
+    if result != "271828!" { abort("typed String callback result changed") }
+    result.free()
+    let nullableResult = nullableText(marker).intoSome()
+    if nullableResult != "271828?" { abort("typed nullable String callback result changed") }
+    nullableResult.free()
+    let array: (Int, String) -> Array<Int> = makeTypedValues
+    let nullableArray: (Int, String) -> Array<Int>? = makeTypedNullableValues
+    let values = array(53, marker)
+    if values.length() != 1 or values[0] != 53 { abort("typed Array callback result changed") }
+    values.free()
+    let nullableValues = nullableArray(59, marker).intoSome()
+    if nullableValues.length() != 1 or nullableValues[0] != 59 { abort("typed nullable Array callback result changed") }
+    nullableValues.free()
+    if marker != "271828" { abort("typed callback consumed its Copy String argument") }
+    marker.free()
+}
 fun structuralPayloadBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
 fun structuralPayloadRound() r: Void { unsafe {
+    structuralTypedCalls()
     // Nullable return belongs to the callback child; the function address is
     // Copy and must never be interpreted as an owning 24-byte header.
     let callback: (Int, String) -> Int? = makeStructuralNullable

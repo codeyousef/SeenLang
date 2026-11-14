@@ -1,15 +1,17 @@
+import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
+import codegen.ir_codegen_feature_state.{getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureReprCClassNamesImpl}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
 import codegen.ir_call_low_level.{emitIndirectTypedValueCallImpl}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import typechecker.type_ref.{parseTypeRef}
-import typechecker.ownership_rules.{functionTypeParameterConvention}
-import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
-import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, g_moduleFunctionOwner, g_moduleFunctionBindingRegistry}
+import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import codegen.ir_optimization.{getNextRegFn, registerParamSeenTypeImpl, registerParamClosedTypeImpl, paramSeenTypeImpl}
-import codegen.ir_decl_registry.{addConventionMarkImpl, hasConventionMarkImpl}
+import codegen.ir_decl_registry.{addConventionMarkImpl}
 import codegen.ir_codegen_feature_state.{getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
-import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 // ir_call_low_level_driver.seen - prepared low-level builtin call emission.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -149,48 +151,57 @@ fun emitPreparedIndirectLowLevelBuiltinCallState(output: StringBuilder,
         boundsCheckLabelCount)
 }
 
-// A typed indirect call uses the same argument preparation as a declaration.
-// The cache key is the closed signature, never a shadowable local variable.
-// Nonword callback ABIs are outside this adapter; nullable conversion must
-// not silently enter the legacy erased-word path in those signatures.
+// A resolved function value keeps its checked Seen signature. Platform ABI
+// passes redirect stored function addresses to the same internal thunks used
+// by direct calls, including String aggregates.
+fun indirectParameterLlvmTypeState(spelling: String) r: String {
+    let type = normalizeSeenTypeNameImpl(spelling)
+    if moduleCopyParameterUsesInoutSlotImpl("ref", type) and spelling.startsWith("ref:") {
+        return "ptr"
+    }
+    return mapFunctionParameterStorageTypeImpl(type, getGlobalStructNamesImpl(),
+        getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
+        getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
+        getFeatureReprCClassNamesImpl())
+}
+
 fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
     expression: ParserExpressionNode, spelling: String) r: String {
 
-    var closed = moduleClosedTypeIdentityImpl(spelling, g_moduleFunctionOwner)
-    if closed == "" { closed = spelling }
+    if spelling.length() > 4096 {
+        abort("error[E_FUNCTION_VALUE_ABI]: callback signature exceeds the analysis limit")
+    }
+    let closed = moduleMethodReceiverAliasImpl(spelling)
     let signature = parseTypeRef(closed, 0, 0, "")
-    if not signature.valid or signature.kind != "function" or
-        signature.arguments.length() == 0 { return "" }
+    if not signature.valid or signature.kind != "function" or signature.nullable or
+        signature.arguments.length() == 0 or signature.arguments.length() > 65 {
+        abort("error[E_FUNCTION_VALUE_ABI]: callback requires a resolved nonnullable function signature")
+    }
+    var typeIndex = 0
+    while typeIndex < signature.arguments.length() {
+        if not semanticResolveClosedTypeArgument(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionOwner, signature.arguments[typeIndex], 0) {
+            abort("error[E_FUNCTION_VALUE_ABI]: callback signature contains an unresolved value type")
+        }
+        typeIndex = typeIndex + 1
+    }
     let count = signature.arguments.length() - 1
     if count != expression.arguments.length() {
         abort("error[E_FUNCTION_VALUE_ABI]: callback argument count disagrees with its checked signature")
     }
-    var wordAbi = true
-    var copyInout = false
-    var nullableConversion = false
     var index = 0
-    while index < signature.arguments.length() {
-        let type = signature.arguments[index]
-        let identity = normalizeSeenTypeNameImpl(type.canonicalIdentity())
-        if index < count and moduleCopyParameterUsesInoutSlotImpl(type.ownership, identity) { copyInout = true }
-        if mapTypeState(identity) != "i64" { wordAbi = false }
-        if index < count and
-            genericAggregateOwnedOptionPayloadImpl(identity, g_moduleFunctionOwner) != "" {
-            let actual = inferLoweredExpressionType(ctx, expression.arguments[index])
-            if genericAggregateOwnedOptionPayloadImpl(actual, g_moduleFunctionOwner) == "" {
-                nullableConversion = true
-            }
+    while index < count {
+        if mapTypeState(normalizeSeenTypeNameImpl(signature.arguments[index].canonicalIdentity())) == "void" {
+            abort("error[E_FUNCTION_VALUE_ABI]: callback parameter cannot have a void value ABI")
         }
         index = index + 1
     }
-    if not wordAbi and not copyInout {
-        if nullableConversion {
-            abort("error[E_FUNCTION_VALUE_ABI]: nullable callback conversion requires a supported concrete calling ABI")
-        }
-        return ""
+    let canonical = signature.canonicalIdentity()
+    let key = "__seen_indirect_arguments:" + g_moduleFunctionOwner + ":" + canonical
+    if paramSeenTypeImpl(key, count) == "" {
+        registerParamSeenTypeImpl(key, count,
+            signature.arguments[count].canonicalIdentity())
     }
-    let key = "__seen_indirect_arguments:" + g_moduleFunctionOwner + ":" + closed
-    if copyInout { addConventionMarkImpl("typedcopy!" + key) }
     if count > 0 and paramSeenTypeImpl(key, 0) == "" {
         index = 0
         while index < count {
@@ -198,7 +209,8 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
             registerParamSeenTypeImpl(key, index, parameter)
             registerParamClosedTypeImpl(key, index, parameter)
             let slot = key + ":" + index.toString()
-            let convention = functionTypeParameterConvention(closed, index)
+            var convention = signature.arguments[index].ownership
+            if convention == "move" { convention = "own" }
             if convention == "own" {
                 addConventionMarkImpl("!" + slot)
                 addConventionMarkImpl("own!" + slot)
@@ -211,6 +223,7 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
             index = index + 1
         }
     }
+    signature.free()
     return key
 }
 
@@ -333,34 +346,32 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
                 varRegs, varTypes, stringConstants)
             let prepared = getDefaultFillArgRegsImpl()
             let preparedTypes = getDefaultFillArgTypeStrsImpl()
-            if hasConventionMarkImpl("typedcopy!" + signatureKey) {
-                var closed = moduleClosedTypeIdentityImpl(varTypes[lowPlan.indirectVarIndex], g_moduleFunctionOwner)
-                if closed == "" { closed = varTypes[lowPlan.indirectVarIndex] }
-                let signature = parseTypeRef(closed, 0, 0, "")
-                let resultType = normalizeSeenTypeNameImpl(signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
-                return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(output,
-                    getFeatureRegBoxImpl(), target, mapTypeState(resultType), prepared, preparedTypes), boundsCheckLabelCount)
+            if prepared.length() != expr.arguments.length() or prepared.length() != preparedTypes.length() {
+                abort("error[E_FUNCTION_VALUE_ABI]: callback argument preparation lost its checked arity")
             }
-            var index = 0
-            while index < preparedTypes.length() {
-                if preparedTypes[index] != "i64" {
-                    abort("error[E_FUNCTION_VALUE_ABI]: prepared callback argument disagrees with its word ABI")
+            var argument = 0
+            while argument < prepared.length() {
+                let expected = indirectParameterLlvmTypeState(paramSeenTypeImpl(signatureKey, argument))
+                let previous = preparedTypes[argument]
+                if expected != previous {
+                    let original = prepared[argument]
+                    let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
+                    let converted = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+                        expected, actual, previous, original)
+                    if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
+                        abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")
+                    }
+                    prepared[argument] = converted
+                    preparedTypes[argument] = expected
                 }
-                index = index + 1
+                argument = argument + 1
             }
-            return LowLevelBuiltinEmitResult.new(
-                emitIndirectWordValueCallImpl(output, getFeatureRegBoxImpl(),
-                    target, prepared), boundsCheckLabelCount)
+            let resultType = normalizeSeenTypeNameImpl(
+                paramSeenTypeImpl(signatureKey, expr.arguments.length()))
+            return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(output,
+                getFeatureRegBoxImpl(), target, mapTypeState(resultType), prepared, preparedTypes), boundsCheckLabelCount)
         }
-        var icArgRegs = Array<String>()
-        var icArgIdx = 0
-        while icArgIdx < expr.arguments.length() {
-            icArgRegs.push(lowerExpression(ctx, expr.arguments[icArgIdx]))
-            icArgIdx = icArgIdx + 1
-        }
-        return LowLevelBuiltinEmitResult.new(
-            emitIndirectWordValueCallImpl(output, getFeatureRegBoxImpl(),
-                target, icArgRegs), boundsCheckLabelCount)
+        abort("error[E_FUNCTION_VALUE_ABI]: indirect call has no checked function signature")
     }
 
     if lowArgPlan.shouldGenerateEnumConstructor {
