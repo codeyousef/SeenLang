@@ -146,6 +146,7 @@ ACCEPTED=(
     "inside_unsafe:unsafe block: OK"
     "unsafe_fun:unsafe fun: OK"
     "safe_operations:safe operations: OK"
+    "pointer_values:pointer values: OK"
     "safe_extern:safe extern: OK"
     "introspection:introspection: OK"
     "thread_local_globals:thread-local globals: OK"
