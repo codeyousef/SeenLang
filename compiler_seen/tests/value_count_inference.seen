@@ -1,5 +1,5 @@
 import typechecker.convention_inference.{conventionSummaryOfModule}
-import typechecker.borrow_checker.{bcListHas}
+import typechecker.borrow_checker.{bcListHas, bcListUnion}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionTableText, conventionTableLoad}
@@ -53,6 +53,61 @@ fun checkFootprintMembership() r: Void {
         }
         listIndex += 1
     }
+}
+fun oldFootprintUnion(left: String, right: String) r: String {
+    if left == "*" or right == "*" { return "*" }
+    var result = left
+    var begin = 0
+    var end = 0
+    while end <= right.length() {
+        if end == right.length() or right.byteAt(end) == 44 {
+            if end > begin {
+                let item = right.substring(begin, end)
+                if result != "*" and not ("," + result + ",").contains("," + item + ",") {
+                    if result == "" { result = item } else { result = result + "," + item }
+                }
+            }
+            begin = end + 1
+        }
+        end += 1
+    }
+    return result
+}
+fun checkFootprintUnion() r: Void {
+    let samples = Array<String>()
+    samples.push("")
+    let alphabet = ["a", ",", "*"]
+    var a = 0
+    while a < alphabet.length() {
+        samples.push(alphabet[a])
+        var b = 0
+        while b < alphabet.length() {
+            samples.push(alphabet[a] + alphabet[b])
+            var c = 0
+            while c < alphabet.length() {
+                samples.push(alphabet[a] + alphabet[b] + alphabet[c])
+                c += 1
+            }
+            b += 1
+        }
+        a += 1
+    }
+    samples.push("é,界"); samples.push("界,é,界")
+    samples.push(",a,,b,"); samples.push("a,a")
+    samples.push("aa,a"); samples.push("a,aa")
+    samples.push("a*,*a"); samples.push("a,*"); samples.push("*,b")
+    var l = 0
+    while l < samples.length() {
+        var r = 0
+        while r < samples.length() {
+            requireCountInference(bcListUnion(samples[l], samples[r]) ==
+                oldFootprintUnion(samples[l], samples[r]),
+                "effect union changed exact ordered comma-list semantics")
+            r += 1
+        }
+        l += 1
+    }
+    samples.free()
 }
 fun footprintRow(summary: String, canonical: String) r: String {
     let marker = "W\t" + canonical + "\t"
@@ -126,6 +181,7 @@ fun main() r: Int {
     checkBlockClosureDemands()
     checkFootprintGeneration()
     checkFootprintMembership()
+    checkFootprintUnion()
     let addressCast = ParserExpressionNode.new()
     addressCast.kind = "Cast"
     addressCast.literalValue = "*Int"

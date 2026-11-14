@@ -1,3 +1,5 @@
+import str.string.{StringBuilder}
+extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
@@ -5151,18 +5153,76 @@ fun bcListAdd(list: String, item: String) r: String {
     return list + "," + item
 }
 
+// Membership of a nonempty source slice in the comma-separated prefix.
+// No temporary token or growing-prefix String is materialized.
+fun bcListHasSlice(list: String, limit: Int, source: String,
+    begin: Int, end: Int) r: Bool {
+    let length = end - begin
+    var candidate = 0
+    while candidate + length <= limit {
+        if candidate == 0 or list.byteAt(candidate - 1) == 44 {
+            let after = candidate + length
+            if after == limit or list.byteAt(after) == 44 {
+                var equal = true
+                var offset = 0
+                while equal and offset < length {
+                    if list.byteAt(candidate + offset) != source.byteAt(begin + offset) {
+                        equal = false
+                    }
+                    offset += 1
+                }
+                if equal { return true }
+            }
+        }
+        candidate += 1
+    }
+    return false
+}
+
 fun bcListUnion(left: String, right: String) r: String {
     if left == "*" or right == "*" { return "*" }
-    var result = left
+    // Locate the first addition before allocating a builder. Repeated
+    // fixed-point scans that add no roots return their original String.
     var start = 0
     var i = 0
+    var first = -1
+    while i <= right.length() and first < 0 {
+        if i == right.length() or right.byteAt(i) == 44 {
+            if i > start and
+                not bcListHasSlice(left, left.length(), right, start, i) and
+                not bcListHasSlice(right, start, right, start, i) {
+                first = start
+            }
+            if first < 0 { start = i + 1 }
+        }
+        i += 1
+    }
+    if first < 0 { return left }
+    let builder = StringBuilder.new()
+    builder.append(left)
+    var hasOutput = left != ""
+    start = first
+    i = first
     while i <= right.length() {
         if i == right.length() or right.byteAt(i) == 44 {
-            if i > start { result = bcListAdd(result, right.substring(start, i)) }
+            if i > start and
+                not bcListHasSlice(left, left.length(), right, start, i) and
+                not bcListHasSlice(right, start, right, start, i) {
+                // bcListAdd treats a first bare '*' as the absorbing list.
+                if not hasOutput and i - start == 1 and right.byteAt(start) == 42 {
+                    unsafe { seen_sb_free_owned(builder) }
+                    return "*"
+                }
+                if hasOutput { builder.append(",") }
+                builder.appendSlice(right, start, i)
+                hasOutput = true
+            }
             start = i + 1
         }
-        i = i + 1
+        i += 1
     }
+    let result = builder.toString()
+    unsafe { seen_sb_free_owned(builder) }
     return result
 }
 
