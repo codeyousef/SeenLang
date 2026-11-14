@@ -19,6 +19,10 @@ source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" malformed "$ROOT/compiler_seen/tests/lexer_literal_errors.seen"
     grep -Fxq 'PASS: malformed lexer literals report Error tokens and terminate' "$TMP_DIR/malformed-$profile.log"
+    compile_case "$profile" native-builder-fields "$ROOT/tests/fixtures/string-builder-ownership/native-fields.seen" \
+        "$ROOT/releases/compatibility-manifest.json"
+    grep -Fxq 'PASS: native StringBuilder fields and canonical JSON preserve layout and ownership' \
+        "$TMP_DIR/native-builder-fields-$profile.log"
     compile_case "$profile" compatibility-owners "$ROOT/compiler_seen/tests/compatibility_owner_roundtrip.seen" \
         "$ROOT/releases/compatibility-manifest.json"
     grep -Fxq 'PASS: compatibility owner roundtrip and rejection return to allocation baseline' \

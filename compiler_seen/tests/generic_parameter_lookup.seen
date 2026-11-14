@@ -1,3 +1,8 @@
+import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl}
+import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
+import codegen.ir_field_registry.{resolveStructFieldLlvmTypeImpl}
+import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode}
@@ -719,7 +724,49 @@ fun typedOwnerCleanupDemand() r: Bool {
     return foundResource and foundNested and resourceDemand and nestedDemand
 }
 
+// Imported graph rows can suppress known-type registration. Native fields
+// must still retain their exact C ABI, while a nominal shadow uses its row.
+fun nativeBuilderFieldIdentity() r: Bool {
+    let registry = SemanticDeclarationRegistry.new()
+    prepareModuleFunctionIdentityImpl("builder_fields", "builder-fields.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    let names = ["JsonParser"]
+    let layouts = ["{ i64 }"]
+    let fields = ["marker"]
+    let types = ["Int"]
+    let llvmTypes = [""]
+    if not moduleNativeStringBuilderTypeImpl("StringBuilder") or
+        resolveFieldAccessLayoutImpl("StringBuilder", "parts", names, layouts, fields) != "{ ptr, i64 }|0" or
+        resolveFieldAccessLayoutImpl("StringBuilder", "totalLength", names, layouts, fields) != "{ ptr, i64 }|1" or
+        getSeenFieldTypeImpl("StringBuilder", "parts", names, fields, types) != "Array<UInt8>" or
+        getSeenFieldTypeImpl("StringBuilder", "totalLength", names, fields, types) != "Int" or
+        getSeenFieldTypeImpl("StringBuilder", "unknown", names, fields, types) != "" or
+        resolveStructFieldLlvmTypeImpl("StringBuilder", "parts", names, fields, types, llvmTypes, "", "", "", 0, "") != "ptr" { return false }
+    if not registry.registerDeclaration("builder_fields", "NativeBuilder", "Alias",
+        "builder_fields::NativeBuilder", "builder-fields.seen", 1, 1) { return false }
+    registry.declarationDetails[registry.findCanonical("builder_fields::NativeBuilder")] =
+        "seen_std.src.str.string::StringBuilder"
+    if not moduleNativeStringBuilderTypeImpl("NativeBuilder") { return false }
+    if not registry.registerDeclaration("builder_fields", "StringBuilder", "Class",
+        "builder_fields::StringBuilder", "builder-fields.seen", 1, 1) { return false }
+    names[0] = "StringBuilder"; layouts[0] = "{ i64, i1, i64 }"
+    fields[0] = "data,parts,totalLength"; types[0] = "Int|Bool|Int"
+    if moduleNativeStringBuilderTypeImpl("StringBuilder") or
+        moduleNativeStringBuilderTypeImpl("builder_fields::StringBuilder") or
+        resolveFieldAccessLayoutImpl("StringBuilder", "totalLength", names, layouts, fields) != "{ i64, i1, i64 }|2" or
+        getSeenFieldTypeImpl("StringBuilder", "parts", names, fields, types) != "Bool" or
+        resolveStructFieldLlvmTypeImpl("StringBuilder", "data", names, fields, types, llvmTypes, "", "", "", 0, "") != "i64" or
+        resolveStructFieldLlvmTypeImpl("StringBuilder", "parts", names, fields, types, llvmTypes, "", "", "", 0, "") != "i1" { return false }
+    registry.registerImport("builder_import", "ImportedBuilder", "builder_fields", "StringBuilder")
+    prepareModuleFunctionIdentityImpl("builder_import", "builder-import.seen")
+    installModuleFreeFunctionBindingsImpl(registry)
+    if moduleNativeStringBuilderTypeImpl("ImportedBuilder") { return false }
+    resetModuleFunctionIdentitiesImpl()
+    return true
+}
+
 fun main() r: Int {
+    if not nativeBuilderFieldIdentity() { return 33 }
     if localStripNullable("seen_std.src.core.option::Option<Int64>") != "Int64" or
         localStripNullable("seen_std.src.core.option::Option<Array<String>>") != "Array<String>" or
         localStripNullable("other::Option<Int64>") != "other::Option<Int64>" {

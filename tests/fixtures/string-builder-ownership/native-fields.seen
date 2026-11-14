@@ -1,0 +1,50 @@
+import str.string.{StringBuilder}
+import json.parser.{parseJson, destroyJsonParseResult}
+import io.file.{readTextChecked}
+import env.env.{args}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// An unrelated Source class makes the graph registry nonempty before native
+// builder metadata is needed by both this module and the imported parser.
+class BeforeNativeBuilder { var marker: Int }
+fun nativeBuilderManifestRound(content: String) r: Void {
+    let before = BeforeNativeBuilder{marker: 37}
+    if before.marker != 37 { abort("unrelated class lost its layout") }
+    before.free()
+    let builder = StringBuilder.new()
+    if builder.totalLength != 0 or builder.parts.length() != 0 {
+        abort("native builder initial fields have the wrong physical offsets")
+    }
+    builder.append("abc")
+    if builder.totalLength != 3 or builder.parts.length() != 3 {
+        abort("native builder fields did not observe native append")
+    }
+    // Exercise stores too: this preserves the actual native invariant.
+    builder.totalLength = builder.parts.length()
+    builder.append("-def")
+    if builder.totalLength != 7 or builder.parts.length() != 7 {
+        abort("native builder field store changed its parts pointer")
+    }
+    builder.parts.free(); builder.free()
+    let parsed = parseJson(content)
+    if parsed.success != 1 or parsed.value.isNone() {
+        abort("canonical manifest failed native builder-backed JSON parsing")
+    }
+    destroyJsonParseResult(parsed, true)
+}
+fun main() r: Int { unsafe {
+    let arguments = args()
+    if arguments.length() != 2 { abort("expected canonical JSON manifest path") }
+    let read = readTextChecked(arguments[1])
+    if not read.success { abort("could not read canonical JSON manifest") }
+    nativeBuilderManifestRound(read.content)
+    let bytes = seen_memory_used_bytes()
+    var round = 0
+    while round < 8 {
+        nativeBuilderManifestRound(read.content)
+        if seen_memory_used_bytes() != bytes { abort("native builder/manifest parse leaked owned storage") }
+        round = round + 1
+    }
+    println("PASS: native StringBuilder fields and canonical JSON preserve layout and ownership")
+    return 0
+} }

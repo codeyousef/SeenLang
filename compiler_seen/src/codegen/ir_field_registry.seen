@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleNativeStringBuilderFieldTypeImpl}
 ///
 ir_field_registry.seen — shared field registry lookup helpers
 Extracted from llvm_ir_gen.seen so pure field-index / field-type lookup
@@ -197,9 +198,18 @@ fun resolveStructFieldLlvmTypeImpl(structName: String, fieldName: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String)
     r: String {
 
+    if moduleNativeStringBuilderTypeImpl(structName) {
+        let nativeField = moduleNativeStringBuilderFieldTypeImpl(structName, fieldName)
+        if nativeField == "Array<UInt8>" { return "ptr" }
+        if nativeField == "Int" { return "i64" }
+        abort("error[E_TYPE_LAYOUT_IDENTITY]: native StringBuilder field type is unknown")
+    }
     let idx = findStructReg(structName, structNames)
     if idx < 0 {
-        let knownType = getHardcodedFieldLlvmTypeImpl(structName, fieldName)
+        var knownType = ""
+        if structName != "StringBuilder" {
+            knownType = getHardcodedFieldLlvmTypeImpl(structName, fieldName)
+        }
         if knownType != "" {
             return knownType
         }
@@ -219,7 +229,10 @@ fun resolveStructFieldLlvmTypeImpl(structName: String, fieldName: String,
 
     let fieldIdx = resolveFieldIndexFromNamesImpl(fieldName, fieldNamesStr)
 
-    let knownType = getHardcodedFieldLlvmTypeImpl(structName, fieldName)
+    var knownType = ""
+    if structName != "StringBuilder" {
+        knownType = getHardcodedFieldLlvmTypeImpl(structName, fieldName)
+    }
     if knownType != "" {
         return knownType
     }

@@ -661,3 +661,29 @@ fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
     if not reference.valid or reference.kind != "named" { return "" }
     return reference.base + "." + method
 }
+
+// The native builder remains a builtin even when a graph already supplied
+// unrelated class rows before known-type registration. Resolve source aliases
+// and shadows before granting its fixed C storage contract.
+fun moduleNativeStringBuilderTypeImpl(spelling: String) r: Bool {
+    let resolved = moduleMethodReceiverAliasImpl(spelling)
+    if resolved == "seen_std.src.str.string::StringBuilder" { return true }
+    if resolved != "StringBuilder" { return false }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner,
+        resolved)
+    if index == -2 { return false }
+    if index >= 0 {
+        return g_moduleFunctionBindingRegistry.canonicalNames[index] ==
+            "seen_std.src.str.string::StringBuilder"
+    }
+    // StringBuilder is a language builtin; an absent Source declaration is
+    // expected for compiler-hosted graphs that use its native implementation.
+    return true
+}
+fun moduleNativeStringBuilderFieldTypeImpl(spelling: String,
+    fieldName: String) r: String {
+    if not moduleNativeStringBuilderTypeImpl(spelling) { return "" }
+    if fieldName == "parts" { return "Array<UInt8>" }
+    if fieldName == "totalLength" { return "Int" }
+    return ""
+}
