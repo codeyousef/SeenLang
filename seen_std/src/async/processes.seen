@@ -110,8 +110,9 @@ class AsyncProcess {
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.release", 0 as UInt64))
         }
-        take(this.leases).free()
-        take(this.childQuota).release()
+        this.leases.free()
+        this.childQuota.close()
+        this.childQuota.free()
         this.input.free(); this.output.free(); this.error.free(); this.descriptor.free(); this.free()
         return Ok<Bool, AsyncError>(true)
     }
@@ -171,8 +172,8 @@ fun processKillAndReap(pid: Int64) r: Void { unsafe {
 @send
 @move
 class ProcessSpawnJob {
-    var arguments: OwnedCStringVector
-    var environment: OwnedCStringVector
+    var arguments: Option<OwnedCStringVector>
+    var environment: Option<OwnedCStringVector>
     var maxTransferBytes: UInt64
     var childQuota: Option<AsyncIoLease>
     var leases: Option<AsyncIoLeaseCounter>
@@ -215,7 +216,7 @@ class ProcessSpawnJob {
             return Err<ProcessSpawnJob, AsyncError>(error)
         }
         let leases = created.intoOk()
-        return Ok<ProcessSpawnJob, AsyncError>(ProcessSpawnJob{arguments: argv, environment: envp,
+        return Ok<ProcessSpawnJob, AsyncError>(ProcessSpawnJob{arguments: Some<OwnedCStringVector>(argv), environment: Some<OwnedCStringVector>(envp),
             maxTransferBytes: maxTransferBytes, childQuota: Some<AsyncIoLease>(childQuota),
             leases: Some<AsyncIoLeaseCounter>(leases), process: None<AsyncProcess>()})
     }
@@ -228,8 +229,8 @@ class ProcessSpawnJob {
         var pid = -1 as Int64; var pidfd = -1 as Int64
         if status == (0 as Int32) and context.isCancelled() { status = 9 as Int32 }
         if status == (0 as Int32) {
-            status = seen_async_process_spawn(this.arguments.strings.data as *Void,
-                this.arguments.pointers.data as *Void, this.environment.pointers.data as *Void,
+            status = seen_async_process_spawn(this.arguments.unwrap().strings.data as *Void,
+                this.arguments.unwrap().pointers.data as *Void, this.environment.unwrap().pointers.data as *Void,
                 construction.handles[0].unwrap().native, construction.handles[3].unwrap().native,
                 construction.handles[5].unwrap().native, &pid)
         }
@@ -283,7 +284,10 @@ class ProcessSpawnJob {
             let pending = replace(this.childQuota, None<AsyncIoLease>())
             pending.intoSome().release()
         }
-        this.childQuota.free(); take(this.arguments).release(); take(this.environment).release(); this.free()
+        this.childQuota.free()
+        take(this.arguments).intoSome().release()
+        take(this.environment).intoSome().release()
+        this.free()
         return true
     }
 }
@@ -362,7 +366,7 @@ class AsyncProcessSpawner {
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.spawner.release", 0 as UInt64))
         }
-        take(this.quota).free()
+        this.quota.free()
         asyncSyncDetach(this.pool.executor.core.unwrap()); this.free()
         return Ok<Bool, AsyncError>(true)
     }
