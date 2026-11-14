@@ -1,0 +1,37 @@
+import bootstrap.frontend.{run_frontend}
+import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleFunctionValueExpressionSignatureImpl}
+import codegen.ir_expr_type_driver.{inferExpressionTypeState}
+import codegen.ir_function_param_meta.{prepareFunctionParameterStorageImpl}
+import typechecker.type_ref.{parseTypeRef}
+import str.string.{StringBuilder}
+fun requireClosureContext(value: Bool, message: String) r: Void { if not value { abort(message) } }
+fun main() r: Int {
+    let parsed = run_frontend("fun sample() { let text: (String) -> String = |word| word; let scalar: (Float32) -> Float32 = |number| number; let inferred = |number| number + 1 }", "typed-closure-context.seen", "en")
+    requireClosureContext(parsed.success, "typed closure context source must parse")
+    let statements = parsed.program.items[0].function.body.statements
+    let text = statements[0].initializer
+    prepareModuleFunctionValueExpressionImpl(text, "(String) -> String")
+    let textType = parseTypeRef(moduleFunctionValueExpressionSignatureImpl(text))
+    requireClosureContext(textType.valid and textType.kind == "function" and
+        textType.arguments[0].base == "String" and textType.arguments[1].base == "String",
+        "actual final closure AST must retain its String signature")
+    let floats = statements[1].initializer
+    prepareModuleFunctionValueExpressionImpl(floats, "(Float32) -> Float32")
+    let floatType = parseTypeRef(moduleFunctionValueExpressionSignatureImpl(floats))
+    requireClosureContext(floatType.arguments[0].base == "Float32" and floatType.arguments[1].base == "Float32",
+        "actual final closure AST must retain its Float32 signature")
+    let names = Array<String>(); let types = Array<String>(); let constants = Array<String>()
+    requireClosureContext(inferExpressionTypeState(text, names, types, constants) == textType.canonicalIdentity(),
+        "binding inference must use the seeded closure signature")
+    let inferred = parseTypeRef(inferExpressionTypeState(statements[2].initializer, names, types, constants))
+    requireClosureContext(inferred.valid and inferred.kind == "function" and
+        inferred.arguments.length() == 2 and inferred.arguments[0].base == "Int" and inferred.arguments[1].base == "Int",
+        "inferred integer closure remains an actual structural Fn producer")
+    let output = StringBuilder.new()
+    let registers = Array<Int>(); registers.push(0)
+    let storage = prepareFunctionParameterStorageImpl(output, registers, false, "%SeenString", "input")
+    requireClosureContext(storage.startsWith("%") and output.toString().contains("store %SeenString %input, ptr "),
+        "closure String parameters must reuse ordinary typed parameter storage")
+    println("PASS: final closure context preserves typed signatures before binding planning")
+    return 0
+}

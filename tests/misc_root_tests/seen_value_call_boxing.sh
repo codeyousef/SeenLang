@@ -29,6 +29,8 @@ grep -Fxq 'PASS: explicit Value free infers one owned count without moving calle
 compile_case fast link-argument "$ROOT/compiler_seen/tests/link_argument_borrowing.seen"
 grep -Fxq 'PASS: intrinsic link borrows without overriding declared shadows' "$TMP_DIR/link-argument-fast.log"
 compile_case fast nullable-identity "$ROOT/compiler_seen/tests/nullable_call_construction.seen"
+compile_case fast typed-closure-context "$ROOT/compiler_seen/tests/typed_closure_context.seen"
+grep -Fxq 'PASS: final closure context preserves typed signatures before binding planning' "$TMP_DIR/typed-closure-context-fast.log"
 compile_case fast closure-regions "$ROOT/compiler_seen/tests/closure_region_consumers.seen"
 grep -Fxq 'PASS: closure blocks preserve region origins and parallel capture constraints' "$TMP_DIR/closure-regions-fast.log"
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"

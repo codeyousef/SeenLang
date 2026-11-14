@@ -3,7 +3,7 @@ import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
-import typechecker.type_ref.{parseTypeRef}
+import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
@@ -27,7 +27,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // moves, drops and E_DROP_NOT_OWNER for the statement and expression drivers.
 // Every entry point does nothing unless dropGlueActive() is true.
 
-import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, parameterConvention, seenGlobalIsThreadLocal}
+import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, getClosureBlock, parameterConvention, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
@@ -2013,22 +2013,21 @@ fun dropCopyParameterBlockEffectsState(block: BlockNode,
     while shadowed.length() > scope { shadowed.pop() }
 }
 
-fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
-    fn: FunctionNode, paramIndex: Int, varNames: Array<String>,
+fun dropAcquireRepointedCopyBindingState(output: StringBuilder,
+    parameterName: String, parameterWord: String, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>, repointed: Array<String>) r: Void {
-    let param = fn.params[paramIndex]
     // A written ref on an inline Copy value already denotes caller storage.
     // The true scalar/String inout ABI is handled separately from by-value.
-    if parameterConvention(param) == "ref" { return }
-    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, param.name)
+    if parameterWord == "ref" { return }
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, parameterName)
     if index < 0 or index >= varRegs.length() or index >= varTypes.length() { return }
     let typeName = varTypes[index]
     if typeName != "String" and not dropUsesMemberwiseCopyState(typeName) { return }
-    if dropFindOwner(param.name, index) >= 0 { return }
+    if dropFindOwner(parameterName, index) >= 0 { return }
     var changed = false
     var effectIndex = 0
     while effectIndex < repointed.length() {
-        if repointed[effectIndex] == param.name { changed = true }
+        if repointed[effectIndex] == parameterName { changed = true }
         effectIndex = effectIndex + 1
     }
     if not changed { return }
@@ -2051,7 +2050,38 @@ fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
     }
     output.append("  store " + llvmType + " " + acquired + ", ptr " + varRegs[index] + "\n")
     if typeName != "String" { dropEnsureGlueState(typeName) }
-    dropRegisterOwner(param.name, varRegs[index], typeName, index)
+    dropRegisterOwner(parameterName, varRegs[index], typeName, index)
+}
+
+fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
+    fn: FunctionNode, paramIndex: Int, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, repointed: Array<String>) r: Void {
+    let param = fn.params[paramIndex]
+    dropAcquireRepointedCopyBindingState(output, param.name, parameterConvention(param),
+        varNames, varRegs, varTypes, repointed)
+}
+
+// Common entry ownership applies equally to declared functions and checked
+// structural closures. The binding owns counts only for owning parameters;
+// a written Copy ref continues to denote the caller's actual count slot.
+fun dropRegisterParameterBindingState(output: StringBuilder,
+    name: String, word: String, owns: Bool, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, repointed: Array<String>) r: Void {
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, name)
+    if index < 0 or index >= varRegs.length() or index >= varTypes.length() { return }
+    if owns {
+        let kind = dropKindOfTypeState(varTypes[index])
+        if (kind != 0 or varTypes[index] == "String") and varRegs[index].startsWith("%") and
+            dropFindOwner(name, index) < 0 {
+            dropEnsureGlueState(varTypes[index])
+            dropRegisterOwner(name, varRegs[index], varTypes[index], index)
+            dropRegisterInlineOwnerPlacesState(output, varRegs[index], varTypes[index], index, true, true)
+        }
+    }
+    if moduleCopyParameterUsesInoutSlotImpl(word, varTypes[index]) {
+        dropRegisterBorrowedCountSlot(varRegs[index])
+    }
+    dropAcquireRepointedCopyBindingState(output, name, word, varNames, varRegs, varTypes, repointed)
 }
 
 fun dropRegisterOwnParamsState(output: StringBuilder,
@@ -2099,34 +2129,60 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     var paramIdx = 0
     while paramIdx < fn.params.length() {
         let param = fn.params[paramIdx]
-        if dropCalleeOwnsArgumentState(implFuncName,
-            paramIdx - receiverOffset) {
-
-            let idx = findActiveVariableIndexWithGlobalStateImpl(varNames,
-                param.name)
-            if idx >= 0 and idx < varRegs.length() and
-                idx < varTypes.length() {
-
-                let kind = dropKindOfTypeState(varTypes[idx])
-                if (kind != 0 or varTypes[idx] == "String") and varRegs[idx].startsWith("%") and
-                    dropFindOwner(param.name, idx) < 0 {
-
-                    dropEnsureGlueState(varTypes[idx])
-                    dropRegisterOwner(param.name, varRegs[idx],
-                        varTypes[idx], idx)
-                    dropRegisterInlineOwnerPlacesState(output, varRegs[idx], varTypes[idx],
-                        idx, true, true)
-                }
-            }
-        }
-        let copySlotIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, param.name)
-        if copySlotIndex >= 0 and copySlotIndex < varRegs.length() and copySlotIndex < varTypes.length() and
-            moduleCopyParameterUsesInoutSlotImpl(parameterConvention(param), varTypes[copySlotIndex]) {
-            dropRegisterBorrowedCountSlot(varRegs[copySlotIndex])
-        }
-        dropAcquireRepointedCopyParameterState(output, fn, paramIdx, varNames, varRegs, varTypes, repointed)
+        dropRegisterParameterBindingState(output, param.name, parameterConvention(param),
+            dropCalleeOwnsArgumentState(implFuncName, paramIdx - receiverOffset),
+            varNames, varRegs, varTypes, repointed)
         paramIdx = paramIdx + 1
     }
+}
+
+
+// Closure bodies remain owned by the parser registry/operands. Analyze them
+// directly and share parameter entry logic without creating an aliasing Fn AST.
+fun dropRegisterClosureParamsState(output: StringBuilder,
+    signature: TypeRef, closure: ParserExpressionNode,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    let result = signature.arguments[signature.arguments.length() - 1]
+    dropSetCurrentResultBorrowed(result.ownership == "borrow" or result.ownership == "ref")
+    dropSetCurrentResultHeaderView(false)
+    if not dropGlueActive() { return }
+    let candidates = Array<String>()
+    var i = 0
+    while i < closure.arguments.length() {
+        let name = closure.arguments[i].literalValue
+        let index = findActiveVariableIndexWithGlobalStateImpl(varNames, name)
+        if index >= 0 and index < varTypes.length() and signature.arguments[i].ownership != "ref" and
+            (varTypes[index] == "String" or dropUsesMemberwiseCopyState(varTypes[index])) {
+            candidates.push(name)
+        }
+        i = i + 1
+    }
+    let repointed = Array<String>()
+    let shadowed = Array<String>()
+    let work = Array<Int>(); work.push(1000000)
+    if candidates.length() > 0 {
+        if closureHasBlock(closure) {
+            let block = getClosureBlock(closure)
+            dropCopyParameterBlockEffectsState(block, candidates, shadowed, repointed, varNames, varTypes, 0, work)
+            // Direct block locals also shadow parameters in the detached tail.
+            i = 0
+            while i < block.statements.length() {
+                let statement = block.statements[i]
+                if statement.kind == "Let" or statement.kind == "Var" { shadowed.push(statement.variableName) }
+                i = i + 1
+            }
+        }
+        dropCopyParameterExprEffectsState(closure.operands[0], candidates, shadowed,
+            repointed, varNames, varTypes, 0, work)
+    }
+    i = 0
+    while i < closure.arguments.length() {
+        let word = signature.arguments[i].ownership
+        dropRegisterParameterBindingState(output, closure.arguments[i].literalValue,
+            word, word == "own" or word == "move", varNames, varRegs, varTypes, repointed)
+        i = i + 1
+    }
+    candidates.free(); repointed.free(); shadowed.free(); work.free()
 }
 
 // Entry-only initialization for a destructor's field owner. All nested Data

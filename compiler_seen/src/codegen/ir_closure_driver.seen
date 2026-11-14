@@ -1,3 +1,11 @@
+import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, g_moduleFunctionBindingRegistry}
+import typechecker.type_ref.{parseTypeRef}
+import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isDataTypeImpl}
+import codegen.ir_codegen_type_state.{mapTypeForParameterState, mapStorageTypeForParameterState}
+import codegen.ir_function_param_meta.{prepareFunctionParameterStorageImpl}
+import codegen.ir_module_function_identity.{moduleFunctionValueExpressionSignatureImpl, moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_autofree_state.{dropRegisterClosureParamsState}
 import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropReturnEdgeState}
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -8,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDef
 import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCoverageFunction}
 // ir_closure_driver.seen - closure expression lowering.
 
-import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock, closureHasBlock, getClosureBlock}
+import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock, closureHasBlock, getClosureBlock, parserClosureCaptureNames}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl}
@@ -39,17 +47,66 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: String {
 
+    // This backend representation is a direct function pointer, with no
+    // captured environment. Reject only actual enclosing lexical bindings;
+    // global declarations/functions keep their normal independent authority.
+    let captures = Array<String>()
+    parserClosureCaptureNames(expr, captures)
+    let outerCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    var captureIndex = 0
+    while captureIndex < captures.length() {
+        var outerIndex = 0
+        while outerIndex < outerCount {
+            if varNames[outerIndex] == captures[captureIndex] {
+                abort("error[E_FUNCTION_VALUE_ABI]: direct closure cannot capture an enclosing lexical binding")
+            }
+            outerIndex = outerIndex + 1
+        }
+        captureIndex = captureIndex + 1
+    }
+    captures.free()
+
     let closureId = reserveFeatureClosureIdImpl()
     let closureName = moduleOwnedGeneratedFunctionSymbolImpl(
         "__seen_closure_" + closureId.toString())
 
+    let signatureText = moduleFunctionValueExpressionSignatureImpl(expr)
+    if signatureText.length() > 4096 {
+        abort("error[E_FUNCTION_VALUE_ABI]: closure signature exceeds the analysis limit")
+    }
+    let signature = parseTypeRef(signatureText, 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid or signature.kind != "function" or signature.nullable or
+        signature.arguments.length() == 0 or signature.arguments.length() > 65 or
+        signature.arguments.length() != expr.arguments.length() + 1 {
+        abort("error[E_FUNCTION_VALUE_ABI]: closure requires its actual checked function signature")
+    }
+    var signatureIndex = 0
+    while signatureIndex < signature.arguments.length() {
+        if not semanticResolveClosedTypeArgument(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionOwner, signature.arguments[signatureIndex], 0) {
+            abort("error[E_FUNCTION_VALUE_ABI]: closure signature contains an unresolved value type")
+        }
+        if signatureIndex + 1 < signature.arguments.length() and
+            mapTypeState(normalizeSeenTypeNameImpl(signature.arguments[signatureIndex].canonicalIdentity())) == "void" {
+            abort("error[E_FUNCTION_VALUE_ABI]: closure parameter cannot have a void value ABI")
+        }
+        signatureIndex = signatureIndex + 1
+    }
+    let returnType = normalizeSeenTypeNameImpl(
+        signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
+    let returnLlvmType = mapTypeState(returnType)
     var paramList: String = ""
     var paramIdx = 0
     while paramIdx < expr.arguments.length() {
         if paramIdx > 0 {
             paramList = paramList + ", "
         }
-        paramList = paramList + "i64 %__cp" + paramIdx.toString()
+        let parameter = signature.arguments[paramIdx]
+        let typeName = normalizeSeenTypeNameImpl(parameter.canonicalIdentity())
+        var llvmType = mapTypeForParameterState(typeName)
+        if moduleCopyParameterUsesInoutSlotImpl(parameter.ownership, typeName) { llvmType = "ptr" }
+        paramList = paramList + llvmType + " %__cp" + paramIdx.toString()
         paramIdx = paramIdx + 1
     }
 
@@ -75,10 +132,10 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         savedBindingIdx = savedBindingIdx + 1
     }
 
-    let clSavedState = beginLoweringNestedScratch(ctx, "Int")
+    let clSavedState = beginLoweringNestedScratch(ctx, returnType)
     let entryOutput = getSharedCodegenState().output
 
-    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
+    entryOutput.append("define " + returnLlvmType + " @" + quoteIdentIfNeededImpl(closureName) +
         "(" + paramList + ") {\n")
     entryOutput.append("entry:\n")
 
@@ -88,15 +145,18 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     paramIdx = 0
     while paramIdx < expr.arguments.length() {
         let cpName = expr.arguments[paramIdx].literalValue
-        let cpReg = "%__cp" + paramIdx.toString()
-        let cpLocal = getNextRegFn(getFeatureRegBoxImpl())
-        entryOutput.append("  " + cpLocal + " = alloca i64\n")
-        entryOutput.append("  store i64 " + cpReg + ", ptr " +
-            cpLocal + "\n")
+        let parameter = signature.arguments[paramIdx]
+        let parameterType = normalizeSeenTypeNameImpl(parameter.canonicalIdentity())
+        var cpLocal: String = "%__cp" + paramIdx.toString()
+        if not moduleCopyParameterUsesInoutSlotImpl(parameter.ownership, parameterType) {
+            cpLocal = prepareFunctionParameterStorageImpl(entryOutput,
+                getFeatureRegBoxImpl(), isDataTypeImpl(parameterType) == 1,
+                mapStorageTypeForParameterState(parameterType), "__cp" + paramIdx.toString())
+        }
         let cpCount = storeActiveVariableBindingImpl(nestedState.varNames,
             nestedState.varRegs, nestedState.varTypes,
             getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
-            cpName, cpLocal, "Int")
+            cpName, cpLocal, parameterType)
         setActiveVarCountWithGlobalStateImpl(cpCount)
         nestedState.activeVarCount = cpCount
         paramIdx = paramIdx + 1
@@ -112,6 +172,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         nestedState.varTypes, nestedState.stringConstants)
     emitClosureOwnershipEntryState(entryOutput)
     let nestedOutput = dropBeginFunctionBodyState(ctx)
+    dropRegisterClosureParamsState(nestedOutput, signature, expr,
+        nestedState.varNames, nestedState.varRegs, nestedState.varTypes)
     beginSourceCoverageClosure(nestedOutput, closureName)
     if closureHasBlock(expr) {
         // Block body: its statements, then the value (the last statement's
@@ -130,8 +192,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         }
     }
     if not isLoweringBlockTerminated(ctx) {
-        // The existing closure ABI returns Int. Reuse the normal return edge
-        // so expression temporaries, local owners and defers leave together.
+        // Use the ordinary declared-result return edge, including owned Copy
+        // acquisition, temporaries, local owners and deferred cleanup.
         generateReturnExpressionState(ctx, nestedOutput, expr.operands[0],
             nestedState.varNames, nestedState.varRegs, nestedState.stringConstants,
             getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
@@ -160,10 +222,9 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
     appendFeatureGeneratedDefinitionImpl(definition)
 
-    let clResultReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + clResultReg + " = ptrtoint ptr @" +
-        quoteIdentIfNeededImpl(closureName) + " to i64\n")
-    return clResultReg
+    // Structural function values map to LLVM ptr. Integer interop, when
+    // explicitly requested by a caller, uses the common coercion boundary.
+    return "@" + quoteIdentIfNeededImpl(closureName)
 }
 
 fun generateUiCallbackState(ctx: CodegenLoweringContext,

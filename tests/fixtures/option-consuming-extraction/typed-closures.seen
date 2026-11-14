@@ -1,0 +1,54 @@
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class ClosureHolder { var echo: (String) -> String }
+fun closureBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun applyClosure(action: (String) -> String, text: String) r: String { return action(text) }
+fun makeClosure() r: (String) -> String { return |text| text }
+
+fun typedClosureRound() r: Void {
+    // Dynamic input and returned copy must own independent String counts.
+    let echo: (String) -> String = |text| text
+    let input = "typed-" + (17).toString()
+    let output = echo(input)
+    input.free()
+    if output != "typed-17" { abort("closure String result lost its input count") }
+    output.free()
+    let floatEcho: (Float32) -> Float32 = |value| value
+    if floatEcho(1.25 as Float32) != (1.25 as Float32) { abort("closure Float32 ABI changed") }
+    let passed = applyClosure(|text| text, "argument-" + (19).toString())
+    if passed != "argument-19" { abort("closure argument signature lost") }
+    passed.free()
+    let returned = makeClosure()
+    let fromReturn = returned("returned-" + (23).toString())
+    if fromReturn != "returned-23" { abort("closure return signature lost") }
+    fromReturn.free()
+    var assigned: (Float32) -> Float32 = |value| value
+    assigned = |value| value + (0.5 as Float32)
+    if assigned(1.25 as Float32) != (1.75 as Float32) { abort("closure assignment signature lost") }
+    let holder = ClosureHolder{echo: |text| text}
+    let fieldEcho = holder.echo
+    let fromField = fieldEcho("field-" + (29).toString())
+    if fromField != "field-29" { abort("closure field signature lost") }
+    fromField.free()
+    holder.free()
+    let actions = Array<(Float32) -> Float32>()
+    actions.push(|value| value)
+    let fromArray: (Float32) -> Float32 = actions[0]
+    if fromArray(2.5 as Float32) != (2.5 as Float32) { abort("closure Array signature lost") }
+    actions.free()
+    // The historical inferred integer closure remains a real Fn producer.
+    let increment = |value| value + 1
+    if increment(40) != 41 { abort("inferred integer closure changed") }
+}
+fun main() r: Int {
+    typedClosureRound()
+    let baseline = closureBytes()
+    var round = 0
+    while round < 50 {
+        typedClosureRound()
+        if closureBytes() != baseline { abort("typed closure String counts leaked") }
+        round = round + 1
+    }
+    println("PASS: typed closure signatures and owned String results")
+    return 0
+}

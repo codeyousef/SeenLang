@@ -253,6 +253,28 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: nominal StringBuilder preserves source ownership and layout' "$TMP_DIR/nominal-string-builder-$profile.log"
 done
 
+# Closure producers and indirect calls must agree on the internal Seen ABI.
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closures.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/typed-closures-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closures "$source"
+    grep -Fxq 'PASS: typed closure signatures and owned String results' "$TMP_DIR/typed-closures-$profile.log"
+    rg -q 'define %SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"
+    rg -q 'define float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"
+done
+
+# A direct Fn pointer has no hidden captured-environment ownership.
+status=0
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler compile \
+    "$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closure-capture-invalid.seen" \
+    "$TMP_DIR/typed-closure-capture-invalid" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/typed-closure-capture-invalid.log" 2>&1 || status=$?
+case "$status" in
+    0) echo "FAIL: direct closure silently discarded its lexical capture" >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$status" ;;
+esac
+rg -q -F E_FUNCTION_VALUE_ABI "$TMP_DIR/typed-closure-capture-invalid.log"
+
 # Consuming nullable extraction must preserve each payload representation and
 # release only the header and optional aggregate box, never moved members.
 for case_name in main nominal link queries nullable-signatures structural-payloads; do

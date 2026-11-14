@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
 // ir_assignment_driver.seen - recursive assignment lowering.
 
@@ -74,6 +75,7 @@ fun generateAssignmentValueForSeenTypeState(
     ctx: CodegenLoweringContext, valueExpr: ParserExpressionNode,
     targetSeenType: String) r: String {
 
+    prepareModuleFunctionValueExpressionImpl(valueExpr, targetSeenType)
     let savedPendingType = getPendingArrayLiteralTypeWithGlobalStateImpl()
     if targetSeenType != "" and valueExpr.kind == "ArrayLiteral" {
         if targetSeenType.startsWith("Array") or
@@ -96,6 +98,7 @@ fun tryGenerateModuleConstantAssignmentState(
         return 0
     }
     let constType = getModuleConstantTypeWithModuleStateImpl(constIdx)
+    prepareModuleFunctionValueExpressionImpl(valueExpr, getModuleConstSeenTypeWithModuleStateImpl(constIdx))
     let rawValueReg = generateAssignmentValuePreservingPendingTypeState(ctx,
         valueExpr)
     let targetType = getModuleConstSeenTypeWithModuleStateImpl(constIdx)
@@ -455,6 +458,7 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     let receiverName = memberAccess.literalValue
     let fieldName = memberAccess.variableName
 
+    prepareModuleFunctionValueExpressionImpl(value, inferLoweredExpressionType(ctx, memberAccess))
     var valueReg = lowerOwningExpression(ctx, value)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
     if tryAssignMemberwiseValueFieldState(ctx, output, memberAccess, value,
@@ -639,6 +643,7 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
     }
     if kind == 2 {
         let value = expr.arguments[1]
+        prepareModuleFunctionValueExpressionImpl(value, typeName)
         let raw = lowerOwningExpression(ctx, value)
         if isLoweringBlockTerminated(ctx) { return "0" }
         let stored = prepareOwnedValueStoreState(output, typeName, raw,
@@ -763,6 +768,7 @@ fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
 
     let arrayReg = lowerExpression(ctx, array)
     let indexReg = lowerExpression(ctx, index)
+    prepareModuleFunctionValueExpressionImpl(value, inferLoweredExpressionType(ctx, indexAccess))
     let valueReg = lowerOwningExpression(ctx, value)
 
     let arrayType = inferLoweredExpressionType(ctx, array)
