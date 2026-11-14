@@ -1,7 +1,7 @@
 import codegen.ir_decl_feature_runtime.{emitFeatureDecls}
 import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
 import str.string.{StringBuilder}
-import codegen.ir_variable_driver.{functionItemAdapterSymbolState}
+import codegen.ir_variable_driver.{functionItemAdapterSymbolState, functionItemResultWeakeningImpl}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
 import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
 import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueDeclarationImpl, prepareModuleFunctionValueExpressionImpl}
@@ -420,7 +420,7 @@ fun checkedFunctionValueSignatures() r: Void {
 }
 
 fun functionItemOwnershipAdapters() r: Void {
-    let parsed = run_frontend_declarations("class Payload {} data struct Packet(text: String, tag: Int) fun consume(text: String) r: Int { return 1 } fun read(text: String) r: Int { return 1 } fun echo(text: String) r: String { return text } fun readPayload(value: Payload) r: Int { return 1 } fun readPacket(value: Packet) r: Int { return 1 }", "function-counts.seen", "en")
+    let parsed = run_frontend_declarations("class Payload {} data struct Packet(text: String, tag: Int) fun consume(text: String) r: Int { return 1 } fun read(text: String) r: Int { return 1 } fun echo(text: String) r: String { return text } fun readPayload(value: Payload) r: Int { return 1 } fun readPacket(value: Packet) r: Int { return 1 } fun project(ref value: Payload) r: Payload { return value } fun projectPacket(ref value: Packet) r: Packet { return value }", "function-counts.seen", "en")
     requireModuleIdentity(parsed.success)
     let registry = SemanticDeclarationRegistry.new()
     let declarations = collectLexicalSemanticModule(parsed.program,
@@ -430,6 +430,8 @@ fun functionItemOwnershipAdapters() r: Void {
     registry.registerImport("consumer", "readPayload", "provider", "readPayload")
     registry.registerImport("consumer", "Packet", "provider", "Packet")
     registry.registerImport("consumer", "readPacket", "provider", "readPacket")
+    registry.registerImport("consumer", "project", "provider", "project")
+    registry.registerImport("consumer", "projectPacket", "provider", "projectPacket")
     prepareModuleFunctionIdentityImpl("consumer", "function-counts.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     conventionTableClear()
@@ -439,6 +441,13 @@ fun functionItemOwnershipAdapters() r: Void {
     conventionTableSet("provider::echo", -2, "borrow", "returned input")
     conventionTableSet("provider::readPayload", 0, "borrow", "reader")
     conventionTableSet("provider::readPacket", 0, "borrow", "reader")
+    conventionTableSet("provider::project", 0, "ref", "exclusive rooted input")
+    conventionTableSet("provider::project", -2, "ref", "exclusive rooted result")
+    conventionTableSet("provider::projectPacket", 0, "ref", "exclusive rooted input")
+    conventionTableSet("provider::projectPacket", -2, "ref", "exclusive rooted result")
+    requireModuleIdentity(functionItemResultWeakeningImpl("ref", "borrow") and
+        not functionItemResultWeakeningImpl("borrow", "ref") and
+        not functionItemResultWeakeningImpl("own", "ref"))
     // Canonicalize contextual names in the consumer's actual import scope.
     setDropModeEnabled(false)
     requireModuleIdentity(functionItemAdapterSymbolState("readPayload",
@@ -447,6 +456,12 @@ fun functionItemOwnershipAdapters() r: Void {
     // the interface and actual declaration need no count normalization.
     requireModuleIdentity(functionItemAdapterSymbolState("readPacket",
         "provider_readPacket", "(Packet) -> Int") == "provider_readPacket")
+    // Forgetting result exclusivity preserves the direct ABI for owners and
+    // resource-bearing Copy values, including with count glue inactive.
+    requireModuleIdentity(functionItemAdapterSymbolState("project", "provider_project",
+        "(ref:Payload) -> borrow:Payload") == "provider_project" and
+        functionItemAdapterSymbolState("projectPacket", "provider_projectPacket",
+        "(ref:Packet) -> borrow:Packet") == "provider_projectPacket")
     let offAdapter = functionItemAdapterSymbolState("provider::consume", "actual_consume",
         "(String) -> Int")
     requireModuleIdentity(offAdapter.contains("__seen_function_counts_"))

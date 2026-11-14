@@ -152,6 +152,13 @@ fun functionItemModeImpl(word: String, result: Bool) r: String {
     return "borrow"
 }
 
+// Shared access can forget exclusivity without changing storage or counts.
+// The reverse would invent an exclusive capability and is never a Copy
+// ownership conversion, even for a scalar result.
+fun functionItemResultWeakeningImpl(actual: String, expected: String) r: Bool {
+    return actual == expected or (actual == "ref" and expected == "borrow")
+}
+
 fun functionItemParameterLlvmImpl(type: String, mode: String) r: String {
     if moduleCopyParameterUsesInoutSlotImpl(mode, type) { return "ptr" }
     return mapFunctionParameterStorageTypeImpl(type, getGlobalStructNamesImpl(),
@@ -357,9 +364,13 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
     }
     let resultLlvm = mapTypeState(resultType)
     var resultKind = 0
-    if haveResult != wantResult { resultKind = functionItemCountKindState(resultType) }
+    let resultWeakening = functionItemResultWeakeningImpl(haveResult, wantResult)
+    if not resultWeakening { resultKind = functionItemCountKindState(resultType) }
     var result = "%adapter.result"
-    if haveResult != wantResult {
+    if not resultWeakening {
+        if wantResult == "ref" {
+            abort("error[E_FUNCTION_VALUE_ABI]: callback result cannot invent exclusive access")
+        }
         if (haveResult == "borrow" or haveResult == "ref") and wantResult == "own" {
             if ownershipTypeIsCopy(g_moduleFunctionBindingRegistry,
                 g_moduleFunctionOwner, resultType) != 1 {
