@@ -1,3 +1,4 @@
+import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
 import bootstrap.frontend.{run_frontend}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.borrow_checker.{BorrowCheck, bcTypeOf, bcDeclaredMethodResultIdentity, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan, bcBorrowSource}
@@ -9,6 +10,28 @@ import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet,
     conventionTableText, conventionTableLoad, conventionTableWord, functionResultHasBorrowedNullablePayload,
     ownershipNullableHeaderType, ownershipIsNullableConstructor, ownershipNativeNullableLookup, ownershipNativeNullableLookupIn, ownershipConsumingNullablePayload}
+
+fun declaredNullableMethodResultTypes() r: Bool {
+    let names = ["JsonValue"]
+    let methods = ["get,getAt,keyAt"]
+    let returns = ["JsonValue?|JsonValue?|String?"]
+    if getMethodReturnTypeImpl("JsonValue", "get", names, methods, returns) != "JsonValue?" or
+        getMethodReturnTypeImpl("JsonValue", "getAt", names, methods, returns) != "JsonValue?" or
+        getMethodReturnTypeImpl("JsonValue", "keyAt", names, methods, returns) != "String?" {
+        return false
+    }
+    // A user declaration with the same leaf owns its actual result, too.
+    let nominalReturns = ["Bool|Option<Int>|Fn() r: Int?"]
+    if getMethodReturnTypeImpl("JsonValue", "get", names, methods, nominalReturns) != "Bool" or
+        getMethodReturnTypeImpl("JsonValue", "getAt", names, methods, nominalReturns) != "Option<Int>" or
+        getMethodReturnTypeImpl("JsonValue", "keyAt", names, methods, nominalReturns) != "Fn() r: Int?" {
+        return false
+    }
+    let emptyNames = Array<String>()
+    let emptyMethods = Array<String>()
+    let emptyReturns = Array<String>()
+    return getMethodReturnTypeImpl("JsonValue", "get", emptyNames, emptyMethods, emptyReturns) == "JsonValue?"
+}
 
 fun importedGenericMethodResultTypes() r: Bool {
     conventionTableClear()
@@ -454,6 +477,7 @@ fun inferredNullableHeaderResultContract() r: Bool {
 }
 
 fun main() r: Int {
+    if not declaredNullableMethodResultTypes() { return 24 }
     if not inferredNullableHeaderResultContract() { return 18 }
     if not nullablePayloadRootsContract() { return 17 }
     if not deferredReturnedRootContract() { return 15 }

@@ -74,6 +74,10 @@ fun computeMethodReturnTypeUncachedImpl(structName: String, methodName: String,
     structNames: Array<String>, structMethodNames: Array<String>,
     structMethodRetTypes: Array<String>) r: String {
 
+    let declared = registeredMethodReturnTypeImpl(structName, methodName,
+        structNames, structMethodNames, structMethodRetTypes)
+    if declared != "" { return declared }
+
     // clone() of a value type or of an array of them returns the same type
     // (ergonomics E6; lowered by tryLowerCloneState).
     if methodName == "clone" {
@@ -214,7 +218,7 @@ fun computeMethodReturnTypeUncachedImpl(structName: String, methodName: String,
     if structName == "JsonValue" {
         if methodName == "emptyObject" or methodName == "emptyArray" { return "JsonValue" }
         if methodName == "number" or methodName == "string" or methodName == "object" or methodName == "array" or methodName == "bool" or methodName == "null" or methodName == "nullValue" or methodName == "numberFloat" or methodName == "fromBool" { return "JsonValue" }
-        if methodName == "get" or methodName == "getAt" { return "Option<JsonValue>" }
+        if methodName == "get" or methodName == "getAt" { return "JsonValue?" }
         if methodName == "getArray" { return "Array<JsonValue>" }
         if methodName == "keys" { return "Array<String>" }
         if methodName == "getString" or methodName == "stringify" or methodName == "toString" { return "String" }
@@ -406,6 +410,14 @@ fun computeMethodReturnTypeUncachedImpl(structName: String, methodName: String,
         if methodName == "diff" { return "Vec<Patch>" }
     }
 
+    return ""
+}
+
+// Actual declaration rows retain structural nullable and nominal identities.
+// Keep their lookup separate from bootstrap-only missing-metadata fallbacks.
+fun registeredMethodReturnTypeImpl(structName: String, methodName: String,
+    structNames: Array<String>, structMethodNames: Array<String>,
+    structMethodRetTypes: Array<String>) r: String {
     let idx = findStructIdx(structNames, structName)
     if idx < 0 {
         return ""  // Not found
