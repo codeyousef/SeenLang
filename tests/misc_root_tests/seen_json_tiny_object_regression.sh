@@ -150,21 +150,21 @@ done
 SRC="$ALIAS_SRC"
 ALIAS_BIN="$TARGET_DIR/json-alias-rejection"
 ALIAS_COMPILE_LOG="$TMP_DIR/alias.compile.log"
-ALIAS_RUN_LOG="$TMP_DIR/alias.run.log"
-compile_variant alias-rejection "" "$ALIAS_BIN" "$ALIAS_COMPILE_LOG"
+# The duplicated owner graph is now rejected at compile time by the ownership
+# rules, which is stronger than the runtime graph validation it used to reach.
 alias_status=0
-timeout --foreground --kill-after=5s 30s "$ALIAS_BIN" \
-    >"$ALIAS_RUN_LOG" 2>&1 || alias_status=$?
-if [ "$alias_status" -ne 134 ]; then
-
-    fail_with_log \
-        "FEL-507 corrupted alias graph did not abort with status 134 (status $alias_status)" \
-        "$ALIAS_RUN_LOG"
+timeout --foreground --kill-after=10s 600s \
+    bash "$ATTESTED_SEEN" "$COMPILER" compile "$SRC" "$ALIAS_BIN" --fast --no-cache \
+    >"$ALIAS_COMPILE_LOG" 2>&1 || alias_status=$?
+if [ "$alias_status" -eq 0 ] || [ -e "$ALIAS_BIN" ]; then
+    fail_with_log "FEL-507 duplicated JSON owner graph compiled" "$ALIAS_COMPILE_LOG"
 fi
-grep -Fq -- "JsonValue_destroy: duplicate or cyclic value" \
-    "$ALIAS_RUN_LOG" || fail_with_log \
-        "FEL-507 alias rejection lacked the stable ownership diagnostic" \
-        "$ALIAS_RUN_LOG"
-echo "EVIDENCE: FEL-507 duplicate/cyclic raw alias rejected before cleanup"
+for code in E_OWNERSHIP_USE_AFTER_MOVE E_BORROW_CONFLICT; do
+    grep -Fq -- "$code" "$ALIAS_COMPILE_LOG" || fail_with_log \
+        "FEL-507 alias rejection lacked $code" "$ALIAS_COMPILE_LOG"
+done
+grep -Fq -- "'child' is used after it was moved" "$ALIAS_COMPILE_LOG" || fail_with_log \
+    "FEL-507 alias rejection did not name the duplicated child owner" "$ALIAS_COMPILE_LOG"
+echo "EVIDENCE: FEL-507 duplicate/cyclic JSON owner graph rejected at compile time"
 
 echo "PASS: FEL-507 tiny JSON objects, nested values, errors, and lifetimes remain usable"
