@@ -28,6 +28,7 @@ import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, Bl
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
+extern "C" fun seen_string_release_owned(own value: String) r: Void
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
@@ -3543,7 +3544,11 @@ fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: StringBuilder {
 fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
     entryOutput: StringBuilder, body: StringBuilder) r: Void {
     emitDropStringFunctionSlots(entryOutput)
-    entryOutput.append(body.toString())
+    let contents = body.toString()
+    entryOutput.append(contents)
+    // append copies the bytes; flatten owns an independent buffer even when
+    // this compiler module has automatic cleanup disabled during migration.
+    unsafe { seen_string_release_owned(contents) }
     syncLoweringState(ctx)
     getSharedCodegenState().output = entryOutput
     writeBackLoweringState(ctx)
