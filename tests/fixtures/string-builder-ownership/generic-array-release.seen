@@ -1,4 +1,5 @@
 import core.result.{Result}
+import core.option.{Some, None, ownershipTake}
 extern "C" fun seen_memory_used_bytes() r: Int64
 // A nonempty physical aggregate registry must not make an erased element
 // look like an empty-named Data type during Result's descriptor-only release.
@@ -16,9 +17,41 @@ class GenericArrayOwner<T> {
         this.free()
     }
 }
+// The outer Source class is regional, but this nullable field header was
+// allocated before entering the region. Explicit storage release must defer
+// BOTH header mutation and outside-heap reclamation until region teardown.
+fun releaseRegionalOptionRound() r: Void {
+    var heapNullable: Bool? = true
+    region optionStorage {
+        let regional = Some<Bool?>(ownershipTake(heapNullable))
+        let alias = regional
+        regional.free()
+        if not alias.isSome() { abort("regional Source Option tag cleared early") }
+        if not alias.unwrap().unwrap() { abort("regional outside inner storage released early") }
+        let empty = None<Bool>()
+        let emptyAlias = empty
+        empty.free()
+        if not emptyAlias.isNone() { abort("regional Source None changed") }
+        let record = Some<ReleaseMarker>(ReleaseMarker{value: 37})
+        let recordAlias = record
+        record.free()
+        if recordAlias.unwrap().value != 37 { abort("regional Source Data storage released early") }
+    }
+    if heapNullable != null { abort("outside nullable ownership was not transferred") }
+}
 fun releaseArrayRound() r: Void {
+    releaseRegionalOptionRound()
     let marker = ReleaseMarker{value: 19}
     if marker.value != 19 { abort("release marker lost its physical layout") }
+    let boxedFlag = Some<Bool>(true)
+    if not boxedFlag.unwrap() { abort("Source Option scalar query changed") }
+    boxedFlag.free()
+    let emptyFlag = None<Bool>()
+    if not emptyFlag.isNone() { abort("Source Option None changed") }
+    emptyFlag.free()
+    let boxedRecord = Some<ReleaseMarker>(ReleaseMarker{value: 29})
+    if boxedRecord.unwrap().value != 29 { abort("Source Option Data query changed") }
+    boxedRecord.free()
     let values = Array<Int>()
     values.push(7)
     if values[0] != 7 { abort("generic Array storage changed its element") }

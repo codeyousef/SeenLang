@@ -5,13 +5,15 @@ import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArr
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState, dropOwnsInlineDataState}
-import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType}
+import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType, dropGlueActive}
+import codegen.ir_codegen_feature_state.{appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
 import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMutatorFreeTypeImpl, planArrayMutatorFreeEmitImpl, planArrayMutatorPushPointerImpl, planArrayMutatorFallbackPointerImpl, resolveArrayMutatorVariableNameImpl, resolveArrayPushElementTypeImpl, shouldLoadLocalArrayMutatorPointerImpl, shouldResolveChainedArrayMutatorReceiverImpl, shouldUseImplicitThisArrayMutatorPointerImpl}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
-import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
+import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl, moduleSourceOptionPayloadImpl}
+import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
@@ -23,6 +25,8 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{findStructReg}
+
+extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 
 fun emitArrayFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
     arrayPtrReg: String) r: String {
@@ -523,6 +527,76 @@ fun shouldResolveArrayFreeMutatorPointerStateImpl(freeReceiverType: String,
     return freeEmitPlan.shouldResolvePointerFromLiteral
 }
 
+// Mixed graphs still require explicit storage cleanup. A Source Option owns
+// its declared outer class and its nullable field header; it is never a raw
+// 24-byte Option allocation. Payload owners keep the existing manual-cleanup
+// contract until their graph has automatic drop enabled.
+fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
+    regBox: Array<Int>, word: String, payloadType: String) r: Void {
+    let suffix = regBox[0].toString()
+    let release = "source.option.storage.release." + suffix
+    let done = "source.option.storage.done." + suffix
+    let empty = getNextRegFn(regBox)
+    output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
+    output.append("  br i1 " + empty + ", label %" + done + ", label %" + release + "\n" + release + ":\n")
+    let outer = getNextRegFn(regBox)
+    output.append("  " + outer + " = inttoptr i64 " + word + " to ptr\n")
+    let slot = getNextRegFn(regBox)
+    output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
+    let inner = getNextRegFn(regBox)
+    output.append("  " + inner + " = load i64, ptr " + slot + "\n")
+    output.append("  store i64 0, ptr " + slot + "\n  store i1 false, ptr " + outer + "\n")
+    var physicalPayload = payloadType
+    if physicalPayload.endsWith("?") {
+        physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+    }
+    if not isLinkTypeName(physicalPayload) {
+        if isDataTypeState(physicalPayload) {
+            emitOptionAggregateDropImpl(output, regBox, inner,
+                getDataTypeSizeState(physicalPayload), physicalPayload,
+                mapTypeState(physicalPayload))
+        }
+        emitIndexedClassFreeMutationImpl(output, regBox, inner, 24)
+    }
+    emitTypedInlineStorageFreeImpl(output, regBox, "{ i1, i64 }", outer, 16)
+    output.append("  br label %" + done + "\n" + done + ":\n")
+}
+
+// Defer the complete storage operation, including clearing the headers, to
+// the actual outer allocation's region. The callback is deliberately the
+// non-deferring body: region finalizers invoke it while that region is live.
+fun emitManualSourceOptionStorageFreeImpl(output: StringBuilder,
+    regBox: Array<Int>, word: String, payloadType: String) r: Void {
+    let callback = "__seen_source_option_storage_" +
+        getFeatureGeneratedDefinitionsLengthImpl().toString()
+    let definition = StringBuilder.new()
+    let callbackRegs = Array<Int>()
+    callbackRegs.push(0)
+    definition.append("define internal void @" + callback + "(i64 %owner) {\nentry:\n")
+    emitManualSourceOptionStorageFreeBodyImpl(definition, callbackRegs,
+        "%owner", payloadType)
+    definition.append("  ret void\n}\n")
+    appendFeatureGeneratedDefinitionImpl(definition.toString())
+    callbackRegs.free()
+    unsafe { seen_sb_free_owned(definition) }
+
+    let suffix = regBox[0].toString()
+    let check = "source.option.defer.check." + suffix
+    let release = "source.option.defer.release." + suffix
+    let done = "source.option.defer.done." + suffix
+    let empty = getNextRegFn(regBox)
+    output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
+    output.append("  br i1 " + empty + ", label %" + done + ", label %" + check + "\n" + check + ":\n")
+    let outer = getNextRegFn(regBox)
+    output.append("  " + outer + " = inttoptr i64 " + word + " to ptr\n")
+    let deferred = getNextRegFn(regBox)
+    output.append("  " + deferred + " = call i1 @seen_region_defer_drop(ptr " +
+        outer + ", ptr @" + callback + ")\n")
+    output.append("  br i1 " + deferred + ", label %" + done + ", label %" + release + "\n" + release + ":\n")
+    output.append("  call void @" + callback + "(i64 " + word + ")\n")
+    output.append("  br label %" + done + "\n" + done + ":\n")
+}
+
 fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
     regBox: Array<Int>, freeReceiverType: String, literalValue: String,
     variableName: String, freePtrReg: String, varNames: Array<String>,
@@ -547,8 +621,23 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         return ""
     }
 
+    let sourcePayload = moduleSourceOptionPayloadImpl(freeReceiverType)
+    if not dropGlueActive() and sourcePayload != "" {
+        let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
+        let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
+        var word = freePtrReg
+        if index >= 0 {
+            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+        }
+        if word != "" {
+            emitManualSourceOptionStorageFreeImpl(output, regBox, word, sourcePayload)
+            return "0"
+        }
+        return ""
+    }
+
     let optionPayload = optionStoreInnerTypeCoreImpl(freeReceiverType)
-    if optionPayload != "" and isDataTypeState(optionPayload) {
+    if freeReceiverType.endsWith("?") and optionPayload != "" and isDataTypeState(optionPayload) {
         let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg
