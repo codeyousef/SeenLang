@@ -21,17 +21,19 @@ class X86DotBackend {
     }
     fun floatBlock(variant: Int, a: UInt64, b: UInt64, count: UInt64,
         operation: DotOperation) r: Float32 {
+        // The dot driver passes addresses inside its validated, live buffers;
+        // only the casts back to typed pointers need an unsafe context.
         if operation == DotOperation.Float32 {
-            if variant == 2 { return dotF32Avx512(a as *Float32, b as *Float32, count) }
-            if variant == 1 { return dotF32Avx2(a as *Float32, b as *Float32, count) }
-            return dotF32Scalar(a as *Float32, b as *Float32, count)
+            if variant == 2 { unsafe { return dotF32Avx512(a as *Float32, b as *Float32, count) } }
+            if variant == 1 { unsafe { return dotF32Avx2(a as *Float32, b as *Float32, count) } }
+            unsafe { return dotF32Scalar(a as *Float32, b as *Float32, count) }
         }
-        if variant == 4 { return dotBf16Native(a as *UInt16, b as *UInt16, count) }
-        return dotBf16Scalar(a as *UInt16, b as *UInt16, count)
+        if variant == 4 { unsafe { return dotBf16Native(a as *UInt16, b as *UInt16, count) } }
+        unsafe { return dotBf16Scalar(a as *UInt16, b as *UInt16, count) }
     }
     fun integerBlock(variant: Int, a: UInt64, b: UInt64, count: UInt64) r: Int64 {
-        if variant == 3 { return dotU8S8Vnni(a as *UInt8, b as *Int8, count) }
-        return dotU8S8Scalar(a as *UInt8, b as *Int8, count)
+        if variant == 3 { unsafe { return dotU8S8Vnni(a as *UInt8, b as *Int8, count) } }
+        unsafe { return dotU8S8Scalar(a as *UInt8, b as *Int8, count) }
     }
 }
 fun executeX86Dot(borrow left: OwnedBuffer<UInt8>, leftOffset: UInt64,
