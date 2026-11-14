@@ -21,32 +21,40 @@ class AsyncProcessExit {
 @move
 class AsyncProcess {
     var pid: Int64
-    var descriptor: OwnedHandle
-    var input: OwnedHandle
-    var output: OwnedHandle
-    var error: OwnedHandle
-    var leases: AsyncIoLeaseCounter
-    var childQuota: AsyncIoLease
+    var descriptor: Option<OwnedHandle>
+    var input: Option<OwnedHandle>
+    var output: Option<OwnedHandle>
+    var error: Option<OwnedHandle>
+    var leases: Option<AsyncIoLeaseCounter>
+    var childQuota: Option<AsyncIoLease>
     var maxTransferBytes: UInt64
     var reaped: Bool
     var exitCode: Int
     var exitSignal: Int
+    var disposed: Bool
 
     fun notificationLease() r: Result<AsyncIoLease, AsyncError> {
-        if not this.descriptor.valid {
+        if this.descriptor.isNone() or not this.descriptor.unwrap().valid {
             return Err<AsyncIoLease, AsyncError>(executorFailure(1 as Int32, "process.notification", 0 as UInt64))
         }
-        return this.leases.acquire(this.descriptor.native as UInt64)
+        return this.leases.unwrap().acquire(this.descriptor.unwrap().native as UInt64)
     }
     // 0=stdin, 1=stdout, 2=stderr. Success moves just that pipe endpoint.
     fun takeStream(which: Int) r: Result<AsyncFdStream, AsyncError> {
         if which < 0 or which > 2 {
             return Err<AsyncFdStream, AsyncError>(executorFailure(1 as Int32, "process.stream", 0 as UInt64))
         }
-        var native = this.input.native
-        var valid = this.input.valid
-        if which == 1 { native = this.output.native; valid = this.output.valid }
-        if which == 2 { native = this.error.native; valid = this.error.valid }
+        var native = -1 as Int64
+        var valid = false
+        if which == 0 and this.input.isSome() {
+            native = this.input.unwrap().native; valid = this.input.unwrap().valid
+        }
+        if which == 1 and this.output.isSome() {
+            native = this.output.unwrap().native; valid = this.output.unwrap().valid
+        }
+        if which == 2 and this.error.isSome() {
+            native = this.error.unwrap().native; valid = this.error.unwrap().valid
+        }
         if not valid or this.maxTransferBytes == (0 as UInt64) or
             this.maxTransferBytes > (16777216 as UInt64) {
             return Err<AsyncFdStream, AsyncError>(executorFailure(1 as Int32,
@@ -57,24 +65,27 @@ class AsyncProcess {
             return Err<AsyncFdStream, AsyncError>(asyncStreamFailure(status,
                 "stream.take", 0 as UInt64))
         }
-        // Validation leaves every endpoint available on failure. Replacement
-        // transfers exactly the selected owner and leaves a valid empty slot.
-        let empty = OwnedHandle{native: -1 as Int64, valid: false, owned: false}
+        // Validation leaves every endpoint available on failure. Taking the
+        // nullable slot transfers one endpoint and leaves an empty owner slot.
         if which == 0 {
             return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
-                descriptor: replace(this.input, empty), maxTransferBytes: this.maxTransferBytes,
+                descriptor: take(this.input).intoSome(), maxTransferBytes: this.maxTransferBytes,
                 readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
         }
         if which == 1 {
             return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
-                descriptor: replace(this.output, empty), maxTransferBytes: this.maxTransferBytes,
+                descriptor: take(this.output).intoSome(), maxTransferBytes: this.maxTransferBytes,
                 readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
         }
         return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{
-            descriptor: replace(this.error, empty), maxTransferBytes: this.maxTransferBytes,
+            descriptor: take(this.error).intoSome(), maxTransferBytes: this.maxTransferBytes,
             readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
     }
     fun pollExit() r: Result<Option<AsyncProcessExit>, AsyncError> { unsafe {
+        if this.disposed {
+            return Err<Option<AsyncProcessExit>, AsyncError>(executorFailure(
+                1 as Int32, "process.wait", 0 as UInt64))
+        }
         if not this.reaped {
             var done = 0 as Int32; var code = 0 as Int32; var signal = 0 as Int32
             let status = seen_async_process_wait(this.pid, 0 as Int32, &done, &code, &signal)
@@ -91,50 +102,128 @@ class AsyncProcess {
     } }
     fun cancel() r: Result<Bool, AsyncError> {
         if this.reaped { return Ok<Bool, AsyncError>(true) }
-        let status = seen_async_process_signal(this.descriptor.native, 9 as Int32)
+        if this.descriptor.isNone() {
+            return Err<Bool, AsyncError>(executorFailure(1 as Int32, "process.cancel", 0 as UInt64))
+        }
+        let status = seen_async_process_signal(this.descriptor.unwrap().native, 9 as Int32)
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "process.cancel", 0 as UInt64))
         }
         return Ok<Bool, AsyncError>(true)
     }
+    // Explicit notification closure preserves the process owner and any
+    // outstanding notification-lease precondition for later final release.
+    fun closeNotification() r: Result<Bool, AsyncError> {
+        let pending = take(this.descriptor)
+        if pending.isNone() { pending.free(); return Ok<Bool, AsyncError>(true) }
+        let handle = pending.intoSome()
+        let closed = handle.close()
+        if closed.isErr() {
+            this.descriptor = Some<OwnedHandle>(handle)
+            closed.intoErr().free()
+            return Err<Bool, AsyncError>(executorFailure(3 as Int32,
+                "process.close.pidfd", 0 as UInt64))
+        }
+        closed.releaseContainer(); handle.free()
+        return Ok<Bool, AsyncError>(true)
+    }
+
+    // Automatic destruction may terminate its exclusive child. Explicit
+    // release performs its live-child rejection before calling this helper.
+    // A failed close restores the actual endpoint owner for retry.
+    fun cleanup() r: Int32 {
+        if this.disposed { return 0 as Int32 }
+        if this.leases.isSome() {
+            let idle = this.leases.unwrap().idleStatus()
+            if idle != (0 as Int32) { return idle }
+        }
+        if not this.reaped {
+            processKillAndReap(this.pid)
+            this.reaped = true
+        }
+        let pendingInput = take(this.input)
+        if pendingInput.isSome() {
+            let handle = pendingInput.intoSome()
+            let closed = handle.close()
+            if closed.isErr() {
+                this.input = Some<OwnedHandle>(handle)
+                closed.intoErr().free()
+                return (-1 as Int32)
+            }
+            closed.releaseContainer(); handle.free()
+        } else { pendingInput.free() }
+        let pendingOutput = take(this.output)
+        if pendingOutput.isSome() {
+            let handle = pendingOutput.intoSome()
+            let closed = handle.close()
+            if closed.isErr() {
+                this.output = Some<OwnedHandle>(handle)
+                closed.intoErr().free()
+                return (-2 as Int32)
+            }
+            closed.releaseContainer(); handle.free()
+        } else { pendingOutput.free() }
+        let pendingError = take(this.error)
+        if pendingError.isSome() {
+            let handle = pendingError.intoSome()
+            let closed = handle.close()
+            if closed.isErr() {
+                this.error = Some<OwnedHandle>(handle)
+                closed.intoErr().free()
+                return (-3 as Int32)
+            }
+            closed.releaseContainer(); handle.free()
+        } else { pendingError.free() }
+        let pendingDescriptor = take(this.descriptor)
+        if pendingDescriptor.isSome() {
+            let handle = pendingDescriptor.intoSome()
+            let closed = handle.close()
+            if closed.isErr() {
+                this.descriptor = Some<OwnedHandle>(handle)
+                closed.intoErr().free()
+                return (-4 as Int32)
+            }
+            closed.releaseContainer(); handle.free()
+        } else { pendingDescriptor.free() }
+        let pendingLeases = take(this.leases)
+        if pendingLeases.isSome() {
+            let leases = pendingLeases.intoSome()
+            let status = leases.close()
+            if status != (0 as Int32) {
+                this.leases = Some<AsyncIoLeaseCounter>(leases)
+                return status
+            }
+            leases.free()
+        } else { pendingLeases.free() }
+        let pendingQuota = take(this.childQuota)
+        if pendingQuota.isSome() { pendingQuota.intoSome().release() }
+        else { pendingQuota.free() }
+        this.disposed = true
+        return 0 as Int32
+    }
     fun release() r: Result<Bool, AsyncError> {
-        let idle = this.leases.idleStatus()
-        if not this.reaped or idle != (0 as Int32) {
+        if not this.reaped or
+            (this.leases.isSome() and this.leases.unwrap().idleStatus() != (0 as Int32)) {
             return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.release", 0 as UInt64))
         }
-        let input = this.input.close()
-        if input.isErr() {
-            input.intoErr().free()
-            return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.close.stdin", 0 as UInt64))
-        }
-        input.releaseContainer()
-        let output = this.output.close()
-        if output.isErr() {
-            output.intoErr().free()
-            return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.close.stdout", 0 as UInt64))
-        }
-        output.releaseContainer()
-        let error = this.error.close()
-        if error.isErr() {
-            error.intoErr().free()
-            return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.close.stderr", 0 as UInt64))
-        }
-        error.releaseContainer()
-        let descriptor = this.descriptor.close()
-        if descriptor.isErr() {
-            descriptor.intoErr().free()
-            return Err<Bool, AsyncError>(executorFailure(3 as Int32, "process.close.pidfd", 0 as UInt64))
-        }
-        descriptor.releaseContainer()
-        let status = this.leases.close()
+        let status = this.cleanup()
         if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "process.release", 0 as UInt64))
+            var operation = "process.release"
+            var mapped = status
+            if status < (0 as Int32) { mapped = 3 as Int32 }
+            if status == (-1 as Int32) { operation = "process.close.stdin" }
+            if status == (-2 as Int32) { operation = "process.close.stdout" }
+            if status == (-3 as Int32) { operation = "process.close.stderr" }
+            if status == (-4 as Int32) { operation = "process.close.pidfd" }
+            return Err<Bool, AsyncError>(executorFailure(mapped, operation, 0 as UInt64))
         }
-        this.leases.free()
-        this.childQuota.close()
-        this.childQuota.free()
-        this.input.free(); this.output.free(); this.error.free(); this.descriptor.free(); this.free()
+        this.free()
         return Ok<Bool, AsyncError>(true)
+    }
+    fun drop() r: Void {
+        if this.cleanup() != (0 as Int32) {
+            abort("process destructor could not retire its child resources")
+        }
     }
 }
 
@@ -198,6 +287,7 @@ class ProcessSpawnJob {
     var childQuota: Option<AsyncIoLease>
     var leases: Option<AsyncIoLeaseCounter>
     var process: Option<AsyncProcess>
+    var disposed: Bool
 
     static fun create(program: String, arguments: Array<String>, environment: Array<String>,
         maxTransferBytes: UInt64, childQuota: AsyncIoLease) r: Result<ProcessSpawnJob, AsyncError> {
@@ -238,10 +328,10 @@ class ProcessSpawnJob {
         let leases = created.intoOk()
         return Ok<ProcessSpawnJob, AsyncError>(ProcessSpawnJob{arguments: Some<OwnedCStringVector>(argv), environment: Some<OwnedCStringVector>(envp),
             maxTransferBytes: maxTransferBytes, childQuota: Some<AsyncIoLease>(childQuota),
-            leases: Some<AsyncIoLeaseCounter>(leases), process: None<AsyncProcess>()})
+            leases: Some<AsyncIoLeaseCounter>(leases), process: None<AsyncProcess>(), disposed: false})
     }
     fun run(context: ExecutorTaskContext) r: Bool { unsafe {
-        if context.isCancelled() or this.process.isSome() or this.leases.isNone() or this.childQuota.isNone() { return false }
+        if this.disposed or context.isCancelled() or this.process.isSome() or this.leases.isNone() or this.childQuota.isNone() { return false }
         let construction = ProcessConstruction{handles: Array<Option<OwnedHandle>>()}
         var status = construction.pipe(1 as Int32)
         if status == (0 as Int32) { status = construction.pipe(0 as Int32) }
@@ -271,11 +361,15 @@ class ProcessSpawnJob {
         let leases = pendingLeases.intoSome()
         let pendingQuota = replace(this.childQuota, None<AsyncIoLease>())
         let quota = pendingQuota.intoSome()
-        let process = AsyncProcess{pid: pid, descriptor: OwnedHandle{native: pidfd, valid: true, owned: true},
-            input: construction.take(1), output: construction.take(2), error: construction.take(4),
-            leases: leases, childQuota: quota, maxTransferBytes: this.maxTransferBytes, reaped: false, exitCode: 0, exitSignal: 0}
+        let process = AsyncProcess{pid: pid,
+            descriptor: Some<OwnedHandle>(OwnedHandle{native: pidfd, valid: true, owned: true}),
+            input: Some<OwnedHandle>(construction.take(1)), output: Some<OwnedHandle>(construction.take(2)),
+            error: Some<OwnedHandle>(construction.take(4)), leases: Some<AsyncIoLeaseCounter>(leases),
+            childQuota: Some<AsyncIoLease>(quota), maxTransferBytes: this.maxTransferBytes,
+            reaped: false, exitCode: 0, exitSignal: 0, disposed: false}
         construction.release()
-        this.process.free(); this.process = Some<AsyncProcess>(process)
+        let emptyProcess = replace(this.process, Some<AsyncProcess>(process))
+        emptyProcess.free()
         return true
     } }
     fun takeProcess() r: Result<AsyncProcess, AsyncError> {
@@ -285,31 +379,35 @@ class ProcessSpawnJob {
         let pending = replace(this.process, None<AsyncProcess>())
         return Ok<AsyncProcess, AsyncError>(pending.intoSome())
     }
-    fun release() r: Bool {
-        if this.process.isSome() {
-            let pending = replace(this.process, None<AsyncProcess>())
-            let process = pending.intoSome()
-            if not process.reaped { processKillAndReap(process.pid); process.reaped = true }
-            let released = process.release()
-            if released.isErr() { abort("unclaimed process owner could not be released") }
-            released.releaseContainer()
-        }
-        this.process.free()
-        if this.leases.isSome() {
-            let pending = replace(this.leases, None<AsyncIoLeaseCounter>())
-            if pending.intoSome().release() != (0 as Int32) { abort("unclaimed process lease could not be released") }
-        }
-        this.leases.free()
-        if this.childQuota.isSome() {
-            let pending = replace(this.childQuota, None<AsyncIoLease>())
-            pending.intoSome().release()
-        }
-        this.childQuota.free()
-        take(this.arguments).intoSome().release()
-        take(this.environment).intoSome().release()
-        this.free()
-        return true
+    fun cleanup() r: Void {
+        if this.disposed { return }
+        this.disposed = true
+        let pendingProcess = take(this.process)
+        if pendingProcess.isSome() {
+            let process = pendingProcess.intoSome()
+            if process.cleanup() != (0 as Int32) { abort("unclaimed process cleanup failed") }
+            process.free()
+        } else { pendingProcess.free() }
+        let pendingLeases = take(this.leases)
+        if pendingLeases.isSome() {
+            if pendingLeases.intoSome().release() != (0 as Int32) {
+                abort("unclaimed process lease could not be released")
+            }
+        } else { pendingLeases.free() }
+        let pendingQuota = take(this.childQuota)
+        if pendingQuota.isSome() { pendingQuota.intoSome().release() }
+        else { pendingQuota.free() }
+        let arguments = take(this.arguments)
+        if arguments.isSome() { arguments.intoSome().release() }
+        else { arguments.free() }
+        let environment = take(this.environment)
+        if environment.isSome() { environment.intoSome().release() }
+        else { environment.free() }
     }
+    fun release() r: Bool {
+        this.cleanup(); this.free(); return true
+    }
+    fun drop() r: Void { this.cleanup() }
 }
 
 fun spawnAsyncProcess(pool: TypedWorkerPool<ProcessSpawnJob>, job: ProcessSpawnJob,

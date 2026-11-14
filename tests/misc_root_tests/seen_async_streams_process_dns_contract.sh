@@ -52,13 +52,13 @@ for profile in fast release; do
     compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002e.seen"
     compile_case "$profile" arguments "$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"
     compile_case "$profile" dns-fuzz "$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"
-    for source in dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup; do
+    for source in dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup process_scope_cleanup; do
         compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
     done
 done
 
 STREAMS_COMPILE_FLAGS=(--coverage)
-for name in lifecycle arguments dns-fuzz dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup; do
+for name in lifecycle arguments dns-fuzz dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup process_scope_cleanup; do
     source="$ROOT_DIR/seen_std/tests/async/$name.seen"
     if [ "$name" = lifecycle ]; then source="$ROOT_DIR/seen_std/tests/async/async-002e.seen"; fi
     if [ "$name" = arguments ]; then source="$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"; fi
@@ -77,6 +77,7 @@ seen_verify_source_coverage "$TMP_DIR/streams" \
     --fixture "$TMP_DIR/coverage-processes_adverse-fast" "$TMP_DIR/processes_adverse.profraw" \
     --fixture "$TMP_DIR/coverage-process_validation_corpus-fast" "$TMP_DIR/process_validation_corpus.profraw" \
     --fixture "$TMP_DIR/coverage-spawner_scope_cleanup-fast" "$TMP_DIR/spawner_scope_cleanup.profraw" \
+    --fixture "$TMP_DIR/coverage-process_scope_cleanup-fast" "$TMP_DIR/process_scope_cleanup.profraw" \
     --source seen_std/src/async/streams.seen \
     --source seen_std/src/async/processes.seen \
     --source seen_std/src/async/process_arguments.seen \
