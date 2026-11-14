@@ -124,7 +124,7 @@ static int64_t worker_entry(int64_t payload) {
     assert(pthread_join(other, NULL) == 0);
     assert(seen_executor_context_operation((int64_t)(uintptr_t)&context) ==
         (int64_t)(uintptr_t)&operation);
-    assert(seen_executor_context_job((int64_t)(uintptr_t)&wrapper, bound,
+    assert(seen_executor_context_ticket((int64_t)(uintptr_t)&wrapper, bound,
         payload) == (int64_t)(uintptr_t)&job);
     assert(seen_executor_context_enter((int64_t)(uintptr_t)&wrapper, bound,
         payload, (int64_t)(uintptr_t)&nested, (int64_t)(uintptr_t)&job,

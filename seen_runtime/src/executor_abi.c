@@ -743,7 +743,7 @@ int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
 /* Source helpDepth is validated <=64, with the initial depth-zero frame. */
 #define SEEN_EXECUTOR_CONTEXT_DEPTH 65U
 typedef struct SeenExecutorContextFrame {
-    int64_t wrapper, payload, context, operation, job, slot, id, depth;
+    int64_t wrapper, payload, context, operation, ticket, slot, id, depth;
     int64_t previous_task;
     uint64_t bound;
 } SeenExecutorContextFrame;
@@ -751,9 +751,9 @@ static _Thread_local SeenExecutorContextFrame
     seen_executor_contexts[SEEN_EXECUTOR_CONTEXT_DEPTH];
 static _Thread_local uint32_t seen_executor_context_depth;
 int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
-    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t payload, int64_t context, int64_t operation, int64_t ticket,
     int64_t slot, int64_t id, int64_t depth) {
-    if (!context || !operation || !job || slot < 0 || id <= 0 || depth < 0 ||
+    if (!context || !operation || !ticket || slot < 0 || id <= 0 || depth < 0 ||
         depth >= SEEN_EXECUTOR_CONTEXT_DEPTH ||
         seen_executor_context_depth == SEEN_EXECUTOR_CONTEXT_DEPTH ||
         seen_executor_owner != (uint64_t)payload) return SEEN_SYNC_INVALID;
@@ -768,7 +768,7 @@ int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
     SeenExecutorContextFrame *frame =
         &seen_executor_contexts[seen_executor_context_depth++];
     *frame = (SeenExecutorContextFrame){wrapper, payload, context, operation,
-        job, slot, id, depth, seen_executor_task, bound};
+        ticket, slot, id, depth, seen_executor_task, bound};
     seen_executor_task = (slot + 1) * 128 + depth;
     return SEEN_SYNC_OK;
 }
@@ -797,7 +797,7 @@ int64_t seen_executor_context_operation(int64_t context) {
     if (frame->context != context) abort();
     return frame->operation;
 }
-int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+int64_t seen_executor_context_ticket(int64_t wrapper, uint64_t bound,
     int64_t payload) {
     if (!seen_executor_context_depth) abort();
     SeenExecutorContextFrame *frame =
@@ -806,7 +806,7 @@ int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
         frame->payload != payload) abort();
     if (seen_executor_core_validate_bound(bound, wrapper, payload) != SEEN_SYNC_OK)
         abort();
-    return frame->job;
+    return frame->ticket;
 }
 uint64_t seen_executor_live_core_leases(void) {
     return atomic_load_explicit(&seen_executor_core_lease_count,
@@ -1077,10 +1077,10 @@ int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
     uint64_t *out_bound) { (void)wrapper; (void)payload; (void)out_bound;
     return SEEN_SYNC_UNSUPPORTED; }
 int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
-    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t payload, int64_t context, int64_t operation, int64_t ticket,
     int64_t slot, int64_t id, int64_t depth) {
     (void)wrapper; (void)bound; (void)payload; (void)context; (void)operation;
-    (void)job; (void)slot; (void)id; (void)depth; return SEEN_SYNC_UNSUPPORTED;
+    (void)ticket; (void)slot; (void)id; (void)depth; return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_context_leave(int64_t context) {
     (void)context; return SEEN_SYNC_UNSUPPORTED;
@@ -1090,7 +1090,7 @@ int32_t seen_executor_context_current(int64_t context, int64_t payload,
     (void)context; (void)payload; (void)slot; (void)id; (void)depth; return 0;
 }
 int64_t seen_executor_context_operation(int64_t context) { (void)context; abort(); }
-int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+int64_t seen_executor_context_ticket(int64_t wrapper, uint64_t bound,
     int64_t payload) { (void)wrapper; (void)bound; (void)payload; abort(); }
 uint64_t seen_executor_live_core_leases(void) { return 0; }
 uint64_t seen_executor_current_owner(void) { return 0; }

@@ -77,16 +77,16 @@ int32_t seen_executor_thread_create_bound(int64_t entry, int64_t wrapper,
 int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
     uint64_t *out_bound);
 /* Short callback capability. Only the exact active context may read the
- * operation; only the original execution lease may borrow the running job.
+ * operation; only the original execution lease may borrow the running ticket.
  * Nested helping preserves/restores the complete previous context. */
 int32_t seen_executor_context_enter(int64_t wrapper, uint64_t bound,
-    int64_t payload, int64_t context, int64_t operation, int64_t job,
+    int64_t payload, int64_t context, int64_t operation, int64_t ticket,
     int64_t slot, int64_t id, int64_t depth);
 int32_t seen_executor_context_leave(int64_t context);
 int32_t seen_executor_context_current(int64_t context, int64_t payload,
     int64_t slot, int64_t id, int64_t depth);
 int64_t seen_executor_context_operation(int64_t context);
-int64_t seen_executor_context_job(int64_t wrapper, uint64_t bound,
+int64_t seen_executor_context_ticket(int64_t wrapper, uint64_t bound,
     int64_t payload);
 uint64_t seen_executor_live_core_leases(void);
 #ifdef SEEN_EXECUTOR_LEASE_TEST_METRICS
