@@ -149,14 +149,15 @@ class Fixture {
         }
         must(this.started.close()); this.started.free()
         must(this.releases.close()); this.releases.free()
-        must(this.pool.release())
+        must(this.pool.release()); this.pool.free()
         this.free()
     }
 }
 
 fun releaseJobs(values: Array<SyncProbe>) r: Void {
-    var i = 0
-    while i < values.length() { values[i].release(); i = i + 1 }
+    var left = 0; var right = values.length() - 1
+    while left < right { values.swap(left, right); left = left + 1; right = right - 1 }
+    while values.length() > 0 { values.pop().release() }
     values.free()
 }
 
@@ -166,7 +167,7 @@ fun storageLifecycleWarmup() r: Void { unsafe {
     let ctx = context()
     let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
     let executor = must(MultithreadExecutor<SyncProbe>.create(cfg)); cfg.free()
-    let first = must(TaskGroup<SyncProbe>.create(executor.core.unwrap(), 2, ctx)); must(first.release())
+    let first = must(TaskGroup<SyncProbe>.create(executor.core.unwrap(), 2, ctx)); must(first.release()); first.free()
     let memory = seen_memory_used_bytes()
     let links = seen_link_live_count()
     var round = 0
@@ -176,13 +177,15 @@ fun storageLifecycleWarmup() r: Void { unsafe {
         if not observer.isAlive() or seen_link_live_count() != links + 1 {
             abort("storage construction lost its real Link owners")
         }
-        must(owner.release())
+        must(owner.release()); must(owner.release())
+        if not owner.closed or not owner.disposed { abort("successful release left live coordinator resources") }
+        owner.free()
         if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
             abort("repeated storage cleanup leaked or retained a Link owner")
         }
         round = round + 1
     }
-    must(executor.release()); executorReleaseContext(ctx)
+    must(executor.release()); executor.free(); executorReleaseContext(ctx)
 } }
 
 fun main() r: Int { unsafe {
@@ -201,13 +204,13 @@ fun main() r: Int { unsafe {
         must(spawnSyncProbe(tasks,happy.job(1, 42), ctx))
         let values = mustJobs(tasks.barrier(ctx))
         if values.length() != 2 or values[0].result != 42 { return 1 }
-        releaseJobs(values); must(tasks.release())
+        releaseJobs(values); must(tasks.release()); tasks.free()
         round = round + 1
     }
     let phaseTasks = must(TaskGroup<SyncProbe>.create(happy.pool.core.unwrap(), 2, ctx))
     must(spawnSyncProbe(phaseTasks,happy.job(3, 0), ctx))
     must(spawnSyncProbe(phaseTasks,happy.job(3, 1), ctx))
-    releaseJobs(mustJobs(phaseTasks.barrier(ctx))); must(phaseTasks.release())
+    releaseJobs(mustJobs(phaseTasks.barrier(ctx))); must(phaseTasks.release()); phaseTasks.free()
     must(happy.group.wait(ctx))
     if must(happy.reduction.finish(ctx)) != 11 { return 2 }
     if not errorIs(happy.reduction.submit(0, 9, ctx), "async.invalid") { return 3 }
@@ -223,7 +226,7 @@ fun main() r: Int { unsafe {
     if result.isOkay() { return 5 }
     let error = result.unwrapErr(); result.releaseContainer()
     if error.code != "async.unavailable" or error.progress != (1 as UInt64) { return 6 }
-    error.free(); must(failed.release())
+    error.free(); must(failed.release()); failed.free()
     partial.release(ctx, 2 as Int64)
     println("PASS: ASYNC-002B_partial")
 
@@ -248,7 +251,7 @@ fun main() r: Int { unsafe {
     if must(cancel.started.load(MemoryOrder.SeqCst)) == (0 as Int64) { return 14 }
     cancelled.cancel()
     if not errorIs(cancelled.barrier(ctx), "async.cancelled") { return 11 }
-    must(cancelled.release())
+    must(cancelled.release()); cancelled.free()
     must(cancel.group.cancel())
     if not errorIs(cancel.group.wait(ctx), "async.cancelled") { return 12 }
     cancel.release(ctx, 1 as Int64)

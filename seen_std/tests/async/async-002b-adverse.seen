@@ -136,7 +136,7 @@ fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     expectError(failed.barrier(ctx), "async.invalid", 0 as UInt64)
     let closed = AdverseSyncJob{number: 2}
     let recoveredclosed = rejectedSpawn(submit(failed, closed, ctx), "async.invalid", 0 as UInt64)
-    recoveredclosed.release(); must(failed.close()); must(failed.release())
+    recoveredclosed.release(); must(failed.close()); must(failed.release()); failed.free()
     let full = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
     must(submit(full, AdverseSyncJob{number: 3}, ctx))
     let excess = AdverseSyncJob{number: 4}
@@ -144,9 +144,9 @@ fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     recoveredexcess.release()
     let values = mustJobs(full.barrier(ctx))
     if values.length() != 1 or values[0].number != 3 { abort("task group ownership changed") }
-    values[0].release(); values.free()
+    values.pop().release(); values.free()
     expectError(full.barrier(ctx), "async.invalid", 0 as UInt64)
-    must(full.close()); must(full.release())
+    must(full.close()); must(full.release()); full.free()
 }
 fun ownerBudget(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     let owners = Array<AsyncQueue<Int>>()
@@ -161,7 +161,7 @@ fun ownerBudget(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     while index < owners.length() { must(owners[index].close()); must(owners[index].release()); index = index + 1 }
     owners.free()
     let empty = must(TaskGroup<AdverseSyncJob>.create(core, 1, ctx))
-    must(empty.close()); must(empty.close()); must(empty.release())
+    must(empty.close()); must(empty.close()); must(empty.release()); empty.free()
 }
 fun stoppedAdmission(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(AsyncQueue<Int>.create(core, 1), "async.invalid", 0 as UInt64)
@@ -176,7 +176,7 @@ fun storageLifecycleWarmup() r: Void { unsafe {
     let ctx = context()
     let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
     let executor = must(MultithreadExecutor<AdverseSyncJob>.create(cfg)); cfg.free()
-    let first = must(TaskGroup<AdverseSyncJob>.create(executor.core.unwrap(), 2, ctx)); must(first.release())
+    let first = must(TaskGroup<AdverseSyncJob>.create(executor.core.unwrap(), 2, ctx)); must(first.release()); first.free()
     let memory = seen_memory_used_bytes()
     let links = seen_link_live_count()
     var round = 0
@@ -186,13 +186,15 @@ fun storageLifecycleWarmup() r: Void { unsafe {
         if not observer.isAlive() or seen_link_live_count() != links + 1 {
             abort("storage construction lost its real Link owners")
         }
-        must(owner.release())
+        must(owner.release()); must(owner.release())
+        if not owner.closed or not owner.disposed { abort("successful release left live coordinator resources") }
+        owner.free()
         if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
             abort("repeated storage cleanup leaked or retained a Link owner")
         }
         round = round + 1
     }
-    must(executor.release()); executorReleaseContext(ctx)
+    must(executor.release()); executor.free(); executorReleaseContext(ctx)
 } }
 
 fun main() r: Int { unsafe {
@@ -216,7 +218,7 @@ fun main() r: Int { unsafe {
     ownerBudget(pool.core.unwrap(), ctx)
     must(pool.shutdown(true)); stoppedAdmission(pool.core.unwrap(), ctx)
     must(pool.close()); stoppedAdmission(pool.core.unwrap(), ctx)
-    must(pool.release())
+    must(pool.release()); pool.free()
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_link_live_count() != liveLinks or seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {

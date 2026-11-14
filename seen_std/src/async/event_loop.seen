@@ -272,7 +272,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if status != (0 as Int32) {
             let released = reactor.release()
             if released.isErr() { abort("I/O construction rollback failed") }
-            released.releaseContainer()
+            released.releaseContainer(); reactor.free()
             return Err<AsyncEventLoop<T>, AsyncError>(executorFailure(status, "io.create", 0 as UInt64))
         }
         return Ok<AsyncEventLoop<T>, AsyncError>(reactor)
@@ -614,11 +614,13 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         asyncSyncDetach(this.core.unwrap()); this.closed = true
         return Ok<Bool, AsyncError>(true)
     }
+    // Success retires resources but preserves an empty wrapper; failure keeps
+    // the same live owner retryable. The caller frees it after successful release.
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.close()
         if closed.isErr() { return closed }
         closed.releaseContainer()
-        this.cleanup(); this.free()
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
     }
     fun cleanup() r: Void {

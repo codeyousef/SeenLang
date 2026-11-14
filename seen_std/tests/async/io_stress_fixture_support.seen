@@ -24,8 +24,9 @@ class IoStressProbe {
         return this.observed and not task.isCancelled()
     }
     fun release() r: Bool {
-        if this.lease.isSome() { this.lease.unwrap().release() }
-        this.lease.free(); let previous = addOne(this.released); this.free(); return true
+        let lease = take(this.lease)
+        if lease.isSome() { lease.intoSome().release() } else { lease.free() }
+        let previous = addOne(this.released); this.free(); return true
     }
 }
 fun handle(fd: Int64, owned: Bool) r: OwnedHandle {
@@ -47,7 +48,7 @@ fun awaitDispatch(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOpera
         if ready > 0 {
             let joined = must(reactor.dispatchNext()); let completed = must(joined.join(ctx))
             if not completed.task.observed { abort("I/O callback did not observe readiness") }
-            completed.release(); joined.free(); executorReleaseSnapshot(polling); return
+            completed.release(); joined.release(); executorReleaseSnapshot(polling); return
         }
         attempts = attempts + 1
     }

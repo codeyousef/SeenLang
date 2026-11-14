@@ -77,7 +77,7 @@ fun storageLifecycleWarmup() r: Void { unsafe {
     let ctx = context()
     let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
     let executor = must(MultithreadExecutor<ReadyIoJob<IoProbe>>.create(cfg)); cfg.free()
-    let first = must(AsyncEventLoop<IoProbe>.create(executor, 2)); must(first.release())
+    let first = must(AsyncEventLoop<IoProbe>.create(executor, 2)); must(first.release()); first.free()
     let memory = seen_memory_used_bytes()
     let links = seen_link_live_count()
     var round = 0
@@ -87,13 +87,15 @@ fun storageLifecycleWarmup() r: Void { unsafe {
         if not observer.isAlive() or seen_link_live_count() != links + 2 {
             abort("storage construction lost its real Link owners")
         }
-        must(owner.release())
+        must(owner.release()); must(owner.release())
+        if not owner.closed or not owner.disposed { abort("successful release left live coordinator resources") }
+        owner.free()
         if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
             abort("repeated storage cleanup leaked or retained a Link owner")
         }
         round = round + 1
     }
-    must(executor.release()); executorReleaseContext(ctx)
+    must(executor.release()); executor.free(); executorReleaseContext(ctx)
 } }
 
 fun main() r: Int { unsafe {
@@ -185,8 +187,8 @@ fun main() r: Int { unsafe {
     let pending = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable,
         9223372036854775807 as Int64, ctx))
     pending.free()
-    must(reactor.close()); must(reactor.close()); must(reactor.release())
-    must(executor.release())
+    must(reactor.close()); must(reactor.close()); must(reactor.release()); reactor.free()
+    must(executor.release()); executor.free()
     if atomicValue(releases) != (7 as Int64) { return 15 }
     if seen_sync_atomic_destroy(&releases) != (0 as Int32) { return 16 }
     executorReleaseContext(ctx)
