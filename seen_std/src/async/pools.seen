@@ -112,16 +112,18 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
                     "pool.join.release", 0 as UInt64))
             }
         }
-        let inner = take(this.inner).intoSome()
-        inner.cleanup(); inner.free()
-        this.disposed = true
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
     }
-    fun drop() r: Void {
-        let released = this.release()
-        if released.isErr() { abort("pool join destroyed before its executor closed") }
-        released.releaseContainer()
+    // Canonical destruction abandons an active native Join even while its
+    // executor is open; the explicit retrying release keeps its preflight.
+    fun cleanup() r: Void {
+        if this.disposed { return }
+        this.disposed = true
+        let inner = take(this.inner).intoSome()
+        inner.cleanup(); inner.free()
     }
+    fun drop() r: Void { this.cleanup() }
 }
 
 // Submission and owner destruction are exclusive coordinator operations.
@@ -227,18 +229,20 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         let closed = this.executor.unwrap().close()
         if closed.isErr() { return closed }
         closed.releaseContainer()
+        this.cleanup()
+        return Ok<Bool, AsyncError>(true)
+    }
+    // Shutdown and physical Core lifetime are separate. Independent native
+    // leases may outlive this coordinator, as before recursive field drop.
+    fun cleanup() r: Void {
+        if this.disposed { return }
+        this.disposed = true
         let executor = take(this.executor).intoSome()
         executor.cleanup(); executor.free()
         let placement = take(this.placement).intoSome()
         placement.release()
-        this.disposed = true
-        return Ok<Bool, AsyncError>(true)
     }
-    fun drop() r: Void {
-        let released = this.release()
-        if released.isErr() { abort("pool destroyed with attached synchronization owners") }
-        released.releaseContainer()
-    }
+    fun drop() r: Void { this.cleanup() }
 }
 
 @move
@@ -295,20 +299,16 @@ class ExecutionPools<T: Send + ExecutorJob> {
         let blockingClosed = this.blocking.close()
         if blockingClosed.isErr() { return blockingClosed }
         blockingClosed.releaseContainer()
-        let cpuOwner = take(this.cpuOwner).intoSome()
-        let cpuReleased = cpuOwner.release()
-        if cpuReleased.isErr() { abort("closed CPU pool changed during final release") }
-        cpuReleased.releaseContainer(); cpuOwner.free()
-        let blockingOwner = take(this.blockingOwner).intoSome()
-        let blockingReleased = blockingOwner.release()
-        if blockingReleased.isErr() { abort("closed blocking pool changed during final release") }
-        blockingReleased.releaseContainer(); blockingOwner.free()
-        this.disposed = true
+        this.cleanup()
         return Ok<Bool, AsyncError>(true)
     }
-    fun drop() r: Void {
-        let released = this.release()
-        if released.isErr() { abort("execution pools destroyed with attached synchronization owners") }
-        released.releaseContainer()
+    fun cleanup() r: Void {
+        if this.disposed { return }
+        this.disposed = true
+        let cpuOwner = take(this.cpuOwner).intoSome()
+        cpuOwner.cleanup(); cpuOwner.free()
+        let blockingOwner = take(this.blockingOwner).intoSome()
+        blockingOwner.cleanup(); blockingOwner.free()
     }
+    fun drop() r: Void { this.cleanup() }
 }

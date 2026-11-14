@@ -1,0 +1,98 @@
+import stress_fixture_support.{must, context}
+import async.structured.{AsyncOperationContext}
+import async.executor_core.{ExecutorJob, ExecutorTaskContext, ExecutorLimits, executorReleaseContext}
+import async.pools.{TypedWorkerPool, ExecutionPools}
+import async.pool_placement.{PoolPlacement}
+
+extern "C" fun seen_sync_atomic_create(initial: Int64, handle: *UInt64) r: Int32
+extern "C" fun seen_sync_atomic_load(handle: UInt64, order: Int32, value: *Int64) r: Int32
+extern "C" fun seen_sync_atomic_fetch_add(handle: UInt64, amount: Int64, order: Int32, previous: *Int64) r: Int32
+extern "C" fun seen_sync_atomic_destroy(handle: *UInt64) r: Int32
+extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_link_live_count() r: Int64
+extern "C" fun seen_executor_live_threads() r: UInt64
+extern "C" fun seen_sync_live_atomics() r: UInt64
+extern "C" fun seen_sync_live_mutexes() r: UInt64
+extern "C" fun seen_sync_live_conditions() r: UInt64
+
+@send
+class AbandonedPoolProbe { var releases: UInt64 }
+impl ExecutorJob for AbandonedPoolProbe {
+    fun run(this: AbandonedPoolProbe, task: ExecutorTaskContext) r: Bool { return true }
+    fun release(this: AbandonedPoolProbe) r: Bool { unsafe {
+        var previous = 0 as Int64
+        if seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous) != (0 as Int32) {
+            abort("abandoned pool task lost its destructor counter")
+        }
+        this.free(); return true
+    } }
+}
+fun activeJoinScope(pool: Link<TypedWorkerPool<AbandonedPoolProbe>>, ctx: AsyncOperationContext,
+    releases: UInt64) r: Void {
+    let job = AbandonedPoolProbe{releases: releases}
+    let handle = must(pool.submit(job, job, ctx))
+    if not handle.inner.unwrap().isActive() { abort("new pool join was not natively active") }
+    // No join, release or free: canonical destruction must abandon this active
+    // binding while the executor is still open, not apply release's preflight.
+}
+fun typedPoolScope(ctx: AsyncOperationContext, releases: UInt64)
+    r: Link<TypedWorkerPool<AbandonedPoolProbe>> {
+    let limits = ExecutorLimits{workers: 1, tasks: 4, queued: 4,
+        helpDepth: 2, stackBytes: 1048576 as UInt64}
+    let placement = PoolPlacement.inherited()
+    let pool = must(TypedWorkerPool<AbandonedPoolProbe>.create("blocking", limits, placement))
+    limits.free(); placement.release()
+    let observer = link(pool)
+    activeJoinScope(observer, ctx, releases)
+    return observer
+}
+fun executionPoolsScope(ctx: AsyncOperationContext, releases: UInt64)
+    r: Link<TypedWorkerPool<AbandonedPoolProbe>> {
+    let limits = ExecutorLimits{workers: 1, tasks: 4, queued: 4,
+        helpDepth: 2, stackBytes: 1048576 as UInt64}
+    let placement = PoolPlacement.inherited()
+    let pools = must(ExecutionPools<AbandonedPoolProbe>.create(limits, limits,
+        placement, placement, 2))
+    limits.free(); placement.release()
+    activeJoinScope(pools.cpu, ctx, releases)
+    activeJoinScope(pools.blocking, ctx, releases)
+    return pools.cpu
+}
+fun lifecycle(both: Bool) r: Void { unsafe {
+    var releases = 0 as UInt64
+    if seen_sync_atomic_create(0 as Int64, &releases) != (0 as Int32) { abort("pool scope counter failed") }
+    let ctx = context()
+    if both {
+        let observer = executionPoolsScope(ctx, releases)
+        if observer.isAlive() { abort("automatic ExecutionPools retained a child owner") }
+    } else {
+        let observer = typedPoolScope(ctx, releases)
+        if observer.isAlive() { abort("automatic TypedPool retained its owner") }
+    }
+    var count = 0 as Int64
+    var expected = 1 as Int64
+    if both { expected = 2 as Int64 }
+    if seen_sync_atomic_load(releases, 4 as Int32, &count) != (0 as Int32) or count != expected {
+        abort("active join abandonment did not destroy each task exactly once")
+    }
+    if seen_sync_atomic_destroy(&releases) != (0 as Int32) { abort("pool scope counter did not close") }
+    executorReleaseContext(ctx)
+} }
+fun main() r: Int { unsafe {
+    lifecycle(false); lifecycle(true)
+    let bytes = seen_memory_used_bytes(); let links = seen_link_live_count()
+    let threads = seen_executor_live_threads(); let atomics = seen_sync_live_atomics()
+    let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
+    var round = 0
+    while round < 8 {
+        lifecycle(round % 2 == 1)
+        if seen_memory_used_bytes() != bytes or seen_link_live_count() != links or
+            seen_executor_live_threads() != threads or seen_sync_live_atomics() != atomics or
+            seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
+            abort("automatic pool/join scope leaked resources")
+        }
+        round = round + 1
+    }
+    println("PASS: active join abandonment and automatic pool shutdown")
+    return 0
+} }
