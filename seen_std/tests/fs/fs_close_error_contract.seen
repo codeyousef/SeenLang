@@ -10,7 +10,7 @@ fun main() r: Int { unsafe {
     if arguments.length() != 2 { abort("requires an exclusive exceptional-close file path") }
     let pathResult = Path.fromString(arguments[1])
     if pathResult.isErr() { abort("exceptional-close fixture path invalid") }
-    let path = pathResult.unwrap(); pathResult.releaseContainer()
+    let path = pathResult.intoOk()
     let operation = OperationContext{
         cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
         limits: OperationLimits{maxTargets: 8, maxIdentityBytes: 128, maxVersionBytes: 128,
@@ -20,10 +20,10 @@ fun main() r: Int { unsafe {
     let options = OpenOptions.createNew()
     let opened = File.open(operation, path, options, DirectIoPolicy.Off); options.free()
     if opened.isErr() { abort("exceptional-close fixture could not open its file") }
-    let file = opened.unwrap(); opened.releaseContainer()
+    let file = opened.intoOk()
     let failed = file.close()
     if failed.isOkay() { abort("native exceptional close was hidden") }
-    let error = failed.unwrapErr(); failed.releaseContainer()
+    let error = failed.intoErr()
     if error.code != "fs.io_failed" or file.handle != (0 as UInt64) { abort("failed close did not retire the Seen owner and preserve the I/O failure") }
     error.free()
     let repeated = file.close()
