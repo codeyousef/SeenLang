@@ -92,12 +92,13 @@ class IoQueue {
         }
         validation.releaseContainer()
         let metadata = (request.context.resourceId.length() as UInt64) + (request.context.operation.traceId.value.length() as UInt64)
+        let ownedBytes = buffer.byteLength
         request.context = executorCopyContext(request.context); request.contextOwned = true
         let index = this.freeSlots[this.freeCount - 1]; this.freeCount = this.freeCount - 1
         this.generations[index] = this.generations[index] + (1 as UInt64)
-        this.entries[index].free(); this.entries[index] = Some<IoRequest>(request); this.states[index] = 1
+        let vacant = replace(this.entries[index], Some<IoRequest>(request)); vacant.free(); this.states[index] = 1
         this.cancellation[index] = 0 as Int32; this.cancellationNotified[index] = false
-        this.active = this.active + 1; this.ownedBytes = this.ownedBytes + buffer.byteLength
+        this.active = this.active + 1; this.ownedBytes = this.ownedBytes + ownedBytes
         this.metadataBytes = this.metadataBytes + metadata
         this.diagnostics.recordAdmission(this.active, this.ownedBytes, this.metadataBytes)
         return Ok<IoRegistration, IoRejectedSubmission>(IoRegistration{token: this.token(index)})
@@ -129,8 +130,10 @@ class IoQueue {
         return Ok<Bool, AsyncError>(true)
     }
     fun terminal(index: Int, bytes: UInt64, status: Int32, nativeCode: Int64) r: Void {
-        let request = this.entries[index].unwrap()
+        // Move the request out, record its outcome, and put it back.
+        let request = replace(this.entries[index], None<IoRequest>()).intoSome()
         request.resources.progress = bytes; request.resources.status = status; request.resources.nativeResult = nativeCode
+        let vacant = replace(this.entries[index], Some<IoRequest>(request)); vacant.free()
         this.diagnostics.recordTerminal(bytes, status)
         if this.states[index] == 2 { this.nativeActive = this.nativeActive - 1 }
         this.states[index] = 3
@@ -192,7 +195,9 @@ class IoQueue {
         this.deviceLost = true; this.accepting = false; var affected = 0 as UInt64; var index = 0
         while index < this.capacity {
             if this.states[index] == 1 or this.states[index] == 2 or this.states[index] == 4 {
-                let request = this.entries[index].unwrap(); request.nativeEvent.free(); request.nativeEvent = Some<Int64>(nativeResult)
+                let request = replace(this.entries[index], None<IoRequest>()).intoSome()
+                let previousEvent = replace(request.nativeEvent, Some<Int64>(nativeResult)); previousEvent.free()
+                let vacant = replace(this.entries[index], Some<IoRequest>(request)); vacant.free()
                 if this.cancellation[index] == (0 as Int32) { this.cancellation[index] = IO_DEVICE_REMOVED_STATUS }
                 if this.states[index] == 1 { this.terminal(index, 0 as UInt64, this.cancellation[index], nativeResult) }
                 affected = affected + (1 as UInt64)
@@ -203,10 +208,12 @@ class IoQueue {
     }
     fun poll() r: Option<IoCompletion> {
         if this.terminalCount == 0 { return None<IoCompletion>() }
-        let index = this.terminalSlots[this.terminalHead]; let request = this.entries[index].unwrap()
+        // Delivery moves the request out of its slot and leaves the slot empty.
+        let index = this.terminalSlots[this.terminalHead]
+        let request = replace(this.entries[index], None<IoRequest>()).intoSome()
         let token = this.token(index)
         this.terminalHead = (this.terminalHead + 1) % this.capacity; this.terminalCount = this.terminalCount - 1
-        this.entries[index].free(); this.entries[index] = None<IoRequest>(); this.states[index] = 0
+        this.states[index] = 0
         this.active = this.active - 1; this.ownedBytes = this.ownedBytes - request.resources.buffer.byteLength
         this.diagnostics.recordDelivery()
         this.metadataBytes = this.metadataBytes - (request.context.resourceId.length() as UInt64) -
@@ -233,7 +240,7 @@ class IoQueue {
     }
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
-        var index = 0; while index < this.capacity { this.entries[index].free(); index = index + 1 }
+        while this.entries.length() > 0 { let entry = this.entries.pop(); entry.free() }
         this.entries.free(); this.generations.free(); this.states.free(); this.cancellation.free()
         this.cancellationNotified.free(); this.freeSlots.free(); this.terminalSlots.free(); this.diagnostics.free(); this.free()
         return Ok<Bool, AsyncError>(true)
