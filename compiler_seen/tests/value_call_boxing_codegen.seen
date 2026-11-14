@@ -3,7 +3,7 @@ import codegen.ir_decl_scan.{shouldSkipVecMethodDeclImpl}
 import codegen.ir_codegen_state.{setOwningExpressionRequest, takeOwningExpressionRequest}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropResetValueLayouts, dropActiveImmutableValueClass,
+import codegen.ir_drop_glue.{dropTypeKind, dropOptionPayloadType, dropCanonicalType, dropResetValueLayouts, dropActiveImmutableValueClass,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     emitDropStringFunctionSlots, dropResetFunctionState,
     dropStringTempMark, emitDropStringReleaseTempsFrom, dropRegisterCleanupTemp, dropClaimCleanupTemp, dropBeginCleanupEdge, dropEndCleanupEdge, dropInCleanupEdge, dropEnterNestedFunction, dropLeaveNestedFunction}
@@ -298,9 +298,12 @@ fun main() r: Int {
     requireCallBoxing(not dropInCleanupEdge() and
         dropValueClaimHandleTemp(cancelLedger, "%cancelCount", canonical),
         "cancellation emission must preserve resume-path ledger claims")
-    requireCallBoxing(dropTypeKind("Option<Link<Payload>>") == 0 and
-        dropTypeKind("Link<Payload>?") == 0,
-        "nullable Link words must never receive Option header destruction")
+    requireCallBoxing(dropTypeKind("Option<Link<Payload>>") == 4 and
+        dropOptionPayloadType("Option<Link<Payload>>") == "Link<Payload>" and
+        dropTypeKind("Link<Payload>?") == 0 and
+        dropCanonicalType("Link<Payload>?") == "Link<Payload>?" and
+        dropTypeKind("Link<Payload>") == 0,
+        "explicit Option<Link> owns its header; raw nullable Link stays a Copy word")
     setOwningExpressionRequest(true)
     requireCallBoxing(takeOwningExpressionRequest() and not takeOwningExpressionRequest(),
         "owning result context must be consumed before condition and call-child evaluation")

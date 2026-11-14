@@ -367,6 +367,7 @@ fun dropPhysicalType(typeName: String) r: String {
 // "T?" is spelled "Option<T>" everywhere in glue.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
+    if dropRawNullableLinkType(trimmed) { return trimmed }
     if trimmed.length() > 1 and trimmed.endsWith("?") {
         return "Option<" + dropCanonicalType(trimmed.substring(0,
             trimmed.length() - 1)) + ">"
@@ -475,9 +476,18 @@ fun dropOptionPayloadType(typeName: String) r: String {
     if not dropSpellingIsSafe(canonical) { return "" }
     let args = dropGenericArguments(canonical)
     if args.length() != 1 { return "" }
-    if dropGenericBase(args[0]) == "Link" and
-        dropGenericArguments(args[0]).length() == 1 { return "" }
     return args[0]
+}
+
+// Genuine nullable Link syntax keeps the direct generational word ABI.
+// Explicit Option<Link<T>> owns a separate header even though its payload
+// is Copy. Test the original spelling before canonical nullable expansion.
+fun dropRawNullableLinkType(typeName: String) r: Bool {
+    let spelling = dropTrim(typeName)
+    if not spelling.endsWith("?") { return false }
+    let payload = dropTrim(spelling.substring(0, spelling.length() - 1))
+    return dropGenericBase(payload) == "Link" and
+        dropGenericArguments(payload).length() == 1
 }
 
 // Bind the generic parameter names of every Seen class: names[i] is a
@@ -668,6 +678,7 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
 // 0 not droppable, 1 class, 2 array, 3 generic instance, 4 option, 5 map.
 fun dropTypeKind(typeName: String) r: Int {
     if not dropGlueActive() { return 0 }
+    if dropRawNullableLinkType(typeName) { return 0 }
     if dropNativeStringBuilderType(typeName) { return 11 }
     if semanticFuturePayload(dropCanonicalType(typeName)) != "" { return 10 }
     // Public spelling is intrinsic only after nominal resolution: a user

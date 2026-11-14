@@ -8,9 +8,18 @@ fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 fun extractNullableLink(value: Link<ExtractionNode>?) r: Link<ExtractionNode> {
     return value.intoSome()
 }
+fun dropExplicitLinkHeader(value: Link<ExtractionNode>) r: Void {
+    let boxed: Option<Link<ExtractionNode>> = Some<Link<ExtractionNode>>(value)
+    if boxed.unwrap().value != 23 { abort("boxed Link view changed payload") }
+    // Ordinary scope exit releases this actual Some header, without consuming
+    // the checked Copy payload or treating it as a raw nullable Link word.
+}
 fun round() r: Void {
     let pool = Pool<ExtractionNode>.new()
     let node = pool.add(ExtractionNode{value: 23, next: null})
+    node.next = node
+    dropExplicitLinkHeader(node)
+    if node.value != 23 { abort("Option cleanup destroyed its Copy Link payload") }
     let wrapped = Some<Link<ExtractionNode>>(node)
     let boxedLink = wrapped.intoSome()
     if boxedLink.value != 23 { abort("owning Option<Link> payload changed") }
