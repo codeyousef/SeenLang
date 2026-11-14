@@ -239,7 +239,8 @@ class AtomicInt {
 
 // AtomicInt remains a unique owner. SharedAtomicInt explicitly retains one
 // bound native state count; every clone reaches the same actual AtomicInt.
-class SharedAtomicIntState { var value: Option<AtomicInt> }
+// Null once final cleanup has moved the atomic out.
+class SharedAtomicIntState { var value: AtomicInt? }
 extern "C" fun seen_executor_sync_adopt(own state: SharedAtomicIntState,
     cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
     coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
@@ -266,7 +267,7 @@ class SharedAtomicInt {
             seen_region_outside_end(route)
             return Err<SharedAtomicInt, SyncError>(created.intoErr())
         }
-        let state = SharedAtomicIntState{value: Some<AtomicInt>(created.intoOk())}
+        let state = SharedAtomicIntState{value: created.intoOk()}
         let wrapper = SharedAtomicInt{token: 0 as UInt64, payloadAddress: state as Int}
         let status = seen_executor_sync_adopt(state, sharedAtomicIntDispose,
             5 as Int32, 0 as UInt64, 0, 0, wrapper as Int, &wrapper.token)
@@ -293,7 +294,9 @@ class SharedAtomicInt {
 
     @unsafe
     fun state() r: SharedAtomicIntState {
-        return seen_executor_sync_atomic_view(this.token, this, this.payloadAddress)
+        let token = this.token
+        let address = this.payloadAddress
+        return seen_executor_sync_atomic_view(token, this, address)
     }
 
     fun load(order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
@@ -361,11 +364,10 @@ class SharedAtomicInt {
 @unsafe
 fun sharedAtomicIntDispose(address: Int) r: Void {
     let state = address as SharedAtomicIntState
-    let value = replace(state.value, None<AtomicInt>()).intoSome()
+    let value = take(state.value).intoSome()
     let closed = value.close()
     if closed.isErr() { closed.intoErr().free(); abort("shared atomic final close failed") }
     closed.releaseContainer(); value.free()
-    state.value.free()
     if seen_executor_sync_finish_cleanup(address) != SYNC_NATIVE_OK { abort("shared atomic cleanup lost its native authority") }
     state.free()
 }
@@ -390,7 +392,7 @@ class Atomic<T: Share> {
     } }
 
     fun load(context: OperationContext, order: MemoryOrder)
-        r: Result<T, SyncError> {
+        r: Result<T, SyncError> where T: Copy {
         let checked = syncValidateContext(context, "atomic.load", 0 as UInt64)
         if checked.isErr() { return Err<T, SyncError>(checked.intoErr()) }
         let valid = atomicValidateLoadOrder(order)
