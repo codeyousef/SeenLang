@@ -24,7 +24,7 @@ extern "C" fun seen_sync_atomic_fetch_add(handle: UInt64, amount: Int64,
 extern "C" fun seen_sync_atomic_destroy(handle: *UInt64) r: Int32
 fun must<T, E>(result: Result<T, E>) r: T {
     if result.isErr() { abort("reactor fixture failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun errorIs<T>(result: Result<T, AsyncError>, code: String) r: Bool {
     if result.isOkay() { result.releaseContainer(); return false }
@@ -125,17 +125,23 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002D_partial")
 
     let invalidTask = probe(releases); let invalidDescriptor = emptyHandle()
-    if not errorIs(registerIoProbe(reactor,invalidTask, invalidDescriptor, Interest.Readable,
-        -1 as Int64, ctx), "async.invalid") { return 10 }
-    invalidTask.release(); invalidDescriptor.free()
+    let invalidIdentity = invalidTask as Int; let descriptorIdentity = invalidDescriptor as Int
+    let invalid = rejectedIo(registerIoProbe(reactor,invalidTask, invalidDescriptor, Interest.Readable,
+        -1 as Int64, ctx), "async.invalid")
+    let returnedTask = take(invalid.task); let returnedDescriptor = take(invalid.descriptor)
+    if returnedTask as Int != invalidIdentity or returnedDescriptor as Int != descriptorIdentity { return 10 }
+    returnedTask.release(); returnedDescriptor.free(); take(invalid.error).free(); invalid.free()
     let a = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable,
         9223372036854775807 as Int64, ctx))
     let b = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable,
         9223372036854775807 as Int64, ctx))
     let excess = probe(releases); let excessDescriptor = emptyHandle()
-    if not errorIs(registerIoProbe(reactor,excess, excessDescriptor, Interest.Readable,
-        0 as Int64, ctx), "async.limit") { return 11 }
-    excess.release(); excessDescriptor.free()
+    let excessIdentity = excess as Int; let excessHandleIdentity = excessDescriptor as Int
+    let excessFailure = rejectedIo(registerIoProbe(reactor,excess, excessDescriptor, Interest.Readable,
+        0 as Int64, ctx), "async.limit")
+    let excessTask = take(excessFailure.task); let excessHandle = take(excessFailure.descriptor)
+    if excessTask as Int != excessIdentity or excessHandle as Int != excessHandleIdentity { return 11 }
+    excessTask.release(); excessHandle.free(); take(excessFailure.error).free(); excessFailure.free()
     if not errorIs(executor.close(), "async.invalid") { return 12 }
     println("PASS: ASYNC-002D_limit")
     must(reactor.cancel(a))
@@ -166,8 +172,18 @@ fun main() r: Int { unsafe {
 } }
 
 
-import async.event_loop.{AsyncIoRegistration}
+import async.event_loop.{AsyncIoRegistration, IoRegistrationFailure}
 fun registerIoProbe(loop: AsyncEventLoop<IoProbe>, task: IoProbe, descriptor: OwnedHandle,
-    interest: Interest, deadline: Int64, context: AsyncOperationContext) r: Result<AsyncIoRegistration, AsyncError> {
+    interest: Interest, deadline: Int64, context: AsyncOperationContext) r: Result<AsyncIoRegistration, IoRegistrationFailure<IoProbe>> {
     return loop.register(task, task, descriptor, interest, deadline, context)
+}
+
+fun rejectedIo(result: Result<AsyncIoRegistration, IoRegistrationFailure<IoProbe>>, code: String)
+    r: IoRegistrationFailure<IoProbe> {
+    if result.isOkay() { abort("reactor accepted a rejected registration") }
+    let failure = result.intoErr()
+    if failure.error.code != code or failure.error.progress != (0 as UInt64) {
+        abort("reactor registration rejection changed its error")
+    }
+    return failure
 }
