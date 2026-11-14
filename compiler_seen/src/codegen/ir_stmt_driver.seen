@@ -5,7 +5,7 @@ import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropOwnsInlineUserCleanupState, dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropStringEnterFunctionState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{dropOwnsInlineUserCleanupState, dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -287,15 +287,15 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     environmentType = environmentType + "}"
     let pforReturnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
     let savedNestedState = beginLoweringNestedScratch(ctx, pforReturnType)
-    let nestedOutput = getSharedCodegenState().output
+    let entryOutput = getSharedCodegenState().output
 
-    nestedOutput.append("define internal i64 " + bodyFuncName +
+    entryOutput.append("define internal i64 " + bodyFuncName +
         "(i64 %0, ptr %__seen_pfor_env) nounwind {\n")
-    nestedOutput.append("entry:\n")
+    entryOutput.append("entry:\n")
     let inductionSlot = "%pfor.index.addr"
-    nestedOutput.append("  " + inductionSlot + " = alloca i64\n")
-    nestedOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
-    dropStringEnterFunctionState(nestedOutput)
+    entryOutput.append("  " + inductionSlot + " = alloca i64\n")
+    entryOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
+    let nestedOutput = dropBeginFunctionBodyState(ctx)
     let nestedState = getSharedCodegenState()
     setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
         nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
@@ -327,7 +327,8 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
         nestedOutput.append("  ret i64 0\n")
     }
     nestedOutput.append("}\n\n")
-    let definition = nestedOutput.toString()
+    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
+    let definition = entryOutput.toString()
 
     restoreLoweringNestedScratch(ctx, savedNestedState)
     appendFeatureGeneratedDefinitionImpl(definition)

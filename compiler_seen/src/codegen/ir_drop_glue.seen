@@ -904,8 +904,9 @@ fun dropTakeUserDropClasses() r: Array<String> {
 // consumer that keeps the value (binding, field, return) claims it, which
 // empties the slot. Registering first releases what the slot still holds,
 // so a loop condition evaluated again frees the previous iteration's value.
-// When no slot is free the value is simply not registered: it then leaks,
-// which is safe.
+// Body lowering records its exact high-water requirement. The function
+// assembler emits those fixed entry slots before appending the body; no
+// expression/loop site allocates stack storage and there is no slot ceiling.
 
 var g_strSlotsReady: Int = 0
 var g_strTempRegs: Array<String> = Array<String>()
@@ -921,9 +922,48 @@ var g_strLoopTempBases: Array<Int> = Array<Int>()
 var g_strSavedReady: Array<Int> = Array<Int>()
 var g_strSavedFloors: Array<Int> = Array<Int>()
 var g_strSavedDepths: Array<Int> = Array<Int>()
+var g_strSlotCount: Int = 0
+var g_strSavedSlotCounts: Array<Int> = Array<Int>()
+// Typed spills are requested by their actual physical LLVM type and ledger
+// index. Statements reuse the same request; nested bodies have separate rows.
+var g_strTypedSlotRows: String = ""
+var g_strTypedSlotCount: Int = 0
+var g_strSavedTypedSlotRows: Array<String> = Array<String>()
+var g_strSavedTypedSlotCounts: Array<Int> = Array<Int>()
 
-fun dropStringSlotLimit() r: Int {
-    return 16
+fun dropStringSlotCount() r: Int { return g_strSlotCount }
+fun dropNoteStringSlot(index: Int) r: Void {
+    if index >= g_strSlotCount { g_strSlotCount = index + 1 }
+}
+
+// Start metadata before lowering the detached body. Entry allocation happens
+// only after all producers (including synthesized field defaults) were seen.
+fun dropBeginStringFunctionSlots() r: Void {
+    g_strTempDepth = g_strTempFloor
+    g_strSlotsReady = 0
+    g_strSlotCount = 0
+    g_strTypedSlotRows = ""
+    g_strTypedSlotCount = 0
+    if dropGlueActive() { g_strSlotsReady = 1 }
+}
+
+// Request a fixed typed spill without emitting an alloca at its use site.
+fun dropRequestTypedInlineTempSlot(llvmType: String) r: String {
+    if not dropStringSlotsReady() or llvmType == "" { return "" }
+    let index = g_strTempDepth - g_strTempFloor
+    let key = index.toString() + "\t" + llvmType + "\t"
+    var at = 0
+    while at < g_strTypedSlotRows.length() {
+        let end = g_strTypedSlotRows.indexOf("\n", at)
+        if end < at { abort("error[E_VALUE_REFERENCE_TRACKING]: invalid typed entry spill rows") }
+        let row = g_strTypedSlotRows.substring(at, end)
+        if row.startsWith(key) { return row.substring(key.length(), row.length()) }
+        at = end + 1
+    }
+    let name = "%seen.inline.temp." + g_strTypedSlotCount.toString()
+    g_strTypedSlotCount = g_strTypedSlotCount + 1
+    g_strTypedSlotRows = g_strTypedSlotRows + key + name + "\n"
+    return name
 }
 
 fun dropStringSlotName(index: Int) r: String {
@@ -1070,20 +1110,29 @@ fun emitDropStringAt(output: StringBuilder, tag: String, fieldAddrReg: String)
         ")\n")
 }
 
-// Entry block of a function body: the temporary slots, all empty.
+// Assemble actual fixed spill requests into the entry before its detached body.
 fun emitDropStringFunctionSlots(output: StringBuilder) r: Void {
-    g_strTempDepth = g_strTempFloor
-    g_strSlotsReady = 0
-    if not dropGlueActive() { return }
+    if not dropStringSlotsReady() { return }
     var i = 0
-    while i < dropStringSlotLimit() {
+    while i < g_strSlotCount {
         output.append("  " + dropStringSlotName(i) +
             " = alloca %SeenString, align 8\n")
         output.append("  store %SeenString zeroinitializer, ptr " +
             dropStringSlotName(i) + "\n")
         i = i + 1
     }
-    g_strSlotsReady = 1
+    var at = 0
+    while at < g_strTypedSlotRows.length() {
+        let first = g_strTypedSlotRows.indexOf("\t", at)
+        let second = g_strTypedSlotRows.indexOf("\t", first + 1)
+        let end = g_strTypedSlotRows.indexOf("\n", second + 1)
+        if first < at or second < first or end < second {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: invalid typed entry spill declaration")
+        }
+        output.append("  " + g_strTypedSlotRows.substring(second + 1, end) +
+            " = alloca " + g_strTypedSlotRows.substring(first + 1, second) + "\n")
+        at = end + 1
+    }
 }
 
 // No temporary slots in the function being lowered (coroutine bodies).
@@ -1182,7 +1231,7 @@ fun dropValueClaimGroupTemp(output: StringBuilder, valueReg: String,
 }
 
 // Park a +1 String value until the end of its statement. Returns false
-// when it could not be registered (no slots, no free slot, a constant).
+// outside an active function ledger or for non-register constants.
 fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
     valueReg: String) r: Bool {
 
@@ -1190,7 +1239,7 @@ fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
     if not valueReg.startsWith("%") { return false }
     if dropStringFindTemp(valueReg) >= 0 { return true }
     let slotIndex = g_strTempDepth - g_strTempFloor
-    if slotIndex >= dropStringSlotLimit() { return false }
+    dropNoteStringSlot(slotIndex)
     let slot = dropStringSlotName(slotIndex)
     emitDropStringSlot(output, regBox, slot)
     output.append("  store %SeenString " + valueReg + ", ptr " + slot + "\n")
@@ -1226,7 +1275,7 @@ fun dropValueRegisterHandleTemp(output: StringBuilder, valueReg: String,
         i = i - 1
     }
     let slotIndex = g_strTempDepth - g_strTempFloor
-    if slotIndex >= dropStringSlotLimit() { return false }
+    dropNoteStringSlot(slotIndex)
     output.append("  store i64 " + valueReg + ", ptr " +
         dropStringSlotName(slotIndex) + "\n")
     if g_strTempDepth < g_strTempRegs.length() {
@@ -1245,7 +1294,7 @@ fun dropValueRegisterHandleTemp(output: StringBuilder, valueReg: String,
 }
 
 // Temporary ownership of a partially built container uses the existing
-// fixed function slots. The tagged entry calls ordinary drop glue, separate
+// function-entry slots. The tagged entry calls ordinary drop glue, separate
 // from the immutable heap value's RC release ABI.
 fun dropRegisterTaggedHandleTemp(output: StringBuilder, valueReg: String,
     tagged: String) r: Bool {
@@ -1256,7 +1305,7 @@ fun dropRegisterTaggedHandleTemp(output: StringBuilder, valueReg: String,
         i = i - 1
     }
     let slotIndex = g_strTempDepth - g_strTempFloor
-    if slotIndex >= dropStringSlotLimit() { return false }
+    dropNoteStringSlot(slotIndex)
     output.append("  store i64 " + valueReg + ", ptr " + dropStringSlotName(slotIndex) + "\n")
     if g_strTempDepth < g_strTempRegs.length() { g_strTempRegs[g_strTempDepth] = valueReg }
     else { g_strTempRegs.push(valueReg) }
@@ -1278,7 +1327,6 @@ fun dropRegisterTypedInlineTemp(output: StringBuilder, regBox: Array<Int>,
     if not dropStringSlotsReady() or not valueReg.startsWith("%") or
         not spillSlot.startsWith("%") or llvmType == "" { return false }
     if dropValueHasGroupTemp(valueReg, typeName) { return true }
-    if g_strTempDepth - g_strTempFloor >= dropStringSlotLimit() { return false }
     var value = valueReg
     if inlineAddress {
         value = getNextRegFn(regBox)
@@ -1296,7 +1344,6 @@ fun dropRegisterTypedInlineTemp(output: StringBuilder, regBox: Array<Int>,
 fun dropTypedInlineTempSlotIndex() r: Int {
     if not dropStringSlotsReady() { return -1 }
     let index = g_strTempDepth - g_strTempFloor
-    if index >= dropStringSlotLimit() { return -1 }
     return index
 }
 
@@ -4037,6 +4084,9 @@ fun dropResetFunctionState() r: Void {
     g_dropTempCount = g_dropTempFloor
     g_strTempDepth = g_strTempFloor
     g_strSlotsReady = 0
+    g_strSlotCount = 0
+    g_strTypedSlotRows = ""
+    g_strTypedSlotCount = 0
 }
 
 fun dropPushSavedInt(values: Array<Int>, depth: Int, value: Int) r: Void {
@@ -4056,7 +4106,7 @@ fun dropPushSavedString(values: Array<String>, depth: Int, value: String)
 
 // Emitting an alternate cancellation edge must not consume the resume
 // path's compile-time ledger identities. Runtime slot clears occur only on
-// that edge; snapshot the small fixed ledger and restore its metadata.
+// that edge; snapshot the chronological ledger and restore its metadata.
 var g_dropCleanupEdgeDepth: Int = 0
 var g_dropSavedCleanupEdgeDepths: Array<Int> = Array<Int>()
 fun dropInCleanupEdge() r: Bool { return g_dropCleanupEdgeDepth > 0 }
@@ -4177,6 +4227,9 @@ fun dropEnterNestedFunction() r: Void {
         g_dropLoopFloor)
     dropPushSavedInt(g_dropSavedTempFloors, g_dropSavedDepth,
         g_dropTempFloor)
+    dropPushSavedInt(g_strSavedSlotCounts, g_dropSavedDepth, g_strSlotCount)
+    dropPushSavedInt(g_strSavedTypedSlotCounts, g_dropSavedDepth, g_strTypedSlotCount)
+    dropPushSavedString(g_strSavedTypedSlotRows, g_dropSavedDepth, g_strTypedSlotRows)
     dropPushSavedInt(g_strSavedReady, g_dropSavedDepth, g_strSlotsReady)
     dropPushSavedInt(g_strSavedFloors, g_dropSavedDepth, g_strTempFloor)
     dropPushSavedInt(g_strSavedDepths, g_dropSavedDepth, g_strTempDepth)
@@ -4221,6 +4274,9 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropOwnerBase = g_dropSavedOwnerBases[g_dropSavedDepth]
     g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
     g_dropTempFloor = g_dropSavedTempFloors[g_dropSavedDepth]
+    g_strSlotCount = g_strSavedSlotCounts[g_dropSavedDepth]
+    g_strTypedSlotCount = g_strSavedTypedSlotCounts[g_dropSavedDepth]
+    g_strTypedSlotRows = g_strSavedTypedSlotRows[g_dropSavedDepth]
     g_strSlotsReady = g_strSavedReady[g_dropSavedDepth]
     g_strTempFloor = g_strSavedFloors[g_dropSavedDepth]
     g_strTempDepth = g_strSavedDepths[g_dropSavedDepth]

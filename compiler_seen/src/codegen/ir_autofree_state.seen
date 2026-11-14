@@ -26,6 +26,8 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNul
 
 import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, parameterConvention, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{getSharedCodegenState}
+extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
@@ -34,14 +36,14 @@ import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, syncLoweringState, writeBackLoweringState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
-import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl, findInlineOwnedTempSlotImpl}
+import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
@@ -52,7 +54,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -423,8 +425,7 @@ fun dropRegisterInlineOwnerTempState(output: StringBuilder,
     if dropValueHasGroupTemp(valueReg, typeName) { return true }
     dropEnsureGlueState(typeName)
     if dropInlineHasUserCleanupState(typeName, 0) {
-        let spill = findInlineOwnedTempSlotImpl(getPreAllocatedVarsWithGlobalStateImpl(),
-            getPreAllocatedRegsWithGlobalStateImpl(), typeName, dropTypedInlineTempSlotIndex())
+        let spill = dropRequestTypedInlineTempSlot(mapTypeState(typeName))
         return dropRegisterTypedInlineTemp(output, getFeatureRegBoxImpl(), typeName,
             mapTypeState(typeName), valueReg, spill, inlineAddress)
     }
@@ -3525,14 +3526,28 @@ fun dropAsyncPromiseCleanupSymbolState(typeName: String) r: String {
     return "@\"" + name + "\""
 }
 
-// A function body starts (still in its entry block): temporary slots.
-// LLVM spills fixed entry slots into a coroutine frame when their values
-// are live across suspension or referenced on a cancellation edge.
-fun dropStringEnterFunctionState(output: StringBuilder) r: Void {
+// Lower the body into its own buffer. All ownership producers, including
+// synthesized defaults, record their spill requests during this one pass.
+// Header/parameter allocas remain in entryOutput; finish appends the exact
+// fixed spills there before the body, without parsing or rewriting LLVM IR.
+fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: StringBuilder {
+    syncLoweringState(ctx)
+    let body = StringBuilder.new()
+    getSharedCodegenState().output = body
+    writeBackLoweringState(ctx)
     dropBindCurrentModuleState()
-    if not dropGlueActive() { return }
-    dropStringEnsureHelpersState()
-    emitDropStringFunctionSlots(output)
+    if dropGlueActive() { dropStringEnsureHelpersState() }
+    dropBeginStringFunctionSlots()
+    return body
+}
+fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
+    entryOutput: StringBuilder, body: StringBuilder) r: Void {
+    emitDropStringFunctionSlots(entryOutput)
+    entryOutput.append(body.toString())
+    syncLoweringState(ctx)
+    getSharedCodegenState().output = entryOutput
+    writeBackLoweringState(ctx)
+    unsafe { seen_sb_free_owned(body) }
 }
 
 // main is lowered: this program's runtime uses headered strings.

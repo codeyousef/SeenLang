@@ -21,8 +21,6 @@ import codegen.ir_drop_glue.{dropBindInlineUserCleanupLayouts,
 import codegen.ir_drop_glue.{dropBindPlaceLiveFlag, dropSetFieldsOnlyReceiver,
     dropFieldsOnlyReceiverSlot, dropSetInDestructor, dropInDestructor,
     emitDropInlinePlaceFields}
-import codegen.ir_stmt_decl.{reserveInlineOwnedTempTypeImpl, findInlineOwnedTempSlotImpl}
-import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_drop_glue.{dropRegisterTypedInlineTemp, dropTypedInlineTempSlotIndex}
 import codegen.ir_drop_glue.{dropPlacePathContains, dropFindPlaceFlag,
     dropDeclarePlaceLiveFlag, dropSetPlaceLive, dropLoadPlaceLive, emitDropLivePlaceCallback,
@@ -35,7 +33,7 @@ import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropGlueSyncModule, dropValueFieldsDefinitionsFor, dropTypeKind,
-    emitDropStringFunctionSlots, dropStringRegisterTemp, dropStringClaimTemp,
+    emitDropStringFunctionSlots, dropBeginStringFunctionSlots, dropStringSlotCount, dropRequestTypedInlineTempSlot, emitDropStringFlushTemps, dropStringRegisterTemp, dropStringClaimTemp,
     dropValueRegisterHandleTemp, dropValueClaimHandleTemp,
     dropStringNewestTempSince, emitDropStringReleaseTempsFrom,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
@@ -207,18 +205,6 @@ fun main() r: Int {
     dropResetFunctionState()
     // A complete destructor temporary has stable entry storage. The shared
     // ledger contains only its address and remains the source of liveness.
-    let typedNames = Array<String>()
-    let typedTypes = Array<String>()
-    reserveInlineOwnedTempTypeImpl(typedNames, typedTypes, "ZeroMark", 16)
-    reserveInlineOwnedTempTypeImpl(typedNames, typedTypes, "ZeroMark", 16)
-    expectValueFields(typedNames.length() == 16 and typedTypes.length() == 16,
-        "entry spill planning must deduplicate concrete types")
-    let typedLlvmTypes = Array<String>()
-    var typedIndex = 0
-    while typedIndex < typedTypes.length() {
-        typedLlvmTypes.push("{ <16 x i32>, i64 }")
-        typedIndex = typedIndex + 1
-    }
     let flagNames = ["shadowed", "shadowed"]
     let flagTypes = ["LeftMark", "RightMark"]
     reserveInlinePlaceFlagSlotImpl(flagNames, flagTypes, 0, "")
@@ -230,24 +216,23 @@ fun main() r: Int {
         findInlinePlaceFlagSlotImpl(flagNames, flagRegs, "%left.owner", "") == "%left.flag" and
         findInlinePlaceFlagSlotImpl(flagNames, flagRegs, "%right.owner", "0") == "%right.child.flag",
         "shadowed names require distinct entry flags keyed by actual declaration slot")
-    let typedEntry = StringBuilder.new()
     let typedRegs = [0]
-    let typedSlots = emitPreAllocatedAllocasImpl(typedEntry, typedRegs, typedLlvmTypes)
-    let typedSpill = findInlineOwnedTempSlotImpl(typedNames, typedSlots, "ZeroMark", 0)
-    expectValueFields(typedSpill == typedSlots[0] and
-        findInlineOwnedTempSlotImpl(typedNames, typedSlots, "Missing", 0) == "",
-        "producer spills require an actual reserved type and ledger position")
-    expectValueFields(typedEntry.toString().contains("alloca { <16 x i32>, i64 }\n") and
-        not typedEntry.toString().contains("align 8") and
-        not typedEntry.toString().contains("call"),
-        "typed entry storage uses LLVM ABI alignment without per-value heap allocation")
     let typedProduce = StringBuilder.new()
-    emitDropStringFunctionSlots(typedProduce)
+    dropBeginStringFunctionSlots()
+    let typedSpill = dropRequestTypedInlineTempSlot("{ <16 x i32>, i64 }")
+    expectValueFields(typedSpill == dropRequestTypedInlineTempSlot("{ <16 x i32>, i64 }"),
+        "the same physical type and ledger position must reuse its entry spill")
     expectValueFields(dropTypedInlineTempSlotIndex() == 0,
-        "typed spills share the established bounded ledger position")
+        "typed spills share the chronological ownership ledger position")
     expectValueFields(dropRegisterTypedInlineTemp(typedProduce, typedRegs,
         "ZeroMark", "{ <16 x i32>, i64 }", "%zero.value", typedSpill, false),
         "whole scalar Data temporary must be tracked even without owned members")
+    let typedEntry = StringBuilder.new()
+    emitDropStringFunctionSlots(typedEntry)
+    expectValueFields(typedEntry.toString().contains("alloca { <16 x i32>, i64 }\n") and
+        not typedEntry.toString().contains("alloca { <16 x i32>, i64 }, align 8") and
+        not typedEntry.toString().contains("call"),
+        "actual typed requests use LLVM ABI-aligned fixed entry storage")
     let typedCleanup = StringBuilder.new()
     emitDropStringReleaseTempsFrom(typedCleanup, typedRegs, 0)
     expectValueFields(typedCleanup.toString().contains("call void @\"ZeroMark.__drop\"") and
@@ -347,7 +332,7 @@ fun main() r: Int {
         not constructorCleanup.contains("@\"Child_drop\""),
         "constructor rollback releases initialized fields and actual storage without a user destructor")
     let constructorLedger = StringBuilder.new()
-    emitDropStringFunctionSlots(constructorLedger)
+    dropBeginStringFunctionSlots()
     expectValueFields(dropRegisterCleanupTemp(constructorLedger, "%partialThis",
         dropConstructionCleanupCallback("Child")) and dropConstructionTempPending("Child"),
         "incomplete constructor allocation must stay owned across cancellation")
@@ -432,10 +417,53 @@ fun main() r: Int {
         "last heap reference must release the matching header allocation")
     expectValueFields(not envelopeRelease.contains("@seen_pool_free"),
         "immutable reference release must not bypass its header")
+    dropBeginStringFunctionSlots()
+    let wideLedger = StringBuilder.new()
+    let wideRegisters = [0]
+    var wideIndex = 0
+    while wideIndex < 64 {
+        let word = "%wide." + wideIndex.toString()
+        expectValueFields(dropStringRegisterTemp(wideLedger, wideRegisters, word),
+            "valid wide statements must not exhaust an arbitrary temporary ceiling")
+        if wideIndex < 56 {
+            expectValueFields(dropStringClaimTemp(wideLedger, word),
+                "earlier completed constructions must still transfer exactly once")
+        }
+        wideIndex = wideIndex + 1
+    }
+    expectValueFields(dropStringSlotCount() == 64,
+        "fixed entry slots must be derived from actual lowering high-water")
+    dropEnterNestedFunction()
+    dropBeginStringFunctionSlots()
+    expectValueFields(dropStringRegisterTemp(wideLedger, wideRegisters, "%nested"),
+        "nested lowering has an independent ledger")
+    let nestedSpill = dropRequestTypedInlineTempSlot("{ i32 }")
+    let nestedEntry = StringBuilder.new()
+    emitDropStringFunctionSlots(nestedEntry)
+    expectValueFields(dropStringSlotCount() == 1 and nestedEntry.toString().contains(nestedSpill),
+        "nested fixed declarations include only nested requests")
+    dropLeaveNestedFunction()
+    let wideEntry = StringBuilder.new()
+    emitDropStringFunctionSlots(wideEntry)
+    expectValueFields(dropStringSlotCount() == 64 and
+        wideEntry.toString().contains("%seen.st63 = alloca %SeenString") and
+        not wideEntry.toString().contains("%seen.st64 =") and
+        not wideEntry.toString().contains("alloca { i32 }"),
+        "nested requests must not corrupt their enclosing function entry")
+    let wideCleanup = StringBuilder.new()
+    emitDropStringReleaseTempsFrom(wideCleanup, wideRegisters, 0)
+    expectValueFields(not wideCleanup.toString().contains("ptr %seen.st0\n") and
+        wideCleanup.toString().contains("ptr %seen.st63\n"),
+        "early exits release only unclaimed large-statement entries")
+    emitDropStringFlushTemps(wideLedger, wideRegisters, 0, false)
+    expectValueFields(dropStringRegisterTemp(wideLedger, wideRegisters, "%next.statement") and
+        dropStringSlotCount() == 64,
+        "later statements reuse fixed slots without growing stack allocation")
+    dropResetFunctionState()
     let temps = StringBuilder.new()
     let registers = Array<Int>()
     registers.push(0)
-    emitDropStringFunctionSlots(temps)
+    dropBeginStringFunctionSlots()
     expectValueFields(dropStringRegisterTemp(temps, registers, "%text"),
         "fresh String must use the shared temporary stack")
     expectValueFields(dropValueRegisterHandleTemp(temps, "%child", "Child"),

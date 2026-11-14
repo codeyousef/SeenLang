@@ -1,0 +1,95 @@
+extern "C" fun seen_memory_used_bytes() r: Int64
+var released: Int = 0
+class EntryLeaf {
+    var values: Array<Int>
+    var label: String
+    fun drop() r: Void { released = released + 1 }
+}
+class EntryBundle {
+    var field0: EntryLeaf
+    var field1: EntryLeaf
+    var field2: EntryLeaf
+    var field3: EntryLeaf
+    var field4: EntryLeaf
+    var field5: EntryLeaf
+    var field6: EntryLeaf
+    var field7: EntryLeaf
+    var field8: EntryLeaf
+    var field9: EntryLeaf
+    var field10: EntryLeaf
+    var field11: EntryLeaf
+    var field12: EntryLeaf
+    var field13: EntryLeaf
+    var field14: EntryLeaf
+    var field15: EntryLeaf
+    var field16: EntryLeaf
+    var field17: EntryLeaf
+    var field18: EntryLeaf
+    var field19: EntryLeaf
+    var field20: EntryLeaf
+    var field21: EntryLeaf
+    var field22: EntryLeaf
+    var field23: EntryLeaf
+    var tail: EntryLeaf
+}
+fun bytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun leaf(index: Int) r: EntryLeaf {
+    let values = Array<Int>(); values.push(index)
+    return EntryLeaf{values: values, label: "entry-" + index.toString()}
+}
+fun lastLeaf(fail: Bool) r: Result<EntryLeaf, Int> {
+    if fail { return Err<EntryLeaf, Int>(17) }
+    return Ok<EntryLeaf, Int>(leaf(24))
+}
+fun build(fail: Bool) r: Result<EntryBundle, Int> {
+    return Ok<EntryBundle, Int>(EntryBundle{
+        field0: leaf(0),
+        field1: leaf(1),
+        field2: leaf(2),
+        field3: leaf(3),
+        field4: leaf(4),
+        field5: leaf(5),
+        field6: leaf(6),
+        field7: leaf(7),
+        field8: leaf(8),
+        field9: leaf(9),
+        field10: leaf(10),
+        field11: leaf(11),
+        field12: leaf(12),
+        field13: leaf(13),
+        field14: leaf(14),
+        field15: leaf(15),
+        field16: leaf(16),
+        field17: leaf(17),
+        field18: leaf(18),
+        field19: leaf(19),
+        field20: leaf(20),
+        field21: leaf(21),
+        field22: leaf(22),
+        field23: leaf(23),
+        tail: lastLeaf(fail)?
+    })
+}
+fun main() r: Int {
+    let baseline = bytes()
+    var round = 0
+    while round < 50 {
+        let failed = build(true)
+        if not failed.isErr() or failed.intoErr() != 17 { abort("late construction error changed") }
+        if released != round * 49 + 24 { abort("partial construction cleanup lost or repeated an owner") }
+        let succeeded = build(false)
+        if not succeeded.isOkay() { abort("wide construction failed") }
+        let bundle = succeeded.intoOk()
+        if bundle.field0.values[0] != 0 or bundle.field23.values[0] != 23 or
+            bundle.tail.values[0] != 24 or bundle.field7.label != "entry-7" {
+            abort("wide construction changed a staged payload")
+        }
+        bundle.free()
+        if released != (round + 1) * 49 or bytes() != baseline {
+            abort("wide construction did not restore exact owner and byte counts")
+        }
+        round = round + 1
+    }
+    println("PASS: construction entry spills scale and preserve early-exit cleanup")
+    return 0
+}

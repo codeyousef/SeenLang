@@ -1,4 +1,4 @@
-import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropStringEnterFunctionState, dropReturnEdgeState}
+import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropReturnEdgeState}
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_codegen_global_state.{getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl}
@@ -32,7 +32,6 @@ fun emitClosureOwnershipEntryState(output: StringBuilder) r: Void {
     }
     setPreAllocatedRegsWithGlobalStateImpl(emitPreAllocatedAllocasImpl(output,
         getFeatureRegBoxImpl(), llvmTypes))
-    dropStringEnterFunctionState(output)
 }
 
 fun generateClosureState(ctx: CodegenLoweringContext,
@@ -77,11 +76,11 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
 
     let clSavedState = beginLoweringNestedScratch(ctx, "Int")
-    let nestedOutput = getSharedCodegenState().output
+    let entryOutput = getSharedCodegenState().output
 
-    nestedOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
+    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
         "(" + paramList + ") {\n")
-    nestedOutput.append("entry:\n")
+    entryOutput.append("entry:\n")
 
     // Parameters bind in the nested function's own tables (the nested
     // scratch replaced them); the enclosing tables are left alone.
@@ -91,8 +90,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         let cpName = expr.arguments[paramIdx].literalValue
         let cpReg = "%__cp" + paramIdx.toString()
         let cpLocal = getNextRegFn(getFeatureRegBoxImpl())
-        nestedOutput.append("  " + cpLocal + " = alloca i64\n")
-        nestedOutput.append("  store i64 " + cpReg + ", ptr " +
+        entryOutput.append("  " + cpLocal + " = alloca i64\n")
+        entryOutput.append("  store i64 " + cpReg + ", ptr " +
             cpLocal + "\n")
         let cpCount = storeActiveVariableBindingImpl(nestedState.varNames,
             nestedState.varRegs, nestedState.varTypes,
@@ -111,7 +110,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     // trailing statement now retains only its source position.
     reserveInlineOwnedExprTempsState(expr.operands[0], nestedState.varNames,
         nestedState.varTypes, nestedState.stringConstants)
-    emitClosureOwnershipEntryState(nestedOutput)
+    emitClosureOwnershipEntryState(entryOutput)
+    let nestedOutput = dropBeginFunctionBodyState(ctx)
     beginSourceCoverageClosure(nestedOutput, closureName)
     if closureHasBlock(expr) {
         // Block body: its statements, then the value (the last statement's
@@ -141,7 +141,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     endSourceCoverageFunction()
     nestedOutput.append("}\n\n")
 
-    let definition = nestedOutput.toString()
+    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
+    let definition = entryOutput.toString()
 
     restoreLoweringNestedScratch(ctx, clSavedState)
     var restoreBindingIdx = 0
@@ -173,14 +174,15 @@ fun generateUiCallbackState(ctx: CodegenLoweringContext,
         "__seen_ui_callback_" + closureId.toString())
 
     let clSavedState = beginLoweringNestedScratch(ctx, "Int")
-    let nestedOutput = getSharedCodegenState().output
+    let entryOutput = getSharedCodegenState().output
 
-    nestedOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
+    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
         "() {\n")
-    nestedOutput.append("entry:\n")
+    entryOutput.append("entry:\n")
     let callbackBlock = getUiCallbackBlock(expr)
     collectLoweringVariableDeclarations(ctx, callbackBlock)
-    emitClosureOwnershipEntryState(nestedOutput)
+    emitClosureOwnershipEntryState(entryOutput)
+    let nestedOutput = dropBeginFunctionBodyState(ctx)
     beginSourceCoverageClosure(nestedOutput, closureName)
     if callbackBlock.statements.length() > 0 {
         lowerBlock(ctx, callbackBlock)
@@ -192,7 +194,8 @@ fun generateUiCallbackState(ctx: CodegenLoweringContext,
     }
     nestedOutput.append("}\n\n")
 
-    let definition = nestedOutput.toString()
+    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
+    let definition = entryOutput.toString()
 
     restoreLoweringNestedScratch(ctx, clSavedState)
     appendFeatureGeneratedDefinitionImpl(definition)
