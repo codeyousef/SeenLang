@@ -5,7 +5,7 @@ import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.lexical_semantic.{runLexicalSemanticPass}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
-import parser.real_parser.{ProgramNode, FunctionNode, closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt}
+import parser.real_parser.{ProgramNode, FunctionNode, TypeNode, parserDeclaredTypeSpelling, closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt}
 fun constrained(function: FunctionNode) r: Bool {
     var i = 0
     while i < function.decorators.length() {
@@ -202,19 +202,19 @@ fun genericDynamicFields(program: ProgramNode) r: Bool {
         fields[3].paramType.typeName != "Option<dynExecutorJob>" or
         fields[4].paramType.typeName != "Option<*const ExecutorJob>" or
         fields[5].paramType.typeName != "Array<(ref:ExecutorJob,borrow:ExecutorJob,own:ExecutorJob) -> Void>" { return false }
-    let reference = parseTypeRef(fields[0].paramType.typeName)
+    let reference = parseTypeRef(fields[0].paramType.typeName, 0, 0, "")
     if not reference.valid or reference.arguments.length() != 1 { return false }
     let dynamic = reference.arguments[0]
     if dynamic.kind != "dynamic" or dynamic.arguments.length() != 1 or
         dynamic.arguments[0].base != "ExecutorJob" { return false }
-    let nominal = parseTypeRef(fields[3].paramType.typeName)
+    let nominal = parseTypeRef(fields[3].paramType.typeName, 0, 0, "")
     if not nominal.valid or nominal.arguments.length() != 1 or
         nominal.arguments[0].kind != "named" or
         nominal.arguments[0].base != "dynExecutorJob" { return false }
-    let pointer = parseTypeRef(fields[4].paramType.typeName)
+    let pointer = parseTypeRef(fields[4].paramType.typeName, 0, 0, "")
     if not pointer.valid or pointer.arguments.length() != 1 or
         pointer.arguments[0].kind != "const_pointer" { return false }
-    let callbacks = parseTypeRef(fields[5].paramType.typeName)
+    let callbacks = parseTypeRef(fields[5].paramType.typeName, 0, 0, "")
     if not callbacks.valid or callbacks.arguments.length() != 1 { return false }
     let callback = callbacks.arguments[0]
     if callback.kind != "function" or callback.arguments.length() != 4 or
@@ -229,6 +229,45 @@ fun genericDynamicParsing() r: Bool {
     if not full.success or not genericDynamicFields(full.program) { return false }
     let declarations = run_frontend_declarations(source, "dynamic-declarations.seen", "en")
     return declarations.success and genericDynamicFields(declarations.program)
+}
+fun nullableAliasTargets(program: ProgramNode) r: Bool {
+    if program.items.length() != 4 { return false }
+    let expected = Array<String>()
+    expected.push("Environment?")
+    expected.push("Array<Environment?>")
+    expected.push("(Int) -> Environment?")
+    expected.push("Environment?")
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        var found = false
+        var j = 0
+        while j < item.classNode.decorators.length() {
+            let annotation = item.classNode.decorators[j]
+            if annotation.name == "type_alias" or annotation.name == "distinct" {
+                if annotation.arguments.length() != 1 or
+                    annotation.arguments[0] != expected[i] { return false }
+                if annotation.name == "type_alias" { found = true }
+            }
+            j = j + 1
+        }
+        if not found { return false }
+        i = i + 1
+    }
+    return true
+}
+fun nullableAliasParsing() r: Bool {
+    let source = "type Parent = Environment?\ntype Nested = Array<Environment?>\ntype Callback = (Int) -> Environment?\ndistinct DistinctParent = Environment?\n"
+    let full = run_frontend(source, "alias-full.seen", "en")
+    if not full.success or not nullableAliasTargets(full.program) { return false }
+    let declarations = run_frontend_declarations(source, "alias-declarations.seen", "en")
+    if not declarations.success or not nullableAliasTargets(declarations.program) { return false }
+    // A root TypeNode bit must add a distinct layer even when the child is
+    // already nullable. Appending/suppressing '?' by suffix loses this fact.
+    let callback = TypeNode{typeName: "(Int) -> Environment?", isNullable: true}
+    let pointer = TypeNode{typeName: "*Environment?", isNullable: true}
+    return parserDeclaredTypeSpelling(callback) == "((Int) -> Environment?)?" and
+        parserDeclaredTypeSpelling(pointer) == "(*Environment?)?"
 }
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
@@ -250,6 +289,7 @@ fun main() r: Int {
     if not closureLocalTypes() { return 9 }
     if not closureOwnershipFrames() { return 10 }
     if not genericDynamicParsing() { return 11 }
+    if not nullableAliasParsing() { return 12 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }

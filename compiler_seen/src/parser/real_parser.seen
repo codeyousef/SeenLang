@@ -6,6 +6,7 @@ import lexer.token_type.{SeenTokenType, SeenTokenType2, TestEnum, getA, getLeftP
 import core.option.{Option}
 import str.string.{StringBuilder}
 import trace.{traceParse, isParserTracingEnabled}
+import typechecker.type_ref.{parseTypeRef}
 
 extern fun __Print(s: String)
 extern fun __PrintInt(n: Int)
@@ -253,6 +254,17 @@ class ParamNode {
 
 data TypeNode { typeName: String; isNullable: Bool }
 fun TypeNode.new() r: TypeNode { return TypeNode{ typeName: "Unknown", isNullable: false } }
+
+// Alias metadata has no separate nullable bit. Preserve the declared root
+// layer structurally so callback returns and pointer children stay distinct.
+fun parserDeclaredTypeSpelling(typeNode: TypeNode) r: String {
+    if not typeNode.isNullable { return typeNode.typeName }
+    let reference = parseTypeRef(typeNode.typeName, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid { return typeNode.typeName + "?" }
+    reference.nullable = true
+    return reference.canonical()
+}
 
 class BlockNode {
     var statements: Array<StatementNode>
@@ -1784,11 +1796,12 @@ class RealParser {
                     let typeAliasName = typeAliasToken.getValue()
                     consume(SeenTokenType.Equal, "Expected '=' in type alias")
                     let typeAliasTarget = parseTypeNode()
+                    let typeAliasTargetSpelling = parserDeclaredTypeSpelling(typeAliasTarget)
                     // Emit as a class with no fields and a @type_alias decorator
                     let typeAliasClass = ClassNode.new()
                     typeAliasClass.name = typeAliasName
                     let typeAliasAnn = AnnotationNode.new("type_alias")
-                    typeAliasAnn.addArgument(typeAliasTarget.typeName)
+                    typeAliasAnn.addArgument(typeAliasTargetSpelling)
                     typeAliasClass.decorators.push(typeAliasAnn)
                     let typeAliasItem = ItemNode.new()
                     typeAliasItem.itemType = "Class"
@@ -1808,14 +1821,15 @@ class RealParser {
                     let distinctName = advance().getValue()
                     consume(SeenTokenType.Equal, "Expected '=' in distinct type")
                     let distinctTarget = parseTypeNode()
+                    let distinctTargetSpelling = parserDeclaredTypeSpelling(distinctTarget)
                     let distinctClass = ClassNode.new()
                     distinctClass.name = distinctName
                     let distinctAnn = AnnotationNode.new("distinct")
-                    distinctAnn.addArgument(distinctTarget.typeName)
+                    distinctAnn.addArgument(distinctTargetSpelling)
                     distinctClass.decorators.push(distinctAnn)
                     // Also add type_alias so LLVM type resolves
                     let distinctAliasAnn = AnnotationNode.new("type_alias")
-                    distinctAliasAnn.addArgument(distinctTarget.typeName)
+                    distinctAliasAnn.addArgument(distinctTargetSpelling)
                     distinctClass.decorators.push(distinctAliasAnn)
                     let distinctItem = ItemNode.new()
                     distinctItem.itemType = "Class"
@@ -2960,15 +2974,16 @@ class RealParser {
             let aliasName = aliasToken.getValue()
             consume(SeenTokenType.Equal, "Expected '=' in type alias")
             let aliasTarget = parseTypeNode()
+            let aliasTargetSpelling = parserDeclaredTypeSpelling(aliasTarget)
             let aliasClass = ClassNode.new()
             aliasClass.name = aliasName
             if isDistinct {
                 let distinctAnn = AnnotationNode.new("distinct")
-                distinctAnn.addArgument(aliasTarget.typeName)
+                distinctAnn.addArgument(aliasTargetSpelling)
                 aliasClass.decorators.push(distinctAnn)
             }
             let aliasAnn = AnnotationNode.new("type_alias")
-            aliasAnn.addArgument(aliasTarget.typeName)
+            aliasAnn.addArgument(aliasTargetSpelling)
             aliasClass.decorators.push(aliasAnn)
             let aliasItem = ItemNode.new()
             aliasItem.itemType = "Class"
