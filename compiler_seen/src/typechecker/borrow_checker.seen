@@ -8682,8 +8682,28 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         if (declaredResult == "borrow" or declaredResult == "ref") and
             (declaredResult == "ref" or bcTypeCopy(bc, bc.returnType) != 1 or
                 ownershipValueNeedsCount(bc.registry, bc.functionCanonical, bc.returnType, 0)) {
+            var resultLine = function.line
+            var resultColumn = function.column
+            var bodyIndex = 0
+            while bodyIndex < function.body.statements.length() {
+                let bodyStatement = function.body.statements[bodyIndex]
+                if bodyStatement.kind == "Return" and resultLine == function.line and
+                    resultColumn == function.column {
+                    resultLine = bodyStatement.line
+                    resultColumn = bodyStatement.column
+                }
+                bodyIndex = bodyIndex + 1
+            }
             bcReport(bc, "E_BORROW_ESCAPES", "an async promise must own its returned payload; " +
-                "a borrowed/ref result cannot outlive its source",
+                "a borrowed/ref result cannot outlive its source" +
+                bcNote("async function, " + bcPosition(function.line, function.column) +
+                    ": " + bcQuote(functionName) +
+                    " returns a promise the caller can await after this call returns") +
+                bcNote("borrowed result, " + bcPosition(resultLine, resultColumn) +
+                    ": the result is declared " + bcQuote(declaredResult) +
+                    ", so it would refer to storage the promise does not own") +
+                bcHelp("return an owned value: drop " + bcQuote(declaredResult) +
+                    " from the result, or return a copy or a Link"),
                 function.line, function.column)
         }
         bc.returnConvention = "own"
