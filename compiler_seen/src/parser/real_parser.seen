@@ -6108,9 +6108,28 @@ class RealParser {
                                 genericTokenHandled = true
                             }
                         }
+                        // Match the callback parser's convention boundary:
+                        // keyword tokens must not disappear in generic children.
+                        if not genericTokenHandled and (name.endsWith("(") or name.endsWith(",")) {
+                            let genericConvention = conventionWordAt(0)
+                            let afterConvention = peekAt(1)
+                            if genericConvention != "" and (checkNameLikeTokenAt(1) or
+                                afterConvention.getType() == SeenTokenType.LeftParen) {
+                                name = name + genericConvention + ":"
+                                advance()
+                                genericTokenHandled = true
+                            }
+                        }
                         if not genericTokenHandled and checkToken(SeenTokenType.Identifier) {
-                            // : const generic — recognize integer literals inside generic params
-                            name = name + advance().getValue()
+                            let genericIdentifier = advance().getValue()
+                            name = name + genericIdentifier
+                            // The AST spelling must retain the structural dyn
+                            // prefix inside generic children too. Concatenating
+                            // identifiers changes Option<dyn Job> into the
+                            // unrelated nominal type Option<dynJob>.
+                            if genericIdentifier == "dyn" and checkToken(SeenTokenType.Identifier) {
+                                name = name + " "
+                            }
                             genericTokenHandled = true
                         }
                         // Function types inside generic arguments keep their

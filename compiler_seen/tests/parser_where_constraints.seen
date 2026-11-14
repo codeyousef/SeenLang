@@ -1,3 +1,4 @@
+import typechecker.type_ref.{parseTypeRef}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.local_types.{resolveLocalTypes}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
@@ -187,6 +188,48 @@ fun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled 
         types.lookup("closure_types::main", "value", 3, 1) == "Int" and
         types.lookup("closure_types::main", "doubled", 4, 1) == "Int"
 }
+// Exercise executor-ticket fields in both parsers, retaining structural
+// prefixes without splitting nominal identifiers that merely start with dyn.
+fun genericDynamicFields(program: ProgramNode) r: Bool {
+    if program.items.length() != 1 { return false }
+    let item = program.items[0]
+    if item.itemType != "Class" or item.classNode.fields.length() != 6 or
+        item.classNode.methods.length() != 1 { return false }
+    let fields = item.classNode.fields
+    if fields[0].paramType.typeName != "Option<dyn ExecutorJob>" or
+        fields[1].paramType.typeName != "Array<Option<dyn ExecutorJob>>" or
+        fields[2].paramType.typeName != "Option<(dyn ExecutorJob) -> dyn ExecutorJob>" or
+        fields[3].paramType.typeName != "Option<dynExecutorJob>" or
+        fields[4].paramType.typeName != "Option<*const ExecutorJob>" or
+        fields[5].paramType.typeName != "Array<(ref:ExecutorJob,borrow:ExecutorJob,own:ExecutorJob) -> Void>" { return false }
+    let reference = parseTypeRef(fields[0].paramType.typeName)
+    if not reference.valid or reference.arguments.length() != 1 { return false }
+    let dynamic = reference.arguments[0]
+    if dynamic.kind != "dynamic" or dynamic.arguments.length() != 1 or
+        dynamic.arguments[0].base != "ExecutorJob" { return false }
+    let nominal = parseTypeRef(fields[3].paramType.typeName)
+    if not nominal.valid or nominal.arguments.length() != 1 or
+        nominal.arguments[0].kind != "named" or
+        nominal.arguments[0].base != "dynExecutorJob" { return false }
+    let pointer = parseTypeRef(fields[4].paramType.typeName)
+    if not pointer.valid or pointer.arguments.length() != 1 or
+        pointer.arguments[0].kind != "const_pointer" { return false }
+    let callbacks = parseTypeRef(fields[5].paramType.typeName)
+    if not callbacks.valid or callbacks.arguments.length() != 1 { return false }
+    let callback = callbacks.arguments[0]
+    if callback.kind != "function" or callback.arguments.length() != 4 or
+        callback.arguments[0].ownership != "ref" or
+        callback.arguments[1].ownership != "borrow" or
+        callback.arguments[2].ownership != "own" { return false }
+    return item.classNode.methods[0].returnType.typeName == "dyn ExecutorJob"
+}
+fun genericDynamicParsing() r: Bool {
+    let source = "class ExecutorTicket {\nvar job: Option<dyn ExecutorJob>\nvar nested: Array<Option<dyn ExecutorJob>>\nvar callback: Option<(dyn ExecutorJob) -> dyn ExecutorJob>\nvar nominal: Option<dynExecutorJob>\nvar pointer: Option<*const ExecutorJob>\nvar callbacks: Array<(ref ExecutorJob, borrow ExecutorJob, own ExecutorJob) -> Void>\nfun takeJob() r: dyn ExecutorJob { return this.job.intoSome() }\n}\n"
+    let full = run_frontend(source, "dynamic-full.seen", "en")
+    if not full.success or not genericDynamicFields(full.program) { return false }
+    let declarations = run_frontend_declarations(source, "dynamic-declarations.seen", "en")
+    return declarations.success and genericDynamicFields(declarations.program)
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
@@ -206,6 +249,7 @@ fun main() r: Int {
     if not closureCaptureScopes() { return 8 }
     if not closureLocalTypes() { return 9 }
     if not closureOwnershipFrames() { return 10 }
+    if not genericDynamicParsing() { return 11 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
