@@ -1,4 +1,5 @@
-import typechecker.ownership_rules.{conventionForParameter, conventionForResult}
+import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
 // Consumes the complete mutable builder through the native class-handle ABI.
@@ -887,6 +888,38 @@ fun moduleFunctionValueSignatureImpl(name: String) r: String {
     let complete = signature + ") -> " + result.canonicalIdentity()
     result.free()
     return complete
+}
+
+// True when parameter `index` of function item `name` has no known
+// convention: nothing is written, nothing was inferred, and its module is on
+// the temporary unmigrated list (inference never runs there, for example in
+// old-style test mode). Such a callee is trusted like every unmigrated
+// callee, so a function value adopts the convention its declared function
+// type states wherever the parameter storage is the same.
+fun moduleFunctionValueParameterTrustedImpl(name: String, index: Int) r: Bool {
+    let declaration = moduleFunctionValueDeclarationImpl(name)
+    if declaration < 0 { return false }
+    let registry = g_moduleFunctionBindingRegistry
+    let canonical = registry.canonicalNames[declaration]
+    if not moduleOnUnmigratedList(registry.modules[declaration]) { return false }
+    let parameters = registry.callableParameterTypeList(declaration)
+    if parameters == "" or parameters.length() > 4096 { return false }
+    let entries = parameters.split(";")
+    if index < 0 or index >= entries.length() { entries.free(); return false }
+    let parameter = parseTypeRef(entries[index], 0, 0, "")
+    var written = parameter.ownership
+    parameter.free()
+    entries.free()
+    var wordIndex = 0
+    while wordIndex < registry.parameterOwners.length() {
+        if registry.parameterOwners[wordIndex] == canonical and
+            registry.parameterIndices[wordIndex] == index {
+            written = registry.parameterOwnerships[wordIndex]
+        }
+        wordIndex = wordIndex + 1
+    }
+    if written != "" { return false }
+    return conventionTableWord(canonical, index) == ""
 }
 
 // Expected function types are scalar context on the final lowering AST.
