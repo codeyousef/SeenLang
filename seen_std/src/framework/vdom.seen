@@ -15,7 +15,7 @@ Node Types
 ///
 
 // VNode type discriminator
-data VNodeType {
+enum VNodeType {
     Element,    // HTML-like element with tag, attributes, children
     Text,       // Plain text content
     Component,  // Component reference (for future expansion)
@@ -63,20 +63,30 @@ class VNode {
         return true
     }
 
-    // Clone this node (shallow - children reference same nodes)
+    // Deep copy: the clone owns its own attributes, children and handlers.
     fun clone() r: VNode {
         var cloned = VNode.new()
         cloned.nodeType = this.nodeType
         cloned.tag = this.tag
         cloned.text = this.text
         cloned.key = this.key
-        ///
-        Note: attributes and children are shared references
-        For deep clone, would need to iterate and copy
-        ///
-        cloned.attributes = this.attributes
-        cloned.children = this.children
-        cloned.eventHandlers = this.eventHandlers
+        let keys = this.attributes.keys()
+        var i = 0
+        while i < keys.len() {
+            let key = keys.get(i)
+            cloned.attributes.insert(key, this.attributes.get(key).unwrap())
+            i = i + 1
+        }
+        i = 0
+        while i < this.children.len() {
+            cloned.children.push(this.children.get(i).clone())
+            i = i + 1
+        }
+        i = 0
+        while i < this.eventHandlers.len() {
+            cloned.eventHandlers.push(this.eventHandlers.get(i))
+            i = i + 1
+        }
         return cloned
     }
 
@@ -168,7 +178,7 @@ Patch Types
 ///
 
 // Patch operation types
-data PatchType {
+enum PatchType {
     None,           // No operation
     Replace,        // Replace entire node
     UpdateAttrs,    // Update attributes only
@@ -313,7 +323,7 @@ class VDOMDiffer {
     fun diffNodes(oldNode: VNode, newNode: VNode, path: Vec<Int>, patches: Vec<Patch>) r: Void {
         // If nodes are not the same type, replace entirely
         if not oldNode.isSameType(newNode) {
-            patches.push(Patch.replace(this.clonePath(path), newNode))
+            patches.push(Patch.replace(this.clonePath(path), newNode.clone()))
             return
         }
 
@@ -346,8 +356,10 @@ class VDOMDiffer {
         // Diff attributes
         let attrPatch = this.diffAttributes(oldNode.attributes, newNode.attributes)
         if attrPatch.attributes.size() > 0 or attrPatch.removedAttrs.len() > 0 {
-            var patch = Patch.updateAttrs(this.clonePath(path), attrPatch.attributes, attrPatch.removedAttrs)
-            patches.push(patch)
+            // The patch takes the diff's maps; the diff keeps empty ones.
+            let changed = replace(attrPatch.attributes, BTreeMap<String, String>.new())
+            let removed = replace(attrPatch.removedAttrs, Vec<String>.new())
+            patches.push(Patch.updateAttrs(this.clonePath(path), changed, removed))
         }
 
         // Diff children
@@ -457,7 +469,7 @@ class VDOMDiffer {
         if newLen > oldLen {
             i = oldLen
             while i < newLen {
-                patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChildren.get(i)))
+                patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChildren.get(i).clone()))
                 i = i + 1
             }
         }
@@ -506,11 +518,11 @@ class VDOMDiffer {
                     }
                 } else {
                     // New keyed child - insert
-                    patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChild))
+                    patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChild.clone()))
                 }
             } else {
                 // Unkeyed child in keyed context - treat as new
-                patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChild))
+                patches.push(Patch.insertChild(this.clonePath(parentPath), i, newChild.clone()))
             }
             i = i + 1
         }
@@ -558,52 +570,68 @@ class VDOMPatcher {
         var result = root.clone()
         var i = 0
         while i < patches.len() {
-            result = this.applyPatch(result, patches.get(i))
+            result = this.applyOwned(result, patches.get(i).path, patches.get(i), 0)
             i = i + 1
         }
         return result
     }
 
-    // Apply a single patch
+    // Apply a single patch (returns a new tree; the original is unchanged)
     fun applyPatch(root: VNode, patch: Patch) r: VNode {
-        if patch.patchType == PatchType.None {
-            return root
-        }
-
-        // Navigate to target node and apply operation
-        return this.applyAtPath(root, patch.path, patch, 0)
+        return this.applyOwned(root.clone(), patch.path, patch, 0)
     }
 
-    // Navigate to path and apply operation
+    // Navigate to path and apply operation (returns a new tree)
     fun applyAtPath(node: VNode, path: Vec<Int>, patch: Patch, depth: Int) r: VNode {
-        // If we've reached the target depth, apply the patch
-        if depth >= path.len() {
-            return this.applyPatchToNode(node, patch)
-        }
-
-        // Navigate deeper
-        let childIndex = path.get(depth)
-        var result = node.clone()
-
-        if childIndex < result.children.len() {
-            let newChild = this.applyAtPath(result.children.get(childIndex), path, patch, depth + 1)
-            result.children.set(childIndex, newChild)
-        }
-
-        return result
+        return this.applyOwned(node.clone(), path, patch, depth)
     }
 
-    // Apply patch directly to target node
+    // Apply patch directly to target node (returns a new node)
     fun applyPatchToNode(node: VNode, patch: Patch) r: VNode {
+        return this.applyToOwned(node.clone(), patch)
+    }
+
+    // Walk an owned tree to the patch target: each child on the path is taken
+    // out, patched and put back at the same index.
+    fun applyOwned(target: VNode, path: Vec<Int>, patch: Patch, depth: Int) r: VNode {
+        if patch.patchType == PatchType.None {
+            return target
+        }
+        if depth >= path.len() {
+            return this.applyToOwned(target, patch)
+        }
+        let childIndex = path.get(depth)
+        if childIndex < target.children.len() {
+            let child = target.children.remove(childIndex)
+            target.children.insert(childIndex,
+                this.applyOwned(child, path, patch, depth + 1))
+        }
+        return target
+    }
+
+    fun applyToOwned(target: VNode, patch: Patch) r: VNode {
+        this.patchInPlace(target, patch)
+        return target
+    }
+
+    fun patchInPlace(node: VNode, patch: Patch) r: Void {
         if patch.patchType == PatchType.Replace {
-            return patch.node.unwrap()
+            // Take a copy of the new node and swap its contents into place.
+            let replacement = patch.node.unwrap().clone()
+            node.nodeType = replacement.nodeType
+            node.tag = replacement.tag
+            node.text = replacement.text
+            node.key = replacement.key
+            swap(node.attributes, replacement.attributes)
+            swap(node.children, replacement.children)
+            swap(node.eventHandlers, replacement.eventHandlers)
+            return
         }
 
-        var result = node.clone()
 
         if patch.patchType == PatchType.UpdateText {
-            result.text = patch.text
-            return result
+            node.text = patch.text
+            return
         }
 
         if patch.patchType == PatchType.UpdateAttrs {
@@ -612,83 +640,49 @@ class VDOMPatcher {
             var i = 0
             while i < keys.len() {
                 let key = keys.get(i)
-                let value = patch.attributes.get(key).unwrap()
-                result.attributes.insert(key, value)
+                node.attributes.insert(key, patch.attributes.get(key).unwrap())
                 i = i + 1
             }
             // Remove deleted attributes
             i = 0
             while i < patch.removedAttrs.len() {
-                result.attributes.remove(patch.removedAttrs.get(i))
+                node.attributes.remove(patch.removedAttrs.get(i))
                 i = i + 1
             }
-            return result
+            return
         }
 
         if patch.patchType == PatchType.InsertChild {
-            ///
-            Insert child at index
-            For simplicity, we rebuild the children vec
-            ///
-            var newChildren = Vec<VNode>.new()
-            var i = 0
-            while i < result.children.len() {
-                if i == patch.toIndex {
-                    newChildren.push(patch.node.unwrap())
-                }
-                newChildren.push(result.children.get(i))
-                i = i + 1
+            // Insert at the index, or append past the end
+            let child = patch.node.unwrap().clone()
+            if patch.toIndex >= 0 and patch.toIndex < node.children.len() {
+                node.children.insert(patch.toIndex, child)
+            } else {
+                node.children.push(child)
             }
-            // Handle append case
-            if patch.toIndex >= result.children.len() {
-                newChildren.push(patch.node.unwrap())
-            }
-            result.children = newChildren
-            return result
+            return
         }
 
         if patch.patchType == PatchType.RemoveChild {
-            var newChildren = Vec<VNode>.new()
-            var i = 0
-            while i < result.children.len() {
-                if i != patch.fromIndex {
-                    newChildren.push(result.children.get(i))
-                }
-                i = i + 1
+            if patch.fromIndex >= 0 and patch.fromIndex < node.children.len() {
+                node.children.remove(patch.fromIndex)
             }
-            result.children = newChildren
-            return result
+            return
         }
 
         if patch.patchType == PatchType.MoveChild {
-            // Move child from fromIndex to toIndex
-            var newChildren = Vec<VNode>.new()
-            let movedChild = result.children.get(patch.fromIndex)
-
-            var i = 0
-            while i < result.children.len() {
-                if i == patch.fromIndex {
-                    // Skip the moved child at original position
-                    i = i + 1
-                    continue
+            // Take the child out and insert it at the target index
+            if patch.fromIndex >= 0 and patch.fromIndex < node.children.len() {
+                let movedChild = node.children.remove(patch.fromIndex)
+                if patch.toIndex >= 0 and patch.toIndex < node.children.len() {
+                    node.children.insert(patch.toIndex, movedChild)
+                } else {
+                    node.children.push(movedChild)
                 }
-                if i == patch.toIndex {
-                    newChildren.push(movedChild)
-                }
-                if i < result.children.len() {
-                    newChildren.push(result.children.get(i))
-                }
-                i = i + 1
             }
-            // Handle move to end
-            if patch.toIndex >= result.children.len() - 1 {
-                newChildren.push(movedChild)
-            }
-            result.children = newChildren
-            return result
+            return
         }
 
-        return result
     }
 }
 
@@ -734,9 +728,12 @@ class VDOMEngine {
         return patches
     }
 
-    // Get current tree
+    // Get a copy of the current tree; the engine keeps its own
     fun getTree() r: Option<VNode> {
-        return this.currentTree
+        if this.currentTree.isNone() {
+            return None<VNode>()
+        }
+        return Some<VNode>(this.currentTree.unwrap().clone())
     }
 
     // Unmount (clear tree)
