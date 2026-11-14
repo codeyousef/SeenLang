@@ -483,6 +483,34 @@ fun checkImportedElement(values: Array<ImportedScalars>, sink: Sink) r: Int {
     if sink.f32 != (1.5 as Float32) { return 666 }
     return verifyScalars(values[0].u8, values[0].i8, values[0].u16, values[0].i16, values[0].u32, values[0].i32, values[0].f32, 608)
 }
+// Padded receiver read through `this` inside its own methods, with explicit
+// and implicit receivers, cast to a wider type and returned.
+class Padded {
+    var lost: Bool
+    var c: Int32
+    var u: UInt16
+    var b: Int8
+    var f: Float32
+    fun signed32() r: Int64 { return this.c as Int64 }
+    fun unsigned16() r: Int64 { return u as Int64 }
+    fun signed8() r: Int { return this.b as Int }
+    fun float32() r: Float { return f as Float }
+    fun sum() r: Int64 { return (this.c as Int64) + (this.u as Int64) + (b as Int64) }
+}
+fun checkPaddedReceiver() r: Int {
+    let p = Padded{lost: false, c: -4 as Int32, u: 65000 as UInt16, b: -9 as Int8,
+        f: 2.5 as Float32}
+    if p.signed32() != (-4 as Int64) { return 801 }
+    if p.unsigned16() != (65000 as Int64) { return 802 }
+    if p.signed8() != -9 { return 803 }
+    if p.float32() != 2.5 { return 804 }
+    if p.sum() != (64987 as Int64) { return 805 }
+    let wide = p.signed32() as Int
+    if wide != -4 { return 806 }
+    p.free()
+    return 0
+}
+
 // A narrower argument reaches a wider declared parameter by its own
 // signedness; an Int argument narrows to a fixed-width parameter.
 fun widenSigned(value: Int64) r: Int64 { return value }
@@ -506,6 +534,8 @@ fun main() r: Int {
     var status = checkHolder(holder, sink)
     if status != 0 { return status }
     status = checkParameterWidths(holder)
+    if status != 0 { return status }
+    status = checkPaddedReceiver()
     if status != 0 { return status }
     let value = Scalars{u8: (200 as UInt8), i8: (-100 as Int8), u16: (60000 as UInt16), i16: (-30000 as Int16), u32: (4000000000 as UInt32), i32: (-2000000000 as Int32), f32: (1.5 as Float32)}
     status = checkValue(value, sink)
