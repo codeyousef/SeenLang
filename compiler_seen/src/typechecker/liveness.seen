@@ -24,7 +24,7 @@
 
 import parser.real_parser.{FunctionNode, BlockNode, StatementNode}
 import parser.real_parser.{ParserExpressionNode}
-import parser.real_parser.{getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, getClosureBlock, closureHasBlock}
 
 class FunctionLiveness {
     var names: Array<String>
@@ -259,25 +259,18 @@ fun livenessCollectExpression(live: FunctionLiveness,
         livenessRecordUse(live, expression.callee, ordinal)
     }
     if kind == "Closure" {
-        livenessBeginScope(live)
-        var parameter = 0
-        while parameter < expression.arguments.length() {
-            let parameterName = expression.arguments[parameter].literalValue
-            if parameterName != "" {
-                live.scopeNames.push(parameterName)
-                live.scopeIds.push(-1)
-            }
-            parameter = parameter + 1
+        // The enclosing CFG sees captures at this expression's ordinal,
+        // never the closure's local statements or parameter bindings.
+        let captures = Array<String>()
+        parserClosureCaptureNames(expression, captures)
+        var capture = 0
+        while capture < captures.length() {
+            livenessRecordUse(live, captures[capture], ordinal)
+            capture = capture + 1
         }
-        var body = 0
-        while body < expression.operands.length() {
-            livenessCollectExpression(live, expression.operands[body],
-                ordinal)
-            body = body + 1
-        }
-        livenessEndScope(live)
         return
     }
+
     var i = 0
     while i < expression.operands.length() {
         livenessCollectExpression(live, expression.operands[i], ordinal)
@@ -519,9 +512,8 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
         var headIn = livenessCopySet(liveOut)
         livenessAddHeadUses(live, headIn, ordinal)
         var afterHead = livenessCopySet(liveOut)
-        var rounds = 0
         var changed = true
-        while changed and rounds < 8 {
+        while changed {
             livenessPushSet(live.breakTargets, liveOut)
             livenessPushSet(live.continueTargets, headIn)
             let bodyIn = livenessBlock(live, statement.loopBody, loopFirst,
@@ -531,7 +523,6 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
             afterHead = livenessCopySet(liveOut)
             livenessUnionInto(afterHead, bodyIn)
             changed = livenessUnionInto(headIn, afterHead)
-            rounds = rounds + 1
         }
         livenessStoreAfterHead(live, ordinal, afterHead)
         return headIn
@@ -540,9 +531,8 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
         // The iterable is evaluated once; each iteration enters the body or
         // leaves the loop.
         var iterationIn = livenessCopySet(liveOut)
-        var rounds = 0
         var changed = true
-        while changed and rounds < 8 {
+        while changed {
             livenessPushSet(live.breakTargets, liveOut)
             livenessPushSet(live.continueTargets, iterationIn)
             let bodyIn = livenessBlock(live, statement.loopBody, loopFirst,
@@ -550,7 +540,6 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
             livenessPopSet(live, live.breakTargets)
             livenessPopSet(live, live.continueTargets)
             changed = livenessUnionInto(iterationIn, bodyIn)
-            rounds = rounds + 1
         }
         livenessStoreAfterHead(live, ordinal, iterationIn)
         let loopIn = livenessCopySet(iterationIn)
@@ -597,9 +586,8 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
         // Any other statement with nested blocks (defer, UI and comptime
         // forms): the blocks may or may not run, in any order.
         let nestedIn = livenessCopySet(liveOut)
-        var rounds = 0
         var changed = true
-        while changed and rounds < 4 {
+        while changed {
             let afterThen = livenessBlock(live, statement.thenBranch,
                 thenFirst, thenLast, nestedIn)
             let afterElse = livenessBlock(live, statement.elseBranch,
@@ -609,7 +597,6 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
             changed = livenessUnionInto(nestedIn, afterThen)
             if livenessUnionInto(nestedIn, afterElse) { changed = true }
             if livenessUnionInto(nestedIn, afterLoop) { changed = true }
-            rounds = rounds + 1
         }
         livenessStoreAfterHead(live, ordinal, nestedIn)
         livenessAddHeadUses(live, nestedIn, ordinal)
@@ -687,5 +674,65 @@ fun computeFunctionLivenessCore(function: FunctionNode,
     let exitSet = livenessCopySet(live.ambient)
     let _ = livenessBlock(live, function.body, 1,
         live.statementLines.length() - 1, exitSet)
+    return live
+}
+
+// An independent closure CFG. Captured names and parameters occupy seed IDs
+// at ordinal zero. Its registered block and final operand share one lexical
+// scope, but neither its statements nor its IDs enter the enclosing CFG.
+fun computeClosureLiveness(closure: ParserExpressionNode,
+    captures: Array<String>, line: Int, column: Int) r: FunctionLiveness {
+    let live = FunctionLiveness.new()
+    live.statementLines.push(line); live.statementColumns.push(column)
+    live.declaredBinding.push(-1); live.thenEnds.push(0)
+    live.elseEnds.push(0); live.subtreeEnds.push(0)
+    live.headUseStarts.push(0); live.headUseCounts.push(0)
+    var capture = 0
+    while capture < captures.length() {
+        if livenessLookup(live, captures[capture]) < 0 {
+            livenessDeclare(live, captures[capture], true, 0)
+        }
+        capture = capture + 1
+    }
+    livenessBeginScope(live)
+    var parameter = 0
+    while parameter < closure.arguments.length() {
+        livenessDeclare(live, closure.arguments[parameter].literalValue, true, 0)
+        parameter = parameter + 1
+    }
+    if closureHasBlock(closure) {
+        var statement = 0
+        while statement < getClosureBlock(closure).statements.length() {
+            livenessCollectStatement(live, getClosureBlock(closure).statements[statement])
+            statement = statement + 1
+        }
+    }
+    let bodyLast = live.statementLines.length() - 1
+    let tail = live.statementLines.length()
+    live.statementLines.push(line); live.statementColumns.push(column)
+    live.declaredBinding.push(-1); live.thenEnds.push(tail)
+    live.elseEnds.push(tail); live.subtreeEnds.push(tail)
+    live.headUseStarts.push(live.headUses.length()); live.headUseCounts.push(0)
+    if closure.operands.length() > 0 {
+        livenessCollectExpression(live, closure.operands[0], tail)
+    }
+    livenessEndScope(live)
+    live.width = live.names.length()
+    if live.width == 0 { return live }
+    var cell = 0
+    let cells = live.statementLines.length() * live.width
+    while cell < cells { live.liveMatrix.push(0); cell = cell + 1 }
+    live.ambient = livenessEmptySet(live)
+    var id = 0
+    while id < live.width {
+        if live.pinned[id] != 0 { live.ambient[id] = 1 }
+        id = id + 1
+    }
+    let exitSet = livenessCopySet(live.ambient)
+    livenessStoreAfterHead(live, tail, exitSet)
+    livenessAddHeadUses(live, exitSet, tail)
+    if closureHasBlock(closure) {
+        let before = livenessBlock(live, getClosureBlock(closure), 1, bodyLast, exitSet)
+    }
     return live
 }
