@@ -736,15 +736,167 @@ fun closureHasBlock(expr: ParserExpressionNode) r: Bool {
     return expr.operands[1].literalType == "__closure_block"
 }
 
-fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
-    if not closureHasBlock(expr) {
-        return BlockNode.new()
+fun parserClosureBlockId(expr: ParserExpressionNode) r: Int {
+    if not closureHasBlock(expr) { return -1 }
+    let marker = expr.operands[1].literalValue
+    if marker == "" or g_closureBlocks.length() == 0 { return -1 }
+    let maximum = g_closureBlocks.length() - 1
+    var index = 0
+    var position = 0
+    while position < marker.length() {
+        let byte = marker.byteAt(position)
+        if byte < 48 or byte > 57 { return -1 }
+        let digit = byte - 48
+        if index > maximum / 10 or
+            (index == maximum / 10 and digit > maximum % 10) { return -1 }
+        index = index * 10 + digit
+        position = position + 1
     }
-    let index = expr.operands[1].literalValue.toInt()
-    if index < 0 or index >= g_closureBlocks.length() {
-        return BlockNode.new()
-    }
+    return index
+}
+
+fun parserClosureBlockAt(index: Int) r: BlockNode {
+    if index < 0 or index >= g_closureBlocks.length() { return BlockNode.new() }
     return g_closureBlocks[index]
+}
+
+fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
+    return parserClosureBlockAt(parserClosureBlockId(expr))
+}
+
+// Free names of a closure, with lexical shadowing rather than a flat scan.
+// This is transient AST traversal: no node is copied or stored by the walk.
+fun parserCaptureAdd(name: String, locals: Array<String>,
+    names: Array<String>) r: Void {
+    if name == "" { return }
+    var index = locals.length() - 1
+    while index >= 0 {
+        if locals[index] == name { return }
+        index = index - 1
+    }
+    names.push(name)
+}
+
+fun parserCaptureExpression(expression: ParserExpressionNode,
+    locals: Array<String>, names: Array<String>, assignedOnly: Bool) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" or kind == "Pattern" or
+        kind == "PatternField" or kind == "Sentinel" { return }
+    if kind == "Closure" {
+        parserCaptureClosure(expression, locals, names, assignedOnly)
+        return
+    }
+    if not assignedOnly {
+        if kind == "Variable" or kind == "VarExpr" {
+            var name = expression.variableName
+            if name == "" { name = expression.literalValue }
+            parserCaptureAdd(name, locals, names)
+        } else if kind == "Call" {
+            parserCaptureAdd(expression.callee, locals, names)
+        } else if kind == "MemberAccess" or kind == "MethodCall" or
+            kind == "IndexAccess" or kind == "SafeNavigation" {
+            parserCaptureAdd(expression.literalValue, locals, names)
+        }
+    }
+    if kind == "Assignment" {
+        parserCaptureAdd(expression.variableName, locals, names)
+    }
+    var index = 0
+    while index < expression.operands.length() {
+        parserCaptureExpression(expression.operands[index], locals, names, assignedOnly)
+        index = index + 1
+    }
+    index = 0
+    while index < expression.arguments.length() {
+        parserCaptureExpression(expression.arguments[index], locals, names, assignedOnly)
+        index = index + 1
+    }
+    let mark = locals.length()
+    if kind == "ArrayBuilder" and expression.variableName != "" {
+        locals.push(expression.variableName)
+    }
+    index = 0
+    while index < getUiSlotCount(expression) {
+        parserCaptureBlock(getUiSlotBlock(expression, index), locals, names, assignedOnly)
+        index = index + 1
+    }
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserCaptureStatement(statement: StatementNode, locals: Array<String>,
+    names: Array<String>, assignedOnly: Bool) r: Void {
+    parserCaptureExpression(statement.initializer, locals, names, assignedOnly)
+    parserCaptureExpression(statement.returnValue, locals, names, assignedOnly)
+    parserCaptureExpression(statement.expression, locals, names, assignedOnly)
+    parserCaptureExpression(statement.condition, locals, names, assignedOnly)
+    parserCaptureExpression(statement.loopCondition, locals, names, assignedOnly)
+    let kind = statement.kind
+    if kind == "Let" or kind == "Var" or kind == "UiState" or kind == "UiComputed" {
+        if statement.variableName != "" { locals.push(statement.variableName) }
+    }
+    let mark = locals.length()
+    if kind == "IfLet" and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserCaptureBlock(statement.thenBranch, locals, names, assignedOnly)
+    while locals.length() > mark { locals.pop() }
+    if kind == "TryCatch" and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserCaptureBlock(statement.elseBranch, locals, names, assignedOnly)
+    while locals.length() > mark { locals.pop() }
+    if (kind == "ForIn" or kind == "ParallelFor") and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserCaptureBlock(statement.loopBody, locals, names, assignedOnly)
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserCaptureBlock(block: BlockNode, locals: Array<String>,
+    names: Array<String>, assignedOnly: Bool) r: Void {
+    let mark = locals.length()
+    var index = 0
+    while index < block.statements.length() {
+        parserCaptureStatement(block.statements[index], locals, names, assignedOnly)
+        index = index + 1
+    }
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserCaptureClosure(closure: ParserExpressionNode, locals: Array<String>,
+    names: Array<String>, assignedOnly: Bool) r: Void {
+    let mark = locals.length()
+    var index = 0
+    while index < closure.arguments.length() {
+        let name = closure.arguments[index].literalValue
+        if name != "" { locals.push(name) }
+        index = index + 1
+    }
+    if closureHasBlock(closure) {
+        // Keep block locals in scope through the separately owned value.
+        let block = getClosureBlock(closure)
+        index = 0
+        while index < block.statements.length() {
+            parserCaptureStatement(block.statements[index], locals, names, assignedOnly)
+            index = index + 1
+        }
+    }
+    if closure.operands.length() > 0 {
+        parserCaptureExpression(closure.operands[0], locals, names, assignedOnly)
+    }
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserClosureCaptureNames(closure: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    let locals = Array<String>()
+    parserCaptureClosure(closure, locals, names, false)
+}
+
+fun parserClosureAssignedNames(closure: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    let locals = Array<String>()
+    parserCaptureClosure(closure, locals, names, true)
 }
 
 fun getUiCallbackBlock(expr: ParserExpressionNode) r: BlockNode {

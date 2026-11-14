@@ -1,7 +1,7 @@
 import typechecker.lexical_semantic.{runLexicalSemanticPass}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
-import parser.real_parser.{ProgramNode, FunctionNode, closureHasBlock, getClosureBlock}
+import parser.real_parser.{ProgramNode, FunctionNode, closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt}
 fun constrained(function: FunctionNode) r: Bool {
     var i = 0
     while i < function.decorators.length() {
@@ -81,7 +81,9 @@ fun closureOwnerShape(program: ProgramNode) r: Bool {
         value.operands[0].operands.length() != 2 or
         value.operands[0].operands[0].variableName != "before" or
         value.operands[0].operands[1].literalValue != "2" { return false }
-    let block = getClosureBlock(value)
+    let blockId = parserClosureBlockId(value)
+    if blockId < 0 { return false }
+    let block = parserClosureBlockAt(blockId)
     if block.statements.length() != 2 or block.statements[0].kind != "Let" or
         block.statements[0].variableName != "before" or
         block.statements[1].kind != "Expression" or
@@ -113,6 +115,28 @@ fun closureValueBindings() r: Bool {
     }
     return false
 }
+fun captureCount(names: Array<String>, wanted: String) r: Int {
+    var count = 0
+    var index = 0
+    while index < names.length() {
+        if names[index] == wanted { count = count + 1 }
+        index = index + 1
+    }
+    return count
+}
+fun closureCaptureScopes() r: Bool {
+    let parsed = run_frontend("fun wrappers(source: Array<Int>, shadow: Array<Int>) {\nlet action = |parameter| {\nlet local = source.length()\nif local > 0 { let shadow = shadow.length(); shadow }\nfor parameter in source { let item = parameter }\nlet shadow = parameter\nlet nested = |source| local + source\nshadow = shadow + 1\nouter = local\nlocal + shadow\n}\n}\n", "closure-captures.seen", "en")
+    if not parsed.success or parsed.program.items.length() != 1 { return false }
+    let closure = parsed.program.items[0].function.body.statements[0].initializer
+    let names = Array<String>()
+    parserClosureCaptureNames(closure, names)
+    let assigned = Array<String>()
+    parserClosureAssignedNames(closure, assigned)
+    return captureCount(names, "source") == 2 and captureCount(names, "shadow") == 1 and
+        captureCount(names, "outer") == 1 and captureCount(names, "local") == 0 and
+        captureCount(names, "parameter") == 0 and captureCount(names, "nested") == 0 and
+        assigned.length() == 1 and assigned[0] == "outer"
+}
 fun main() r: Int {
     let source = "class Box<T> {\nfun read() r: T where T: Copy { return this.item }\nstatic fun identity(value: T) r: T where T: Copy { return value }\nfun count() r: Int { return 1 }\n}\nfun copied<T>(value: T) r: T where T: Copy = value\n"
     let full = run_frontend(source, "where-full.seen", "en")
@@ -129,6 +153,7 @@ fun main() r: Int {
     let closure = run_frontend("fun closures() {\nlet action = |value| {\nlet before = value + 1\nbefore * 2\n}\nlet quiet = |value| { value = value + 1 }\n}\n", "closure-owners.seen", "en")
     if not closure.success or not closureOwnerShape(closure.program) { return 6 }
     if not closureValueBindings() { return 7 }
+    if not closureCaptureScopes() { return 8 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }
