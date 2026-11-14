@@ -125,8 +125,13 @@ receipts do not authorize issue closures or release certification.
   Independent review covers the call, closure, adapter and loan-tracking changes;
   no runtime success is established while this build is active. The next
   diagnostic acceptance copy will continue through all groups on this fixed
-  fresh compiler. The standalone Win64 test-helper ABI setup correction is
-  outside this snapshot and requires later verification.
+  fresh compiler. The standalone Win64 test-helper ABI setup, canonical static
+  constant declaration filtering and concrete SIMD provider ownership corrections
+  are outside this snapshot and require later verification. The class accounting
+  fixture now separately asserts the documented 96-byte physical pool slot and
+  exact 88-byte/alignment-8 LLVM allocation and free requests; its baseline,
+  allocation-failure and sanitizer checks remain required. These later changes
+  have static checks and review, with executable evidence pending.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
