@@ -96,13 +96,22 @@ class AsyncIoEvent {
 
 @send
 class ReadyIoJob<T: Send + AsyncIoJob> {
-    var task: OwnedAsyncIoJob<T>
-    var descriptor: OwnedHandle
-    var event: AsyncIoEvent
+    var task: Option<OwnedAsyncIoJob<T>>
+    var descriptor: Option<OwnedHandle>
+    var flags: Int32
+    var nativeStatus: Int64
+    var progress: UInt64
+    var timer: Bool
     var disposed: Bool
 
     fun run(context: ExecutorTaskContext) r: Bool {
-        return this.task.onEvent(this.event, this.descriptor.native, context)
+        let task = take(this.task).intoSome()
+        let event = AsyncIoEvent{flags: this.flags, nativeStatus: this.nativeStatus,
+            progress: this.progress, timer: this.timer}
+        let succeeded = task.onEvent(event, this.descriptor.unwrap().native, context)
+        event.free()
+        this.task = Some<OwnedAsyncIoJob<T>>(task)
+        return succeeded
     }
     fun release() r: Bool { this.cleanup(); this.free(); return true }
     fun cleanup() r: Void {
@@ -110,13 +119,12 @@ class ReadyIoJob<T: Send + AsyncIoJob> {
         this.disposed = true
         // Callback cleanup precedes closing its descriptor on every path,
         // including an abandoned Join and automatic owner destruction.
-        let task = take(this.task)
+        let task = take(this.task).intoSome()
         if not task.release() { abort("I/O callback cleanup failed") }
-        let descriptor = take(this.descriptor)
+        let descriptor = take(this.descriptor).intoSome()
         let closed = descriptor.close()
         if closed.isErr() { abort("I/O job descriptor cleanup failed") }
         closed.releaseContainer(); descriptor.free()
-        take(this.event).free()
     }
     fun drop() r: Void { this.cleanup() }
 
@@ -128,8 +136,9 @@ class AsyncIoRegistration {
 }
 
 class AsyncIoEntry<T: Send + AsyncIoJob> {
-    var job: ReadyIoJob<T>
-    var context: AsyncOperationContext
+    var job: Option<ReadyIoJob<T>>
+    var context: Option<AsyncOperationContext>
+    var flags: Int32
     var generation: UInt64
     var watching: Bool
     var ready: Bool
@@ -137,19 +146,73 @@ class AsyncIoEntry<T: Send + AsyncIoJob> {
     var next: Int
 }
 
-@move
-class AsyncEventLoop<T: Send + AsyncIoJob> {
-    var core: ExecutorCoreLease
-    var native: Int64
-    var wake: Int64
+// One stable owner for mutable coordinator storage. Its checked Link observer
+// lends short ref calls without boxing the Array/heap owner per mutation.
+// Entry occupancy keeps its existing Some/None slot protocol.
+// No user destructor: release owns this object and dismantles its fields.
+class AsyncIoLoopStorage<T: Send + AsyncIoJob> {
     var eventStorage: OwnedBuffer<UInt8>
     var wakeLeases: AsyncIoLeaseCounter
-    var capacity: Int
     var entries: Array<Option<AsyncIoEntry<T>>>
     var generations: Array<UInt64>
     var freeSlots: Array<Int>
+    var deadlineOwner: Option<AsyncDeadlineHeap>
+    var deadlines: Link<AsyncDeadlineHeap>
+
+    fun occupied(slot: Int) r: Bool { return this.entries[slot].isSome() }
+    fun generation(slot: Int) r: UInt64 { return this.generations[slot] }
+    fun setGeneration(slot: Int, generation: UInt64) r: Void { this.generations[slot] = generation }
+    fun freeSlot(index: Int) r: Int { return this.freeSlots[index] }
+    fun setFreeSlot(index: Int, slot: Int) r: Void { this.freeSlots[index] = slot }
+    fun entryReady(slot: Int) r: Bool { return this.entries[slot].unwrap().ready }
+    fun entryDeadline(slot: Int) r: Int64 { return this.entries[slot].unwrap().context.unwrap().operation.monotonicDeadline }
+    fun takeEntry(slot: Int) r: AsyncIoEntry<T> {
+        let pending = replace(this.entries[slot], None<AsyncIoEntry<T>>())
+        if pending.isNone() { abort("I/O entry ownership invariant") }
+        return pending.intoSome()
+    }
+    fun putEntry(slot: Int, entry: AsyncIoEntry<T>) r: Void {
+        let empty = replace(this.entries[slot], Some<AsyncIoEntry<T>>(entry))
+        if empty.isSome() { abort("I/O entry restored over a live owner") }
+        empty.free()
+    }
+    fun deadlineInsert(slot: Int, deadline: Int64) r: Bool { return this.deadlines.insert(slot, deadline) }
+    fun deadlineRemove(slot: Int) r: Bool { return this.deadlines.remove(slot) }
+    fun deadlineFirst() r: Int { return this.deadlines.first() }
+    fun deadlineAt(slot: Int) r: Int64 { return this.deadlines.at(slot) }
+    fun acquireWake(wake: UInt64) r: Result<AsyncIoWakeHandle, AsyncError> {
+        let acquired = this.wakeLeases.acquire(wake)
+        if acquired.isErr() { return Err<AsyncIoWakeHandle, AsyncError>(acquired.intoErr()) }
+        return Ok<AsyncIoWakeHandle, AsyncError>(AsyncIoWakeHandle{lease: acquired.intoOk()})
+    }
+    fun wakeIdle() r: Int32 { return this.wakeLeases.idleStatus() }
+    fun closeWake() r: Int32 { return this.wakeLeases.close() }
+    fun eventAddress() r: UInt64 { return this.eventStorage.data as UInt64 }
+    fun eventBytes() r: UInt64 { return this.eventStorage.byteLength }
+    fun release() r: Void {
+        while this.entries.length() > 0 {
+            let pending = this.entries.pop()
+            if pending.isSome() { abort("closed I/O storage retained an entry owner") }
+            pending.free()
+        }
+        this.entries.free(); this.generations.free(); this.freeSlots.free()
+        this.wakeLeases.free()
+        if not this.eventStorage.close() { abort("I/O event storage cleanup failed") }
+        this.eventStorage.free()
+        take(this.deadlineOwner).intoSome().release()
+        this.free()
+    }
+}
+
+@move
+class AsyncEventLoop<T: Send + AsyncIoJob> {
+    var core: Option<ExecutorCoreLease>
+    var owner: Option<AsyncIoLoopStorage<T>>
+    var storage: Link<AsyncIoLoopStorage<T>>
+    var native: Int64
+    var wake: Int64
+    var capacity: Int
     var freeCount: Int
-    var deadlines: AsyncDeadlineHeap
     var readyHead: Int
     var readyTail: Int
     var active: Int
@@ -182,7 +245,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         let leaseResult = AsyncIoLeaseCounter.create(capacity)
         if leaseResult.isErr() {
             let error = leaseResult.intoErr()
-            storage.close(); storage.free(); deadlines.release(); asyncSyncDetach(core); core.release()
+            if not storage.close() { abort("I/O construction storage cleanup failed") }
+            storage.free(); deadlines.release(); asyncSyncDetach(core); core.release()
             return Err<AsyncEventLoop<T>, AsyncError>(error)
         }
         let wakeLeases = leaseResult.intoOk()
@@ -193,10 +257,14 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             entries.push(None<AsyncIoEntry<T>>()); generations.push(0 as UInt64)
             freeSlots.push(capacity - i - 1); i = i + 1
         }
-        let reactor = AsyncEventLoop<T>{core: core, native: -1 as Int64, wake: -1 as Int64,
-            eventStorage: storage, wakeLeases: wakeLeases, capacity: capacity,
+        let deadlineView = link(deadlines)
+        let ownedStorage = AsyncIoLoopStorage<T>{eventStorage: storage, wakeLeases: wakeLeases,
             entries: entries, generations: generations, freeSlots: freeSlots,
-            freeCount: capacity, deadlines: deadlines, readyHead: -1, readyTail: -1,
+            deadlineOwner: Some<AsyncDeadlineHeap>(deadlines), deadlines: deadlineView}
+        let storageView = link(ownedStorage)
+        let reactor = AsyncEventLoop<T>{core: Some<ExecutorCoreLease>(core), owner: Some<AsyncIoLoopStorage<T>>(ownedStorage), storage: storageView,
+            native: -1 as Int64, wake: -1 as Int64, capacity: capacity,
+            freeCount: capacity, readyHead: -1, readyTail: -1,
             active: 0, closed: false, disposed: false}
         var native = -1 as Int64; var wake = -1 as Int64
         let status = seen_async_readiness_create(&native, &wake)
@@ -213,7 +281,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     fun matches(registration: AsyncIoRegistration) r: Bool {
         let slot = registration.slot
         if this.closed or slot < 0 or slot >= this.capacity { return false }
-        return this.entries[slot].isSome() and this.generations[slot] == registration.generation
+        return this.storage.occupied(slot) and this.storage.generation(slot) == registration.generation
     }
 
     // Both APIs consume on every path. Rejection carries the original task
@@ -261,8 +329,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             return Err<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(
                 IoRegistrationFailure<OwnedAsyncIoJob<T>>{error: Some<AsyncError>(executorFailure(2 as Int32, "io.register", 0 as UInt64)), task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor)})
         }
-        let slot = this.freeSlots[this.freeCount - 1]
-        let generation = this.generations[slot] + (1 as UInt64)
+        let slot = this.storage.freeSlot(this.freeCount - 1)
+        let generation = this.storage.generation(slot) + (1 as UInt64)
         if not timer {
             let status = seen_async_readiness_register(this.native, descriptor.native, interestFlags(interest),
                 generation * (4294967296 as UInt64) + ((slot + 1) as UInt64))
@@ -274,15 +342,15 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         let snapshot = executorCopyContext(context)
         var deadline = snapshot.operation.monotonicDeadline
         if timer and timerDeadline < deadline { deadline = timerDeadline }
-        let entry = AsyncIoEntry<T>{job: ReadyIoJob<T>{task: task, descriptor: descriptor,
-            event: AsyncIoEvent{flags: 0 as Int32, nativeStatus: 0 as Int64,
-                progress: 0 as UInt64, timer: timer}, disposed: false}, context: snapshot,
-            generation: generation, watching: not timer, ready: false, previous: -1, next: -1}
-        let empty = replace(this.entries[slot], Some<AsyncIoEntry<T>>(entry)); empty.free()
-        this.generations[slot] = generation; this.freeCount = this.freeCount - 1
+        let entry = AsyncIoEntry<T>{job: Some<ReadyIoJob<T>>(ReadyIoJob<T>{task: Some<OwnedAsyncIoJob<T>>(task), descriptor: Some<OwnedHandle>(descriptor),
+            flags: 0 as Int32, nativeStatus: 0 as Int64,
+                progress: 0 as UInt64, timer: timer, disposed: false}), context: Some<AsyncOperationContext>(snapshot),
+            flags: 0 as Int32, generation: generation, watching: not timer, ready: false, previous: -1, next: -1}
+        this.storage.putEntry(slot, entry)
+        this.storage.setGeneration(slot, generation); this.freeCount = this.freeCount - 1
         this.active = this.active + 1
         if deadline != EXECUTOR_FOREVER {
-            if not this.deadlines.insert(slot, deadline) { abort("I/O deadline capacity invariant") }
+            if not this.storage.deadlineInsert(slot, deadline) { abort("I/O deadline capacity invariant") }
         }
         return Ok<AsyncIoRegistration, IoRegistrationFailure<OwnedAsyncIoJob<T>>>(AsyncIoRegistration{slot: slot, generation: generation})
     }
@@ -290,14 +358,12 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     // The loop is an exclusive coordinator. Mutations transfer an entry out
     // of its nullable slot and restore it before another loop operation.
     fun takeEntry(slot: Int) r: AsyncIoEntry<T> {
-        let pending = replace(this.entries[slot], None<AsyncIoEntry<T>>())
-        if pending.isNone() { abort("I/O entry ownership invariant") }
-        return pending.intoSome()
+        if this.disposed { abort("I/O loop storage already released") }
+        return this.storage.takeEntry(slot)
     }
     fun putEntry(slot: Int, entry: AsyncIoEntry<T>) r: Void {
-        let empty = replace(this.entries[slot], Some<AsyncIoEntry<T>>(entry))
-        if empty.isSome() { abort("I/O entry restored over a live owner") }
-        empty.free()
+        if this.disposed { abort("I/O loop storage already released") }
+        this.storage.putEntry(slot, entry)
     }
     fun setNext(slot: Int, next: Int) r: Void {
         let entry = this.takeEntry(slot); entry.next = next; this.putEntry(slot, entry)
@@ -319,7 +385,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     fun stopWatching(slot: Int) r: Int32 {
         let entry = this.takeEntry(slot)
         if not entry.watching { this.putEntry(slot, entry); return 0 as Int32 }
-        let status = seen_async_readiness_deregister(this.native, entry.job.descriptor.native)
+        let status = seen_async_readiness_deregister(this.native, entry.job.unwrap().descriptor.unwrap().native)
         if status == (0 as Int32) or status == (6 as Int32) {
             entry.watching = false; this.putEntry(slot, entry); return 0 as Int32
         }
@@ -328,7 +394,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     }
 
     fun markReady(slot: Int) r: Int32 {
-        if this.entries[slot].unwrap().ready { return 0 as Int32 }
+        if this.disposed { abort("I/O loop storage already released") }
+        if this.storage.entryReady(slot) { return 0 as Int32 }
         let status = this.stopWatching(slot)
         if status != (0 as Int32) { return status }
         let entry = this.takeEntry(slot)
@@ -336,25 +403,29 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if this.readyTail < 0 { this.readyHead = slot }
         else { this.setNext(this.readyTail, slot) }
         this.readyTail = slot
-        let deadline = entry.context.operation.monotonicDeadline
+        let deadline = entry.context.unwrap().operation.monotonicDeadline
         this.putEntry(slot, entry)
         // Retain operation deadlines while queued for worker admission.
-        let removed = this.deadlines.remove(slot)
+        let removed = this.storage.deadlineRemove(slot)
         if deadline != EXECUTOR_FOREVER {
-            let inserted = this.deadlines.insert(slot, deadline)
+            let inserted = this.storage.deadlineInsert(slot, deadline)
         }
         return 0 as Int32
     }
 
     fun forget(slot: Int, releaseJob: Bool) r: Void {
-        this.unlinkReady(slot); let removed = this.deadlines.remove(slot)
+        if this.disposed { abort("I/O loop storage already released") }
+        this.unlinkReady(slot); let removed = this.storage.deadlineRemove(slot)
         let entry = this.takeEntry(slot)
-        if releaseJob { let job = take(entry.job); let released = job.release() }
-        executorReleaseSnapshot(take(entry.context)); entry.free()
+        if releaseJob {
+            let job = take(entry.job).intoSome()
+            if not job.release() { abort("I/O entry callback cleanup failed") }
+        }
+        executorReleaseSnapshot(take(entry.context).intoSome()); entry.free()
         this.active = this.active - 1
         // Never wrap the 32-bit generation carried by the platform ABI.
-        if this.generations[slot] < (4294967295 as UInt64) {
-            this.freeSlots[this.freeCount] = slot; this.freeCount = this.freeCount + 1
+        if this.storage.generation(slot) < (4294967295 as UInt64) {
+            this.storage.setFreeSlot(this.freeCount, slot); this.freeCount = this.freeCount + 1
         }
     }
 
@@ -376,13 +447,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if this.closed {
             return Err<AsyncIoWakeHandle, AsyncError>(executorFailure(1 as Int32, "io.wakeHandle", 0 as UInt64))
         }
-        let acquired = this.wakeLeases.acquire(this.wake as UInt64)
-        if acquired.isErr() {
-            let error = acquired.intoErr()
-            return Err<AsyncIoWakeHandle, AsyncError>(error)
-        }
-        let lease = acquired.intoOk()
-        return Ok<AsyncIoWakeHandle, AsyncError>(AsyncIoWakeHandle{lease: lease})
+        return this.storage.acquireWake(this.wake as UInt64)
     }
 
     fun wakeup() r: Result<Bool, AsyncError> {
@@ -397,10 +462,11 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     }
 
     fun expire(now: Int64) r: Int32 {
-        var slot = this.deadlines.first()
+        if this.disposed { abort("I/O loop storage already released") }
+        var slot = this.storage.deadlineFirst()
         while slot >= 0 {
-            if this.deadlines.deadlines[slot] > now { return 0 as Int32 }
-            let deadline = this.entries[slot].unwrap().context.operation.monotonicDeadline
+            if this.storage.deadlineAt(slot) > now { return 0 as Int32 }
+            let deadline = this.storage.entryDeadline(slot)
             if deadline <= now {
                 let status = this.stopWatching(slot)
                 if status != (0 as Int32) { return status }
@@ -408,7 +474,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             }
             let status = this.markReady(slot)
             if status != (0 as Int32) { return status }
-            slot = this.deadlines.first()
+            slot = this.storage.deadlineFirst()
         }
         return 0 as Int32
     }
@@ -431,23 +497,23 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
         }
         var deadline = context.operation.monotonicDeadline
-        let first = this.deadlines.first()
-        if first >= 0 and this.deadlines.deadlines[first] < deadline {
-            deadline = this.deadlines.deadlines[first]
+        let first = this.storage.deadlineFirst()
+        if first >= 0 and this.storage.deadlineAt(first) < deadline {
+            deadline = this.storage.deadlineAt(first)
         }
         var timeout = 0 as Int64
         if this.readyHead < 0 and deadline > now { timeout = deadline - now }
         var count = 0 as UInt64
-        status = seen_async_readiness_poll(this.native, this.eventStorage.data as *Void,
-            this.eventStorage.byteLength, maxEvents as UInt64, timeout, &count)
+        status = seen_async_readiness_poll(this.native, this.storage.eventAddress() as *Void,
+            this.storage.eventBytes(), maxEvents as UInt64, timeout, &count)
         if status != (0 as Int32) {
             return Err<Int, AsyncError>(executorFailure(status, "io.poll", 0 as UInt64))
         }
         var i = 0 as UInt64
         while i < count {
             var identity = 0 as UInt64; var flags = 0 as Int32
-            status = seen_async_readiness_event(this.eventStorage.data as *Void,
-                this.eventStorage.byteLength, i, &identity, &flags)
+            status = seen_async_readiness_event(this.storage.eventAddress() as *Void,
+                this.storage.eventBytes(), i, &identity, &flags)
             let token = identity % (4294967296 as UInt64)
             let generation = identity / (4294967296 as UInt64)
             if status != (0 as Int32) {
@@ -461,10 +527,10 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             }
             if token > (0 as UInt64) and token <= (this.capacity as UInt64) {
                 let slot = (token as Int) - 1
-                if this.entries[slot].isSome() and this.generations[slot] == generation {
+                if this.storage.occupied(slot) and this.storage.generation(slot) == generation {
                     let entry = this.takeEntry(slot)
                     let watching = entry.watching
-                    if watching { entry.job.event.flags = flags }
+                    if watching { entry.flags = flags }
                     this.putEntry(slot, entry)
                     if watching {
                         status = this.markReady(slot)
@@ -497,11 +563,12 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         }
         let slot = this.readyHead
         let entry = this.takeEntry(slot)
-        let job = take(entry.job)
-        let admitted = executorSubmitWitness<ReadyIoJob<T>>(this.core, job, job, entry.context, 0)
+        let job = take(entry.job).intoSome()
+        job.flags = entry.flags
+        let admitted = executorSubmitWitness<ReadyIoJob<T>>(this.core.unwrap(), job, job, entry.context.unwrap(), 0)
         if admitted.isErr() {
             let rejected = admitted.intoErr()
-            entry.job = rejected.takeTask()
+            entry.job = Some<ReadyIoJob<T>>(rejected.takeTask())
             let error = rejected.takeError()
             rejected.releaseEmpty()
             this.putEntry(slot, entry)
@@ -514,7 +581,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
 
     fun close() r: Result<Bool, AsyncError> {
         if this.closed { return Ok<Bool, AsyncError>(true) }
-        let leaseStatus = this.wakeLeases.idleStatus()
+        let leaseStatus = this.storage.wakeIdle()
         if leaseStatus != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(leaseStatus, "io.close.wakeLeases", 0 as UInt64))
         }
@@ -522,7 +589,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         // operate on ready events, indexed slots and the deadline heap.
         var i = 0
         while i < this.capacity {
-            if this.entries[i].isSome() {
+            if this.storage.occupied(i) {
                 let status = this.stopWatching(i)
                 if status != (0 as Int32) {
                     return Err<Bool, AsyncError>(executorFailure(status, "io.close", i as UInt64))
@@ -540,11 +607,11 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status, "io.close", 0 as UInt64))
         }
-        let destroyed = this.wakeLeases.close()
+        let destroyed = this.storage.closeWake()
         if destroyed != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(destroyed, "io.close.wakeLeases", 0 as UInt64))
         }
-        asyncSyncDetach(this.core); this.closed = true
+        asyncSyncDetach(this.core.unwrap()); this.closed = true
         return Ok<Bool, AsyncError>(true)
     }
     fun release() r: Result<Bool, AsyncError> {
@@ -560,17 +627,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if closed.isErr() { abort("I/O loop dropped with outstanding wake leases") }
         closed.releaseContainer()
         this.disposed = true
-        let entries = take(this.entries)
-        while entries.length() > 0 { entries.pop().free() }
-        entries.free()
-        take(this.generations).free(); take(this.freeSlots).free()
-        take(this.wakeLeases).free()
-        let storage = take(this.eventStorage)
-        let released = storage.close()
-        if released.isErr() { abort("I/O event storage cleanup failed") }
-        released.releaseContainer(); storage.free()
-        let deadlines = take(this.deadlines); deadlines.release()
-        let core = take(this.core); core.release()
+        take(this.owner).intoSome().release()
+        take(this.core).intoSome().release()
     }
     fun drop() r: Void { this.cleanup() }
 }

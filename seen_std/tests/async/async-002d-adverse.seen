@@ -6,6 +6,7 @@ import async.event_loop.{AsyncEventLoop, ReadyIoJob, AsyncIoEvent, AsyncIoRegist
 import reactor.reactor.{OwnedHandle, Interest}
 import core.result.{Result}
 extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_link_live_count() r: Int64
 extern "C" fun seen_async_readiness_live_handles() r: UInt64
 extern "C" fun seen_executor_live_threads() r: UInt64
 extern "C" fun seen_sync_live_atomics() r: UInt64
@@ -29,7 +30,34 @@ fun timer(loop: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: AsyncIo
     let job = TimerJob{}
     return must(loop.register(job, job, emptyHandle(), Interest.Readable, 0 as Int64, ctx))
 }
+// Link heaps cache their allocator metadata. Warm the real storage route once,
+// then require every repeated lifecycle to restore exact bytes and live owners.
+fun storageLifecycleWarmup() r: Void { unsafe {
+    let ctx = context()
+    let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
+    let executor = must(MultithreadExecutor<ReadyIoJob<TimerJob>>.create(cfg)); cfg.free()
+    let first = must(AsyncEventLoop<TimerJob>.create(executor, 2)); must(first.release())
+    let memory = seen_memory_used_bytes()
+    let links = seen_link_live_count()
+    var round = 0
+    while round < 50 {
+        let owner = must(AsyncEventLoop<TimerJob>.create(executor, 2))
+        let observer = owner.storage
+        if not observer.isAlive() or seen_link_live_count() != links + 2 {
+            abort("storage construction lost its real Link owners")
+        }
+        must(owner.release())
+        if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
+            abort("repeated storage cleanup leaked or retained a Link owner")
+        }
+        round = round + 1
+    }
+    must(executor.release()); executorReleaseContext(ctx)
+} }
+
 fun main() r: Int { unsafe {
+    storageLifecycleWarmup()
+    let liveLinks = seen_link_live_count()
     let memory = seen_memory_used_bytes(); let readiness = seen_async_readiness_live_handles()
     let threads = seen_executor_live_threads(); let atomics = seen_sync_live_atomics()
     let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
@@ -48,25 +76,25 @@ fun main() r: Int { unsafe {
     var job = TimerJob{}; var handle = emptyHandle()
     let taskIdentity = job as Int; let handleIdentity = handle as Int
     let rejection1 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, 0 as Int64, cancelled), "async.cancelled")
-    job = take(rejection1.task); handle = take(rejection1.descriptor)
-    take(rejection1.error).free(); rejection1.free()
+    job = rejection1.takeTask(); handle = rejection1.takeDescriptor()
+    rejection1.takeError().free(); rejection1.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     let rejection2 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, -2 as Int64, ctx), "async.invalid")
-    job = take(rejection2.task); handle = take(rejection2.descriptor)
-    take(rejection2.error).free(); rejection2.free()
+    job = rejection2.takeTask(); handle = rejection2.takeDescriptor()
+    rejection2.takeError().free(); rejection2.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     let rejection3 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, -1 as Int64, ctx), "async.invalid")
-    job = take(rejection3.task); handle = take(rejection3.descriptor)
-    take(rejection3.error).free(); rejection3.free()
+    job = rejection3.takeTask(); handle = rejection3.takeDescriptor()
+    rejection3.takeError().free(); rejection3.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     let rejection4 = rejectedTimer(loop.register(job, job, handle, Interest.Completion, 0 as Int64, ctx), "async.invalid")
-    job = take(rejection4.task); handle = take(rejection4.descriptor)
-    take(rejection4.error).free(); rejection4.free()
+    job = rejection4.takeTask(); handle = rejection4.takeDescriptor()
+    rejection4.takeError().free(); rejection4.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     let wrong = TimerJob{}
     let rejection5 = rejectedTimer(loop.register(job, wrong, handle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
-    job = take(rejection5.task); handle = take(rejection5.descriptor)
-    take(rejection5.error).free(); rejection5.free()
+    job = rejection5.takeTask(); handle = rejection5.takeDescriptor()
+    rejection5.takeError().free(); rejection5.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     wrong.release(); job.release(); handle.free()
     let invalid = AsyncIoRegistration{slot: -1, generation: 0 as UInt64}
@@ -86,7 +114,7 @@ fun main() r: Int { unsafe {
     ctx.operation.cancellation = true
     let wait = context(); must(loop.pollOnce(3, wait))
     let joined = must(loop.dispatchNext()); let completed = must(joined.join(wait))
-    completed.release(); joined.free(); current.free(); ctx.operation.cancellation = false
+    completed.release(); joined.release(); current.free(); ctx.operation.cancellation = false
     // Advance only the policy's explicit clock input to the accepted deadline.
     // This deterministically tests expiry without sleeping or changing OS time.
     let deadline = seen_time_monotonic_nanos() + (5000000000 as Int64)
@@ -106,7 +134,7 @@ fun main() r: Int { unsafe {
     must(executor.release()); dispatchOwnerRetry(wait)
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     executorReleaseContext(expired); executorReleaseContext(wait)
-    if seen_memory_used_bytes() != memory or seen_async_readiness_live_handles() != readiness or
+    if seen_link_live_count() != liveLinks or seen_memory_used_bytes() != memory or seen_async_readiness_live_handles() != readiness or
         seen_executor_live_threads() != threads or seen_sync_live_atomics() != atomics or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
         abort("reactor adverse paths leaked resources")
@@ -158,15 +186,18 @@ fun dispatchOwnerRetry(ctx: AsyncOperationContext) r: Void { unsafe {
     if not errorHasProgress(loop.dispatchNext(), "async.limit", 1 as UInt64) {
         abort("ready I/O rejection changed its error")
     }
+    let queued = loop.takeEntry(secondRegistration.slot)
+    let queuedIdentity = queued.job.unwrap().task.unwrap().value.unwrap() as Int
+    loop.putEntry(secondRegistration.slot, queued)
     if not loop.matches(secondRegistration) or loop.active != 1 or
-        loop.entries[secondRegistration.slot].unwrap().job.task.value.unwrap() as Int != identity or
+        queuedIdentity != identity or
         atomicValue(executions) != (1 as Int64) or atomicValue(releases) != (0 as Int64) {
         abort("rejected I/O dispatch failed to retain its exact queued owner")
     }
-    let firstReady = must(occupied.join(ctx)); firstReady.release(); occupied.free()
+    let firstReady = must(occupied.join(ctx)); firstReady.release(); occupied.release()
     let retried = must(loop.dispatchNext()); let secondReady = must(retried.join(ctx))
-    if secondReady.task.value.unwrap() as Int != identity { abort("I/O retry changed the callback owner") }
-    secondReady.release(); retried.free()
+    if secondReady.task.unwrap().value.unwrap() as Int != identity { abort("I/O retry changed the callback owner") }
+    secondReady.release(); retried.release()
     firstRegistration.free(); secondRegistration.free()
     must(loop.close()); must(loop.release())
     // The independent client lease must not close the external coordinator.

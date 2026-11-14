@@ -15,18 +15,45 @@ fun taskGroupReverseOwners<T>(values: Array<T>) r: Void {
     while left < right { values.swap(left, right); left = left + 1; right = right - 1 }
 }
 
+// Stable coordinator-only storage. The Link observer grants bounded ref
+// calls without transferring or allocating an Array owner on each operation.
+class TaskGroupStorage<T: Send + ExecutorJob> {
+    var handles: Array<Option<ExecutorJoinHandle<T>>>
+
+    fun hasHandle(index: Int) r: Bool { return this.handles[index].isSome() }
+    fun takeHandle(index: Int) r: Option<ExecutorJoinHandle<T>> {
+        return replace(this.handles[index], None<ExecutorJoinHandle<T>>())
+    }
+    fun putHandle(index: Int, pending: Option<ExecutorJoinHandle<T>>) r: Void {
+        let empty = replace(this.handles[index], pending)
+        if empty.isSome() { abort("task group restored over a live handle") }
+        empty.free()
+    }
+    fun release() r: Void {
+        while this.handles.length() > 0 {
+            let pending = this.handles.pop()
+            if pending.isSome() { pending.intoSome().release() }
+            else { pending.free() }
+        }
+        this.handles.free()
+        this.free()
+    }
+}
+
 // Coordinator-owned group. Its children run concurrently; group mutation is
 // exclusive to the owner. Results are returned in submission order.
 @move
 class TaskGroup<T: Send + ExecutorJob> {
-    var core: ExecutorCoreLease
-    var handles: Array<Option<ExecutorJoinHandle<T>>>
+    var core: Option<ExecutorCoreLease>
+    var cleanup: Option<AsyncOperationContext>
+    var owner: Option<TaskGroupStorage<T>>
+    var storage: Link<TaskGroupStorage<T>>
     var count: Int
     var limit: Int
-    var cleanup: AsyncOperationContext
     var cancelled: Bool
     var sealed: Bool
     var closed: Bool
+    var disposed: Bool
 
     static fun create(core: ExecutorCoreLease, limit: Int, context: AsyncOperationContext)
         r: Result<TaskGroup<T>, AsyncError> {
@@ -49,7 +76,7 @@ class TaskGroup<T: Send + ExecutorJob> {
         let lease = retained.intoOk()
         let status = asyncSyncAttach(lease)
         if status != (0 as Int32) {
-            lease.free()
+            lease.release()
             return Err<TaskGroup<T>, AsyncError>(executorFailure(status, "task_group.create", 0 as UInt64))
         }
         let handles = Array<Option<ExecutorJoinHandle<T>>>()
@@ -58,9 +85,12 @@ class TaskGroup<T: Send + ExecutorJob> {
         let cleanup = executorCopyContext(context)
         cleanup.operation.cancellation = false
         cleanup.operation.monotonicDeadline = EXECUTOR_FOREVER
-        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: lease,
-            handles: handles, count: 0, limit: limit, cleanup: cleanup,
-            cancelled: false, sealed: false, closed: false})
+        let storage = TaskGroupStorage<T>{handles: handles}
+        let observer = link(storage)
+        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: Some<ExecutorCoreLease>(lease), cleanup: Some<AsyncOperationContext>(cleanup),
+            owner: Some<TaskGroupStorage<T>>(storage),
+            storage: observer, count: 0, limit: limit,
+            cancelled: false, sealed: false, closed: false, disposed: false})
     }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext) r: Result<Bool, SpawnFailure<T>> {
@@ -71,29 +101,28 @@ class TaskGroup<T: Send + ExecutorJob> {
             return Err<Bool, SpawnFailure<T>>(SpawnFailure<T>{error: Some<AsyncError>(executorFailure(
                 status, "task_group.spawn", this.count as UInt64)), task: Some<T>(task)})
         }
-        let submitted = executorSubmitWitness<T>(this.core, task, witness, context, 0)
+        let submitted = executorSubmitWitness<T>(this.core.unwrap(), task, witness, context, 0)
         if submitted.isErr() {
             let error = submitted.intoErr()
             return Err<Bool, SpawnFailure<T>>(error)
         }
         let handle = submitted.intoOk()
-        this.handles[this.count].free()
-        this.handles[this.count] = Some<ExecutorJoinHandle<T>>(handle)
+        this.storage.putHandle(this.count, Some<ExecutorJoinHandle<T>>(handle))
         this.count = this.count + 1
         return Ok<Bool, SpawnFailure<T>>(true)
     }
 
     fun cancel() r: Void {
+        if this.disposed { return }
         this.cancelled = true
         this.sealed = true
         var i = 0
         while i < this.count {
-            if this.handles[i].isSome() {
-                let pending = replace(this.handles[i], None<ExecutorJoinHandle<T>>())
+            if this.storage.hasHandle(i) {
+                let pending = this.storage.takeHandle(i)
                 let handle = pending.intoSome()
                 let result = handle.cancel()
-                let empty = replace(this.handles[i], Some<ExecutorJoinHandle<T>>(handle))
-                empty.free()
+                this.storage.putHandle(i, Some<ExecutorJoinHandle<T>>(handle))
                 if result.isErr() { result.intoErr().free() }
                 else { result.releaseContainer() }
             }
@@ -132,10 +161,10 @@ class TaskGroup<T: Send + ExecutorJob> {
         }
         var i = 0
         while i < this.count {
-            let pending = replace(this.handles[i], None<ExecutorJoinHandle<T>>())
+            let pending = this.storage.takeHandle(i)
             let handle = pending.intoSome()
             let joined = if firstError.isSome() {
-                handle.joinOwned(this.cleanup)
+                handle.joinOwned(this.cleanup.unwrap())
             } else { handle.joinOwned(context) }
             if joined.isErr() {
                 let error = joined.intoErr()
@@ -150,7 +179,7 @@ class TaskGroup<T: Send + ExecutorJob> {
                     let cancelled = handle.cancel()
                     if cancelled.isErr() { cancelled.intoErr().free() }
                     else { cancelled.releaseContainer() }
-                    let drained = handle.joinOwned(this.cleanup)
+                    let drained = handle.joinOwned(this.cleanup.unwrap())
                     if drained.isOkay() {
                         if not drained.intoOk().release() { abort("task group job cleanup failed") }
                     } else { drained.intoErr().free() }
@@ -162,7 +191,7 @@ class TaskGroup<T: Send + ExecutorJob> {
                     if not value.release() { abort("task group job cleanup failed") }
                 } else { values.push(value) }
             }
-            handle.free()
+            handle.release()
             i = i + 1
         }
         this.count = 0
@@ -184,7 +213,7 @@ class TaskGroup<T: Send + ExecutorJob> {
     fun close() r: Result<Bool, AsyncError> {
         if not this.closed {
             this.cancel()
-            let cleanup = executorCopyContext(this.cleanup)
+            let cleanup = executorCopyContext(this.cleanup.unwrap())
             let drained = this.barrierOwned(cleanup)
             executorReleaseSnapshot(cleanup)
             if drained.isOkay() {
@@ -201,18 +230,24 @@ class TaskGroup<T: Send + ExecutorJob> {
     }
 
     fun release() r: Result<Bool, AsyncError> {
-        let closed = this.close(); closed.releaseContainer()
-        while this.handles.length() > 0 { this.handles.pop().free() }
-        this.handles.free()
-        executorReleaseSnapshot(this.cleanup)
+        let closed = this.close()
+        if closed.isErr() { return closed }
+        closed.releaseContainer()
+        this.cleanupStorage()
         this.free()
         return Ok<Bool, AsyncError>(true)
     }
-    fun drop() r: Void {
+    fun cleanupStorage() r: Void {
+        if this.disposed { return }
         let closed = this.close()
         if closed.isErr() { abort("task group destructor could not drain its jobs") }
         closed.releaseContainer()
-        asyncSyncDetach(this.core)
+        this.disposed = true
+        take(this.owner).intoSome().release()
+        executorReleaseSnapshot(take(this.cleanup).intoSome())
+        asyncSyncDetach(this.core.unwrap())
+        take(this.core).intoSome().release()
     }
+    fun drop() r: Void { this.cleanupStorage() }
 
 }

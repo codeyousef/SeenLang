@@ -11,6 +11,7 @@ import async.completion_io.{AsyncFileCompletionQueue}
 import reactor.reactor.{OwnedHandle, Interest}
 import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_link_live_count() r: Int64
 extern "C" fun seen_async_readiness_live_handles() r: UInt64
 extern "C" fun seen_reactor_live_handles() r: UInt64
 extern "C" fun seen_sync_live_atomics() r: UInt64
@@ -70,7 +71,34 @@ fun emptyHandle() r: OwnedHandle {
     return OwnedHandle{native: -1 as Int64, owned: false, valid: false}
 }
 fun probe(releases: UInt64) r: IoProbe { return IoProbe{releases: releases, observed: false} }
+// Link heaps cache their allocator metadata. Warm the real storage route once,
+// then require every repeated lifecycle to restore exact bytes and live owners.
+fun storageLifecycleWarmup() r: Void { unsafe {
+    let ctx = context()
+    let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
+    let executor = must(MultithreadExecutor<ReadyIoJob<IoProbe>>.create(cfg)); cfg.free()
+    let first = must(AsyncEventLoop<IoProbe>.create(executor, 2)); must(first.release())
+    let memory = seen_memory_used_bytes()
+    let links = seen_link_live_count()
+    var round = 0
+    while round < 50 {
+        let owner = must(AsyncEventLoop<IoProbe>.create(executor, 2))
+        let observer = owner.storage
+        if not observer.isAlive() or seen_link_live_count() != links + 2 {
+            abort("storage construction lost its real Link owners")
+        }
+        must(owner.release())
+        if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
+            abort("repeated storage cleanup leaked or retained a Link owner")
+        }
+        round = round + 1
+    }
+    must(executor.release()); executorReleaseContext(ctx)
+} }
+
 fun main() r: Int { unsafe {
+    storageLifecycleWarmup()
+    let liveLinks = seen_link_live_count()
     let memory = seen_memory_used_bytes()
     let readiness = seen_async_readiness_live_handles()
     let reactors = seen_reactor_live_handles(); let atomics = seen_sync_live_atomics()
@@ -90,8 +118,8 @@ fun main() r: Int { unsafe {
     let first = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable, 0 as Int64, ctx))
     must(reactor.pollOnce(2, ctx))
     let joined = must(reactor.dispatchNext()); let completed = must(joined.join(ctx))
-    if not completed.task.value.unwrap().observed { return 3 }
-    completed.release(); joined.free()
+    if not completed.task.unwrap().value.unwrap().observed { return 3 }
+    completed.release(); joined.release()
     if reactor.matches(first) { return 4 }
     first.free()
     println("PASS: ASYNC-002D_happy")
@@ -128,9 +156,9 @@ fun main() r: Int { unsafe {
     let invalidIdentity = invalidTask as Int; let descriptorIdentity = invalidDescriptor as Int
     let invalid = rejectedIo(registerIoProbe(reactor,invalidTask, invalidDescriptor, Interest.Readable,
         -1 as Int64, ctx), "async.invalid")
-    let returnedTask = take(invalid.task); let returnedDescriptor = take(invalid.descriptor)
+    let returnedTask = invalid.takeTask(); let returnedDescriptor = invalid.takeDescriptor()
     if returnedTask as Int != invalidIdentity or returnedDescriptor as Int != descriptorIdentity { return 10 }
-    returnedTask.release(); returnedDescriptor.free(); take(invalid.error).free(); invalid.free()
+    returnedTask.release(); returnedDescriptor.free(); invalid.takeError().free(); invalid.releaseEmpty()
     let a = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable,
         9223372036854775807 as Int64, ctx))
     let b = must(registerIoProbe(reactor,probe(releases), emptyHandle(), Interest.Readable,
@@ -139,9 +167,9 @@ fun main() r: Int { unsafe {
     let excessIdentity = excess as Int; let excessHandleIdentity = excessDescriptor as Int
     let excessFailure = rejectedIo(registerIoProbe(reactor,excess, excessDescriptor, Interest.Readable,
         0 as Int64, ctx), "async.limit")
-    let excessTask = take(excessFailure.task); let excessHandle = take(excessFailure.descriptor)
+    let excessTask = excessFailure.takeTask(); let excessHandle = excessFailure.takeDescriptor()
     if excessTask as Int != excessIdentity or excessHandle as Int != excessHandleIdentity { return 11 }
-    excessTask.release(); excessHandle.free(); take(excessFailure.error).free(); excessFailure.free()
+    excessTask.release(); excessHandle.free(); excessFailure.takeError().free(); excessFailure.releaseEmpty()
     if not errorIs(executor.close(), "async.invalid") { return 12 }
     println("PASS: ASYNC-002D_limit")
     must(reactor.cancel(a))

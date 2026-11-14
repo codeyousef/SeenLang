@@ -18,6 +18,7 @@ extern "C" fun seen_executor_live_threads() r: UInt64
 extern "C" fun seen_sync_live_mutexes() r: UInt64
 extern "C" fun seen_sync_live_conditions() r: UInt64
 extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_link_live_count() r: Int64
 
 fun must<T, E>(result: Result<T, E>) r: T {
     if result.isErr() { abort("async synchronization fixture failed") }
@@ -159,7 +160,34 @@ fun releaseJobs(values: Array<SyncProbe>) r: Void {
     values.free()
 }
 
+// Link heaps cache their allocator metadata. Warm the real storage route once,
+// then require every repeated lifecycle to restore exact bytes and live owners.
+fun storageLifecycleWarmup() r: Void { unsafe {
+    let ctx = context()
+    let cfg = ExecutorLimits{workers: 1, tasks: 8, queued: 8, helpDepth: 8, stackBytes: 1048576 as UInt64}
+    let executor = must(MultithreadExecutor<SyncProbe>.create(cfg)); cfg.free()
+    let first = must(TaskGroup<SyncProbe>.create(executor.core.unwrap(), 2, ctx)); must(first.release())
+    let memory = seen_memory_used_bytes()
+    let links = seen_link_live_count()
+    var round = 0
+    while round < 50 {
+        let owner = must(TaskGroup<SyncProbe>.create(executor.core.unwrap(), 2, ctx))
+        let observer = owner.storage
+        if not observer.isAlive() or seen_link_live_count() != links + 1 {
+            abort("storage construction lost its real Link owners")
+        }
+        must(owner.release())
+        if observer.isAlive() or seen_link_live_count() != links or seen_memory_used_bytes() != memory {
+            abort("repeated storage cleanup leaked or retained a Link owner")
+        }
+        round = round + 1
+    }
+    must(executor.release()); executorReleaseContext(ctx)
+} }
+
 fun main() r: Int { unsafe {
+    storageLifecycleWarmup()
+    let liveLinks = seen_link_live_count()
     let memory = seen_memory_used_bytes()
     let mutexes = seen_sync_live_mutexes()
     let conditions = seen_sync_live_conditions()
@@ -227,7 +255,7 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002B_cancel")
     executorReleaseContext(ctx)
     let remainingMemory = seen_memory_used_bytes()
-    if seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions or
+    if seen_link_live_count() != liveLinks or seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions or
         seen_executor_live_threads() != threads or
         remainingMemory != memory {
         println("FAIL: ASYNC-002B_cleanup bytes=" + remainingMemory.toString() +
