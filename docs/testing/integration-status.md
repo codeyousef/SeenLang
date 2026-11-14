@@ -69,7 +69,7 @@ receipts do not authorize issue closures or release certification.
   debugger probe of the exact Verify42 fixture confirms its first JSON key is
   falsely rejected as exceeding 67,108,864 bytes. Retained IR reads both native
   StringBuilder fields through a one-word unknown layout; a provenance-checked
-  native layout correction is in progress. The exact-entry construction
+  native layout correction is integrated and awaits Verify44. The exact-entry construction
   regression compiles with Verify43 but fails at runtime with a null method
   receiver; its 2450-drop and exact-byte assertions remain unverified.
   The actual aggregate cap is 16 GiB, zero swap, 24 tasks and serial workers.
@@ -89,8 +89,28 @@ receipts do not authorize issue closures or release certification.
   Sync state and cross-thread retirement, under an actual 8 GiB cap, zero swap,
   24 tasks. Native54 first exposed an oracle initialized at 1 while expecting
   600 increments; only that new counter's initial value changed to 0, preserving
-  exact 600 and the original Core controls. Generic Queue cleanup authority is
-  still being implemented. Source execution remains pending.
+  exact 600 and the original Core controls. Generic Queue source now uses typed owning state and independently counted
+  Core leases; its complete cleanup and Source execution remain unverified.
+- Verify44 is building detached `24c5bee2` under a read-back 16 GiB aggregate
+  cap, zero swap and 24 tasks with serial workers. It includes the native builder
+  layout and trusted-source authority fixes, actual static Result construction
+  for propagated errors, generic callback body demand and Queue/Sync source.
+  No fresh candidate or acceptance result exists yet. Later Array element-width
+  corrections are outside this snapshot and need a newer compiler.
+- The strict Verify43 lexer fixture compiles its 21-module graph but exits 139
+  before tokenization. An exact-binary debugger trace and retained constructor
+  IR show a Source `Option<SeenError>` containing a nullable header, while its
+  generated cleanup interprets that header as the direct SeenError payload.
+  Constructor allocation also differs from the cleanup allocator. Source Option
+  and raw nullable types need consistent, type-specific construction, queries,
+  extraction and cleanup before this graph can migrate. None, String, physical
+  Data, borrowed views and explicit Option<Link> remain required controls.
+- Array descriptor recognition exposed element operations that still guessed an
+  erased word's width. Source corrections now demand concrete generic bodies
+  for swap, get, push, pop, set, insert and remove, and emit typed element loads.
+  Static ABI checks pass; runtime profiles and an adjacent inline Data replacement
+  cleanup correction remain pending. The release gate still fails with 349
+  exclusions and the temporary migration mechanisms; no exclusions were removed.
 - Verify39 (`78173d5a`) compiled and linked all 528 modules in 1193 seconds
   and passed hello. Its diagnostic compiler SHA256 is
   `ed43369f9b9dfd48ddfbdfea5f15b5d28e62421b9d06c82ca781523655428132`.
