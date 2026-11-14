@@ -6,6 +6,7 @@ Each impl function returns a result register string, or "" for fallthrough
 
 import codegen.ir_array_scalar_emit.{emitArrayTypedPopImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
+import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
@@ -347,24 +348,23 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
     }
 
     if methodName == "get" {
-        emitBoundsSiteArrayGuardCall(output, receiverReg, arg0Reg)
-        if hasStringElem {
-            let resultReg = getNextRegFn(regBox)
-            output.append("  " + resultReg + " = call %SeenString @seen_arr_get_str_ptr(ptr " + receiverReg + ", i64 " + arg0Reg + ")\n")
-            return resultReg
-        } else {
-            if hasFloatElem {
-                let tmpReg = getNextRegFn(regBox)
-                output.append("  " + tmpReg + " = call i64 @seen_arr_get_i64(ptr " + receiverReg + ", i64 " + arg0Reg + ")\n")
-                let resultReg = getNextRegFn(regBox)
-                output.append("  " + resultReg + " = bitcast i64 " + tmpReg + " to double\n")
-                return resultReg
-            } else {
-                let resultReg = getNextRegFn(regBox)
-                output.append("  " + resultReg + " = call i64 @seen_arr_get_i64(ptr " + receiverReg + ", i64 " + arg0Reg + ")\n")
-                return resultReg
-            }
+        let element = moduleNativeArrayElementImpl(receiverType)
+        if element == "" or mapTypeState(element) == "void" {
+            abort("E_ARRAY_ELEMENT_LAYOUT: get requires a closed native Array element")
         }
+        emitBoundsSiteArrayGuardCall(output, receiverReg, arg0Reg)
+        let valueType = mapTypeState(element)
+        var storageType = valueType
+        if element == "Bool" { storageType = "i64" }
+        let address = getNextRegFn(regBox)
+        output.append("  " + address + " = call ptr @seen_arr_get_element_ptr(ptr " +
+            receiverReg + ", i64 " + arg0Reg + ")\n")
+        let value = getNextRegFn(regBox)
+        output.append("  " + value + " = load " + storageType + ", ptr " + address + "\n")
+        if element == "Bool" {
+            return reifyErasedWordImpl(output, regBox, valueType, value)
+        }
+        return value
     }
 
     if methodName == "push" {

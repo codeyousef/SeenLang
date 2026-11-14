@@ -2899,9 +2899,13 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     let caller = localGenericBodyOwner(env)
     localNoteBoundClassDependency(resolver, receiver, caller, 0)
-    // Array.swap indexes storage at the element's LLVM stride. A descriptor
-    // alone proves no width for T, even when the result is always Void.
-    if expression.kind == "MethodCall" and expression.callee == "swap" {
+    // These native Array operations read/write a concrete element representation.
+    // The fixed descriptor ABI does not establish T's width, even for Void results.
+    let arrayElementMethod = expression.callee == "swap" or expression.callee == "pop" or
+        expression.callee == "get" or expression.callee == "set" or
+        expression.callee == "remove" or expression.callee == "removeAt" or
+        expression.callee == "insert" or expression.callee == "push"
+    if expression.kind == "MethodCall" and arrayElementMethod {
         let arrayType = parseTypeRef(receiver, line, column, env.file)
         defer { arrayType.free() }
         if arrayType.valid and arrayType.kind == "named" and

@@ -9,7 +9,7 @@ import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNati
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
 import codegen.ir_member_access_driver.{tryGenerateChainedReceiverMemberAccessState, tryGenerateImplicitThisFieldVariableState, tryGenerateImplicitThisReceiverMemberAccessState, tryGenerateModuleConstReceiverMemberAccessState, tryGenerateVariableReceiverMemberAccessState}
-import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMutatorFreeTypeImpl, planArrayMutatorFreeEmitImpl, planArrayMutatorPushPointerImpl, planArrayMutatorFallbackPointerImpl, resolveArrayMutatorVariableNameImpl, resolveArrayReceiverElementTypeImpl, resolveArrayPushElementTypeImpl, shouldLoadLocalArrayMutatorPointerImpl, shouldResolveChainedArrayMutatorReceiverImpl, shouldUseImplicitThisArrayMutatorPointerImpl}
+import codegen.ir_method_call_plan.{isDottedArrayMutatorLiteralImpl, planArrayMutatorFreeTypeImpl, planArrayMutatorFreeEmitImpl, planArrayMutatorPushPointerImpl, planArrayMutatorFallbackPointerImpl, resolveArrayMutatorVariableNameImpl, resolveArrayPushElementTypeImpl, shouldLoadLocalArrayMutatorPointerImpl, shouldResolveChainedArrayMutatorReceiverImpl, shouldUseImplicitThisArrayMutatorPointerImpl}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
@@ -20,7 +20,6 @@ import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWord
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
-import codegen.ir_type_tables.{resolvePopElementTypeImpl}
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{findStructReg}
@@ -350,20 +349,22 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
         popResultReg)
 }
 
+// Descriptor identity alone cannot authorize payload reads or writes.
+fun requireArrayMutatorElementTypeImpl(receiverType: String) r: String {
+    let element = moduleNativeArrayElementImpl(receiverType)
+    if element == "" or mapTypeState(element) == "void" {
+        abort("E_ARRAY_ELEMENT_LAYOUT: mutation requires a closed native Array element")
+    }
+    return element
+}
+
 // Element storage type for swap: elements are swapped at their own stride.
 fun arraySwapElementLlvmTypeImpl(receiverType: String) r: String {
-    let element = moduleNativeArrayElementImpl(receiverType)
-    if element == "" {
-        abort("E_ARRAY_ELEMENT_LAYOUT: swap requires a closed native Array element")
-    }
+    let element = requireArrayMutatorElementTypeImpl(receiverType)
     // Bool arrays retain their established word storage; every other value
     // uses the concrete LLVM representation selected for Array elements.
     if element == "Bool" { return "i64" }
-    let llvm = mapTypeState(element)
-    if llvm == "void" {
-        abort("E_ARRAY_ELEMENT_LAYOUT: swap element has no storage representation")
-    }
-    return llvm
+    return mapTypeState(element)
 }
 
 fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
@@ -643,7 +644,7 @@ fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
     argType: String, argIsStructLiteral: Bool, receiverType: String,
     structNames: Array<String>) r: String {
 
-    let elemType = resolveArrayReceiverElementTypeImpl(receiverType)
+    let elemType = requireArrayMutatorElementTypeImpl(receiverType)
     let pushElemType = resolveArrayPushElementTypeImpl(argType, elemType)
     var resolvedArrayPtrReg = arrayPtrReg
     let pushPointerPlan = planArrayMutatorPushPointerImpl(
@@ -671,7 +672,7 @@ fun emitPreparedArrayPopMutatorMethodStateImpl(output: StringBuilder,
     }
     if popPointerPlan.shouldEmitWithPointer {
         return emitPreparedArrayPopMutatorImpl(output, regBox,
-            resolvedArrayPtrReg, resolvePopElementTypeImpl(receiverType))
+            resolvedArrayPtrReg, requireArrayMutatorElementTypeImpl(receiverType))
     }
     return ""
 }
@@ -702,7 +703,7 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
     var array = arrayPtr
     if array == "" { array = receiverReg }
     if array == "" { return "" }
-    let elementType = resolvePopElementTypeImpl(receiverType)
+    let elementType = requireArrayMutatorElementTypeImpl(receiverType)
     let resultType = mapTypeState(elementType)
     var storageType = resultType
     if elementType == "Bool" { storageType = "i64" }

@@ -651,6 +651,12 @@ fun fixedGenericForeignHandleSchema() r: Bool {
 fun genericArraySwapBodyDemand() r: Bool {
     resetGenericAggregateSpecializationImpl()
     let source = "fun exchange<T>(values: Array<T>) r: Void { values.swap(0, 1) } " +
+        "fun read<T>(values: Array<T>) r: T { return values.get(0) } " +
+        "fun pop<T>(values: Array<T>) r: T { return values.pop() } " +
+        "fun remove<T>(values: Array<T>) r: T { return values.remove(0) } " +
+        "fun set<T>(values: Array<T>, value: T) r: Void { values.set(0, value) } " +
+        "fun insert<T>(values: Array<T>, value: T) r: Void { values.insert(0, value) } " +
+        "fun push<T>(values: Array<T>, value: T) r: Void { values.push(value) } " +
         "fun releaseOnly<T>(values: Array<T>) r: Void { values.free() } " +
         "class Swapper<T> { var values: Array<T>; fun exchange() r: Void { this.values.swap(0, 1) } } " +
         "fun scalar() r: Void { let values = Array<UInt8>(); exchange<UInt8>(values) }"
@@ -661,11 +667,23 @@ fun genericArraySwapBodyDemand() r: Bool {
     if table.diagnostics.length() != 0 { return false }
     var freeFunction = false
     var classBody = false
+    var reads = false
+    var pops = false
+    var removes = false
+    var sets = false
+    var inserts = false
+    var pushes = false
     var i = 0
     while i < table.constraintSummary.length() {
         let row = table.constraintSummary[i]
         if row == "B\tarray_swap_demand::exchange" { freeFunction = true }
         if row == "B\tarray_swap_demand::Swapper" { classBody = true }
+        if row == "B\tarray_swap_demand::read" { reads = true }
+        if row == "B\tarray_swap_demand::pop" { pops = true }
+        if row == "B\tarray_swap_demand::remove" { removes = true }
+        if row == "B\tarray_swap_demand::set" { sets = true }
+        if row == "B\tarray_swap_demand::insert" { inserts = true }
+        if row == "B\tarray_swap_demand::push" { pushes = true }
         if row == "B\tarray_swap_demand::releaseOnly" { return false }
         i = i + 1
     }
@@ -683,7 +701,7 @@ fun genericArraySwapBodyDemand() r: Bool {
         if shadowTable.constraintSummary[i] == "B\tarray_swap_shadow::exchange" { return false }
         i = i + 1
     }
-    return freeFunction and classBody
+    return freeFunction and classBody and reads and pops and removes and sets and inserts and pushes
 }
 
 fun genericCallbackFactoryBodyDemand() r: Bool {
