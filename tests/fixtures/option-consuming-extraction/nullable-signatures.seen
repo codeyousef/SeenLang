@@ -1,7 +1,7 @@
 import nullable_signature_support.{makeNullableFloat, consumeNullableFloat,
     makeNullableBool, consumeNullableBool, makeNullableByte, consumeNullableByte,
     makeNullableText, consumeNullableText, makeNullableBytes, consumeNullableBytes,
-    invokeNullableFloat}
+    invokeNullableFloat, NullableSignatureProvider}
 extern "C" fun seen_memory_used_bytes() r: Int64
 class NullableScalarFields {
     var number: Float32?
@@ -23,6 +23,15 @@ fun nullableAbiRound() r: Void {
     requireNullableAbi(values.length() == 1 and values[0] == (249 as UInt8))
     values.free()
     requireNullableAbi(invokeNullableFloat(makeNullableFloat) == (1.25 as Float32))
+    let provider = NullableSignatureProvider{seed: 247 as UInt8}
+    requireNullableAbi(consumeNullableFloat(provider.number()) == (2.5 as Float32))
+    requireNullableAbi(consumeNullableBool(provider.flag()))
+    requireNullableAbi(consumeNullableByte(provider.byte()) == (247 as UInt8))
+    requireNullableAbi(consumeNullableText(provider.text()) == "method-247")
+    let methodBytes = consumeNullableBytes(provider.bytes())
+    requireNullableAbi(methodBytes.length() == 1 and methodBytes[0] == (247 as UInt8))
+    methodBytes.free()
+    provider.free()
     let scalars = NullableScalarFields{number: makeNullableFloat(), flag: makeNullableBool(), byte: makeNullableByte()}
     requireNullableAbi(scalars.number.unwrap() == (1.25 as Float32) and
         scalars.flag.unwrap() and scalars.byte.unwrap() == (247 as UInt8))

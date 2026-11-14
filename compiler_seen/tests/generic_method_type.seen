@@ -1,5 +1,5 @@
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl,
-    replaceGenericTypeIdentifierImpl, specializeGenericTypeImpl}
+    specializeGenericTypeImpl}
 import codegen.ir_method_return_type_lookup.{getReceiverMethodReturnTypeImpl}
 import codegen.ir_path_expr.{resolveChainedPathSuffixTypeImpl}
 
@@ -19,8 +19,10 @@ fun main() r: Int {
     let map = specializeGenericTypeImpl("Map<String, Int>",
         "Map", "Result<V, MapError<K>>")
     if map != "Result<Int, MapError<String>>" { return 5 }
-    let untouched = replaceGenericTypeIdentifierImpl("SyncError", "T",
-        "Int")
+    // Exercise the public structural substitution boundary; the removed
+    // substring-replacement helper is no longer part of compiler codegen.
+    let untouched = specializeGenericTypeImpl("Array<Int>", "Array",
+        "SyncError")
     if untouched != "SyncError" { return 6 }
     let owners = Array<String>()
     let methods = Array<String>()
@@ -80,6 +82,29 @@ fun main() r: Int {
         methods, returns) != "Bool" { return 18 }
     if getReceiverMethodReturnTypeImpl("module.Box<String>", "extract",
         owners, methods, returns) != "" { return 19 }
+    owners.push("NullableMethods")
+    methods.push("number,text,bytes,source,callback,pointer,outerCallback,outerPointer")
+    returns.push("Float32?|String?|Array<UInt8>?|Option<Int>|(Int) -> Int?|*Payload?|((Int) -> Int)?|(*Payload)?")
+    if getReceiverMethodReturnTypeImpl("NullableMethods", "number", owners, methods, returns) != "Float32?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "text", owners, methods, returns) != "String?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "bytes", owners, methods, returns) != "Array<UInt8>?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "source", owners, methods, returns) != "Option<Int>" {
+        return 20
+    }
+    if getReceiverMethodReturnTypeImpl("NullableMethods", "callback", owners, methods, returns) != "(Int) -> Int?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "pointer", owners, methods, returns) != "*Payload?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "outerCallback", owners, methods, returns) != "((Int) -> Int)?" or
+        getReceiverMethodReturnTypeImpl("NullableMethods", "outerPointer", owners, methods, returns) != "(*Payload)?" {
+        return 21
+    }
+    // A second lookup covers the cached result, not just initial resolution.
+    if getReceiverMethodReturnTypeImpl("NullableMethods", "number", owners, methods, returns) != "Float32?" {
+        return 22
+    }
+    owners.push("Array"); methods.push("nullableRead"); returns.push("T?")
+    if getReceiverMethodReturnTypeImpl("Array<UInt8>", "nullableRead", owners, methods, returns) != "UInt8?" {
+        return 23
+    }
     fields.free()
     owners.free(); methods.free(); returns.free()
     println("PASS: generic receiver method return specialization")
