@@ -115,6 +115,18 @@ receipts do not authorize issue closures or release certification.
   this snapshot. Typed function-value calls, closure production and String
   count transfers are being aligned before the next detached build. No later
   acceptance result or migration removal is established by this failed run.
+- Verify46 is running detached `044b00c6`, admitted as `run.tKSTIr` with a
+  read-back 16 GiB aggregate limit, zero swap, OOM group control, 24 tasks and
+  serial workers. Offline Go inputs have a SHA receipt. Production ABI
+  preflight and both static safety contracts pass. The snapshot adds canonical
+  generic revalidation, structural nullable cleanup, concrete callback calls,
+  typed closure producers, declaration-backed function-item inference, Copy
+  count adapters, lexical function-result loans and owning filesystem extraction.
+  Independent review covers the call, closure, adapter and loan-tracking changes;
+  no runtime success is established while this build is active. The next
+  diagnostic acceptance copy will continue through all groups on this fixed
+  fresh compiler. The standalone Win64 test-helper ABI setup correction is
+  outside this snapshot and requires later verification.
 - Native56 at `b4ccc49b` passed the complete native executor suite in plain,
   UBSan and ASan configurations under an actual 8 GiB cap, zero swap and 24 tasks.
   A separate translation unit defines strong nominal Option query symbols beside
