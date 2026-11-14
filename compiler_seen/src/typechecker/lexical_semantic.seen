@@ -1,3 +1,4 @@
+import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import json.builder.{releaseJsonText}
 import simd.operation_types.{simdOperationArity, simdOperationArgumentValid, simdOperationPrefix}
 ///
@@ -2985,6 +2986,7 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
     var callee = expression.callee
     if callee == "" { return }
     var owned = false
+    var boundDeclaration = -1
     if expression.kind == "Call" {
         // A local binding with the callee's spelling is an indirect call.
         if bindings.lookup(callee) != "" { return }
@@ -3006,15 +3008,23 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
             if receiver == "" { receiver = expression.literalValue }
         }
         if receiver == "" or receiver == "Unknown" { return }
-        let valueType = semanticDefaultParameterType(receiver)
-        let prefix = valueType + "."
-        callee = prefix + expression.callee
-        owned = true
-        releaseJsonText(prefix)
-        if valueType != receiver { releaseJsonText(valueType) }
+        if receiver.startsWith("generic:") {
+            boundDeclaration = semanticBoundMethodIndex(result.registry,
+                receiver, "", expression.callee)
+        }
+        if boundDeclaration < 0 {
+            let valueType = semanticDefaultParameterType(receiver)
+            let prefix = valueType + "."
+            callee = prefix + expression.callee
+            owned = true
+            releaseJsonText(prefix)
+            if valueType != receiver { releaseJsonText(valueType) }
+        }
     }
-    let declarationIndex = result.registry.lookupCallableIndex(moduleName,
-        callee)
+    var declarationIndex = boundDeclaration
+    if declarationIndex < 0 {
+        declarationIndex = result.registry.lookupCallableIndex(moduleName, callee)
+    }
     if owned { releaseJsonText(callee) }
     if declarationIndex < 0 or
         declarationIndex >= result.registry.declarationDetails.length() {

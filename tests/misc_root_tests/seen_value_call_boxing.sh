@@ -101,3 +101,5 @@ done
 echo 'PASS: guarded Value call and box boundaries'
 compile_case fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
 grep -Fxq 'PASS: inherited descriptors preserve canonical body and concrete cleanup authority' "$TMP_DIR/inherited-layout-fast.log"
+compile_case fast bound-method-identity "$ROOT/compiler_seen/tests/bound_method_identity.seen"
+grep -Fxq 'PASS: generic methods resolve exact definition-scoped trait bounds' "$TMP_DIR/bound-method-identity-fast.log"

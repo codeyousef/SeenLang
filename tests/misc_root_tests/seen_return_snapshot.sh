@@ -409,3 +409,32 @@ run_compiler check "$source" > "$TMP_DIR/member-slot-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" member-slot "$source"
 done
+
+source="$ROOT_DIR/tests/fixtures/bound-method-demand/main.seen"
+run_compiler check "$source" > "$TMP_DIR/bound-method-check.log" 2>&1
+for profile in fast release undefined address; do
+    compile_case "$profile" bound-method "$source"
+    grep -Fxq 'PASS: bound methods use actual mutable class contracts and exact owning release' "$TMP_DIR/bound-method-$profile.log"
+done
+for invalid in reuse-invalid consuming-run-invalid consuming-event-invalid; do
+for operation in check compile; do
+    status=0
+    if [ "$operation" = check ]; then
+        run_compiler check "$ROOT_DIR/tests/fixtures/bound-method-demand/$invalid.seen" > "$TMP_DIR/bound-method-$invalid-$operation.log" 2>&1 || status=$?
+    else
+        run_compiler compile "$ROOT_DIR/tests/fixtures/bound-method-demand/$invalid.seen" "$TMP_DIR/bound-method-reuse" --fast --no-cache --jobs 1 --opt-jobs 1 > "$TMP_DIR/bound-method-$invalid-$operation.log" 2>&1 || status=$?
+    fi
+    case "$status" in
+        0) echo "FAIL: actual consuming bound method accepted reuse ($operation)" >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$status" ;;
+    esac
+    grep -Fq 'E_OWNERSHIP_USE_AFTER_MOVE' "$TMP_DIR/bound-method-$invalid-$operation.log"
+done
+done
+status=0
+run_compiler check "$ROOT_DIR/tests/fixtures/bound-method-demand/unsafe-bound-invalid.seen" > "$TMP_DIR/bound-method-unsafe.log" 2>&1 || status=$?
+case "$status" in
+    0) echo 'FAIL: unsafe bound method became a safe generic call' >&2; exit 1 ;;
+    124|125|126|127|137|143) exit "$status" ;;
+esac
+grep -Fq 'E_UNSAFE_REQUIRED' "$TMP_DIR/bound-method-unsafe.log"

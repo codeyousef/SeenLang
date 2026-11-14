@@ -2074,3 +2074,76 @@ fun semanticAddGenericCopyBound(registry: SemanticDeclarationRegistry,
     }
     return false
 }
+
+// Recover only a generic proof that this registry actually declared. Written
+// method bounds may strengthen a class parameter without changing its owner.
+fun semanticBoundGenericOwner(registry: SemanticDeclarationRegistry,
+    identity: String, proofOwner: String) r: String {
+    if not identity.startsWith("generic:") { return "" }
+    var i = 0
+    while i < registry.genericOwners.length() {
+        let owner = registry.genericOwners[i]
+        let name = registry.genericNames[i]
+        // Reject unrelated rows without constructing owner/name strings on
+        // every lookup: the unmigrated bootstrap does not collect these.
+        let start = identity.length() - owner.length() - name.length() - 2
+        if start >= 8 and identity.endsWith(name) and
+            identity.indexOf(owner, start) == start and
+            identity.byteAt(start - 1) == 58 and
+            identity.byteAt(start + owner.length()) == 58 and
+            identity.byteAt(start + owner.length() + 1) == 58 {
+            var modifier = registry.genericModifiers[i]
+            if proofOwner.startsWith(owner + ".") and registry.isGenericParameter(proofOwner, name) {
+                modifier = registry.genericParameterModifier(proofOwner, name)
+            }
+            var prefix = "generic:"
+            if modifier != "" { prefix = prefix + modifier + ":" }
+            if identity == prefix + owner + "::" + name { return owner }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Bound lookup is definition scoped and declaration based. Two different
+// trait methods are ambiguous even when their leaf names/signatures agree.
+fun semanticBoundMethodIndex(registry: SemanticDeclarationRegistry,
+    identity: String, proofOwner: String, method: String) r: Int {
+    let owner = semanticBoundGenericOwner(registry, identity, proofOwner)
+    let declaration = registry.findCanonical(owner)
+    if declaration < 0 { return -1 }
+    var parameter = ""
+    var modifier = ""
+    var i = 0
+    while i < registry.genericOwners.length() {
+        if registry.genericOwners[i] == owner and identity.endsWith("::" + registry.genericNames[i]) {
+            parameter = registry.genericNames[i]
+            modifier = registry.genericModifiers[i]
+        }
+        i = i + 1
+    }
+    if proofOwner.startsWith(owner + ".") and registry.isGenericParameter(proofOwner, parameter) {
+        modifier = registry.genericParameterModifier(proofOwner, parameter)
+    }
+    if not modifier.startsWith("bound:") { return -1 }
+    var found = -1
+    var start = 6
+    i = start
+    while i <= modifier.length() {
+        if i == modifier.length() or modifier.byteAt(i) == 43 {
+            let bound = modifier.substring(start, i)
+            var traitIndex = registry.findCanonical(bound)
+            if traitIndex < 0 { traitIndex = registry.lookupIndex(registry.modules[declaration], bound) }
+            if traitIndex >= 0 and registry.kinds[traitIndex] == "Trait" {
+                let candidate = registry.findCanonical(registry.canonicalNames[traitIndex] + "." + method)
+                if candidate >= 0 and registry.kinds[candidate] == "Method" {
+                    if found >= 0 and found != candidate { return -2 }
+                    found = candidate
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return found
+}

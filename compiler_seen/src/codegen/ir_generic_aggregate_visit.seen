@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl}
+import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -97,9 +97,19 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
             spelling = substituteGenericAggregateSpellingImpl(spelling,
                 parameters, arguments, moduleName, discover)
         }
+        requireGenericBoundRuntimeTypeImpl(spelling, moduleName, discover)
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling,
             moduleName, discover)
         if not discover or substitute { expression.literalType = rewritten }
+    }
+    if expression.kind == "MethodCall" and expression.literalValue != "" and
+        not genericAggregateValueCalleeImpl(expression.literalValue) {
+        var receiver = expression.literalValue
+        if substitute {
+            receiver = substituteGenericAggregateSpellingImpl(receiver,
+                parameters, arguments, moduleName, discover)
+        }
+        requireGenericBoundRuntimeTypeImpl(receiver, moduleName, discover)
     }
     if expression.kind == "Cast" or expression.kind == "IsExpression" or
         (expression.kind == "MethodCall" and expression.literalValue.contains("<")) {
@@ -291,8 +301,9 @@ fun genericHierarchyBodyTypeImpl(spelling: String, moduleName: String,
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return false }
     genericAggregateResolveTypeImpl(reference, moduleName, 0)
-    if reference.isOpen(parameters) and semanticClassHasInheritance(
-        genericAggregateRegistryImpl(), reference.identityBase) { return true }
+    if reference.isOpen(parameters) and (semanticClassHasInheritance(
+        genericAggregateRegistryImpl(), reference.identityBase) or
+        genericHierarchyClassBodyRequiredImpl(reference.identityBase)) { return true }
     var i = 0
     while i < reference.arguments.length() {
         if genericHierarchyBodyTypeImpl(reference.arguments[i].canonicalIdentity(),
@@ -407,6 +418,12 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
     let budget = [0]
     var required = false
     i = 0
+    while i < classNode.fields.length() {
+        if genericHierarchyBodyTypeImpl(classNode.fields[i].paramType.typeName,
+            moduleName, parameters, 0) { required = true }
+        i = i + 1
+    }
+    i = 0
     while i < classNode.methods.length() {
         if genericHierarchyBodyBlockImpl(classNode.methods[i].body, moduleName,
             parameters, budget, 0) { required = true }
@@ -473,6 +490,7 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
 
 fun copyGenericInstantiationConventionsImpl(sourceCanonical: String,
     concreteCanonical: String, parameterCount: Int) r: Void {
+    if genericBoundConventionsReadyImpl() { return }
     // Ownership words, terminality and global read/write/result roots retain
     // their meaning after substitution. Generic layout obligations (-7)
     // have already been checked at the original concrete source use.

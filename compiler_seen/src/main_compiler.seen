@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{conventionRequiresConcreteBoundBodies}
 import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled,
     setBoundsSiteSourcePath}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
@@ -294,7 +295,7 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
+import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
@@ -8203,15 +8204,14 @@ fun parseGenericAggregateBodyInto(path: String, language: String,
     results.push(parseModule(path, language))
 }
 
-fun prepareGenericAggregateClasses(inputFile: String,
-    modulePaths: Array<String>, language: String,
-    generator: LLVMIRGenerator) r: Bool {
+fun prepareGenericAggregateDemands(inputFile: String,
+    modulePaths: Array<String>, language: String) r: Bool {
     configureGenericAggregateReparseImpl(parseGenericAggregateBodyInto, language)
     setGenericAggregateTrustedStdlibRootImpl(
         resolveRealInputPath(compilerStdlibBasePath()))
-    // Semantic validation sees the original source. Only the lowering AST is
-    // specialized, and every native declaration is registered after demands
-    // close so no erased metadata can win by module discovery order.
+    // The source gate establishes legal declarations before demand discovery.
+    // Bound-method bodies additionally receive a concrete semantic gate before
+    // any native declaration is registered; erased metadata cannot win by order.
     let discoveryStart = getTraceTimeSeconds()
     let discoveryModules = genericAggregateDiscoveryModules(inputFile,
         modulePaths, language)
@@ -8297,9 +8297,17 @@ fun prepareGenericAggregateClasses(inputFile: String,
     if not validateGenericAggregateFunctionUsesImpl() { return false }
     buildTraceFinish("generic aggregate instantiation", instantiationStart,
         "ok", "demands=" + genericAggregateDemandsImpl().length().toString())
+    return true
+}
+
+fun prepareGenericAggregateClasses(inputFile: String,
+    modulePaths: Array<String>, language: String,
+    generator: LLVMIRGenerator) r: Bool {
+    if not prepareGenericAggregateDemands(inputFile, modulePaths, language) { return false }
+    if not validatePreparedBoundGenericGraph(inputFile, modulePaths, language) { return false }
     // All demands, including those reached through instantiated method bodies,
     // now exist. Register ABI markers before any enclosing concrete layout.
-    i = 0
+    var i = 0
     while i < genericAggregateDemandsImpl().length() {
         let concrete = mainCompilerEmptyProgramNode()
         concrete.items.push(takeGenericAggregateItemImpl(i))
@@ -8465,6 +8473,7 @@ fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
     if genericAggregateDemandsImpl().length() == 0 and
         genericFunctionItemDemandsImpl().length() == 0 { return }
     let moduleName = lexicalSemanticModuleIdentity(modulePath)
+    removeGenericBoundTemplateBodiesImpl(program, moduleName)
     visitGenericAggregateProgramImpl(program, moduleName, false)
     if not materializeGenericAggregateClassesForModule(moduleName, language) {
         processExit(1)
@@ -8476,6 +8485,18 @@ fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
     appendGenericFunctionItemsImpl(program, moduleName)
 }
 
+// Source trait contracts establish legal method names. Concrete bodies then
+// establish actual ownership/effects. Solve the entire rewritten graph, rather
+// than replacing the table with clone-only records or copying stub conventions.
+fun validatePreparedBoundGenericGraph(inputFile: String,
+    modulePaths: Array<String>, language: String) r: Bool {
+    if not genericBoundMethodBodiesRequiredImpl() { return true }
+    setGenericBoundConventionsReadyImpl(false)
+    let registry = genericAggregateRegistryImpl()
+    if inferConventionsForGraph(inputFile, modulePaths, language, registry, true) != 0 { return false }
+    setGenericBoundConventionsReadyImpl(true)
+    return validateLexicalSemanticModulePaths(modulePaths, language, registry, 0, true) == 0
+}
 
 fun moduleIdentitiesHaveHostedNativeFunctions(identities: Array<String>) r: Bool {
     var i = 0
@@ -8523,7 +8544,7 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // skips the work. Large graphs summarise each module in a forked worker,
 // as the semantic gate does, so the parent never retains the full ASTs.
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
-    language: String, registry: SemanticDeclarationRegistry) r: Int {
+    language: String, registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
 
     conventionTableClear()
     var strictModules = 0
@@ -8587,6 +8608,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 var exitCode = 0
                 let frontend = parseModule(modulePath, language)
                 if frontend.success {
+                    if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                     let localTypes = resolveLocalTypes(frontend.program,
                         identity, modulePath, registry)
                     if not writeText(summaryPath, conventionSummaryOfModule(
@@ -8613,6 +8635,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
+                if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                 let localTypes = resolveLocalTypes(frontend.program, identity,
                     modulePath, registry)
                 summaries.push(conventionSummaryOfModule(frontend.program,
@@ -8644,7 +8667,11 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
 // word of the modules that get all rules, with the line that forced it, or
 // the same words written into the sources.
 fun reportConventions(modulePaths: Array<String>, language: String,
-    registry: SemanticDeclarationRegistry) r: Int {
+    registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
+    if prepared and g_writeConventions != 0 {
+        println("error[E_CONVENTION_SPECIALIZATION]: concrete trait-bound contracts cannot be written as one generic source convention")
+        return 1
+    }
 
     var i = 0
     while i < modulePaths.length() {
@@ -8653,6 +8680,7 @@ fun reportConventions(modulePaths: Array<String>, language: String,
         if not moduleOnUnmigratedList(identity) {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
+                if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                 if g_explainConventions != 0 {
                     print(explainConventionsOfModule(frontend.program,
                         identity, modulePath, registry))
@@ -8720,7 +8748,7 @@ share the exact compile validation path without entering lowering.
 ///
 fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry,
-    showCompileProgress: Int) r: Int {
+    showCompileProgress: Int, prepared: Bool) r: Int {
 
     // The bootstrap runtime deliberately does not collect arbitrary object
     // graphs. Re-parsing a large project in this parent after declaration
@@ -8755,6 +8783,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
                     println("    Error: Failed to parse " + modulePath)
                     semanticExit = 1
                 } else {
+                    if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                     let semanticChecked = checkResolvedLexicalSemanticModule(
                         frontend, modulePath, registry)
                     if not semanticChecked.success {
@@ -8779,6 +8808,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
                 println("    Error: Failed to parse " + modulePath)
                 return 1
             }
+            if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
             let semanticChecked = checkResolvedLexicalSemanticModule(frontend,
                 modulePath, registry)
             if not semanticChecked.success {
@@ -8826,7 +8856,7 @@ fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
         moduleIndex = moduleIndex + 1
     }
     if inferConventionsForGraph(inputFile, modulePaths, language,
-        registry) != 0 {
+        registry, false) != 0 {
         return 1
     }
     if g_conventionTableExportPath != "" {
@@ -8837,7 +8867,7 @@ fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
         }
     }
     return validateLexicalSemanticModulePaths(modulePaths, language, registry,
-        showCompileProgress)
+        showCompileProgress, false)
 }
 
 ///
@@ -15129,10 +15159,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
     } else {
         semanticValidationStatus = inferConventionsForGraph(resolvedInput,
-            modulePaths, language, semanticRegistry)
+            modulePaths, language, semanticRegistry, false)
         if semanticValidationStatus == 0 {
             semanticValidationStatus = validateLexicalSemanticModulePaths(
-                modulePaths, language, semanticRegistry, 1)
+                modulePaths, language, semanticRegistry, 1, false)
         }
     }
     if semanticValidationStatus == 0 {
@@ -17596,9 +17626,12 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     stops before creating an LLVM generator. Collect every imported module
     first so forward and cross-package references resolve against one registry.
     ///
+    resetGenericAggregateSpecializationImpl()
     let checkSemanticRegistry = SemanticDeclarationRegistry.new()
     registerLexicalSemanticAggregateDomains(resolvedInput, checkModulePaths,
         checkSemanticRegistry)
+    registerLexicalSemanticAggregateDomains(resolvedInput, checkModulePaths,
+        genericAggregateRegistryImpl())
     var checkSemanticIndex = 0
     while checkSemanticIndex < checkModulePaths.length() {
         let checkSemanticPath = checkModulePaths[checkSemanticIndex]
@@ -17609,6 +17642,10 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
             println("    Error: Failed to parse " + checkSemanticPath)
             return 1
         }
+        registerResolvedSemanticImports(checkSemanticFrontend.program, checkSemanticPath,
+            lexicalSemanticModuleIdentity(checkSemanticPath), genericAggregateRegistryImpl())
+        registerGenericAggregateDeclarationImpl(checkSemanticFrontend.program,
+            lexicalSemanticModuleIdentity(checkSemanticPath), checkSemanticPath)
         let semanticCollected = collectResolvedLexicalSemanticModule(
             checkSemanticFrontend, checkSemanticPath, checkSemanticRegistry)
         if not semanticCollected.success {
@@ -17620,19 +17657,23 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         checkSemanticIndex = checkSemanticIndex + 1
     }
     if inferConventionsForGraph(resolvedInput, checkModulePaths, language,
-        checkSemanticRegistry) != 0 {
+        checkSemanticRegistry, false) != 0 {
         return 1
     }
-    if g_explainConventions != 0 or g_writeConventions != 0 {
-        if reportConventions(checkModulePaths, language,
-            checkSemanticRegistry) != 0 {
-            return 1
-        }
-    }
     let checkSemanticStatus = validateLexicalSemanticModulePaths(
-        checkModulePaths, language, checkSemanticRegistry, 0)
+        checkModulePaths, language, checkSemanticRegistry, 0, false)
     if checkSemanticStatus != 0 {
         return checkSemanticStatus
+    }
+    if conventionRequiresConcreteBoundBodies(checkSemanticRegistry) {
+        if not prepareGenericAggregateDemands(resolvedInput, checkModulePaths, language) { return 1 }
+        if not validatePreparedBoundGenericGraph(resolvedInput, checkModulePaths, language) { return 1 }
+    }
+    if g_explainConventions != 0 or g_writeConventions != 0 {
+        var reportRegistry = checkSemanticRegistry
+        if genericBoundMethodBodiesRequiredImpl() { reportRegistry = genericAggregateRegistryImpl() }
+        if reportConventions(checkModulePaths, language, reportRegistry,
+            genericBoundMethodBodiesRequiredImpl()) != 0 { return 1 }
     }
     checkConventionDrift(resolvedInput, checkModulePaths)
 

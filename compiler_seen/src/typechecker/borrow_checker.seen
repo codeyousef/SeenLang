@@ -1,5 +1,6 @@
 import typechecker.ownership_rules.{ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
+import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
@@ -2513,6 +2514,15 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
     method: String, argumentCount: Int, display: String) r: BorrowCallee {
 
     var methodType = receiverType
+    if methodType.startsWith("generic:") {
+        let index = semanticBoundMethodIndex(bc.registry, methodType,
+            bc.functionCanonical, method)
+        if index >= 0 {
+            return bcCalleeFromRegistry(bc, bc.registry.canonicalNames[index],
+                argumentCount, true, display)
+        }
+        if index == -2 { return BorrowCallee.new(display) }
+    }
     if methodType.startsWith("dyn ") {
         methodType = methodType.substring(4, methodType.length())
         let target = bcTypeDeclarationCanonical(bc, bcTypeBase(methodType))

@@ -1,3 +1,4 @@
+import typechecker.semantic_registry.{semanticBoundMethodIndex, semanticBoundGenericOwner}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // local_types.seen - local type resolution for migrated modules.
@@ -1911,6 +1912,11 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
         return aliased
     }
     if receiverIdentity == "" { return -1 }
+    if receiverIdentity.startsWith("generic:") {
+        let bound = semanticBoundMethodIndex(registry, receiverIdentity,
+            env.functionOwner, expression.callee)
+        if bound >= 0 or bound == -2 { return bound }
+    }
     let base = localTypeBaseName(localMethodReceiverIdentity(env, receiverIdentity))
     if base == "" { return -1 }
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
@@ -2020,6 +2026,14 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     if receiverIdentity == "" {
         if methodName == "toString" { return "String" }
         return ""
+    }
+    if receiverIdentity.startsWith("generic:") {
+        let bound = semanticBoundMethodIndex(registry, receiverIdentity,
+            env.functionOwner, methodName)
+        if bound == -2 { return "" }
+        if bound >= 0 {
+            return localCallableReturnType(env, bound, receiverIdentity, expression)
+        }
     }
     if receiverKind == 1 {
         let staticBase = localTypeBaseName(receiverIdentity)
@@ -2762,6 +2776,42 @@ fun localDeclarationNeedsConcreteRefAbi(registry: SemanticDeclarationRegistry,
     names.free(); return false
 }
 
+fun localGenericBodyOwner(env: LocalTypeEnv) r: String {
+    let registry = env.registry
+    var caller = env.functionOwner
+    if env.classOwner != "" {
+        let methodNames = localGenericNames(env, env.functionOwner)
+        var ownGeneric = false
+        var parameter = 0
+        while parameter < methodNames.length() {
+            if not registry.isGenericParameter(env.classOwner, methodNames[parameter]) { ownGeneric = true }
+            parameter = parameter + 1
+        }
+        if not ownGeneric { caller = env.classOwner }
+    }
+    return caller
+}
+
+// A closed receiver body is also needed by generic containers that store or
+// call it. Record exact declaration edges before the target's body is visited.
+fun localNoteBoundClassDependency(resolver: LocalTypeResolver,
+    identity: String, caller: String, depth: Int) r: Void {
+    if depth > 128 or caller == "" or not identity.contains("generic:") { return }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if not reference.valid { return }
+    let index = resolver.env.registry.findCanonical(reference.base)
+    if identity.contains("generic:") and index >= 0 and
+        resolver.env.registry.kinds[index] == "Class" and reference.arguments.length() > 0 {
+        resolver.table.constraintSummary.push("C\t" + caller + "\t" + reference.base)
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        localNoteBoundClassDependency(resolver,
+            reference.arguments[i].canonicalIdentity(), caller, depth + 1)
+        i = i + 1
+    }
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     let env = resolver.env
@@ -2773,6 +2823,30 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         if index < 0 {
             let declared = localDeclaredClassFor(env, localLeafName(localTypeBaseName(receiver)))
             if declared != "" { index = localFindMethodIndex(env, declared, expression.callee) }
+        }
+    }
+    let caller = localGenericBodyOwner(env)
+    localNoteBoundClassDependency(resolver, receiver, caller, 0)
+    if receiver.startsWith("generic:") {
+        let boundMethod = semanticBoundMethodIndex(registry, receiver,
+            env.functionOwner, expression.callee)
+        if boundMethod == -2 {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_BOUND",
+                "multiple declared trait bounds provide method '" + expression.callee + "'",
+                env.file, line, column))
+            return
+        }
+        if boundMethod >= 0 {
+            let owner = semanticBoundGenericOwner(registry, receiver, env.functionOwner)
+            let declaration = registry.findCanonical(owner)
+            if declaration < 0 or (registry.kinds[declaration] != "Class" and
+                registry.kinds[declaration] != "Function") {
+                resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
+                    "this generic bound method body requires unsupported method/trait specialization",
+                    env.file, line, column))
+                return
+            }
+            resolver.table.constraintSummary.push("B\t" + owner)
         }
     }
     let nativeArgument = builtinMethodCopyTypeArgument(localTypeBaseName(receiver), expression.callee)
@@ -3076,6 +3150,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         kind == "VarExpr" or kind == "Sentinel" { return }
     if not resolver.replaying {
         localCheckImmutableFieldStore(resolver, expression, line, column)
+    }
+    if not resolver.replaying and kind == "StructLiteral" {
+        localNoteBoundClassDependency(resolver, localTypeOfExpression(env, expression),
+            localGenericBodyOwner(env), 0)
     }
     if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
         localCheckCallConstraints(resolver, expression, line, column)
@@ -3532,11 +3610,15 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
         let parameter = function.params[i]
         let identity = localResolveLocalSpelling(env,
             parameter.paramType.typeName, parameter.paramType.isNullable)
+        localNoteBoundClassDependency(resolver, identity, localGenericBodyOwner(env), 0)
         // An unknown parameter type is already an E_TYPE_UNKNOWN error.
         localBind(resolver, parameter.name, identity, true, "",
             parameter.line, parameter.column)
         i = i + 1
     }
+    let returnIdentity = localResolveLocalSpelling(env, function.returnType.typeName,
+        function.returnType.isNullable)
+    localNoteBoundClassDependency(resolver, returnIdentity, localGenericBodyOwner(env), 0)
     localWalkBlock(resolver, function.body)
     env.endScope()
 }
@@ -3562,6 +3644,14 @@ fun localWalkModule(resolver: LocalTypeResolver, program: ProgramNode,
         } else if item.itemType == "Class" {
             let classCanonical = semanticCanonicalDeclaration(moduleName,
                 item.classNode.name)
+            var fieldIndex = 0
+            while fieldIndex < item.classNode.fields.length() {
+                let field = item.classNode.fields[fieldIndex]
+                let identity = localResolveSpelling(resolver.env, field.paramType.typeName,
+                    field.paramType.isNullable, moduleName, "", classCanonical)
+                localNoteBoundClassDependency(resolver, identity, classCanonical, 0)
+                fieldIndex = fieldIndex + 1
+            }
             var methodIndex = 0
             while methodIndex < item.classNode.methods.length() {
                 localWalkFunction(resolver,

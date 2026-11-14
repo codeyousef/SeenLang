@@ -1,0 +1,83 @@
+extern "C" fun seen_memory_used_bytes() r: Int64
+trait Work {
+    fun run(this: Work, number: Int) r: Bool
+    fun release(this: Work) r: Bool
+}
+var releasedJobs: Int = 0
+class Job {
+    var number: Int
+    fun run(number: Int) r: Bool { this.number = number; return this.number == number }
+    fun release() r: Bool { releasedJobs = releasedJobs + 1; this.free(); return true }
+}
+class WideJob {
+    var prefix: String
+    var number: Int
+    var items: Array<Int>
+    fun run(number: Int) r: Bool {
+        this.number = number
+        this.items.push(number)
+        return this.prefix.length() > 0 and this.items[0] == number
+    }
+    fun release() r: Bool {
+        releasedJobs = releasedJobs + 1
+        this.items.free()
+        this.free()
+        return true
+    }
+}
+class Owner<T: Work> {
+    var value: T
+    fun execute(number: Int) r: Bool {
+        let value = take(this.value)
+        let ran = value.run(number)
+        let released = value.release()
+        this.free()
+        return ran and released
+    }
+}
+class Nested<T: Work> {
+    var owner: Owner<T>
+    fun execute(number: Int) r: Bool {
+        let owner = take(this.owner)
+        let done = owner.execute(number)
+        this.free()
+        return done
+    }
+}
+fun forward<T: Work>(value: T, number: Int) r: Bool {
+    let ran = value.run(number)
+    let released = value.release()
+    return ran and released
+}
+fun makeOwner<T: Work>(value: T) r: Owner<T> { return Owner<T>{value: value} }
+fun wideJob(number: Int) r: WideJob {
+    return WideJob{prefix: "wide-" + number.toString(), number: 0, items: Array<Int>()}
+}
+fun usedBoundJobBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+fun boundJobRound(number: Int) r: Void {
+    let direct = Owner<Job>{value: Job{number: 0}}
+    if not direct.execute(number) { abort("closed job method failed") }
+    let nested = Nested<Job>{owner: Owner<Job>{value: Job{number: 0}}}
+    if not nested.execute(number) { abort("nested job method failed") }
+    if not forward(Job{number: 0}, number) { abort("forwarded job method failed") }
+    let factory = makeOwner(Job{number: 0})
+    if not factory.execute(number) { abort("factory job method failed") }
+    let wide = Owner<WideJob>{value: wideJob(number)}
+    if not wide.execute(number) { abort("different-layout job method failed") }
+    let nestedWide = Nested<WideJob>{owner: Owner<WideJob>{value: wideJob(number)}}
+    if not nestedWide.execute(number) { abort("nested different-layout job method failed") }
+    if not forward(wideJob(number), number) { abort("different-layout forwarded method failed") }
+    let wideFactory = makeOwner(wideJob(number))
+    if not wideFactory.execute(number) { abort("different-layout factory method failed") }
+}
+fun main() r: Int {
+    boundJobRound(0)
+    let baseline = usedBoundJobBytes()
+    let before = releasedJobs
+    var round = 0
+    while round < 50 { boundJobRound(round); round = round + 1 }
+    if releasedJobs - before != 400 { abort("actual job release did not run exactly once") }
+    if usedBoundJobBytes() != baseline { abort("closed job owner leaked") }
+    println("PASS: bound methods use actual mutable class contracts and exact owning release")
+    return 0
+}
