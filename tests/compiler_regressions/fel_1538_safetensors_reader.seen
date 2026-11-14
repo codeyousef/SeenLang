@@ -11,8 +11,10 @@ fun requireOpenError(path: String, policy: SafeTensorPolicy,
     expected: String) r: Void {
     let opened = SafeTensorFile.open(path, policy)
     require(opened.isErr(), "expected Safetensors rejection: " + expected)
-    require(opened.unwrapErr().code == expected,
+    let error = opened.intoErr()
+    require(error.code == expected,
         "unexpected Safetensors error code for " + expected)
+    error.free()
 }
 
 fun main() r: Int {
@@ -40,7 +42,7 @@ fun main() r: Int {
                 opened.unwrapErr().code)
         }
         require(opened.isOkay(), "open valid one-tensor Safetensors file")
-        let file = opened.unwrap()
+        let file = opened.intoOk()
         require(file.metadata.names.length() == 1,
             "read one-tensor metadata")
         let tensor = file.metadata.tensor("x")
@@ -49,7 +51,15 @@ fun main() r: Int {
             tensor.unwrap().shape.length() == 1 and
             tensor.unwrap().shape[0] == (1 as UInt64),
             "validate one-tensor geometry")
-        require(file.close().isOkay(), "close one-tensor file exactly once")
+        // Geometry is a read-only metadata alias; retire only its Result
+        // storage before metadata.close destroys the actual tensor owner.
+        tensor.releaseContainer()
+        let closed = file.close()
+        require(closed.isOkay(), "close one-tensor file exactly once")
+        closed.intoOk()
+        file.metadata.free()
+        file.file.free()
+        file.free()
         repetition = repetition + 1
     }
 
@@ -61,7 +71,7 @@ fun main() r: Int {
                 opened.unwrapErr().code)
         }
         require(opened.isOkay(), "open locked 124-tensor Qwen fixture")
-        let file = opened.unwrap()
+        let file = opened.intoOk()
         require(file.metadata.names.length() == 124,
             "read exactly 124 Qwen tensors")
         let first = file.metadata.tensor("lm_head.weight")
@@ -77,7 +87,15 @@ fun main() r: Int {
         require(last.isOkay() and last.unwrap().shape.length() == 1 and
             last.unwrap().shape[0] == (48 as UInt64),
             "validate final Qwen tensor")
-        require(file.close().isOkay(), "close Qwen fixture exactly once")
+        first.releaseContainer()
+        middle.releaseContainer()
+        last.releaseContainer()
+        let closed = file.close()
+        require(closed.isOkay(), "close Qwen fixture exactly once")
+        closed.intoOk()
+        file.metadata.free()
+        file.file.free()
+        file.free()
         repetition = repetition + 1
     }
 
@@ -104,6 +122,8 @@ fun main() r: Int {
     policy.denyPrefixes.free()
     countPolicy.allowPrefixes.free()
     countPolicy.denyPrefixes.free()
+    policy.free()
+    countPolicy.free()
     unsafe { seen_string_release_owned(minimalPath) }
     unsafe { seen_string_release_owned(qwenPath) }
     unsafe { seen_string_release_owned(duplicatePath) }
