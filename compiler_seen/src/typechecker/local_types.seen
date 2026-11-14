@@ -2861,6 +2861,12 @@ fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
     if index < 0 or registry.kinds[index] != "Function" or
         not registry.declarationDetails[index].contains("#extern") { return false }
     let canonical = registry.canonicalNames[index]
+    // Reject the common bodyless `__default<T>() -> T` shape before creating
+    // a resolver environment; it has no fixed foreign handle result.
+    let rawResult = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+    if rawResult.arguments.length() == 0 and registry.isGenericParameter(canonical, rawResult.base) {
+        return false
+    }
     let env = LocalTypeEnv.new(registry, registry.modules[index], registry.files[index])
     let parameters = registry.callableParameterTypeList(index)
     var slot = 0
