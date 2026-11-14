@@ -1,0 +1,534 @@
+// Narrow fields (8/16/32-bit, signed and unsigned, Float32) keep the LLVM
+// type of their Seen type in every expression consumer: comparisons,
+// arithmetic, casts, calls and stores, through direct class fields, repr(C)
+// values, Array elements and imported declarations.
+import narrow_scalar_support.{ImportedScalars, ImportedHolder, makeImportedScalars, makeImportedHolder, makeImportedArray}
+
+@repr(C)
+@trivially_copyable
+class Scalars {
+    var u8: UInt8
+    var i8: Int8
+    var u16: UInt16
+    var i16: Int16
+    var u32: UInt32
+    var i32: Int32
+    var f32: Float32
+}
+class Holder {
+    var u8: UInt8
+    var i8: Int8
+    var u16: UInt16
+    var i16: Int16
+    var u32: UInt32
+    var i32: Int32
+    var f32: Float32
+}
+class Sink {
+    var u8: UInt8
+    var i8: Int8
+    var u16: UInt16
+    var i16: Int16
+    var u32: UInt32
+    var i32: Int32
+    var f32: Float32
+}
+
+fun verifyScalars(u8: UInt8, i8: Int8, u16: UInt16, i16: Int16, u32: UInt32, i32: Int32, f32: Float32, code: Int) r: Int {
+    if u8 != (200 as UInt8) { return code }
+    if i8 != (-100 as Int8) { return code }
+    if u16 != (60000 as UInt16) { return code }
+    if i16 != (-30000 as Int16) { return code }
+    if u32 != (4000000000 as UInt32) { return code }
+    if i32 != (-2000000000 as Int32) { return code }
+    if f32 != (1.5 as Float32) { return code }
+    return 0
+}
+
+fun checkHolder(h: Holder, sink: Sink) r: Int {
+    if h.u8 != (200 as UInt8) { return 101 }
+    if not (h.u8 == (200 as UInt8)) { return 102 }
+    let u8Sum = h.u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 103 }
+    let u8Wide = h.u8 as Int
+    if u8Wide != 200 { return 104 }
+    let u8Local: UInt8 = h.u8
+    if u8Local != (200 as UInt8) { return 105 }
+    sink.u8 = h.u8
+    if sink.u8 != (200 as UInt8) { return 106 }
+    if h.i8 != (-100 as Int8) { return 111 }
+    if not (h.i8 == (-100 as Int8)) { return 112 }
+    let i8Sum = h.i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 113 }
+    let i8Wide = h.i8 as Int
+    if i8Wide != -100 { return 114 }
+    let i8Local: Int8 = h.i8
+    if i8Local != (-100 as Int8) { return 115 }
+    sink.i8 = h.i8
+    if sink.i8 != (-100 as Int8) { return 116 }
+    if h.u16 != (60000 as UInt16) { return 121 }
+    if not (h.u16 == (60000 as UInt16)) { return 122 }
+    let u16Sum = h.u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 123 }
+    let u16Wide = h.u16 as Int
+    if u16Wide != 60000 { return 124 }
+    let u16Local: UInt16 = h.u16
+    if u16Local != (60000 as UInt16) { return 125 }
+    sink.u16 = h.u16
+    if sink.u16 != (60000 as UInt16) { return 126 }
+    if h.i16 != (-30000 as Int16) { return 131 }
+    if not (h.i16 == (-30000 as Int16)) { return 132 }
+    let i16Sum = h.i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 133 }
+    let i16Wide = h.i16 as Int
+    if i16Wide != -30000 { return 134 }
+    let i16Local: Int16 = h.i16
+    if i16Local != (-30000 as Int16) { return 135 }
+    sink.i16 = h.i16
+    if sink.i16 != (-30000 as Int16) { return 136 }
+    if h.u32 != (4000000000 as UInt32) { return 141 }
+    if not (h.u32 == (4000000000 as UInt32)) { return 142 }
+    let u32Sum = h.u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 143 }
+    let u32Wide = h.u32 as Int
+    if u32Wide != 4000000000 { return 144 }
+    let u32Local: UInt32 = h.u32
+    if u32Local != (4000000000 as UInt32) { return 145 }
+    sink.u32 = h.u32
+    if sink.u32 != (4000000000 as UInt32) { return 146 }
+    if h.i32 != (-2000000000 as Int32) { return 151 }
+    if not (h.i32 == (-2000000000 as Int32)) { return 152 }
+    let i32Sum = h.i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 153 }
+    let i32Wide = h.i32 as Int
+    if i32Wide != -2000000000 { return 154 }
+    let i32Local: Int32 = h.i32
+    if i32Local != (-2000000000 as Int32) { return 155 }
+    sink.i32 = h.i32
+    if sink.i32 != (-2000000000 as Int32) { return 156 }
+    if h.f32 != (1.5 as Float32) { return 161 }
+    if not (h.f32 == (1.5 as Float32)) { return 162 }
+    let f32Sum = h.f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 163 }
+    let f32Wide = h.f32 as Float
+    if f32Wide != 1.5 { return 164 }
+    let f32Local: Float32 = h.f32
+    if f32Local != (1.5 as Float32) { return 165 }
+    sink.f32 = h.f32
+    if sink.f32 != (1.5 as Float32) { return 166 }
+    return verifyScalars(h.u8, h.i8, h.u16, h.i16, h.u32, h.i32, h.f32, 108)
+}
+fun checkValue(v: Scalars, sink: Sink) r: Int {
+    if v.u8 != (200 as UInt8) { return 201 }
+    if not (v.u8 == (200 as UInt8)) { return 202 }
+    let u8Sum = v.u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 203 }
+    let u8Wide = v.u8 as Int
+    if u8Wide != 200 { return 204 }
+    let u8Local: UInt8 = v.u8
+    if u8Local != (200 as UInt8) { return 205 }
+    sink.u8 = v.u8
+    if sink.u8 != (200 as UInt8) { return 206 }
+    if v.i8 != (-100 as Int8) { return 211 }
+    if not (v.i8 == (-100 as Int8)) { return 212 }
+    let i8Sum = v.i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 213 }
+    let i8Wide = v.i8 as Int
+    if i8Wide != -100 { return 214 }
+    let i8Local: Int8 = v.i8
+    if i8Local != (-100 as Int8) { return 215 }
+    sink.i8 = v.i8
+    if sink.i8 != (-100 as Int8) { return 216 }
+    if v.u16 != (60000 as UInt16) { return 221 }
+    if not (v.u16 == (60000 as UInt16)) { return 222 }
+    let u16Sum = v.u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 223 }
+    let u16Wide = v.u16 as Int
+    if u16Wide != 60000 { return 224 }
+    let u16Local: UInt16 = v.u16
+    if u16Local != (60000 as UInt16) { return 225 }
+    sink.u16 = v.u16
+    if sink.u16 != (60000 as UInt16) { return 226 }
+    if v.i16 != (-30000 as Int16) { return 231 }
+    if not (v.i16 == (-30000 as Int16)) { return 232 }
+    let i16Sum = v.i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 233 }
+    let i16Wide = v.i16 as Int
+    if i16Wide != -30000 { return 234 }
+    let i16Local: Int16 = v.i16
+    if i16Local != (-30000 as Int16) { return 235 }
+    sink.i16 = v.i16
+    if sink.i16 != (-30000 as Int16) { return 236 }
+    if v.u32 != (4000000000 as UInt32) { return 241 }
+    if not (v.u32 == (4000000000 as UInt32)) { return 242 }
+    let u32Sum = v.u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 243 }
+    let u32Wide = v.u32 as Int
+    if u32Wide != 4000000000 { return 244 }
+    let u32Local: UInt32 = v.u32
+    if u32Local != (4000000000 as UInt32) { return 245 }
+    sink.u32 = v.u32
+    if sink.u32 != (4000000000 as UInt32) { return 246 }
+    if v.i32 != (-2000000000 as Int32) { return 251 }
+    if not (v.i32 == (-2000000000 as Int32)) { return 252 }
+    let i32Sum = v.i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 253 }
+    let i32Wide = v.i32 as Int
+    if i32Wide != -2000000000 { return 254 }
+    let i32Local: Int32 = v.i32
+    if i32Local != (-2000000000 as Int32) { return 255 }
+    sink.i32 = v.i32
+    if sink.i32 != (-2000000000 as Int32) { return 256 }
+    if v.f32 != (1.5 as Float32) { return 261 }
+    if not (v.f32 == (1.5 as Float32)) { return 262 }
+    let f32Sum = v.f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 263 }
+    let f32Wide = v.f32 as Float
+    if f32Wide != 1.5 { return 264 }
+    let f32Local: Float32 = v.f32
+    if f32Local != (1.5 as Float32) { return 265 }
+    sink.f32 = v.f32
+    if sink.f32 != (1.5 as Float32) { return 266 }
+    return verifyScalars(v.u8, v.i8, v.u16, v.i16, v.u32, v.i32, v.f32, 208)
+}
+fun checkElement(values: Array<Scalars>, sink: Sink) r: Int {
+    if values[0].u8 != (200 as UInt8) { return 301 }
+    if not (values[0].u8 == (200 as UInt8)) { return 302 }
+    let u8Sum = values[0].u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 303 }
+    let u8Wide = values[0].u8 as Int
+    if u8Wide != 200 { return 304 }
+    let u8Local: UInt8 = values[0].u8
+    if u8Local != (200 as UInt8) { return 305 }
+    sink.u8 = values[0].u8
+    if sink.u8 != (200 as UInt8) { return 306 }
+    if values[0].i8 != (-100 as Int8) { return 311 }
+    if not (values[0].i8 == (-100 as Int8)) { return 312 }
+    let i8Sum = values[0].i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 313 }
+    let i8Wide = values[0].i8 as Int
+    if i8Wide != -100 { return 314 }
+    let i8Local: Int8 = values[0].i8
+    if i8Local != (-100 as Int8) { return 315 }
+    sink.i8 = values[0].i8
+    if sink.i8 != (-100 as Int8) { return 316 }
+    if values[0].u16 != (60000 as UInt16) { return 321 }
+    if not (values[0].u16 == (60000 as UInt16)) { return 322 }
+    let u16Sum = values[0].u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 323 }
+    let u16Wide = values[0].u16 as Int
+    if u16Wide != 60000 { return 324 }
+    let u16Local: UInt16 = values[0].u16
+    if u16Local != (60000 as UInt16) { return 325 }
+    sink.u16 = values[0].u16
+    if sink.u16 != (60000 as UInt16) { return 326 }
+    if values[0].i16 != (-30000 as Int16) { return 331 }
+    if not (values[0].i16 == (-30000 as Int16)) { return 332 }
+    let i16Sum = values[0].i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 333 }
+    let i16Wide = values[0].i16 as Int
+    if i16Wide != -30000 { return 334 }
+    let i16Local: Int16 = values[0].i16
+    if i16Local != (-30000 as Int16) { return 335 }
+    sink.i16 = values[0].i16
+    if sink.i16 != (-30000 as Int16) { return 336 }
+    if values[0].u32 != (4000000000 as UInt32) { return 341 }
+    if not (values[0].u32 == (4000000000 as UInt32)) { return 342 }
+    let u32Sum = values[0].u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 343 }
+    let u32Wide = values[0].u32 as Int
+    if u32Wide != 4000000000 { return 344 }
+    let u32Local: UInt32 = values[0].u32
+    if u32Local != (4000000000 as UInt32) { return 345 }
+    sink.u32 = values[0].u32
+    if sink.u32 != (4000000000 as UInt32) { return 346 }
+    if values[0].i32 != (-2000000000 as Int32) { return 351 }
+    if not (values[0].i32 == (-2000000000 as Int32)) { return 352 }
+    let i32Sum = values[0].i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 353 }
+    let i32Wide = values[0].i32 as Int
+    if i32Wide != -2000000000 { return 354 }
+    let i32Local: Int32 = values[0].i32
+    if i32Local != (-2000000000 as Int32) { return 355 }
+    sink.i32 = values[0].i32
+    if sink.i32 != (-2000000000 as Int32) { return 356 }
+    if values[0].f32 != (1.5 as Float32) { return 361 }
+    if not (values[0].f32 == (1.5 as Float32)) { return 362 }
+    let f32Sum = values[0].f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 363 }
+    let f32Wide = values[0].f32 as Float
+    if f32Wide != 1.5 { return 364 }
+    let f32Local: Float32 = values[0].f32
+    if f32Local != (1.5 as Float32) { return 365 }
+    sink.f32 = values[0].f32
+    if sink.f32 != (1.5 as Float32) { return 366 }
+    return verifyScalars(values[0].u8, values[0].i8, values[0].u16, values[0].i16, values[0].u32, values[0].i32, values[0].f32, 308)
+}
+fun checkImportedValue(v: ImportedScalars, sink: Sink) r: Int {
+    if v.u8 != (200 as UInt8) { return 401 }
+    if not (v.u8 == (200 as UInt8)) { return 402 }
+    let u8Sum = v.u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 403 }
+    let u8Wide = v.u8 as Int
+    if u8Wide != 200 { return 404 }
+    let u8Local: UInt8 = v.u8
+    if u8Local != (200 as UInt8) { return 405 }
+    sink.u8 = v.u8
+    if sink.u8 != (200 as UInt8) { return 406 }
+    if v.i8 != (-100 as Int8) { return 411 }
+    if not (v.i8 == (-100 as Int8)) { return 412 }
+    let i8Sum = v.i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 413 }
+    let i8Wide = v.i8 as Int
+    if i8Wide != -100 { return 414 }
+    let i8Local: Int8 = v.i8
+    if i8Local != (-100 as Int8) { return 415 }
+    sink.i8 = v.i8
+    if sink.i8 != (-100 as Int8) { return 416 }
+    if v.u16 != (60000 as UInt16) { return 421 }
+    if not (v.u16 == (60000 as UInt16)) { return 422 }
+    let u16Sum = v.u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 423 }
+    let u16Wide = v.u16 as Int
+    if u16Wide != 60000 { return 424 }
+    let u16Local: UInt16 = v.u16
+    if u16Local != (60000 as UInt16) { return 425 }
+    sink.u16 = v.u16
+    if sink.u16 != (60000 as UInt16) { return 426 }
+    if v.i16 != (-30000 as Int16) { return 431 }
+    if not (v.i16 == (-30000 as Int16)) { return 432 }
+    let i16Sum = v.i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 433 }
+    let i16Wide = v.i16 as Int
+    if i16Wide != -30000 { return 434 }
+    let i16Local: Int16 = v.i16
+    if i16Local != (-30000 as Int16) { return 435 }
+    sink.i16 = v.i16
+    if sink.i16 != (-30000 as Int16) { return 436 }
+    if v.u32 != (4000000000 as UInt32) { return 441 }
+    if not (v.u32 == (4000000000 as UInt32)) { return 442 }
+    let u32Sum = v.u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 443 }
+    let u32Wide = v.u32 as Int
+    if u32Wide != 4000000000 { return 444 }
+    let u32Local: UInt32 = v.u32
+    if u32Local != (4000000000 as UInt32) { return 445 }
+    sink.u32 = v.u32
+    if sink.u32 != (4000000000 as UInt32) { return 446 }
+    if v.i32 != (-2000000000 as Int32) { return 451 }
+    if not (v.i32 == (-2000000000 as Int32)) { return 452 }
+    let i32Sum = v.i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 453 }
+    let i32Wide = v.i32 as Int
+    if i32Wide != -2000000000 { return 454 }
+    let i32Local: Int32 = v.i32
+    if i32Local != (-2000000000 as Int32) { return 455 }
+    sink.i32 = v.i32
+    if sink.i32 != (-2000000000 as Int32) { return 456 }
+    if v.f32 != (1.5 as Float32) { return 461 }
+    if not (v.f32 == (1.5 as Float32)) { return 462 }
+    let f32Sum = v.f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 463 }
+    let f32Wide = v.f32 as Float
+    if f32Wide != 1.5 { return 464 }
+    let f32Local: Float32 = v.f32
+    if f32Local != (1.5 as Float32) { return 465 }
+    sink.f32 = v.f32
+    if sink.f32 != (1.5 as Float32) { return 466 }
+    return verifyScalars(v.u8, v.i8, v.u16, v.i16, v.u32, v.i32, v.f32, 408)
+}
+fun checkImportedHolder(h: ImportedHolder, sink: Sink) r: Int {
+    if h.u8 != (200 as UInt8) { return 501 }
+    if not (h.u8 == (200 as UInt8)) { return 502 }
+    let u8Sum = h.u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 503 }
+    let u8Wide = h.u8 as Int
+    if u8Wide != 200 { return 504 }
+    let u8Local: UInt8 = h.u8
+    if u8Local != (200 as UInt8) { return 505 }
+    sink.u8 = h.u8
+    if sink.u8 != (200 as UInt8) { return 506 }
+    if h.i8 != (-100 as Int8) { return 511 }
+    if not (h.i8 == (-100 as Int8)) { return 512 }
+    let i8Sum = h.i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 513 }
+    let i8Wide = h.i8 as Int
+    if i8Wide != -100 { return 514 }
+    let i8Local: Int8 = h.i8
+    if i8Local != (-100 as Int8) { return 515 }
+    sink.i8 = h.i8
+    if sink.i8 != (-100 as Int8) { return 516 }
+    if h.u16 != (60000 as UInt16) { return 521 }
+    if not (h.u16 == (60000 as UInt16)) { return 522 }
+    let u16Sum = h.u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 523 }
+    let u16Wide = h.u16 as Int
+    if u16Wide != 60000 { return 524 }
+    let u16Local: UInt16 = h.u16
+    if u16Local != (60000 as UInt16) { return 525 }
+    sink.u16 = h.u16
+    if sink.u16 != (60000 as UInt16) { return 526 }
+    if h.i16 != (-30000 as Int16) { return 531 }
+    if not (h.i16 == (-30000 as Int16)) { return 532 }
+    let i16Sum = h.i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 533 }
+    let i16Wide = h.i16 as Int
+    if i16Wide != -30000 { return 534 }
+    let i16Local: Int16 = h.i16
+    if i16Local != (-30000 as Int16) { return 535 }
+    sink.i16 = h.i16
+    if sink.i16 != (-30000 as Int16) { return 536 }
+    if h.u32 != (4000000000 as UInt32) { return 541 }
+    if not (h.u32 == (4000000000 as UInt32)) { return 542 }
+    let u32Sum = h.u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 543 }
+    let u32Wide = h.u32 as Int
+    if u32Wide != 4000000000 { return 544 }
+    let u32Local: UInt32 = h.u32
+    if u32Local != (4000000000 as UInt32) { return 545 }
+    sink.u32 = h.u32
+    if sink.u32 != (4000000000 as UInt32) { return 546 }
+    if h.i32 != (-2000000000 as Int32) { return 551 }
+    if not (h.i32 == (-2000000000 as Int32)) { return 552 }
+    let i32Sum = h.i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 553 }
+    let i32Wide = h.i32 as Int
+    if i32Wide != -2000000000 { return 554 }
+    let i32Local: Int32 = h.i32
+    if i32Local != (-2000000000 as Int32) { return 555 }
+    sink.i32 = h.i32
+    if sink.i32 != (-2000000000 as Int32) { return 556 }
+    if h.f32 != (1.5 as Float32) { return 561 }
+    if not (h.f32 == (1.5 as Float32)) { return 562 }
+    let f32Sum = h.f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 563 }
+    let f32Wide = h.f32 as Float
+    if f32Wide != 1.5 { return 564 }
+    let f32Local: Float32 = h.f32
+    if f32Local != (1.5 as Float32) { return 565 }
+    sink.f32 = h.f32
+    if sink.f32 != (1.5 as Float32) { return 566 }
+    return verifyScalars(h.u8, h.i8, h.u16, h.i16, h.u32, h.i32, h.f32, 508)
+}
+fun checkImportedElement(values: Array<ImportedScalars>, sink: Sink) r: Int {
+    if values[0].u8 != (200 as UInt8) { return 601 }
+    if not (values[0].u8 == (200 as UInt8)) { return 602 }
+    let u8Sum = values[0].u8 + (1 as UInt8)
+    if u8Sum != (201 as UInt8) { return 603 }
+    let u8Wide = values[0].u8 as Int
+    if u8Wide != 200 { return 604 }
+    let u8Local: UInt8 = values[0].u8
+    if u8Local != (200 as UInt8) { return 605 }
+    sink.u8 = values[0].u8
+    if sink.u8 != (200 as UInt8) { return 606 }
+    if values[0].i8 != (-100 as Int8) { return 611 }
+    if not (values[0].i8 == (-100 as Int8)) { return 612 }
+    let i8Sum = values[0].i8 - (1 as Int8)
+    if i8Sum != (-101 as Int8) { return 613 }
+    let i8Wide = values[0].i8 as Int
+    if i8Wide != -100 { return 614 }
+    let i8Local: Int8 = values[0].i8
+    if i8Local != (-100 as Int8) { return 615 }
+    sink.i8 = values[0].i8
+    if sink.i8 != (-100 as Int8) { return 616 }
+    if values[0].u16 != (60000 as UInt16) { return 621 }
+    if not (values[0].u16 == (60000 as UInt16)) { return 622 }
+    let u16Sum = values[0].u16 + (1 as UInt16)
+    if u16Sum != (60001 as UInt16) { return 623 }
+    let u16Wide = values[0].u16 as Int
+    if u16Wide != 60000 { return 624 }
+    let u16Local: UInt16 = values[0].u16
+    if u16Local != (60000 as UInt16) { return 625 }
+    sink.u16 = values[0].u16
+    if sink.u16 != (60000 as UInt16) { return 626 }
+    if values[0].i16 != (-30000 as Int16) { return 631 }
+    if not (values[0].i16 == (-30000 as Int16)) { return 632 }
+    let i16Sum = values[0].i16 - (1 as Int16)
+    if i16Sum != (-30001 as Int16) { return 633 }
+    let i16Wide = values[0].i16 as Int
+    if i16Wide != -30000 { return 634 }
+    let i16Local: Int16 = values[0].i16
+    if i16Local != (-30000 as Int16) { return 635 }
+    sink.i16 = values[0].i16
+    if sink.i16 != (-30000 as Int16) { return 636 }
+    if values[0].u32 != (4000000000 as UInt32) { return 641 }
+    if not (values[0].u32 == (4000000000 as UInt32)) { return 642 }
+    let u32Sum = values[0].u32 + (1 as UInt32)
+    if u32Sum != (4000000001 as UInt32) { return 643 }
+    let u32Wide = values[0].u32 as Int
+    if u32Wide != 4000000000 { return 644 }
+    let u32Local: UInt32 = values[0].u32
+    if u32Local != (4000000000 as UInt32) { return 645 }
+    sink.u32 = values[0].u32
+    if sink.u32 != (4000000000 as UInt32) { return 646 }
+    if values[0].i32 != (-2000000000 as Int32) { return 651 }
+    if not (values[0].i32 == (-2000000000 as Int32)) { return 652 }
+    let i32Sum = values[0].i32 - (1 as Int32)
+    if i32Sum != (-2000000001 as Int32) { return 653 }
+    let i32Wide = values[0].i32 as Int
+    if i32Wide != -2000000000 { return 654 }
+    let i32Local: Int32 = values[0].i32
+    if i32Local != (-2000000000 as Int32) { return 655 }
+    sink.i32 = values[0].i32
+    if sink.i32 != (-2000000000 as Int32) { return 656 }
+    if values[0].f32 != (1.5 as Float32) { return 661 }
+    if not (values[0].f32 == (1.5 as Float32)) { return 662 }
+    let f32Sum = values[0].f32 * (2.0 as Float32)
+    if f32Sum != (3.0 as Float32) { return 663 }
+    let f32Wide = values[0].f32 as Float
+    if f32Wide != 1.5 { return 664 }
+    let f32Local: Float32 = values[0].f32
+    if f32Local != (1.5 as Float32) { return 665 }
+    sink.f32 = values[0].f32
+    if sink.f32 != (1.5 as Float32) { return 666 }
+    return verifyScalars(values[0].u8, values[0].i8, values[0].u16, values[0].i16, values[0].u32, values[0].i32, values[0].f32, 608)
+}
+// A narrower argument reaches a wider declared parameter by its own
+// signedness; an Int argument narrows to a fixed-width parameter.
+fun widenSigned(value: Int64) r: Int64 { return value }
+fun widenUnsigned(value: UInt64) r: UInt64 { return value }
+fun widenFloat(value: Float) r: Float { return value }
+fun narrowParameter(value: UInt16) r: Int { return value as Int }
+fun checkParameterWidths(h: Holder) r: Int {
+    if widenSigned(h.i32) != (-2000000000 as Int64) { return 701 }
+    if widenSigned(h.i8) != (-100 as Int64) { return 702 }
+    if widenUnsigned(h.u32) != (4000000000 as UInt64) { return 703 }
+    let local: Int16 = -30000 as Int16
+    if widenSigned(local) != (-30000 as Int64) { return 704 }
+    if widenFloat(h.f32) != 1.5 { return 705 }
+    if narrowParameter(60000) != 60000 { return 706 }
+    return 0
+}
+
+fun main() r: Int {
+    let sink = Sink{u8: (0 as UInt8), i8: (0 as Int8), u16: (0 as UInt16), i16: (0 as Int16), u32: (0 as UInt32), i32: (0 as Int32), f32: (0.0 as Float32)}
+    let holder = Holder{u8: (200 as UInt8), i8: (-100 as Int8), u16: (60000 as UInt16), i16: (-30000 as Int16), u32: (4000000000 as UInt32), i32: (-2000000000 as Int32), f32: (1.5 as Float32)}
+    var status = checkHolder(holder, sink)
+    if status != 0 { return status }
+    status = checkParameterWidths(holder)
+    if status != 0 { return status }
+    let value = Scalars{u8: (200 as UInt8), i8: (-100 as Int8), u16: (60000 as UInt16), i16: (-30000 as Int16), u32: (4000000000 as UInt32), i32: (-2000000000 as Int32), f32: (1.5 as Float32)}
+    status = checkValue(value, sink)
+    if status != 0 { return status }
+    let values = Array<Scalars>()
+    values.push(value)
+    status = checkElement(values, sink)
+    if status != 0 { return status }
+    status = checkImportedValue(makeImportedScalars(), sink)
+    if status != 0 { return status }
+    let importedHolder = makeImportedHolder()
+    status = checkImportedHolder(importedHolder, sink)
+    if status != 0 { return status }
+    let importedValues = makeImportedArray()
+    status = checkImportedElement(importedValues, sink)
+    if status != 0 { return status }
+    values.free()
+    importedValues.free()
+    importedHolder.free()
+    holder.free()
+    sink.free()
+    println("PASS: narrow scalar fields keep their expression ABI")
+    return 0
+}
+
+main()

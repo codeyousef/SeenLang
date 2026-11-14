@@ -1,6 +1,7 @@
 import typechecker.ownership_rules.{conventionForParameter, conventionForResult}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
+import typechecker.ownership_rules.{ownershipDeclarationOperation}
 // Consumes the complete mutable builder through the native class-handle ABI.
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Native identities are codegen state, never source annotations or AST names.
@@ -210,6 +211,16 @@ fun moduleCanonicalNativeFunctionSymbolImpl(canonical: String,
         i = i + 1
     }
     return fallback
+}
+
+// Materialized generic bodies (hosted aggregates) spell free-function
+// callees by canonical declaration. Resolve such a callee's
+// @ownership_operation marker from that exact declaration, or "".
+fun moduleCanonicalOwnershipOperationImpl(callee: String) r: String {
+    if not callee.contains("::") { return "" }
+    let index = g_moduleFunctionBindingRegistry.findCanonical(callee)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" { return "" }
+    return ownershipDeclarationOperation(g_moduleFunctionBindingRegistry, callee)
 }
 
 fun registerModuleFreeFunctionDeclarationImpl(fn: FunctionNode) r: Void {
