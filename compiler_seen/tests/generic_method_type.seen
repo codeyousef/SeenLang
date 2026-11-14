@@ -4,7 +4,7 @@ import parser.real_parser.{ParserExpressionNode}
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
-import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
+import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl,
     specializeGenericTypeImpl}
 import codegen.ir_method_return_type_lookup.{getReceiverMethodReturnTypeImpl}
@@ -37,6 +37,27 @@ fun functionValueReturnInference() r: Bool {
     types[0] = "Int"
     if inferExpressionTypeState(call, names, types, constants) != "Unknown" { valid = false }
     if inferFunctionValueReturnTypeState("(() -> Int)?") != "Unknown" { valid = false }
+    let closure = ParserExpressionNode.new()
+    closure.kind = "Closure"
+    let parameter = ParserExpressionNode.new()
+    parameter.kind = "Variable"
+    parameter.variableName = "item"
+    closure.arguments.push(parameter)
+    if inferExpressionTypeState(closure, names, types, constants) != "(Int) -> Int" { valid = false }
+    prepareModuleFunctionValueExpressionImpl(closure, "(Int) -> Float32?")
+    if inferExpressionTypeState(closure, names, types, constants) != "(Int) -> Float32?" { valid = false }
+    prepareModuleFunctionValueExpressionImpl(closure, "(Int) -> String?")
+    if inferExpressionTypeState(closure, names, types, constants) != "(Int) -> String?" { valid = false }
+    prepareModuleFunctionValueExpressionImpl(closure, "(Int) -> Array<UInt8>?")
+    if inferExpressionTypeState(closure, names, types, constants) != "(Int) -> Array<UInt8>?" { valid = false }
+    let aliasClosure = ParserExpressionNode.new()
+    aliasClosure.kind = "Closure"
+    prepareModuleFunctionValueExpressionImpl(aliasClosure, "NullableCallback")
+    if inferExpressionTypeState(aliasClosure, names, types, constants) != "() -> Float32?" { valid = false }
+    let uiCallback = ParserExpressionNode.new()
+    uiCallback.kind = "UiCallback"
+    if inferExpressionTypeState(uiCallback, names, types, constants) != "Int" { valid = false }
+    closure.free(); aliasClosure.free(); uiCallback.free()
     setActiveVarCountWithGlobalStateImpl(previousActive)
     call.free(); names.free(); types.free(); constants.free()
     signatures.free(); expected.free()
