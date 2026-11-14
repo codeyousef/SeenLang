@@ -65,6 +65,7 @@ class TypeRef {
             out.append(":")
         }
         if this.kind == "function" {
+            if this.nullable { out.append("(") }
             out.append("(")
             var parameterIndex = 0
             while parameterIndex + 1 < this.arguments.length() {
@@ -87,11 +88,12 @@ class TypeRef {
             } else {
                 out.append("Unknown")
             }
-            if this.nullable { out.append("?") }
+            if this.nullable { out.append(")?") }
             return out.toString()
         }
         if this.kind == "pointer" or this.kind == "const_pointer" or
             this.kind == "dynamic" {
+            if this.nullable { out.append("(") }
             if this.kind == "pointer" { out.append("*") }
             if this.kind == "const_pointer" { out.append("*const ") }
             if this.kind == "dynamic" { out.append("dyn ") }
@@ -100,7 +102,7 @@ class TypeRef {
             } else {
                 out.append(this.arguments[0].canonical())
             }
-            if this.nullable { out.append("?") }
+            if this.nullable { out.append(")?") }
             return out.toString()
         }
         if this.kind == "fixed_array" {
@@ -355,6 +357,24 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
 
         typeRefSkipSpace(text, cursor)
         if not typeRefStartsAt(text, cursor[0], "->") {
+            // Parentheses around one structural type bind an outer nullable
+            // layer. Without them a trailing '?' belongs to a callback's
+            // return or a pointer/dynamic target, preserving existing syntax.
+            if not explicitFunctionPrefix and functionType.arguments.length() == 1 {
+                let childKind = functionType.arguments[0].kind
+                if childKind == "function" or childKind == "pointer" or
+                    childKind == "const_pointer" or childKind == "dynamic" {
+                    let grouped = functionType.arguments.pop()
+                    functionType.arguments.free()
+                    functionType.free()
+                    if cursor[0] < text.length() and text.byteAt(cursor[0]) == '?' {
+                        grouped.nullable = true
+                        cursor[0] = cursor[0] + 1
+                        typeRefSkipSpace(text, cursor)
+                    }
+                    return grouped
+                }
+            }
             if functionType.arguments.length() == 0 and not explicitFunctionPrefix {
                 functionType.kind = "named"
                 functionType.base = "()"

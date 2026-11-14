@@ -60,9 +60,67 @@ fun errorUnionNormalizationBoundaries() r: Bool {
     return true
 }
 
+fun structuralNullableRoundTrips() r: Bool {
+    let childNullableCallback = parseTypeRef("(Int) -> Int?")
+    if not childNullableCallback.valid or childNullableCallback.nullable or
+        not childNullableCallback.arguments[1].nullable { return false }
+    childNullableCallback.nullable = true
+    if childNullableCallback.canonical() != "((Int) -> Int?)?" { return false }
+    let callback = parseTypeRef(childNullableCallback.canonical())
+    if not callback.valid or callback.kind != "function" or not callback.nullable or
+        not callback.arguments[1].nullable or
+        callback.canonical() != childNullableCallback.canonical() { return false }
+    let forms = ["*Payload?", "*const Payload?", "dyn Trait?"]
+    let expected = ["(*Payload?)?", "(*const Payload?)?", "(dyn Trait?)?"]
+    var i = 0
+    while i < forms.length() {
+        let structural = parseTypeRef(forms[i])
+        if not structural.valid or structural.nullable or
+            not structural.arguments[0].nullable { return false }
+        structural.nullable = true
+        if structural.canonical() != expected[i] { return false }
+        let roundTrip = parseTypeRef(structural.canonical())
+        if not roundTrip.valid or roundTrip.kind != structural.kind or
+            not roundTrip.nullable or not roundTrip.arguments[0].nullable or
+            roundTrip.canonical() != expected[i] { return false }
+        structural.free()
+        roundTrip.free()
+        i = i + 1
+    }
+    // Alias expansion keeps the alias's nullable layer on the callback,
+    // rather than converting it into a nullable callback return value.
+    let alias = parseTypeRef("Callback?")
+    let names = ["Callback"]
+    let values = [parseTypeRef("(Int) -> Int")]
+    let resolved = typeRefSubstitute(alias, names, values)
+    if not resolved.valid or resolved.kind != "function" or not resolved.nullable or
+        resolved.arguments[1].nullable or resolved.canonicalIdentity() != "((Int) -> Int)?" {
+        return false
+    }
+    let owned = parseTypeRef("own:" + resolved.canonicalIdentity())
+    if not owned.valid or owned.ownership != "own" or not owned.nullable or
+        owned.arguments[1].nullable or owned.canonical() != "own:((Int) -> Int)?" { return false }
+    owned.free()
+    let nested = parseTypeRef("Array<" + resolved.canonicalIdentity() + ">")
+    if not nested.valid or nested.nullable or not nested.arguments[0].nullable or
+        nested.arguments[0].arguments[1].nullable { return false }
+    if parseTypeRef("(Int)").valid or parseTypeRef("((Int) -> Int").valid { return false }
+    childNullableCallback.free()
+    callback.free()
+    alias.free()
+    names.free()
+    values.free()
+    resolved.free()
+    nested.free()
+    forms.free()
+    expected.free()
+    return true
+}
+
 fun main() r: Int {
     if not nestedErrorUnionOwnerTransfer() { return 100 }
     if not errorUnionNormalizationBoundaries() { return 101 }
+    if not structuralNullableRoundTrips() { return 102 }
     let qualified = "pkg.worker-pool::Wrapper<tests.async-002e::Notice>"
     let qualifiedType = parseTypeRef(qualified, 0, 0)
     if not qualifiedType.valid or qualifiedType.canonical() != qualified { return 90 }
