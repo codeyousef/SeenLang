@@ -1,5 +1,5 @@
-import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl}
-import typechecker.type_ref.{TypeRef, parseTypeRef}
+import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
 // Work item D (FEL-3118), design section 3.2.
 //
@@ -47,7 +47,7 @@ import parser.real_parser.{AnnotationNode}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
-import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
+import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNullableHeaderTypeFor, ownershipIsSourceNullableHeader}
 import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
@@ -345,7 +345,6 @@ fun dropReservedRuntimeBase(base: String) r: Bool {
         base == "Boolean" or base == "Unit"
 }
 fun dropTrustedRuntimeOwner(owner: String, base: String) r: Bool {
-    if owner == "seen_std.src.core.option::Option" { return base == "Option" }
     if owner == "seen_std.src.str.string::StringBuilder" { return base == "StringBuilder" }
     if owner == "seen_std.src.collections.map::Map" { return base == "Map" }
     if owner == "seen_std.src.collections.hash_map::HashMap" { return base == "HashMap" }
@@ -365,14 +364,16 @@ fun dropPhysicalType(typeName: String) r: String {
     return g_dropStructNames[row] + trimmed.substring(base.length(), trimmed.length())
 }
 
-// "T?" is spelled "Option<T>" everywhere in glue.
+// Raw nullable identity stays distinct from the declared Source Option class.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
     if dropRawNullableLinkType(trimmed) { return trimmed }
     if trimmed.length() > 1 and trimmed.endsWith("?") {
-        return "Option<" + dropCanonicalType(trimmed.substring(0,
-            trimmed.length() - 1)) + ">"
+        return dropCanonicalType(trimmed.substring(0,
+            trimmed.length() - 1)) + "?"
     }
+    let sourceOption = moduleSourceOptionIdentityImpl(trimmed)
+    if sourceOption != "" { return sourceOption }
     if trimmed.startsWith("Optional<") {
         return "Option<" + trimmed.substring(9, trimmed.length())
     }
@@ -429,7 +430,7 @@ fun dropGenericArguments(typeName: String) r: Array<String> {
 // structure instead of discarding their owning fields because of `::`.
 fun dropQualifiedSpellingValid(reference: TypeRef, depth: Int) r: Bool {
     if depth > 64 or not reference.valid or reference.kind != "named" or
-        reference.ownership != "" or reference.nullable or reference.hasBitWidth or
+        reference.ownership != "" or reference.hasBitWidth or
         reference.defaultValue != "" { return false }
     let name = reference.base
     var i = 0
@@ -452,13 +453,13 @@ fun dropSpellingIsSafe(typeName: String) r: Bool {
     if typeName.contains("\"") or typeName.contains("\\") { return false }
     if typeName.contains("*") or typeName.contains("[") { return false }
     if typeName.contains("|") { return false }
-    if typeName.contains(":") {
+    if typeName.contains(":") or typeName.contains("?") {
         let reference = parseTypeRef(typeName, 0, 0, "")
         let valid = dropQualifiedSpellingValid(reference, 0)
         reference.free()
         if not valid { return false }
     }
-    if typeName.contains("(") or typeName.contains("?") { return false }
+    if typeName.contains("(") { return false }
     return true
 }
 
@@ -473,6 +474,10 @@ fun dropArrayElementType(typeName: String) r: String {
 
 fun dropOptionPayloadType(typeName: String) r: String {
     let canonical = dropCanonicalType(typeName)
+    if canonical.endsWith("?") {
+        return canonical.substring(0, canonical.length() - 1)
+    }
+    if moduleSourceOptionIdentityImpl(canonical) != "" { return "" }
     if not canonical.startsWith("Option<") { return "" }
     if not dropSpellingIsSafe(canonical) { return "" }
     let args = dropGenericArguments(canonical)
@@ -520,28 +525,19 @@ fun dropIsIdentByte(code: Int) r: Bool {
 fun dropSubstituteType(text: String, params: Array<String>,
     args: Array<String>) r: String {
 
-    var result = ""
+    let reference = parseTypeRef(text, 0, 0, "")
+    if not reference.valid { abort("error[E_DROP_LAYOUT]: invalid generic field type") }
+    let actuals = Array<TypeRef>()
     var i = 0
-    while i < text.length() {
-        if dropIsIdentByte(text.byteAt(i)) {
-            var j = i
-            while j < text.length() and dropIsIdentByte(text.byteAt(j)) {
-                j = j + 1
-            }
-            let token = text.substring(i, j)
-            var replaced = token
-            var k = 0
-            while k < params.length() and k < args.length() {
-                if params[k] == token { replaced = args[k] }
-                k = k + 1
-            }
-            result = result + replaced
-            i = j
-        } else {
-            result = result + text.substring(i, i + 1)
-            i = i + 1
-        }
+    while i < args.length() {
+        actuals.push(parseTypeRef(args[i], 0, 0, ""))
+        i = i + 1
     }
+    let substituted = typeRefSubstitute(reference, params, actuals)
+    let result = substituted.canonical()
+    substituted.free()
+    reference.free()
+    actuals.free()
     return result
 }
 
@@ -2670,8 +2666,24 @@ fun dropAppendOptionStorageFree(output: StringBuilder, payloadType: String) r: V
 // A view owns the nullable header and, for Data, its private storage box.
 // It never releases String counts, child owners, or Data members.
 fun dropAppendNullableViewGlue(output: StringBuilder, typeName: String,
-    payloadType: String) r: Void {
+    payloadType: String, pending: Array<String>) r: Void {
     output.append(dropGlueHeader(typeName))
+    if ownershipIsSourceNullableHeader(typeName) {
+        var physicalPayload = payloadType
+        if physicalPayload.endsWith("?") {
+            physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+        }
+        if not dropRawNullableLinkType(physicalPayload + "?") {
+            let innerDescriptor = ownershipNullableHeaderTypeFor(physicalPayload)
+            output.append("  %inner.slot = getelementptr { i1, i64 }, ptr %p, i32 0, i32 1\n")
+            output.append("  %inner = load i64, ptr %inner.slot\n")
+            output.append("  call void @\"" + innerDescriptor + ".__drop\"(i64 %inner)\n")
+            pending.push(innerDescriptor)
+        }
+        output.append("  call void @seen_inline_storage_free(ptr %p, i64 16, i64 8)\n")
+        output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+        return
+    }
     if dropInlineValueType(payloadType) {
         output.append("  %tag = load i1, ptr %p\n")
         output.append("  br i1 %tag, label %some, label %release\nsome:\n")
@@ -2689,11 +2701,15 @@ fun dropAppendOptionGlue(output: StringBuilder, typeName: String,
     payloadType: String, pending: Array<String>) r: Void {
 
     output.append(dropGlueHeader(typeName))
-    if dropTypeKind(payloadType) != 0 or dropInlineValueType(payloadType) {
+    if payloadType == "String" or dropTypeKind(payloadType) != 0 or dropInlineValueType(payloadType) {
         let payload = dropCanonicalType(payloadType)
         output.append("  %tag = load i1, ptr %p\n")
         output.append("  br i1 %tag, label %some, label %release\nsome:\n")
         output.append("  %pa = getelementptr inbounds i8, ptr %p, i64 8\n")
+        if payloadType == "String" {
+            output.append("  %pstring = load %SeenString, ptr %pa\n")
+            output.append("  call void @__seen_str_release(%SeenString %pstring)\n")
+        }
         output.append("  %pv = load i64, ptr %pa\n")
         if dropTypeKind(payloadType) != 0 {
             output.append("  call void @\"" + payload + ".__drop\"(i64 %pv)\n")
@@ -3079,7 +3095,7 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
                 dropGlueMarkEmitted(current)
                 let viewPayload = ownershipNullableHeaderPayload(current)
                 if viewPayload != "" {
-                    dropAppendNullableViewGlue(output, current, viewPayload)
+                    dropAppendNullableViewGlue(output, current, viewPayload, pending)
                 } else {
                     dropAppendOptionGlue(output, current,
                         dropOptionPayloadType(current), pending)

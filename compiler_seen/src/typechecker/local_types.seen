@@ -519,6 +519,15 @@ fun localImplicitNullableConstruction(parameterType: String,
     if not expectedBox { return false }
     let actual = parseTypeRef(actualType, 0, 0, "")
     if not actual.valid { return false }
+    // Compare physical layers before rejecting an already-nullable payload.
+    // Source Option<T> can itself be the payload of a new raw nullable box.
+    if expected.nullable {
+        let payload = parseTypeRef(parameterType, 0, 0, "")
+        payload.nullable = false
+        if payload.canonical() == actual.canonical() { return true }
+    }
+    if not expected.nullable and expected.arguments.length() == 1 and
+        expected.arguments[0].canonical() == actual.canonical() { return true }
     if actual.nullable { return false }
     if (actual.base == "Option" or actual.base == "Optional" or
         actual.base == "seen_std.src.core.option::Option") and

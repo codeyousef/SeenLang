@@ -1,8 +1,8 @@
 import codegen.ir_drop_glue.{dropCurrentResultHeaderView}
-import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState}
-import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
 // ir_return_statement_driver.seen - recursive return statement lowering.
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
@@ -26,7 +26,7 @@ import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 
 class ReturnValueResolutionState {
     var valueReg: String
@@ -228,11 +228,15 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     stringConstants: Array<String>, deferCount: Int,
     deferExprs: Array<ParserExpressionNode>, errdeferTempAlloca: String) r: String {
     let resultType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
-    let payload = genericAggregateOwnedOptionPayloadImpl(resultType, g_moduleFunctionOwner)
+    var payload = moduleSourceOptionPayloadImpl(resultType)
+    if payload == "" { payload = genericAggregateOwnedOptionPayloadImpl(resultType, g_moduleFunctionOwner) }
     if payload == "" or mapTypeState(resultType) != "i64" {
         abort("error[E_NULLABLE_HEADER_LAYOUT]: returned view requires its actual nullable header ABI")
     }
-    let descriptor = ownershipNullableHeaderTypeFor(payload)
+    var descriptor = ownershipNullableHeaderTypeFor(payload)
+    if moduleSourceOptionIdentityImpl(resultType) != "" {
+        descriptor = ownershipSourceNullableHeaderTypeFor(payload)
+    }
     let actualType = inferLoweredExpressionType(ctx, returnValue)
     let source = lowerExpression(ctx, returnValue)
     var header: String = ""
@@ -241,12 +245,12 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
             returnValue.variableName == "null")
     if absent {
         header = dropSnapshotNullableHeaderState(output, descriptor, "0")
-    } else if genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "" {
+    } else if actualType != payload and genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "" {
         header = dropSnapshotNullableHeaderState(output, descriptor, source)
     } else {
         let value = prepareBorrowedNullablePayloadCoreImpl(output, actualType,
             source, returnValue.kind == "StructLiteral")
-        header = coerceBorrowedNullablePayloadCoreImpl(output, actualType, value)
+        header = coerceBorrowedNullableTargetCoreImpl(output, resultType, actualType, value)
     }
     let parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header)
     emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)

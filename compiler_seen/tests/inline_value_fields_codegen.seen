@@ -1,3 +1,4 @@
+import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_struct_layout_build.{prepareStructLayoutRegistrationSnapshotImpl}
 import parser.real_parser.{ClassNode}
 import codegen.ir_drop_glue.{dropLogicalFieldLayoutMatches}
@@ -6,7 +7,7 @@ import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, se
 import codegen.ir_drop_glue.{dropRegisterOwner}
 import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload}
-import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
+import codegen.ir_option_aggregate.{emitSourceOptionIntoSomeImpl, emitOptionExpectCheckImpl, emitOptionIntoSomeImpl, emitOptionBorrowedHeaderSnapshotImpl, emitOptionBorrowedPayloadHeaderImpl}
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths}
 import codegen.ir_class_method_gen.{emitClassDestructorPublicBridgeImpl}
 import codegen.ir_drop_glue.{dropScopedClassOwnerType, dropBeginScopedClassPlaceOverwrite, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite}
@@ -111,6 +112,34 @@ fun optionExtractionStorageIR() r: Bool {
         stringSnapshotText.contains("load %SeenString") or
         stringSnapshotText.contains("@seen_inline_storage_alloc") or
         stringSnapshotText.contains("@__seen_str_retain") { return false }
+    let linkExpect = StringBuilder.new()
+    emitOptionExpectCheckImpl(linkExpect, registers, "i64", "%checkedLink", "%message", true)
+    let linkExpectText = linkExpect.toString()
+    if linkExpectText.contains("load i1") or linkExpectText.contains("inttoptr") or
+        not linkExpectText.contains("extractvalue %SeenString %message") { return false }
+    let source = StringBuilder.new()
+    emitSourceOptionIntoSomeImpl(source, registers, "%sourceOwner", "%SeenString",
+        0, false, false, false)
+    let sourceText = source.toString()
+    if not sourceText.contains("getelementptr { i1, i64 }") or
+        not sourceText.contains("load %SeenString") or
+        not sourceText.contains("@seen_pool_free") or
+        not sourceText.contains("@seen_inline_storage_free") or
+        sourceText.contains("@__seen_str_release") { return false }
+    let sourceNullable = StringBuilder.new()
+    emitSourceOptionIntoSomeImpl(sourceNullable, registers, "%sourceNullable",
+        "i64", 0, false, false, true)
+    let sourceNullableText = sourceNullable.toString()
+    if sourceNullableText.contains("@seen_pool_free") or
+        not sourceNullableText.contains("@seen_inline_storage_free") { return false }
+    let sourceView = StringBuilder.new()
+    emitSourceOptionBorrowedSnapshotImpl(sourceView, registers, "%sourceView",
+        "%WidePayload", 64, true, false)
+    let sourceViewText = sourceView.toString()
+    if not sourceViewText.contains("@seen_inline_storage_alloc") or
+        not sourceViewText.contains("@seen_pool_alloc(i64 24)") or
+        not sourceViewText.contains("load %WidePayload") or
+        sourceViewText.contains("__value_fields_retain") { return false }
     let link = StringBuilder.new()
     if emitOptionIntoSomeImpl(link, registers, "%link", "i64", 0,
         false, true) != "%link" { return false }

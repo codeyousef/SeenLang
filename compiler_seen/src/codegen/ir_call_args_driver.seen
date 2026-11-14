@@ -1,9 +1,9 @@
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_link_gen.{linkMarkReceiverSpine}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullablePayloadCoreImpl}
-import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor}
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
@@ -285,8 +285,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             // semantic Option provenance check below decide its ABI.
             nullableParameterIdentity = paramSeenType
         }
-        let parameterPayload = genericAggregateOwnedOptionPayloadImpl(
-            nullableParameterIdentity, g_moduleFunctionOwner)
+        var parameterPayload = moduleSourceOptionPayloadImpl(nullableParameterIdentity)
+        if parameterPayload == "" {
+            parameterPayload = genericAggregateOwnedOptionPayloadImpl(nullableParameterIdentity, g_moduleFunctionOwner)
+        }
         let paramIsOption = parameterPayload != "" and
             not isLinkTypeName(nullableParameterIdentity)
         let readOnlyNullableParameter = not dropCalleeIsConstructorState(funcName) and
@@ -357,7 +359,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         let sourceHasNullableHeader = genericAggregateOwnedOptionPayloadImpl(
             argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
         if paramIsOption and (argIsNullLiteral or
-            (not sourceHasNullableHeader and argType != "" and argType != "Unknown")) {
+            ((not sourceHasNullableHeader or argType == parameterPayload) and argType != "" and argType != "Unknown" and argType != nullableParameterIdentity)) {
             let payloadShape = dropInitializerShapeState(ctx, argExpr, varNames, varTypes)
             let borrowPayload = readOnlyNullableParameter and payloadShape != 1 and
                 not argIsNullLiteral and argType != "Any" and (mapTypeState(argType) == "i64" or
@@ -370,8 +372,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     argReg, argExpr.kind == "StructLiteral")
                 // Fresh payloads take the ordinary owning-box path below;
                 // existing owner/borrow places need only this private header.
-                boxedReg = coerceBorrowedNullablePayloadCoreImpl(output, payloadType, argReg)
+                boxedReg = coerceBorrowedNullableTargetCoreImpl(output, nullableParameterIdentity, payloadType, argReg)
                 nullableViewType = ownershipNullableHeaderTypeFor(payloadType)
+                if moduleSourceOptionIdentityImpl(nullableParameterIdentity) != "" {
+                    nullableViewType = ownershipSourceNullableHeaderTypeFor(payloadType)
+                }
             } else {
                 // Fresh values and mutable/owning callees receive an
                 // ordinary owner box; a fresh source transfers its one
@@ -384,7 +389,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     }
                 }
                 boxedReg = coerceOptionStoreValueCoreImpl(output,
-                    getFeatureRegBoxImpl(), "Option<" + parameterPayload + ">", argType, argReg,
+                    getFeatureRegBoxImpl(), nullableParameterIdentity, argType, argReg,
                     argExpr.kind, getGlobalStructNamesImpl())
             }
             if boxedReg != argReg {

@@ -1,3 +1,4 @@
+import codegen.ir_link_gen.{isLinkTypeName}
 ///
 Receiver method emission helpers
 Extracted from ir_type_ops.seen
@@ -322,6 +323,26 @@ receiverReg is the i64 pointer-as-int, defaultReg is pre-generated default for u
 ///
 fun emitOptionMethodImpl(output: StringBuilder, regBox: Array<Int>, blockLabelBox: Array<Int>,
     methodName: String, receiverReg: String, receiverType: String, defaultReg: String) r: String {
+    if receiverType.endsWith("?") {
+        let payload = receiverType.substring(0, receiverType.length() - 1)
+        if isLinkTypeName(payload) {
+            let present = getNextRegFn(regBox)
+            output.append("  " + present + " = icmp ne i64 " + receiverReg + ", 0\n")
+            if methodName == "isSome" or methodName == "IsSome" { return present }
+            if methodName == "isNone" or methodName == "IsNone" {
+                let absent = getNextRegFn(regBox)
+                output.append("  " + absent + " = xor i1 " + present + ", true\n")
+                return absent
+            }
+            if methodName == "unwrapOr" or methodName == "UnwrapOr" {
+                let selected = getNextRegFn(regBox)
+                output.append("  " + selected + " = select i1 " + present + ", i64 " +
+                    receiverReg + ", i64 " + defaultReg + "\n")
+                return selected
+            }
+            return ""
+        }
+    }
     let optPtrReg = getNextRegFn(regBox)
     output.append("  " + optPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
 

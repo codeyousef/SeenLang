@@ -9,6 +9,7 @@ class ExtractionPayload {
     fun drop() r: Void { payloadDrops = payloadDrops + 1 }
 }
 class NullableHolder { var value: ExtractionPayload? }
+class SourceNullableHolder { var value: Option<Int>? }
 fun memoryBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
 data struct WideExtraction(label: String, values: Array<Int>)
 fun extractNullableNumber(value: Int?) r: Int {
@@ -45,6 +46,20 @@ fun extractionRound() r: Void {
     requireExtraction(not Some<Bool>(false).intoSome())
     requireExtraction(Some<Float>(1.25).intoSome() == 1.25)
     requireExtraction(Some<Int8>(-7 as Int8).intoSome() == (-7 as Int8))
+    // Nullable actual T is not another implicit nullable layer in the
+    // declared Source value:T? field. Some(null) still owns its outer class.
+    let nullableSelection = Some<ExtractionPayload?>(null).intoSome()
+    requireExtraction(nullableSelection == null)
+    nullableSelection.free()
+    // A nullable Source Option is a distinct raw header around that class.
+    let sourceHolder = SourceNullableHolder{value: Some<Int>(83)}
+    let sourceTaken = ownershipTake(sourceHolder.value).intoSome()
+    requireExtraction(sourceTaken.intoSome() == 83 and sourceHolder.value == null)
+    sourceHolder.free()
+    let noneSlots = Array<Option<Int>>()
+    noneSlots.push(None<Int>())
+    noneSlots.push(None<Int>())
+    noneSlots.free()
     let nested = Some<Option<ExtractionPayload>>(
         Some<ExtractionPayload>(ExtractionPayload{id: 17}))
     let inner = nested.intoSome()

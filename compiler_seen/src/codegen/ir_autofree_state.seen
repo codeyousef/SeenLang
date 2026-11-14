@@ -1,7 +1,9 @@
+import codegen.ir_link_gen.{isLinkTypeName}
+import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.type_ref.{parseTypeRef}
-import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl}
+import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
@@ -15,7 +17,7 @@ import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initi
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths, dropClassDestructorFlagPaths}
 import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTreeForOwner, emitDropRegionalInlineTree, dropInlineUserCleanupType}
-import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipNullableHeaderPayload, ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipIsSourceNullableHeader, ownershipNullableHeaderPayload, ownershipNullableHeaderType, ownershipNativeNullableLookup, ownershipIsNullableConstructor, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 // ir_autofree_state.seen - local automatic cleanup emission.
 //
 // Besides the @c_resource cleanup this module holds the state-aware half of
@@ -1611,14 +1613,20 @@ fun dropNullableHeaderDescriptorState(ctx: CodegenLoweringContext,
     if dropCallIsNullableConstructorState(expr, varNames) {
         payload = inferLoweredExpressionType(ctx, expr.arguments[0])
     } else {
-        payload = genericAggregateOwnedOptionPayloadImpl(
-            inferLoweredExpressionType(ctx, expr), g_moduleFunctionOwner)
+        let expressionType = inferLoweredExpressionType(ctx, expr)
+        payload = moduleSourceOptionPayloadImpl(expressionType)
+        if payload == "" {
+            payload = genericAggregateOwnedOptionPayloadImpl(expressionType, g_moduleFunctionOwner)
+        }
     }
     if payload == "" or payload == "Unknown" or payload == "Any" {
         abort("error[E_NULLABLE_HEADER_LAYOUT]: nullable view requires its actual payload layout")
     }
     let closed = moduleClosedTypeIdentityImpl(payload, g_moduleFunctionOwner)
     if closed != "" { payload = closed }
+    if moduleSourceOptionIdentityImpl(inferLoweredExpressionType(ctx, expr)) != "" {
+        return ownershipSourceNullableHeaderTypeFor(payload)
+    }
     return ownershipNullableHeaderTypeFor(payload)
 }
 
@@ -1626,6 +1634,15 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
     descriptor: String, sourceReg: String) r: String {
     let payload = ownershipNullableHeaderPayload(descriptor)
     if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
+    if ownershipIsSourceNullableHeader(descriptor) {
+        var physicalPayload = payload
+        if physicalPayload.endsWith("?") {
+            physicalPayload = physicalPayload.substring(0, physicalPayload.length() - 1)
+        }
+        return emitSourceOptionBorrowedSnapshotImpl(output, getFeatureRegBoxImpl(),
+            sourceReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
+            isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload))
+    }
     return emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }

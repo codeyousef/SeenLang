@@ -320,3 +320,47 @@ fun emitBorrowedNullableHeaderSnapshotCoreImpl(output: StringBuilder,
     output.append("  " + result + " = ptrtoint ptr " + header + " to i64\n")
     return result
 }
+
+fun emitSourceOptionHeaderImpl(output: StringBuilder, regBox: Array<Int>,
+    innerWord: String, present: String) r: String {
+    let outer = emitTypedInlineStorageAllocImpl(output, regBox, "{ i1, i64 }", 16)
+    output.append("  store i1 " + present + ", ptr " + outer + "\n")
+    let slot = getNextRegFn(regBox)
+    output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
+    output.append("  store i64 " + innerWord + ", ptr " + slot + "\n")
+    let word = getNextRegFn(regBox)
+    output.append("  " + word + " = ptrtoint ptr " + outer + " to i64\n")
+    return word
+}
+
+fun emitSourceOptionBorrowedSnapshotImpl(output: StringBuilder,
+    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    payloadBytes: Int, boxedPayload: Bool, directNullableLink: Bool) r: String {
+    let outerWord = emitSourceOptionHeaderImpl(output, regBox, "0", "false")
+    let outer = getNextRegFn(regBox)
+    output.append("  " + outer + " = inttoptr i64 " + outerWord + " to ptr\n")
+    let suffix = regBox[0].toString()
+    let copy = "source.option.view.copy." + suffix
+    let done = "source.option.view.done." + suffix
+    let empty = getNextRegFn(regBox)
+    output.append("  " + empty + " = icmp eq i64 " + sourceWord + ", 0\n")
+    output.append("  br i1 " + empty + ", label %" + done + ", label %" + copy + "\n" + copy + ":\n")
+    let source = getNextRegFn(regBox)
+    output.append("  " + source + " = inttoptr i64 " + sourceWord + " to ptr\n")
+    let present = getNextRegFn(regBox)
+    output.append("  " + present + " = load i1, ptr " + source + "\n")
+    let sourceSlot = getNextRegFn(regBox)
+    output.append("  " + sourceSlot + " = getelementptr { i1, i64 }, ptr " + source + ", i32 0, i32 1\n")
+    let sourceInner = getNextRegFn(regBox)
+    output.append("  " + sourceInner + " = load i64, ptr " + sourceSlot + "\n")
+    var inner = sourceInner
+    if not directNullableLink {
+        inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output, regBox,
+            sourceInner, payloadLlvmType, payloadBytes, boxedPayload)
+    }
+    let targetSlot = getNextRegFn(regBox)
+    output.append("  " + targetSlot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
+    output.append("  store i64 " + inner + ", ptr " + targetSlot + "\n  store i1 " + present + ", ptr " + outer + "\n")
+    output.append("  br label %" + done + "\n" + done + ":\n")
+    return outerWord
+}

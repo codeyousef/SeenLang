@@ -1,6 +1,7 @@
+import typechecker.ownership_rules.{ownershipSourceNullableHeaderTypeFor}
 import codegen.ir_link_gen.{registerLinkableClass}
 import typechecker.safety_mode.{setDropModeEnabled}
-import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState, dropBindActiveValueLayouts, dropBindValueLayouts, dropBindOwnedInlineLayouts, dropBindInlineUserCleanupLayouts, dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropResetValueLayouts, dropGlueSyncModule, dropCanonicalType, dropPhysicalType, dropBindGenericParameters, dropArrayElementType, dropOptionPayloadType, dropRuntimeCollectionBase, dropHashMapArguments, dropClassStorageIndexOfBase}
+import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropSpellingIsSafe, dropGlueDefinitionsFor, dropResetFunctionState, dropBindActiveValueLayouts, dropBindValueLayouts, dropBindOwnedInlineLayouts, dropBindInlineUserCleanupLayouts, dropBindInlineDestructorRows, dropInlineDestructorSymbol, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropResetValueLayouts, dropGlueSyncModule, dropCanonicalType, dropPhysicalType, dropBindGenericParameters, dropArrayElementType, dropOptionPayloadType, dropRuntimeCollectionBase, dropHashMapArguments, dropClassStorageIndexOfBase, dropSubstituteType}
 import bootstrap.frontend.{run_frontend_declarations}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import codegen.ir_decl_registry.{preRegisterClassTypesImpl}
@@ -49,6 +50,30 @@ fun sourceOptionIdentity() r: Void {
         moduleSourceOptionIdentityImpl("Int?") == "" and
         moduleSourceOptionIdentityImpl("Option<Int>?") == "" and
         moduleSourceOptionPayloadImpl("Option<Link<Int>>") == "Link<Int>")
+    registerModulePhysicalClassIdentityImpl("seen_std.src.core.option::Option", "Option")
+    setDropModeEnabled(true)
+    let optionNames = ["Option"]
+    let optionLayouts = ["{ i1, i64 }"]
+    let optionFields = ["Bool|T?"]
+    let optionSizes = [16]
+    let noMethods = [""]
+    dropBindRegistry(optionNames, optionLayouts, optionFields, optionSizes,
+        noMethods, noMethods, "")
+    dropBindGenericParameters(optionNames, ["T"])
+    requireModuleIdentity(dropTypeKind("Option<Int>") == 3 and
+        dropTypeKind("Int?") == 4 and dropTypeKind("Link<Int>?") == 0 and
+        dropTypeKind("Option<Link<Int>>") == 3)
+    requireModuleIdentity(dropSubstituteType("T?", ["T"], ["Int?"]) == "Int?" and
+        dropTypeKind("Option<Int?>") == 3)
+    let ownedOptionGlue = dropGlueDefinitionsFor("Option<String>")
+    requireModuleIdentity(ownedOptionGlue.contains("String?.__drop") and
+        ownedOptionGlue.contains("@seen_inline_storage_free") and
+        ownedOptionGlue.contains("@__seen_str_release"))
+    let sourceViewGlue = dropGlueDefinitionsFor(ownershipSourceNullableHeaderTypeFor("String"))
+    requireModuleIdentity(sourceViewGlue.contains("__seen_nullable_header<String>.__drop") and
+        sourceViewGlue.contains("@seen_inline_storage_free(ptr %p, i64 16, i64 8)") and
+        sourceViewGlue.contains("@seen_pool_free") and
+        not sourceViewGlue.contains("@__seen_str_release"))
     requireModuleIdentity(registry.registerDeclaration("consumer", "ClosedOption", "Class",
         "consumer::ClosedOption", "/fixture-std/core/option.seen", 1, 1))
     registry.setConcreteTypeSourceIdentity("consumer::ClosedOption", "seen_std.src.core.option::Option<Int>")

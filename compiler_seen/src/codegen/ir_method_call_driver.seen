@@ -1,6 +1,6 @@
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl}
-import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp}
 // ir_method_call_driver.seen - recursive method-call lowering driver.
@@ -97,8 +97,10 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
     output: StringBuilder, source: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>) r: String {
     let sourceType = inferLoweredExpressionType(ctx, source)
-    let payloadType = genericAggregateOwnedOptionPayloadImpl(sourceType,
-        g_moduleFunctionOwner)
+    var payloadType = moduleSourceOptionPayloadImpl(sourceType)
+    if payloadType == "" {
+        payloadType = genericAggregateOwnedOptionPayloadImpl(sourceType, g_moduleFunctionOwner)
+    }
     if payloadType != "" {
         let directLink = sourceType.endsWith("?") and isLinkTypeName(payloadType)
         if dropOwnsNullableViewHeaderState(ctx, source, varNames, varTypes) {
@@ -122,6 +124,11 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
             // retain responsibility for it.
             dropMoveOutOfExprCtxState(ctx, output, source, varNames)
             dropClaimOwnedHandleTemp(output, sourceWord, sourceType)
+        }
+        if moduleSourceOptionIdentityImpl(sourceType) != "" {
+            return emitSourceOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
+                sourceWord, mapTypeState(payloadType), payloadBytes,
+                boxedPayload, isLinkTypeName(payloadType), payloadType.endsWith("?"))
         }
         return emitOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
             sourceWord, mapTypeState(payloadType), payloadBytes,

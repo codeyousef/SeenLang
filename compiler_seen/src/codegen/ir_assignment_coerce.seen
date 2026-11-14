@@ -1,10 +1,11 @@
+import codegen.ir_module_function_identity.{moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
 // ir_assignment_coerce.seen - Assignment value type mapping and store coercion.
 
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl}
-import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
@@ -172,6 +173,8 @@ fun optionStoreInnerTypeCoreImpl(targetSeenType: String) r: String {
     // Nullable observing Links use the same raw generational word, with zero
     // for absence. An Option header would be decoded as a different Link.
     if isLinkTypeName(targetSeenType) { return "" }
+    let sourcePayload = moduleSourceOptionPayloadImpl(targetSeenType)
+    if sourcePayload != "" { return sourcePayload }
     if targetSeenType.startsWith("Option<") and targetSeenType.endsWith(">") {
         return targetSeenType.substring(7, targetSeenType.length() - 1)
     }
@@ -181,11 +184,6 @@ fun optionStoreInnerTypeCoreImpl(targetSeenType: String) r: String {
     if targetSeenType.endsWith("?") {
         let innerType = targetSeenType.substring(0,
             targetSeenType.length() - 1)
-        if innerType == "String" or innerType == "Bool" or
-            innerType == "Boolean" or innerType == "Float" or
-            innerType == "Int" or innerType == "Char" {
-            return ""
-        }
         return innerType
     }
     return ""
@@ -197,16 +195,10 @@ fun optionStoreSourceAlreadyWrappedCoreImpl(targetSeenType: String,
     if sourceSeenType == targetSeenType {
         return true
     }
-    if sourceSeenType == "Option" or sourceSeenType == "Optional" {
-        return true
-    }
-    if sourceSeenType.startsWith("Option<") {
-        return true
-    }
-    if sourceSeenType.startsWith("Optional<") {
-        return true
-    }
-    return sourceSeenType.endsWith("?")
+    // Equal payloads require a new outer layer, even when that payload is
+    // itself a Source Option or nullable value.
+    if sourceSeenType == optionStoreInnerTypeCoreImpl(targetSeenType) { return false }
+    return false
 }
 
 fun optionStoreInnerIsClassCoreImpl(innerType: String,
@@ -245,6 +237,16 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     let innerType = optionStoreInnerTypeCoreImpl(targetSeenType)
     if innerType == "" {
         return valueReg
+    }
+    if sourceSeenType == targetSeenType { return valueReg }
+    if moduleSourceOptionIdentityImpl(targetSeenType) != "" {
+        var innerNullable = innerType
+        if not innerNullable.endsWith("?") { innerNullable = innerNullable + "?" }
+        let inner = coerceOptionStoreValueCoreImpl(output, regBox,
+            innerNullable, sourceSeenType, valueReg, valueKind, structNames)
+        var present = "true"
+        if optionStoreValueIsNullCoreImpl(valueReg, valueKind) { present = "false" }
+        return emitSourceOptionHeaderImpl(output, regBox, inner, present)
     }
     // FEL-3121: one representation rule for `T?`. A null literal stored into
     // a `T?` slot becomes a None box, whatever type inference gave the
@@ -293,6 +295,26 @@ fun coerceBorrowedNullablePayloadCoreImpl(output: StringBuilder,
     return emitOptionBorrowedPayloadHeaderImpl(output, getFeatureRegBoxImpl(),
         valueReg, typeName, mapTypeState(typeName), getDataTypeSizeState(typeName),
         isDataTypeState(typeName), false)
+}
+
+fun coerceBorrowedNullableTargetCoreImpl(output: StringBuilder,
+    targetType: String, payloadType: String, valueReg: String) r: String {
+    var inner = valueReg
+    let sourceOption = moduleSourceOptionIdentityImpl(targetType) != ""
+    if sourceOption and payloadType.endsWith("?") {
+        let physicalPayload = payloadType.substring(0, payloadType.length() - 1)
+        if not isLinkTypeName(physicalPayload) {
+            inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
+                valueReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
+                isDataTypeState(physicalPayload))
+        }
+    } else if not isLinkTypeName(payloadType) {
+        inner = coerceBorrowedNullablePayloadCoreImpl(output, payloadType, valueReg)
+    }
+    if sourceOption {
+        return emitSourceOptionHeaderImpl(output, getFeatureRegBoxImpl(), inner, "true")
+    }
+    return inner
 }
 
 fun mapAssignmentSourceValueTypeCoreImpl(sourceSeenType: String,
