@@ -4,13 +4,13 @@ import dot_fixture_support.{must, context}
 import env.env.{args, releaseArgs}
 import memory.aligned_buffer.{OwnedBuffer}
 import simd.dot_contract.{DotOperation, DotProgress}
-import simd.dot_contract.{DotBackendHandle, executeDotWithBackend}
+import simd.dot_contract.{DotBackendHandle, DotBackend, executeDotWithBackend}
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_memory_peak_bytes() r: Int64
-fun sample(backend: DotBackendHandle, borrow left: OwnedBuffer<UInt8>, borrow right: OwnedBuffer<UInt8>,
+fun sample<B: DotBackend>(backend: DotBackendHandle<B>, borrow left: OwnedBuffer<UInt8>, borrow right: OwnedBuffer<UInt8>,
     progress: DotProgress, policy: String) r: Int64 { unsafe {
-    let ctx = context(); let clockProvider = NativeDotClock{reserved: 0}; let clock = DotClockHandle.create(clockProvider); let before = seen_time_monotonic_nanos(); var i = 0
+    let ctx = context(); let clockProvider = NativeDotClock{reserved: 0}; let clock = DotClockHandle<NativeDotClock>.create(clockProvider); let before = seen_time_monotonic_nanos(); var i = 0
     while i < 16 {
         must(executeDotWithBackend(left, 0 as UInt64, right, 0 as UInt64, 262144 as UInt64,
             DotOperation.Float32, policy, true, false, ctx, progress, clock, backend))
@@ -20,11 +20,11 @@ fun sample(backend: DotBackendHandle, borrow left: OwnedBuffer<UInt8>, borrow ri
         i = i + 1
     }
     let elapsed = seen_time_monotonic_nanos() - before
-    clock.release(); clockProvider.free(); ctx.limits.free(); ctx.traceId.free(); ctx.free()
+    clock.release(); ctx.limits.free(); ctx.traceId.free(); ctx.free()
     if elapsed <= (0 as Int64) or elapsed > (10000000000 as Int64) { abort("benchmark duration invalid") }
     return elapsed
 } }
-fun runDotBenchmark(backend: DotBackendHandle) r: Int { unsafe {
+fun runDotBenchmark<B: DotBackend>(backend: DotBackendHandle<B>) r: Int { unsafe {
     let argv = args()
     if argv.length() > 2 { releaseArgs(argv); return 1 }
     var enforce = false

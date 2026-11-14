@@ -39,7 +39,7 @@ fun capabilitiesMatrix() r: Void {
 }
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes()
-    let ctx = context(); let backendProvider = ArmDotBackend{reserved: 0}; let backend = DotBackendHandle.create(backendProvider)
+    let ctx = context(); let backendProvider = ArmDotBackend{reserved: 0}; let backend = DotBackendHandle<ArmDotBackend>.create(backendProvider)
     let left: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(32768 as UInt64, 1 as UInt64, 64 as UInt64))
     let right: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(32768 as UInt64, 1 as UInt64, 64 as UInt64))
     let reference = DotProgress.create(); let actual = DotProgress.create()
@@ -70,15 +70,15 @@ fun main() r: Int { unsafe {
     println("PASS: SEEN-INF-002C_cancel")
     let ap = left.data as *Float32; let bp = right.data as *Float32; var i = 0
     while i < 8192 { ap[i] = 1.0 as Float32; bp[i] = 2.0 as Float32; i = i + 1 }
-    let clockProvider = ProbeDotClock{reads: 0, reverse: false}; let clock = DotClockHandle.create(clockProvider); ctx.monotonicDeadline = 200 as Int64
+    let clockProvider = ProbeDotClock{reads: 0, reverse: false}; let clock = DotClockHandle<ProbeDotClock>.create(clockProvider); ctx.monotonicDeadline = 200 as Int64
     if not errorIs(executeArmDotWithClock(left, 0 as UInt64, right, 0 as UInt64,
         8192 as UInt64, DotOperation.Float32, "scalar", false, false, ctx, actual, clock), "simd.timeout") or
         actual.completed != (4096 as UInt64) or actual.floating != (8192.0 as Float32) { return 5 }
-    clockProvider.reads = 0; clockProvider.reverse = true
+    clock.provider.reads = 0; clock.provider.reverse = true
     if not errorIs(executeArmDotWithClock(left, 0 as UInt64, right, 0 as UInt64,
         8192 as UInt64, DotOperation.Float32, "scalar", false, false, ctx, actual, clock), "simd.unavailable") or
         actual.completed != (4096 as UInt64) { return 6 }
-    clock.release(); clockProvider.free()
+    clock.release()
     println("PASS: SEEN-INF-002C_partial")
     let caps: ArmSimdCapabilities = must(ArmSimdCapabilities.current())
     if caps.neon {
@@ -91,7 +91,7 @@ fun main() r: Int { unsafe {
     } else {
         println("{\"target\":\"aarch64\",\"variant\":\"sve\",\"classification\":\"unsupported\",\"scope\":\"executing-host\",\"hardware_certified\":false}")
     }
-    caps.free(); backend.release(); backendProvider.free(); reference.free(); actual.free()
+    caps.free(); backend.release(); reference.free(); actual.free()
     left.close(); left.free(); right.close(); right.free()
     ctx.limits.free(); ctx.traceId.free(); ctx.free()
     if seen_memory_used_bytes() != initial { abort("ARM dot lifecycle retained live allocations") }

@@ -56,6 +56,13 @@ for name in bad_x86_target bad_x86_dot; do
     case "$status" in 124|125|126|137|143) exit "$status" ;; esac
     rg -Fq "$diagnostic" "$TMP_DIR/$name.log"
 done
+for name in bad_clock_provider_reuse bad_backend_provider_reuse; do
+    status=0
+    run_compiler check "$ROOT_DIR/tests/inference_simd/$name.seen" >"$TMP_DIR/$name.log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ]; then echo "FAIL: transferred SIMD provider reused: $name" >&2; exit 1; fi
+    case "$status" in 124|125|126|137|143) exit "$status" ;; esac
+    rg -Fq E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/$name.log"
+done
 clang -std=c11 -O2 -pthread -I "$ROOT_DIR/seen_runtime" \
     "$ROOT_DIR/tests/compiler_regressions/x86_os_state_contract.c" -lm -ldl \
     -o "$TMP_DIR/os-state" >"$TMP_DIR/os-state.log" 2>&1

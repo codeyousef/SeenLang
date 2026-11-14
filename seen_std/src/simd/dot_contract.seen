@@ -4,7 +4,7 @@ import core.result.{Result, Ok, Err}
 import core.operation_context.{OperationContext}
 import memory.aligned_buffer.{OwnedBuffer, ownedBufferByteRangeValid}
 import simd.ir_types.{SimdIrError, simdIrFailure}
-import simd.dot_clock.{DotClockHandle, seen_pool_free}
+import simd.dot_clock.{DotClockHandle, DotClock}
 
 enum DotOperation { Float32, UnsignedSignedByte, BFloat16 }
 class DotProgress {
@@ -34,7 +34,7 @@ fun dotLaneBytes(operation: DotOperation) r: UInt64 {
 fun dotError(target: String, code: String, capability: String, message: String) r: SimdIrError {
     return simdIrFailure(code, target, capability, "dot", "kernel", message)
 }
-fun dotContextStatus(context: OperationContext, clock: DotClockHandle,
+fun dotContextStatus<C: DotClock>(context: OperationContext, clock: DotClockHandle<C>,
     previous: *Int64) r: Int { unsafe {
     if context.cancellation { return 1 }
     if context.monotonicDeadline < (0 as Int64) { return 2 }
@@ -67,13 +67,13 @@ trait DotBackend {
     fun integerBlock(this: DotBackend, variant: Int, left: UInt64, right: UInt64,
         count: UInt64) r: Int64
 }
-// Owns the trait box and exclusively borrows its concrete backend provider.
-// Release this handle before freeing that provider. No policy is erased.
+// The handle owns one concrete backend. Dispatch borrows it; release frees
+// that provider before the wrapper. No provider owner or policy is erased.
 @move
-class DotBackendHandle {
-    var provider: dyn DotBackend
-    static fun create(provider: dyn DotBackend) r: DotBackendHandle {
-        return DotBackendHandle{provider: provider}
+class DotBackendHandle<B: DotBackend> {
+    var provider: B
+    static fun create(provider: B) r: DotBackendHandle<B> {
+        return DotBackendHandle<B>{provider: provider}
     }
     fun target() r: String { return this.provider.target() }
     fun select(operation: DotOperation, policy: String, allowScalarFallback: Bool,
@@ -87,13 +87,13 @@ class DotBackendHandle {
     fun integerBlock(variant: Int, left: UInt64, right: UInt64, count: UInt64) r: Int64 {
         return this.provider.integerBlock(variant, left, right, count)
     }
-    fun release() r: Void { unsafe { seen_pool_free(this.provider as *Void, 16 as Int64); this.free() } }
+    fun release() r: Void { this.provider.free(); this.free() }
 }
-fun executeDotWithBackend(borrow left: OwnedBuffer<UInt8>,
+fun executeDotWithBackend<C: DotClock, B: DotBackend>(borrow left: OwnedBuffer<UInt8>,
     leftOffset: UInt64, borrow right: OwnedBuffer<UInt8>, rightOffset: UInt64,
     count: UInt64, operation: DotOperation, policy: String, allowScalarFallback: Bool,
     deterministic: Bool, context: OperationContext, progress: DotProgress,
-    clock: DotClockHandle, backend: DotBackendHandle) r: Result<Bool, SimdIrError> { unsafe {
+    clock: DotClockHandle<C>, backend: DotBackendHandle<B>) r: Result<Bool, SimdIrError> { unsafe {
     let reported = backend.target()
     var target = "portable"
     if reported == "x86_64" { target = "x86_64" }

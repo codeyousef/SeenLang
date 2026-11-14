@@ -19,8 +19,15 @@ fun memoryUnchanged(before: Int64, phase: String) r: Void { unsafe {
 fun clockOwnership() r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 16 {
-        let provider = NativeDotClock{reserved: 0}; let clock = DotClockHandle.create(provider)
-        clock.release(); provider.free(); memoryUnchanged(baseline, "clock handle and borrowed provider"); i = i + 1
+        let provider = NativeDotClock{reserved: 0}; let clock = DotClockHandle<NativeDotClock>.create(provider)
+        clock.provider.reserved = i
+        if clock.provider.reserved != i { abort("clock handle lost its concrete owner") }
+        clock.release(); memoryUnchanged(baseline, "clock handle and owned provider")
+        let backendProvider = X86DotBackend{reserved: 0}
+        let backend = DotBackendHandle<X86DotBackend>.create(backendProvider)
+        if backend.target() != "x86_64" { abort("backend handle lost its concrete owner") }
+        backend.release(); memoryUnchanged(baseline, "backend handle and owned provider")
+        i = i + 1
     }
 } }
 fun capabilitiesMatrix() r: Void {
@@ -48,7 +55,7 @@ fun capabilitiesMatrix() r: Void {
 }
 fun main() r: Int { unsafe {
     clockOwnership()
-    let backendProvider = X86DotBackend{reserved: 0}; let backend = DotBackendHandle.create(backendProvider)
+    let backendProvider = X86DotBackend{reserved: 0}; let backend = DotBackendHandle<X86DotBackend>.create(backendProvider)
     let ctx = context(); let left: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(32768 as UInt64, 1 as UInt64, 64 as UInt64))
     let right: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(32768 as UInt64, 1 as UInt64, 64 as UInt64))
     let reference = DotProgress.create(); let actual = DotProgress.create()
@@ -90,18 +97,18 @@ fun main() r: Int { unsafe {
     let ap = left.data as *Float32; let bp = right.data as *Float32
     while i < 8192 { ap[i] = 1.0 as Float32; bp[i] = 2.0 as Float32; i = i + 1 }
     ctx.monotonicDeadline = 200 as Int64
-    let clockProvider = ProbeDotClock{reads: 0, reverse: false}; let clock = DotClockHandle.create(clockProvider)
+    let clockProvider = ProbeDotClock{reads: 0, reverse: false}; let clock = DotClockHandle<ProbeDotClock>.create(clockProvider)
     if not errorIs(executeX86DotWithClock(left, 0 as UInt64, right, 0 as UInt64,
         8192 as UInt64, DotOperation.Float32, "scalar", false, false, ctx,
         actual, clock), "simd.timeout") or actual.completed != (4096 as UInt64) or
         actual.floating != (8192.0 as Float32) { return 9 }
-    clockProvider.reads = 0; clockProvider.reverse = true
+    clock.provider.reads = 0; clock.provider.reverse = true
     if not errorIs(executeX86DotWithClock(left, 0 as UInt64, right, 0 as UInt64,
         8192 as UInt64, DotOperation.Float32, "scalar", false, false, ctx,
         actual, clock), "simd.unavailable") or actual.completed != (4096 as UInt64) { return 10 }
-    clock.release(); clockProvider.free()
+    clock.release()
     println("PASS: SEEN-INF-002B_partial")
-    backend.release(); backendProvider.free(); reference.free(); actual.free(); left.close(); left.free(); right.close(); right.free()
+    backend.release(); reference.free(); actual.free(); left.close(); left.free(); right.close(); right.free()
     ctx.limits.free(); ctx.traceId.free(); ctx.free()
     println("PASS: SEEN-INF-002B_cleanup")
     return 0

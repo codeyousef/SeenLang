@@ -1,18 +1,18 @@
 import simd.dot_clock.{DotClockHandle, NativeDotClock}
 import memory.aligned_buffer.{OwnedBuffer}
-import simd.dot_contract.{DotBackendHandle, DotOperation, DotProgress, executeDotWithBackend}
+import simd.dot_contract.{DotBackendHandle, DotBackend, DotOperation, DotProgress, executeDotWithBackend}
 import core.result.{Result}
 import core.error.{AsciiString}
 import core.operation_context.{OperationContext, OperationLimits}
 import simd.ir_types.{SimdIrError}
 fun must<T, E>(value: Result<T, E>) r: T {
     if value.isErr() { abort("x86 SIMD fixture failed") }
-    let result = value.unwrap(); value.releaseContainer(); return result
+    return value.intoOk()
 }
 
 fun errorIs<T>(value: Result<T, SimdIrError>, expected: String) r: Bool {
     if value.isOkay() { value.releaseContainer(); return false }
-    let error = value.unwrapErr(); value.releaseContainer()
+    let error = value.intoErr()
     let matches = error.code == expected; error.free(); return matches
 }
 
@@ -23,10 +23,10 @@ fun context() r: OperationContext {
             maxGraphEdges: 16, maxGraphDepth: 4}, traceId: AsciiString{value: "simd-b"}}
 }
 
-fun parity(backend: DotBackendHandle, operation: DotOperation, context: OperationContext,
+fun parity<B: DotBackend>(backend: DotBackendHandle<B>, operation: DotOperation, context: OperationContext,
     borrow left: OwnedBuffer<UInt8>, borrow right: OwnedBuffer<UInt8>,
     reference: DotProgress, actual: DotProgress) r: Void {
-    let clockProvider = NativeDotClock{reserved: 0}; let clock = DotClockHandle.create(clockProvider)
+    let clockProvider = NativeDotClock{reserved: 0}; let clock = DotClockHandle<NativeDotClock>.create(clockProvider)
     let policies = Array<String>(); policies.push("auto")
     if backend.target() == "x86_64" {
         if operation == DotOperation.Float32 { policies.push("avx2"); policies.push("avx512") }
@@ -80,7 +80,7 @@ fun parity(backend: DotBackendHandle, operation: DotOperation, context: Operatio
         }
         offset = offset + width
     }
-    policies.free(); clock.release(); clockProvider.free()
+    policies.free(); clock.release()
 }
 
 class ProbeDotClock {
