@@ -1,3 +1,6 @@
+import codegen.ir_decl_feature_runtime.{emitFeatureDecls}
+import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
+import str.string.{StringBuilder}
 import codegen.ir_variable_driver.{functionItemAdapterSymbolState}
 import codegen.ir_codegen_feature_state.{getFeatureGeneratedDefinitionsImpl}
 import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
@@ -444,6 +447,26 @@ fun functionItemOwnershipAdapters() r: Void {
     // the interface and actual declaration need no count normalization.
     requireModuleIdentity(functionItemAdapterSymbolState("readPacket",
         "provider_readPacket", "(Packet) -> Int") == "provider_readPacket")
+    let offAdapter = functionItemAdapterSymbolState("provider::consume", "actual_consume",
+        "(String) -> Int")
+    requireModuleIdentity(offAdapter.contains("__seen_function_counts_"))
+    let offDeclarations = StringBuilder.new()
+    emitLateUserDeclaresWithModuleStateImpl(offDeclarations, Array<String>())
+    requireModuleIdentity(offDeclarations.toString().contains(
+        "declare %SeenString @seen_string_clone_owned(%SeenString)") and
+        getFeatureGeneratedDefinitionsImpl().contains(
+            "call %SeenString @seen_string_clone_owned(%SeenString %adapter.arg0)"))
+    // Feature declarations already provide clone_owned in ordinary modules.
+    // Late dependency emission must reuse that declaration, not duplicate it.
+    let fullDeclarations = StringBuilder.new()
+    let defined = Array<String>()
+    emitFeatureDecls(fullDeclarations, defined)
+    emitLateUserDeclaresWithModuleStateImpl(fullDeclarations, defined)
+    let fullText = fullDeclarations.toString()
+    let cloneDeclaration = "declare %SeenString @seen_string_clone_owned(%SeenString)"
+    let declarationAt = fullText.indexOf(cloneDeclaration, 0)
+    requireModuleIdentity(declarationAt >= 0 and
+        fullText.indexOf(cloneDeclaration, declarationAt + cloneDeclaration.length()) < 0)
     setDropModeEnabled(true)
     let first = functionItemAdapterSymbolState("provider::consume", "actual_consume",
         "(String) -> Int")
