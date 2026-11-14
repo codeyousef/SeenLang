@@ -7,6 +7,14 @@ import async.executor_core.{SpawnFailure, ExecutorCoreLease, ExecutorJob, Execut
 import async.multithread.{ExecutorJoinHandle, executorSubmitWitness}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
 
+// Reverse owner slots in place once, then pop to preserve submission-order
+// transfer/destruction without nulling nonnullable elements or shifting them.
+fun taskGroupReverseOwners<T>(values: Array<T>) r: Void {
+    var left = 0
+    var right = values.length() - 1
+    while left < right { values.swap(left, right); left = left + 1; right = right - 1 }
+}
+
 // Coordinator-owned group. Its children run concurrently; group mutation is
 // exclusive to the owner. Results are returned in submission order.
 @move
@@ -96,9 +104,10 @@ class TaskGroup<T: Send + ExecutorJob> {
     fun barrier(context: AsyncOperationContext) r: Result<Array<T>, AsyncError> {
         let drained = this.barrierOwned(context)
         if drained.isErr() { let error = drained.intoErr(); return Err<Array<T>, AsyncError>(error) }
-        let owners = drained.intoOk(); let values = Array<T>(); var i = 0
-        while i < owners.length() {
-            let owner = take(owners[i]); values.push(owner.take()); i = i + 1
+        let owners = drained.intoOk(); let values = Array<T>()
+        taskGroupReverseOwners(owners)
+        while owners.length() > 0 {
+            let owner = owners.pop(); values.push(owner.take())
         }
         owners.free()
         return Ok<Array<T>, AsyncError>(values)
@@ -159,11 +168,10 @@ class TaskGroup<T: Send + ExecutorJob> {
         this.count = 0
         this.closed = true
         if firstError.isSome() {
-            i = 0
-            while i < values.length() {
-                let value = take(values[i])
+            taskGroupReverseOwners(values)
+            while values.length() > 0 {
+                let value = values.pop()
                 if not value.release() { abort("task group job cleanup failed") }
-                i = i + 1
             }
             values.free()
             let error = firstError.intoSome()
@@ -181,11 +189,10 @@ class TaskGroup<T: Send + ExecutorJob> {
             executorReleaseSnapshot(cleanup)
             if drained.isOkay() {
                 let values = drained.intoOk()
-                var i = 0
-                while i < values.length() {
-                    let value = take(values[i])
+                taskGroupReverseOwners(values)
+                while values.length() > 0 {
+                    let value = values.pop()
                     if not value.release() { abort("task group job cleanup failed") }
-                    i = i + 1
                 }
                 values.free()
             } else { drained.intoErr().free() }

@@ -40,7 +40,7 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
         return Ok<OwnedAsyncIoJob<T>, SpawnFailure<T>>(OwnedAsyncIoJob<T>{value: Some<T>(value)})
     }
     fun onEvent(event: AsyncIoEvent, descriptor: Int64, context: ExecutorTaskContext) r: Bool {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isNone() { pending.free(); return false }
         let value = pending.intoSome()
         let succeeded = value.onEvent(event, descriptor, context)
@@ -48,20 +48,20 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
         return succeeded
     }
     fun take() r: T {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isNone() { abort("I/O callback owner was already taken") }
         let value = pending.intoSome()
         this.free(); return value
     }
     fun release() r: Bool {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         var released = true
         if pending.isSome() { let value = pending.intoSome(); released = value.release() }
         else { pending.free() }
         this.free(); return released
     }
     fun drop() r: Void {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isSome() {
             let value = pending.intoSome()
             if not value.release() { abort("I/O callback destructor failed") }

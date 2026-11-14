@@ -11,7 +11,7 @@ import async.pool_placement.{PoolPlacement}
 
 @send
 class PlacedJob<T: Send + ExecutorJob> {
-    var task: ExecutorOwnedJob<T>
+    var task: Option<ExecutorOwnedJob<T>>
     var cpu: Int
     var numaNode: Int
 
@@ -22,13 +22,31 @@ class PlacedJob<T: Send + ExecutorJob> {
             if status != (0 as Int32) { context.fail(status); return false }
         }
         if context.isCancelled() { return false }
-        return this.task.run(context)
+        let pending = take(this.task)
+        if pending.isNone() { pending.free(); return false }
+        let task = pending.intoSome()
+        let succeeded = task.run(context)
+        this.task = Some<ExecutorOwnedJob<T>>(task)
+        return succeeded
+    }
+    fun takeTask() r: ExecutorOwnedJob<T> {
+        let task = take(this.task).intoSome()
+        this.free()
+        return task
+    }
+    fun cleanup() r: Bool {
+        let pending = take(this.task)
+        if pending.isSome() { return pending.intoSome().release() }
+        pending.free()
+        return true
     }
     fun release() r: Bool {
-        let task = take(this.task)
-        let released = task.release()
+        let released = this.cleanup()
         this.free()
         return released
+    }
+    fun drop() r: Void {
+        if not this.cleanup() { abort("placed task cleanup failed") }
     }
 }
 
@@ -46,9 +64,8 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
             return Err<T, AsyncError>(error)
         }
         let wrapped = joined.intoOk()
-        let owner = take(wrapped.task)
+        let owner = wrapped.takeTask()
         let task = owner.take()
-        wrapped.free()
         return Ok<T, AsyncError>(task)
     }
 
@@ -64,8 +81,8 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
             let pending = replace(wrapped.task, None<ExecutorOwnedJob<PlacedJob<T>>>())
             let placedOwner = pending.intoSome()
             let placed = placedOwner.take()
-            let empty = replace(task, Some<ExecutorOwnedJob<T>>(take(placed.task)))
-            empty.free(); placed.free()
+            let empty = replace(task, Some<ExecutorOwnedJob<T>>(placed.takeTask()))
+            empty.free()
         }
         wrapped.task.free()
         let report = ExecutorJoinReport<T>{task: task, error: take(wrapped.error), diagnostic: take(wrapped.diagnostic),
@@ -147,15 +164,15 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         r: Result<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> {
         var cpu = -1
         if this.placement.cpus.length() > 0 { cpu = this.placement.cpus[this.nextPlacement] }
-        let wrapped = PlacedJob<T>{task: task, cpu: cpu,
+        let wrapped = PlacedJob<T>{task: Some<ExecutorOwnedJob<T>>(task), cpu: cpu,
             numaNode: this.placement.numaNode}
         let admitted = this.executor.spawn(wrapped, wrapped, context)
         if admitted.isErr() {
             let failure = admitted.intoErr()
             let original = failure.takeTask()
-            let task = take(original.task)
+            let task = original.takeTask()
             let error = failure.takeError()
-            original.free(); failure.releaseEmpty()
+            failure.releaseEmpty()
             return Err<PoolJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
                 SpawnFailure<ExecutorOwnedJob<T>>{error: Some<AsyncError>(error), task: Some<ExecutorOwnedJob<T>>(task)})
         }

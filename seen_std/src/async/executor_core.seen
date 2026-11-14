@@ -854,7 +854,7 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         return Ok<ExecutorOwnedJob<T>, SpawnFailure<T>>(ExecutorOwnedJob<T>{value: Some<T>(value)})
     }
     fun run(context: ExecutorTaskContext) r: Bool {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isNone() { pending.free(); return false }
         let value = pending.intoSome()
         let succeeded = value.run(context)
@@ -863,14 +863,14 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         return succeeded
     }
     fun take() r: T {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isNone() { abort("executor task owner was already taken") }
         let value = pending.intoSome()
         this.free()
         return value
     }
     fun release() r: Bool {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         var released = true
         if pending.isSome() {
             let value = pending.intoSome()
@@ -880,7 +880,7 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         return released
     }
     fun drop() r: Void {
-        let pending = replace(this.value, None<T>())
+        let pending = take(this.value)
         if pending.isSome() {
             let value = pending.intoSome()
             if not value.release() { abort("executor task destructor failed") }
