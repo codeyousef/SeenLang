@@ -224,8 +224,7 @@ class BoundedChannel<T: Send> {
                 "channel.receive", "channel is closed and empty", false,
                 0 as UInt64))
         }
-        let slot = this.values[this.head]
-        if slot.isNone() {
+        if this.values[this.head].isNone() {
             let _ = this.unlockFailure("channel.receive", 0 as UInt64)
             return Err<T, SyncError>(syncFailure("sync.invalid",
                 "channel.receive", "channel storage invariant failed", false,
@@ -237,10 +236,11 @@ class BoundedChannel<T: Send> {
             return Err<T, SyncError>(syncNativeFailure(status,
                 "channel.receive", 0 as UInt64))
         }
-        this.values[this.head] = None<T>()
+        // Move the value out and leave an empty slot behind.
+        let head = this.head
+        let value = replace(this.values[head], None<T>()).intoSome()
         this.head = (this.head + 1) % this.capacity
         this.count = this.count - 1
-        let value = slot.unwrap()
         let unlocked = this.unlockFailure("channel.receive", 1 as UInt64)
         if unlocked.isErr() {
             return Err<T, SyncError>(unlocked.intoErr())

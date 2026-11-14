@@ -11,6 +11,8 @@ class VecDeque<T> {
     var tail: Int      // Index after last element
     var capacity: Int  // Total capacity
     var count: Int     // Number of elements
+    // Always None: the slot lookups lend out when an index holds no element.
+    var vacant: Option<T>
 
     static fun new() r: VecDeque<T> {
         return VecDeque<T>.withCapacity(16)
@@ -34,7 +36,8 @@ class VecDeque<T> {
             head: 0,
             tail: 0,
             capacity: effectiveCap,
-            count: 0
+            count: 0,
+            vacant: None<T>()
         }
     }
 
@@ -129,16 +132,17 @@ class VecDeque<T> {
         return value
     }
 
+    // front, back and get lend the stored slot; they never copy an element.
     fun front() r: Option<T> {
         if count == 0 {
-            return None<T>()
+            return vacant
         }
         return data[head]
     }
 
     fun back() r: Option<T> {
         if count == 0 {
-            return None<T>()
+            return vacant
         }
         let index = (tail + capacity - 1) % capacity
         return data[index]
@@ -146,7 +150,7 @@ class VecDeque<T> {
 
     fun get(index: Int) r: Option<T> {
         if index < 0 or index >= count {
-            return None<T>()
+            return vacant
         }
         return data[physicalIndex(index)]
     }
@@ -292,7 +296,7 @@ class IntVecDeque {
         if count == 0 {
             return None<Int>()
         }
-        return data[head]
+        return Some<Int>(data[head].unwrap())
     }
 
     fun back() r: Option<Int> {
@@ -300,14 +304,14 @@ class IntVecDeque {
             return None<Int>()
         }
         let index = (tail + capacity - 1) % capacity
-        return data[index]
+        return Some<Int>(data[index].unwrap())
     }
 
     fun get(index: Int) r: Option<Int> {
         if index < 0 or index >= count {
             return None<Int>()
         }
-        return data[physicalIndex(index)]
+        return Some<Int>(data[physicalIndex(index)].unwrap())
     }
 
     fun clear() r: Void {
