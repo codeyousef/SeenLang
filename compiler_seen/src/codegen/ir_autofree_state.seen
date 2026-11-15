@@ -214,7 +214,38 @@ fun dropResolveDestructorFieldPathState(typeName: String, encoded: String) r: St
     return path
 }
 
+// Fingerprint of every input of the value layout metadata below. The tables
+// were rebuilt at the start of every function body, which made each one cost
+// a registry scan per physical class (most of IR generation in large graphs).
+// They depend only on the physical class tables, the semantic registry, the
+// module and whether drop glue is active; rebuild when any of those changed.
+var g_dropValueLayoutMetadataKey: String = ""
+fun dropValueLayoutMetadataKeyState() r: String {
+    let fieldTypes = getGlobalStructFieldTypesImpl()
+    var fieldBytes = 0
+    var i = 0
+    while i < fieldTypes.length() {
+        fieldBytes = fieldBytes + fieldTypes[i].length()
+        i = i + 1
+    }
+    let registry = genericAggregateRegistryImpl()
+    var glue = "0"
+    if dropGlueActive() { glue = "1" }
+    return getStringConstantPrefixWithGlobalStateImpl() + "|" +
+        structLayoutGenerationState().toString() + "|" +
+        getGlobalStructNamesImpl().length().toString() + "|" +
+        fieldTypes.length().toString() + "|" + fieldBytes.toString() + "|" +
+        registry.canonicalNames.length().toString() + "|" +
+        registry.lifecycleDestructorOwners.length().toString() + "|" +
+        genericAggregateClassCountImpl().toString() + "|" + glue + "|" +
+        g_dropExcludedCache + "|" + g_dropHierarchyMetadataTypes + "|" +
+        getFeatureCResourceClassesImpl() + "|" + getFeatureCResourceDestructorsImpl()
+}
+
 fun dropBindValueLayoutMetadataState() r: Void {
+    let metadataKey = dropValueLayoutMetadataKeyState()
+    if metadataKey == g_dropValueLayoutMetadataKey { return }
+    g_dropValueLayoutMetadataKey = metadataKey
     let names = getGlobalStructNamesImpl()
     var inlineTypes = ""
     var activeInlineTypes = ""
