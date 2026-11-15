@@ -2154,6 +2154,14 @@ static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
     return result;
 }
 
+// A copy of C memory handed to Seen code as an owned String: with string
+// counting active it carries the count word in front of its bytes, as
+// every owned String must (seen_str_copy's bare buffer has none).
+SeenString seen_str_owned_cstr(const char* s, const char* context) {
+    if (!s) s = "";
+    return seen_runtime_copy_string_slice(s, (int64_t)strlen(s), context);
+}
+
 // ============================================================================
 // File I/O Primitive Functions (used by Seen stdlib io.file)
 // ============================================================================
@@ -2342,7 +2350,7 @@ int64_t __FileSize(int64_t fd) {
 SeenString __FileError(int64_t fd) {
     FILE* f = (FILE*)(intptr_t)fd;
     if (!f || ferror(f)) {
-        return seen_str_copy(strerror(errno));
+        return seen_str_owned_cstr(strerror(errno), "strerror");
     }
     SeenString empty = { 0, "" };
     return empty;
@@ -2615,7 +2623,7 @@ SeenString __CurrentExecutablePath(void) {
         SeenString empty = {0, ""};
         return empty;
     }
-    SeenString result = seen_str_copy(resolved);
+    SeenString result = seen_str_owned_cstr(resolved, "resolved path");
     free(resolved);
     return result;
 #else
@@ -2629,7 +2637,9 @@ SeenString __CurrentExecutablePath(void) {
             capacity - 1);
         if (length >= 0 && (size_t)length < capacity - 1) {
             path_buffer[length] = '\0';
-            SeenString result = {(int64_t)length, path_buffer};
+            SeenString result = seen_runtime_copy_string_slice(path_buffer,
+                (int64_t)length, "__CurrentExecutablePath");
+            free(path_buffer);
             return result;
         }
         free(path_buffer);
@@ -2677,7 +2687,9 @@ SeenString __CurrentWorkingDirectory(void) {
     }
     free(wide_path);
     utf8[utf8_len] = '\0';
-    SeenString result = {(int64_t)utf8_len, utf8};
+    SeenString result = seen_runtime_copy_string_slice(utf8,
+        (int64_t)utf8_len, "__CurrentWorkingDirectory");
+    free(utf8);
     return result;
 #else
     size_t capacity = 1024;
@@ -2687,7 +2699,9 @@ SeenString __CurrentWorkingDirectory(void) {
             seen_oom_abort("__CurrentWorkingDirectory", (int64_t)capacity);
         }
         if (getcwd(path_buffer, capacity) != NULL) {
-            SeenString result = {(int64_t)strlen(path_buffer), path_buffer};
+            SeenString result = seen_runtime_copy_string_slice(path_buffer,
+                (int64_t)strlen(path_buffer), "__CurrentWorkingDirectory");
+            free(path_buffer);
             return result;
         }
         int error = errno;
@@ -3804,7 +3818,9 @@ static SeenString seen_win32_final_path(const char* raw_path,
     utf8[utf8_length] = '\0';
     free(unc_path);
     free(final_path);
-    SeenString result = {(int64_t)utf8_length, utf8};
+    SeenString result = seen_runtime_copy_string_slice(utf8,
+        (int64_t)utf8_length, "Seen canonical UTF-8 path");
+    free(utf8);
     return result;
 }
 #endif
@@ -3856,7 +3872,7 @@ static bool seen_execute_native_command_frame(SeenString command,
 #else
     char* canonical_path = realpath(raw_path, NULL);
     if (canonical_path) {
-        result->output = seen_str_copy(canonical_path);
+        result->output = seen_str_owned_cstr(canonical_path, "canonical path");
         free(canonical_path);
     }
 #endif
@@ -4104,7 +4120,7 @@ SeenString __GetEnv(SeenString name) {
     seen_runtime_cstring_free(cname, name);
 
     if (val) {
-        return seen_str_copy(val);
+        return seen_str_owned_cstr(val, "__GetEnv");
     }
     SeenString empty = { 0, "" };
     return empty;
@@ -8111,7 +8127,9 @@ SeenString __ReadStdinLine(void) {
             buffer = grown;
         }
     }
-    SeenString result = { (int64_t)len, buffer };
+    SeenString result = seen_runtime_copy_string_slice(buffer, (int64_t)len,
+        "__ReadStdinLine");
+    free(buffer);
     return result;
 #else
     char* buffer = NULL;
@@ -8126,7 +8144,9 @@ SeenString __ReadStdinLine(void) {
     }
 
     // getline includes the newline, keep it
-    SeenString result = { len, buffer };
+    SeenString result = seen_runtime_copy_string_slice(buffer, (int64_t)len,
+        "__ReadStdinLine");
+    free(buffer);
     return result;
 #endif
 }
@@ -15237,7 +15257,7 @@ SeenString seen_fs_readlink(int64_t path_len, const char *path_data,
     }
     target[length] = '\0';
     *out_status = SEEN_FS_OK;
-    return seen_str_copy(target);
+    return seen_str_owned_cstr(target, "link target");
 #endif
 }
 
@@ -15289,7 +15309,7 @@ SeenString seen_fs_directory_next(uint64_t handle, int32_t *out_kind,
     *out_kind = entry->d_type == DT_REG ? 1 : entry->d_type == DT_DIR ? 2 :
         entry->d_type == DT_LNK ? 3 : 4;
     *out_status = SEEN_FS_OK;
-    return seen_str_copy(entry->d_name);
+    return seen_str_owned_cstr(entry->d_name, "directory entry");
 #endif
 }
 
@@ -15321,7 +15341,7 @@ SeenString seen_fs_directory_current_name(uint64_t handle) {
     return empty;
 #else
     if (!iterator || !iterator->current) return empty;
-    return seen_str_copy(iterator->current->d_name);
+    return seen_str_owned_cstr(iterator->current->d_name, "directory entry");
 #endif
 }
 

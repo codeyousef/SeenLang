@@ -859,6 +859,17 @@ class SemanticDeclarationRegistry {
             }
             if importedMatch >= 0 { return importedMatch }
         }
+        // A concrete generic instance is named by the injective encoding of
+        // its full hosted identity (moduleFunctionNamespaceImpl) and lives in
+        // its template's module; a concrete body in another module calls it
+        // by that name, which no import can bind.
+        if name.startsWith("__seen_module_") {
+            var hosted = 0
+            while hosted < this.names.length() {
+                if this.names[hosted] == name { return hosted }
+                hosted = hosted + 1
+            }
+        }
         return this.lookupAggregateIndex(moduleName, name)
     }
 
@@ -2330,4 +2341,21 @@ fun semanticBoundMethodIndex(registry: SemanticDeclarationRegistry,
         i = i + 1
     }
     return found
+}
+
+// A type declared in a user module shadows a prelude or builtin type of the
+// same name within that module (as local functions shadow Some/None/Ok/Err).
+// Standard-library modules that mirror a builtin keep the builtin.
+fun semanticLocalTypeShadow(registry: SemanticDeclarationRegistry,
+    moduleName: String, name: String) r: Int {
+    if moduleName.startsWith("seen_std.") or name.contains("::") { return -1 }
+    let local = registry.findCanonical(semanticCanonicalDeclaration(moduleName,
+        name))
+    if local < 0 { return -1 }
+    let kind = registry.kinds[local]
+    if kind == "Class" or kind == "Struct" or kind == "Enum" or
+        kind == "Union" or kind == "Trait" or kind == "TypeAlias" {
+        return local
+    }
+    return -1
 }

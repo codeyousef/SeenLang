@@ -38,13 +38,13 @@ import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl, releaseTypedLiteralStorageImpl}
-import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn, narrowOptionMemberImpl}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, syncLoweringState, writeBackLoweringState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
-import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, narrowedBindingIndexWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
@@ -838,8 +838,15 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
         return false
     }
     if initializer.operands.length() != 2 { return false }
-    if dropInitializerShapeState(ctx, initializer.operands[0], varNames,
-        varTypes) != 0 { return false }
+    let foundOwner = dropOwnerEntryOfExprState(initializer.operands[0], varNames)
+    // A header binding or a header temporary yields only its borrowed
+    // payload here; its box is released by its own owner.
+    let foundIsHeader = (foundOwner >= 0 and
+        ownershipNullableHeaderPayload(dropOwnerType(foundOwner)) != "") or
+        dropOwnsNullableViewHeaderState(ctx, initializer.operands[0], varNames,
+            varTypes)
+    if not foundIsHeader and dropInitializerShapeState(ctx,
+        initializer.operands[0], varNames, varTypes) != 0 { return false }
     let fallbackShape = dropInitializerShapeState(ctx, initializer.operands[1],
         varNames, varTypes)
     if fallbackShape != 1 and fallbackShape != 2 { return false }
@@ -948,6 +955,47 @@ fun dropMoveOutOfExprState(output: StringBuilder, expr: ParserExpressionNode,
     dropBindCurrentModuleState()
     dropMoveOwnerSlotState(output, dropTypeKind(dropOwnerType(entry)),
         dropOwnerReg(entry), dropOwnerType(entry))
+}
+
+// A consuming use of a narrowed owned `T?` local takes its payload, not the
+// box. Mark the box empty so the scope-exit drop releases only the box, with
+// the box's own allocator and region rules. Returns false when expr is not a
+// narrowed owned box, so the caller moves the whole owner as usual.
+fun dropMoveNarrowedPayloadState(output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
+
+    if not dropGlueActive() { return false }
+    var boxExpr = expr
+    // A narrowed receiver was renamed to its binding before lowering
+    // (`taken.release()` reads `__seen_narrowed_taken`); its box is the
+    // local of the original name.
+    let renamed = dropNarrowedSourceName(expr)
+    if renamed != "" {
+        boxExpr = dropVariableExprNamed(renamed)
+    } else if narrowedBindingIndexWithGlobalStateImpl(varNames, expr) < 0 {
+        return false
+    }
+    let entry = dropOwnerEntryOfExprState(boxExpr, varNames)
+    if entry < 0 { return false }
+    if dropTypeKind(dropOwnerType(entry)) != 4 { return false }
+    let regBox = getFeatureRegBoxImpl()
+    let boxWord = getNextRegFn(regBox)
+    output.append("  " + boxWord + " = load i64, ptr " + dropOwnerReg(entry) + "\n")
+    let boxPtr = getNextRegFn(regBox)
+    output.append("  " + boxPtr + " = inttoptr i64 " + boxWord + " to ptr\n")
+    output.append("  store i1 false, ptr " + boxPtr + " ; payload moved out of the box\n")
+    return true
+}
+
+// The local a narrowed binding `__seen_narrowed_<name>` reads, or "" (also
+// for narrowed field paths, whose owner is not a local).
+fun dropNarrowedSourceName(expr: ParserExpressionNode) r: String {
+    let name = dropExprVariableName(expr)
+    let prefix = "__seen_narrowed_"
+    if not name.startsWith(prefix) { return "" }
+    let source = name.substring(prefix.length(), name.length())
+    if source == "" or source.contains("__") { return "" }
+    return source
 }
 
 // Root binding of a field path ("a" for a.b.c), or "".
@@ -1545,6 +1593,16 @@ fun dropMethodReceiverExpr(expr: ParserExpressionNode)
 // A Seen method declared "r: T" does. Built-in containers have no Seen
 // signature, so their owning results are listed here; every other built-in
 // result (get, first, last, ...) is a borrow of the container.
+// A runtime-backed native type (the builder; native maps and collections)
+// has no class row when its stdlib module is not in the graph (compiler
+// source graphs skip str.string and collections.map), so its factory is
+// recognised by the native drop kind, never by a row that may be missing.
+fun dropNativeFactoryState(receiver: String, methodName: String) r: Bool {
+    if methodName != "new" and methodName != "withCapacity" { return false }
+    let kind = dropTypeKind(receiver)
+    return kind == 11 or kind == 5 or kind == 6 or kind == 7 or kind == 8
+}
+
 fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Bool {
@@ -1569,6 +1627,9 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             if idx >= 0 {
                 receiverType = varTypes[idx]
             } else {
+                if dropNativeFactoryState(expr.literalValue, methodName) {
+                    return true
+                }
                 if findStructReg(expr.literalValue,
                     getGlobalStructNamesImpl()) >= 0 {
                     // Static method of a class: a factory.
@@ -1658,7 +1719,10 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let viewKind = expr.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        // `found ?: fallback` is a nullable header only when its result is
+        // still nullable, which only the fallback decides.
         var operand = 0
+        if viewKind == "Elvis" or viewKind == "NullCoalesce" { operand = 1 }
         while operand < expr.operands.length() {
             if dropOwnsNullableViewHeaderStateImpl(ctx, expr.operands[operand], varNames, varTypes, depth + 1) { return true }
             operand = operand + 1
@@ -1984,6 +2048,21 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if stmt.bindingKind == "ref" { return }
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
+    // `let b = a as Base` moves the owner a, as `let b = a` does (the
+    // ownership checker moves a cast's operand). An address read or a
+    // handle view stays a view.
+    var castSource = stmt.initializer
+    var castDepth = 0
+    while castSource.kind == "Cast" and castSource.operands.length() > 0 and
+        not ownershipCastReadsAddress(castSource) and
+        not dropCastIsHandleViewState(ctx, castSource) and castDepth < 256 {
+        castSource = castSource.operands[0]
+        castDepth = castDepth + 1
+    }
+    if castDepth > 0 and shape == 0 and
+        dropOwnerEntryOfExprState(castSource, varNames) >= 0 {
+        shape = 2
+    }
     if dropStatementDeclaredWithVarState(stmt) {
         shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes, 0)
     }
@@ -2000,7 +2079,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if shape == 2 {
         // "let b = a" always moves the owner a (3.9), also when b's own
         // type is not one glue can drop yet.
-        dropMoveOutOfExprState(output, stmt.initializer, varNames)
+        dropMoveOutOfExprState(output, castSource, varNames)
     }
     if stmt.kind == "Var" and kind != 0 and
         llvmType == dropSlotLlvmType(kind, varType) and slotReg.startsWith("%") and
@@ -3250,12 +3329,33 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         return
     }
     var owner = receiverType
+    // A method of the payload called on a narrowed `T?` local consumes the
+    // payload only; the box stays owned by the local.
+    let narrowedPayload = narrowPayloadTypeImpl(receiverType)
+    var receiverIsNarrowedPayload = false
+    if receiverExpr.kind != "None" and not narrowOptionMemberImpl(methodName) and
+        (dropNarrowedSourceName(receiverExpr) != "" or
+        narrowedBindingIndexWithGlobalStateImpl(varNames, receiverExpr) >= 0) {
+        if narrowedPayload != "" { owner = narrowedPayload }
+        // A payload reached through a generic Option is spelled with its
+        // module (m::Inner); methods are registered under the class name.
+        var separator = owner.indexOf("::")
+        while separator >= 0 and (owner.indexOf("<") < 0 or
+            separator < owner.indexOf("<")) {
+            owner = owner.substring(separator + 2, owner.length())
+            separator = owner.indexOf("::")
+        }
+        receiverIsNarrowedPayload = true
+    }
     let genericStart = owner.indexOf("<")
     if genericStart > 0 { owner = owner.substring(0, genericStart) }
     if owner != "" and receiverExpr.kind != "None" and
         hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) {
         // The method consumes its receiver: the caller gives it up.
-        dropMoveOutOfExprCtxState(ctx, output, receiverExpr, varNames)
+        if not receiverIsNarrowedPayload or
+            not dropMoveNarrowedPayloadState(output, receiverExpr, varNames) {
+            dropMoveOutOfExprCtxState(ctx, output, receiverExpr, varNames)
+        }
     }
     if owner != "" {
         var argIdx = 0

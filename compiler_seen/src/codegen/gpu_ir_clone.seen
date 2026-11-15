@@ -1,5 +1,7 @@
 /// An independently owned copy of verified IR. Attach each construction prefix
-/// immediately so one module release also covers every later rejection path.
+/// immediately so one module release also covers every later rejection path;
+/// the attached object is then reached through its container, never through
+/// the local that was moved into it.
 import codegen.gpu_ir_model.{GpuIrModule, GpuIrFunction, GpuIrBlock, GpuIrInstruction, GpuIrValidation, GpuIrDiagnostic}
 import codegen.gpu_ir_verify.{verifyGpuIr}
 import core.result.{Result, Ok, Err}
@@ -26,18 +28,21 @@ fun cloneGpuIr(borrow source: GpuIrModule) r: Result<GpuIrModule, GpuIrValidatio
             let error = made.unwrapErr(); made.releaseContainer(); module.release()
             return Err<GpuIrModule, GpuIrValidation>(gpuIrCloneDiagnostic(error))
         }
-        let function = made.unwrap(); made.releaseContainer(); module.functions.push(function)
+        module.functions.push(made.unwrap()); made.releaseContainer()
+        let function = module.functions[module.functions.length() - 1]
         function.workgroupX = original.workgroupX; function.workgroupY = original.workgroupY; function.workgroupZ = original.workgroupZ
         function.registerCount = original.registerCount; function.localCount = original.localCount; function.line = original.line
         var parameter = 0
         while parameter < original.parameterTypes.length() { function.parameterTypes.push(original.parameterTypes[parameter]); parameter = parameter + 1 }
         var blockIndex = 0
         while blockIndex < original.blocks.length() {
-            let oldBlock = original.blocks[blockIndex]; let block = GpuIrBlock.create(oldBlock.parent, oldBlock.parentInstruction)
-            function.blocks.push(block); var index = 0
+            let oldBlock = original.blocks[blockIndex]
+            function.blocks.push(GpuIrBlock.create(oldBlock.parent, oldBlock.parentInstruction))
+            let block = function.blocks[function.blocks.length() - 1]; var index = 0
             while index < oldBlock.instructions.length() {
-                let old = oldBlock.instructions[index]; let op = GpuIrInstruction.create(old.opcode, old.result, old.typeCode)
-                block.instructions.push(op); op.immediate = old.immediate; op.leftBlock = old.leftBlock; op.rightBlock = old.rightBlock
+                let old = oldBlock.instructions[index]
+                block.instructions.push(GpuIrInstruction.create(old.opcode, old.result, old.typeCode))
+                let op = block.instructions[block.instructions.length() - 1]; op.immediate = old.immediate; op.leftBlock = old.leftBlock; op.rightBlock = old.rightBlock
                 op.memoryScope = old.memoryScope; op.memoryOrder = old.memoryOrder; op.memorySpaces = old.memorySpaces
                 op.line = old.line; op.column = old.column; var operand = 0
                 while operand < old.operands.length() { op.operands.push(old.operands[operand]); operand = operand + 1 }

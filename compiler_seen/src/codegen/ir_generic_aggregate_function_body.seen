@@ -2,7 +2,7 @@
 /// below are analysis-owned; the retained parser AST is borrowed and never edited.
 import parser.real_parser.{BlockNode, ParserExpressionNode, ItemNode}
 import typechecker.local_types.{localGenericForeignHandleAbi}
-import typechecker.type_ref.{TypeRef, parseTypeRef}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefNullableSpelling}
 import codegen.ir_generic_aggregate.{GenericAggregateFunctionDefinition, GenericAggregateFunctionUse, g_genericAggregateFunctions, g_genericAggregateFunctionUses, g_genericAggregateClassOwners, genericAggregateRegistryImpl, recordGenericAggregateFunctionUseImpl, genericAggregateValueTypeImpl, genericAggregateRuntimeTypeImpl, genericAggregateTrustedDefaultImpl, genericAggregateTrustedBoxedResultImpl, genericAggregateResolveTypeImpl, genericAggregateFunctionGenericCountImpl, genericAggregateParameterNameImpl, genericAggregateFunctionParameterTypeImpl, genericAggregateFunctionReturnTypeImpl, genericAggregateFunctionDefinitionAtImpl, genericAggregateFunctionUseAtImpl, loadGenericAggregateFunctionBodyImpl}
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionBeforeTypeImpl, genericAggregateFunctionAfterTypeImpl, genericAggregateFunctionValueAbiImpl, genericAggregateFunctionValueCompatibleImpl, validateGenericAggregateFunctionAbiImpl}
 import codegen.ir_method_call_type_table.{inferMethodCallTypeTableImpl}
@@ -801,7 +801,7 @@ fun genericAggregateBodyBlockImpl(proof: GenericAggregateBodyProof,
             genericAggregateBodyFailImpl(proof, "source body is unavailable")
         }
         var spelling = statement.variableType.typeName
-        if statement.variableType.isNullable { spelling = spelling + "?" }
+        if statement.variableType.isNullable { spelling = typeRefNullableSpelling(spelling) }
         let declared = genericAggregateBodyTypeImpl(proof, spelling)
         let initializer = genericAggregateBodyExpressionImpl(proof, statement.initializer, declared, depth + 1)
         if statement.kind == "Let" or statement.kind == "Var" or statement.kind == "Assignment" {
@@ -891,7 +891,7 @@ fun validateGenericAggregateFunctionUsesImpl() r: Bool {
             while p < bodyItem.function.params.length() {
                 let parameter = bodyItem.function.params[p]
                 var spelling = parameter.paramType.typeName
-                if parameter.paramType.isNullable { spelling = spelling + "?" }
+                if parameter.paramType.isNullable { spelling = typeRefNullableSpelling(spelling) }
                 genericAggregateBodyBindImpl(proof, parameter.name, genericAggregateBodyTypeImpl(proof, spelling))
                 p = p + 1
             }

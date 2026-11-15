@@ -864,6 +864,35 @@ fun appendGenericAggregateClassesImpl(program: ProgramNode,
     }
 }
 
+// A copy is registered during discovery, while its signature still spells
+// closed generic classes by their source names (`Bag<Int>`). Every later
+// instantiation rewrites those spellings to the concrete classes. Publish the
+// rewritten signature so local type resolution, convention inference and the
+// reference check resolve calls through it to the concrete class, never to
+// the generic template whose prepared body is gone.
+fun refreshConcreteCopySignatureImpl(function: FunctionNode, canonical: String) r: Void {
+    var returnSpelling = function.returnType.typeName
+    if function.returnType.isNullable and returnSpelling != "" and
+        returnSpelling != "Unknown" and not returnSpelling.endsWith("?") {
+        returnSpelling = returnSpelling + "?"
+    }
+    var parameterSpellings = ""
+    var i = 0
+    while i < function.params.length() {
+        var spelling = function.params[i].paramType.typeName
+        let defaultMarker = spelling.indexOf("~default~", 0)
+        if defaultMarker >= 0 { spelling = spelling.substring(0, defaultMarker) }
+        if function.params[i].paramType.isNullable and not spelling.endsWith("?") {
+            spelling = spelling + "?"
+        }
+        if i > 0 { parameterSpellings = parameterSpellings + ";" }
+        parameterSpellings = parameterSpellings + spelling
+        i = i + 1
+    }
+    genericAggregateRegistryImpl().setCallableSignature(canonical, returnSpelling,
+        parameterSpellings)
+}
+
 // A fresh defining-module parse is supplied by the driver, exactly as for
 // concrete aggregate classes. Generic markers must be removed before the
 // visitor, otherwise they would shadow the concrete substitution scope.
@@ -891,7 +920,13 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
         }
         i = i + 1
     }
-    decorators.push(AnnotationNode.new("seen_concrete_callback"))
+    // The marker names its template so convention inference can make the
+    // template's slots the join over its instances (a removed template body
+    // otherwise summarises as borrow everywhere).
+    let concreteMarker = AnnotationNode.new("seen_concrete_callback")
+    concreteMarker.addArgument(semanticCanonicalDeclaration(demand.owner,
+        demand.declaration))
+    decorators.push(concreteMarker)
     function.decorators = decorators
     let firstInstantiation = not demand.instantiated
     visitGenericAggregateFunctionImpl(function, demand.owner, parameters,
@@ -908,6 +943,7 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
     }
     let sourceCanonical = semanticCanonicalDeclaration(demand.owner, demand.declaration)
     let concreteCanonical = semanticCanonicalDeclaration(demand.owner, demand.name)
+    if not firstInstantiation { refreshConcreteCopySignatureImpl(function, concreteCanonical) }
     copyGenericInstantiationConventionsImpl(sourceCanonical, concreteCanonical,
         function.params.length())
     normalizeConcreteResultConventionImpl(function, concreteCanonical, demand.owner)
@@ -979,6 +1015,7 @@ fun instantiateGenericMethodItemImpl(item: ItemNode,
     let sourceCanonical = semanticCanonicalDeclaration(demand.owner, demand.declaration)
     let concreteCanonical = semanticCanonicalDeclaration(demand.owner,
         classNode.name + "." + demand.name)
+    if not firstInstantiation { refreshConcreteCopySignatureImpl(method, concreteCanonical) }
     copyGenericInstantiationConventionsImpl(sourceCanonical, concreteCanonical,
         method.params.length())
     normalizeConcreteResultConventionImpl(method, concreteCanonical, demand.owner)

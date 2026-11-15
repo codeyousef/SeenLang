@@ -28,9 +28,10 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
@@ -215,6 +216,14 @@ class LocalCache {
 }
 
 // Scoped local bindings plus the lookup caches of one module walk.
+
+// Parameter types from the first call of a closure bound by `let`, set
+// while that closure is walked (one entry per argument, "" when unknown).
+var g_localClosureCallHints: Array<String> = Array<String>()
+
+// Function type of the closure walked last (see localWalkClosure), or "".
+var g_localLastClosureSignature: String = ""
+
 class LocalTypeEnv {
     var registry: SemanticDeclarationRegistry
     var moduleName: String
@@ -812,12 +821,13 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
             return true
         }
     }
-    var declared = -1
+    var declared = semanticLocalTypeShadow(env.registry, declModule,
+        typeRef.base)
     let declaredWrapper =
         (typeRef.base == "Option" or typeRef.base == "Optional" or
             typeRef.base == "Result" or typeRef.base == "Map" or
             typeRef.base == "HashMap" or typeRef.base == "BTreeMap")
-    if not semanticIsBuiltinType(typeRef.base) and
+    if declared < 0 and not semanticIsBuiltinType(typeRef.base) and
         (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
         if typeRef.base.contains("::") {
@@ -2001,6 +2011,15 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
         if expression.callee == "" { return -1 }
         if env.lookupIndex(expression.callee) >= 0 { return -1 }
         var index = env.lookupCallable(expression.callee)
+        // Nor by a same-named free function of another arity (str.string's
+        // three-argument replace is visible wherever str.string is loaded).
+        if index >= 0 and ownershipDeclarationOperation(registry,
+            registry.canonicalNames[index]) == "" and
+            not ownershipImplicitMethodCaptures(expression.callee,
+                expression.arguments.length(),
+                registry.callableArgumentParameterCount(index)) {
+            index = -1
+        }
         if index < 0 and env.classOwner != "" and
             not expression.callee.contains("<") {
 
@@ -2438,7 +2457,7 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
             expression.variableName)
         if fieldIdentity == "" { return "" }
         if localTypeIsNullable(fieldIdentity) { return fieldIdentity }
-        return fieldIdentity + "?"
+        return typeRefNullableSpelling(fieldIdentity)
     }
     if kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
@@ -2452,12 +2471,12 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         if thenIdentity == "Null" {
             if elseIdentity == "" or elseIdentity == "Null" { return "" }
             if localTypeIsNullable(elseIdentity) { return elseIdentity }
-            return elseIdentity + "?"
+            return typeRefNullableSpelling(elseIdentity)
         }
         if thenIdentity != "" {
             if elseIdentity == "Null" and
                 not localTypeIsNullable(thenIdentity) {
-                return thenIdentity + "?"
+                return typeRefNullableSpelling(thenIdentity)
             }
             return thenIdentity
         }
@@ -2736,11 +2755,229 @@ fun localBind(resolver: LocalTypeResolver, name: String, identity: String,
     }
 }
 
+
+fun localClearClosureCallHints() r: Void {
+    while g_localClosureCallHints.length() > 0 {
+        g_localClosureCallHints.pop()
+    }
+}
+
+fun localSetClosureCallHints(env: LocalTypeEnv, block: BlockNode,
+    letIndex: Int, name: String) r: Void {
+    localClearClosureCallHints()
+    if name == "" { return }
+    var i = letIndex + 1
+    while i < block.statements.length() {
+        let call = localFindCallInStatement(block.statements[i], name, 0)
+        if call.kind == "Call" {
+            var a = 0
+            while a < call.arguments.length() {
+                var argumentType = localTypeOfExpression(env, call.arguments[a])
+                if argumentType == "Null" { argumentType = "" }
+                g_localClosureCallHints.push(argumentType)
+                a = a + 1
+            }
+            return
+        }
+        i = i + 1
+    }
+}
+
+// First call `name(...)` in a statement (nested blocks included), or a
+// node of kind "" when there is none.
+fun localFindCallInStatement(statement: StatementNode, name: String,
+    depth: Int) r: ParserExpressionNode {
+    let none = ParserExpressionNode.new()
+    none.kind = ""
+    if depth > 64 { return none }
+    let roots = Array<ParserExpressionNode>()
+    roots.push(statement.initializer)
+    roots.push(statement.expression)
+    roots.push(statement.condition)
+    roots.push(statement.returnValue)
+    roots.push(statement.loopCondition)
+    var r = 0
+    while r < roots.length() {
+        let found = localFindCallInExpression(roots[r], name, depth + 1)
+        if found.kind == "Call" { return found }
+        r = r + 1
+    }
+    let blocks = Array<BlockNode>()
+    blocks.push(statement.thenBranch)
+    blocks.push(statement.elseBranch)
+    blocks.push(statement.loopBody)
+    var b = 0
+    while b < blocks.length() {
+        var s = 0
+        while s < blocks[b].statements.length() {
+            let found = localFindCallInStatement(blocks[b].statements[s],
+                name, depth + 1)
+            if found.kind == "Call" { return found }
+            s = s + 1
+        }
+        b = b + 1
+    }
+    return none
+}
+
+fun localFindCallInExpression(expression: ParserExpressionNode, name: String,
+    depth: Int) r: ParserExpressionNode {
+    let none = ParserExpressionNode.new()
+    none.kind = ""
+    if depth > 128 or expression.kind == "" or expression.kind == "None" {
+        return none
+    }
+    if expression.kind == "Call" and expression.callee == name {
+        return expression
+    }
+    if expression.kind == "Closure" { return none }
+    var i = 0
+    while i < expression.operands.length() {
+        let found = localFindCallInExpression(expression.operands[i], name,
+            depth + 1)
+        if found.kind == "Call" { return found }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let found = localFindCallInExpression(expression.arguments[i], name,
+            depth + 1)
+        if found.kind == "Call" { return found }
+        i = i + 1
+    }
+    return none
+}
+
+// Type of closure parameter `name` from its body's uses: an operand of a
+// binary operation whose other operand has a known type (`acc += x` with
+// `acc: Int`, `x * 3`). Locals the body declares before that use are
+// typed from their initializers. "" when no use determines it.
+fun localInferClosureParameter(env: LocalTypeEnv,
+    closure: ParserExpressionNode, name: String) r: String {
+    if name == "" { return "" }
+    env.beginScope()
+    var found = ""
+    if closureHasBlock(closure) {
+        found = localInferParameterInBlock(env, getClosureBlock(closure), name,
+            0)
+    }
+    if found == "" and closure.operands.length() > 0 {
+        found = localInferParameterInExpression(env, closure.operands[0],
+            name, 0)
+    }
+    env.endScope()
+    return found
+}
+
+fun localInferParameterInBlock(env: LocalTypeEnv, block: BlockNode,
+    name: String, depth: Int) r: String {
+    if depth > 64 { return "" }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        let roots = Array<ParserExpressionNode>()
+        roots.push(statement.initializer)
+        roots.push(statement.expression)
+        roots.push(statement.condition)
+        roots.push(statement.returnValue)
+        roots.push(statement.loopCondition)
+        var r = 0
+        while r < roots.length() {
+            let found = localInferParameterInExpression(env, roots[r], name,
+                depth + 1)
+            if found != "" { return found }
+            r = r + 1
+        }
+        if (statement.kind == "Let" or statement.kind == "Var") and
+            statement.variableName != "" and statement.variableName != name {
+            var localType = ""
+            let written = statement.variableType.typeName
+            if written != "" and written != "Unknown" {
+                localType = localResolveLocalSpelling(env, written,
+                    statement.variableType.isNullable)
+            } else {
+                localType = localTypeOfExpression(env, statement.initializer)
+            }
+            if localType == "Null" { localType = "" }
+            env.define(statement.variableName, localType)
+        }
+        let nested = Array<BlockNode>()
+        nested.push(statement.thenBranch)
+        nested.push(statement.elseBranch)
+        nested.push(statement.loopBody)
+        var b = 0
+        while b < nested.length() {
+            let found = localInferParameterInBlock(env, nested[b], name,
+                depth + 1)
+            if found != "" { return found }
+            b = b + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun localExpressionNamesVariable(expression: ParserExpressionNode,
+    name: String) r: Bool {
+    if expression.kind != "Variable" and expression.kind != "VarExpr" {
+        return false
+    }
+    if expression.variableName != "" { return expression.variableName == name }
+    return expression.literalValue == name
+}
+
+fun localInferParameterInExpression(env: LocalTypeEnv,
+    expression: ParserExpressionNode, name: String, depth: Int) r: String {
+    if depth > 128 or expression.kind == "" or expression.kind == "None" {
+        return ""
+    }
+    if expression.kind == "Closure" { return "" }
+    if expression.kind == "Binary" and expression.operands.length() == 2 {
+        var side = 0
+        while side < 2 {
+            let other = expression.operands[1 - side]
+            if localExpressionNamesVariable(expression.operands[side], name) and
+                not localExpressionNamesVariable(other, name) {
+                var otherType = localTypeOfExpression(env, other)
+                if otherType == "Null" { otherType = "" }
+                if otherType != "" and not otherType.contains("Unknown") {
+                    return localStripNullable(otherType)
+                }
+            }
+            side = side + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        let found = localInferParameterInExpression(env, expression.operands[i],
+            name, depth + 1)
+        if found != "" { return found }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let found = localInferParameterInExpression(env,
+            expression.arguments[i], name, depth + 1)
+        if found != "" { return found }
+        i = i + 1
+    }
+    return ""
+}
+
 fun localWalkClosure(resolver: LocalTypeResolver,
     closure: ParserExpressionNode, call: ParserExpressionNode,
     argumentIndex: Int, line: Int, column: Int) r: Void {
 
     let env = resolver.env
+    // Call-site hints belong to this closure only, never to closures nested
+    // in its body.
+    let callHints = Array<String>()
+    var hintIndex = 0
+    while hintIndex < g_localClosureCallHints.length() {
+        callHints.push(g_localClosureCallHints[hintIndex])
+        hintIndex = hintIndex + 1
+    }
+    localClearClosureCallHints()
     var expected = resolver.expectedType
     if call.kind == "Call" or call.kind == "MethodCall" {
         expected = localExpectedArgumentType(env, call, argumentIndex)
@@ -2772,6 +3009,15 @@ fun localWalkClosure(resolver: LocalTypeResolver,
                 parameterType = localClosureParameterType(env, call,
                     argumentIndex, parameterIndex)
             }
+            // No expected function type: infer from the closure's first
+            // call, then from how its body uses the parameter.
+            if parameterType == "" and parameterIndex < callHints.length() {
+                parameterType = callHints[parameterIndex]
+            }
+            if parameterType == "" {
+                parameterType = localInferClosureParameter(env, closure,
+                    closure.arguments[parameterIndex].literalValue)
+            }
         }
         parameterTypes.push(parameterType)
         parameterIndex = parameterIndex + 1
@@ -2781,7 +3027,10 @@ fun localWalkClosure(resolver: LocalTypeResolver,
     while parameterIndex < closure.arguments.length() {
         localBind(resolver, closure.arguments[parameterIndex].literalValue,
             parameterTypes[parameterIndex], false,
-            "pass a named function whose parameter types are declared",
+            "neither its uses in the closure body nor a call determine it; " +
+                "declare the closure's type, as in " +
+                "`let f: (Int) -> Int = |x| ...`, or pass it where a " +
+                "function type is expected",
             line, column)
         parameterIndex = parameterIndex + 1
     }
@@ -2794,9 +3043,34 @@ fun localWalkClosure(resolver: LocalTypeResolver,
         if expectedReturn == "Unknown" { expectedReturn = "" }
         localWalkExpected(resolver, closure.operands[0], expectedReturn, line, column)
     }
+    // The closure's own function type, for a `let` binding without a
+    // declared type: its parameter types and its value's type. Left ""
+    // when any of them is unknown.
+    g_localLastClosureSignature = ""
+    if not resolver.replaying {
+        var signature = "("
+        var complete = true
+        var signatureIndex = 0
+        while signatureIndex < parameterTypes.length() {
+            if parameterTypes[signatureIndex] == "" { complete = false }
+            if signatureIndex > 0 { signature = signature + ", " }
+            signature = signature + parameterTypes[signatureIndex]
+            signatureIndex = signatureIndex + 1
+        }
+        var resultType = ""
+        if closure.operands.length() > 0 {
+            resultType = localTypeOfExpression(env, closure.operands[0])
+        }
+        if resultType == "" or resultType == "Null" or
+            resultType.contains("Unknown") { complete = false }
+        if complete {
+            g_localLastClosureSignature = signature + ") -> " + resultType
+        }
+    }
     env.endScope()
     env.endScope()
 }
+
 
 // Only an exact current generic identity can forward a layout obligation.
 // Nested aggregates and unknown identities must prove their own layout.
@@ -3080,7 +3354,15 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var classOwner: String = ""
     if registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
     let classNames = localGenericNames(env, classOwner)
-    let receiverRef = parseTypeRef(localStripNullable(receiver), 0, 0, "")
+    // A method of Option itself binds Option's T from the receiver's own
+    // arguments; only a payload method sees through the nullable wrapper.
+    var receiverSpelling = localStripNullable(receiver)
+    let receiverBase = localTypeBaseName(receiver)
+    if classOwner != "" and receiverBase != "" and (receiverBase == classOwner or
+        classOwner.endsWith("::" + receiverBase)) {
+        receiverSpelling = receiver
+    }
+    let receiverRef = parseTypeRef(receiverSpelling, 0, 0, "")
     if classOwner != "" and receiverRef.valid and
         classNames.length() == receiverRef.arguments.length() {
         i = 0
@@ -3608,9 +3890,22 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
                     statement.variableType.isNullable)
                 localWalkExpected(resolver, statement.initializer, identity, line, column)
             } else {
+                // `let f = |x| ...` with no declared type: the first call
+                // `f(...)` later in this block supplies parameter types.
+                if not resolver.replaying and
+                    statement.initializer.kind == "Closure" {
+                    localSetClosureCallHints(env, block, i,
+                        statement.variableName)
+                }
+                g_localLastClosureSignature = ""
                 localWalkExpected(resolver, statement.initializer, "", line, column)
+                localClearClosureCallHints()
                 if not resolver.replaying {
                     identity = localTypeOfExpression(env, statement.initializer)
+                    if statement.initializer.kind == "Closure" and
+                        g_localLastClosureSignature != "" {
+                        identity = g_localLastClosureSignature
+                    }
                 }
             }
             localBind(resolver, statement.variableName, identity, annotated,

@@ -989,14 +989,23 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             whole.push(0)
             let slot = cwPlaceSlot(w, receiverPlace, whole)
             if slot >= 0 {
+                // A consuming call on a field of the slot moves that field
+                // out (rule O7), as passing it to an `own` argument does:
+                // the slot itself must then be owned. An explicit `free` of
+                // a field is not a move: it stays a drop the owner must
+                // make (E_DROP_NOT_OWNER on a borrowed receiver).
+                let explicitFree = expression.callee == "free" and
+                    callee.canonical == ""
+                let movesSlot = whole[0] == 1 or (not explicitFree and
+                    cwFieldMoveOfSlot(w, cwReceiverExpression(expression)))
                 if callee.canonical != "" and nativeMap == "" and
                     callee.declaredReceiver == "" {
-                    cwEdge(w, slot, callee.canonical, -1, whole[0] == 1,
+                    cwEdge(w, slot, callee.canonical, -1, movesSlot,
                         callee.receiver, text)
                 } else if callee.receiver == "ref" or
                     callee.receiver == "legacy" {
                     cwRaise(w, slot, 1, text)
-                } else if callee.receiver == "own" and whole[0] == 1 {
+                } else if callee.receiver == "own" and movesSlot {
                     if expression.callee == "free" and callee.known == 2 and
                         callee.canonical == "" and ownershipValueNeedsCount(
                             bc.registry, w.functionCanonical,
@@ -2196,9 +2205,12 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         }
     }
     // A bodiless function (an abstract trait method) contributes its slots
-    // at borrow, so implementations can join into them.
+    // at borrow, so implementations can join into them. So does a generic
+    // template whose body a prepared graph removed: its concrete instances
+    // join into it (seen_concrete_callback below).
     if not hasBody and not (hasClass and
-        cwHasDecorator(classNode.decorators, "trait")) {
+        cwHasDecorator(classNode.decorators, "trait")) and
+        not cwHasDecorator(function.decorators, "generic_parameter") {
         return
     }
     let resultBorrowCandidate = not function.isAsync and bc.returnConvention == "" and
@@ -2218,6 +2230,16 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.slotIndices[s].toString() + "\t" +
             w.slotDemands[s].toString() + "\t" + w.slotReasons[s] + "\t" +
             w.slotValues[s].toString())
+        let template = cwDecoratorArgument(function.decorators,
+            "seen_concrete_callback")
+        if template != "" {
+            // A call written against the generic template (a concrete body
+            // keeps its source spelling) needs every instance's demand.
+            w.out.push("E\t" + template + "\t" + w.slotIndices[s].toString() +
+                "\t" + w.functionCanonical + "\t" + w.slotIndices[s].toString() +
+                "\tw\tborrow\tinstantiated as " +
+                conventionCalleeName(w.functionCanonical + "#0"))
+        }
         if inherited != "" {
             // Implementations and overrides share one convention with the
             // declaration they implement: the join over all of them.
@@ -2250,7 +2272,13 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
 
 fun cwNullableResultHeaderWord(w: ConventionWalk, function: FunctionNode) r: String {
     if functionReturnConvention(function) != "" { return "" }
-    if bcDeclaredNullableHasHeader(w.bc, function.returnType.typeName,
+    // The parser keeps `T?` as the spelling T plus isNullable.
+    var spelling = function.returnType.typeName
+    if function.returnType.isNullable and spelling != "" and
+        not spelling.endsWith("?") {
+        spelling = spelling + "?"
+    }
+    if bcDeclaredNullableHasHeader(w.bc, spelling,
         function.returnType.isNullable) { return "nullable-header" }
     return ""
 }
@@ -3261,9 +3289,18 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                             onlyGlobals = false
                             var mapped = root.substring(second + 1, root.length())
                             if conventionResultOnlyReceiver(callee) { mapped = mapped.substring(0, firstEnd) }
-                            if mapped == "" { allBorrow = false }
+                            // No mapped input: the call passes no receiver
+                            // and no owned argument, so its proved global
+                            // roots are all it can lend (a written `borrow`
+                            // getter). It stays out of global-only, so the
+                            // forwarder remains a shared borrow.
+                            if mapped == "" and
+                                conventionGlobalResultRoots(callee) == "" {
+                                allBorrow = false
+                            }
                             var start = 0
                             var end = 0
+                            if mapped == "" { end = 1 }
                             while end <= mapped.length() {
                                 if end == mapped.length() or mapped.byteAt(end) == 59 {
                                     let input = mapped.substring(start, end)

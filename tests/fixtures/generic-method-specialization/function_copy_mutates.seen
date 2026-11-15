@@ -1,0 +1,34 @@
+// A generic function whose specialized copies mutate a parameter through a
+// method of the concrete class (Bag<T>.add): each copy's convention for
+// `bag` is `ref`, as the template's is, so the reference check accepts the
+// copies and the writes reach the caller's bags.
+import core.result.{Result, Ok}
+
+class Bag<T> {
+    var items: Array<T>
+    fun add(value: T) r: Void { this.items.push(value) }
+    fun count() r: Int { return this.items.length() }
+}
+
+class Counter { var total: Int }
+
+fun absorb<T>(counter: Counter, bag: Bag<T>, value: T) r: Result<Int, String> {
+    bag.add(value)
+    counter.total = counter.total + bag.count()
+    return Ok<Int, String>(counter.total)
+}
+
+fun main() r: Int {
+    let counter = Counter{total: 0}
+    let ints = Bag<Int>{items: Array<Int>()}
+    let words = Bag<String>{items: Array<String>()}
+    let a = absorb(counter, ints, 4)
+    let b = absorb(counter, words, "x")
+    let c = absorb(counter, ints, 5)
+    if a.intoOk() != 1 or b.intoOk() != 2 or c.intoOk() != 4 or
+        ints.count() != 2 or words.count() != 1 {
+        abort("a specialized generic function lost its parameter write")
+    }
+    println("PASS: specialized generic copies keep the template's parameter conventions")
+    return 0
+}

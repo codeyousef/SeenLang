@@ -5,8 +5,8 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl}
-import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_module_function_identity.{moduleStaticMethodSymbolImpl, moduleStaticMethodReturnTypeImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import codegen.ir_infer_method_leaf_driver.{tryInferStaticMethodCallTypeState}
@@ -21,11 +21,17 @@ import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 fun emitPreparedStaticMethodCallDriverState(output: StringBuilder,
     expr: ParserExpressionNode, methodName: String,
     potentialClassName: String, staticClassName: String, funcName: String,
+    registryReturnType: String,
     argRegs: Array<String>, argTypeStrs: Array<String>,
     varNames: Array<String>, varTypes: Array<String>) r: String {
 
-    let registeredStaticReturnType = getMethodReturnTypeState(
-        staticClassName, methodName)
+    // A static method resolved through the registry (renamed import, or a
+    // physical row a local class shares) has its declared result type.
+    var registeredStaticReturnType = registryReturnType
+    if registeredStaticReturnType == "" {
+        registeredStaticReturnType = getMethodReturnTypeState(
+            staticClassName, methodName)
+    }
     var inferredStaticReturnType: String = ""
     if registeredStaticReturnType == "" or
         registeredStaticReturnType == "Unknown" {
@@ -54,7 +60,7 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
 
     let classNames = splitPipe(resolveStaticMethodClassNamesImpl(
         expr.literalValue))
-    var potentialClassName = classNames[0]
+    let potentialClassName = classNames[0]
     let fullClassName = classNames[1]
     let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     if not isStaticMethodReceiverReferenceImpl(findActiveVariableIndexImpl(
@@ -66,13 +72,12 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
     }
 
     let isUppercase = isPascalStaticReceiverNameImpl(potentialClassName)
-    // A class imported under another name (`Remote as ImportedRemote`) is
-    // called through its physical class row.
-    let staticRow = moduleRenamedImportTypeRowImpl(potentialClassName,
-        getGlobalStructNamesImpl())
-    if staticRow != potentialClassName {
-        potentialClassName = staticRow
-    }
+    // The static method is resolved by canonical identity (semantic
+    // registry), never by a physical row name a local class may share:
+    // `Remote as ImportedRemote` calls the imported Remote's method.
+    let sourceClassName = potentialClassName
+    let registrySymbol = moduleStaticMethodSymbolImpl(sourceClassName,
+        methodName)
     let resolvedStaticClassName = resolveStaticCallClassNameImpl(expr.literalValue,
         potentialClassName, isUppercase)
     let asyncFactory = isAsyncFunctionWithFeatureStateImpl(
@@ -100,14 +105,20 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
 
     let staticClassName = resolveStaticCallClassNameImpl(expr.literalValue,
         potentialClassName, isUppercase)
-    let funcName = staticMethodFunctionNameImpl(staticClassName, methodName)
+    var funcName = staticMethodFunctionNameImpl(staticClassName, methodName)
+    var registryReturnType: String = ""
+    if registrySymbol != "" and registrySymbol != funcName {
+        funcName = registrySymbol
+        registryReturnType = moduleStaticMethodReturnTypeImpl(sourceClassName,
+            methodName)
+    }
     prepareCallArgumentsWithDefaultsState(ctx, output, funcName,
         expr.arguments, true,
         shouldPromoteStaticMethodFloatArgsImpl(isUppercase), false, "",
         varNames, varRegs, varTypes, stringConstants)
 
     return emitPreparedStaticMethodCallDriverState(output, expr, methodName,
-        potentialClassName, staticClassName, funcName,
+        potentialClassName, staticClassName, funcName, registryReturnType,
         getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl(),
         varNames, varTypes)
 }

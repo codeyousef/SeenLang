@@ -17,9 +17,23 @@ class GenericBodyFactory<T> {
 class GenericBodyForwardFactory<T> {
     fun allocate(value: T) r: Void { allocateInGenericBody(value) }
 }
+class GenericBodySink<T> {
+    var items: Array<T>
+    fun add(value: T) r: Void { this.items.push(value) }
+    fun count() r: Int { return this.items.length() }
+}
+// Each specialized copy writes through a method of the concrete class, so it
+// must keep the template's `ref` convention for `sink`.
+fun storeInGenericBody<T>(sink: GenericBodySink<T>, value: T) r: Void { sink.add(value) }
 fun genericBodyUsed() r: Int64 { unsafe { return seen_memory_used_bytes() } }
 fun genericBodyRound(number: Int) r: Void {
     allocateInGenericBody(number)
+    let intSink = GenericBodySink<Int> { items: Array<Int>() }
+    let textSink = GenericBodySink<String> { items: Array<String>() }
+    storeInGenericBody(intSink, number)
+    storeInGenericBody(textSink, "sink-" + number.toString())
+    storeInGenericBody(intSink, number + 1)
+    if intSink.count() != 2 or textSink.count() != 1 { abort("generic body copy lost a parameter write") }
     let text = "body-" + number.toString()
     forwardGenericBody(text)
     let ints = GenericBodyFactory<Int> {}
