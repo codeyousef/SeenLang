@@ -1980,6 +1980,21 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if stmt.bindingKind == "ref" { return }
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
+    // `let b = a as Base` moves the owner a, as `let b = a` does (the
+    // ownership checker moves a cast's operand). An address read or a
+    // handle view stays a view.
+    var castSource = stmt.initializer
+    var castDepth = 0
+    while castSource.kind == "Cast" and castSource.operands.length() > 0 and
+        not ownershipCastReadsAddress(castSource) and
+        not dropCastIsHandleViewState(ctx, castSource) and castDepth < 256 {
+        castSource = castSource.operands[0]
+        castDepth = castDepth + 1
+    }
+    if castDepth > 0 and shape == 0 and
+        dropOwnerEntryOfExprState(castSource, varNames) >= 0 {
+        shape = 2
+    }
     if dropStatementDeclaredWithVarState(stmt) {
         shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes, 0)
     }
@@ -1996,7 +2011,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if shape == 2 {
         // "let b = a" always moves the owner a (3.9), also when b's own
         // type is not one glue can drop yet.
-        dropMoveOutOfExprState(output, stmt.initializer, varNames)
+        dropMoveOutOfExprState(output, castSource, varNames)
     }
     if stmt.kind == "Var" and kind != 0 and
         llvmType == dropSlotLlvmType(kind, varType) and slotReg.startsWith("%") and
