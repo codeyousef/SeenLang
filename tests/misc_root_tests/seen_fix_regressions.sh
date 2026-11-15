@@ -39,6 +39,7 @@ SEND_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_annotation_i
 SEND_CONDITIONAL_OK_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_ok.seen"
 SEND_CONDITIONAL_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_invalid.seen"
 SEND_CONDITIONAL_POINTER_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_pointer_invalid.seen"
+SEND_FUNCTION_BOUND_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_function_bound_invalid.seen"
 SHARE_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/share_annotation_invalid_field.seen"
 SEND_IMPORTED_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_annotation_imported_invalid_entry.seen"
 SHARE_IMPORTED_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/share_annotation_imported_invalid_entry.seen"
@@ -2117,6 +2118,7 @@ run_check_failure_case "@send rejects non-send field" "$SEND_INVALID_SRC" "$TMP_
 run_success_case "@send generic class is Send for a Send instantiation" "$SEND_CONDITIONAL_OK_SRC" "$TMP_ROOT/send_conditional_ok" "$TMP_ROOT/send_conditional_ok.log"
 run_check_failure_case "@send generic class rejects a non-Send instantiation" "$SEND_CONDITIONAL_INVALID_SRC" "$TMP_ROOT/send_conditional_invalid.log" 'E_TYPE_BOUND'
 run_check_failure_case "@send generic class still rejects a raw pointer field" "$SEND_CONDITIONAL_POINTER_SRC" "$TMP_ROOT/send_conditional_pointer.log" 'E_PROPERTY_FIELD'
+run_check_failure_case "generic function Send bound rejects a non-Send argument" "$SEND_FUNCTION_BOUND_SRC" "$TMP_ROOT/send_function_bound.log" 'E_TYPE_BOUND'
 run_check_failure_case "@share rejects non-Share field" "$SHARE_INVALID_SRC" "$TMP_ROOT/share_invalid.log" 'E_PROPERTY_FIELD'
 run_check_failure_case "@send rejects imported non-send field" "$SEND_IMPORTED_INVALID_SRC" "$TMP_ROOT/send_imported_invalid.log" 'E_PROPERTY_FIELD'
 run_check_failure_case "@share rejects imported non-Share field" "$SHARE_IMPORTED_INVALID_SRC" "$TMP_ROOT/share_imported_invalid.log" 'E_PROPERTY_FIELD'

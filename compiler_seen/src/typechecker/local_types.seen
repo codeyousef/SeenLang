@@ -3101,6 +3101,27 @@ fun localForwardSnapshotRequirement(resolver: LocalTypeResolver,
     }
 }
 
+// A generic function's Send/Share bound holds for the bound argument, as a
+// class type parameter's does (E_TYPE_BOUND). An argument whose property
+// cannot be proved is rejected: there is no skip for an unknown argument.
+fun localRequireThreadBounds(resolver: LocalTypeResolver, identity: String,
+    callable: String, parameter: String, line: Int, column: Int) r: Void {
+    if identity == "" { return }
+    let env = resolver.env
+    var p = 0
+    while p < 2 {
+        var property = "Send"
+        if p == 1 { property = "Share" }
+        if env.registry.genericParameterHasLifecycleBound(callable, parameter, property) and
+            env.registry.lifecycleIdentityPropertyState(env.functionOwner, identity, property) != 1 {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+                "type argument '" + identity + "' for '" + parameter + "' does not satisfy " +
+                    property + " to call '" + callable + "'", env.file, line, column))
+        }
+        p = p + 1
+    }
+}
+
 fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
     callable: String, parameter: String, nativeSnapshot: Bool,
     line: Int, column: Int) r: Void {
@@ -3451,6 +3472,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
             }
         }
+        localRequireThreadBounds(resolver, actual, canonical, names[i], line, column)
         i = i + 1
     }
     if expression.kind == "Call" and registry.kinds[index] == "Function" {
@@ -3608,6 +3630,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
             localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
         }
+        localRequireThreadBounds(resolver, actual, canonical, names[i], line, column)
         i = i + 1
     }
     let arguments = Array<TypeRef>()
