@@ -2,6 +2,7 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, emitNullPointerCheckImpl}
+import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_field_layout.{emitSeenArrayLengthLoadImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuard, boundsSiteChecksEnabled}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
@@ -205,8 +206,12 @@ fun emitFallbackIndexElementAccessImpl(output: StringBuilder,
         output.append("  " + ptrResultReg +
             " = call ptr @seen_arr_get_element_ptr(ptr " + arrayReg +
             ", i64 " + indexReg + ")\n")
+        // A materialized generic body may spell the element by its canonical
+        // declaration; load the registered physical row.
+        var elementLlvmType = mapTypeState(elementType)
+        if not elementLlvmType.startsWith("%") { elementLlvmType = "%" + elementType }
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = load %" + elementType +
+        output.append("  " + resultReg + " = load " + elementLlvmType +
             ", ptr " + ptrResultReg + "\n")
         return resultReg
     }
