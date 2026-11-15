@@ -660,6 +660,33 @@ fun moduleNativeArrayElementImpl(spelling: String) r: String {
     return reference.arguments[0].canonicalIdentity()
 }
 
+// `Array<T?>` inside a generic class lowered with T erased: every `T?`
+// element is one Option box handle, whatever T is, so the element layout is
+// closed. Returns "T?" when T is a generic parameter of `className`.
+fun moduleOpenNullableArrayElementImpl(spelling: String, className: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 or className == "" { return "" }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or
+        reference.base != "Array" or reference.nullable or
+        reference.arguments.length() != 1 { return "" }
+    let element = reference.arguments[0]
+    if not element.nullable or element.kind != "named" or
+        element.arguments.length() != 0 or element.base == "" { return "" }
+    var owner = className
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, className)
+    if index >= 0 { owner = g_moduleFunctionBindingRegistry.canonicalNames[index] }
+    var i = 0
+    while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+        if g_moduleFunctionBindingRegistry.genericOwners[i] == owner and
+            g_moduleFunctionBindingRegistry.genericNames[i] == element.base {
+            return element.base + "?"
+        }
+        i = i + 1
+    }
+    return ""
+}
+
 // Descriptor operations do not require a closed element layout. In particular,
 // an erased generic Array<T> still has the native Array descriptor. Resolve
 // aliases in their declaring module, so a caller's nominal Array cannot
