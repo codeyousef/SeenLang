@@ -63,24 +63,59 @@ CONSUMER_IR="$(grep -El 'define .*@main\(' \
     "$WORK_DIR"/ir-cross_module-release/*.ll | head -1)"
 [ -n "$PROVIDER_IR" ] && [ -n "$CONSUMER_IR" ]
 
-grep -Eq 'bitcast double .* to i64' "$PROVIDER_IR"
-grep -Eq 'bitcast float .* to i32' "$PROVIDER_IR"
-[ "$(grep -Ec 'zext i32 .* to i64' "$PROVIDER_IR")" -ge 3 ]
-[ "$(grep -Ec 'zext i16 .* to i64' "$PROVIDER_IR")" -ge 2 ]
-[ "$(grep -Ec 'zext i8 .* to i64' "$PROVIDER_IR")" -ge 2 ]
-grep -Eq 'zext i1 .* to i64' "$PROVIDER_IR"
-grep -Eq 'ptrtoint ptr .* to i64' "$PROVIDER_IR"
+# Result<T, ScalarError> is a hosted concrete class. Each provider passes its
+# scalar at the exact LLVM width to the concrete Ok constructor, and the
+# consumer's concrete unwrap returns that width: no erased-word conversions.
+python3 - "$PROVIDER_IR" "$CONSUMER_IR" <<'PYIR'
+from pathlib import Path
+import re
+import sys
 
-grep -Eq 'bitcast i64 .* to double' "$CONSUMER_IR"
-grep -Eq 'trunc i64 .* to i32' "$CONSUMER_IR"
-grep -Eq 'bitcast i32 .* to float' "$CONSUMER_IR"
-if grep -Eq 'bitcast i64 .* to float' "$PROVIDER_IR" "$CONSUMER_IR"; then
-    echo "FAIL: Float32 Result payload used a width-invalid bitcast" >&2
-    exit 1
-fi
-if grep -Eq 'call i64 @Ok\(i(8|16|32) ' "$PROVIDER_IR"; then
-    echo "FAIL: fixed-width Result constructor emitted a mismatched call" >&2
-    exit 1
-fi
+provider = Path(sys.argv[1]).read_text()
+consumer = Path(sys.argv[2]).read_text()
+
+def decoded(ir):
+    names = {}
+    for prefix, digits in set(re.findall(r'@"?(__seen_module_([0-9a-f]+)_)', ir)):
+        try:
+            names[prefix] = bytes.fromhex(digits).decode()
+        except ValueError:
+            pass
+    return names
+
+def body_of(ir, name):
+    found = re.findall(r'^define[^\n]*@' + re.escape(name) + r'\([^\n]*\{\n(.*?)^}',
+                       ir, re.M | re.S)
+    assert len(found) == 1, "missing or duplicate definition: " + name
+    return found[0]
+
+error = "seenlang.tests.fixtures.fel-1550.scalar_provider::ScalarError"
+widths = {"Float": "double", "Float32": "float", "Int32": "i32", "UInt32": "i32",
+          "Int16": "i16", "UInt16": "i16", "Int8": "i8", "UInt8": "i8", "Bool": "i1"}
+provider_names = decoded(provider)
+for seen_type, llvm in widths.items():
+    body = body_of(provider, "make" + seen_type)
+    wanted = "hosted/callback/seen_std.src.core.result::Ok<" + seen_type + "," + error + ">"
+    constructors = [p for p, ident in provider_names.items() if ident == wanted]
+    assert constructors, "no concrete Ok constructor for " + seen_type
+    assert any(re.search(r'call i64 @' + re.escape(c) + r'\(' + llvm + r' %', body)
+               for c in constructors), \
+        "make" + seen_type + " must pass its payload as " + llvm
+consumer_names = decoded(consumer)
+main = body_of(consumer, "main")
+for seen_type, llvm in widths.items():
+    wanted = "hosted/aggregate/seen_std.src.core.result::Result<" + seen_type + "," + error + ">"
+    classes = [p for p, ident in consumer_names.items() if ident == wanted]
+    assert classes, "no concrete Result class used for " + seen_type
+    assert any(re.search(r'call ' + llvm + r' @' + re.escape(c) + r'_unwrap\(', main)
+               for c in classes), \
+        "unwrap of Result<" + seen_type + "> must return " + llvm
+for ir in (provider, consumer):
+    assert not re.search(r'call i64 @Ok\(', ir), "erased Ok constructor call"
+    assert not re.search(r'call [^@\n]*@Result_(unwrap|unwrapErr|isErr|isOkay)\(', ir), \
+        "erased Result method call"
+    assert not re.search(r'bitcast i64 .* to float', ir), "width-invalid Float32 bitcast"
+print("PASS: concrete Result scalar payload widths")
+PYIR
 
 echo "PASS: FEL-1550 Result scalar payload ABI contract"

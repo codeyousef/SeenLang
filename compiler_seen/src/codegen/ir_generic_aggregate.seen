@@ -1,3 +1,4 @@
+import trace.{traceGen}
 import typechecker.ownership_rules.{ownershipOperationDecorator}
 import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryImpl}
 /// Concrete aggregate arguments cannot use the word-erased class ABI. This
@@ -815,6 +816,26 @@ fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
         }
         i = i + 1
     }
+    if reference.base == "Result" or reference.identityBase == "seen_std.src.core.result::Result" {
+        traceGen("typed Result demand miss: spelling=" + spelling + " module=" +
+            moduleName + " wanted=" + wanted)
+        i = 0
+        while i < g_genericAggregateDemands.length() {
+            let candidate = g_genericAggregateDemands[i]
+            if candidate.key.contains("Result<") and candidate.arguments.length() == 2 {
+                var closedText = "open"
+                if genericAggregateClosedTypeImpl(candidate.arguments[0], 0) and
+                    genericAggregateClosedTypeImpl(candidate.arguments[1], 0) {
+                    closedText = "closed"
+                }
+                let argumentIdentity = candidate.arguments[1].identityBase
+                traceGen("  candidate key=" + candidate.key + " " + closedText +
+                    " arg1.base=" + candidate.arguments[1].base + " arg1.identity=" +
+                    argumentIdentity)
+            }
+            i = i + 1
+        }
+    }
     return -1
 }
 
@@ -1032,7 +1053,14 @@ fun genericAggregateRuntimeTypeImpl(name: String) r: Bool {
 fun genericAggregateClosedTypeImpl(typeRef: TypeRef, depth: Int) r: Bool {
     if depth > 128 or not typeRef.valid { return false }
     if typeRef.identityBase.startsWith("generic:") { return false }
+    // A demand argument recorded by its canonical declaration identity (the
+    // identity is its spelling, identityBase empty) names a closed nominal
+    // type exactly like a resolved reference does.
+    let canonicalSpelling = typeRef.kind == "named" and typeRef.identityBase == "" and
+        typeRef.base.contains("::") and
+        g_genericAggregateRegistry.findCanonical(typeRef.base) >= 0
     if typeRef.kind == "named" and typeRef.identityBase == "" and
+        not canonicalSpelling and
         not semanticIsBuiltinType(typeRef.base) and
         semanticBuiltinGenericArity(typeRef.base) < 0 {
         var generated = false

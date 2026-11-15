@@ -266,7 +266,15 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         let inner = coerceOptionStoreValueCoreImpl(output, regBox,
             innerNullable, sourceSeenType, valueReg, valueKind, structNames)
         var present = "true"
-        if optionStoreValueIsNullCoreImpl(valueReg, valueKind) { present = "false" }
+        if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
+            present = "false"
+        } else if inner == valueReg and isTopLevelNullableTypeImpl(sourceSeenType) {
+            // An existing T? box becomes the inner word as is: the header is
+            // present exactly when that box holds a value.
+            present = getNextRegFn(regBox)
+            output.append("  " + present + " = call i1 @__seen_opt_has(i64 " +
+                valueReg + ")\n")
+        }
         return emitSourceOptionHeaderImpl(output, regBox, inner, present)
     }
     // FEL-3121: one representation rule for `T?`. A null literal stored into
