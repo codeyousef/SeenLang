@@ -991,9 +991,13 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             if slot >= 0 {
                 // A consuming call on a field of the slot moves that field
                 // out (rule O7), as passing it to an `own` argument does:
-                // the slot itself must then be owned.
-                let movesSlot = whole[0] == 1 or
-                    cwFieldMoveOfSlot(w, cwReceiverExpression(expression))
+                // the slot itself must then be owned. An explicit `free` of
+                // a field is not a move: it stays a drop the owner must
+                // make (E_DROP_NOT_OWNER on a borrowed receiver).
+                let explicitFree = expression.callee == "free" and
+                    callee.canonical == ""
+                let movesSlot = whole[0] == 1 or (not explicitFree and
+                    cwFieldMoveOfSlot(w, cwReceiverExpression(expression)))
                 if callee.canonical != "" and nativeMap == "" and
                     callee.declaredReceiver == "" {
                     cwEdge(w, slot, callee.canonical, -1, movesSlot,
@@ -3266,7 +3270,15 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                             onlyGlobals = false
                             var mapped = root.substring(second + 1, root.length())
                             if conventionResultOnlyReceiver(callee) { mapped = mapped.substring(0, firstEnd) }
-                            if mapped == "" { allBorrow = false }
+                            // No mapped input: the call passes no receiver
+                            // and no owned argument, so its proved global
+                            // roots are all it can lend (a written `borrow`
+                            // getter). It stays out of global-only, so the
+                            // forwarder remains a shared borrow.
+                            if mapped == "" and
+                                conventionGlobalResultRoots(callee) == "" {
+                                allBorrow = false
+                            }
                             var start = 0
                             var end = 0
                             while end <= mapped.length() {
