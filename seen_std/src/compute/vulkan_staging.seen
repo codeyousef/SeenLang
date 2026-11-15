@@ -53,16 +53,6 @@ class GpuVulkanStagingCore {
         this.closed = true
         return Ok<Bool, GpuError>(true)
     }
-    /// Copies the staging bytes of slot `buffer` to `destination`.
-    fun upload<T>(buffer: Int, destination: GpuBuffer<T>, offset: UInt64, bytes: UInt64,
-        operation: OperationContext) r: Result<UInt64, GpuError> {
-        return gpuVkCopy(this.queue, this.buffers[buffer], 0 as UInt64, destination, offset, bytes, operation)
-    }
-    /// Copies `source` bytes into the staging bytes of slot `buffer`.
-    fun download<T>(buffer: Int, source: GpuBuffer<T>, offset: UInt64, bytes: UInt64,
-        operation: OperationContext) r: Result<UInt64, GpuError> {
-        return gpuVkCopy(this.queue, source, offset, this.buffers[buffer], 0 as UInt64, bytes, operation)
-    }
     /// Consumes a closed core and everything it owns.
     fun release() r: Void {
         let a = this.queue.release(); a.releaseContainer()
@@ -141,6 +131,16 @@ class GpuVulkanStagingRing {
     }
 }
 
+/// Copies the staging bytes of slot `buffer` to `destination`.
+fun gpuVkStagingCopyOut<T>(core: GpuVulkanStagingCore, buffer: Int, destination: GpuBuffer<T>,
+    offset: UInt64, bytes: UInt64, operation: OperationContext) r: Result<UInt64, GpuError> {
+    return gpuVkCopy(core.queue, core.buffers[buffer], 0 as UInt64, destination, offset, bytes, operation)
+}
+/// Copies `source` bytes into the staging bytes of slot `buffer`.
+fun gpuVkStagingCopyIn<T>(core: GpuVulkanStagingCore, buffer: Int, source: GpuBuffer<T>,
+    offset: UInt64, bytes: UInt64, operation: OperationContext) r: Result<UInt64, GpuError> {
+    return gpuVkCopy(core.queue, source, offset, core.buffers[buffer], 0 as UInt64, bytes, operation)
+}
 fun gpuVkStagingSpanValid(data: *const UInt8, bytes: UInt64) r: Bool {
     return not ptr_is_null(data) and bytes > (0 as UInt64) and
         bytes <= (9223372036854775807 as UInt64) and
@@ -253,7 +253,7 @@ fun gpuVkStagingUpload<T>(ticket: GpuVulkanStagingTicket, borrow destination: Gp
         ticket.core.queue.lastSubmitted != ticket.core.metadata.core.lastSubmitted {
         return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.upload", "upload requires initialized, unsubmitted staging bytes"))
     }
-    let copied = ticket.core.upload(ticket.buffer, destination, offset, ticket.bytes, operation)
+    let copied = gpuVkStagingCopyOut(ticket.core, ticket.buffer, destination, offset, ticket.bytes, operation)
     return gpuVkStagingRecord(ticket, copied, 1)
 }
 fun gpuVkStagingDownload<T>(ticket: GpuVulkanStagingTicket, borrow source: GpuBuffer<T>,
@@ -261,6 +261,6 @@ fun gpuVkStagingDownload<T>(ticket: GpuVulkanStagingTicket, borrow source: GpuBu
     if not ticket.reserved() or ticket.core.queue.lastSubmitted != ticket.core.metadata.core.lastSubmitted {
         return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.staging.download", "download requires an unsubmitted staging ticket"))
     }
-    let copied = ticket.core.download(ticket.buffer, source, offset, ticket.bytes, operation)
+    let copied = gpuVkStagingCopyIn(ticket.core, ticket.buffer, source, offset, ticket.bytes, operation)
     return gpuVkStagingRecord(ticket, copied, 2)
 }
