@@ -1,0 +1,57 @@
+// EXPECT-OUTPUT: guest=0 guestDrops=1 found=5 foundDrops=0 left=2
+// F6: `??` may mix a found value (a borrow of the map's entry) with a fresh
+// default (an owner). The binding owns its value only on the default path,
+// through a drop flag: the default is freed exactly once at scope exit, and
+// a found entry is never freed by the caller.
+var drops = 0
+
+class User {
+    var name: String
+    var visits: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Users {
+    var ids: Array<Int>
+    var entries: Array<User>
+
+    fun get(borrow this, id: Int) r: borrow User? {
+        var i = 0
+        while i < this.ids.length() {
+            if this.ids[i] == id {
+                return this.entries[i]
+            }
+            i = i + 1
+        }
+        return null
+    }
+
+    fun add(ref this, id: Int, own user: User) r: Void {
+        this.ids.push(id)
+        this.entries.push(user)
+    }
+}
+
+fun makeUsers() r: Users {
+    let users = Users{ids: Array<Int>(), entries: Array<User>()}
+    users.add(1, User{name: "ann", visits: 3})
+    users.add(2, User{name: "bob", visits: 5})
+    return users
+}
+
+fun visitsOf(users: Users, id: Int) r: Int {
+    let user = users.get(id) ?? User{name: "guest", visits: 0}
+    return user.visits
+}
+
+fun main() r: Int {
+    let users = makeUsers()
+    let before = drops
+    let guest = visitsOf(users, 7)
+    let guestDrops = drops - before
+    let found = visitsOf(users, 2)
+    let foundDrops = drops - before - guestDrops
+    let left = users.entries.length()
+    println("guest={guest} guestDrops={guestDrops} found={found} foundDrops={foundDrops} left={left}")
+    return 0
+}

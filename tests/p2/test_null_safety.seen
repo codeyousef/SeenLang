@@ -98,7 +98,9 @@ fun main() r: Int {
         println("FAIL: safe access on null")
         failures = failures + 1
     }
-    let fallback = absent ?: fresh
+    // `?:` takes ownership of both sides, so it gets its own values.
+    let missing = maybeLeaf(weights[1])
+    let fallback = missing ?: Leaf{ weight: 4, label: "fallback" }
     if fallback.weight != 4 {
         println("FAIL: elvis fallback")
         failures = failures + 1
@@ -117,9 +119,11 @@ fun main() r: Int {
         failures = failures + 1
     }
 
-    // A null field is observable without being dereferenced.
+    // A null field is observable without being dereferenced. Each holder
+    // owns its own leaves: storing one object in two owners is rejected.
     let partial = Holder{ primary: fresh, spare: null }
-    let full = Holder{ primary: fresh, spare: present }
+    let full = Holder{ primary: Leaf{ weight: 4, label: "full" },
+        spare: maybeLeaf(weights[0]) }
     if partial.spareWeight() != -1 or full.spareWeight() != 21 {
         println("FAIL: guarded field")
         failures = failures + 1

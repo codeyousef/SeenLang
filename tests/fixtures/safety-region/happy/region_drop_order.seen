@@ -1,0 +1,47 @@
+// R5: types with a user drop may be created region-bound. Each destructor
+// runs exactly once at region exit, in reverse creation order, and before the
+// region's memory is released.
+var order = Array<Int>()
+var drops = 0
+
+class First {
+    var tag: Int
+    fun drop() r: Void {
+        order.push(this.tag)
+        drops = drops + 1
+    }
+}
+
+class Second {
+    var tag: Int
+    fun drop() r: Void {
+        order.push(this.tag)
+        drops = drops + 1
+    }
+}
+
+fun round() r: Void {
+    region scratch {
+        let a = First{tag: 1}
+        let b = Second{tag: 2}
+        let c = First{tag: 3}
+        if a.tag + b.tag + c.tag != 6 { abort("region values changed") }
+        if drops != 0 { abort("a destructor ran before region exit") }
+    }
+}
+
+fun main() r: Int {
+    var round_index = 0
+    while round_index < 50 {
+        while order.length() > 0 { order.pop() }
+        drops = 0
+        round()
+        if drops != 3 { abort("each destructor must run exactly once") }
+        if order[0] != 3 or order[1] != 2 or order[2] != 1 {
+            abort("destructors must run in reverse creation order")
+        }
+        round_index = round_index + 1
+    }
+    println("PASS: region destructors run once in reverse creation order")
+    return 0
+}

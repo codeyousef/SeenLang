@@ -40,7 +40,9 @@ if [ -n "$COMPILER" ]; then
     [ -x "$COMPILER" ] || fail "compiler is not executable: $COMPILER"
     for fixture in use_after_move conditional_move c_resource_use_after_move; do
         log="$ROOT_DIR/.seen/p0-own-001-$fixture.log"
-        if "$COMPILER" check "$FIXTURES/invalid/$fixture.seen" >"$log" 2>&1; then
+        # Every rule on: each fixture's callee really consumes its argument.
+        if env -u SEEN_INTERNAL_UNMIGRATED_TESTS "$COMPILER" check \
+            "$FIXTURES/invalid/$fixture.seen" >"$log" 2>&1; then
             fail "$fixture was accepted"
         fi
     done

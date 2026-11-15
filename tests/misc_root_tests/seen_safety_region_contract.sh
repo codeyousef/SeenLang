@@ -45,7 +45,7 @@ for symbol in seen_region_scope_enter seen_region_scope_exit \
 done
 for fixture in escape_return escape_assign_outer_binding \
     escape_assign_outer_field escape_push_outer_collection escape_global \
-    escape_closure escape_thread outer_mutation_push drop_type_user_drop \
+    escape_closure escape_thread outer_mutation_push drop_type_nested_outside \
     drop_type_c_resource; do
     [ -f "$FIXTURES/invalid/$fixture.seen" ] ||
         fail "missing negative fixture $fixture"
@@ -149,6 +149,12 @@ run_positive region_lifetime_ok "$ROOT_DIR/tests/test_region_lifetime_ok.seen" \
     'Region lifetime OK test passed' 0
 run_positive accepted_patterns "$FIXTURES/happy/accepted_patterns.seen" \
     'PASS: region checker accepts Copy results, promote and borrows' 0
+# R5: user destructors run once at region exit, in reverse creation order,
+# before the region's memory is released.
+run_positive region_drop_order "$FIXTURES/happy/region_drop_order.seen" \
+    'PASS: region destructors run once in reverse creation order' 0
+run_positive region_drop_reads_peer "$FIXTURES/happy/region_drop_reads_peer.seen" \
+    'PASS: a region destructor reads another region object' 0
 # outside { } needs the parser of the safety-syntax work item.
 if grep -Fq '"Outside"' "$SOURCES/parser/real_parser.seen"; then
     run_positive outside_block "$FIXTURES/happy/outside_block.seen" \
@@ -181,6 +187,23 @@ for test in test_region_baseline test_region_cycle test_region_early_exit \
         { tail -n 60 "$asan_log" >&2; fail "$test failed under ASan"; }
     grep -q '^PASS: ' "$asan_log" ||
         { tail -n 40 "$asan_log" >&2; fail "$test printed no PASS under ASan"; }
+done
+
+# Region destructors under ASan: each runs exactly once and before any region
+# memory is released.
+for fixture in region_drop_order region_drop_reads_peer; do
+    asan_log="$WORK_DIR/$fixture-asan.log"
+    run_compiler compile "$FIXTURES/happy/$fixture.seen" "$WORK_DIR/$fixture-asan" \
+        --fast --sanitize=address --no-cache --target-cpu=x86-64 --jobs 1 \
+        --opt-jobs 1 >"$asan_log" 2>&1 ||
+        { sed -n '1,60p' "$asan_log" >&2; fail "$fixture did not compile with ASan"; }
+    timeout --foreground --kill-after=5s 300s \
+        bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+            --compile-log "$asan_log" -- "$WORK_DIR/$fixture-asan" \
+            >>"$asan_log" 2>&1 ||
+        { tail -n 60 "$asan_log" >&2; fail "$fixture failed under ASan"; }
+    grep -q '^PASS: ' "$asan_log" ||
+        { tail -n 40 "$asan_log" >&2; fail "$fixture printed no PASS under ASan"; }
 done
 
 # The same binary source compiled as an unmigrated module keeps the old

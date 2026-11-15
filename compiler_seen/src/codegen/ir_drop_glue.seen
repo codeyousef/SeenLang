@@ -87,6 +87,8 @@ fun dropBorrowedCountSlot(slot: String) r: Bool {
 }
 
 var g_dropOwnerNames: Array<String> = Array<String>()
+// 1 for an owner that is an owned parameter of the function being lowered.
+var g_dropOwnerParameters: Array<Int> = Array<Int>()
 var g_dropOwnerRegs: Array<String> = Array<String>()
 var g_dropOwnerTypes: Array<String> = Array<String>()
 var g_dropOwnerIndexes: Array<Int> = Array<Int>()
@@ -3979,7 +3981,25 @@ fun dropRegisterOwner(name: String, slotReg: String, typeName: String,
         g_dropOwnerTypes.push(typeName)
         g_dropOwnerIndexes.push(activeIndex)
     }
+    while g_dropOwnerParameters.length() <= g_dropOwnerCount {
+        g_dropOwnerParameters.push(0)
+    }
+    g_dropOwnerParameters[g_dropOwnerCount] = 0
     g_dropOwnerCount = g_dropOwnerCount + 1
+}
+
+// Mark the owner just registered as an owned parameter: like an owned
+// receiver, the function may move its fields out one at a time.
+fun dropMarkLastOwnerParameter() r: Void {
+    if g_dropOwnerCount <= 0 or g_dropOwnerCount > g_dropOwnerParameters.length() { return }
+    g_dropOwnerParameters[g_dropOwnerCount - 1] = 1
+}
+
+fun dropOwnerIsParameter(entry: Int) r: Bool {
+    if entry < 0 or entry >= g_dropOwnerCount or entry >= g_dropOwnerParameters.length() {
+        return false
+    }
+    return g_dropOwnerParameters[entry] == 1
 }
 
 // Entry of the owner bound at this active index under this name, or -1.

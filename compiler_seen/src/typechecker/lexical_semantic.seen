@@ -41,7 +41,7 @@ import typechecker.safety_mode.{moduleOnUnmigratedList, safetyUnmigratedTestSwit
 import env.env.{getOrDefault}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
 import typechecker.ownership_rules.{callerViewConventionFor,
-    conventionTransfersOwnership, conventionTableWord}
+    conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression}
 import typechecker.ownership_checker.{checkOwnershipModule}
@@ -2928,17 +2928,6 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
         }
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
-    var callerUnmigrated = moduleOnUnmigratedList(moduleName)
-    // The old-style test switch marks every module unmigrated. A standard
-    // library or compiler module off the list is written for the 0.23
-    // conventions (an unannotated parameter is a borrow), so its own calls
-    // keep that meaning rather than the older consume-by-default rule, as
-    // its smart casts do.
-    if callerUnmigrated and safetyUnmigratedTestSwitchOn() and
-        (moduleName.startsWith("seen_std.") or moduleName.startsWith("seen_compiler.")) and
-        not safetyUnmigratedListContains(moduleName) {
-        callerUnmigrated = false
-    }
     var calleeCanonical = ""
     if ownership == "" {
         let calleeIndex = result.registry.lookupCallableIndex(moduleName,
@@ -2946,26 +2935,14 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
         if calleeIndex >= 0 and
             calleeIndex < result.registry.canonicalNames.length() {
             calleeCanonical = result.registry.canonicalNames[calleeIndex]
-            // The callee's own convention decides for every caller when it
-            // is known: an inferred word, or a foreign prototype, whose
-            // unannotated parameters are borrows (a C function cannot take
-            // ownership of a Seen value unless the prototype says `own`).
-            // Otherwise a caller on the temporary unmigrated list keeps the
-            // older consume-by-default rule.
-            var detail = ""
-            if calleeIndex < result.registry.declarationDetails.length() {
-                detail = result.registry.declarationDetails[calleeIndex]
-            }
-            if conventionTableWord(calleeCanonical, argumentIndex) != "" or
-                detail == "#extern" or detail == "#safe_extern" {
-                callerUnmigrated = false
-            }
         }
     }
     if owned { releaseJsonText(callee) }
-    // Written word, else inferred, else borrow, for every callee.
+    // One rule for every caller, migrated or not: the written word, else the
+    // callee's inferred word, else borrow (an unannotated parameter of a
+    // callee without a summary is trusted as a borrow, the kernel rule).
     return conventionTransfersOwnership(callerViewConventionFor(
-        calleeCanonical, argumentIndex, ownership, callerUnmigrated))
+        calleeCanonical, argumentIndex, ownership, false))
 }
 
 fun semanticSimdShuffleIndexValid(expression: ParserExpressionNode, lanes: Int) r: Bool {
