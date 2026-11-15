@@ -1,4 +1,5 @@
 import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, optionStoreInnerTypeCoreImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
@@ -113,8 +114,22 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
     if mutatorPlan.action == 2 {
         let argExpr = expr.arguments[0]
         prepareModuleFunctionValueExpressionImpl(argExpr, moduleNativeArrayElementImpl(receiverType))
-        let argReg = lowerOwningExpression(ctx, argExpr)
-        let argType = inferLoweredExpressionType(ctx, argExpr)
+        var argReg = lowerOwningExpression(ctx, argExpr)
+        var argType = inferLoweredExpressionType(ctx, argExpr)
+        // An Array<T?> element is an Option box, exactly like a `T?` local:
+        // pushing a T (or null) stores a box, never the raw payload word,
+        // so element cleanup releases boxes rather than payload values.
+        let elementType = moduleNativeArrayElementImpl(receiverType)
+        if elementType != "" and optionStoreInnerTypeCoreImpl(elementType) != "" and
+            argType != elementType {
+            let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                getFeatureRegBoxImpl(), elementType, argType, argReg,
+                argExpr.kind, getGlobalStructNamesImpl())
+            if boxedReg != argReg {
+                argReg = boxedReg
+                argType = elementType
+            }
+        }
         let pushResult = generateArrayPushMutatorMethodCallState(output,
             getFeatureBlockBoxImpl(), receiverReg, receiverType,
             expr.literalValue, receiverIsArray, argReg, argType,

@@ -239,9 +239,16 @@ class AtomicInt {
 
 // AtomicInt remains a unique owner. SharedAtomicInt explicitly retains one
 // bound native state count; every clone reaches the same actual AtomicInt.
-// Null once final cleanup has moved the atomic out.
-class SharedAtomicIntState { var value: AtomicInt? }
-extern "C" fun seen_executor_sync_adopt(own state: SharedAtomicIntState,
+// value is null once final cleanup has moved the atomic out. address is the
+// state's registry payload address, recorded at adoption so the owning
+// cleanup callback can name it without casting the state it owns.
+class SharedAtomicIntState {
+    var value: AtomicInt?
+    var address: Int
+}
+// The registry ABI takes addresses; adopt takes ownership of the state at
+// payload.
+extern "C" fun seen_executor_sync_adopt(payload: Int,
     cleanup: Int, kind: Int32, coreToken: UInt64, coreWrapper: Int,
     coreAddress: Int, wrapper: Int, token: *UInt64) r: Int32
 extern "C" fun seen_executor_sync_clone(bound: UInt64, wrapper: Int,
@@ -249,8 +256,8 @@ extern "C" fun seen_executor_sync_clone(bound: UInt64, wrapper: Int,
 extern "C" fun seen_executor_sync_release(wrapper: Int, kind: Int32) r: Int32
 extern "C" fun seen_executor_sync_is_live(wrapper: Int, kind: Int32) r: Int32
 extern "C" fun seen_executor_sync_finish_cleanup(payload: Int) r: Int32
-extern "C" fun seen_executor_sync_atomic_view(token: UInt64,
-    root: SharedAtomicInt, address: Int) r: borrow SharedAtomicIntState
+extern "C" fun seen_executor_sync_atomic_view(token: UInt64, wrapper: Int,
+    payload: Int) r: Int
 extern "C" fun seen_region_route_target() r: Int64
 extern "C" fun seen_region_outside_end(token: Int64) r: Void
 
@@ -267,9 +274,14 @@ class SharedAtomicInt {
             seen_region_outside_end(route)
             return Err<SharedAtomicInt, SyncError>(created.intoErr())
         }
-        let state = SharedAtomicIntState{value: created.intoOk()}
-        let wrapper = SharedAtomicInt{token: 0 as UInt64, payloadAddress: state as Int}
-        let status = seen_executor_sync_adopt(state, sharedAtomicIntDispose,
+        // The cast hands the state to the registry; from here on only the
+        // registry and the cleanup callback own it.
+        let payload = SharedAtomicIntState{value: created.intoOk(), address: 0} as Int
+        let adopted = payload as SharedAtomicIntState
+        adopted.address = payload
+        let wrapper = SharedAtomicInt{token: 0 as UInt64, payloadAddress: payload}
+        let cleanup: (own SharedAtomicIntState) -> Void = sharedAtomicIntDispose
+        let status = seen_executor_sync_adopt(payload, cleanup as Int,
             5 as Int32, 0 as UInt64, 0, 0, wrapper as Int, &wrapper.token)
         seen_region_outside_end(route)
         if status != SYNC_NATIVE_OK {
@@ -292,46 +304,51 @@ class SharedAtomicInt {
         return Ok<SharedAtomicInt, SyncError>(wrapper)
     } }
 
+    // A view of registry-owned state; callers bind it with a cast of the
+    // checked address, which borrows and never drops the state.
     @unsafe
-    fun state() r: SharedAtomicIntState {
-        let token = this.token
-        let address = this.payloadAddress
-        return seen_executor_sync_atomic_view(token, this, address)
+    fun stateAddress() r: Int {
+        return seen_executor_sync_atomic_view(this.token, this as Int, this.payloadAddress)
     }
 
     fun load(order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.load", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().load(order)
     } }
     fun store(value: Int64, order: MemoryOrder) r: Result<Bool, SyncError> { unsafe {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<Bool, SyncError>(syncFailure("sync.invalid", "atomic.store", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().store(value, order)
     } }
     fun exchange(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.exchange", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().exchange(value, order)
     } }
     fun fetchAdd(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.fetch_add", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().fetchAdd(value, order)
     } }
     fun fetchSub(value: Int64, order: MemoryOrder) r: Result<Int64, SyncError> { unsafe {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<Int64, SyncError>(syncFailure("sync.invalid", "atomic.fetch_sub", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().fetchSub(value, order)
     } }
     fun compareExchange(expected: Int64, desired: Int64,
@@ -340,7 +357,8 @@ class SharedAtomicInt {
         if seen_executor_sync_is_live(this as Int, 5 as Int32) != (1 as Int32) {
             return Err<AtomicCompareExchange, SyncError>(syncFailure("sync.invalid", "atomic.compare_exchange", "shared owner is closed", false, 0 as UInt64))
         }
-        let state = this.state()
+        let address = this.stateAddress()
+        let state = address as SharedAtomicIntState
         return state.value.unwrap().compareExchange(expected, desired, successOrder, failureOrder)
     } }
 
@@ -361,14 +379,15 @@ class SharedAtomicInt {
     } }
 }
 
+// The registry calls this once, with the state, when the last binding is
+// released; ownership of the state comes back here.
 @unsafe
-fun sharedAtomicIntDispose(address: Int) r: Void {
-    let state = address as SharedAtomicIntState
+fun sharedAtomicIntDispose(state: SharedAtomicIntState) r: Void {
     let value = take(state.value).intoSome()
     let closed = value.close()
     if closed.isErr() { closed.intoErr().free(); abort("shared atomic final close failed") }
     closed.releaseContainer(); value.free()
-    if seen_executor_sync_finish_cleanup(address) != SYNC_NATIVE_OK { abort("shared atomic cleanup lost its native authority") }
+    if seen_executor_sync_finish_cleanup(state.address) != SYNC_NATIVE_OK { abort("shared atomic cleanup lost its native authority") }
     state.free()
 }
 

@@ -1,7 +1,7 @@
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.ownership_rules.{functionValueConventionFits, ownershipTypeIsCopy, ownershipValueNeedsCount}
-import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueParameterTrustedImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
 import codegen.ir_codegen_feature_state.{reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureReprCClassNamesImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
@@ -297,7 +297,7 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
     let count = actual.arguments.length() - 1
     var i = 0
     while i < count {
-        let have = functionItemModeImpl(actual.arguments[i].ownership, false)
+        var have = functionItemModeImpl(actual.arguments[i].ownership, false)
         let want = functionItemModeImpl(wanted.arguments[i].ownership, false)
         actual.arguments[i].ownership = ""
         wanted.arguments[i].ownership = ""
@@ -307,6 +307,17 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
         }
         let copy = ownershipTypeIsCopy(g_moduleFunctionBindingRegistry,
             g_moduleFunctionOwner, type) == 1
+        // An unmigrated callee with no written or inferred word is trusted
+        // to follow the function type's convention, the same whether or not
+        // inference ran, when that convention keeps the parameter storage
+        // and needs no count conversion.
+        if have != want and moduleFunctionValueParameterTrustedImpl(name, i) and
+            functionItemParameterLlvmImpl(type, want) ==
+                functionItemParameterLlvmImpl(type, have) and
+            type != "String" and not ownershipValueNeedsCount(
+                g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, type, 0) {
+            have = want
+        }
         if not functionValueConventionFits(have, want, copy) {
             abort("error[E_FUNCTION_VALUE_ABI]: incompatible function item parameter convention")
         }

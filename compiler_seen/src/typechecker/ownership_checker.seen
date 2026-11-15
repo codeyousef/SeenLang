@@ -1,4 +1,5 @@
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
+import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
 import parser.real_parser.{closureHasBlock, getClosureBlock}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
@@ -1145,6 +1146,11 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
             localCalleeIndex(c.env, expression))
     }
     if kind == "Await" { return false }
+    if kind == "Cast" and expression.operands.length() > 0 and
+        ownershipCastIsHandleView(expression,
+            localTypeOfExpression(c.env, expression.operands[0])) {
+        return true
+    }
     if (kind == "Cast" or kind == "TryPropagate") and
         expression.operands.length() > 0 {
         return ownIsBorrowedValue(c, expression.operands[0])
@@ -2425,6 +2431,13 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     if ownershipCastReadsAddress(initializer) {
         ownRead(c, initializer.operands[0])
         return 0
+    }
+    if kind == "Cast" and initializer.operands.length() > 0 and
+        ownershipCastIsHandleView(initializer,
+            localTypeOfExpression(c.env, initializer.operands[0])) {
+        // A handle view of an address word borrows storage owned elsewhere.
+        ownRead(c, initializer)
+        return 2
     }
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         initializer.operands.length() > 0 {

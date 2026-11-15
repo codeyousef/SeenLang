@@ -53,7 +53,7 @@ import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlo
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
-import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments}
+import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
@@ -1796,6 +1796,21 @@ fun dropPrepareLetSlotState(output: StringBuilder, stmt: StatementNode,
     emitDropZeroSlot(output, kind, slotReg, varType)
 }
 
+// `var x = e` (and a UI state binding) consumes its initializer; `let`
+// binds by the ordinary initializer shape. Matches the ownership checker.
+fun dropStatementDeclaredWithVarState(stmt: StatementNode) r: Bool {
+    return stmt.kind == "Var" or stmt.kind == "UiState"
+}
+
+// A cast of an address word to a class handle is a view, never an owner,
+// for let, var, store and argument positions alike.
+fun dropCastIsHandleViewState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Cast" or expr.operands.length() == 0 { return false }
+    return ownershipCastIsHandleView(expr,
+        inferLoweredExpressionType(ctx, expr.operands[0]))
+}
+
 // This shape is queried only for a consuming var initializer. Casts keep
 // that convention; ordinary let classification remains unchanged.
 fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
@@ -1803,6 +1818,7 @@ fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
     varTypes: Array<String>, depth: Int) r: Int {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast result nesting limit") }
     if ownershipCastReadsAddress(expr) { return 0 }
+    if dropCastIsHandleViewState(ctx, expr) { return 0 }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         return dropOwningInitializerShapeState(ctx, expr.operands[0],
             varNames, varTypes, depth + 1)
@@ -1861,7 +1877,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     }
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
-    if stmt.declaredWithVar {
+    if dropStatementDeclaredWithVarState(stmt) {
         shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes, 0)
     }
     let kind = dropKindOfTypeState(varType)
@@ -2636,6 +2652,7 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     varTypes: Array<String>, depth: Int) r: Bool {
 
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast store nesting limit") }
+    if dropCastIsHandleViewState(ctx, valueExpr) { return false }
     if valueExpr.kind == "Cast" and valueExpr.operands.length() > 0 {
         return dropValueReplacesOwnerState(ctx, valueExpr.operands[0],
             varNames, varTypes, depth + 1)

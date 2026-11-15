@@ -4,8 +4,9 @@ import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl, resolveNarrowSlotWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl, resolveNarrowSlotWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
 import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -277,12 +278,34 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
             }
         }
     }
+    // `if let x = e` on a `T?` (an Option box handle): test the box and
+    // bind its payload as a T. The payload stays owned by the box; the
+    // binding only reads it.
+    var optionPayloadType: String = ""
+    if linkSubjectType == "" {
+        let optionSubjectType = inferLoweredExpressionType(ctx, stmt.condition)
+        if isBoxedOptionSeenTypeImpl(optionSubjectType) {
+            optionPayloadType = narrowPayloadTypeImpl(optionSubjectType)
+            if optionPayloadType == "" or mapTypeState(optionSubjectType) != "i64" {
+                abort("error[E_IF_LET_LAYOUT]: if let requires a resolved nullable subject")
+            }
+            if mapTypeState(optionPayloadType) != "i64" {
+                abort("error[E_IF_LET_LAYOUT]: if let on " + optionSubjectType +
+                    " needs a word-sized payload; compare with null and use the value instead")
+            }
+        }
+    }
     let condReg = lowerExpression(ctx, stmt.condition)
     var branchReg = condReg
     if linkSubjectType != "" {
         branchReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + branchReg + " = icmp ne i64 " + condReg +
             ", 0\n")
+    }
+    if optionPayloadType != "" {
+        branchReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + branchReg + " = call i1 @__seen_opt_has(i64 " +
+            condReg + ")\n")
     }
     coverSourceBranch(output, branchReg)
     let branching = emitFunctionBodyIfBranchingImpl(output,
@@ -297,6 +320,13 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
         boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
             varTypes, savedIfLetVarCount, stmt.variableName, condReg,
             linkSubjectType)
+    } else if optionPayloadType != "" {
+        let payloadReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + payloadReg + " = call i64 @__seen_opt_val(i64 " +
+            condReg + ")\n")
+        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
+            varTypes, savedIfLetVarCount, stmt.variableName, payloadReg,
+            optionPayloadType)
     } else {
         boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
             varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
