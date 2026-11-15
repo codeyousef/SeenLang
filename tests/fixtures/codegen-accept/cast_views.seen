@@ -1,0 +1,37 @@
+// A cast of an address word to a class handle is a view in every position;
+// `let x = owner.field` borrows the field.
+class ViewState { var count: Int }
+class Inner { var n: Int }
+class Outer { var inner: Inner }
+fun ident(x: Int) r: Int { return x }
+fun bumpCall(address: Int) r: Void { unsafe {
+    let v = ident(address) as ViewState
+    v.count = v.count + 1
+} }
+fun bumpLocal(address: Int) r: Void { unsafe {
+    let v = address as ViewState
+    v.count = v.count + 10
+} }
+fun bumpVar(address: Int) r: Void { unsafe {
+    var v = ident(address) as ViewState
+    v.count = v.count + 100
+} }
+fun readInner(o: Outer) r: Int {
+    let x = o.inner
+    return x.n
+}
+fun main() r: Int { unsafe {
+    let address = ViewState{count: 1} as Int
+    bumpCall(address)
+    bumpLocal(address)
+    bumpVar(address)
+    bumpCall(address)
+    let state = address as ViewState
+    if state.count != 113 { abort("a cast view was dropped or lost an update") }
+    let o = Outer{inner: Inner{n: 4}}
+    if readInner(o) != 4 { abort("let field read failed") }
+    let y = o.inner
+    if y.n != 4 or o.inner.n != 4 { abort("let field binding moved the field") }
+    println("PASS: casts to class handles are views and let fields borrow")
+    return 0
+} }
