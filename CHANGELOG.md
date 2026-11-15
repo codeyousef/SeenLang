@@ -851,6 +851,18 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Moving the payload out of a narrowed owned `T?` no longer frees the
+  payload twice (consuming method call) or leaks the box (passing it to an
+  owning parameter).
+- A call from one generic instance to another now reaches the concrete
+  instance instead of the template, so ownership agrees on both sides.
+- `File` error messages are owned strings, so freeing them no longer reads
+  past the allocation.
+- `None<T>()`, `take` and `replace` type-check for trait-object and pointer
+  payloads (`(dyn Job)?`), and a two-argument `replace` no longer resolves to
+  `String.replace`.
+- `let u = Upd(1, 2)` for a positional data struct no longer produces an
+  invalid module.
 - A failed `?` leaked the empty Result it propagated (96 bytes per failure)
   when automatic drop was off.
 - Strings returned by the runtime (`env.getOrDefault`, `getcwd`, `realpath`,
