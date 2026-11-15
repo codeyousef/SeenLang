@@ -48,17 +48,25 @@ fun unsafeIsRawPointerType(identity: String) r: Bool {
     return identity.startsWith("*")
 }
 
-// True when the cast's operand is the `null` literal (parsed as the variable
-// `null` in every keyword language).
-fun unsafeIsNullOperand(cast: ParserExpressionNode) r: Bool {
-    if cast.operands.length() != 1 { return false }
-    let operand = cast.operands[0]
-    if operand.kind == "Literal" { return operand.literalValue == "null" }
-    if operand.kind == "VarExpr" or operand.kind == "Variable" {
-        return operand.variableName == "null" or
-            (operand.variableName == "" and operand.literalValue == "null")
-    }
-    return false
+// True when a cast to a raw pointer takes the address of an object rather
+// than converting a null, integer or pointer value.
+fun unsafeCastTakesObjectAddress(c: UnsafeChecker,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.operands.length() == 0 { return false }
+    let source = expression.operands[0]
+    if (source.kind == "Literal" and source.literalValue == "null") or
+        ((source.kind == "Variable" or source.kind == "VarExpr") and
+            source.variableName == "null") { return false }
+    if source.kind == "Literal" and source.literalType == "Int" { return false }
+    let identity = localTypeOfExpression(c.env, source)
+    if unsafeIsRawPointerType(identity) { return false }
+    let base = localTypeBaseName(identity)
+    if base == "Int" or base == "Int8" or base == "UInt8" or
+        base == "Int16" or base == "UInt16" or base == "Int32" or
+        base == "UInt32" or base == "Int64" or base == "UInt64" or
+        base == "Null" { return false }
+    return true
 }
 
 fun unsafeReport(c: UnsafeChecker, operation: String, line: Int,
@@ -86,9 +94,11 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
     if c.depth > 0 { return }
     let kind = expression.kind
     if ownershipCastProducesRawAddress(expression) {
-        // `null as *T` names no address: it is the safe null pointer, as
-        // Rust's ptr::null(). Every other cast to a raw pointer stays unsafe.
-        if not unsafeIsNullOperand(expression) {
+        // Producing a pointer value is safe, as in Rust (`ptr::null()`,
+        // `addr as *const T`): `null`, integers and other pointers convert
+        // freely. Taking the address of an object hands out an untracked
+        // alias of a checked value, like `&x`, so it needs `unsafe`.
+        if unsafeCastTakesObjectAddress(c, expression) {
             unsafeReport(c, "a cast to a raw pointer", line, column)
         }
         return

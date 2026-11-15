@@ -40,7 +40,7 @@ import typechecker.safety_mode.{moduleOnUnmigratedList}
 import env.env.{getOrDefault}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
 import typechecker.ownership_rules.{callerViewConventionFor,
-    conventionTransfersOwnership}
+    conventionTransfersOwnership, conventionTableWord}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
@@ -2804,21 +2804,32 @@ fun semanticCallArgumentTransfersOwnership(result: LexicalSemanticResult,
         }
     }
     let ownership = result.registry.callParameterOwnership(moduleName, callee, argumentIndex)
-    let callerUnmigrated = moduleOnUnmigratedList(moduleName)
+    var callerUnmigrated = moduleOnUnmigratedList(moduleName)
     var calleeCanonical = ""
-    if not callerUnmigrated and ownership == "" {
-        // Only a checked caller reads inferred conventions.
+    if ownership == "" {
         let calleeIndex = result.registry.lookupCallableIndex(moduleName,
             callee)
         if calleeIndex >= 0 and
             calleeIndex < result.registry.canonicalNames.length() {
             calleeCanonical = result.registry.canonicalNames[calleeIndex]
+            // The callee's own convention decides for every caller when it
+            // is known: an inferred word, or a foreign prototype, whose
+            // unannotated parameters are borrows (a C function cannot take
+            // ownership of a Seen value unless the prototype says `own`).
+            // Otherwise a caller on the temporary unmigrated list keeps the
+            // older consume-by-default rule.
+            var detail = ""
+            if calleeIndex < result.registry.declarationDetails.length() {
+                detail = result.registry.declarationDetails[calleeIndex]
+            }
+            if conventionTableWord(calleeCanonical, argumentIndex) != "" or
+                detail == "#extern" or detail == "#safe_extern" {
+                callerUnmigrated = false
+            }
         }
     }
     if owned { releaseJsonText(callee) }
-    // Written word, else inferred, else borrow, for every callee. A caller
-    // on the temporary unmigrated list keeps the older consume-by-default
-    // rule.
+    // Written word, else inferred, else borrow, for every callee.
     return conventionTransfersOwnership(callerViewConventionFor(
         calleeCanonical, argumentIndex, ownership, callerUnmigrated))
 }

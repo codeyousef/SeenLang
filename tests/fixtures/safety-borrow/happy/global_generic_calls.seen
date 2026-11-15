@@ -1,0 +1,34 @@
+// EXPECT-OUTPUT: found=1 missing=0
+// A method call on a global whose callee only calls imported generic code
+// that touches no global (Option's Some/None constructors, a BTreeMap
+// insert) is accepted: a generic body's effects come from its own code plus
+// the destructors of the concrete types each call supplies.
+import collections.btree_map.{BTreeMap}
+
+class Counter {
+    var n: Int
+    var index: BTreeMap<String, Int>
+    fun find() r: Option<Int> {
+        if n > 0 { return Some(n) }
+        return None()
+    }
+    fun add(key: String, value: Int) r: Void {
+        index.insert(key, value)
+    }
+}
+
+var g: Counter = Counter{n: 1, index: BTreeMap<String, Int>.new()}
+
+fun findGlobal() r: Option<Int> { return g.find() }
+fun addGlobal(key: String, value: Int) r: Void { g.add(key, value) }
+
+fun main() r: Int {
+    addGlobal("x", 1)
+    let found = findGlobal()
+    var present = 0
+    if found.isSome() { present = 1 }
+    var missing = 1
+    if g.index.containsKey("x") { missing = 0 }
+    println("found={present} missing={missing}")
+    return 0
+}

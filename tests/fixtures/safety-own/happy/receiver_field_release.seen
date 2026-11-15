@@ -1,0 +1,55 @@
+// OUTPUT: released=3 drops=300 leaked=0
+// A method that owns its receiver may hand fields to consuming calls one at
+// a time and keep using the others, as a destructor may. The moved field's
+// slot is emptied, so freeing the receiver afterwards drops only the field
+// that is left: each part is dropped exactly once and nothing leaks.
+extern "C" fun seen_memory_used_bytes() r: Int
+var drops = 0
+var released = 0
+
+class Part {
+    var size: Int
+    fun drop() r: Void { drops = drops + 1 }
+    fun release() r: Void {
+        released = released + this.size
+        this.free()
+    }
+}
+
+class Session {
+    var first: Part
+    var second: Part
+    var third: Part
+    fun release() r: Void {
+        this.first.release()
+        this.second.release()
+        this.free()
+    }
+}
+
+fun usedBytes() r: Int {
+    var count = 0
+    unsafe { count = seen_memory_used_bytes() }
+    return count
+}
+
+fun round() r: Void {
+    let session = Session{first: Part{size: 1}, second: Part{size: 2},
+        third: Part{size: 4}}
+    session.release()
+}
+
+fun main() r: Int {
+    round()
+    let total = released
+    let before = usedBytes()
+    let dropsBefore = drops
+    var index = 0
+    while index < 100 {
+        round()
+        index = index + 1
+    }
+    let leaked = usedBytes() - before
+    println("released={total} drops={drops - dropsBefore} leaked={leaked}")
+    return 0
+}

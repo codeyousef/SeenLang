@@ -105,6 +105,8 @@ once, and let game code hold the class instead of the handle.
 | Raw pointer dereference | `*p` |
 | Address-of, which creates a raw pointer | `&x` |
 | Reading a class handle's address as an integer | `node as Int`, `this as UInt64` |
+| Casting an object to a raw pointer (its untracked address) | `node as *Int` |
+| Using a raw pointer as a class handle | `p as Node` |
 | Indexing or arithmetic on any raw pointer value | `p[i]`, `p + 1`, `this.data[i]`, `buffer()[0]` where the value has type `*T` or `ptr` |
 | Pointer intrinsics | `ptr_deref*`, `ptr_store*`, `ptr_add`, `ptr_alloc_i32/i16/i8` |
 | Reinterpreting bits | `transmute<T>(value)` |
@@ -147,10 +149,10 @@ Rust makes every access to a `static mut` unsafe; Seen gives each thread its
 own copy instead, so ordinary code never writes `unsafe` for a global.
 
 These stay safe, because they only inspect or produce a value: `ptr_is_null`,
-`sizeof`, `alignof`, `offsetof`, `str_to_cstr`, casts between integer types
-and between integers and pointer types, declaring an `extern` function,
-holding or passing a pointer value, and calls to the compiler's runtime
-intrinsics whose names start with `__` (their signatures come from the compiler, not from your declaration).
+`sizeof`, `alignof`, `offsetof`, `str_to_cstr`, `null as *T`, casts between
+integers and pointer types and between pointer types, declaring an `extern` function, holding or passing a pointer
+value, and calls to the compiler's runtime intrinsics whose names start with
+`__` (their signatures come from the compiler, not from your declaration).
 
 The line follows Rust 2024 (`unsafe extern` blocks with `safe fn` items).
 Two deliberate differences:

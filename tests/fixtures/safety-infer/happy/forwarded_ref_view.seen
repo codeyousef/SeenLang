@@ -1,0 +1,24 @@
+// EXPECT-OUTPUT: views: OK
+// RUN-SKIP: the foreign view needs a live executor registration
+// A method that hands `this` to a foreign view returning `ref` and returns
+// that view lends its receiver exclusively, so the receiver is inferred
+// `ref`; a caller that writes through the view is accepted.
+class State { var count: Int }
+extern "C" fun seen_executor_sync_atomic_view(token: UInt64, root: Holder,
+    address: Int) r: ref State
+@move
+class Holder {
+    var token: UInt64
+    var payloadAddress: Int
+    fun state() r: State { unsafe {
+        return seen_executor_sync_atomic_view(this.token, this, this.payloadAddress)
+    } }
+    fun bump() r: Void {
+        let s = this.state()
+        s.count = s.count + 1
+    }
+}
+fun main() r: Int {
+    println("views: OK")
+    return 0
+}
