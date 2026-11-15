@@ -747,7 +747,7 @@ SeenString __seen_attestation_measurement_json(SeenString report_json) {
         return seen_cstr_to_str("");
     }
 
-    return seen_str_copy(measurement_hex);
+    return seen_str_owned_cstr(measurement_hex, "TEE measurement");
 }
 
 int64_t __seen_verify_attestation_json(SeenString report_json, SeenString expected_measurement) {
