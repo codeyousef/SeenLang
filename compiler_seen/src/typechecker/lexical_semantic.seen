@@ -42,6 +42,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, conventionTableWord}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -2780,7 +2781,15 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult,
         return "Link<" + linkedIdentity + ">"
     }
     if expression.kind == "Call" and expression.callee != "" {
-        return result.registry.resolveTypeBase(moduleName, expression.callee)
+        let constructed = result.registry.resolveTypeBase(moduleName,
+            expression.callee)
+        if constructed != "" { return constructed }
+        return semanticCallResultIdentity(result, expression, bindings,
+            moduleName)
+    }
+    if expression.kind == "MethodCall" {
+        return semanticCallResultIdentity(result, expression, bindings,
+            moduleName)
     }
     if expression.literalType != "" and
         expression.literalType != "Unknown" {
@@ -2793,6 +2802,46 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult,
         }
     }
     return ""
+}
+
+// The function and class whose body the statements being checked belong
+// to, for typing calls that mention their generic parameters or `this`.
+var g_semanticTypingOwner: String = ""
+var g_semanticTypingClass: String = ""
+var g_semanticTypingModule: String = ""
+var g_semanticTypingEnv: Array<LocalTypeEnv> = Array<LocalTypeEnv>()
+
+// Type of a call of any form (free function, method, static, extern, or a
+// generic instantiation after substitution) from the callee's declared or
+// inferred result, typed by the local type engine over the visible
+// bindings. "" when the callee, or an argument its result depends on, is
+// unknown: callers never treat that as a known type.
+fun semanticCallResultIdentity(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+
+    if expression.kind != "Call" and expression.kind != "MethodCall" {
+        return ""
+    }
+    if g_semanticTypingEnv.length() == 0 or g_semanticTypingModule != moduleName {
+        while g_semanticTypingEnv.length() > 0 { g_semanticTypingEnv.pop() }
+        g_semanticTypingEnv.push(LocalTypeEnv.new(result.registry, moduleName, ""))
+        g_semanticTypingModule = moduleName
+    }
+    let env = g_semanticTypingEnv[0]
+    env.beginFunction(g_semanticTypingOwner, g_semanticTypingClass,
+        bindings.lookup("this"))
+    var i = 0
+    while i < bindings.names.length() {
+        let known = bindings.typeIdentities[i]
+        if known != "" and known != "Unknown" {
+            env.define(bindings.names[i], known)
+        }
+        i = i + 1
+    }
+    let typed = localTypeOfExpression(env, expression)
+    if typed == "Unknown" or typed.contains("Unknown") { return "" }
+    return typed
 }
 
 fun semanticBindingIsMoveOnly(result: LexicalSemanticResult,
@@ -3933,6 +3982,9 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
     bindings: ScopedBindings, moduleName: String, file: String,
     ownerType: String, genericOwner: String,
     genericNames: Array<String>) r: Void {
+
+    g_semanticTypingOwner = genericOwner
+    g_semanticTypingClass = ownerType
 
     var i = 0
     while i < block.statements.length() {
