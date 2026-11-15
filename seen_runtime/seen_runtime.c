@@ -6596,6 +6596,14 @@ void* __seen_nullable_unwrap(void* option) {
     return *(void**)(ptr + 8);
 }
 
+/* Frozen-seed ABI only: compiler objects built by bootstrap/stage1_frozen
+ * still call Option_unwrap_boxed for nullable class payloads. The current
+ * compiler never emits it (nullable extraction uses the reserved
+ * __seen_nullable_unwrap family). Delete with the next seed refresh. */
+int64_t Option_unwrap_boxed(void* option) {
+    return __seen_nullable_unwrap_boxed(option);
+}
+
 // Nullable String unwrap: String? (i64 pointer-or-null) -> String
 // Nullable strings are stored as i64 where:
 // - 0 means null
