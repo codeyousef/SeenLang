@@ -839,8 +839,12 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
     }
     if initializer.operands.length() != 2 { return false }
     let foundOwner = dropOwnerEntryOfExprState(initializer.operands[0], varNames)
-    let foundIsHeader = foundOwner >= 0 and
-        ownershipNullableHeaderPayload(dropOwnerType(foundOwner)) != ""
+    // A header binding or a header temporary yields only its borrowed
+    // payload here; its box is released by its own owner.
+    let foundIsHeader = (foundOwner >= 0 and
+        ownershipNullableHeaderPayload(dropOwnerType(foundOwner)) != "") or
+        dropOwnsNullableViewHeaderState(ctx, initializer.operands[0], varNames,
+            varTypes)
     if not foundIsHeader and dropInitializerShapeState(ctx,
         initializer.operands[0], varNames, varTypes) != 0 { return false }
     let fallbackShape = dropInitializerShapeState(ctx, initializer.operands[1],
@@ -870,28 +874,6 @@ fun dropTakeElvisOwnerRequestState() r: Bool {
 fun dropElvisMoveFallbackState(output: StringBuilder,
     fallback: ParserExpressionNode) r: Void {
     dropMoveOutOfExprState(output, fallback, g_dropElvisOwnerNames)
-}
-
-// The header descriptor of a `?:` found operand that is a temporary
-// nullable header (a call returning a fresh box around a borrowed payload),
-// or "". A named header binding keeps its box until its own scope exit.
-fun dropElvisHeaderTemporaryState(ctx: CodegenLoweringContext,
-    found: ParserExpressionNode, varNames: Array<String>,
-    varTypes: Array<String>) r: String {
-    if not dropGlueActive() { return "" }
-    if found.kind != "Call" and found.kind != "MethodCall" { return "" }
-    if not dropOwnsNullableViewHeaderState(ctx, found, varNames, varTypes) {
-        return ""
-    }
-    return dropNullableHeaderDescriptorState(ctx, found, varNames, varTypes)
-}
-
-// Release a temporary header's box through its glue (box only, the same
-// allocator and size class the header was allocated with).
-fun dropReleaseHeaderTemporaryState(output: StringBuilder, descriptor: String,
-    boxReg: String) r: Void {
-    dropEnsureGlueState(descriptor)
-    emitDropHandle(output, descriptor, boxReg)
 }
 
 fun dropNoteElvisOwnerRegState(reg: String) r: Void {
