@@ -1766,6 +1766,17 @@ fun normalizeProgramModuleAliases(program: ProgramNode) r: Void {
     aliases.free()
 }
 
+// Keyword language a module's source is written in. The standard library
+// and the compiler are written in English; only the program's own modules
+// use the language selected with --language.
+fun moduleSourceLanguage(path: String, lang: String) r: String {
+    if path.contains("seen_std/src/") or path.contains("compiler_seen/src/") or
+        path.contains("/lib/seen/std/") {
+        return "en"
+    }
+    return lang
+}
+
 // Helper to parse a module and return its program
 fun parseModule(path: String, lang: String) r: FrontendResult {
     if not exists(path) {
@@ -1782,7 +1793,8 @@ fun parseModule(path: String, lang: String) r: FrontendResult {
         return frontend
     }
     let source = readText(path)
-    let frontend = runFrontendCompat(source, path, lang)
+    let frontend = runFrontendCompat(source, path,
+        moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
     }
@@ -1867,7 +1879,8 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
         return frontend
     }
     let source = readText(path)
-    let frontend = runFrontendDeclarationsCompat(source, path, lang)
+    let frontend = runFrontendDeclarationsCompat(source, path,
+        moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
     }

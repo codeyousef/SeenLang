@@ -1982,6 +1982,17 @@ fun localReceiverType(env: LocalTypeEnv, expression: ParserExpressionNode)
 // Declaration index of the function, method or constructed type a call
 // names, or -1. For a MethodCall the receiver identity is returned through
 // localReceiverType by the caller; this helper repeats that resolution.
+// A user function named like a prelude constructor (Some, Ok, ...),
+// declared in or imported into this module, shadows the prelude.
+fun localCalleeShadowsPrelude(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Bool {
+    let index = localCalleeIndex(env, expression)
+    if index < 0 { return false }
+    let canonical = env.registry.canonicalNames[index]
+    return not canonical.contains("seen_std.src.core.option::") and
+        not canonical.contains("seen_std.src.core.result::")
+}
+
 fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     r: Int {
 
@@ -2091,7 +2102,8 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             name == "__seen_link_live_count" or
             name == "__seen_link_retired_count" or
             name == "__seen_link_reclaimed_bytes" { return "Int" }
-        if name == "Some" and expression.arguments.length() == 1 {
+        if name == "Some" and expression.arguments.length() == 1 and
+            not localCalleeShadowsPrelude(env, expression) {
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
             return "Option<" + payload + ">"
@@ -2182,6 +2194,12 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     let nullablePayload = ownershipConsumingNullablePayload(registry,
         env.moduleName, receiverIdentity, methodName)
     if nullablePayload != "" { return nullablePayload }
+    // A nullable link's wrapper methods (unwrap, isSome, ...) belong to the
+    // wrapper and yield or test the Link; only other methods auto-dereference.
+    if localTypeIsNullable(receiverIdentity) and
+        localIsNullableWrapperMethod(methodName) {
+        return localBuiltinMethodType(env, receiverIdentity, methodName)
+    }
     let linkTarget = localLinkDeref(receiverIdentity)
     if linkTarget != receiverIdentity {
         if methodName == "isAlive" { return "Bool" }
@@ -2192,15 +2210,6 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
                 localStripNullable(linkTarget), expression)
         }
         return ""
-    }
-    if localTypeIsNullable(receiverIdentity) {
-        if methodName == "unwrap" or methodName == "expect" or
-            methodName == "unwrapOr" or methodName == "getOrElse" or
-            methodName == "isSome" or methodName == "isNone" or
-            methodName == "isNull" {
-
-            return localBuiltinMethodType(env, receiverIdentity, methodName)
-        }
     }
     let receiver = localMethodReceiverIdentity(env, receiverIdentity)
     let base = localTypeBaseName(receiver)
@@ -2234,6 +2243,14 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         }
     }
     return localBuiltinMethodType(env, receiver, methodName)
+}
+
+// Methods of a nullable value itself rather than of its payload.
+fun localIsNullableWrapperMethod(methodName: String) r: Bool {
+    return methodName == "unwrap" or methodName == "expect" or
+        methodName == "unwrapOr" or methodName == "getOrElse" or
+        methodName == "isSome" or methodName == "isNone" or
+        methodName == "isNull"
 }
 
 // ---- When patterns ----

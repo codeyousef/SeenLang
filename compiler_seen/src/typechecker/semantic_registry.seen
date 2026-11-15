@@ -215,6 +215,39 @@ fun semanticIsInferredLinkable(ownerCanonical: String) r: Bool {
     return false
 }
 
+// Why `identity` can never be a link target, or "" when it can. A link names
+// a heap object of a class. Values with no heap identity are never link
+// targets, whatever marks or inference say: linkability (written @linkable or
+// inferred, E7) only routes a class's allocation through the link allocator.
+fun semanticLinkTargetObstacleIn(registry: SemanticDeclarationRegistry,
+    identity: String) r: String {
+
+    let index = registry.findCanonical(identity)
+    if index < 0 {
+        return "it is a builtin value type with no heap identity"
+    }
+    let kind = registry.kinds[index]
+    if kind == "Enum" { return "it is an enum, a value with no heap identity" }
+    if kind == "Trait" {
+        return "it is a trait; link to a class that implements it"
+    }
+    if registry.hasDecorator(identity, "data") or
+        registry.hasDecorator(identity, "struct") or
+        registry.hasDecorator(identity, "repr") or
+        registry.hasDecorator(identity, "trivially_copyable") {
+        return "it is a value class (data struct), copied by value with no " +
+            "heap identity; link to a class instead"
+    }
+    if kind != "Class" {
+        return "it is a value type (" + kind + ") with no heap identity"
+    }
+    if registry.hasDecorator(identity, "type_alias") or
+        registry.hasDecorator(identity, "distinct") {
+        return "it is a type alias; link to the class it names"
+    }
+    return ""
+}
+
 fun semanticIsSimdBuiltinType(name: String) r: Bool {
     return simdBuiltinLanes(name) > 0 or simdMaskLanes(name) > 0
 }

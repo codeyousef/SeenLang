@@ -47,6 +47,13 @@ expect_rejection send-share-invalid E_PROPERTY_MUTABLE_FIELD
 expect_rejection foundation-name-spoof-invalid E_PROPERTY_FIELD
 expect_rejection parallel-capture-bare-field E_CAPTURE_FIELD
 expect_rejection parallel-capture-mutable-global E_CAPTURE_MUTABLE
+expect_rejection parallel-capture-call-unshareable E_CAPTURE_SHARE
+grep -Fq "capture 'tally' of type '" "$TMP_DIR/parallel-capture-call-unshareable.log" &&
+    ! grep -Fq "of type 'Unknown'" "$TMP_DIR/parallel-capture-call-unshareable.log" || {
+    echo "FAIL: a call-initialised capture was not typed from its callee" >&2
+    cat "$TMP_DIR/parallel-capture-call-unshareable.log" >&2
+    exit 1
+}
 
 run_compiler compile "$FIXTURES/parallel-capture-explicit-field.seen" \
     "$TMP_DIR/explicit-field" --fast --no-cache >"$TMP_DIR/explicit-field.log" 2>&1
@@ -58,4 +65,15 @@ printf '7\n8\n9\n10\n' | cmp -s - "$TMP_DIR/immutable-global.out" || {
     echo "FAIL: immutable-global capture printed the wrong values" >&2
     exit 1
 }
-echo "PASS: Share and parallel_for capture rules reject four programs by code and accept two controls"
+run_compiler compile "$FIXTURES/parallel-capture-call-results.seen" \
+    "$TMP_DIR/call-results" --fast --no-cache >"$TMP_DIR/call-results.log" 2>&1 || {
+    cat "$TMP_DIR/call-results.log" >&2
+    echo "FAIL: call-initialised Share captures were rejected" >&2
+    exit 1
+}
+"$TMP_DIR/call-results" | LC_ALL=C sort -n >"$TMP_DIR/call-results.out"
+printf '1111\n1112\n1113\n1114\n' | cmp -s - "$TMP_DIR/call-results.out" || {
+    echo "FAIL: call-initialised captures printed the wrong values" >&2
+    exit 1
+}
+echo "PASS: Share and parallel_for capture rules reject five programs by code and accept three controls"
