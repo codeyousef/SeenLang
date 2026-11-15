@@ -746,6 +746,26 @@ fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
         registry.lifecycleIdentityPropertyState("", identity, "Drop") == 1 {
         return true
     }
+    // A closed generic argument spelled by its source identity
+    // (SpawnFailure<Job>) is the concrete class its demand made, and that
+    // class carries the lifecycle. Judge it by that class, exactly as the
+    // rewrite pass judges the concrete spelling, so both passes agree on
+    // whether the enclosing type needs its own class.
+    if reference.kind == "named" and reference.arguments.length() > 0 {
+        let sourceKey = genericAggregateSourceKeyImpl(reference, moduleName)
+        var d = 0
+        while d < g_genericAggregateDemands.length() {
+            let demand = g_genericAggregateDemands[d]
+            if demand.key == sourceKey and demand.instantiated {
+                let concrete = semanticCanonicalDeclaration(demand.owner, demand.name)
+                if registry.lifecycleIdentityPropertyState("", concrete, "Value") == 1 or
+                    registry.lifecycleIdentityPropertyState("", concrete, "Drop") == 1 {
+                    return true
+                }
+            }
+            d = d + 1
+        }
+    }
     var i = 0
     while i < reference.arguments.length() {
         if genericAggregateSensitiveActualImpl(reference.arguments[i], moduleName, depth + 1) {
