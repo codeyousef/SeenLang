@@ -510,8 +510,14 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
 
 fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     if g_moduleFunctionBindingsActive == 0 { return name }
-    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+    var index = g_moduleFunctionBindingRegistry.lookupIndex(
         g_moduleFunctionOwner, name)
+    // Materialized generic bodies spell a free-function callee by its
+    // canonical declaration (module::name). It names the same function and
+    // the same native symbol as the ordinary lexical spelling.
+    if index < 0 and name.contains("::") {
+        index = g_moduleFunctionBindingRegistry.findCanonical(name)
+    }
     if index < 0 { return name }
     if g_moduleFunctionBindingRegistry.kinds[index] != "Function" {
         return name

@@ -4,7 +4,7 @@ import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorI
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import simd.ir_types.{simdComparisonMaskName, simdIsComparisonOperator}
 import codegen.ir_field_lookup_state.{lookupConstructionFieldRefTypeState}
@@ -716,6 +716,15 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     }
     if declaredOperation == "" {
         declaredOperation = moduleCanonicalOwnershipOperationImpl(symbol)
+    }
+    // The lexically visible declaration decides, not the flat native symbol
+    // table: a prelude-visible core.option replace is the operation even
+    // when str.string's three-argument replace shares its native name.
+    if declaredOperation == "" and g_moduleFunctionBindingsActive != 0 {
+        let sourceCanonical = moduleSourceDeclarationOwnerImpl(expr.callee)
+        if sourceCanonical != "" {
+            declaredOperation = moduleCanonicalOwnershipOperationImpl(sourceCanonical)
+        }
     }
     if declaredOperation != "" {
         return ownershipOperationCallKind(expr, declaredOperation, false)
