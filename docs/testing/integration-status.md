@@ -1052,3 +1052,36 @@ string layout, the `?` leak fix, `T?` wrapper release, generic method
 specialization, closure parameter inference, non-ASCII type names, prelude
 shadowing, static calls by declaration, `ref x = owner` as a borrow, and the
 link unwrap fix. The temporary migration list holds 296 modules.
+
+## Verify52 result and merges after it (2026-11-15)
+
+Verify52 tested 46aca027 with keep-going acceptance (`--group all`, verify
+tier, 14400 s cap). It hit the cap (status 124) in
+seen_win64_string_abi_contract, so 61 of 148 acceptance scripts never ran.
+It recorded 37 failures, including the gate A environment gap (status 126,
+no strace). The new ones were async_io_f, gpu_ir_d, fs_close_error,
+fs_file_ownership, generic_reprc_abi, return_snapshot,
+stdlib_value_migration, generic_field_values, the safety ownership and
+region contracts, result_repr_c_literal, repr_c_aggregate_array_push,
+class_destruction_accounting, auto_drop and stdlib_module_check_sweep.
+sha256_file_ownership and link_contract passed where Verify51 failed.
+
+Gate B failed quickly this time instead of timing out. r5 traced the
+slowdown to two causes and fixed both: a link-only convention walk that ran
+over every module of an old-style graph (f6a0727e), and a foundation move
+check rejection of gpu_ir_clone.seen (bb7dbe9d).
+
+The team was cut from seven agents to three, matching the three build
+slots. The retired agents' branches were merged after their handoffs:
+- 50bcc0e4: stdmig-a f38b4f17, specialized generic copies infer their own
+  parameter conventions.
+- 571b8dca: safety/accept-r4 (r7). Conflicts in Result.setOk/setErr and
+  __FileError: both sides fixed the same leaks; integration's version kept.
+- bdef08e7: safety/accept-r3, native factory owners and user type shadowing.
+- f4a4e865: safety/accept-r5; ea685bd3 deletes an accidentally committed
+  trace log named `1`.
+- e4bb1a99: safety/accept-r6 (r8), owned receiver inference from field
+  consumption, nominal Option destructors in effects, cast moves.
+
+Acceptance cannot finish within one 14400 s cap, so Verify53 (10d25402)
+runs each acceptance group as its own capped run.

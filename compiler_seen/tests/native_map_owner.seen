@@ -1,0 +1,32 @@
+// Native Map factories (new, withCapacity, tryWithCapacity) in a non-entry
+// module of a compiler source graph own their result and are dropped at
+// scope exit. There collections.map is runtime-backed and never loaded, so
+// Map has no class row (the shape 027bb320 fixed for new/withCapacity).
+import native_map_owner_support.{nativeMapRound}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+fun main() r: Int {
+    let warm = nativeMapRound(3)
+    let baseline = usedBytes()
+    var total = warm
+    var round = 0
+    while round < 50 {
+        total = total + nativeMapRound(round % 5 + 1)
+        if usedBytes() != baseline {
+            abort("a native Map factory owner leaked")
+        }
+        round = round + 1
+    }
+    if total <= 0 { return 2 }
+    println("PASS: native Map factory owners are dropped without collections.map in the graph")
+    return 0
+}

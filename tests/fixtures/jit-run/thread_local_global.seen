@@ -1,0 +1,40 @@
+// `seen run` (the JIT path) keeps thread-local globals per thread: a
+// module-level mutable global of an unsynchronised type has one copy per
+// thread. parallel_for over 0..2 runs each iteration on a runtime worker
+// thread; each worker starts from the initializer, and the main thread's copy
+// is untouched. Any violation prints a SHARED: line and fails.
+extern fun __ThreadCurrent() r: Int
+
+var perThread: Int = 0
+
+fun visit(index: Int) r: Int {
+    if perThread != 0 {
+        println("SHARED: worker " + index.toString() + " saw another thread's copy")
+    }
+    perThread = perThread + index + 1
+    if perThread != index + 1 {
+        println("SHARED: worker " + index.toString() + " copy changed concurrently")
+    }
+    return perThread
+}
+
+fun main() r: Int {
+    let mainThread = __ThreadCurrent()
+    perThread = 100
+    parallel_for index in 0..2 {
+        if __ThreadCurrent() == mainThread {
+            println("SHARED: iteration ran on the main thread")
+        }
+        let value = visit(index)
+        if value != index + 1 {
+            println("SHARED: worker result was wrong")
+        }
+    }
+    if perThread != 100 {
+        println("SHARED: the main thread's copy changed")
+        return 1
+    }
+    println("PASS: seen run keeps one copy of a mutable global per thread")
+    return 0
+}
+main()

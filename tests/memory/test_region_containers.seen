@@ -16,15 +16,6 @@ extern fun seen_region_scope_depth() r: Int
 extern fun seen_region_scope_enter(initialBytes: Int, strategy: Int) r: *Void
 @nondeterministic
 extern fun seen_region_scope_exit(region: *Void) r: Void
-// Runtime destroy functions (docs/design/safety-link-abi.md). Codegen does
-// not call them yet, so the heap containers are released by hand and a leak
-// report under LeakSanitizer can only come from the region machinery.
-@nondeterministic
-extern fun Vec_free(vec: Vec<Int>) r: Void
-@nondeterministic
-extern fun HashMap_free(map: HashMap<Int, Int>) r: Void
-@nondeterministic
-extern fun LinkedList_free(list: LinkedList<Int>) r: Void
 
 // Extern calls need unsafe (design 3.10); these wrappers keep the test
 // bodies readable until the standard library exposes safe accessors.
@@ -194,11 +185,12 @@ fun main() r: Int {
         println("FAIL: heap LinkedList lost data grown during a region")
         return 1
     }
-    unsafe {
-        Vec_free(heapNumbers)
-        HashMap_free(heapNames)
-        LinkedList_free(heapQueue)
-    }
+    // The heap containers are released by their owners (automatic drop, or
+    // these early drops), so a LeakSanitizer report can only come from the
+    // region machinery.
+    heapNumbers.free()
+    heapNames.free()
+    heapQueue.free()
     println("ROUTED: region containers released, heap containers kept")
     println("PASS: runtime containers live in regions and heap containers survive them")
     return 0

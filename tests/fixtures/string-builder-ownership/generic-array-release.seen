@@ -40,7 +40,8 @@ fun releaseRegionalOptionRound() r: Void {
     if heapNullable != null { abort("outside nullable ownership was not transferred") }
 }
 // Named child projections own fresh nullable headers while borrowing their
-// payloads. Explicit mixed-mode storage cleanup must not free either payload.
+// payloads. Releasing the String header must not free its payload; a class
+// view is a borrow, so its payload is released only through its owner.
 class NullableStorageChild { var value: Int }
 class NullableStorageOwner {
     var text: String
@@ -59,8 +60,7 @@ fun releaseRawNullableRound() r: Void {
     if owner.text.length() != 65 { abort("String payload was destroyed with its header") }
     let child = owner.childView()
     if child.unwrap().value != 41 { abort("nullable class projection changed") }
-    child.free()
-    if owner.child.value != 41 { abort("class payload was destroyed with its header") }
+    if owner.child.value != 41 { abort("class payload changed through its view") }
     var absent: String? = null
     absent.free()
     var record: ReleaseMarker? = ReleaseMarker{value: 43}

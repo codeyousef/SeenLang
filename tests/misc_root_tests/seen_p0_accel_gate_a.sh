@@ -229,8 +229,16 @@ for kind in move share; do
     : > "$SEEN_CPU_ISOLATION_TOOL_LOG"
     TRACE_FILE="$TMP_DIR/$id.trace"
     status=0
-    run_compiler check "$ROOT_DIR/tests/production_gpu_runtime/context_${kind}_rejected.seen" \
-        > "$TMP_DIR/$id.log" 2>&1 || status=$?
+    if [ "$kind" = move ]; then
+        # Every rule on: the fixture's callee really consumes its argument.
+        trace_command "${TRACE_FILE:?}" 300 env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
+            bash "$ATTESTED_SEEN" "$COMPILER" check \
+            "$ROOT_DIR/tests/production_gpu_runtime/context_${kind}_rejected.seen" \
+            > "$TMP_DIR/$id.log" 2>&1 || status=$?
+    else
+        run_compiler check "$ROOT_DIR/tests/production_gpu_runtime/context_${kind}_rejected.seen" \
+            > "$TMP_DIR/$id.log" 2>&1 || status=$?
+    fi
     printf '%s\n' "$status" > "$TMP_DIR/$id.status"
     code=E_OWNERSHIP_USE_AFTER_MOVE
     if [ "$kind" = share ]; then code=E_TYPE_BOUND; fi

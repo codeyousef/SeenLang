@@ -110,7 +110,8 @@ class OwnChecker {
     var states: Array<Int>
     var moveLines: Array<Int>
     var moveColumns: Array<Int>
-    // moveReasons: 0 moved, 1 freed by .free()
+    // moveReasons: 0 moved, 1 freed by .free(), 2 consumed by moving its
+    // field movedFields[i] out (rule O7; movedFields then holds that name)
     var moveReasons: Array<Int>
     // Fields moved out of a partially moved owner (state 4), see
     // ownFieldsAdd.
@@ -789,6 +790,18 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
             "\n  help: read what you need from '" + name + "' before " +
             moved + ", or keep a link to it instead of the value"
     }
+    if c.moveReasons[index] == 2 and c.movedFields[index] != "" {
+        let field = c.movedFields[index]
+        ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", group, name,
+            "'" + name + "' is used after it was moved at " + moved +
+            "; used at " + used + ": '" + name +
+            "' is used as a whole after its field '" + field +
+            "' was moved, and moving a field out of a local consumes the " +
+            "rest of it; read what you need from '" + name + "' first, " +
+            "or move the field with take(...), replace(...) or swap(...)" +
+            detail)
+        return
+    }
     ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", group, name,
         "'" + name + "' is used after it was moved at " + moved +
         "; used at " + used + detail)
@@ -1380,7 +1393,11 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
 // other owner local is consumed whole (O7). The caller has checked that
 // `this` is an owner here, so a borrowed receiver never reaches this.
 fun ownKeepsDestructorFields(c: OwnChecker, root: String) r: Bool {
-    return root == "this"
+    if root == "this" { return true }
+    // An owned parameter is an input the function dismantles, like an owned
+    // receiver (restoreNestedScratchStateImpl moving each snapshot field).
+    let index = c.env.lookupIndex(root)
+    return index >= 0 and c.origins[index] == 1 and c.kinds[index] == 1
 }
 
 // Ownership of a field, element or safe-navigation path is required.
@@ -1423,6 +1440,12 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
                 ownMoveField(c, index, field)
             } else {
                 ownMoveBinding(c, index, 0)
+                if field != "" and c.dead == 0 {
+                    // Remember which field took the local with it, so a
+                    // later whole use names it (reason 2).
+                    c.moveReasons[index] = 2
+                    c.movedFields[index] = field
+                }
             }
             return
         }

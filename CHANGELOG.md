@@ -851,6 +851,43 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `seen run` works again. The JIT could not load the runtime's thread-local
+  variables; the runtime is now loaded as a shared library, and thread-local
+  globals keep one value per thread under `seen run`.
+- A class returned as `dyn Trait` is boxed, so calling a method on the
+  result no longer crashes.
+- `Option`/`Result` methods on user classes call the real method instead of
+  a weak runtime fallback, so `Result_isErr` and `Result_unwrap` no longer
+  fail to link.
+- A raw `T?` narrows after a null test, and storing a narrowed payload into
+  a container no longer leaks its box.
+- Dropping a very long linked chain no longer overflows the stack.
+- Runtime strings from float formatting, `StringBuilder` flattening and the
+  Windows executable path carry the string header, so freeing them is safe.
+- Compiles are about twice as fast again on large programs. The compiler
+  rebuilt its class layout tables at the start of every function; it now
+  rebuilds them only when a class or layout changes (IR generation for a
+  173-module GPU program went from 103 s to 36.5 s, with byte-identical
+  output).
+- A generic class that extends another (`class Leaf<T> extends Root`) no
+  longer crashes the compiler with `E_CLASS_LAYOUT`.
+- `fun drop() { ... }` without a written result type is accepted as a
+  destructor.
+- Built-in element getters (`get`, `first`, `last`, `peek`, `at`) are
+  inferred to return a borrow of their collection, so a generic
+  `fun read<T>(values: Array<T>, i: Int) r: T { return values.get(i) }`
+  needs no annotation; storing that result into an owned place is still an
+  error.
+- Methods of generic classes infer their parameter conventions per concrete
+  type, like generic functions.
+- A call between generic instances that has no matching instance is now a
+  hard error instead of silently using the generic template.
+- `let b = a as Base` moves `a`, so using `a` afterwards is reported instead
+  of freeing the object twice.
+- A method that consumes one of its receiver's fields and then returns
+  `this` is inferred to own its receiver, so no annotation is needed.
+- A user class named `Option` with its own `drop()` is dropped through that
+  method, so the reference check sees what the destructor does.
 - `StringBuilder.new()` and `Map.new()`/`withCapacity` always own their
   result, so the value is dropped at scope exit. Before, whether it leaked
   depended on which unrelated modules happened to be loaded.

@@ -220,7 +220,8 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains,
+    safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -8677,6 +8678,45 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // only of modules on the temporary unmigrated list (the compiler itself)
 // skips the work. Large graphs summarise each module in a forked worker,
 // as the semantic gate does, so the parent never retains the full ASTs.
+// Under the internal old-style test switch every module is treated as
+// unmigrated, yet a standard-library module that really is migrated was
+// written for the current rules: its unannotated parameters borrow unless
+// its body consumes them. Keep its inferred conventions, so callers see
+// what it does instead of the legacy consume-by-default guess. Other
+// modules keep only their linkable rows, as before.
+// The convention summary of one parsed module. Preparing a module for
+// lowering removes the bodies of trait-bound generic templates (their
+// concrete clones are appended instead), so a template such as
+// dotContextStatus<C: DotClock> would get no conventions and every call of
+// the template itself would find none. Summarise the module as written
+// first, then the prepared module; the solve joins the two.
+fun conventionModuleSummary(program: ProgramNode, modulePath: String,
+    identity: String, registry: SemanticDeclarationRegistry,
+    language: String, prepared: Bool) r: String {
+    var written = ""
+    if prepared and (genericAggregateDemandsImpl().length() > 0 or
+        genericFunctionItemDemandsImpl().length() > 0) {
+        let writtenTypes = resolveLocalTypes(program, identity, modulePath,
+            registry)
+        written = conventionSummaryOfModule(program, identity, registry,
+            writtenTypes)
+        prepareGenericAggregateModuleForLowering(program, modulePath, language)
+    }
+    let localTypes = resolveLocalTypes(program, identity, modulePath, registry)
+    let summary = conventionSummaryOfModule(program, identity, registry,
+        localTypes)
+    if written == "" { return summary }
+    return written + "\n" + summary
+}
+
+fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
+    // The list names checkout and installed standard-library modules by
+    // their path-derived identity, not the cache identity of this graph.
+    let listIdentity = safetyListIdentityForPath(modulePath)
+    return listIdentity.startsWith("seen_std.") and
+        not safetyUnmigratedListContains(listIdentity)
+}
+
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
 
@@ -8753,11 +8793,9 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 var exitCode = 0
                 let frontend = parseModule(modulePath, language)
                 if frontend.success {
-                    if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
-                    let localTypes = resolveLocalTypes(frontend.program,
-                        identity, modulePath, registry)
-                    if not writeText(summaryPath, conventionSummaryOfModule(
-                        frontend.program, identity, registry, localTypes)) {
+                    if not writeText(summaryPath, conventionModuleSummary(
+                        frontend.program, modulePath, identity, registry,
+                        language, prepared)) {
                         println("    Error: could not write convention summary for: " + modulePath)
                         exitCode = 1
                     }
@@ -8776,18 +8814,17 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly { summaries.push(conventionLinkableRowsOnly(summary.content)) }
-            else { summaries.push(summary.content) }
+            if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
+                summaries.push(conventionLinkableRowsOnly(summary.content))
+            } else { summaries.push(summary.content) }
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
-                if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
-                let localTypes = resolveLocalTypes(frontend.program, identity,
-                    modulePath, registry)
-                let moduleSummary = conventionSummaryOfModule(frontend.program,
-                    identity, registry, localTypes)
-                if linkOnly { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
-                else { summaries.push(moduleSummary) }
+                let moduleSummary = conventionModuleSummary(frontend.program,
+                    modulePath, identity, registry, language, prepared)
+                if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
+                    summaries.push(conventionLinkableRowsOnly(moduleSummary))
+                } else { summaries.push(moduleSummary) }
             }
         }
         i = i + 1
@@ -15058,7 +15095,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                     println("  Cross-compiling for macOS x86_64")
                 } else {
                     if normalizedCrossTarget == "linux-x86_64" {
-                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
                         println("  Cross-compiling for Linux x86_64")
                     } else {
                         if normalizedCrossTarget == "linux-arm64" {
@@ -15070,7 +15107,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                                 println("  Cross-compiling for Linux RISC-V 64")
                             } else {
                             if normalizedCrossTarget == "windows-x86_64" {
-                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
                                 println("  Cross-compiling for Windows x86_64")
                             } else {
                                 if normalizedCrossTarget == "android-arm64" {
@@ -18137,26 +18174,45 @@ fun defaultOutput(sourceFile: String) r: String {
     return sourceFile + "_out"
 }
 
-// Ensure JIT runtime object (non-LTO ELF) exists for lli --extra-object
+// Ensure the JIT runtime exists as a shared library for lli --dlopen. The
+// runtime keeps thread-local state (_Thread_local, per-thread initializers):
+// a relocatable object handed to the JIT linker carries local-exec TLS
+// relocations (R_X86_64_TPOFF32) it cannot apply, while the system dynamic
+// loader gives a shared library real per-thread storage.
 fun ensureJitRuntime() r: String {
     let jitRtDir = compilerRuntimeBasePath()
-    let jitObj = compilerArtifactPath("seen_runtime_jit.o")
+    let jitLib = compilerArtifactPath("seen_runtime_jit.so")
     let checkResult: CommandResult = runCommand("test " +
-        mainCompilerShellQuote(jitObj) + " -nt " +
+        mainCompilerShellQuote(jitLib) + " -nt " +
         mainCompilerShellQuote(jitRtDir + "/seen_runtime.c"))
     if commandWasSuccessful(checkResult) {
-        return jitObj
+        return jitLib
     }
     println("  [jit] Pre-compiling runtime for JIT...")
     let cmd: CommandResult = runCommand(
-        "clang -O2 -march=native -ffunction-sections -fdata-sections -pthread -c -I " +
+        "clang -O2 -march=native -fPIC -shared -pthread -I " +
         mainCompilerShellQuote(jitRtDir) + " " +
         mainCompilerShellQuote(jitRtDir + "/seen_runtime.c") + " -o " +
-        mainCompilerShellQuote(jitObj))
+        mainCompilerShellQuote(jitLib) + " -lm -ldl")
     if not commandWasSuccessful(cmd) {
+        println(cmd.output)
         return ""
     }
-    return jitObj
+    return jitLib
+}
+
+// The emitted IR follows the LLVM version that will consume it (the
+// coroutine end intrinsic's ABI and the coverage profile layout), exactly as
+// the compile path configures it.
+fun configureJitLlvmAbi() r: Void {
+    let optTool = resolveLlvmTool("opt")
+    if optTool == "" { return }
+    let versionResult: CommandResult = runCommand(optTool + " --version 2>/dev/null")
+    if commandWasSuccessful(versionResult) {
+        configureLlvmCoroutineEndAbi(versionResult.output)
+        configureSourceCoverageProfileLayout(
+            llvmMajorVersionFromText(versionResult.output))
+    }
 }
 
 ///
@@ -18187,12 +18243,13 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         return aotRunCommand(inputFile, verbose, language, useCache)
     }
 
-    // Build non-LTO runtime for lli
+    // Build the shared runtime library for lli
     let jitRt = ensureJitRuntime()
     if jitRt == "" {
-        println("[jit] JIT runtime build failed, falling back to AOT")
-        return aotRunCommand(inputFile, verbose, language, useCache)
+        println("error: the JIT runtime library could not be built; use 'seen run --aot' to compile and run instead")
+        return 1
     }
+    configureJitLlvmAbi()
 
     // Create generator
     let generator = newLLVMIRGenerator()
@@ -18360,9 +18417,25 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if verbose {
         println("[jit] Executing...")
     }
-    let execCmd = "lli --jit-kind=orc --extra-object=" +
+    // Drop unreferenced internal definitions before the JIT materializes the
+    // module as a whole: the AOT link discards them the same way, and an
+    // unused wrapper must not demand a symbol this program never calls.
+    let prunedFile = jitWorkRoot + "/seen_jit_pruned.ll"
+    let optTool = resolveLlvmTool("opt")
+    if optTool == "" {
+        println("error: opt was not found; the JIT needs it to prepare the module")
+        return 1
+    }
+    let pruneResult: CommandResult = runCommand(optTool + " -passes=globaldce -S " +
+        mainCompilerShellQuote(mergedFile) + " -o " + mainCompilerShellQuote(prunedFile))
+    if not commandWasSuccessful(pruneResult) {
+        println("error: the JIT module did not verify")
+        println(pruneResult.output)
+        return 1
+    }
+    let execCmd = "lli --jit-kind=orc --dlopen=" +
         mainCompilerShellQuote(jitRt) + " " +
-        mainCompilerShellQuote(mergedFile)
+        mainCompilerShellQuote(prunedFile)
     // Program output flows directly to terminal via runProgram (posix_spawn).
     let exitCode: Int = runProgram(execCmd)
     if exitCode != 0 {
