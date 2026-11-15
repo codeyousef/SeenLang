@@ -8734,9 +8734,17 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
         let identity = lexicalSemanticModuleIdentity(modulePath)
+        // Under the old-style test switch, a migrated standard library or
+        // compiler module still gets its 0.23 conventions inferred (the
+        // same list the release gate checks), so old-style callers see its
+        // real borrows rather than the consume-by-default rule.
+        let libraryRules = safetyUnmigratedTestSwitchOn() and
+            safetyLibraryModuleWrittenMigrated(modulePath)
         if isPrebuiltPackageModulePathForInput(inputFile, modulePath) or
-            (largeGraph and not isolate and moduleOnUnmigratedList(identity)) or
-            (linkOnly and not moduleMayNoteLinkable(modulePath, language,
+            (largeGraph and not isolate and moduleOnUnmigratedList(identity) and
+                not libraryRules) or
+            (linkOnly and not libraryRules and
+                not moduleMayNoteLinkable(modulePath, language,
                 linkableGenericNames)) {
             i = i + 1
             continue
@@ -8776,7 +8784,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly { summaries.push(conventionLinkableRowsOnly(summary.content)) }
+            if linkOnly and not libraryRules { summaries.push(conventionLinkableRowsOnly(summary.content)) }
             else { summaries.push(summary.content) }
         } else {
             let frontend = parseModule(modulePath, language)
@@ -8786,7 +8794,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                     modulePath, registry)
                 let moduleSummary = conventionSummaryOfModule(frontend.program,
                     identity, registry, localTypes)
-                if linkOnly { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
+                if linkOnly and not libraryRules { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
                 else { summaries.push(moduleSummary) }
             }
         }
