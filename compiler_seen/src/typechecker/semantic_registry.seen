@@ -1703,6 +1703,23 @@ class SemanticDeclarationRegistry {
         return -3
     }
 
+    fun lifecycleTypeMentionsUnboundedParameter(ownerCanonical: String,
+        typeRef: TypeRef, propertyName: String, depth: Int) r: Bool {
+        if depth > 32 or not typeRef.valid { return false }
+        if typeRef.kind == "named" and this.isGenericParameter(ownerCanonical, typeRef.base) and
+            not this.genericParameterHasLifecycleBound(ownerCanonical,
+                typeRef.base, propertyName) {
+            return true
+        }
+        var i = 0
+        while i < typeRef.arguments.length() {
+            if this.lifecycleTypeMentionsUnboundedParameter(ownerCanonical,
+                typeRef.arguments[i], propertyName, depth + 1) { return true }
+            i = i + 1
+        }
+        return false
+    }
+
     fun lifecycleInstantiatedPropertyState(declarationIndex: Int,
         typeRef: TypeRef, propertyName: String) r: Int {
 
@@ -1855,8 +1872,19 @@ class SemanticDeclarationRegistry {
                     this.lifecycleFieldLines[fieldIndex],
                     this.lifecycleFieldColumns[fieldIndex],
                     this.lifecycleFieldFiles[fieldIndex])
-                let fieldState = this.lifecycleTypePropertyState(
-                    declarationIndex, fieldType, propertyName)
+                // A declared @send/@share generic class is conditionally
+                // Send/Share, as Rust's auto traits are: a field built from
+                // its own unbounded parameter (Option<T>.value: T?) is proved
+                // for each instantiation, where lifecycleInstantiatedProperty-
+                // State substitutes the actual argument. Fields that do not
+                // depend on such a parameter are proved here.
+                var fieldState = 1
+                if not ((propertyName == "Send" or propertyName == "Share") and
+                    this.lifecycleTypeMentionsUnboundedParameter(ownerCanonical,
+                        fieldType, propertyName, 0)) {
+                    fieldState = this.lifecycleTypePropertyState(
+                        declarationIndex, fieldType, propertyName)
+                }
                 if fieldState != 1 {
                     propertyState = fieldState
                     break
