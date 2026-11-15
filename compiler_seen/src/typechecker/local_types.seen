@@ -28,9 +28,10 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
@@ -820,12 +821,13 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
             return true
         }
     }
-    var declared = -1
+    var declared = semanticLocalTypeShadow(env.registry, declModule,
+        typeRef.base)
     let declaredWrapper =
         (typeRef.base == "Option" or typeRef.base == "Optional" or
             typeRef.base == "Result" or typeRef.base == "Map" or
             typeRef.base == "HashMap" or typeRef.base == "BTreeMap")
-    if not semanticIsBuiltinType(typeRef.base) and
+    if declared < 0 and not semanticIsBuiltinType(typeRef.base) and
         (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
         if typeRef.base.contains("::") {
@@ -2009,6 +2011,15 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
         if expression.callee == "" { return -1 }
         if env.lookupIndex(expression.callee) >= 0 { return -1 }
         var index = env.lookupCallable(expression.callee)
+        // Nor by a same-named free function of another arity (str.string's
+        // three-argument replace is visible wherever str.string is loaded).
+        if index >= 0 and ownershipDeclarationOperation(registry,
+            registry.canonicalNames[index]) == "" and
+            not ownershipImplicitMethodCaptures(expression.callee,
+                expression.arguments.length(),
+                registry.callableArgumentParameterCount(index)) {
+            index = -1
+        }
         if index < 0 and env.classOwner != "" and
             not expression.callee.contains("<") {
 
@@ -2446,7 +2457,7 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
             expression.variableName)
         if fieldIdentity == "" { return "" }
         if localTypeIsNullable(fieldIdentity) { return fieldIdentity }
-        return fieldIdentity + "?"
+        return typeRefNullableSpelling(fieldIdentity)
     }
     if kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
@@ -2460,12 +2471,12 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         if thenIdentity == "Null" {
             if elseIdentity == "" or elseIdentity == "Null" { return "" }
             if localTypeIsNullable(elseIdentity) { return elseIdentity }
-            return elseIdentity + "?"
+            return typeRefNullableSpelling(elseIdentity)
         }
         if thenIdentity != "" {
             if elseIdentity == "Null" and
                 not localTypeIsNullable(thenIdentity) {
-                return thenIdentity + "?"
+                return typeRefNullableSpelling(thenIdentity)
             }
             return thenIdentity
         }
@@ -3343,7 +3354,15 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var classOwner: String = ""
     if registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
     let classNames = localGenericNames(env, classOwner)
-    let receiverRef = parseTypeRef(localStripNullable(receiver), 0, 0, "")
+    // A method of Option itself binds Option's T from the receiver's own
+    // arguments; only a payload method sees through the nullable wrapper.
+    var receiverSpelling = localStripNullable(receiver)
+    let receiverBase = localTypeBaseName(receiver)
+    if classOwner != "" and receiverBase != "" and (receiverBase == classOwner or
+        classOwner.endsWith("::" + receiverBase)) {
+        receiverSpelling = receiver
+    }
+    let receiverRef = parseTypeRef(receiverSpelling, 0, 0, "")
     if classOwner != "" and receiverRef.valid and
         classNames.length() == receiverRef.arguments.length() {
         i = 0

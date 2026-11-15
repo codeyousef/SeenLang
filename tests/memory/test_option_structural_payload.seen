@@ -1,0 +1,43 @@
+// Option<T> with a structural payload (a trait object or a raw pointer)
+// specializes the whole Option body, including Replace's take of `T?`. The
+// nullable root of `T?` with T = dyn Job is (dyn Job)?, never dyn (Job?), so
+// the generic calls inside Option agree on their type arguments.
+import core.option.{Option, Some, None}
+
+trait Job { fun run(this: Job) r: Int }
+class Step { var n: Int }
+impl Job for Step {
+    fun run(this: Step) r: Int { return this.n }
+}
+
+fun wrapJob(job: dyn Job) r: Option<dyn Job> { return Some<dyn Job>(job) }
+
+class Ticket {
+    var job: Option<dyn Job>
+    fun takeJob() r: dyn Job { return replace(this.job, None<dyn Job>()).intoSome() }
+}
+
+class Slot {
+    var address: Option<*Int>
+}
+
+fun main() r: Int {
+    let ticket = Ticket{job: wrapJob(Step{n: 3})}
+    let job = ticket.takeJob()
+    if job.run() != 3 {
+        println("FAIL: trait object payload changed")
+        return 1
+    }
+    if ticket.job.isSome() {
+        println("FAIL: replace left the payload behind")
+        return 1
+    }
+    let slot = Slot{address: None<*Int>()}
+    slot.address.Clear()
+    if slot.address.isSome() {
+        println("FAIL: empty pointer Option reports a payload")
+        return 1
+    }
+    println("PASS: Option specializes structural payloads")
+    return 0
+}

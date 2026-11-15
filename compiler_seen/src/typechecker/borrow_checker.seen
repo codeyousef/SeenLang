@@ -51,7 +51,8 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
@@ -67,6 +68,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{bindingKindForInitializer}
+import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
@@ -1163,7 +1165,23 @@ fun bcDeclaredValueType(bc: BorrowCheck, spelling: String,
             return canonical + raw.substring(6, raw.length())
         }
     }
-    return bcTypeCore(spelling)
+    return bcShadowedTypeCore(bc, bc.moduleName, bcTypeCore(spelling))
+}
+
+// A builtin type name (Link, Vec, ...) that the declaring module shadows with
+// its own type names that type, by its canonical identity, so no builtin rule
+// applies to it.
+fun bcShadowedTypeCore(bc: BorrowCheck, moduleName: String, core: String)
+    r: String {
+    let base = bcTypeBase(core)
+    if base == "" or base.contains("::") { return core }
+    if not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 {
+        return core
+    }
+    let shadow = semanticLocalTypeShadow(bc.registry, moduleName, base)
+    if shadow < 0 { return core }
+    return bc.registry.canonicalNames[shadow] + core.substring(base.length(),
+        core.length())
 }
 
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
@@ -1183,8 +1201,13 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
         while i < bc.registry.lifecycleFieldOwners.length() {
             if bc.registry.lifecycleFieldOwners[i] == canonical {
                 if bc.registry.lifecycleFieldNames[i] == fieldName {
-                    let declared = bcTypeCore(
+                    var declared = bcTypeCore(
                         bc.registry.lifecycleFieldTypeNames[i])
+                    let ownerIndex = bc.registry.findCanonical(canonical)
+                    if ownerIndex >= 0 {
+                        declared = bcShadowedTypeCore(bc,
+                            bc.registry.modules[ownerIndex], declared)
+                    }
                     // A field declared with a class type parameter has the
                     // receiver's type argument: Holder<Shared>.value is a
                     // Shared, so its own fields resolve (and Copy fields of
@@ -2213,8 +2236,8 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
             var parameterSpelling = parameter.paramType.typeName
-            if parameter.paramType.isNullable and not parameterSpelling.endsWith("?") {
-                parameterSpelling = parameterSpelling + "?"
+            if parameter.paramType.isNullable {
+                parameterSpelling = typeRefNullableSpelling(parameterSpelling)
             }
             let closedType = semanticClosedTypeIdentity(bc.registry,
                 bc.moduleName, parameterSpelling)
@@ -2813,6 +2836,10 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         }
         return functionValue
     }
+    if name.contains("<") {
+        let instance = bcFunctionItemInstance(bc, name, argumentCount)
+        if instance.known != 0 { return instance }
+    }
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
@@ -2845,6 +2872,34 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         builtin.fallbackParameter = "own"
     }
     return builtin
+}
+
+// A concrete instance of a generic function (`f<Thing>` replayed as its own
+// item) has its own body and conventions. Inside another instance the call
+// is spelled with the closed identity the instance was demanded under, so
+// resolve it to that instance rather than to the template: the template's
+// body is not part of the prepared graph and would read as a borrow.
+fun bcFunctionItemInstance(bc: BorrowCheck, name: String, argumentCount: Int)
+    r: BorrowCallee {
+
+    let instanceName = moduleFunctionNamespaceImpl("hosted/callback/" + name)
+    if instanceName == "" { return BorrowCallee.new(name) }
+    let local = bcFindFunction(bc, instanceName)
+    if local >= 0 {
+        return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
+            bcLocalCanonical(bc, "", instanceName))
+    }
+    let template = bc.registry.lookupCallableIndex(bc.moduleName, name)
+    if template < 0 or template >= bc.registry.modules.length() {
+        return BorrowCallee.new(name)
+    }
+    let instanceCanonical = semanticCanonicalDeclaration(
+        bc.registry.modules[template], instanceName)
+    if bc.registry.findCanonical(instanceCanonical) < 0 {
+        return BorrowCallee.new(name)
+    }
+    return bcCalleeFromRegistry(bc, instanceCanonical, argumentCount, false,
+        name)
 }
 
 // True for `helper(x)` inside a method when `helper` is a method of the
@@ -4873,8 +4928,14 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
             bcDeclaredExpressionIdentity(bc, argument, 0), false)
     if not existingHeader and localImplicitNullableConstruction(parameterType, actualType) {
         if convention == "borrow" and bcIsProjectionOfOwnedTemporary(bc, argument) {
+            let at = bcPosition(bc.currentLine, bc.currentColumn)
             bcReport(bc, "E_BORROW_ESCAPES", "nullable argument " + bcQuote(text) +
-                " borrows a computed owner whose cleanup is not rooted; bind the owner to a local first",
+                " borrows a computed owner whose cleanup is not rooted" +
+                bcNote("the owner of " + bcQuote(text) + " is computed in " +
+                    "the argument itself, so no local owns it, " + at) +
+                bcNote("the call borrows it as a nullable argument of " +
+                    bcQuote(calleeDisplay) + ", " + at) +
+                bcHelp("bind the owner to a local first, then pass its field"),
                 bc.currentLine, bc.currentColumn)
         }
         var payloadConvention = "own"
@@ -5858,7 +5919,8 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     }
     if kind == "StructLiteral" {
         acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
-            expression.literalType, bc.moduleName))
+            bcDeclaredValueType(bc, expression.literalType, false),
+            bc.moduleName))
     }
     if kind == "Closure" { acc[1] = "*" }
     // Pattern-bound aliases need their own provenance walk. Until that
@@ -6023,9 +6085,13 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
         var slot = p
         if p == 0 and parameter.name == "this" { slot = -1 }
         if written == "own" or written == "move" or written == "" {
+            // Resolve the declared spelling first: an explicit Option<T>
+            // class keeps its nominal identity (and its destructor), while
+            // nullable sugar `T?` drops only its payload.
             bcFootprintDropEdges(acc, canonical, slot, written,
-                bcCachedDropEffects(bc, parameter.paramType.typeName,
-                    bc.moduleName))
+                bcCachedDropEffects(bc, bcDeclaredValueType(bc,
+                    parameter.paramType.typeName,
+                    parameter.paramType.isNullable), bc.moduleName))
         }
         p = p + 1
     }

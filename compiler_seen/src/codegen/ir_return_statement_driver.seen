@@ -468,10 +468,10 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     }
     if narrowedPayloadReturn {
         returnedBinding = ""
-        // The payload of an owned `T?` box moves to the caller: release only
-        // the 24-byte box and keep the scope-exit drop off the binding, so
-        // the returned value is not destroyed with its box. Word payloads
-        // are copies, so their box is still dropped as a whole.
+        // The payload of an owned `T?` box moves to the caller: mark the box
+        // empty so the scope-exit drop releases only the box, through the
+        // box's own allocator and region rules. Word payloads are copies,
+        // so their box is still dropped as a whole.
         if dropGlueActive() and not dropInlineValueType(currentReturnType) and
             (currentReturnType == "String" or
             dropKindOfTypeState(currentReturnType) != 0) {
@@ -487,11 +487,8 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
                 let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + boxPtr + " = inttoptr i64 " + boxWord +
                     " to ptr\n")
-                output.append("  call void @seen_pool_free(ptr " + boxPtr +
-                    ", i64 24)\n")
-                output.append("  store i64 0, ptr " + varRegs[boxIndex] +
+                output.append("  store i1 false, ptr " + boxPtr +
                     " ; payload moved to the caller\n")
-                returnedBinding = boxName
             }
         }
     }
