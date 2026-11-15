@@ -838,8 +838,15 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
         return false
     }
     if initializer.operands.length() != 2 { return false }
-    if dropInitializerShapeState(ctx, initializer.operands[0], varNames,
-        varTypes) != 0 { return false }
+    let foundOwner = dropOwnerEntryOfExprState(initializer.operands[0], varNames)
+    // A header binding or a header temporary yields only its borrowed
+    // payload here; its box is released by its own owner.
+    let foundIsHeader = (foundOwner >= 0 and
+        ownershipNullableHeaderPayload(dropOwnerType(foundOwner)) != "") or
+        dropOwnsNullableViewHeaderState(ctx, initializer.operands[0], varNames,
+            varTypes)
+    if not foundIsHeader and dropInitializerShapeState(ctx,
+        initializer.operands[0], varNames, varTypes) != 0 { return false }
     let fallbackShape = dropInitializerShapeState(ctx, initializer.operands[1],
         varNames, varTypes)
     if fallbackShape != 1 and fallbackShape != 2 { return false }
@@ -1654,7 +1661,10 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let viewKind = expr.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        // `found ?: fallback` is a nullable header only when its result is
+        // still nullable, which only the fallback decides.
         var operand = 0
+        if viewKind == "Elvis" or viewKind == "NullCoalesce" { operand = 1 }
         while operand < expr.operands.length() {
             if dropOwnsNullableViewHeaderStateImpl(ctx, expr.operands[operand], varNames, varTypes, depth + 1) { return true }
             operand = operand + 1

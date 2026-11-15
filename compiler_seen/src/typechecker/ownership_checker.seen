@@ -1111,7 +1111,10 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
     let viewKind = expression.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        // `found ?: fallback` is a nullable header only when its result is
+        // still nullable, which only the fallback decides.
         var operand = 0
+        if viewKind == "Elvis" or viewKind == "NullCoalesce" { operand = 1 }
         while operand < expression.operands.length() {
             if ownOwnsNullableViewHeaderImpl(c, expression.operands[operand], depth + 1) { return true }
             operand = operand + 1
@@ -2566,8 +2569,19 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     if (kind == "Elvis" or kind == "NullCoalesce") and
         initializer.operands.length() > 1 {
 
-        let leftKind = ownInitializer(c, initializer.operands[0],
-            declaredWithVar)
+        var leftKind = 0
+        let found = initializer.operands[0]
+        let foundIndex = c.env.lookupIndex(ownExpressionName(found))
+        if (found.kind == "VarExpr" or found.kind == "Variable") and
+            foundIndex >= 0 and c.kinds[foundIndex] == 1 and
+            c.borrowSources[foundIndex] == "@nullable_header" {
+            // A header binding yields only its borrowed payload here; its
+            // box stays with the binding.
+            ownRead(c, found)
+            leftKind = 2
+        } else {
+            leftKind = ownInitializer(c, found, declaredWithVar)
+        }
         let before = ownSnapshot(c)
         let rightKind = ownInitializer(c, initializer.operands[1],
             declaredWithVar)

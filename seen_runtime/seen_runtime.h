@@ -135,6 +135,10 @@ char* seen_str_to_cstr(SeenString s);
 void seen_cstr_free(void* value);
 
 // Create SeenString with copy
+// An owned String copied from C memory, in the layout of the active
+// string mode. Use it, not seen_str_copy, for strings handed to Seen code.
+SeenString seen_str_owned_cstr(const char* s, const char* context);
+
 static inline SeenString seen_str_copy(const char* s) {
     size_t len = strlen(s);
     char* data = (char*)seen_checked_malloc((int64_t)len + 1);
