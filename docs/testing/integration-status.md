@@ -1085,3 +1085,11 @@ slots. The retired agents' branches were merged after their handoffs:
 
 Acceptance cannot finish within one 14400 s cap, so Verify53 (10d25402)
 runs each acceptance group as its own capped run.
+
+## Verify53 core rerun and Verify54 setup (2026-11-16)
+
+The Verify53 core group (snapshot 10d25402) reran with the standard 16 GiB caps from 20:07 to 00:10. It hit the 4-hour tier cap at the CLI thread admission check, which needs a provisioned TSan SDK manifest. It recorded 33 failures. Most were fixed by merges after 10d25402 (generic conventions, owned receivers, R5 region drops, O7 field moves, Option dispatch). The core tests after that point did not run.
+
+Verify54 snapshots ce8135fdf. Two changes in its keep-going copy (diagnostic only, not in scripts/):
+- Core runs as three capped runs (core-a, core-b, core-c), so each fits the 4-hour cap. The test list is unchanged.
+- The copy is derived fresh from the current acceptance script. Verify50 to Verify53 had silently dropped seen_narrow_scalar_expression_abi, because each copy came from the previous one. It runs again in Verify54, along with seen_run_jit_thread_local.
