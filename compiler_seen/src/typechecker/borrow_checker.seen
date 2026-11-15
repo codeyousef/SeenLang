@@ -2684,6 +2684,20 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
         let fromRegistry = bcCalleeFromRegistry(bc, base + "." + method,
             argumentCount, true, display)
         if fromRegistry.known != 0 { return fromRegistry }
+        // An extension `fun Type.method` is the free function Type_method;
+        // its receiver is slot -1, so a borrowed result is rooted in it.
+        var leaf = base
+        let separator = leaf.indexOf("::", 0)
+        if separator >= 0 { leaf = leaf.substring(separator + 2, leaf.length()) }
+        let extensionIndex = bc.registry.lookupCallableIndex(bc.moduleName,
+            leaf + "_" + method)
+        if extensionIndex >= 0 and bc.registry.kinds[extensionIndex] == "Function" {
+            let extension = bcCalleeFromRegistry(bc, leaf + "_" + method,
+                argumentCount, true, display)
+            if extension.known == 1 and extension.canonical != "" {
+                return extension
+            }
+        }
         if bcTypeIsBuiltinContainer(receiverType) {
             return bcBuiltinCallee(bc, receiverType, method, display)
         }
