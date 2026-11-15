@@ -1,0 +1,21 @@
+// Helper for native_map_owner.seen: a non-entry module of a compiler source
+// graph, where collections.map is runtime-backed and not loaded.
+import collections.map.{Map}
+import core.result.{Result}
+import memory.allocation.{AllocError}
+
+fun nativeMapRound(count: Int) r: Int {
+    let plain = Map<String, Int>.new()
+    let sized = Map<String, Int>.withCapacity(count)
+    var i = 0
+    while i < count {
+        plain.put("k" + i.toString(), i)
+        sized.put("s" + i.toString(), i * 2)
+        i = i + 1
+    }
+    // collections.map is not in this graph, so its declared result type is
+    // written out (the checker has no declaration to infer it from).
+    let attempt: Result<Map<String, Int>, AllocError> = Map<String, Int>.tryWithCapacity(count)
+    if attempt.isErr() { abort("Map.tryWithCapacity failed") }
+    return plain.size() + sized.size()
+}

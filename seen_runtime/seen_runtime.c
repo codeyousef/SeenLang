@@ -2601,7 +2601,10 @@ SeenString __CurrentExecutablePath(void) {
         return empty;
     }
     utf8[utf8_len] = '\0';
-    SeenString result = {(int64_t)utf8_len, utf8};
+    /* Owned by Seen code: copy into the active string layout. */
+    SeenString result = seen_runtime_copy_string_slice(utf8,
+        (int64_t)utf8_len, "__CurrentExecutablePath");
+    free(utf8);
     return result;
 #elif defined(__APPLE__)
     uint32_t size = 0;
@@ -7122,11 +7125,9 @@ SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
     int64_t total = seen_sb_parts_total(parts, "StringBuilder flatten");
     if (total <= 0) return seen_cstr_to_str("");
-    char* data = (char*)seen_value_try_malloc(total + 1);
-    if (!data) {
-        SeenString empty = { 0, "" };
-        return empty;
-    }
+    /* Seen code owns the result: headered in rc mode (a bare malloc made
+     * the count read land before the buffer, as __FileError's did). */
+    char* data = seen_string_alloc_chars(total, "StringBuilder flatten");
     seen_sb_parts_copy(parts, data);
     data[total] = 0;
     SeenString result = { total, data };
@@ -8246,7 +8247,8 @@ double __Log10(double x) { return log10(x); }
 SeenString __FloatToString(double f) {
     char buf[64];
     int len = snprintf(buf, sizeof(buf), "%.6f", f);
-    char* data = (char*)seen_pool_alloc(len + 1);
+    /* An owned String: headered in rc mode, like every other producer. */
+    char* data = seen_runtime_alloc_pool_chars(len, "__FloatToString");
     memcpy(data, buf, len + 1);
     SeenString result = { len, data };
     return result;

@@ -200,6 +200,24 @@ Handles by-pointer data-type passing, dyn-trait boxing, and optional
 Int-to-Float promotion. Appends the lowered argument directly to the
 output argRegs/argTypeStrs arrays.
 ///
+// Box a concrete class handle as a `dyn Trait` fat pointer {data, vtable}.
+// One construction for every boundary that converts T to dyn Trait.
+fun emitDynTraitBoxImpl(output: StringBuilder, regBox: Array<Int>,
+    valueReg: String, valueType: String, traitName: String) r: String {
+    let dataPtrReg = getNextRegFn(regBox)
+    output.append("  " + dataPtrReg + " = inttoptr i64 " + valueReg + " to ptr ; dyn box data\n")
+    let fatPtrReg = getNextRegFn(regBox)
+    output.append("  " + fatPtrReg + " = call ptr @seen_pool_alloc(i64 16) ; dyn fat ptr\n")
+    output.append("  store ptr " + dataPtrReg + ", ptr " + fatPtrReg + "\n")
+    let baseTypeName = trimGenericTypeNameImpl(valueType)
+    let vtablePtrReg = getNextRegFn(regBox)
+    output.append("  " + vtablePtrReg + " = getelementptr { ptr, ptr }, ptr " + fatPtrReg + ", i32 0, i32 1\n")
+    output.append("  store ptr @" + baseTypeName + "_for_" + traitName + "_vtable, ptr " + vtablePtrReg + "\n")
+    let boxedReg = getNextRegFn(regBox)
+    output.append("  " + boxedReg + " = ptrtoint ptr " + fatPtrReg + " to i64 ; dyn boxed\n")
+    return boxedReg
+}
+
 fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
     funcName: String, argReg: String, argType: String, argLlvmType: String,
     argKind: String, argIsReprCData: Bool, literalBytes: Int, argIdx: Int,
@@ -239,17 +257,7 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
     if enableDynBoxing and not argType.startsWith("dyn ") {
         let dynTraitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)
         if dynTraitName != "" {
-            let dataPtrReg = getNextRegFn(regBox)
-            output.append("  " + dataPtrReg + " = inttoptr i64 " + argReg + " to ptr ; dyn box data\n")
-            let fatPtrReg = getNextRegFn(regBox)
-            output.append("  " + fatPtrReg + " = call ptr @seen_pool_alloc(i64 16) ; dyn fat ptr\n")
-            output.append("  store ptr " + dataPtrReg + ", ptr " + fatPtrReg + "\n")
-            let baseTypeName = trimGenericTypeNameImpl(argType)
-            let vtablePtrReg = getNextRegFn(regBox)
-            output.append("  " + vtablePtrReg + " = getelementptr { ptr, ptr }, ptr " + fatPtrReg + ", i32 0, i32 1\n")
-            output.append("  store ptr @" + baseTypeName + "_for_" + dynTraitName + "_vtable, ptr " + vtablePtrReg + "\n")
-            let boxedReg = getNextRegFn(regBox)
-            output.append("  " + boxedReg + " = ptrtoint ptr " + fatPtrReg + " to i64 ; dyn boxed\n")
+            let boxedReg = emitDynTraitBoxImpl(output, regBox, argReg, argType, dynTraitName)
             argRegs.push(boxedReg)
             argTypeStrs.push("i64")
             return

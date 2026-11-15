@@ -1598,8 +1598,11 @@ fun dropMethodReceiverExpr(expr: ParserExpressionNode)
 // source graphs skip str.string and collections.map), so its factory is
 // recognised by the native drop kind, never by a row that may be missing.
 fun dropNativeFactoryState(receiver: String, methodName: String) r: Bool {
-    if methodName != "new" and methodName != "withCapacity" { return false }
     let kind = dropTypeKind(receiver)
+    // Map<K, V>.tryWithCapacity hands back a Result that owns the new native
+    // map (or its AllocError); like new/withCapacity it needs no class row.
+    if methodName == "tryWithCapacity" { return kind == 5 }
+    if methodName != "new" and methodName != "withCapacity" { return false }
     return kind == 11 or kind == 5 or kind == 6 or kind == 7 or kind == 8
 }
 
@@ -3320,9 +3323,22 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     if storeBase == "HashMap" or storeBase == "Map" or storeBase == "Vec" or
         storeBase == "BTreeMap" or storeBase == "LinkedList" or
         storeBase == "Array" {
-        // A builtin container keeps what it is given.
+        // A builtin container keeps what it is given. A narrowed `T?` local
+        // stored into a container of T gives up its payload only: clear the
+        // box tag so its scope drop frees the box (zeroing the slot leaked it).
         if builtinMethodStoresArguments(methodName) and not dropCallArgumentsPreparedState() {
-            dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+            let elementTypes = dropGenericArgumentsState(receiverType)
+            let payloadElements = elementTypes.length() > 0 and
+                not elementTypes[elementTypes.length() - 1].endsWith("?")
+            var argIndex = 0
+            while argIndex < expr.arguments.length() {
+                let argument = expr.arguments[argIndex]
+                if not payloadElements or
+                    not dropMoveNarrowedPayloadState(output, argument, varNames) {
+                    dropMoveOutOfExprCtxState(ctx, output, argument, varNames)
+                }
+                argIndex = argIndex + 1
+            }
         }
         // A built-in container may keep what it was given.
         dropTempDiscardSince(tempMark)
