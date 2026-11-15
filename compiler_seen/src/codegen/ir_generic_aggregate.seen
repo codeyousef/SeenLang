@@ -628,6 +628,20 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
             typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
         }
     }
+    // A builtin family name (HashSet) that the module binds to a declared
+    // generic class whose methods need concrete bodies names that class: the
+    // erased template is never emitted, so only its specializations exist.
+    if typeRef.kind == "named" and not openParameter and
+        typeRef.identityBase == "" and typeRef.base != "Result" and
+        typeRef.base != "Option" and typeRef.base != "Optional" and
+        semanticBuiltinGenericArity(typeRef.base) > 0 {
+        let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" and
+            genericHierarchyClassBodyRequiredImpl(g_genericAggregateRegistry.canonicalNames[boundClass]) {
+            index = boundClass
+            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[boundClass]
+        }
+    }
     if typeRef.kind == "named" and not openParameter and
         not semanticIsBuiltinType(typeRef.base) and
         semanticBuiltinGenericArity(typeRef.base) < 0 {
@@ -1292,6 +1306,12 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
     if declarationIndex >= 0 and
         (typeRef.base == "Option" or typeRef.base == "Optional") {
+        runtimeFamily = false
+    }
+    if declarationIndex >= 0 and typeRef.base != "Result" and
+        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        genericHierarchyClassBodyRequiredImpl(
+            g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
         runtimeFamily = false
     }
     if declarationIndex >= 0 and typeRef.base == "Result" {
