@@ -148,6 +148,9 @@ class OwnChecker {
     var returnsBorrow: Int
     // Return edges end one invocation, not the enclosing function.
     var closureDepth: Int
+    // Bindings below this index were defined outside the innermost closure
+    // body being checked: there they are captures, which the body borrows.
+    var closureBindingFloor: Int
     var closureReturns: Array<OwnSnapshot>
     var placeFieldOnly: Int
     var reportedKeys: Array<String>
@@ -198,6 +201,7 @@ class OwnChecker {
             tryMoved: Array<Int>(),
             returnsBorrow: 0,
             closureDepth: 0,
+            closureBindingFloor: 0,
             closureReturns: Array<OwnSnapshot>(),
             placeFieldOnly: 0,
             reportedKeys: Array<String>(),
@@ -1933,6 +1937,8 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
     c.loopDepth = 0
     c.tryDepth = 0
     c.closureDepth = c.closureDepth + 1
+    let savedBindingFloor = c.closureBindingFloor
+    c.closureBindingFloor = c.kinds.length()
     c.returnsBorrow = 0
     let signature = parseTypeRef(expected, 0, 0, "")
     if signature.valid and signature.kind == "function" and
@@ -2012,6 +2018,7 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
     c.tryDepth = tryDepth
     c.returnsBorrow = returnsBorrow
     c.closureDepth = c.closureDepth - 1
+    c.closureBindingFloor = savedBindingFloor
     c.line = line
     c.column = column
     c.expectedFunctionType = expected
@@ -2465,6 +2472,15 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
         let index = c.env.lookupIndex(name)
         if index >= 0 {
             ownUse(c, index, name, false)
+            if c.kinds[index] == 1 and c.closureDepth > 0 and
+                index < c.closureBindingFloor {
+                // A closure body borrows its captures (it may run again), so
+                // naming a captured owner binds a borrow of it (table 3.9).
+                if declaredWithVar {
+                    c.pendingSource = ownSourcePath(c, initializer)
+                }
+                return 2
+            }
             if c.kinds[index] == 1 {
                 ownMoveBinding(c, index, 0)
                 return 1

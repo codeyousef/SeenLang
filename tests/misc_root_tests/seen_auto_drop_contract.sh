@@ -86,6 +86,7 @@ POSITIVE=(
     "array-relocation|$ROOT_DIR/tests/memory/test_array_relocation.seen|PASS: Array insert, remove, swap, truncate, reserve, clear and drain keep every element exactly once"
     "generic-conventions|$ROOT_DIR/tests/codegen/test_generic_param_conventions.seen|PASS: convention words on generic parameters are not part of the type"
     "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
+    "coalesce-flag|$ROOT_DIR/tests/memory/test_drop_coalesce_flag.seen|PASS: coalesce bindings drop their fallback exactly when that arm ran"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"

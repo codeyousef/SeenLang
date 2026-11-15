@@ -14,6 +14,7 @@ import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLl
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
+import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 
@@ -133,8 +134,8 @@ fun optionHandlePayloadState(seenType: String) r: String {
 }
 
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, leftReg: String)
-    r: String {
+    output: StringBuilder, expr: ParserExpressionNode, leftReg: String,
+    flaggedOwner: Bool) r: String {
 
     let noneReg = emitOptionIsNoneState(output, leftReg)
     let branchLabels = splitPipe(emitNullishBranchingImpl(output,
@@ -146,23 +147,34 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     emitNullishBranchToEndImpl(output, endLabel)
     enterNullishElseBranchImpl(output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
+    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1]) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     output.append("  br label %" + elseJoinLabel + "\n")
     output.append(elseJoinLabel + ":\n")
     emitNullishBranchToEndImpl(output, endLabel)
-    return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+    let merged = finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
         "i64", payloadReg, thenLabel, rightReg, elseJoinLabel)
+    if flaggedOwner {
+        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(output,
+            getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
+            elseJoinLabel))
+    }
+    return merged
 }
 
 fun generateElvisState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: String {
 
+    // Taken before the operands are lowered: a `?:` nested in them is not
+    // the let's own operator.
+    let flaggedOwner = dropTakeElvisOwnerRequestState()
     let leftReg = lowerExpression(ctx, expr.operands[0])
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
     if optionHandlePayloadState(leftType) != "" {
-        return generateOptionElvisState(ctx, output, expr, leftReg)
+        return generateOptionElvisState(ctx, output, expr, leftReg,
+            flaggedOwner)
     }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(output,
@@ -177,6 +189,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
 
     enterNullishElseBranchImpl(output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
+    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1]) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
@@ -184,8 +197,14 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     output.append(elseJoinLabel + ":\n")
     emitNullishBranchToEndImpl(output, endLabel)
 
-    return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+    let merged = finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
         llvmType, leftReg, thenLabel, rightReg, elseJoinLabel)
+    if flaggedOwner and llvmType == "i64" {
+        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(output,
+            getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
+            elseJoinLabel))
+    }
+    return merged
 }
 
 fun generateSafeNavigationState(ctx: CodegenLoweringContext,

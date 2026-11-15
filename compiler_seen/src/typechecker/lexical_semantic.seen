@@ -406,6 +406,17 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         }
     }
     if resolvedBase == "" {
+        // `import core.result.{Result as Outcome}` whose declaration is not
+        // loaded (a single-module check) still names the builtin type.
+        let aliasTarget = result.registry.importTargetNameOf(moduleName,
+            typeRef.base)
+        if aliasTarget != "" and aliasTarget != typeRef.base and
+            (semanticIsBuiltinType(aliasTarget) or
+                semanticBuiltinGenericArity(aliasTarget) >= 0) {
+            resolvedBase = aliasTarget
+        }
+    }
+    if resolvedBase == "" {
         result.addError("E_TYPE_UNKNOWN", "unknown type '" + typeRef.base +
             "'", typeRef.file, typeRef.line, typeRef.column)
         return false
