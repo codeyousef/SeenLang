@@ -71,16 +71,22 @@ fun checkedRound() r: Void {
         abort("every owner of a round must be released exactly once")
     }
 }
+// A region value cannot be handed to an `own` parameter (R2-R4: the callee
+// may keep it); a projection inside a region is read through a borrow, and
+// every regional owner is released exactly once when the region ends.
+fun readProjected(selected: ProjectedPart) r: Int {
+    return selected.number
+}
 fun regionalProjected() r: Void {
     let before = projectedDrops
     let weight = projectedWeight
     region {
         let root = projectedRoot()
-        if consumeProjected(root.pair.first, before) != 1 {
+        if readProjected(root.pair.first) != 1 {
             abort("regional projection lost its selected payload")
         }
-        if root.last.number != 4 {
-            abort("remaining regional fields must stay usable inside the region")
+        if projectedDrops != before or root.last.number != 4 {
+            abort("a borrowed regional projection must not release any owner")
         }
     }
     if projectedDrops != before + 3 or projectedWeight != weight + 7 {
