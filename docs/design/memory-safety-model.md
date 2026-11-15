@@ -166,7 +166,8 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   `E_OWNERSHIP_USE_AFTER_MOVE`. (Rust lets the other fields live on; see 5.)
   The exception is a method that owns its receiver (the class's `drop`, or a
   hand-written destructor such as a `release()` whose `own this` is written
-  or inferred): it may move fields out of `this` one at a time, for example
+  or inferred), and likewise any owned parameter, which the function
+  dismantles the same way: it may move fields out of `this` one at a time, for example
   into consuming calls, and keep using the others. A moved field cannot be
   used again, the whole receiver can then only be freed, and freeing or
   dropping it releases just the fields that are left (the moved field's slot
