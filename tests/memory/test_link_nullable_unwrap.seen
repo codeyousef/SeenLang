@@ -1,0 +1,57 @@
+// unwrap() on a wrapped link yields the Link, and a following call goes
+// through it: both field shapes, `Option<Link<T>>` and `Link<T>?`, as in
+// seen_std compute vulkan_graph's timestamp pool, also as a generic
+// call's argument.
+class TimestampPool {
+    var opened: Int
+    var pending: Bool
+    fun close() r: Bool {
+        this.opened = this.opened - 1
+        return this.opened >= 0
+    }
+    fun reading() r: Int { return this.opened * 10 }
+}
+
+class OptionGraph {
+    var timing: Option<Link<TimestampPool>>
+    fun closeTiming() r: Bool { return this.timing.unwrap().close() }
+    fun readTiming() r: Int { return this.timing.unwrap().reading() }
+}
+
+class NullableGraph {
+    var timing: Link<TimestampPool>?
+    fun closeTiming() r: Bool { return this.timing.unwrap().close() }
+}
+
+fun rejected<T>(value: T, label: String) r: Int {
+    if label == "" { return 0 }
+    return 1
+}
+
+fun main() r: Int {
+    let first = TimestampPool{opened: 3, pending: false}
+    let second = TimestampPool{opened: 2, pending: true}
+    let optionGraph = OptionGraph{timing: Some(link(first))}
+    let nullableGraph = NullableGraph{timing: link(second)}
+
+    var checks = 0
+    if optionGraph.closeTiming() { checks = checks + 1 }
+    if optionGraph.readTiming() == 20 { checks = checks + 1 }
+    if nullableGraph.closeTiming() { checks = checks + 1 }
+    if nullableGraph.timing.unwrap().close() { checks = checks + 1 }
+    checks = checks + rejected<Bool>(nullableGraph.timing.unwrap().close(), "busy")
+    if nullableGraph.timing.isSome() and nullableGraph.timing.unwrap().pending {
+        checks = checks + 1
+    }
+    let clock = nullableGraph.timing.unwrap()
+    if clock.isAlive() and clock.reading() == -10 { checks = checks + 1 }
+
+    let checksum = checks * 100 + first.opened * 10 + second.opened + 30
+    println("checksum={checksum}")
+    if checks == 7 and first.opened == 2 and second.opened == -1 {
+        println("PASS")
+        return 0
+    }
+    println("FAIL")
+    return 1
+}

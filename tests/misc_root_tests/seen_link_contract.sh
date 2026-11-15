@@ -144,6 +144,7 @@ positive test_link_wide "checksum=136136"
 positive test_link_nullable "checksum=277"
 positive test_link_inferred "checksum=117720"
 positive test_link_argument_registry "checksum=42"
+positive test_link_nullable_unwrap "checksum=749"
 # Arabic keywords and translated Link/link/isAlive names.
 SEEN_DATA_PATH="$ROOT_DIR/languages" positive test_link_list_ar "checksum=60606061" \
     --language ar

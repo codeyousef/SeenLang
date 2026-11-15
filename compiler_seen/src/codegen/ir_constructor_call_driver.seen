@@ -428,44 +428,64 @@ fun emitClassConstructorArgumentStoresState(
         }
         recordConstructionFieldRefState(ctorFieldName, ctorArgReg,
             ctorRecordedType)
-        let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
             structIdx, ctorArgIdx + compilerPrefixFields, ctorByteOffset,
             getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
             getGlobalStructSizesImpl())
-        let ctorFieldByteSize = getTypeSizeReg(
+        var ctorFieldByteSize = getTypeSizeReg(
             ctorTypePlan.fieldSeenType, getGlobalStructNamesImpl(),
             getGlobalStructSizesImpl())
+        if isInlineDataStructState(ctorTypePlan.fieldSeenType) {
+            ctorFieldByteSize = getDataTypeSizeState(ctorTypePlan.fieldSeenType)
+        }
         let ctorStorePlan = planConstructorFieldStoreImpl(
             ctorTypePlan.fieldSeenType, ctorTypePlan.nextTypePos,
             ctorByteOffset, ctorFieldOffset, ctorFieldByteSize)
         var ctorIsDataField =
-            isDataTypeState(ctorStorePlan.fieldSeenType)
+            isDataTypeState(ctorStorePlan.fieldSeenType) or
+            isInlineDataStructState(ctorStorePlan.fieldSeenType)
         if isReprCConstructorTypeWithFeatureStateImpl(
             ctorStorePlan.fieldSeenType) {
 
             ctorIsDataField = true
         }
         var ctorStoreLlvmType = mapTypeState(ctorStorePlan.fieldSeenType)
-        var ctorMemcpySize = 0
         if ctorIsDataField {
             ctorStoreLlvmType = "%" + ctorStorePlan.fieldSeenType
-            if ctorArgExpr.kind == "StructLiteral" {
-                ctorMemcpySize = ctorFieldByteSize
-            }
         }
         var ctorStoreReg = ctorArgReg
-        if not (ctorIsDataField and ctorArgExpr.kind == "StructLiteral") {
+        if ctorIsDataField and ctorArgExpr.kind == "StructLiteral" {
+            // As in struct-literal construction: the field keeps the
+            // literal's value (all of it, and its references), and the
+            // temporary literal storage is released.
+            let dataType = ctorStorePlan.fieldSeenType
+            let prepared = prepareOwnedValueStoreCoreImpl(output, dataType,
+                ctorArgReg, true)
+            if prepared != ctorArgReg {
+                ctorStoreReg = prepared
+            } else {
+                let loaded = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + loaded + " = load " + ctorStoreLlvmType +
+                    ", ptr " + ctorArgReg + "\n")
+                dropValueAliasGroupTemp(ctorArgReg, loaded, dataType)
+                releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(),
+                    ctorArgReg, getDataTypeSizeState(dataType),
+                    ctorStoreLlvmType)
+                ctorStoreReg = loaded
+            }
+        } else {
             var ctorArgSeenType =
                 inferLoweredExpressionType(ctx, ctorArgExpr)
             if ctorBoxedSeenType != "" { ctorArgSeenType = ctorBoxedSeenType }
             ctorStoreReg = coerceConstructorArgForLlvmTargetState(output,
                 ctorStoreLlvmType, ctorArgSeenType, ctorArgReg)
         }
+        // Reserved after every value register above: SSA numbers follow
+        // definition order.
+        let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
         emitPreparedClassConstructorFieldStoreImpl(output, ctorFieldPtrReg,
             ptrReg, ctorStorePlan.fieldOffset, ctorStoreLlvmType,
-            ctorStoreReg, ctorArgExpr.kind == "StructLiteral",
-            ctorIsDataField, ctorMemcpySize)
+            ctorStoreReg, false, ctorIsDataField, 0)
         ctorByteOffset = ctorStorePlan.nextByteOffset
         ctorArgIdx = ctorArgIdx + 1
         ctorTypePos = ctorStorePlan.nextTypePos

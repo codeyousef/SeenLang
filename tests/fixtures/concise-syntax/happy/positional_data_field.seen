@@ -1,0 +1,45 @@
+// A data struct passed to a class's positional constructor is stored whole,
+// exactly as with struct-literal construction, and the temporary literal is
+// released: the values read back match and memory returns to its baseline.
+extern "C" fun seen_memory_used_bytes() r: Int
+
+data struct SmallValue(a: Int, tag: Int)
+data struct Labelled(label: String, weight: Int, extra: Int)
+
+class SmallTarget(var payload: SmallValue, var after: Int)
+class LabelTarget(var item: Labelled, var count: Int)
+
+fun usedBytes() r: Int {
+    var used = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+fun round(i: Int) r: Int {
+    let positional = SmallTarget(SmallValue{a: i, tag: i + 3}, i + 5)
+    let literal = SmallTarget{payload: SmallValue{a: i, tag: i + 3}, after: i + 5}
+    let labelled = LabelTarget(Labelled{label: "item-" + i.toString(), weight: i, extra: 7}, 2)
+    var sum = positional.payload.a + positional.payload.tag + positional.after
+    sum = sum - (literal.payload.a + literal.payload.tag + literal.after)
+    sum = sum + labelled.item.weight + labelled.item.extra + labelled.count +
+        labelled.item.label.length()
+    return sum
+}
+
+fun main() {
+    let first = SmallTarget(SmallValue{a: 1, tag: 3}, 9)
+    println("positional {first.payload.a} {first.payload.tag} {first.after}")
+    let named = LabelTarget(Labelled{label: "box", weight: 4, extra: 5}, 6)
+    println("labelled {named.item.label} {named.item.weight} {named.item.extra} {named.count}")
+    let baseline = usedBytes()
+    var total = 0
+    var i = 0
+    while i < 1000 {
+        total = total + round(i)
+        i = i + 1
+    }
+    let leaked = usedBytes() - baseline
+    println("rounds {total} leaked {leaked}")
+}
