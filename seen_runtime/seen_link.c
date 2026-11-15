@@ -931,7 +931,8 @@ typedef struct SeenRouteRegion {
     int64_t used;
     int64_t reserved;
     int64_t strategy;
-    SeenRouteValueFinalizer* value_finalizers;
+    SeenRouteValueFinalizer* value_finalizers;      // oldest queued first
+    SeenRouteValueFinalizer* value_finalizers_tail; // newest queued
     SeenRouteValueFinalizer** cleanup_buckets;
     size_t cleanup_bucket_count;
     size_t cleanup_count;
@@ -1246,6 +1247,7 @@ void* seen_region_scope_enter(int64_t initial_bytes, int64_t strategy) {
     region->reserved = 0;
     region->strategy = strategy;
     region->value_finalizers = NULL;
+    region->value_finalizers_tail = NULL;
     region->cleanup_buckets = NULL;
     region->cleanup_bucket_count = 0;
     region->cleanup_count = 0;
@@ -1329,8 +1331,13 @@ static void seen_route_value_finalizer(SeenRouteRegion* region, void* payload,
     finalizer->next_hash = region->cleanup_buckets[bucket];
     region->cleanup_buckets[bucket] = finalizer;
     ++region->cleanup_count;
-    finalizer->older = region->value_finalizers;
-    region->value_finalizers = finalizer;
+    /* Drain in queue order. Locals leave a region scope in reverse
+     * declaration order, so their destructors run in reverse creation order;
+     * children queued while a destructor runs follow at the end. */
+    finalizer->older = NULL;
+    if (region->value_finalizers_tail) region->value_finalizers_tail->older = finalizer;
+    else region->value_finalizers = finalizer;
+    region->value_finalizers_tail = finalizer;
 }
 #endif
 
@@ -1352,6 +1359,7 @@ void seen_region_scope_exit(void* handle) {
     while (region->value_finalizers) {
         SeenRouteValueFinalizer* finalizer = region->value_finalizers;
         region->value_finalizers = finalizer->older;
+        if (!region->value_finalizers) region->value_finalizers_tail = NULL;
         if (finalizer->destroy_fields)
             finalizer->destroy_fields((int64_t)(intptr_t)finalizer->payload);
     }
