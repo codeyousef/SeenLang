@@ -10,7 +10,7 @@ import parser.real_parser.{ParserExpressionNode, FunctionNode}
 import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclarationImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
-import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState}
 import codegen.ir_codegen_feature_state.{getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
@@ -788,6 +788,13 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
         let index = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
         if index >= varTypes.length() { return "Unknown" }
         return inferFunctionValueReturnTypeState(varTypes[index])
+    }
+    // A positional data struct construction, `Upd(1, 2)`, has its own type,
+    // so an unannotated local holding it gets the struct's storage.
+    if expr.kind == "Call" and not expr.callee.contains("<") and
+        findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee) < 0 and
+        isDataTypeState(expr.callee) {
+        return expr.callee
     }
     if expr.kind == "Call" or (expr.kind == "MethodCall" and
         expr.literalValue == "" and expr.operands.length() == 0) {
