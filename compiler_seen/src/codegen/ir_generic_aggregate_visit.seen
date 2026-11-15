@@ -921,3 +921,75 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
     demand.instantiated = true
     demand.itemReady = true
 }
+
+// A generic method of a plain class: the driver supplies a fresh parse of
+// the declaring class. Only the demanded method is kept; it loses its generic
+// markers, is substituted with the demand's concrete type arguments, renamed
+// per receiver class and argument set, and registered as a method of the
+// same class. The class item carries it until it joins the real class.
+fun instantiateGenericMethodItemImpl(item: ItemNode,
+    demand: GenericFunctionItemDemand, methodName: String) r: Void {
+    let classNode = item.classNode
+    var kept = -1
+    var i = 0
+    while i < classNode.methods.length() {
+        if classNode.methods[i].name == methodName { kept = i }
+        i = i + 1
+    }
+    if kept < 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] generic method template unavailable: " + demand.declaration)
+    }
+    classNode.methods.swap(kept, classNode.methods.length() - 1)
+    let method = classNode.methods.pop()
+    while classNode.methods.length() > 0 { classNode.methods.pop() }
+    if method.isExtern or method.hasDecorator("export") {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] cannot specialize an extern/exported method: " + demand.declaration)
+    }
+    let parameters = Array<String>()
+    i = 0
+    while i < genericParameterCount(method.decorators) {
+        parameters.push(genericParameterNameAt(method.decorators, i))
+        i = i + 1
+    }
+    if parameters.length() != demand.arguments.length() {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] method type argument count mismatch: " + demand.declaration)
+    }
+    let decorators = Array<AnnotationNode>()
+    i = 0
+    while i < method.decorators.length() {
+        let decorator = method.decorators[i]
+        if decorator.name != "generic_parameter" and decorator.name != "where_constraint" {
+            decorators.push(copyGenericAggregateAnnotationImpl(decorator))
+        }
+        i = i + 1
+    }
+    method.decorators = decorators
+    let firstInstantiation = not demand.instantiated
+    visitGenericAggregateFunctionImpl(method, demand.owner, parameters,
+        demand.arguments, firstInstantiation, true)
+    method.name = demand.name
+    let diagnostics = Array<SemanticDiagnostic>()
+    if firstInstantiation {
+        registerSemanticFunctionInto(genericAggregateRegistryImpl(), diagnostics,
+            demand.owner, demand.file, classNode.name, method, "Method")
+    }
+    if diagnostics.length() > 0 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] specialized method declaration: " + diagnostics[0].message)
+    }
+    let sourceCanonical = semanticCanonicalDeclaration(demand.owner, demand.declaration)
+    let concreteCanonical = semanticCanonicalDeclaration(demand.owner,
+        classNode.name + "." + demand.name)
+    copyGenericInstantiationConventionsImpl(sourceCanonical, concreteCanonical,
+        method.params.length())
+    normalizeConcreteResultConventionImpl(method, concreteCanonical, demand.owner)
+    classNode.methods.push(method)
+    let concrete = ProgramNode.new()
+    concrete.items.push(item)
+    collectGenericFunctionItemsImpl(concrete, demand.owner, firstInstantiation)
+    if demand.ownedItems.length() != 0 or concrete.items.length() != 1 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] method AST storage already has an owner")
+    }
+    demand.ownedItems.push(concrete.items.pop())
+    demand.instantiated = true
+    demand.itemReady = true
+}

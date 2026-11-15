@@ -153,6 +153,7 @@ BOTH_MODES=(
     "generic-extern|$ACCEPT/generic_extern.seen|PASS: generic externs keep their plain C symbol in specialized bodies"
     "cast-views|$ACCEPT/cast_views.seen|PASS: casts to class handles are views and let fields borrow"
     "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
+    "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 for entry in "${BOTH_MODES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"

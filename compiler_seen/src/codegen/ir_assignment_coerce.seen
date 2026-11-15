@@ -10,7 +10,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLite
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
-import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
+import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropInlineStorageHasReferences, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl, emitOptionBorrowedPayloadHeaderImpl}
@@ -61,11 +61,14 @@ fun parkOwnedValueArgumentCoreImpl(output: StringBuilder, typeName: String,
     // acquired reference a distinct ledger identity rather than deduplicating
     // two counts under that register.
     let regBox = getFeatureRegBoxImpl()
-    let parked = getNextRegFn(regBox)
+    var parked = ""
     var registered = false
     if isInlineDataStructState(typeName) {
+        // SSA numbers follow definition order: the slot is defined before
+        // the parked copy loaded from it.
         let stack = getNextRegFn(regBox)
         let slot = getNextRegFn(regBox)
+        parked = getNextRegFn(regBox)
         let llvmType = mapTypeState(typeName)
         output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         output.append("  " + slot + " = alloca " + llvmType + "\n")
@@ -75,6 +78,7 @@ fun parkOwnedValueArgumentCoreImpl(output: StringBuilder, typeName: String,
         registered = dropRegisterInlineValueTempState(output, typeName,
             parked, false)
     } else {
+        parked = getNextRegFn(regBox)
         output.append("  " + parked + " = add i64 " + valueReg + ", 0\n")
         registered = dropValueRegisterHandleTemp(output, parked, typeName)
     }
@@ -91,6 +95,12 @@ fun commitOwnedValueArgumentCoreImpl(output: StringBuilder,
     var claimed = false
     if isInlineDataStructState(typeName) {
         claimed = dropValueClaimGroupTemp(output, valueReg, typeName)
+        // Parking an inline Value whose members own no reference (only
+        // scalars or SIMD lanes) registers nothing: there is no count to
+        // transfer, so the hand-over is already complete.
+        if not claimed and not dropInlineStorageHasReferences(typeName, 0) {
+            claimed = true
+        }
     } else { claimed = dropValueClaimHandleTemp(output, valueReg, typeName) }
     if not claimed {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer pending owning Value argument")

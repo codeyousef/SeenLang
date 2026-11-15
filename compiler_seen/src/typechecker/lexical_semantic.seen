@@ -31,7 +31,7 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticFoundationThreadProperty}
 import typechecker.semantic_registry.{semanticFoundationTypeBase}
-import typechecker.semantic_registry.{registerInferredLinkable}
+import typechecker.semantic_registry.{registerInferredLinkable, semanticLinkTargetObstacleIn}
 import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
@@ -42,6 +42,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, conventionTableWord}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -96,30 +97,7 @@ fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
 fun semanticLinkTargetObstacle(result: LexicalSemanticResult,
     identity: String) r: String {
 
-    if result.registry.isLinkableDeclaration(identity) { return "" }
-    let index = result.registry.findCanonical(identity)
-    if index < 0 {
-        return "it is a builtin value type with no heap identity"
-    }
-    let kind = result.registry.kinds[index]
-    if kind == "Enum" { return "it is an enum, a value with no heap identity" }
-    if kind == "Trait" {
-        return "it is a trait; link to a class that implements it"
-    }
-    if kind != "Class" {
-        return "it is a value type (" + kind + ") with no heap identity"
-    }
-    if result.registry.hasDecorator(identity, "data") or
-        result.registry.hasDecorator(identity, "struct") or
-        result.registry.hasDecorator(identity, "repr") or
-        result.registry.hasDecorator(identity, "trivially_copyable") {
-        return "it is a value class, copied by value with no heap identity"
-    }
-    if result.registry.hasDecorator(identity, "type_alias") or
-        result.registry.hasDecorator(identity, "distinct") {
-        return "it is a type alias; link to the class it names"
-    }
-    return ""
+    return semanticLinkTargetObstacleIn(result.registry, identity)
 }
 
 // L1: a link target is a class with heap identity, or a generic parameter
@@ -2803,7 +2781,15 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult,
         return "Link<" + linkedIdentity + ">"
     }
     if expression.kind == "Call" and expression.callee != "" {
-        return result.registry.resolveTypeBase(moduleName, expression.callee)
+        let constructed = result.registry.resolveTypeBase(moduleName,
+            expression.callee)
+        if constructed != "" { return constructed }
+        return semanticCallResultIdentity(result, expression, bindings,
+            moduleName)
+    }
+    if expression.kind == "MethodCall" {
+        return semanticCallResultIdentity(result, expression, bindings,
+            moduleName)
     }
     if expression.literalType != "" and
         expression.literalType != "Unknown" {
@@ -2816,6 +2802,46 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult,
         }
     }
     return ""
+}
+
+// The function and class whose body the statements being checked belong
+// to, for typing calls that mention their generic parameters or `this`.
+var g_semanticTypingOwner: String = ""
+var g_semanticTypingClass: String = ""
+var g_semanticTypingModule: String = ""
+var g_semanticTypingEnv: Array<LocalTypeEnv> = Array<LocalTypeEnv>()
+
+// Type of a call of any form (free function, method, static, extern, or a
+// generic instantiation after substitution) from the callee's declared or
+// inferred result, typed by the local type engine over the visible
+// bindings. "" when the callee, or an argument its result depends on, is
+// unknown: callers never treat that as a known type.
+fun semanticCallResultIdentity(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+
+    if expression.kind != "Call" and expression.kind != "MethodCall" {
+        return ""
+    }
+    if g_semanticTypingEnv.length() == 0 or g_semanticTypingModule != moduleName {
+        while g_semanticTypingEnv.length() > 0 { g_semanticTypingEnv.pop() }
+        g_semanticTypingEnv.push(LocalTypeEnv.new(result.registry, moduleName, ""))
+        g_semanticTypingModule = moduleName
+    }
+    let env = g_semanticTypingEnv[0]
+    env.beginFunction(g_semanticTypingOwner, g_semanticTypingClass,
+        bindings.lookup("this"))
+    var i = 0
+    while i < bindings.names.length() {
+        let known = bindings.typeIdentities[i]
+        if known != "" and known != "Unknown" {
+            env.define(bindings.names[i], known)
+        }
+        i = i + 1
+    }
+    let typed = localTypeOfExpression(env, expression)
+    if typed == "Unknown" or typed.contains("Unknown") { return "" }
+    return typed
 }
 
 fun semanticBindingIsMoveOnly(result: LexicalSemanticResult,
@@ -3956,6 +3982,9 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
     bindings: ScopedBindings, moduleName: String, file: String,
     ownerType: String, genericOwner: String,
     genericNames: Array<String>) r: Void {
+
+    g_semanticTypingOwner = genericOwner
+    g_semanticTypingClass = ownerType
 
     var i = 0
     while i < block.statements.length() {

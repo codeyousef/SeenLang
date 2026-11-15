@@ -1,0 +1,32 @@
+// Locals initialised from calls carry the callee's result type into the
+// parallel_for capture check: a free function, a method, a static method,
+// a compiler intrinsic declared extern, and a generic function after
+// substitution all return Int here, which is Share.
+extern fun __ThreadCurrent() r: Int
+
+@share
+class Scale {
+    let factor: Int
+
+    static fun unit() r: Int { return 1 }
+
+    fun times(value: Int) r: Int { return value * this.factor }
+}
+
+fun base() r: Int { return 10 }
+
+fun same<T>(value: T) r: T { return value }
+
+fun main() r: Int {
+    let scale = Scale{factor: 2}
+    let fromFunction = base()
+    let fromMethod = scale.times(50)
+    let fromStatic = Scale.unit()
+    let fromGeneric = same(1000)
+    let thread = __ThreadCurrent()
+    parallel_for index in 0..4 {
+        if thread == -1 { println("unreachable") }
+        println(index + fromFunction + fromMethod + fromStatic + fromGeneric)
+    }
+    return 0
+}

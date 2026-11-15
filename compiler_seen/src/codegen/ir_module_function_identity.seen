@@ -518,6 +518,40 @@ fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     return g_moduleFunctionBindingRegistry.names[index]
 }
 
+// Physical class row of a type imported under another name
+// (`import m.{Thing as Gadget}` then `Gadget{...}`), or `name` itself when it
+// is not such a renamed import. Unrenamed names keep their source spelling.
+fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
+    r: String {
+    if g_moduleFunctionBindingsActive == 0 { return name }
+    if name == "" or name.contains("::") or name.contains("<") { return name }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, name)
+    if index < 0 { return name }
+    let kind = g_moduleFunctionBindingRegistry.kinds[index]
+    if kind != "Class" and kind != "Struct" { return name }
+    if g_moduleFunctionBindingRegistry.names[index] == name { return name }
+    let row = modulePhysicalClassRowImpl(
+        g_moduleFunctionBindingRegistry.canonicalNames[index], structNames)
+    if row < 0 { return name }
+    return structNames[row]
+}
+
+// True when `name` (Some, None, Ok or Err) written in the current module
+// names a user function, a local declaration or a renamed import, rather
+// than the core.option/core.result constructor the prelude provides: a
+// local declaration shadows the prelude, so its call is an ordinary call.
+fun moduleNameShadowsPreludeConstructorImpl(name: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 { return false }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, name)
+    if index < 0 { return false }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    // Hosted instantiations prefix the module identity (hosted/...).
+    return not canonical.contains("seen_std.src.core.option::") and
+        not canonical.contains("seen_std.src.core.result::")
+}
+
 // Source modules, rather than local class spellings, determine nominal
 // identity at the checked Link-to-argument boundary.
 fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)

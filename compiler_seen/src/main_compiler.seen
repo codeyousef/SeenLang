@@ -296,7 +296,7 @@ import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl}
 import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl}
-import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl}
+import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionValueAbiImpl}
@@ -1766,6 +1766,17 @@ fun normalizeProgramModuleAliases(program: ProgramNode) r: Void {
     aliases.free()
 }
 
+// Keyword language a module's source is written in. The standard library
+// and the compiler are written in English; only the program's own modules
+// use the language selected with --language.
+fun moduleSourceLanguage(path: String, lang: String) r: String {
+    if path.contains("seen_std/src/") or path.contains("compiler_seen/src/") or
+        path.contains("/lib/seen/std/") {
+        return "en"
+    }
+    return lang
+}
+
 // Helper to parse a module and return its program
 fun parseModule(path: String, lang: String) r: FrontendResult {
     if not exists(path) {
@@ -1782,7 +1793,8 @@ fun parseModule(path: String, lang: String) r: FrontendResult {
         return frontend
     }
     let source = readText(path)
-    let frontend = runFrontendCompat(source, path, lang)
+    let frontend = runFrontendCompat(source, path,
+        moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
     }
@@ -1867,7 +1879,8 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
         return frontend
     }
     let source = readText(path)
-    let frontend = runFrontendDeclarationsCompat(source, path, lang)
+    let frontend = runFrontendDeclarationsCompat(source, path,
+        moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
     }
@@ -8252,8 +8265,19 @@ fun prepareGenericAggregateDemands(inputFile: String,
             if not source.success { printFrontendDiagnostics(source); return false }
             var foundCallback = false
             var c = 0
+            let callbackDot = callback.declaration.indexOf(".", 0)
             while c < source.program.items.length() {
                 let item = source.program.items[c]
+                if callbackDot > 0 and item.itemType == "Class" and
+                    item.classNode.name == callback.declaration.substring(0, callbackDot) {
+                    // A generic method copy is built from its declaring class.
+                    source.program.items.swap(c, source.program.items.length() - 1)
+                    let ownedClass = source.program.items.pop()
+                    instantiateGenericMethodItemImpl(ownedClass, callback,
+                        callback.declaration.substring(callbackDot + 1, callback.declaration.length()))
+                    foundCallback = true
+                    break
+                }
                 if item.itemType == "Function" and item.function.name == callback.declaration {
                     source.program.items.swap(c, source.program.items.length() - 1)
                     let ownedItem = source.program.items.pop()
@@ -8455,8 +8479,18 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
             if not source.success { printFrontendDiagnostics(source); return false }
             var found = false
             var c = 0
+            let demandDot = demand.declaration.indexOf(".", 0)
             while c < source.program.items.length() {
                 let item = source.program.items[c]
+                if demandDot > 0 and item.itemType == "Class" and
+                    item.classNode.name == demand.declaration.substring(0, demandDot) {
+                    source.program.items.swap(c, source.program.items.length() - 1)
+                    let ownedClass = source.program.items.pop()
+                    instantiateGenericMethodItemImpl(ownedClass, demand,
+                        demand.declaration.substring(demandDot + 1, demand.declaration.length()))
+                    found = true
+                    break
+                }
                 if item.itemType == "Function" and item.function.name == demand.declaration {
                     source.program.items.swap(c, source.program.items.length() - 1)
                     let ownedItem = source.program.items.pop()

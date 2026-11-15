@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
@@ -1975,6 +1975,9 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         }
         return
     }
+    // `ref x = owner` is an exclusive borrow (O5): it neither owns nor
+    // moves its source.
+    if stmt.bindingKind == "ref" { return }
     var shape = dropInitializerShapeState(ctx, stmt.initializer, varNames,
         varTypes)
     if dropStatementDeclaredWithVarState(stmt) {
@@ -3106,7 +3109,7 @@ fun dropCalleeIsConstructorState(callee: String) r: Bool {
     let baseName = dropCallBaseName(callee)
     if baseName == "" { return false }
     if baseName == "Some" or baseName == "Ok" or baseName == "Err" {
-        return true
+        return not moduleNameShadowsPreludeConstructorImpl(baseName)
     }
     if isEnumVariantImpl(baseName, getFeatureEnumVariantNamesImpl(),
         getFeatureEnumVariantCountImpl()) {

@@ -123,6 +123,61 @@ expect_output prelude_shadow_function en "shadow 105" 1
 expect_output prelude_shadow_alias en "alias 42" 2
 expect_output arabic_prelude_shadow ar "arabic-shadow 105" 1
 
+# A data struct given to a positional constructor is stored whole and its
+# temporary literal is released, as with struct-literal construction; the
+# same program under the address sanitizer reports nothing.
+positional_expected="positional 1 3 9
+labelled box 4 5 6
+rounds 516390 leaked 0"
+expect_output positional_data_field en "$positional_expected"
+run_compiler compile "$FIXTURES/happy/positional_data_field.seen" \
+    "$WORK_DIR/positional_data_field_asan" --no-cache --fast --jobs 1 \
+    --opt-jobs 1 --sanitize=address \
+    >"$WORK_DIR/positional_data_field_asan.compile.log" 2>&1 || {
+    tail -n 40 "$WORK_DIR/positional_data_field_asan.compile.log" >&2
+    echo "FAIL: positional_data_field did not compile with ASan" >&2
+    exit 1
+}
+asan_status=0
+timeout --foreground --kill-after=5s 120s \
+    bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+    --target-root "$WORK_DIR" \
+    --compile-log "$WORK_DIR/positional_data_field_asan.compile.log" \
+    -- "$WORK_DIR/positional_data_field_asan" \
+    >"$WORK_DIR/positional_data_field_asan.out" \
+    2>"$WORK_DIR/positional_data_field_asan.err" || asan_status=$?
+if [ "$asan_status" -ne 0 ] ||
+    [ "$(cat "$WORK_DIR/positional_data_field_asan.out")" != "$positional_expected" ] ||
+    grep -Eq "AddressSanitizer|LeakSanitizer|runtime error:" \
+        "$WORK_DIR/positional_data_field_asan.err"; then
+    echo "FAIL: positional_data_field under ASan (exit $asan_status)" >&2
+    cat "$WORK_DIR/positional_data_field_asan.out" \
+        "$WORK_DIR/positional_data_field_asan.err" >&2
+    exit 1
+fi
+
+# assert is in the implicit prelude: no import needed, an explicit import
+# still works, a local declaration wins (no prelude module joins the graph),
+# and a failing assert stops the program with its message.
+expect_output prelude_assert en "assert 42"
+expect_output prelude_assert_explicit en "assert explicit"
+expect_output prelude_assert_shadow en "local assert" 1
+expect_output arabic_prelude_assert ar "arabic-assert 42"
+run_compiler compile "$FIXTURES/happy/prelude_assert_fails.seen" \
+    "$WORK_DIR/prelude_assert_fails" --no-cache --fast --jobs 1 --opt-jobs 1
+assert_status=0
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/prelude_assert_fails" \
+    >"$WORK_DIR/prelude_assert_fails.out" 2>"$WORK_DIR/prelude_assert_fails.err" ||
+    assert_status=$?
+if [ "$assert_status" -eq 0 ] ||
+    ! grep -Fxq before "$WORK_DIR/prelude_assert_fails.out" ||
+    grep -Fxq after "$WORK_DIR/prelude_assert_fails.out" ||
+    ! grep -Fq "one is not more than two" "$WORK_DIR/prelude_assert_fails.err"; then
+    echo "FAIL: a failing assert did not stop with its message (exit $assert_status)" >&2
+    cat "$WORK_DIR/prelude_assert_fails.out" "$WORK_DIR/prelude_assert_fails.err" >&2
+    exit 1
+fi
+
 expect_output static_constants en "static 16777216 fixed 2 4294967296 8589934592 7 3"
 
 expect_output arabic_static_constants ar "arabic-static 42"

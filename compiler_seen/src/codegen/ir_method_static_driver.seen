@@ -5,7 +5,8 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl}
+import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import codegen.ir_infer_method_leaf_driver.{tryInferStaticMethodCallTypeState}
@@ -53,7 +54,7 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
 
     let classNames = splitPipe(resolveStaticMethodClassNamesImpl(
         expr.literalValue))
-    let potentialClassName = classNames[0]
+    var potentialClassName = classNames[0]
     let fullClassName = classNames[1]
     let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     if not isStaticMethodReceiverReferenceImpl(findActiveVariableIndexImpl(
@@ -65,6 +66,13 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
     }
 
     let isUppercase = isPascalStaticReceiverNameImpl(potentialClassName)
+    // A class imported under another name (`Remote as ImportedRemote`) is
+    // called through its physical class row.
+    let staticRow = moduleRenamedImportTypeRowImpl(potentialClassName,
+        getGlobalStructNamesImpl())
+    if staticRow != potentialClassName {
+        potentialClassName = staticRow
+    }
     let resolvedStaticClassName = resolveStaticCallClassNameImpl(expr.literalValue,
         potentialClassName, isUppercase)
     let asyncFactory = isAsyncFunctionWithFeatureStateImpl(

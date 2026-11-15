@@ -1,0 +1,33 @@
+// A generic method of a plain class whose body needs concrete types (it
+// calls into Bag<T>, whose class body is specialized) is copied per receiver
+// class and type-argument set, and every call reaches its own copy. Before
+// method specialization this was E_GENERIC_METHOD_SPECIALIZATION.
+import core.result.{Result, Ok}
+
+class Bag<T> {
+    var items: Array<T>
+    fun add(value: T) r: Void { this.items.push(value) }
+    fun count() r: Int { return this.items.length() }
+}
+
+class Counter {
+    var total: Int
+    fun absorb<T>(bag: Bag<T>) r: Result<Int, String> {
+        this.total = this.total + bag.count()
+        return Ok<Int, String>(this.total)
+    }
+}
+
+fun main() r: Int {
+    let counter = Counter{total: 0}
+    let ints = Bag<Int>{items: Array<Int>()}
+    let words = Bag<String>{items: Array<String>()}
+    ints.add(4); ints.add(5); words.add("x")
+    let first = counter.absorb(ints)
+    let second = counter.absorb(words)
+    if first.intoOk() != 2 or second.intoOk() != 3 or counter.total != 3 {
+        abort("a specialized generic method reached the wrong copy")
+    }
+    println("PASS: generic methods are specialized per receiver class and type arguments")
+    return 0
+}
