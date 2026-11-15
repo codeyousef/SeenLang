@@ -30,7 +30,7 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl, splitFirstPathDotImpl, re
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownArrayLiteralTypeImpl, inferArrayLiteralExprTypeImpl, inferUnaryExprTypeImpl, inferAwaitExprTypeImpl, inferTryPropagateExprTypeImpl, inferNullishSpecialExprTypeImpl, inferBranchingSpecialExprTypeImpl, inferFixedSpecialExprTypeImpl, inferSpecialExprTypeImpl}
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive, moduleCanonicalOwnershipOperationImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive, moduleCanonicalOwnershipOperationImpl, moduleSourceFunctionArityMismatchImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipOperationCallKind, ownershipImplicitMethodCaptures}
 import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
@@ -735,6 +735,13 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
         // str.string.replace. Only actual lexical visibility shadows an
         // ownership operation in a source module.
         visible = moduleSourceNameVisibleImpl(expr.callee)
+        // Nor does a same-named free function of another arity shadow the
+        // operation (str.string's three-argument replace is visible wherever
+        // str.string is loaded), as local type resolution already rules.
+        if visible and moduleSourceFunctionArityMismatchImpl(expr.callee,
+            expr.arguments.length()) {
+            visible = false
+        }
     } else {
         if getFunctionReturnTypeWithGlobalStateImpl(symbol) != "" or
             getFunctionReturnTypeWithGlobalStateImpl(expr.callee) != "" {
