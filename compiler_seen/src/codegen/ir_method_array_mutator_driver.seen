@@ -1,7 +1,7 @@
 import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, optionStoreInnerTypeCoreImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
-import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
+import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl, moduleOpenNullableArrayElementImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_module_function_identity.{moduleReceiverHasDeclaredMethodImpl}
 // ir_method_array_mutator_driver.seen - array mutator method-call leaves.
@@ -10,7 +10,7 @@ import codegen.ir_bounds_proof_state.{boundsSnapshotNamed, boundsSnapshotLen, bo
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalCurrentClassNameImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_array_mutator_emit.{resolveArrayFreeReceiverTypeStateImpl, shouldResolveArrayFreeMutatorPointerStateImpl, emitPreparedArrayFreeMutatorMethodStateImpl, emitPreparedArrayPushMutatorMethodStateImpl, emitPreparedArrayPopMutatorMethodStateImpl, emitPreparedArraySwapMutatorMethodStateImpl, emitPreparedArrayRelocationMutatorMethodStateImpl, tryResolveArrayMutatorPointerFromLiteralState}
 import codegen.ir_method_call_plan.{planArrayMutatorMethodImpl}
@@ -119,7 +119,11 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
         // An Array<T?> element is an Option box, exactly like a `T?` local:
         // pushing a T (or null) stores a box, never the raw payload word,
         // so element cleanup releases boxes rather than payload values.
-        let elementType = moduleNativeArrayElementImpl(receiverType)
+        var elementType = moduleNativeArrayElementImpl(receiverType)
+        if elementType == "" {
+            elementType = moduleOpenNullableArrayElementImpl(receiverType,
+                getGlobalCurrentClassNameImpl())
+        }
         if elementType != "" and optionStoreInnerTypeCoreImpl(elementType) != "" and
             argType != elementType {
             let boxedReg = coerceOptionStoreValueCoreImpl(output,

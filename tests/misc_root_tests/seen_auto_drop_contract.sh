@@ -140,6 +140,61 @@ for always in "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_on
         fail "$name printed no PASS line with drop off"
 done
 
+# Codegen fixes that must hold in both modes: the old-style test switch (no
+# inference, drop off) and the default rules. Each fixture compiles, runs and
+# prints its PASS line in both.
+ACCEPT="$ROOT_DIR/tests/fixtures/codegen-accept"
+BOTH_MODES=(
+    "typed-callback|$ACCEPT/typed_callback.seen|PASS: typed callbacks keep their declared conventions"
+    "link-methods|$ACCEPT/link_methods.seen|PASS: Link methods lower for inferred link targets"
+    "if-let-nullable|$ACCEPT/if_let_nullable.seen|PASS: if let tests the Option box and binds its payload"
+    "nullable-array-push|$ACCEPT/nullable_array_push.seen|PASS: Array<T?> push stores Option boxes"
+    "generic-nullable-array|$ACCEPT/generic_nullable_array.seen|PASS: generic Array<T?> fields box every pushed value"
+    "generic-extern|$ACCEPT/generic_extern.seen|PASS: generic externs keep their plain C symbol in specialized bodies"
+    "cast-views|$ACCEPT/cast_views.seen|PASS: casts to class handles are views and let fields borrow"
+    "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
+)
+for entry in "${BOTH_MODES[@]}"; do
+    IFS='|' read -r name source expected <<<"$entry"
+    for mode in old-style default; do
+        log="$WORK_DIR/$name-$mode.log"
+        if [ "$mode" = old-style ]; then
+            SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
+                "$source" "$WORK_DIR/$name-$mode" --fast "${COMMON_FLAGS[@]}" \
+                >"$log" 2>&1 || fail "$name does not compile in $mode mode (see $log)"
+        else
+            run_compiler compile "$source" "$WORK_DIR/$name-$mode" --fast \
+                "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
+                fail "$name does not compile in $mode mode (see $log)"
+        fi
+        timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name-$mode" \
+            >>"$log" 2>&1 || fail "$name failed in $mode mode (see $log)"
+        grep -Fq "$expected" "$log" ||
+            fail "$name printed no PASS line in $mode mode"
+    done
+done
+
+# Reading or writing a field the class does not declare is E_UNKNOWN_FIELD in
+# both modes (it used to compile to a read of an unrelated slot).
+for fixture in unknown_field unknown_field_write; do
+    for mode in old-style default; do
+        log="$WORK_DIR/invalid-$fixture-$mode.log"
+        if [ "$mode" = old-style ]; then
+            if SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \
+                compile "$ACCEPT/invalid/$fixture.seen" "$WORK_DIR/invalid-$fixture" \
+                --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
+                fail "$fixture was accepted in $mode mode"
+            fi
+        elif run_compiler compile "$ACCEPT/invalid/$fixture.seen" \
+            "$WORK_DIR/invalid-$fixture" --fast "${COMMON_FLAGS[@]}" \
+            >"$log" 2>&1; then
+            fail "$fixture was accepted in $mode mode"
+        fi
+        grep -Fq 'E_UNKNOWN_FIELD' "$log" ||
+            fail "$fixture was rejected without E_UNKNOWN_FIELD in $mode mode (see $log)"
+    done
+done
+
 if [ "$DROP_MODE" = off ]; then
     for entry in "${POSITIVE[@]}"; do
         IFS='|' read -r name source expected <<<"$entry"
