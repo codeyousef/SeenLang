@@ -61,11 +61,14 @@ fun parkOwnedValueArgumentCoreImpl(output: StringBuilder, typeName: String,
     // acquired reference a distinct ledger identity rather than deduplicating
     // two counts under that register.
     let regBox = getFeatureRegBoxImpl()
-    let parked = getNextRegFn(regBox)
+    var parked = ""
     var registered = false
     if isInlineDataStructState(typeName) {
+        // SSA numbers follow definition order: the slot is defined before
+        // the parked copy loaded from it.
         let stack = getNextRegFn(regBox)
         let slot = getNextRegFn(regBox)
+        parked = getNextRegFn(regBox)
         let llvmType = mapTypeState(typeName)
         output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         output.append("  " + slot + " = alloca " + llvmType + "\n")
@@ -75,6 +78,7 @@ fun parkOwnedValueArgumentCoreImpl(output: StringBuilder, typeName: String,
         registered = dropRegisterInlineValueTempState(output, typeName,
             parked, false)
     } else {
+        parked = getNextRegFn(regBox)
         output.append("  " + parked + " = add i64 " + valueReg + ", 0\n")
         registered = dropValueRegisterHandleTemp(output, parked, typeName)
     }
