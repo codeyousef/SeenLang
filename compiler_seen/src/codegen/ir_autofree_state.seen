@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, moduleNativeStringBuilderTypeImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
@@ -1552,6 +1552,16 @@ fun dropMethodReceiverExpr(expr: ParserExpressionNode)
 // A Seen method declared "r: T" does. Built-in containers have no Seen
 // signature, so their owning results are listed here; every other built-in
 // result (get, first, last, ...) is a borrow of the container.
+// A runtime-backed native type (the builder; native maps and collections)
+// has no class row when its stdlib module is not in the graph (compiler
+// source graphs skip str.string and collections.map), so its factory is
+// recognised by the native drop kind, never by a row that may be missing.
+fun dropNativeFactoryState(receiver: String, methodName: String) r: Bool {
+    if methodName != "new" and methodName != "withCapacity" { return false }
+    let kind = dropTypeKind(receiver)
+    return kind == 11 or kind == 5 or kind == 6 or kind == 7 or kind == 8
+}
+
 fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Bool {
@@ -1576,11 +1586,7 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             if idx >= 0 {
                 receiverType = varTypes[idx]
             } else {
-                // The native builder's factory owns its result even when
-                // str.string is not part of the graph (an import of only the
-                // builtin name loads no module, so there is no class row).
-                if methodName == "new" and
-                    moduleNativeStringBuilderTypeImpl(expr.literalValue) {
+                if dropNativeFactoryState(expr.literalValue, methodName) {
                     return true
                 }
                 if findStructReg(expr.literalValue,
