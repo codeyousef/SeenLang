@@ -15,6 +15,7 @@ import codegen.ir_optimization.{splitPipe, getNextRegFn}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
+import codegen.ir_autofree_state.{dropElvisHeaderTemporaryState, dropReleaseHeaderTemporaryState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 
@@ -135,7 +136,7 @@ fun optionHandlePayloadState(seenType: String) r: String {
 
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, leftReg: String,
-    flaggedOwner: Bool) r: String {
+    flaggedOwner: Bool, headerDescriptor: String) r: String {
 
     let noneReg = emitOptionIsNoneState(output, leftReg)
     let branchLabels = splitPipe(emitNullishBranchingImpl(output,
@@ -161,11 +162,17 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
             getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
             elseJoinLabel))
     }
+    if headerDescriptor != "" {
+        // A temporary nullable header owns only its box; the payload was
+        // borrowed, so release the box (and nothing else) once merged.
+        dropReleaseHeaderTemporaryState(output, headerDescriptor, leftReg)
+    }
     return merged
 }
 
 fun generateElvisState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>) r: String {
 
     // Taken before the operands are lowered: a `?:` nested in them is not
     // the let's own operator.
@@ -173,8 +180,10 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     let leftReg = lowerExpression(ctx, expr.operands[0])
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
     if optionHandlePayloadState(leftType) != "" {
+        let headerDescriptor = dropElvisHeaderTemporaryState(ctx,
+            expr.operands[0], varNames, varTypes)
         return generateOptionElvisState(ctx, output, expr, leftReg,
-            flaggedOwner)
+            flaggedOwner, headerDescriptor)
     }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(output,

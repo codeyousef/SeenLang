@@ -3406,7 +3406,10 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
     let viewKind = expression.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
+        // `found ?: fallback` is a nullable header only when its result is
+        // still nullable, which only the fallback decides.
         var operand = 0
+        if viewKind == "Elvis" or viewKind == "NullCoalesce" { operand = 1 }
         while operand < expression.operands.length() {
             if bcOwnsNullableViewHeaderImpl(bc, expression.operands[operand], depth + 1) { return true }
             operand = operand + 1
@@ -7617,7 +7620,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         // `found ?? default` (F6): for a Copy or value type both arms are
         // copies; otherwise the two arms must agree like the arms of `if`.
         if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
-        return bcMergeKinds(bcInitializerKind(bc, expression.operands[0]),
+        return bcMergeKinds(bcCoalesceFoundKind(bc, expression.operands[0]),
             bcInitializerKind(bc, expression.operands[1]))
     }
     if kind == "Cast" and bcTypeCopy(bc, expression.literalValue) == 1 {
@@ -7650,8 +7653,23 @@ fun bcFlaggedCoalesceOwner(bc: BorrowCheck, initializer: ParserExpressionNode)
         return false
     }
     if initializer.operands.length() != 2 { return false }
-    return bcInitializerKind(bc, initializer.operands[0]) == 2 and
+    return bcCoalesceFoundKind(bc, initializer.operands[0]) == 2 and
         bcInitializerKind(bc, initializer.operands[1]) == 1
+}
+
+// Kind of the found arm of `?:`. A header binding (a fresh box around a
+// borrowed payload) yields only its payload there; the box stays with the
+// binding, so the arm is a borrow.
+fun bcCoalesceFoundKind(bc: BorrowCheck, found: ParserExpressionNode) r: Int {
+    let place = bcPlace(bc, found)
+    if place != "" {
+        let binding = bcPlaceBinding(bc, place)
+        if binding >= 0 and place == bc.bTokens[binding] and
+            bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
+            return 2
+        }
+    }
+    return bcInitializerKind(bc, found)
 }
 
 fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
