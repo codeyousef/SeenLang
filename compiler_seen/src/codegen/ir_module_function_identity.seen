@@ -518,6 +518,79 @@ fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     return g_moduleFunctionBindingRegistry.names[index]
 }
 
+// Static method `method` of the class `className` names in the current
+// module, by canonical identity (semantic registry), or -1. A local class
+// and an imported one may share a physical row name; the declaration, not
+// the row, decides which method is called.
+fun moduleStaticMethodDeclarationImpl(className: String, method: String) r: Int {
+    if g_moduleFunctionBindingsActive == 0 { return 0 - 1 }
+    if className == "" or className.contains("<") { return 0 - 1 }
+    let classIndex = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, className)
+    if classIndex < 0 { return 0 - 1 }
+    let kind = g_moduleFunctionBindingRegistry.kinds[classIndex]
+    if kind != "Class" and kind != "Struct" { return 0 - 1 }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[classIndex]
+    let methodIndex = g_moduleFunctionBindingRegistry.findCanonical(
+        canonical + "." + method)
+    if methodIndex < 0 or
+        g_moduleFunctionBindingRegistry.kinds[methodIndex] != "Method" {
+        return 0 - 1
+    }
+    return methodIndex
+}
+
+// Native symbol of that static method: its class's recorded physical name
+// and the method name. Another class with the same physical name that also
+// declares the method would make the symbol ambiguous: a hard error rather
+// than a silent call of the wrong class's method.
+fun moduleStaticMethodSymbolImpl(className: String, method: String) r: String {
+    let methodIndex = moduleStaticMethodDeclarationImpl(className, method)
+    if methodIndex < 0 { return "" }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[methodIndex]
+    let owner = canonical.substring(0, canonical.length() - method.length() - 1)
+    var physical = ""
+    var i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[i] == owner {
+            physical = g_modulePhysicalClassNames[i]
+        }
+        i = i + 1
+    }
+    if physical == "" { return "" }
+    i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        let other = g_modulePhysicalClassOwners[i]
+        if other != owner and g_modulePhysicalClassNames[i] == physical {
+            let clash = g_moduleFunctionBindingRegistry.findCanonical(
+                other + "." + method)
+            if clash >= 0 {
+                abort("error[E_SYMBOL_AMBIGUOUS]: static method `" + method +
+                    "` of `" + owner + "` and of `" + other +
+                    "` would share the native symbol " + physical + "_" +
+                    method + "; rename one of the classes")
+            }
+        }
+        i = i + 1
+    }
+    return physical + "_" + method
+}
+
+// Declared result type of that static method, resolved in its own module,
+// or "".
+fun moduleStaticMethodReturnTypeImpl(className: String, method: String)
+    r: String {
+    let methodIndex = moduleStaticMethodDeclarationImpl(className, method)
+    if methodIndex < 0 { return "" }
+    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(
+        methodIndex)
+    if spelling == "" { return "" }
+    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionBindingRegistry.modules[methodIndex], spelling)
+    if closed != "" { return closed }
+    return spelling
+}
+
 // Physical class row of a type imported under another name
 // (`import m.{Thing as Gadget}` then `Gadget{...}`), or `name` itself when it
 // is not such a renamed import. Unrenamed names keep their source spelling.
@@ -531,10 +604,38 @@ fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
     let kind = g_moduleFunctionBindingRegistry.kinds[index]
     if kind != "Class" and kind != "Struct" { return name }
     if g_moduleFunctionBindingRegistry.names[index] == name { return name }
-    let row = modulePhysicalClassRowImpl(
-        g_moduleFunctionBindingRegistry.canonicalNames[index], structNames)
-    if row < 0 { return name }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let row = modulePhysicalClassRowImpl(canonical, structNames)
+    if row < 0 {
+        if moduleClassPhysicalNameSharedImpl(canonical) {
+            abort("error[E_TYPE_LAYOUT_IDENTITY]: `" + name + "` names " +
+                canonical + ", whose physical class name another class " +
+                "shares; rename one of the classes")
+        }
+        return name
+    }
     return structNames[row]
+}
+
+// True when another recorded class has the same physical name as
+// `canonical`: the row name alone cannot select either declaration.
+fun moduleClassPhysicalNameSharedImpl(canonical: String) r: Bool {
+    var physical = ""
+    var i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[i] == canonical {
+            physical = g_modulePhysicalClassNames[i]
+        }
+        i = i + 1
+    }
+    if physical == "" { return false }
+    i = 0
+    while i < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[i] != canonical and
+            g_modulePhysicalClassNames[i] == physical { return true }
+        i = i + 1
+    }
+    return false
 }
 
 // True when `name` (Some, None, Ok or Err) written in the current module
