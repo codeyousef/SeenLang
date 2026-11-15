@@ -1,5 +1,4 @@
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
-import codegen.ir_string_collect.{typeNameListContainsImpl}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
@@ -755,7 +754,11 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
 // never from the alias spelling.
 fun resolveScalarExpressionAliasState(spelling: String) r: String {
     let names = getFeatureTypeAliasNamesImpl()
-    if names == "" or not typeNameListContainsImpl(names, spelling) { return spelling }
+    if names == "" or spelling == "" or not names.contains(spelling) { return spelling }
+    // The alias table is "A|B|C" (no trailing separator).
+    let listed = names == spelling or names.startsWith(spelling + "|") or
+        names.endsWith("|" + spelling) or names.contains("|" + spelling + "|")
+    if not listed { return spelling }
     let target = foreignScalarAliasImpl(spelling, names,
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl())
     if target == "Int8" or target == "Int16" or target == "Int32" or
