@@ -245,7 +245,22 @@ typedef struct SeenLinkHeap {
     int64_t reserved_bytes;
     int64_t reclaimed_bytes;
     struct SeenLinkHeap* next_parked;
+    // Memory accounting, read by any thread (seen_link_idle_capacity_bytes):
+    // budget bytes this heap holds (its own struct and its segments, less
+    // reclaimed units) and the strides of its live objects. Only the owning
+    // thread writes them, with relaxed atomic stores.
+    int64_t capacity_bytes;
+    int64_t live_bytes;
+    struct SeenLinkHeap* all_next;               // immutable after publication
 } SeenLinkHeap;
+
+// Every heap ever created, parked or not: heaps are never freed, so a leaked
+// object of an exited thread stays counted.
+static SeenLinkHeap* seen_link_all_heaps;
+
+static inline void seen_link_account(int64_t* counter, int64_t delta) {
+    __atomic_store_n(counter, *counter + delta, __ATOMIC_RELAXED);
+}
 
 static _Thread_local SeenLinkHeap* seen_link_heap_tls;
 static _Thread_local size_t seen_route_external_inline_count_tls;
@@ -431,6 +446,12 @@ static SeenLinkHeap* seen_link_heap_create(void) {
         heap = (SeenLinkHeap*)seen_link_raw_alloc(sizeof(SeenLinkHeap));
         if (!heap) seen_link_raw_oom("link allocator heap", (int64_t)sizeof(SeenLinkHeap));
         memset(heap, 0, sizeof(SeenLinkHeap));
+        seen_link_account(&heap->capacity_bytes, (int64_t)sizeof(SeenLinkHeap));
+        SeenLinkHeap* head = __atomic_load_n(&seen_link_all_heaps, __ATOMIC_RELAXED);
+        do {
+            heap->all_next = head;
+        } while (!__atomic_compare_exchange_n(&seen_link_all_heaps, &head, heap,
+            1, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
     }
     heap->next_parked = NULL;
 #if !defined(_WIN32)
@@ -543,6 +564,7 @@ static SeenLinkSegment* seen_link_segment_create(SeenLinkHeap* heap, unsigned cl
         }
     }
     heap->reserved_bytes += (int64_t)bytes;
+    seen_link_account(&heap->capacity_bytes, (int64_t)bytes);
     // Header page is never reclaimed. Publish only fully initialized range
     // metadata; allocation/free fast paths do not touch this chain.
     seen_link_arena_enter();
@@ -569,6 +591,7 @@ static void* seen_link_alloc_slow(SeenLinkHeap* heap, unsigned class_index) {
     header->pins = 0;
     header->owner_index = SEEN_LINK_NO_OWNER;
     heap->live++;
+    seen_link_account(&heap->live_bytes, (int64_t)stride);
     return object;
 }
 
@@ -581,6 +604,8 @@ static inline void* seen_link_alloc_class(unsigned class_index) {
         header->pins = 0;
         header->owner_index = SEEN_LINK_NO_OWNER;
         heap->live++;
+        seen_link_account(&heap->live_bytes,
+            (int64_t)seen_link_class_stride(class_index));
         return object;
     }
     return seen_link_alloc_slow(heap, class_index);
@@ -650,6 +675,7 @@ static void seen_link_reclaim(SeenLinkHeap* heap, char* address, size_t bytes) {
     seen_link_os_reset(address, bytes);
     seen_link_raw_uncharge(bytes);
     heap->reserved_bytes -= (int64_t)bytes;
+    seen_link_account(&heap->capacity_bytes, -(int64_t)bytes);
     heap->reclaimed_bytes += (int64_t)bytes;
 }
 
@@ -700,6 +726,8 @@ void seen_link_free(void* object) {
     header->generation = (uint16_t)generation;
     header->pins = SEEN_LINK_PIN_FREE;
     heap->live--;
+    seen_link_account(&heap->live_bytes,
+        -(int64_t)seen_link_class_stride(segment->class_index));
     if (SEEN_LINK_UNLIKELY(generation >= SEEN_LINK_GENERATION_RETIRED)) {
         // Generation space exhausted: this slot is never handed out again,
         // so no link can ever match it.
@@ -825,6 +853,21 @@ int64_t seen_link_reserved_bytes(void) {
 }
 int64_t seen_link_reclaimed_bytes(void) {
     return seen_link_heap_tls ? seen_link_heap_tls->reclaimed_bytes : 0;
+}
+
+// Budget bytes the link allocator holds beyond its live objects, over every
+// heap: slab capacity not handed out, free slots and heap metadata. The
+// runtime reports these as reserved, not used, as it does for pool slabs; a
+// live (including leaked) link object stays in used bytes.
+SEEN_LINK_RUNTIME_ONLY static int64_t seen_link_idle_capacity_bytes(void) {
+    int64_t idle = 0;
+    SeenLinkHeap* heap = __atomic_load_n(&seen_link_all_heaps, __ATOMIC_ACQUIRE);
+    while (heap) {
+        idle += __atomic_load_n(&heap->capacity_bytes, __ATOMIC_RELAXED) -
+            __atomic_load_n(&heap->live_bytes, __ATOMIC_RELAXED);
+        heap = heap->all_next;
+    }
+    return idle;
 }
 
 // ============================================================================
