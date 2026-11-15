@@ -114,7 +114,8 @@ fun normalizeLinkReceiverState(expr: ParserExpressionNode,
         }
         let receiverType = inferExpressionTypeState(receiver, varNames,
             varTypes, stringConstants)
-        if isLinkTypeName(receiverType) {
+        if isLinkTypeName(receiverType) and
+            not linkWrapperMethodCall(expr, receiverType) {
             expr.operands[0] = makeLinkDerefNode(receiver,
                 linkTargetTypeName(receiverType))
         }
@@ -126,11 +127,26 @@ fun normalizeLinkReceiverState(expr: ParserExpressionNode,
     let receiverNode = makeLinkVariableNode(expr.literalValue)
     let namedType = inferVariableExprTypeLocalState(receiverNode, varNames,
         varTypes)
-    if isLinkTypeName(namedType) {
+    if isLinkTypeName(namedType) and not linkWrapperMethodCall(expr, namedType) {
         expr.literalValue = ""
         expr.operands.push(makeLinkDerefNode(receiverNode,
             linkTargetTypeName(namedType)))
     }
+}
+
+// A method of a nullable link's wrapper (`timing.unwrap()`, isSome, ...)
+// keeps the nullable link as its receiver: it yields or tests the Link,
+// which a following call then dereferences.
+fun linkWrapperMethodCall(expr: ParserExpressionNode, receiverType: String)
+    r: Bool {
+    if expr.kind != "MethodCall" or not receiverType.endsWith("?") {
+        return false
+    }
+    let name = expr.callee
+    return name == "unwrap" or name == "Unwrap" or name == "expect" or
+        name == "Expect" or name == "unwrapOr" or name == "UnwrapOr" or
+        name == "getOrElse" or name == "isSome" or name == "IsSome" or
+        name == "isNone" or name == "IsNone" or name == "isNull"
 }
 
 // link(x) is the builtin unless the program defines its own `link`.
