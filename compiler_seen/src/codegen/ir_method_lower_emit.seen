@@ -24,22 +24,14 @@ fun emitPreparedUnresolvedReceiverDefaultImpl(output: StringBuilder,
     receiverType: String, currentClassName: String, literalValue: String,
     operandCount: Int) r: UnresolvedReceiverDefaultResult {
 
-    output.append("; WARNING: receiver not resolved for " + methodName +
-        ", receiverType='" + receiverType + "', currentClass='" +
-        currentClassName + "', literal='" + literalValue +
-        "', operands=" + operandCount.toString() + ", using default\n")
-    let unresolvedFallback = tryGenerateUnresolvedReceiverFallbackMethodImpl(
-        output, regBox, methodName, receiverReg, receiverType)
-    if unresolvedFallback != "" {
-        return UnresolvedReceiverDefaultResult.new(unresolvedFallback,
-            receiverReg)
-    }
-    let unresolvedReceiverRegBox = Array<String>()
-    unresolvedReceiverRegBox.push(receiverReg)
-    applyUnresolvedReceiverDefaultImpl(unresolvedReceiverRegBox,
-        receiverType)
-    return UnresolvedReceiverDefaultResult.new("",
-        unresolvedReceiverRegBox[0])
+    // No receiver value was produced: calling the method on a substituted
+    // constant would silently compute the wrong thing.
+    var receiverText = literalValue
+    if receiverText == "" { receiverText = "<expression>" }
+    abort("error[E_CODEGEN_RECEIVER_TYPE]: internal compiler error: the receiver of '" +
+        receiverText + "." + methodName + "(...)' (type '" + receiverType +
+        "', class '" + currentClassName + "') was not resolved")
+    return UnresolvedReceiverDefaultResult.new("", receiverReg)
 }
 
 fun emitPreparedLengthLikeMethodLowerImpl(output: StringBuilder,
@@ -124,8 +116,9 @@ fun emitPreparedHotReloadMethodLowerImpl(output: StringBuilder,
 fun emitPreparedUnresolvedCollectionGetWarningImpl(output: StringBuilder,
     receiverType: String, literalValue: String) r: String {
 
-    output.append("; WARNING: get() receiver not resolved as a collection, receiverType='" +
-        receiverType + "', literal='" + literalValue + "'\n")
+    abort("error[E_CODEGEN_RECEIVER_TYPE]: internal compiler error: '" +
+        literalValue + ".get(...)' has receiver type '" + receiverType +
+        "', which is not a collection; codegen has no lowering for it")
     return "0"
 }
 
@@ -133,21 +126,14 @@ fun emitPreparedScalarReceiverFallbackImpl(output: StringBuilder,
     receiverType: String, methodName: String, literalValue: String,
     fallbackType: String) r: String {
 
-    output.append("; WARNING: scalar receiver method not resolved, receiverType='" +
-        receiverType + "', methodName='" + methodName +
-        "', literal='" + literalValue + "', using default\n")
-    if fallbackType == "Bool" or fallbackType == "Boolean" {
-        return "false"
-    }
-    if fallbackType == "Float" {
-        return "0.0"
-    }
-    if fallbackType == "String" {
-        return "zeroinitializer"
-    }
-    if fallbackType == "Void" {
-        return "0"
-    }
+    // A method on a value whose inferred type has no such method means the
+    // receiver was typed wrongly. Never substitute a default result.
+    var receiverText = literalValue
+    if receiverText == "" { receiverText = "<expression>" }
+    abort("error[E_CODEGEN_RECEIVER_TYPE]: internal compiler error: '" +
+        receiverText + "." + methodName + "(...)' has receiver type '" +
+        receiverType + "', which has no method '" + methodName +
+        "' (a wrongly inferred receiver type)")
     return "0"
 }
 
