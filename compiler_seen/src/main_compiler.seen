@@ -220,7 +220,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -8564,17 +8564,6 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // only of modules on the temporary unmigrated list (the compiler itself)
 // skips the work. Large graphs summarise each module in a forked worker,
 // as the semantic gate does, so the parent never retains the full ASTs.
-// Under the internal old-style test switch every module is treated as
-// unmigrated, yet a standard-library module that really is migrated was
-// written for the current rules: its unannotated parameters borrow unless
-// its body consumes them. Keep its inferred conventions, so callers see
-// what it does instead of the legacy consume-by-default guess. Other
-// modules keep only their linkable rows, as before.
-fun conventionKeepsLibrarySummary(identity: String) r: Bool {
-    return identity.startsWith("seen_std.") and
-        not safetyUnmigratedListContains(identity)
-}
-
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
 
@@ -8668,9 +8657,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly and not conventionKeepsLibrarySummary(identity) {
-                summaries.push(conventionLinkableRowsOnly(summary.content))
-            } else { summaries.push(summary.content) }
+            if linkOnly { summaries.push(conventionLinkableRowsOnly(summary.content)) }
+            else { summaries.push(summary.content) }
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
@@ -8679,9 +8667,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                     modulePath, registry)
                 let moduleSummary = conventionSummaryOfModule(frontend.program,
                     identity, registry, localTypes)
-                if linkOnly and not conventionKeepsLibrarySummary(identity) {
-                    summaries.push(conventionLinkableRowsOnly(moduleSummary))
-                } else { summaries.push(moduleSummary) }
+                if linkOnly { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
+                else { summaries.push(moduleSummary) }
             }
         }
         i = i + 1
