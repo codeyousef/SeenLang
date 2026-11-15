@@ -851,6 +851,11 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Compiles are about twice as fast again on large programs. The compiler
+  rebuilt its class layout tables at the start of every function; it now
+  rebuilds them only when a class or layout changes (IR generation for a
+  173-module GPU program went from 103 s to 36.5 s, with byte-identical
+  output).
 - A generic class that extends another (`class Leaf<T> extends Root`) no
   longer crashes the compiler with `E_CLASS_LAYOUT`.
 - `fun drop() { ... }` without a written result type is accepted as a
