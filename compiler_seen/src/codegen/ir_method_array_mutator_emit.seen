@@ -7,7 +7,7 @@ import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArr
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState, dropOwnsInlineDataState}
-import codegen.ir_drop_glue.{dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType, dropGlueActive}
+import codegen.ir_drop_glue.{dropSourceOptionPayload, dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType, dropGlueActive}
 import codegen.ir_codegen_feature_state.{appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
@@ -256,8 +256,9 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                     ", ptr " + tmpReg + "\n")
                 ptrArgReg = tmpReg
             }
-            let resultReg = getNextRegFn(regBox)
+            // SSA numbering: the call result follows its alignment operands.
             let alignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(pushElemType))
+            let resultReg = getNextRegFn(regBox)
             output.append("  " + resultReg + " = call i64 @seen_arr_push_typed(ptr " +
                 arrayPtrReg + ", ptr " + ptrArgReg + ", i64 " + alignment + ")\n")
             if argIsStructLiteral {
@@ -660,7 +661,9 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         return ""
     }
 
-    let sourcePayload = moduleSourceOptionPayloadImpl(freeReceiverType)
+    // A hosted Option local keeps its physical spelling; its storage and
+    // nullable payload are those of the Source Option identity.
+    let sourcePayload = dropSourceOptionPayload(freeReceiverType)
     if not dropGlueActive() and sourcePayload != "" {
         let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)

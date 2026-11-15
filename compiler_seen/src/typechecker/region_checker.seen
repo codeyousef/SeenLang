@@ -1,6 +1,7 @@
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import typechecker.ownership_rules.{conventionForParameter, conventionForReceiver}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind}
 // region_checker.seen - region escape analysis (FEL-3120, work item G).
 //
 // Implements rules R2-R5 of docs/design/memory-safety-model.md section 3.7:
@@ -345,6 +346,33 @@ fun regionFindMethod(ctx: RegionCheckContext, classItem: Int,
         i = i + 1
     }
     return -1
+}
+
+// The ownership operation (1 take, 2 replace, 3 swap) a call performs, or 0:
+// resolved from the selected declaration's @ownership_operation marker, or
+// from the operation name when no declaration or local of that name exists.
+fun regionOwnershipOperationKind(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Int {
+    if expression.kind != "Call" or ctx.lookup(expression.callee) >= 0 { return 0 }
+    var operation = ""
+    var userVisible = false
+    if regionFindFunctionItem(ctx, expression.callee) >= 0 {
+        operation = ownershipDeclarationOperation(ctx.registry,
+            semanticCanonicalDeclaration(ctx.moduleName, expression.callee))
+        if operation == "" { userVisible = true }
+    } else {
+        let index = ctx.registry.lookupIndex(ctx.moduleName, expression.callee)
+        if index >= 0 {
+            operation = ownershipDeclarationOperation(ctx.registry,
+                ctx.registry.canonicalNames[index])
+            if operation == "" { userVisible = true }
+        } else if index == -1 {
+            operation = expression.callee
+        } else {
+            userVisible = true
+        }
+    }
+    return ownershipOperationCallKind(expression, operation, userVisible)
 }
 
 fun regionFindFunctionItem(ctx: RegionCheckContext, name: String) r: Int {
@@ -1059,6 +1087,12 @@ fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
 
             if ctx.allocLevel > 0 { return ctx.allocLevel - 1 }
             return 0
+        }
+        // take/replace move the old contents out of their place: the value
+        // lives where that place's owner lives, not in the current region.
+        let operationKind = regionOwnershipOperationKind(ctx, expression)
+        if operationKind == 1 or operationKind == 2 {
+            return regionLevelOf(ctx, expression.arguments[0])
         }
         let functionItem = regionFindFunctionItem(ctx,
             regionTypeBase(expression.callee))

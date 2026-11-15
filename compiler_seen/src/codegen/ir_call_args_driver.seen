@@ -1,9 +1,5 @@
-import codegen.ir_field_layout.{fieldScalarExpressionLlvmTypeImpl}
-import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeState}
-import codegen.ir_local_type_leaf_driver.{findVarTypeState}
-import codegen.ir_path_expr.{splitChainedPathImpl}
-import codegen.ir_codegen_global_state.{getGlobalCurrentClassNameImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
+import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
@@ -227,49 +223,19 @@ fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
     }
 }
 
-// A terminal physical field read normalizes narrow storage to Seen's
-// expression ABI. Prove the actual field path, excluding SIMD swizzles,
-// static constants and non-field projections; this walk emits no expressions.
-fun callArgumentPhysicalFieldStorageState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>) r: String {
-    var receiver: String = ""
-    var path: String = ""
-    if expr.kind == "MemberAccess" {
-        path = expr.variableName
-        if expr.operands.length() > 0 {
-            receiver = inferLoweredExpressionType(ctx, expr.operands[0])
-        } else {
-            let roots = splitChainedPathImpl(expr.literalValue)
-            defer { roots.free() }
-            if roots.length() == 0 { return "" }
-            receiver = findVarTypeState(varNames, varTypes, roots[0])
-            if roots[0] == "this" and receiver == "" { receiver = getGlobalCurrentClassNameImpl() }
-            var i = roots.length() - 1
-            while i > 0 {
-                path = roots[i] + "." + path
-                i = i - 1
-            }
-        }
-    } else if expr.kind == "VarExpr" or expr.kind == "Variable" {
-        var name = expr.variableName
-        if name == "" { name = expr.literalValue }
-        // An ordinary local or constant takes precedence over implicit this.
-        if findVarTypeState(varNames, varTypes, name) != "" { return "" }
-        receiver = getGlobalCurrentClassNameImpl()
-        path = name
-    } else { return "" }
-    if receiver == "" or path == "" { return "" }
-    let fields = splitChainedPathImpl(path)
-    defer { fields.free() }
-    var index = 0
-    while index < fields.length() {
-        if getFieldInfoState(receiver, fields[index]) < 0 { return "" }
-        if index + 1 == fields.length() { return getFieldTypeState(receiver, fields[index]) }
-        receiver = getSeenFieldTypeState(receiver, fields[index])
-        if receiver == "" or receiver == "Unknown" { return "" }
-        index = index + 1
+fun callArgumentNumericParameterState(paramSeenType: String) r: Bool {
+    if paramSeenType == "Int" or paramSeenType == "UInt" or paramSeenType == "Float" {
+        return true
     }
-    return ""
+    return isFixedWidthScalarTypeImpl(paramSeenType)
+}
+
+fun callArgumentSameNumericDomainState(source: String, target: String) r: Bool {
+    let sourceInteger = source == "i8" or source == "i16" or source == "i32" or source == "i64"
+    let targetInteger = target == "i8" or target == "i16" or target == "i32" or target == "i64"
+    if sourceInteger and targetInteger { return true }
+    return (source == "float" or source == "double") and
+        (target == "float" or target == "double")
 }
 
 fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
@@ -521,19 +487,16 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         var argLlvmType = mapTypeState(argType)
-        if not paramIsOption {
-            let fieldStorage = callArgumentPhysicalFieldStorageState(ctx,
-                argExpr, varNames, varTypes)
-            let fieldExpressionType = fieldScalarExpressionLlvmTypeImpl(fieldStorage)
-            if fieldStorage != "" and fieldExpressionType != fieldStorage {
-                var target = argLlvmType
-                if paramSeenType != "" { target = mapTypeState(paramSeenType) }
-                if target == "i8" or target == "i16" or target == "i32" or
-                    target == "i64" or target == "float" or target == "double" {
-                    argReg = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
-                        target, argType, fieldExpressionType, argReg)
-                    argLlvmType = target
-                }
+        // Scalar expressions carry the LLVM type of their Seen type (UInt16 is
+        // i16, Float32 is float). A concrete numeric parameter receives its
+        // declared width: widen by the argument's signedness, or narrow.
+        if not paramIsOption and callArgumentNumericParameterState(paramSeenType) {
+            let target = mapTypeState(paramSeenType)
+            if target != argLlvmType and
+                callArgumentSameNumericDomainState(argLlvmType, target) {
+                argReg = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+                    target, argType, argLlvmType, argReg)
+                argLlvmType = target
             }
         }
         if enableDynBoxing and not argType.startsWith("dyn ") {
