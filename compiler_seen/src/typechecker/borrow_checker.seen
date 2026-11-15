@@ -46,7 +46,7 @@ import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt, closureHasBlock}
 import parser.real_parser.{getUiCallArgName}
 import typechecker.semantic_registry.{SemanticDiagnostic}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload, semanticResolveClosedTypeArgument}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
@@ -2882,24 +2882,94 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
 fun bcFunctionItemInstance(bc: BorrowCheck, name: String, argumentCount: Int)
     r: BorrowCallee {
 
-    let instanceName = moduleFunctionNamespaceImpl("hosted/callback/" + name)
-    if instanceName == "" { return BorrowCallee.new(name) }
-    let local = bcFindFunction(bc, instanceName)
-    if local >= 0 {
-        return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
-            bcLocalCanonical(bc, "", instanceName))
-    }
     let template = bc.registry.lookupCallableIndex(bc.moduleName, name)
-    if template < 0 or template >= bc.registry.modules.length() {
+    if template < 0 or template >= bc.registry.modules.length() or
+        bc.registry.kinds[template] != "Function" {
         return BorrowCallee.new(name)
     }
-    let instanceCanonical = semanticCanonicalDeclaration(
-        bc.registry.modules[template], instanceName)
-    if bc.registry.findCanonical(instanceCanonical) < 0 {
-        return BorrowCallee.new(name)
+    // The instance is keyed by the call's closed identity, the same key its
+    // demand was recorded under: the template's canonical name and each type
+    // argument's source identity. A concrete class an argument was rewritten
+    // to (`__seen_module_..`) maps back to the source identity it was made
+    // from, so the spelling a body happens to use never changes the key.
+    // The spelling a replayed body carries is normally that key already;
+    // otherwise rebuild it from the resolved arguments.
+    let key = bcFunctionItemInstanceKey(bc, name,
+        bc.registry.canonicalNames[template])
+    let candidates = Array<String>()
+    candidates.push(name)
+    if key != "" and key != name { candidates.push(key) }
+    var c = 0
+    while c < candidates.length() {
+        let instanceName = moduleFunctionNamespaceImpl("hosted/callback/" + candidates[c])
+        let local = bcFindFunction(bc, instanceName)
+        if local >= 0 {
+            return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
+                bcLocalCanonical(bc, "", instanceName))
+        }
+        let instanceCanonical = semanticCanonicalDeclaration(
+            bc.registry.modules[template], instanceName)
+        if bc.registry.findCanonical(instanceCanonical) >= 0 {
+            return bcCalleeFromRegistry(bc, instanceCanonical, argumentCount,
+                false, name)
+        }
+        c = c + 1
     }
-    return bcCalleeFromRegistry(bc, instanceCanonical, argumentCount, false,
-        name)
+    // Inside a concrete instance every generic call was demanded during
+    // discovery, and the template's body need not exist in this graph: its
+    // conventions are not the instance's. Never fall back to it.
+    if bc.registry.hasDecorator(bc.functionCanonical, "seen_concrete_callback") {
+        abort("error[E_GENERIC_AGGREGATE]: concrete instance call `" + name +
+            "` in " + bc.functionCanonical + " has no prepared instance (key '" +
+            key + "')")
+    }
+    return BorrowCallee.new(name)
+}
+
+// Closed identity of an explicit generic call `f<A, B>`, or "" when an
+// argument does not resolve to a closed type in this module.
+fun bcFunctionItemInstanceKey(bc: BorrowCheck, name: String, canonical: String)
+    r: String {
+    let reference = parseTypeRef(name, 0, 0, "")
+    if not reference.valid or reference.kind != "named" or
+        reference.arguments.length() == 0 { return "" }
+    var i = 0
+    while i < reference.arguments.length() {
+        let argument = reference.arguments[i]
+        argument.ownership = ""
+        if not semanticResolveClosedTypeArgument(bc.registry, bc.moduleName,
+            argument, 0) { return "" }
+        bcSourceIdentityOfConcreteTypes(bc, argument, 0)
+        i = i + 1
+    }
+    reference.base = canonical
+    reference.identityBase = canonical
+    reference.ownership = ""
+    reference.nullable = false
+    return reference.canonicalIdentity()
+}
+
+fun bcSourceIdentityOfConcreteTypes(bc: BorrowCheck, reference: TypeRef,
+    depth: Int) r: Void {
+    if depth > 64 { return }
+    if reference.kind == "named" and reference.identityBase != "" {
+        let source = bc.registry.concreteTypeSourceIdentity(reference.identityBase)
+        if source != "" {
+            let original = parseTypeRef(source, 0, 0, "")
+            if original.valid and original.kind == "named" {
+                reference.base = original.base
+                reference.identityBase = original.identityBase
+                if reference.identityBase == "" { reference.identityBase = original.base }
+                reference.arguments = original.arguments
+                return
+            }
+        }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        bcSourceIdentityOfConcreteTypes(bc, reference.arguments[i], depth + 1)
+        i = i + 1
+    }
 }
 
 // True for `helper(x)` inside a method when `helper` is a method of the

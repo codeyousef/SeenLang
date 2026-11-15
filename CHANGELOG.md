@@ -851,6 +851,19 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A generic class that extends another (`class Leaf<T> extends Root`) no
+  longer crashes the compiler with `E_CLASS_LAYOUT`.
+- `fun drop() { ... }` without a written result type is accepted as a
+  destructor.
+- Built-in element getters (`get`, `first`, `last`, `peek`, `at`) are
+  inferred to return a borrow of their collection, so a generic
+  `fun read<T>(values: Array<T>, i: Int) r: T { return values.get(i) }`
+  needs no annotation; storing that result into an owned place is still an
+  error.
+- Methods of generic classes infer their parameter conventions per concrete
+  type, like generic functions.
+- A call between generic instances that has no matching instance is now a
+  hard error instead of silently using the generic template.
 - `let b = a as Base` moves `a`, so using `a` afterwards is reported instead
   of freeing the object twice.
 - A method that consumes one of its receiver's fields and then returns
