@@ -97,7 +97,10 @@ class ExecutorCoreLease {
     static fun adopt(core: ExecutorCore) r: Result<ExecutorCoreLease, AsyncError> { unsafe {
         let address = core as Int
         var control = 0 as UInt64
-        let status = seen_executor_core_adopt(core, executorDisposeCore, &control)
+        // The native registry owns the core from here on; its final release
+        // hands that owner to the cleanup callback.
+        let cleanup: (own ExecutorCore) -> Void = executorDisposeCore
+        let status = seen_executor_core_adopt(core, cleanup as Int, &control)
         if status != (0 as Int32) {
             return Err<ExecutorCoreLease, AsyncError>(executorFailure(status,
                 "executor.core.adopt", 0 as UInt64))
@@ -762,9 +765,7 @@ class ExecutorCoreGuard {
 
 // Called only after the final strong count is gone. Coordinator destruction
 // must already have stopped/joined workers; failure cannot discard resources.
-@unsafe
-fun executorDisposeCore(address: Int) r: Void {
-    let core = address as ExecutorCore
+fun executorDisposeCore(core: ExecutorCore) r: Void {
     if core.dispose(true) != (0 as Int32) {
         abort("executor final core cleanup failed")
     }
@@ -811,7 +812,7 @@ fun executorWitnessMatches(value: UInt64, address: UInt64) r: Bool { unsafe {
 /// Capture dispatch without moving the concrete job. Argument coercion creates
 /// the owned trait box; the returned box must be bound or dropped while the
 /// exclusively owned concrete job remains alive. No job destructor runs here.
-fun executorCaptureWitness(borrow witness: dyn ExecutorJob) r: dyn ExecutorJob {
+fun executorCaptureWitness(borrow witness: dyn ExecutorJob) r: borrow dyn ExecutorJob {
     return witness
 }
 
@@ -980,11 +981,14 @@ fun executorReleaseTicket(ticket: ExecutorTicket, releaseJob: Bool) r: Void {
     let operation = take(ticket.operation).intoSome()
     let diagnostic = take(ticket.diagnostic)
     let fallback = take(ticket.fallback)
-    let jobBox = job as *Void
-    if releaseJob and not job.release() {
-        abort("executor job destructor violated its ownership contract")
+    // The trait box outlives the job's own release; free it by address.
+    unsafe {
+        let jobBox = job as *Void
+        if releaseJob and not job.release() {
+            abort("executor job destructor violated its ownership contract")
+        }
+        seen_pool_free(jobBox, 16 as Int64)
     }
-    unsafe { seen_pool_free(jobBox, 16 as Int64) }
     executorReleaseSnapshot(operation)
     if diagnostic.isSome() { let owned = diagnostic.intoSome(); owned.release() }
     else { diagnostic.free() }
@@ -1053,7 +1057,7 @@ class ExecutorCore {
     }
 
     fun ownsWorker() r: Bool {
-        return seen_executor_current_owner() == (this as UInt64)
+        unsafe { return seen_executor_current_owner() == (this as UInt64) }
     }
 
     fun progress() r: UInt64 {
@@ -1437,6 +1441,9 @@ class ExecutorCore {
             if pending.isSome() { executorReleaseTicket(pending.intoSome(), true) }
             else { pending.free() }
         }
+        // The native slot is keyed by this allocation's address; read it while
+        // the core is still whole.
+        let nativeAddress = this as Int
         this.threads.free()
         this.queue.free()
         this.tickets.free()
@@ -1446,7 +1453,7 @@ class ExecutorCore {
         this.outstanding = 0
         // End duplicate-adoption publication while the allocation is still
         // live. The finalizing native slot remains authoritative until return.
-        if finalNativeOwner and seen_executor_core_finish_cleanup(this as Int) != (0 as Int32) {
+        if finalNativeOwner and seen_executor_core_finish_cleanup(nativeAddress) != (0 as Int32) {
             abort("executor core cleanup lost its native callback authority")
         }
         this.free()

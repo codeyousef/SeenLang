@@ -56,9 +56,13 @@ for name in bad_x86_target bad_x86_dot; do
     case "$status" in 124|125|126|137|143) exit "$status" ;; esac
     rg -Fq "$diagnostic" "$TMP_DIR/$name.log"
 done
+# Provider reuse is a move of an ordinary owned value into a handle whose
+# create() stores it, so it is checked with every rule on (the old-style
+# test switch only tracks @move classes).
 for name in bad_clock_provider_reuse bad_backend_provider_reuse; do
     status=0
-    run_compiler check "$ROOT_DIR/tests/inference_simd/$name.seen" >"$TMP_DIR/$name.log" 2>&1 || status=$?
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check \
+        "$ROOT_DIR/tests/inference_simd/$name.seen" >"$TMP_DIR/$name.log" 2>&1 || status=$?
     if [ "$status" -eq 0 ]; then echo "FAIL: transferred SIMD provider reused: $name" >&2; exit 1; fi
     case "$status" in 124|125|126|137|143) exit "$status" ;; esac
     rg -Fq E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/$name.log"

@@ -1096,6 +1096,54 @@ fun rewriteGenericAggregateArgumentsImpl(typeRef: TypeRef, moduleName: String,
     }
 }
 
+// Demand key of a closed type: its canonical identity with every argument
+// that is already a compiler-made concrete class (a body rewritten earlier
+// spells `Result<__seen_module_.._, E>`) replaced by the source identity that
+// class was made from. One closed type then has one key, whichever pass or
+// spelling reaches it.
+fun genericAggregateSourceKeyImpl(typeRef: TypeRef, moduleName: String) r: String {
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let normalized = typeRefSubstitute(typeRef, emptyNames, emptyValues)
+    emptyNames.free()
+    emptyValues.free()
+    var i = 0
+    while i < normalized.arguments.length() {
+        genericAggregateSourceIdentityArgumentImpl(normalized.arguments[i], moduleName, 0)
+        i = i + 1
+    }
+    return normalized.canonicalIdentity()
+}
+
+fun genericAggregateSourceIdentityArgumentImpl(reference: TypeRef,
+    moduleName: String, depth: Int) r: Void {
+    if depth > 128 { rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] type nesting exceeds lowering limit") }
+    if reference.kind == "named" {
+        var canonical = reference.identityBase
+        if canonical == "" {
+            let index = g_genericAggregateRegistry.lookupIndex(moduleName, reference.base)
+            if index >= 0 { canonical = g_genericAggregateRegistry.canonicalNames[index] }
+        }
+        let source = g_genericAggregateRegistry.concreteTypeSourceIdentity(canonical)
+        if source != "" {
+            let original = parseTypeRef(source, 0, 0, "")
+            if not original.valid or original.kind != "named" {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class source identity is malformed: " + source)
+            }
+            reference.base = original.base
+            reference.identityBase = original.identityBase
+            if reference.identityBase == "" { reference.identityBase = original.base }
+            reference.arguments = original.arguments
+            return
+        }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        genericAggregateSourceIdentityArgumentImpl(reference.arguments[i], moduleName, depth + 1)
+        i = i + 1
+    }
+}
+
 // One factory owns class-demand deduplication, limits and argument cloning.
 fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
     declarationIndex: Int, key: String, discover: Bool) r: Int {
@@ -1203,7 +1251,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     let ownership = typeRef.ownership
     typeRef.nullable = false
     typeRef.ownership = ""
-    let key = typeRef.canonicalIdentity()
+    let key = genericAggregateSourceKeyImpl(typeRef, moduleName)
     typeRef.nullable = nullable
     typeRef.ownership = ownership
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
@@ -1425,13 +1473,26 @@ fun genericFunctionItemDemandAtImpl(index: Int) r: GenericFunctionItemDemand {
     return g_genericFunctionItemDemands[index]
 }
 
-// Discovery instantiates each copy with the source spellings of closed
-// generic classes (`Bag<Int>`), which resolve to the generic template. Once
-// every demand is known, drop those discovery ASTs: the next materialization
-// rewrites them to the concrete classes, so prepared convention inference
-// and the reference check see the copy exactly as codegen will.
+// Discovery instantiates each copy (function, method or concrete class)
+// with the source spellings of closed generic classes (`Bag<Int>`), which
+// resolve to the generic template. Once every demand is known, drop those
+// discovery ASTs: the next materialization rewrites them to the concrete
+// classes, so prepared convention inference and the reference check see each
+// copy exactly as codegen will.
 fun releaseDiscoveredGenericFunctionItemsImpl() r: Void {
     var i = 0
+    while i < g_genericAggregateDemands.length() {
+        let aggregate = g_genericAggregateDemands[i]
+        if aggregate.itemReady {
+            if aggregate.ownedItems.length() != 1 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] discovered class AST has no single owner: " + aggregate.key)
+            }
+            let discoveredClass = aggregate.ownedItems.pop()
+            aggregate.itemReady = false
+        }
+        i = i + 1
+    }
+    i = 0
     while i < g_genericFunctionItemDemands.length() {
         let demand = g_genericFunctionItemDemands[i]
         if demand.itemReady {

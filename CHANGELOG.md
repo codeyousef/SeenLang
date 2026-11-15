@@ -727,6 +727,16 @@ memory-safety work is complete.
 
 ### Changed
 
+- Types with a user `drop()` may now be created inside a `region { }`. Their
+  destructors run exactly once when the region ends, newest first, and all
+  of them run before the region's memory is released, so a destructor may
+  read other objects in the same region. `@c_resource` types are still
+  rejected (`E_REGION_DROP_TYPE`) and belong in `outside { }`.
+- Fields can be moved out of an owned parameter one at a time, as from an
+  owned receiver; using the whole parameter after a field move is still an
+  error.
+- An unannotated parameter never consumes its argument by default: its
+  convention is the written one, else the inferred one, else a borrow.
 - **Breaking:** a file is compiled only when something imports it or the
   manifest lists it. Implicit inclusion of `<stem>_*.seen` companion files was
   a bug and is removed.
@@ -851,6 +861,37 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `seen run` works again. The JIT could not load the runtime's thread-local
+  variables; the runtime is now loaded as a shared library, and thread-local
+  globals keep one value per thread under `seen run`.
+- A class returned as `dyn Trait` is boxed, so calling a method on the
+  result no longer crashes.
+- `Option`/`Result` methods on user classes call the real method instead of
+  a weak runtime fallback, so `Result_isErr` and `Result_unwrap` no longer
+  fail to link.
+- A raw `T?` narrows after a null test, and storing a narrowed payload into
+  a container no longer leaks its box.
+- Dropping a very long linked chain no longer overflows the stack.
+- Runtime strings from float formatting, `StringBuilder` flattening and the
+  Windows executable path carry the string header, so freeing them is safe.
+- Compiles are about twice as fast again on large programs. The compiler
+  rebuilt its class layout tables at the start of every function; it now
+  rebuilds them only when a class or layout changes (IR generation for a
+  173-module GPU program went from 103 s to 36.5 s, with byte-identical
+  output).
+- A generic class that extends another (`class Leaf<T> extends Root`) no
+  longer crashes the compiler with `E_CLASS_LAYOUT`.
+- `fun drop() { ... }` without a written result type is accepted as a
+  destructor.
+- Built-in element getters (`get`, `first`, `last`, `peek`, `at`) are
+  inferred to return a borrow of their collection, so a generic
+  `fun read<T>(values: Array<T>, i: Int) r: T { return values.get(i) }`
+  needs no annotation; storing that result into an owned place is still an
+  error.
+- Methods of generic classes infer their parameter conventions per concrete
+  type, like generic functions.
+- A call between generic instances that has no matching instance is now a
+  hard error instead of silently using the generic template.
 - `let b = a as Base` moves `a`, so using `a` afterwards is reported instead
   of freeing the object twice.
 - A method that consumes one of its receiver's fields and then returns

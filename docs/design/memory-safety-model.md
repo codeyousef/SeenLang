@@ -166,7 +166,8 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   `E_OWNERSHIP_USE_AFTER_MOVE`. (Rust lets the other fields live on; see 5.)
   The exception is a method that owns its receiver (the class's `drop`, or a
   hand-written destructor such as a `release()` whose `own this` is written
-  or inferred): it may move fields out of `this` one at a time, for example
+  or inferred), and likewise any owned parameter, which the function
+  dismantles the same way: it may move fields out of `this` one at a time, for example
   into consuming calls, and keep using the others. A moved field cannot be
   used again, the whole receiver can then only be freed, and freeing or
   dropping it releases just the fields that are left (the moved field's slot
@@ -339,8 +340,14 @@ loan rules already cover.
   shared borrows only; outer `Copy` variables stay writable.
   `outside { ... }` suspends routing so outer collections can be mutated with
   promoted values (`E_REGION_OUTER_MUTATION` otherwise).
-- **R5.** Types with a user `drop` or `@c_resource` cannot be created
-  region-bound (`E_REGION_DROP_TYPE`); create them in `outside { }`.
+- **R5. Destructors in regions.** A type with a user `drop` may be created
+  region-bound. Its destructor runs exactly once at region exit, in reverse
+  creation order, and every region destructor runs before the region's memory
+  is released, so a destructor may read other objects of the same region. A
+  value moved out of the region is still an escape (R2-R4), so nothing is
+  dropped twice. `@c_resource` types stay `E_REGION_DROP_TYPE`: an operating
+  system resource needs a deterministic release point, so create it in
+  `outside { }`. (Rust's bumpalo skips `Drop` and typed_arena holds one type.)
 
 ### 3.8 Closures and task captures
 

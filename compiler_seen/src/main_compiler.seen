@@ -220,7 +220,8 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains,
+    safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -8268,6 +8269,9 @@ fun prepareGenericAggregateDemands(inputFile: String,
     let instantiationStart = getTraceTimeSeconds()
     i = 0
     var callbackIndex = 0
+    var discoveryRounds = 0
+    var settled = false
+    while not settled {
     while i < genericAggregateDemandsImpl().length() or
         callbackIndex < genericFunctionItemDemandsImpl().length() {
         if i >= genericAggregateDemandsImpl().length() {
@@ -8336,10 +8340,68 @@ fun prepareGenericAggregateDemands(inputFile: String,
         }
         i = i + 1
     }
+    // Whether a closed type needs its own concrete class depends on its
+    // arguments' lifecycles, and a concrete argument class registers its
+    // lifecycle only when it is instantiated. A spelling discovered before
+    // that (Result<PoolJoinHandle<T>, ..> in a method of TypedWorkerPool<T>)
+    // was judged on incomplete facts. Revisit every discovered body until no
+    // new demand appears, so the rewrite pass never meets an unprepared one.
+    let classesBefore = genericAggregateDemandsImpl().length()
+    let callbacksBefore = genericFunctionItemDemandsImpl().length()
+    if not revisitGenericAggregateDiscovery(inputFile, modulePaths,
+        discoveryModules, language) { return false }
+    settled = genericAggregateDemandsImpl().length() == classesBefore and
+        genericFunctionItemDemandsImpl().length() == callbacksBefore
+    discoveryRounds = discoveryRounds + 1
+    if not settled and discoveryRounds >= 32 {
+        println("Error: [E_GENERIC_AGGREGATE] generic demand discovery did not settle")
+        return false
+    }
+    }
     if not validateGenericAggregateFunctionUsesImpl() { return false }
     releaseDiscoveredGenericFunctionItemsImpl()
     buildTraceFinish("generic aggregate instantiation", instantiationStart,
         "ok", "demands=" + genericAggregateDemandsImpl().length().toString())
+    return true
+}
+
+// One discovery-only visit of every module and every discovered copy. It
+// records demands and changes no AST.
+fun revisitGenericAggregateDiscovery(inputFile: String,
+    modulePaths: Array<String>, discoveryModules: Array<Int>, language: String) r: Bool {
+    var m = 0
+    while m < modulePaths.length() {
+        let path = modulePaths[m]
+        if discoveryModules[m] != 0 and not isPrebuiltPackageModulePathForInput(inputFile, path) {
+            let frontend = parseModule(path, language)
+            if not frontend.success { printFrontendDiagnostics(frontend); return false }
+            visitGenericAggregateProgramImpl(frontend.program,
+                lexicalSemanticModuleIdentity(path), true)
+        }
+        m = m + 1
+    }
+    var c = 0
+    while c < genericAggregateDemandsImpl().length() {
+        if genericAggregateDemandAtImpl(c).itemReady {
+            let owner = genericAggregateDemandAtImpl(c).owner
+            let concrete = mainCompilerEmptyProgramNode()
+            concrete.items.push(takeGenericAggregateItemImpl(c))
+            visitGenericAggregateProgramImpl(concrete, owner, true)
+            restoreGenericAggregateItemImpl(c, concrete.items.pop())
+        }
+        c = c + 1
+    }
+    var f = 0
+    while f < genericFunctionItemDemandsImpl().length() {
+        let demand = genericFunctionItemDemandAtImpl(f)
+        if demand.itemReady and demand.ownedItems.length() == 1 {
+            let concrete = mainCompilerEmptyProgramNode()
+            concrete.items.push(demand.ownedItems.pop())
+            visitGenericAggregateProgramImpl(concrete, demand.owner, true)
+            genericFunctionItemDemandAtImpl(f).ownedItems.push(concrete.items.pop())
+        }
+        f = f + 1
+    }
     return true
 }
 
@@ -8601,6 +8663,45 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // only of modules on the temporary unmigrated list (the compiler itself)
 // skips the work. Large graphs summarise each module in a forked worker,
 // as the semantic gate does, so the parent never retains the full ASTs.
+// Under the internal old-style test switch every module is treated as
+// unmigrated, yet a standard-library module that really is migrated was
+// written for the current rules: its unannotated parameters borrow unless
+// its body consumes them. Keep its inferred conventions, so callers see
+// what it does instead of the legacy consume-by-default guess. Other
+// modules keep only their linkable rows, as before.
+// The convention summary of one parsed module. Preparing a module for
+// lowering removes the bodies of trait-bound generic templates (their
+// concrete clones are appended instead), so a template such as
+// dotContextStatus<C: DotClock> would get no conventions and every call of
+// the template itself would find none. Summarise the module as written
+// first, then the prepared module; the solve joins the two.
+fun conventionModuleSummary(program: ProgramNode, modulePath: String,
+    identity: String, registry: SemanticDeclarationRegistry,
+    language: String, prepared: Bool) r: String {
+    var written = ""
+    if prepared and (genericAggregateDemandsImpl().length() > 0 or
+        genericFunctionItemDemandsImpl().length() > 0) {
+        let writtenTypes = resolveLocalTypes(program, identity, modulePath,
+            registry)
+        written = conventionSummaryOfModule(program, identity, registry,
+            writtenTypes)
+        prepareGenericAggregateModuleForLowering(program, modulePath, language)
+    }
+    let localTypes = resolveLocalTypes(program, identity, modulePath, registry)
+    let summary = conventionSummaryOfModule(program, identity, registry,
+        localTypes)
+    if written == "" { return summary }
+    return written + "\n" + summary
+}
+
+fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
+    // The list names checkout and installed standard-library modules by
+    // their path-derived identity, not the cache identity of this graph.
+    let listIdentity = safetyListIdentityForPath(modulePath)
+    return listIdentity.startsWith("seen_std.") and
+        not safetyUnmigratedListContains(listIdentity)
+}
+
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
 
@@ -8677,11 +8778,9 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 var exitCode = 0
                 let frontend = parseModule(modulePath, language)
                 if frontend.success {
-                    if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
-                    let localTypes = resolveLocalTypes(frontend.program,
-                        identity, modulePath, registry)
-                    if not writeText(summaryPath, conventionSummaryOfModule(
-                        frontend.program, identity, registry, localTypes)) {
+                    if not writeText(summaryPath, conventionModuleSummary(
+                        frontend.program, modulePath, identity, registry,
+                        language, prepared)) {
                         println("    Error: could not write convention summary for: " + modulePath)
                         exitCode = 1
                     }
@@ -8700,18 +8799,17 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly { summaries.push(conventionLinkableRowsOnly(summary.content)) }
-            else { summaries.push(summary.content) }
+            if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
+                summaries.push(conventionLinkableRowsOnly(summary.content))
+            } else { summaries.push(summary.content) }
         } else {
             let frontend = parseModule(modulePath, language)
             if frontend.success {
-                if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
-                let localTypes = resolveLocalTypes(frontend.program, identity,
-                    modulePath, registry)
-                let moduleSummary = conventionSummaryOfModule(frontend.program,
-                    identity, registry, localTypes)
-                if linkOnly { summaries.push(conventionLinkableRowsOnly(moduleSummary)) }
-                else { summaries.push(moduleSummary) }
+                let moduleSummary = conventionModuleSummary(frontend.program,
+                    modulePath, identity, registry, language, prepared)
+                if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
+                    summaries.push(conventionLinkableRowsOnly(moduleSummary))
+                } else { summaries.push(moduleSummary) }
             }
         }
         i = i + 1

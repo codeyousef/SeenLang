@@ -27,12 +27,14 @@ trap cleanup EXIT
 run_seen() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 
 INVALID="$ROOT_DIR/tests/fixtures/fel-1567/invalid_branch_move.seen"
-if run_seen check "$INVALID" >"$WORK_DIR/invalid-check.log" 2>&1; then
+# Every rule on: the fixture's callee really consumes its argument.
+run_seen_rules_on() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+if run_seen_rules_on check "$INVALID" >"$WORK_DIR/invalid-check.log" 2>&1; then
     echo "FAIL: FEL-1567 use-after-move passed seen check" >&2
     exit 1
 fi
 grep -Fq E_OWNERSHIP_POSSIBLY_MOVED "$WORK_DIR/invalid-check.log"
-if run_seen compile "$INVALID" "$WORK_DIR/invalid" --release --lto thin \
+if run_seen_rules_on compile "$INVALID" "$WORK_DIR/invalid" --release --lto thin \
     --no-cache --no-fork --target-cpu x86-64 \
     >"$WORK_DIR/invalid-compile.log" 2>&1; then
     echo "FAIL: FEL-1567 use-after-move compiled" >&2

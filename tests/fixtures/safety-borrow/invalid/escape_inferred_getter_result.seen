@@ -1,0 +1,19 @@
+// EXPECT: E_BORROW_ESCAPES
+// A generic getter that returns `values.get(0)` is inferred to return a
+// borrow of its argument, not an owner. Its result therefore cannot become
+// an owner: neither stored in an owned field nor returned beside a fresh
+// value through a plain (owned) result.
+class Payload { var items: Array<Int> }
+class Holder<T> { var value: T }
+fun firstOf<T>(values: Array<T>) r: T { return values.get(0) }
+fun firstOrFresh(values: Array<Payload>, fresh: Bool) r: Payload {
+    if fresh { return Payload{items: Array<Int>()} }
+    return firstOf(values)
+}
+fun main() r: Int {
+    let values = Array<Payload>()
+    values.push(Payload{items: Array<Int>()})
+    let holder = Holder<Payload>{value: firstOf(values)}
+    let taken = firstOrFresh(values, false)
+    return holder.value.items.length() + taken.items.length()
+}
