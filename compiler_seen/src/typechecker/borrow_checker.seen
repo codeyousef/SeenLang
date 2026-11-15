@@ -68,6 +68,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, bindingKindMerge}
 import typechecker.ownership_rules.{initializerShape, initializerArmCount}
 import typechecker.ownership_rules.{initializerArmAt, initializerArmDiverges}
 import typechecker.ownership_rules.{bindingKindForInitializer}
+import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionValueConventionFits}
@@ -1164,7 +1165,23 @@ fun bcDeclaredValueType(bc: BorrowCheck, spelling: String,
             return canonical + raw.substring(6, raw.length())
         }
     }
-    return bcTypeCore(spelling)
+    return bcShadowedTypeCore(bc, bc.moduleName, bcTypeCore(spelling))
+}
+
+// A builtin type name (Link, Vec, ...) that the declaring module shadows with
+// its own type names that type, by its canonical identity, so no builtin rule
+// applies to it.
+fun bcShadowedTypeCore(bc: BorrowCheck, moduleName: String, core: String)
+    r: String {
+    let base = bcTypeBase(core)
+    if base == "" or base.contains("::") { return core }
+    if not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 {
+        return core
+    }
+    let shadow = semanticLocalTypeShadow(bc.registry, moduleName, base)
+    if shadow < 0 { return core }
+    return bc.registry.canonicalNames[shadow] + core.substring(base.length(),
+        core.length())
 }
 
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
@@ -1184,8 +1201,13 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
         while i < bc.registry.lifecycleFieldOwners.length() {
             if bc.registry.lifecycleFieldOwners[i] == canonical {
                 if bc.registry.lifecycleFieldNames[i] == fieldName {
-                    let declared = bcTypeCore(
+                    var declared = bcTypeCore(
                         bc.registry.lifecycleFieldTypeNames[i])
+                    let ownerIndex = bc.registry.findCanonical(canonical)
+                    if ownerIndex >= 0 {
+                        declared = bcShadowedTypeCore(bc,
+                            bc.registry.modules[ownerIndex], declared)
+                    }
                     // A field declared with a class type parameter has the
                     // receiver's type argument: Holder<Shared>.value is a
                     // Shared, so its own fields resolve (and Copy fields of

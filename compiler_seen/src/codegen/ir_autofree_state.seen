@@ -1593,6 +1593,16 @@ fun dropMethodReceiverExpr(expr: ParserExpressionNode)
 // A Seen method declared "r: T" does. Built-in containers have no Seen
 // signature, so their owning results are listed here; every other built-in
 // result (get, first, last, ...) is a borrow of the container.
+// A runtime-backed native type (the builder; native maps and collections)
+// has no class row when its stdlib module is not in the graph (compiler
+// source graphs skip str.string and collections.map), so its factory is
+// recognised by the native drop kind, never by a row that may be missing.
+fun dropNativeFactoryState(receiver: String, methodName: String) r: Bool {
+    if methodName != "new" and methodName != "withCapacity" { return false }
+    let kind = dropTypeKind(receiver)
+    return kind == 11 or kind == 5 or kind == 6 or kind == 7 or kind == 8
+}
+
 fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Bool {
@@ -1617,6 +1627,9 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             if idx >= 0 {
                 receiverType = varTypes[idx]
             } else {
+                if dropNativeFactoryState(expr.literalValue, methodName) {
+                    return true
+                }
                 if findStructReg(expr.literalValue,
                     getGlobalStructNamesImpl()) >= 0 {
                     // Static method of a class: a factory.

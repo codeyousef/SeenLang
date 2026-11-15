@@ -31,6 +31,7 @@ import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHas
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
@@ -820,12 +821,13 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
             return true
         }
     }
-    var declared = -1
+    var declared = semanticLocalTypeShadow(env.registry, declModule,
+        typeRef.base)
     let declaredWrapper =
         (typeRef.base == "Option" or typeRef.base == "Optional" or
             typeRef.base == "Result" or typeRef.base == "Map" or
             typeRef.base == "HashMap" or typeRef.base == "BTreeMap")
-    if not semanticIsBuiltinType(typeRef.base) and
+    if declared < 0 and not semanticIsBuiltinType(typeRef.base) and
         (not localIsIntrinsicGeneric(typeRef.base) or declaredWrapper) {
 
         if typeRef.base.contains("::") {

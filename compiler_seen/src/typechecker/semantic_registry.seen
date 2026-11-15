@@ -2323,3 +2323,20 @@ fun semanticBoundMethodIndex(registry: SemanticDeclarationRegistry,
     }
     return found
 }
+
+// A type declared in a user module shadows a prelude or builtin type of the
+// same name within that module (as local functions shadow Some/None/Ok/Err).
+// Standard-library modules that mirror a builtin keep the builtin.
+fun semanticLocalTypeShadow(registry: SemanticDeclarationRegistry,
+    moduleName: String, name: String) r: Int {
+    if moduleName.startsWith("seen_std.") or name.contains("::") { return -1 }
+    let local = registry.findCanonical(semanticCanonicalDeclaration(moduleName,
+        name))
+    if local < 0 { return -1 }
+    let kind = registry.kinds[local]
+    if kind == "Class" or kind == "Struct" or kind == "Enum" or
+        kind == "Union" or kind == "Trait" or kind == "TypeAlias" {
+        return local
+    }
+    return -1
+}
