@@ -1,5 +1,6 @@
 // EXPECT-OUTPUT: PASS: block closure locals, nested scopes and outer liveness stay independent
 class ClosureCell { var number: Int }
+class ClosureBox { var cell: ClosureCell }
 fun invokeClosure(action: (Int) -> Int) r: Int { return action(0) }
 fun main() r: Int {
     let cell = ClosureCell{number: 11}
@@ -14,14 +15,17 @@ fun main() r: Int {
         cell.number
     })
     if result != 13 { return 1 }
-    let view = cell
+    // A field binding borrows (O5); `let view = cell` of an owner local
+    // would move it (design decision 7).
+    let box = ClosureBox{cell: cell}
+    let view = box.cell
     let copied = invokeClosure(|ignored| {
         let value = view.number
         value
     })
-    cell.number = copied + 1
-    if cell.number != 14 { return 2 }
-    cell.free()
+    box.cell.number = copied + 1
+    if box.cell.number != 14 { return 2 }
+    box.free()
     println("PASS: block closure locals, nested scopes and outer liveness stay independent")
     return 0
 }
