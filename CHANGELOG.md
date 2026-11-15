@@ -851,6 +851,19 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `seen run` works again. The JIT could not load the runtime's thread-local
+  variables; the runtime is now loaded as a shared library, and thread-local
+  globals keep one value per thread under `seen run`.
+- A class returned as `dyn Trait` is boxed, so calling a method on the
+  result no longer crashes.
+- `Option`/`Result` methods on user classes call the real method instead of
+  a weak runtime fallback, so `Result_isErr` and `Result_unwrap` no longer
+  fail to link.
+- A raw `T?` narrows after a null test, and storing a narrowed payload into
+  a container no longer leaks its box.
+- Dropping a very long linked chain no longer overflows the stack.
+- Runtime strings from float formatting, `StringBuilder` flattening and the
+  Windows executable path carry the string header, so freeing them is safe.
 - Compiles are about twice as fast again on large programs. The compiler
   rebuilt its class layout tables at the start of every function; it now
   rebuilds them only when a class or layout changes (IR generation for a
