@@ -60,7 +60,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerIsParameter, dropMarkLastOwnerParameter, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -1335,175 +1335,6 @@ fun dropDetachFieldOfReceiverState(ctx: CodegenLoweringContext,
     dropMoveOwnerSlotState(output, dropKindOfTypeState(fieldType), address, fieldType)
 }
 
-// O7 transfers a projected field and consumes its whole owner local. An
-// owned receiver (a destructor, or a method that consumes `this`) is the only
-// transfer path that keeps sibling fields available for its own teardown.
-// Release the remainder directly at the original addresses, skipping the
-// extracted subtree. Runtime callbacks remain typed: zero bytes in any other
-// Data field are initialized values and must still run their destructors.
-fun dropProjectedRemainingFieldsState(output: StringBuilder, address: String,
-    typeName: String, selected: String, rootSlot: String, rootPath: String, depth: Int) r: Void {
-    if depth > 64 { abort("error[E_VALUE_LAYOUT]: projected owner nesting limit") }
-    let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
-    if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved projected owner layout") }
-    let layout = getGlobalStructLayoutsImpl()[index]
-    let fields = dropInlinePlaceFieldTypes(typeName)
-    let layoutFields = extractStructFieldTypesImpl(layout)
-    if fields.length() != layoutFields.length() {
-        abort("error[E_VALUE_LAYOUT]: projected owner field count mismatch")
-    }
-    let regBox = getFeatureRegBoxImpl()
-    var i = 0
-    while i < fields.length() {
-        let tag = i.toString()
-        if selected != tag {
-            let fieldType = fields[i]
-            let kind = dropKindOfTypeState(fieldType)
-            let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
-                getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
-            if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved projected field offset") }
-            let fieldAddress = getNextRegFn(regBox)
-            output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
-                address + ", i64 " + offset.toString() + "\n")
-            if selected.startsWith(tag + "/") {
-                let childPath = selected.substring(tag.length() + 1, selected.length())
-                var childAddress = fieldAddress
-                if not isInlineDataStructState(fieldType) {
-                    let handle = getNextRegFn(regBox)
-                    childAddress = getNextRegFn(regBox)
-                    output.append("  " + handle + " = load i64, ptr " + fieldAddress + "\n")
-                    output.append("  " + childAddress + " = inttoptr i64 " + handle + " to ptr\n")
-                }
-                var childRootPath = tag
-                if rootPath != "" { childRootPath = rootPath + "/" + tag }
-                if dropHierarchyType(fieldType) {
-                    dropEnsureGlueState(fieldType)
-                    emitDropScopedClassPlace(output, regBox, fieldType,
-                        rootSlot, childRootPath, fieldAddress)
-                } else {
-                dropProjectedRemainingFieldsState(output, childAddress, fieldType,
-                    childPath, rootSlot, childRootPath, depth + 1)
-                output.append("  call void @seen_region_inline_set_live(ptr " + childAddress +
-                    ", ptr @\"" + dropCanonicalType(fieldType) + ".__drop\", i64 0)\n")
-                emitDropRegionalInlineTree(output, regBox, childAddress, fieldType, false, 0)
-                if kind == 1 or kind == 3 {
-                    dropProjectedReleaseStorageState(output, fieldType, childAddress)
-                }
-                emitDropZeroSlot(output, kind, fieldAddress, fieldType)
-                }
-            } else {
-                if fieldType == "String" {
-                    emitDropStringSlot(output, regBox, fieldAddress)
-                } else if kind != 0 {
-                    dropEnsureGlueState(fieldType)
-                    var handle = ""
-                    if kind == 9 {
-                        handle = getNextRegFn(regBox)
-                        output.append("  " + handle + " = ptrtoint ptr " + fieldAddress + " to i64\n")
-                    } else {
-                        let loaded = emitDropLoadSlot(output, regBox, kind, fieldAddress, fieldType)
-                        if dropSlotLlvmType(kind, fieldType) == "ptr" {
-                            // Numeric SSA registers are defined in allocation
-                            // order: the pointer load must precede its cast.
-                            handle = getNextRegFn(regBox)
-                            output.append("  " + handle + " = ptrtoint ptr " + loaded + " to i64\n")
-                        } else { handle = loaded }
-                    }
-                    let callback = dropCanonicalType(fieldType) + ".__drop"
-                    output.append("  call void @seen_region_drop_now(i64 " + handle +
-                        ", ptr @\"" + callback + "\")\n")
-                    emitDropZeroSlot(output, kind, fieldAddress, fieldType)
-                }
-            }
-        }
-        i = i + 1
-    }
-}
-fun dropProjectedReleaseStorageState(output: StringBuilder,
-    typeName: String, address: String) r: Void {
-    if dropHierarchyType(typeName) {
-        abort("error[E_CLASS_LAYOUT]: dynamic inherited storage requires a scoped descriptor callback")
-    }
-    let definitions = dropProjectionStorageDefinitionsFor(typeName)
-    if definitions != "" {
-        appendFeatureGeneratedDefinitionImpl(definitions)
-        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
-    }
-    let word = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + word + " = ptrtoint ptr " + address + " to i64\n")
-    output.append("  call void @\"" + dropCanonicalType(typeName) +
-        ".__projected_storage.__region_drop\"(i64 " + word + ")\n")
-}
-fun dropConsumeProjectedRootState(output: StringBuilder,
-    expression: ParserExpressionNode, varNames: Array<String>) r: Void {
-    let root = dropFieldPathRoot(expression)
-    // An owned receiver keeps its sibling fields (ownKeepsDestructorFields
-    // in the ownership checker): the detached field slot is already empty,
-    // and the receiver's own drop or free releases the rest.
-    if root == "this" { return }
-    let active = findActiveVariableIndexWithGlobalStateImpl(varNames, root)
-    let owner = dropFindOwner(root, active)
-    if owner < 0 { return }
-    // An owned parameter is dismantled like an owned receiver: the detached
-    // field slot is empty and the parameter's own drop releases the rest.
-    if dropOwnerIsParameter(owner) { return }
-    let rootType = dropOwnerType(owner)
-    let rootKind = dropKindOfTypeState(rootType)
-    if rootKind != 1 and rootKind != 3 and rootKind != 9 { return }
-    let components = Array<String>()
-    if not dropCollectPlaceFieldNamesState(expression, components, 0) { return }
-    var selected = ""
-    var current = rootType
-    var i = 0
-    while i < components.length() {
-        let index = findStructReg(dropGenericBase(current), getGlobalStructNamesImpl())
-        if index < 0 or index >= getGlobalStructFieldNamesImpl().length() {
-            abort("error[E_VALUE_LAYOUT]: unresolved consumed projection path")
-        }
-        let fieldNames = getGlobalStructFieldNamesImpl()[index]
-        let field = resolveFieldIndexFromNamesImpl(components[i], fieldNames)
-        let fields = dropInlinePlaceFieldTypes(current)
-        if field < 0 or field >= fields.length() {
-            abort("error[E_VALUE_LAYOUT]: unresolved consumed projection field")
-        }
-        if selected != "" { selected = selected + "/" }
-        selected = selected + field.toString()
-        current = fields[field]
-        i = i + 1
-    }
-    if selected == "" { return }
-    let slot = dropOwnerReg(owner)
-    var address = slot
-    if rootKind != 9 {
-        let word = emitDropLoadSlot(output, getFeatureRegBoxImpl(), rootKind, slot, rootType)
-        address = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + address + " = inttoptr i64 " + word + " to ptr\n")
-    }
-    var regionJoin = ""
-    if rootKind != 9 {
-        let label = getNextRegFn(getFeatureRegBoxImpl())
-        let id = label.substring(1, label.length())
-        regionJoin = "projected.root.done." + id
-        let owns = getNextRegFn(getFeatureRegBoxImpl())
-        let regional = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + address + ")\n")
-        output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
-        output.append("  br i1 " + regional + ", label %" + regionJoin +
-            ", label %projected.root.heap." + id + "\nprojected.root.heap." + id + ":\n")
-    }
-    if dropHierarchyType(rootType) {
-        // The selected field is detached according to its actual payload
-        // membership. The concrete root remains independently regional/heap.
-        emitDropScopedClassPlace(output, getFeatureRegBoxImpl(), rootType, slot, "", slot)
-    } else {
-        dropProjectedRemainingFieldsState(output, address, rootType, selected, slot, "", 0)
-        output.append("  call void @seen_region_inline_set_live(ptr " + address +
-            ", ptr @\"" + dropCanonicalType(rootType) + ".__drop\", i64 0)\n")
-        if rootKind != 9 { dropProjectedReleaseStorageState(output, rootType, address) }
-        emitDropZeroSlot(output, rootKind, slot, rootType)
-    }
-    if regionJoin != "" { output.append("  br label %" + regionJoin + "\n" + regionJoin + ":\n") }
-}
 
 fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
@@ -1524,7 +1355,8 @@ fun dropDetachOwnerFieldState(ctx: CodegenLoweringContext,
             expr.variableName, fieldType, varNames)
     }
     dropMarkExprPlaceLiveState(output, expr, varNames, false)
-    if consumeRoot { dropConsumeProjectedRootState(output, expr, varNames) }
+    // O7: the owner keeps its sibling fields; the detached slot is empty and
+    // the owner's own drop or free releases the rest at its scope exit.
 }
 
 // A use that requires ownership: a named owner moves (slot zeroed), an
@@ -2323,7 +2155,6 @@ fun dropRegisterParameterBindingState(output: StringBuilder,
             dropFindOwner(name, index) < 0 {
             dropEnsureGlueState(varTypes[index])
             dropRegisterOwner(name, varRegs[index], varTypes[index], index)
-            dropMarkLastOwnerParameter()
             dropRegisterInlineOwnerPlacesState(output, varRegs[index], varTypes[index], index, true, true)
         }
     }
