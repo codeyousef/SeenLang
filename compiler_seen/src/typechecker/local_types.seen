@@ -215,6 +215,14 @@ class LocalCache {
 }
 
 // Scoped local bindings plus the lookup caches of one module walk.
+
+// Parameter types from the first call of a closure bound by `let`, set
+// while that closure is walked (one entry per argument, "" when unknown).
+var g_localClosureCallHints: Array<String> = Array<String>()
+
+// Function type of the closure walked last (see localWalkClosure), or "".
+var g_localLastClosureSignature: String = ""
+
 class LocalTypeEnv {
     var registry: SemanticDeclarationRegistry
     var moduleName: String
@@ -2736,9 +2744,6 @@ fun localBind(resolver: LocalTypeResolver, name: String, identity: String,
     }
 }
 
-// Parameter types from the first call of a closure bound by `let`, set
-// while that closure is walked (one entry per argument, "" when unknown).
-var g_localClosureCallHints: Array<String> = Array<String>()
 
 fun localClearClosureCallHints() r: Void {
     while g_localClosureCallHints.length() > 0 {
@@ -3027,9 +3032,34 @@ fun localWalkClosure(resolver: LocalTypeResolver,
         if expectedReturn == "Unknown" { expectedReturn = "" }
         localWalkExpected(resolver, closure.operands[0], expectedReturn, line, column)
     }
+    // The closure's own function type, for a `let` binding without a
+    // declared type: its parameter types and its value's type. Left ""
+    // when any of them is unknown.
+    g_localLastClosureSignature = ""
+    if not resolver.replaying {
+        var signature = "("
+        var complete = true
+        var signatureIndex = 0
+        while signatureIndex < parameterTypes.length() {
+            if parameterTypes[signatureIndex] == "" { complete = false }
+            if signatureIndex > 0 { signature = signature + ", " }
+            signature = signature + parameterTypes[signatureIndex]
+            signatureIndex = signatureIndex + 1
+        }
+        var resultType = ""
+        if closure.operands.length() > 0 {
+            resultType = localTypeOfExpression(env, closure.operands[0])
+        }
+        if resultType == "" or resultType == "Null" or
+            resultType.contains("Unknown") { complete = false }
+        if complete {
+            g_localLastClosureSignature = signature + ") -> " + resultType
+        }
+    }
     env.endScope()
     env.endScope()
 }
+
 
 // Only an exact current generic identity can forward a layout obligation.
 // Nested aggregates and unknown identities must prove their own layout.
@@ -3819,10 +3849,15 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
                     localSetClosureCallHints(env, block, i,
                         statement.variableName)
                 }
+                g_localLastClosureSignature = ""
                 localWalkExpected(resolver, statement.initializer, "", line, column)
                 localClearClosureCallHints()
                 if not resolver.replaying {
                     identity = localTypeOfExpression(env, statement.initializer)
+                    if statement.initializer.kind == "Closure" and
+                        g_localLastClosureSignature != "" {
+                        identity = g_localLastClosureSignature
+                    }
                 }
             }
             localBind(resolver, statement.variableName, identity, annotated,
