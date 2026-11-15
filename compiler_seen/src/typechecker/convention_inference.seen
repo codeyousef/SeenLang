@@ -1048,6 +1048,13 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         } else if i == 0 and cwNullableConstructorBorrows(w, expression) {
             cwPassValue(w, argument, "borrow", "", i, text,
                 callee.parameterTypeAt(i))
+        } else if i == 0 and expression.arguments.length() == 1 and
+            ownershipIsNullableConstructor(callee.canonical) {
+            // Some(x) stores its payload: a whole slot moves into the new
+            // header. Decide it here, not through an edge to Some's body,
+            // which a concrete generic body may reach without a summary.
+            cwPassValue(w, argument, "own", "", i, text,
+                callee.parameterTypeAt(i))
         } else if not bcDeclaredNullableHasHeader(w.bc,
             bcDeclaredExpressionIdentity(w.bc, argument, 0), false) and
             localImplicitNullableConstruction(callee.parameterTypeAt(i),
@@ -1407,6 +1414,13 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     }
     if returned.kind == "Call" or returned.kind == "MethodCall" {
         let resolved = bcResolveCall(w.bc, returned)
+        if cwForwardedCallIsFresh(returned, resolved) {
+            // A copy or a declared owned result is a new value, as a struct
+            // literal is: it cannot make the result a borrow, so a whole
+            // parameter returned on another path stays an owned move.
+            w.returnsProjection = 0
+            return
+        }
         if resolved.canonical != "" {
             w.resultCandidate = true
             w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, returned, resolved))
@@ -1425,6 +1439,18 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnsProjection > 0 { w.returnsProjection = 3 }
     cwNoteReturnedPlace(w, returnedPlace, false,
         cwAt(w, "returns " + bcDisplay(bcPlace(w.bc, value))))
+}
+
+// A returned call whose value is new: a declared `own` result, or
+// `x.clone()` without a written result word. Inference only picks
+// conventions; the checkers still verify the callee's real result.
+fun cwForwardedCallIsFresh(call: ParserExpressionNode, callee: BorrowCallee)
+    r: Bool {
+    if callee.declaredResult == "own" or callee.declaredResult == "move" {
+        return true
+    }
+    return call.kind == "MethodCall" and call.callee == "clone" and
+        call.arguments.length() == 0 and callee.declaredResult == ""
 }
 
 fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
