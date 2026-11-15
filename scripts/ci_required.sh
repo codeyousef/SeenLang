@@ -113,6 +113,7 @@ bash -n \
     tests/misc_root_tests/seen_result_scalar_payload_contract.sh \
     tests/misc_root_tests/seen_link_contract.sh \
     tests/misc_root_tests/seen_link_memory_accounting_contract.sh \
+    tests/misc_root_tests/seen_generic_method_specialization_contract.sh \
     tests/misc_root_tests/seen_inf_simd_a.sh \
     tests/misc_root_tests/seen_async_io_a.sh \
     tests/misc_root_tests/seen_async_io_b.sh \

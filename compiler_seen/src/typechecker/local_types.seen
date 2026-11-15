@@ -3206,6 +3206,29 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         resolver.table.functionItems.push(LocalFunctionItem{
             expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }
+    // A generic method of a non-generic class: record its own type
+    // arguments so a body that needs concrete types can be specialized per
+    // receiver class and argument set (never erased once required).
+    if expression.kind == "MethodCall" and registry.kinds[index] == "Method" and
+        classNames.length() == 0 {
+        let methodArguments = Array<TypeRef>()
+        i = 0
+        while i < names.length() {
+            var binding = -1
+            var b = 0
+            while b < boundNames.length() {
+                if boundNames[b] == names[i] { binding = b }
+                b = b + 1
+            }
+            if binding < 0 { return }
+            let emptyNames = Array<String>()
+            let emptyTypes = Array<TypeRef>()
+            methodArguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
+            i = i + 1
+        }
+        resolver.table.functionItems.push(LocalFunctionItem{
+            expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: false, canonical: canonical, arguments: methodArguments})
+    }
 }
 
 fun localGenericNameNotInClass(name: String, classNames: Array<String>) r: Bool {
@@ -3345,6 +3368,7 @@ fun localWalkExpected(resolver: LocalTypeResolver, expression: ParserExpressionN
 
 fun localFunctionItemSourceSpelling(expression: ParserExpressionNode) r: String {
     if expression.kind == "Call" { return "C:" + expression.callee }
+    if expression.kind == "MethodCall" { return "M:" + expression.callee }
     if expression.variableName != "" { return "V:" + expression.variableName }
     return "V:" + expression.literalValue
 }
@@ -3368,6 +3392,11 @@ fun localWalkExpression(resolver: LocalTypeResolver,
                 resolver.env.file, line, column))
         } else if expression.kind == "Call" {
             expression.callee = resolver.rewriteSymbols[ordinal]
+        } else if expression.kind == "MethodCall" {
+            // The receiver stays: the specialized copy is a method of the
+            // same class, named per method type-argument set.
+            expression.callee = resolver.rewriteSymbols[ordinal]
+            expression.variableName = resolver.rewriteSymbols[ordinal]
         } else if expression.kind == "VarExpr" or expression.kind == "Variable" {
             expression.variableName = resolver.rewriteSymbols[ordinal]
             expression.literalValue = resolver.rewriteSymbols[ordinal]
