@@ -2342,7 +2342,11 @@ int64_t __FileSize(int64_t fd) {
 SeenString __FileError(int64_t fd) {
     FILE* f = (FILE*)(intptr_t)fd;
     if (!f || ferror(f)) {
-        return seen_str_copy(strerror(errno));
+        // An owned Seen String (rc header when counting is on): callers
+        // release it with seen_string_release_owned.
+        const char* message = strerror(errno);
+        return seen_runtime_copy_string_slice(message,
+            (int64_t)strlen(message), "__FileError");
     }
     SeenString empty = { 0, "" };
     return empty;

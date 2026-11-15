@@ -51,7 +51,8 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
@@ -2213,8 +2214,8 @@ fun bcCalleeFromFunction(bc: BorrowCheck, function: FunctionNode,
             callee.parameters.push(bcEffective(bc, canonical, i,
                 parameterConvention(parameter)))
             var parameterSpelling = parameter.paramType.typeName
-            if parameter.paramType.isNullable and not parameterSpelling.endsWith("?") {
-                parameterSpelling = parameterSpelling + "?"
+            if parameter.paramType.isNullable {
+                parameterSpelling = typeRefNullableSpelling(parameterSpelling)
             }
             let closedType = semanticClosedTypeIdentity(bc.registry,
                 bc.moduleName, parameterSpelling)
@@ -2813,6 +2814,10 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         }
         return functionValue
     }
+    if name.contains("<") {
+        let instance = bcFunctionItemInstance(bc, name, argumentCount)
+        if instance.known != 0 { return instance }
+    }
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
@@ -2845,6 +2850,34 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         builtin.fallbackParameter = "own"
     }
     return builtin
+}
+
+// A concrete instance of a generic function (`f<Thing>` replayed as its own
+// item) has its own body and conventions. Inside another instance the call
+// is spelled with the closed identity the instance was demanded under, so
+// resolve it to that instance rather than to the template: the template's
+// body is not part of the prepared graph and would read as a borrow.
+fun bcFunctionItemInstance(bc: BorrowCheck, name: String, argumentCount: Int)
+    r: BorrowCallee {
+
+    let instanceName = moduleFunctionNamespaceImpl("hosted/callback/" + name)
+    if instanceName == "" { return BorrowCallee.new(name) }
+    let local = bcFindFunction(bc, instanceName)
+    if local >= 0 {
+        return bcCalleeFromFunction(bc, bc.functionNodes[local], false, name,
+            bcLocalCanonical(bc, "", instanceName))
+    }
+    let template = bc.registry.lookupCallableIndex(bc.moduleName, name)
+    if template < 0 or template >= bc.registry.modules.length() {
+        return BorrowCallee.new(name)
+    }
+    let instanceCanonical = semanticCanonicalDeclaration(
+        bc.registry.modules[template], instanceName)
+    if bc.registry.findCanonical(instanceCanonical) < 0 {
+        return BorrowCallee.new(name)
+    }
+    return bcCalleeFromRegistry(bc, instanceCanonical, argumentCount, false,
+        name)
 }
 
 // True for `helper(x)` inside a method when `helper` is a method of the
