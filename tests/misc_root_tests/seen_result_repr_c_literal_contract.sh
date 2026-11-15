@@ -79,15 +79,24 @@ for name in ('sameModuleBits', 'crossModuleBits'):
     assert call, 'Result constructor did not receive the concrete aggregate: ' + name
     assert load.start() < call.start(), 'payload must be materialized before constructor'
     constructor = body_of(call[1])
-    store_call = re.search(r'call void @([^ (]+__storeOk)\(ptr [^,]+, %BFloat16 (%[\w.]+)\)', constructor)
-    assert store_call, 'concrete constructor did not use typed Result.storeOk: ' + name
-    store = body_of(store_call[1])
+    # The concrete Ok builds its Result directly: the aggregate parameter is
+    # spilled and appended to typed contiguous Array storage.
+    pushes = re.findall(r'call i64 @seen_arr_push_typed\(ptr [^,]+, ptr (%[\w.]+), i64 [^)]+\)', constructor)
+    assert pushes, 'Result payload did not enter typed contiguous Array storage: ' + name
+    assert any(re.search(r'store %BFloat16 [^,]+, ptr ' + re.escape(ptr) + r'(?:\s|$)', constructor)
+               for ptr in pushes), 'typed push did not read the concrete aggregate spill: ' + name
+    assert not re.search(r'store i64 %value\.arg', constructor), 'aggregate parameter erased to i64'
+    assert '@seen_inline_storage_alloc(' in constructor, 'concrete Result header was not allocated'
+
+# The existing-slot branch (local.storeOk in main) uses the concrete
+# storeOk, which keeps the aggregate and replaces it through descriptor-sized
+# Array storage.
+stores = re.findall(r'^define[^\n]*@([^ (]+__storeOk)\(ptr [^,]*, %BFloat16 [^\n]*\{\n', ir, re.M)
+assert stores, 'no concrete Result<BFloat16, Int>.storeOk was emitted'
+for store_name in set(stores):
+    store = body_of(store_name)
     spill = re.search(r'store %BFloat16 (%[\w.]+), ptr (%[\w.]+)', store)
     assert spill, 'storeOk did not preserve its concrete payload'
-    pushes = re.findall(r'call i64 @seen_arr_push_typed\(ptr [^,]+, ptr (%[\w.]+), i64 [^)]+\)', store)
-    assert pushes, 'Result payload did not enter typed contiguous Array storage'
-    assert any(re.search(r'store %BFloat16 [^,]+, ptr ' + re.escape(ptr) + r'(?:\s|$)', store)
-               for ptr in pushes), 'typed push did not read the concrete aggregate spill'
     assert not re.search(r'store i64 %value\.arg', store), 'aggregate parameter erased to i64'
     for aggregate in re.findall(r'(%[\w.]+) = load %BFloat16, ptr', store):
         assert not re.search(r'store i64 ' + re.escape(aggregate) + r'(?:,|\s)', store), \

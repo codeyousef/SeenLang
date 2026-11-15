@@ -2601,7 +2601,10 @@ SeenString __CurrentExecutablePath(void) {
         return empty;
     }
     utf8[utf8_len] = '\0';
-    SeenString result = {(int64_t)utf8_len, utf8};
+    /* Owned by Seen code: copy into the active string layout. */
+    SeenString result = seen_runtime_copy_string_slice(utf8,
+        (int64_t)utf8_len, "__CurrentExecutablePath");
+    free(utf8);
     return result;
 #elif defined(__APPLE__)
     uint32_t size = 0;
@@ -6612,46 +6615,13 @@ void* __seen_nullable_unwrap(void* option) {
     return *(void**)(ptr + 8);
 }
 
-/* Old bootstrap objects still refer to Option_unwrap*. Generated nullable
- * calls use the reserved family above, so a nominal Source Option method can
- * never intercept them. Native MSVC lacks weak definitions: /alternatename
- * supplies a fallback only when no real Source definition is present. */
-#if defined(_MSC_VER) && !defined(__clang__)
-#if defined(_M_IX86)
-#pragma comment(linker, "/alternatename:_Option_unwrap=___seen_nullable_unwrap")
-#pragma comment(linker, "/alternatename:_Option_unwrap_bool=___seen_nullable_unwrap_bool")
-#pragma comment(linker, "/alternatename:_Option_unwrap_int=___seen_nullable_unwrap_int")
-#pragma comment(linker, "/alternatename:_Option_unwrap_string=___seen_nullable_unwrap_string")
-#pragma comment(linker, "/alternatename:_Option_unwrap_float=___seen_nullable_unwrap_float")
-#pragma comment(linker, "/alternatename:_Option_unwrap_boxed=___seen_nullable_unwrap_boxed")
-#else
-#pragma comment(linker, "/alternatename:Option_unwrap=__seen_nullable_unwrap")
-#pragma comment(linker, "/alternatename:Option_unwrap_bool=__seen_nullable_unwrap_bool")
-#pragma comment(linker, "/alternatename:Option_unwrap_int=__seen_nullable_unwrap_int")
-#pragma comment(linker, "/alternatename:Option_unwrap_string=__seen_nullable_unwrap_string")
-#pragma comment(linker, "/alternatename:Option_unwrap_float=__seen_nullable_unwrap_float")
-#pragma comment(linker, "/alternatename:Option_unwrap_boxed=__seen_nullable_unwrap_boxed")
-#endif
-#else
-SEEN_WEAK void* Option_unwrap(void* option) {
-    return __seen_nullable_unwrap(option);
-}
-SEEN_WEAK bool Option_unwrap_bool(void* option) {
-    return __seen_nullable_unwrap_bool(option);
-}
-SEEN_WEAK int64_t Option_unwrap_int(void* option) {
-    return __seen_nullable_unwrap_int(option);
-}
-SEEN_WEAK SeenString Option_unwrap_string(void* option) {
-    return __seen_nullable_unwrap_string(option);
-}
-SEEN_WEAK double Option_unwrap_float(void* option) {
-    return __seen_nullable_unwrap_float(option);
-}
-SEEN_WEAK int64_t Option_unwrap_boxed(void* option) {
+/* Frozen-seed ABI only: compiler objects built by bootstrap/stage1_frozen
+ * still call Option_unwrap_boxed for nullable class payloads. The current
+ * compiler never emits it (nullable extraction uses the reserved
+ * __seen_nullable_unwrap family). Delete with the next seed refresh. */
+int64_t Option_unwrap_boxed(void* option) {
     return __seen_nullable_unwrap_boxed(option);
 }
-#endif
 
 // Nullable String unwrap: String? (i64 pointer-or-null) -> String
 // Nullable strings are stored as i64 where:
@@ -7155,11 +7125,9 @@ SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
     (void)totalLength;
     int64_t total = seen_sb_parts_total(parts, "StringBuilder flatten");
     if (total <= 0) return seen_cstr_to_str("");
-    char* data = (char*)seen_value_try_malloc(total + 1);
-    if (!data) {
-        SeenString empty = { 0, "" };
-        return empty;
-    }
+    /* Seen code owns the result: headered in rc mode (a bare malloc made
+     * the count read land before the buffer, as __FileError's did). */
+    char* data = seen_string_alloc_chars(total, "StringBuilder flatten");
     seen_sb_parts_copy(parts, data);
     data[total] = 0;
     SeenString result = { total, data };
@@ -7907,16 +7875,10 @@ SeenString CGenerator_generate(void* gen, void* program) {
 // Result/Option Type Stubs
 // ============================================================================
 
-SEEN_WEAK void* Ok(void* value) { return value; }
-SEEN_WEAK void* Err(SeenString message) { return NULL; }
-SEEN_WEAK void* Some(void* value) { return value; }
-SEEN_WEAK void* None(void) { return NULL; }
 
 // Generic default value - returns null/zero for any type
 // Used by Option<T> for default initialization
 void* __default(void) { return NULL; }
-SEEN_WEAK bool Result_isOkay(void* result) { return result != NULL; }
-SEEN_WEAK SeenString Result_unwrapErr(void* result) { return (SeenString){ 0, "" }; }
 
 // SeenTokenType is actually i64 (enum), unwrap just returns the value
 int64_t SeenTokenType_unwrap(int64_t value) { return value; }
@@ -8285,7 +8247,8 @@ double __Log10(double x) { return log10(x); }
 SeenString __FloatToString(double f) {
     char buf[64];
     int len = snprintf(buf, sizeof(buf), "%.6f", f);
-    char* data = (char*)seen_pool_alloc(len + 1);
+    /* An owned String: headered in rc mode, like every other producer. */
+    char* data = seen_runtime_alloc_pool_chars(len, "__FloatToString");
     memcpy(data, buf, len + 1);
     SeenString result = { len, data };
     return result;

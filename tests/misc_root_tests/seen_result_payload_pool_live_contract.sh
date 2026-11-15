@@ -73,11 +73,51 @@ for profile in fast release; do
         "$WORK/result_string_container_release-$profile.log"
     grep -Fq 'PASS: cold and warm JSON/SHA live usage excludes reserve' \
         "$WORK/pool_live_reserve_lifecycle-$profile.log"
-    rg --no-ignore -q 'call void @seen_result_release_boxed_aggregate\(ptr .*i64 16, i64 16\)' \
-        "$WORK/result_string_container_release-$profile-ir" || {
-        echo 'FAIL: String Result container omitted concrete box release widths' >&2
-        exit 1
-    }
+    # Result<String, String> is a hosted concrete class whose payloads live in
+    # typed String storage. Check that exact protocol: the program releases
+    # both containers through the concrete releaseContainer, which frees both
+    # typed storage arrays and the container; payloads enter typed String
+    # storage; and no erased-box or erased Result entry point remains.
+    python3 - "$WORK/result_string_container_release-$profile-ir" <<'PYIR'
+from pathlib import Path
+import re
+import sys
+
+ir = "\n".join(p.read_text() for p in sorted(Path(sys.argv[1]).glob("*.ll")))
+wanted = "hosted/aggregate/seen_std.src.core.result::Result<String,String>"
+prefix = None
+for match in set(re.findall(r'@"?(__seen_module_([0-9a-f]+)_)_[A-Za-z]', ir)):
+    try:
+        identity = bytes.fromhex(match[1]).decode()
+    except ValueError:
+        continue
+    if identity == wanted:
+        prefix = match[0]
+assert prefix, "no hosted Result<String,String> class was emitted"
+
+def body_of(name):
+    found = re.findall(r'^define[^\n]*@' + re.escape(name) + r'\([^\n]*\{\n(.*?)^}',
+                       ir, re.M | re.S)
+    assert found, "missing definition: " + name
+    return "\n".join(found)
+
+main = body_of("main")
+releases = re.findall(r'call void @' + re.escape(prefix) + r'_releaseContainer\(', main)
+assert len(releases) == 2, "main must release both Result containers concretely"
+release = body_of(prefix + "_releaseContainer")
+assert len(re.findall(r'call void @seen_arr_free\(', release)) == 2, \
+    "releaseContainer must free both typed payload arrays"
+assert "@seen_inline_storage_free(" in release, "releaseContainer must free the container"
+for store in ("_storeOk", "_storeErr"):
+    stores = re.findall(r'^define[^\n]*@(__seen_w64n\.)?' + re.escape(prefix + store) +
+                        r'\([^\n]*\{\n(.*?)^}', ir, re.M | re.S)
+    assert any("seen_arr_push_str" in body for _, body in stores), \
+        store + " must append the String payload to typed String storage"
+for erased in ("@seen_result_release_boxed_aggregate(", "@Result_releaseContainer(",
+               "@Result_storeOk(", "@Result_storeErr("):
+    assert ("call void " + erased) not in ir, "erased Result protocol call: " + erased
+print("PASS: hosted String Result typed-storage release protocol")
+PYIR
     if rg --no-ignore -q '@T_free' \
         "$WORK/result_generic_payload_free-$profile-ir"; then
         echo 'FAIL: unresolved generic T_free remained in emitted IR' >&2

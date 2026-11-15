@@ -91,6 +91,7 @@ POSITIVE=(
     "runtime-strings|$ROOT_DIR/tests/memory/test_runtime_string_results.seen|PASS: runtime-built strings are owned in the active string layout"
     "coalesce-flag|$ROOT_DIR/tests/memory/test_drop_coalesce_flag.seen|PASS: coalesce bindings drop their fallback exactly when that arm ran"
     "native-builder|$ROOT_DIR/compiler_seen/tests/native_builder_owner.seen|PASS: native StringBuilder owners are dropped without str.string in the graph"
+    "native-map|$ROOT_DIR/compiler_seen/tests/native_map_owner.seen|PASS: native Map factory owners are dropped without collections.map in the graph"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"
@@ -158,6 +159,7 @@ BOTH_MODES=(
     "generic-extern|$ACCEPT/generic_extern.seen|PASS: generic externs keep their plain C symbol in specialized bodies"
     "cast-views|$ACCEPT/cast_views.seen|PASS: casts to class handles are views and let fields borrow"
     "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
+    "dyn-return|$ACCEPT/dyn_return.seen|PASS: dyn Trait returns box their concrete class"
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 for entry in "${BOTH_MODES[@]}"; do

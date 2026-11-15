@@ -192,6 +192,7 @@ bash -n \
     tests/misc_root_tests/seen_repr_c_aggregate_argument_contract.sh \
     tests/misc_root_tests/seen_result_repr_c_literal_contract.sh \
     tests/misc_root_tests/seen_narrow_scalar_expression_abi.sh \
+    tests/misc_root_tests/seen_run_jit_thread_local.sh \
     tests/misc_root_tests/seen_repr_c_aggregate_field_assignment_contract.sh \
     tests/misc_root_tests/seen_nested_repr_c_aggregate_address_contract.sh \
     tests/misc_root_tests/seen_transitive_repr_c_aggregate_layout_contract.sh \
