@@ -7256,7 +7256,20 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     let declaration = bc.registry.lookupIndex(bc.moduleName, name)
     if declaration >= 0 and functionResultHasBorrowedNullablePayload(
         bc.registry.canonicalNames[declaration]) {
-        bcReport(bc, "E_BORROW_ESCAPES", "this function value type cannot preserve the nullable header's borrowed payload roots; call the function directly",
+        var declaredLine = 0
+        var declaredColumn = 0
+        if declaration < bc.registry.lines.length() {
+            declaredLine = bc.registry.lines[declaration]
+            declaredColumn = bc.registry.columns[declaration]
+        }
+        var expectedText = "a function type"
+        if bc.expectedFunctionType != "" { expectedText = bcQuote(bc.expectedFunctionType) }
+        bcReport(bc, "E_BORROW_ESCAPES", "this function value type cannot preserve the nullable header's borrowed payload roots" +
+            bcNote("function, " + bcPosition(declaredLine, declaredColumn) + ": " +
+                bcQuote(name) + " returns a nullable whose payload borrows from its arguments") +
+            bcNote("function value, " + bcPosition(bc.currentLine, bc.currentColumn) +
+                ": as a value of " + expectedText + " it cannot say which arguments the result borrows from") +
+            bcHelp("call " + bcQuote(name) + " directly, or make it return an owned value"),
             bc.currentLine, bc.currentColumn)
         return
     }
