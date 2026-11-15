@@ -63,7 +63,7 @@ import parser.real_parser.{AnnotationNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
-import typechecker.semantic_registry.{semanticCanonicalDeclaration}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration, semanticLinkTargetObstacleIn}
 import typechecker.local_types.{LocalTypeTable, localImplicitNullableConstruction}
 import typechecker.liveness.{FunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
 import typechecker.ownership_rules.{ownershipStatementSuspends}
@@ -2266,8 +2266,9 @@ fun cwNoteLinkableSpelling(w: ConventionWalk, spelling: String) r: Void {
         canonical = w.bc.registry.resolveTypeBase(w.bc.moduleName, base)
     }
     if canonical == "" { return }
-    let index = w.bc.registry.findCanonical(canonical)
-    if index < 0 or w.bc.registry.kinds[index] != "Class" { return }
+    // Only a class with heap identity can be linked to; anything else used
+    // as a target is rejected by E_LINK_TARGET, never made linkable.
+    if semanticLinkTargetObstacleIn(w.bc.registry, canonical) != "" { return }
     w.out.push("L\t" + canonical)
 }
 
@@ -2334,15 +2335,7 @@ fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
             if spelling.byteAt(end) == 62 { depth = depth - 1 }
             end = end + 1
         }
-        let inner = spelling.substring(start + 5, end)
-        let base = bcTypeBase(inner)
-        if base != "" {
-            let canonical = w.bc.registry.resolveTypeBase(w.bc.moduleName,
-                base)
-            if canonical != "" {
-                w.out.push("L\t" + canonical)
-            }
-        }
+        cwNoteLinkableSpelling(w, spelling.substring(start + 5, end))
         start = spelling.indexOf("Link<", start + 5)
     }
 }
