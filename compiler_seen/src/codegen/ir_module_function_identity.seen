@@ -602,6 +602,53 @@ fun moduleStaticMethodReturnTypeImpl(className: String, method: String)
     return spelling
 }
 
+// Closed identity of a static method's Option/Result result, resolving the
+// wrapper through the declaring module's prelude when that module declares
+// no Option/Result of its own (core.option/core.result are implicit there).
+// "" when the result is not such a wrapper or a payload does not resolve.
+fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
+    r: String {
+    let methodIndex = moduleStaticMethodDeclarationImpl(className, method)
+    if methodIndex < 0 { return "" }
+    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(methodIndex)
+    if spelling == "" { return "" }
+    let declaringModule = g_moduleFunctionBindingRegistry.modules[methodIndex]
+    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        declaringModule, spelling)
+    if closed.startsWith("seen_std.src.core.option::Option<") or
+        closed.startsWith("seen_std.src.core.result::Result<") {
+        return closed
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable { return "" }
+    var wrapper = ""
+    if reference.base == "Option" and reference.arguments.length() == 1 {
+        wrapper = "seen_std.src.core.option::Option"
+    } else if reference.base == "Result" and reference.arguments.length() == 2 {
+        wrapper = "seen_std.src.core.result::Result"
+    }
+    if wrapper == "" { return "" }
+    if g_moduleFunctionBindingRegistry.lookupIndex(declaringModule, reference.base) >= 0 {
+        return ""
+    }
+    if g_moduleFunctionBindingRegistry.findCanonical(wrapper) < 0 { return "" }
+    var text = wrapper + "<"
+    var i = 0
+    while i < reference.arguments.length() {
+        let argument = reference.arguments[i].canonical()
+        var closedArgument = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+            declaringModule, argument)
+        if closedArgument == "" {
+            if semanticIsBuiltinType(argument) { closedArgument = argument } else { return "" }
+        }
+        if i > 0 { text = text + "," }
+        text = text + closedArgument
+        i = i + 1
+    }
+    return text + ">"
+}
+
 // Physical class row of a type imported under another name
 // (`import m.{Thing as Gadget}` then `Gadget{...}`), or `name` itself when it
 // is not such a renamed import. Unrenamed names keep their source spelling.
@@ -905,7 +952,24 @@ fun moduleReceiverHasDeclaredMethodImpl(receiverType: String, method: String) r:
 fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
     r: String {
     let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
-    if closed == "" { return "" }
+    if closed == "" {
+        // An open generic receiver (`Bucket` inside Bucket<T>'s own erased
+        // methods) is not a closed type, since 83ba1789 requires the actual
+        // arity, but its methods still belong to that declaration.
+        let open = parseTypeRef(receiverType, 0, 0, "")
+        defer { open.free() }
+        if not open.valid or open.kind != "named" or open.arguments.length() != 0 { return "" }
+        var index = g_moduleFunctionBindingRegistry.findCanonical(open.base)
+        if index < 0 {
+            index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, open.base)
+        }
+        if index < 0 { return "" }
+        let kind = g_moduleFunctionBindingRegistry.kinds[index]
+        if kind != "Class" and kind != "Struct" { return "" }
+        let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        if g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner) == 0 { return "" }
+        return owner + "." + method
+    }
     let reference = parseTypeRef(closed, 0, 0, "")
     if not reference.valid or reference.kind != "named" { return "" }
     return reference.base + "." + method
