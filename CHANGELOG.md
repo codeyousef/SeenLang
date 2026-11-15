@@ -851,6 +851,12 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `let b = a as Base` moves `a`, so using `a` afterwards is reported instead
+  of freeing the object twice.
+- A method that consumes one of its receiver's fields and then returns
+  `this` is inferred to own its receiver, so no annotation is needed.
+- A user class named `Option` with its own `drop()` is dropped through that
+  method, so the reference check sees what the destructor does.
 - `StringBuilder.new()` and `Map.new()`/`withCapacity` always own their
   result, so the value is dropped at scope exit. Before, whether it leaked
   depended on which unrelated modules happened to be loaded.
