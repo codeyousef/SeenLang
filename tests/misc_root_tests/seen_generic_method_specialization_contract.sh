@@ -44,6 +44,7 @@ fail() { echo "FAIL: generic method specialization: $*" >&2; exit 1; }
 CASES=(
     "methods|$FIXTURES/method_copies.seen|PASS: generic methods are specialized per receiver class and type arguments"
     "functions|$FIXTURES/function_copy_mutates.seen|PASS: specialized generic copies keep the template's parameter conventions"
+    "classes|$FIXTURES/class_method_mutates.seen|PASS: generic class methods keep their argument conventions"
 )
 for entry in "${CASES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"

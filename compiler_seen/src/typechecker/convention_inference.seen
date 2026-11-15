@@ -1416,6 +1416,21 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         }
         return
     }
+    // A builtin container query whose result borrows its receiver
+    // (`values.get(i)`, `values.first()`): the returned value is a view of a
+    // place inside the receiver, exactly as `values[i]` is. Result inference
+    // treats it as that projection, so a generic `r: T` getter is inferred
+    // `borrow` instead of moving an element out of its container. Queries
+    // with a fallback argument or a nullable result keep their own rules.
+    let fallbackQuery = value.callee == "getOrDefault" or value.callee == "getOrNull" or
+        value.callee == "find" or value.callee == "lookup"
+    if value.kind == "MethodCall" and query.known == 2 and not fallbackQuery and
+        query.result == "borrow" and query.declaredResult == "" {
+        if w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
+        cwNoteReturnedPlace(w, bcReceiverPlace(w.bc, value), true,
+            cwAt(w, "returns " + bcText(w.bc, value, 0)))
+        return
+    }
     var returned = value
     while bcExpressionIsPlaceKind(returned) and
         bcPlace(w.bc, returned) == "" and returned.operands.length() > 0 {
