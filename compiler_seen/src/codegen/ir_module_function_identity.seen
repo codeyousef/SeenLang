@@ -459,6 +459,17 @@ fun moduleClassInheritanceParentImpl(className: String) r: String {
 fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
     let owner = moduleClassInheritanceOwnerImpl(className)
     if not semanticClassHasInheritance(g_moduleFunctionBindingRegistry, owner) { return false }
+    // A descriptor describes one closed physical layout. The row of an open
+    // generic hierarchy template (`Leaf` for `class Leaf<T> extends Root`)
+    // has none: every use of it is specialized to a concrete class, which
+    // carries its own descriptor. Only the template's actual arguments, not
+    // a guessed default, could close it.
+    if g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner) > 0 {
+        let source = parseTypeRef(moduleClassInheritanceSourceSpellingImpl(className), 0, 0, "")
+        if source.valid and source.kind == "named" and source.arguments.length() == 0 {
+            return false
+        }
+    }
     // A descriptor cannot silently change an externally specified object ABI.
     var current = owner
     var depth = 0
