@@ -1563,8 +1563,18 @@ fun dropMoveStructLiteralFieldsState(ctx: CodegenLoweringContext,
     while i < expr.arguments.length() {
         let fieldExpr = expr.arguments[i]
         if fieldExpr.operands.length() > 0 {
-            dropMoveOutOfExprCtxState(ctx, output, fieldExpr.operands[0],
-                varNames)
+            let valueExpr = fieldExpr.operands[0]
+            // parkStructLiteralFieldState already took Strings, copied
+            // memberwise values and moved handle owners while the literal
+            // was built. Moving those again would re-consume a projected
+            // root it already disposed of (a null dereference).
+            let valueType = inferLoweredExpressionType(ctx, valueExpr)
+            let valueLlvm = mapTypeState(valueType)
+            let parked = valueType == "String" or dropUsesMemberwiseCopyState(valueType) or
+                (dropKindOfTypeState(valueType) > 0 and (valueLlvm == "ptr" or valueLlvm == "i64"))
+            if not parked {
+                dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+            }
         }
         i = i + 1
     }

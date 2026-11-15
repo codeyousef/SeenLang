@@ -339,13 +339,20 @@ fun inferStaticFactoryMethodTypeImpl(callee: String, receiverLiteral: String,
     if callee == "new" {
         return receiverLiteral
     }
+    // Native collection factories are typed without a class row: compiler
+    // source graphs never load collections.map, so Map has none there.
     if callee == "withCapacity" {
         if receiverBaseType == "Vec" or receiverBaseType == "HashMap" or
             receiverBaseType == "BTreeMap" or
             receiverBaseType == "LinkedList" or
-            receiverBaseType == "StringHashMap" {
+            receiverBaseType == "StringHashMap" or receiverBaseType == "Map" {
             return receiverLiteral
         }
+    }
+    if callee == "tryWithCapacity" and receiverLiteral.contains("<") and
+        (receiverBaseType == "Map" or receiverBaseType == "HashMap" or
+            receiverBaseType == "StringHashMap") {
+        return "Result<" + receiverLiteral + ", AllocError>"
     }
     if (callee == "withLength" or callee == "withCapacity") and
         receiverLiteral.startsWith("Array") {
