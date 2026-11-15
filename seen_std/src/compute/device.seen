@@ -19,8 +19,7 @@ class GpuContextSlot {
     var resourceBorrowers: Int
     // Operational loss never invalidates an ownership identity used by teardown.
     var lost: Bool
-    // Widened at the store: a narrow field read currently miscompiles.
-    var lostNativeCode: Int64
+    var lostNativeCode: Int32
 }
 
 /// Owned by GpuDevice. Contexts and resource leases reach it through
@@ -45,10 +44,10 @@ class GpuDeviceCore {
     }
 
     /// Native loss code recorded for a context slot.
-    fun slotLostCode(index: Int) r: Int64 { return this.slots[index].lostNativeCode }
+    fun slotLostCode(index: Int) r: Int64 { return this.slots[index].lostNativeCode as Int64 }
     /// Records an actual native device loss for a context slot.
     fun markSlotLost(index: Int, native: Int32) r: Void {
-        if not this.slots[index].lost { this.slots[index].lost = true; this.slots[index].lostNativeCode = native as Int64 }
+        if not this.slots[index].lost { this.slots[index].lost = true; this.slots[index].lostNativeCode = native }
     }
 
     fun reserve() r: Result<Int, GpuError> {
@@ -62,7 +61,7 @@ class GpuDeviceCore {
         if this.slots.length() >= this.limits.maxContexts {
             return Err<Int, GpuError>(gpuFailure("gpu.limit", "gpu.context", "GPU context ceiling reached"))
         }
-        this.slots.push(GpuContextSlot{native: 0 as UInt64, generation: 1 as UInt64, borrowed: false, resourceBorrowers: 0, lost: false, lostNativeCode: 0 as Int64})
+        this.slots.push(GpuContextSlot{native: 0 as UInt64, generation: 1 as UInt64, borrowed: false, resourceBorrowers: 0, lost: false, lostNativeCode: 0 as Int32})
         return Ok<Int, GpuError>(index)
     }
 
@@ -199,7 +198,7 @@ class GpuDevice {
             other = other + 1
         }
         this.core.slots[index].native = native
-        this.core.slots[index].lost = false; this.core.slots[index].lostNativeCode = 0 as Int64
+        this.core.slots[index].lost = false; this.core.slots[index].lostNativeCode = 0 as Int32
         let observed = gpuCheckOperation(context, "gpu.context")
         if observed.isErr() {
             let error = observed.intoErr()
