@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
+import codegen.ir_generic_aggregate.{setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -304,6 +304,10 @@ fun visitGenericAggregateBlockImpl(block: BlockNode, moduleName: String,
 fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     moduleName: String, parameters: Array<String>, arguments: Array<TypeRef>,
     discover: Bool, substitute: Bool) r: Void {
+    var phase = "rewrite"
+    if discover { phase = "discovery" }
+    let previousContext = setGenericAggregateVisitContextImpl(moduleName + "::" +
+        function.name + " during " + phase)
     let previousValueNames = g_genericAggregateValueNames
     g_genericAggregateValueNames = Array<String>()
     g_genericAggregateValueNames.push("this")
@@ -360,6 +364,7 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     }
     g_genericAggregateValueNames.free()
     g_genericAggregateValueNames = previousValueNames
+    let _ = setGenericAggregateVisitContextImpl(previousContext)
 }
 
 fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
