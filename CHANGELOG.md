@@ -727,6 +727,16 @@ memory-safety work is complete.
 
 ### Changed
 
+- Types with a user `drop()` may now be created inside a `region { }`. Their
+  destructors run exactly once when the region ends, newest first, and all
+  of them run before the region's memory is released, so a destructor may
+  read other objects in the same region. `@c_resource` types are still
+  rejected (`E_REGION_DROP_TYPE`) and belong in `outside { }`.
+- Fields can be moved out of an owned parameter one at a time, as from an
+  owned receiver; using the whole parameter after a field move is still an
+  error.
+- An unannotated parameter never consumes its argument by default: its
+  convention is the written one, else the inferred one, else a borrow.
 - **Breaking:** a file is compiled only when something imports it or the
   manifest lists it. Implicit inclusion of `<stem>_*.seen` companion files was
   a bug and is removed.
