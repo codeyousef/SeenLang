@@ -710,6 +710,9 @@ memory-safety work is complete.
   compiled once per concrete type-argument set, as generic functions are.
   A generic method of a generic class is still
   `E_GENERIC_METHOD_SPECIALIZATION`.
+  Each compiled copy infers its parameter conventions from its own body, so
+  a copy that mutates an argument (`bag.add(value)`) is no longer rejected
+  as a write through a borrowed parameter.
 - `assert` is in the implicit prelude, in all six keyword languages.
 - Type names that are not ASCII (for example an Arabic `data struct`) now
   compile; their LLVM names are quoted, and diagnostics keep the source
