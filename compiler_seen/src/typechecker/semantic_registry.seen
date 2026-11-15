@@ -1353,6 +1353,12 @@ class SemanticDeclarationRegistry {
             }
         }
         if index < 0 { return -3 }
+        // An alias has the value representation of its resolved target.
+        let aliasTarget = this.decoratorFirstArgument(this.canonicalNames[index], "type_alias")
+        if aliasTarget != "" {
+            return this.lifecycleValueIdentityState(this.canonicalNames[index],
+                aliasTarget, depth + 1)
+        }
         // Generic fields need substitution before they provide a proof.
         if typeRef.arguments.length() > 0 { return -3 }
         return this.lifecycleValueDeclarationState(index, depth + 1)
@@ -1636,6 +1642,19 @@ class SemanticDeclarationRegistry {
                 typeRef.base)
         }
         if declarationIndex < 0 { return -3 }
+        // A type alias proves exactly what its resolved target proves; the
+        // target is spelled in the alias declaration's own module.
+        let aliasTarget = this.decoratorFirstArgument(
+            this.canonicalNames[declarationIndex], "type_alias")
+        if aliasTarget != "" and typeRef.arguments.length() == 0 {
+            if this.lifecycleInstantiationDepth >= 64 { return -2 }
+            this.lifecycleInstantiationDepth = this.lifecycleInstantiationDepth + 1
+            let target = parseTypeRef(aliasTarget, 0, 0, "")
+            let aliasState = this.lifecycleTypePropertyState(declarationIndex,
+                target, propertyName)
+            this.lifecycleInstantiationDepth = this.lifecycleInstantiationDepth - 1
+            return aliasState
+        }
         let kind = this.kinds[declarationIndex]
         if (kind == "Class" or kind == "Struct") and
             (propertyName == "Send" or propertyName == "Share") {

@@ -6596,47 +6596,6 @@ void* __seen_nullable_unwrap(void* option) {
     return *(void**)(ptr + 8);
 }
 
-/* Old bootstrap objects still refer to Option_unwrap*. Generated nullable
- * calls use the reserved family above, so a nominal Source Option method can
- * never intercept them. Native MSVC lacks weak definitions: /alternatename
- * supplies a fallback only when no real Source definition is present. */
-#if defined(_MSC_VER) && !defined(__clang__)
-#if defined(_M_IX86)
-#pragma comment(linker, "/alternatename:_Option_unwrap=___seen_nullable_unwrap")
-#pragma comment(linker, "/alternatename:_Option_unwrap_bool=___seen_nullable_unwrap_bool")
-#pragma comment(linker, "/alternatename:_Option_unwrap_int=___seen_nullable_unwrap_int")
-#pragma comment(linker, "/alternatename:_Option_unwrap_string=___seen_nullable_unwrap_string")
-#pragma comment(linker, "/alternatename:_Option_unwrap_float=___seen_nullable_unwrap_float")
-#pragma comment(linker, "/alternatename:_Option_unwrap_boxed=___seen_nullable_unwrap_boxed")
-#else
-#pragma comment(linker, "/alternatename:Option_unwrap=__seen_nullable_unwrap")
-#pragma comment(linker, "/alternatename:Option_unwrap_bool=__seen_nullable_unwrap_bool")
-#pragma comment(linker, "/alternatename:Option_unwrap_int=__seen_nullable_unwrap_int")
-#pragma comment(linker, "/alternatename:Option_unwrap_string=__seen_nullable_unwrap_string")
-#pragma comment(linker, "/alternatename:Option_unwrap_float=__seen_nullable_unwrap_float")
-#pragma comment(linker, "/alternatename:Option_unwrap_boxed=__seen_nullable_unwrap_boxed")
-#endif
-#else
-SEEN_WEAK void* Option_unwrap(void* option) {
-    return __seen_nullable_unwrap(option);
-}
-SEEN_WEAK bool Option_unwrap_bool(void* option) {
-    return __seen_nullable_unwrap_bool(option);
-}
-SEEN_WEAK int64_t Option_unwrap_int(void* option) {
-    return __seen_nullable_unwrap_int(option);
-}
-SEEN_WEAK SeenString Option_unwrap_string(void* option) {
-    return __seen_nullable_unwrap_string(option);
-}
-SEEN_WEAK double Option_unwrap_float(void* option) {
-    return __seen_nullable_unwrap_float(option);
-}
-SEEN_WEAK int64_t Option_unwrap_boxed(void* option) {
-    return __seen_nullable_unwrap_boxed(option);
-}
-#endif
-
 // Nullable String unwrap: String? (i64 pointer-or-null) -> String
 // Nullable strings are stored as i64 where:
 // - 0 means null
@@ -7891,16 +7850,10 @@ SeenString CGenerator_generate(void* gen, void* program) {
 // Result/Option Type Stubs
 // ============================================================================
 
-SEEN_WEAK void* Ok(void* value) { return value; }
-SEEN_WEAK void* Err(SeenString message) { return NULL; }
-SEEN_WEAK void* Some(void* value) { return value; }
-SEEN_WEAK void* None(void) { return NULL; }
 
 // Generic default value - returns null/zero for any type
 // Used by Option<T> for default initialization
 void* __default(void) { return NULL; }
-SEEN_WEAK bool Result_isOkay(void* result) { return result != NULL; }
-SEEN_WEAK SeenString Result_unwrapErr(void* result) { return (SeenString){ 0, "" }; }
 
 // SeenTokenType is actually i64 (enum), unwrap just returns the value
 int64_t SeenTokenType_unwrap(int64_t value) { return value; }

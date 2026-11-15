@@ -1,3 +1,5 @@
+import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
+import codegen.ir_string_collect.{typeNameListContainsImpl}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl}
@@ -11,7 +13,7 @@ import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclara
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState}
-import codegen.ir_codegen_feature_state.{getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
+import codegen.ir_codegen_feature_state.{getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantSymbolImpl}
@@ -719,12 +721,32 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     return ownershipOperationCallKind(expr, expr.callee, visible)
 }
 
+// A scalar type alias (type Counter16 = UInt16) is its resolved target in
+// every expression consumer: width and signedness come from the target,
+// never from the alias spelling.
+fun resolveScalarExpressionAliasState(spelling: String) r: String {
+    let names = getFeatureTypeAliasNamesImpl()
+    if names == "" or not typeNameListContainsImpl(names, spelling) { return spelling }
+    let target = foreignScalarAliasImpl(spelling, names,
+        getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl())
+    if target == "Int8" or target == "Int16" or target == "Int32" or
+        target == "Int64" or target == "UInt8" or target == "UInt16" or
+        target == "UInt32" or target == "UInt64" or target == "Int" or
+        target == "UInt" or target == "Float32" or target == "Float64" or
+        target == "Float" or target == "Bool" or target == "Char" or
+        target == "Byte" {
+        return target
+    }
+    return spelling
+}
+
 fun inferExpressionTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
-    let inferred = genericAggregateLoweredResultTypeImpl(
+    let inferredSpelling = genericAggregateLoweredResultTypeImpl(
         inferExpressionTypeCoreState(expr, varNames, varTypes, stringConstants),
         g_moduleFunctionOwner)
+    let inferred = resolveScalarExpressionAliasState(inferredSpelling)
     if inferred.startsWith("Future<") {
         let closed = moduleClosedTypeIdentityImpl(inferred, g_moduleFunctionOwner)
         if semanticFuturePayload(closed) != "" { return closed }
