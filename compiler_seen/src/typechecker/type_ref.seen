@@ -625,6 +625,35 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
     return result
 }
 
+// Spelling of a declared type whose root layer is nullable (a TypeNode with
+// isNullable set). A trailing '?' after a pointer, dyn or callback spelling
+// binds to its target or result, so those roots are grouped: T? with
+// T = *Int is (*Int)?, and with T = dyn Job it is (dyn Job)?.
+fun typeRefNullableSpelling(spelling: String) r: String {
+    if not spelling.startsWith("*") and not spelling.startsWith("(") and
+        not spelling.startsWith("dyn ") and not spelling.startsWith("fn") {
+        if spelling.endsWith("?") { return spelling }
+        return spelling + "?"
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if reference.valid and reference.nullable {
+        reference.free()
+        return spelling
+    }
+    if reference.valid and reference.defaultValue == "" and
+        reference.ownership == "" and
+        (reference.kind == "pointer" or reference.kind == "const_pointer" or
+        reference.kind == "dynamic" or reference.kind == "function") {
+        reference.nullable = true
+        let grouped = reference.canonical()
+        reference.free()
+        return grouped
+    }
+    reference.free()
+    if spelling.endsWith("?") { return spelling }
+    return spelling + "?"
+}
+
 fun parseTypeRef(text: String, line: Int = 0, column: Int = 0,
     file: String = "") r: TypeRef {
 

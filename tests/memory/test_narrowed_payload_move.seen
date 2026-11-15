@@ -1,0 +1,103 @@
+// A narrowed owned `T?` local hands its payload on without the box: a
+// consuming method on the payload, an `own` argument and `return x` from a
+// function returning T each move the payload out, and the box is released
+// once at scope exit through its own allocator. Automatic drop is on; every
+// round returns to the allocator baseline and AddressSanitizer reports any
+// double free (it was "Seen pool release size class mismatch").
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Inner {
+    var n: Int
+    fun release() r: Void { this.free() }
+}
+
+fun someInner(value: Inner) r: Inner? { return value }
+
+fun eat(own value: Inner) r: Int {
+    let n = value.n
+    value.free()
+    return n
+}
+
+class Outer {
+    var inner: Inner?
+    var closed: Bool
+
+    fun close() r: Void {
+        if this.closed { return }
+        let taken = take(this.inner)
+        if taken != null { taken.release() }
+        this.closed = true
+    }
+
+    fun peek() r: Int {
+        if this.inner != null { return this.inner.n }
+        return -1
+    }
+
+    fun release() r: Void { this.close(); this.free() }
+}
+
+fun receiverRound() r: Int {
+    let outer = Outer{inner: someInner(Inner{n: 7}), closed: false}
+    let before = outer.peek()
+    outer.close()
+    let after = outer.peek()
+    outer.release()
+    if before != 7 or after != -1 { return 1 }
+    return 0
+}
+
+fun argumentRound() r: Int {
+    let taken = someInner(Inner{n: 5})
+    var seen = 0
+    if taken != null { seen = eat(taken) }
+    if seen != 5 { return 1 }
+    return 0
+}
+
+fun unwrapOrMake(n: Int) r: Inner {
+    let maybe = someInner(Inner{n: n})
+    if maybe != null { return maybe }
+    return Inner{n: 0}
+}
+
+fun returnRound() r: Int {
+    let value = unwrapOrMake(9)
+    let n = value.n
+    value.release()
+    if n != 9 { return 1 }
+    return 0
+}
+
+fun main() r: Int {
+    if receiverRound() + argumentRound() + returnRound() != 0 {
+        println("FAIL: first round")
+        return 1
+    }
+    let baseline = usedBytes()
+    var round = 0
+    while round < 50 {
+        if receiverRound() + argumentRound() + returnRound() != 0 {
+            println("FAIL: payload changed")
+            return 1
+        }
+        round = round + 1
+    }
+    if usedBytes() != baseline {
+        println("FAIL: narrowed payload moves leaked " +
+            (usedBytes() - baseline).toString() + " bytes")
+        return 1
+    }
+    println("PASS: narrowed T? locals move their payload and release the box once")
+    return 0
+}

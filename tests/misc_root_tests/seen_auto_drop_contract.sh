@@ -76,6 +76,8 @@ POSITIVE=(
     "take-replace-swap|$ROOT_DIR/tests/memory/test_drop_take_replace_swap.seen|PASS: take, replace and swap hand values on and drop each exactly once"
     "take-beside-method|$ROOT_DIR/tests/memory/test_take_beside_method.seen|PASS: take, replace and swap are not captured by same-named methods"
     "cast-address-read|$ROOT_DIR/tests/memory/test_cast_address_read.seen|PASS: casting a class handle to an integer reads its address without moving it"
+    "option-structural-payload|$ROOT_DIR/tests/memory/test_option_structural_payload.seen|PASS: Option specializes structural payloads"
+    "narrowed-payload-move|$ROOT_DIR/tests/memory/test_narrowed_payload_move.seen|PASS: narrowed T? locals move their payload and release the box once"
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
     "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"

@@ -13,7 +13,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -316,10 +316,12 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         prepareModuleFunctionValueExpressionImpl(argExpr, nullableParameterIdentity)
         var argReg: String = ""
         var argType: String = ""
+        var narrowedPayloadArgument = false
         if paramSeenType != "" and not paramIsOption {
             argReg = narrowedValueRegWithGlobalStateImpl(output,
                 getFeatureRegBoxImpl(), varNames, varRegs, argExpr)
             if argReg != "" {
+                narrowedPayloadArgument = true
                 argType = narrowedValueTypeWithGlobalStateImpl(varNames,
                     varTypes, argExpr)
             }
@@ -466,7 +468,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     if actualArgumentOwns {
                         // Empty the old source now. A defer or later
                         // argument may install a different owner there.
-                        if not implicitOption {
+                        // A narrowed `T?` local gives up its payload; its
+                        // box stays owned and is released at scope exit.
+                        if not implicitOption and (not narrowedPayloadArgument or
+                            not dropMoveNarrowedPayloadState(output, argExpr, varNames)) {
                             dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
                         }
                         pendingOrdinaryArguments = pendingOrdinaryArguments + argType +
