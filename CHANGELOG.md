@@ -851,6 +851,9 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `StringBuilder.new()` and `Map.new()`/`withCapacity` always own their
+  result, so the value is dropped at scope exit. Before, whether it leaked
+  depended on which unrelated modules happened to be loaded.
 - Moving the payload out of a narrowed owned `T?` no longer frees the
   payload twice (consuming method call) or leaks the box (passing it to an
   owning parameter).
