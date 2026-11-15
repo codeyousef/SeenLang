@@ -3,6 +3,7 @@ import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
 import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
+import codegen.ir_autofree_state.{dropElvisFlaggedOwnerState, dropElvisOwnerSlotRegState, dropRequestElvisOwnerState, dropNoteElvisOwnerState}
 import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
@@ -190,6 +191,12 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
             stmt.variableName, reg, varType))
     }
     dropPrepareLetSlotState(output, stmt, reg, varType, llvmType)
+    var elvisOwnerSlot: String = ""
+    if nullableHeaderDescriptor == "" and
+        dropElvisFlaggedOwnerState(ctx, stmt.initializer, varNames, varTypes) {
+        elvisOwnerSlot = dropElvisOwnerSlotRegState(letPlan.preIdx)
+        if elvisOwnerSlot != "" { dropRequestElvisOwnerState(varNames) }
+    }
     emitLetStatementInitializerState(ctx, output, stmt, reg, varType,
         llvmType, deadStoreSkipVars, varNames, varRegs, varTypes, nullableHeaderDescriptor)
     if nullableHeaderDescriptor != "" {
@@ -203,4 +210,7 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     }
     dropNoteLetBindingState(ctx, output, stmt, varNames, varTypes, reg,
         varType, llvmType, nullableHeaderDescriptor)
+    if elvisOwnerSlot != "" {
+        dropNoteElvisOwnerState(ctx, output, stmt, varNames, elvisOwnerSlot)
+    }
 }

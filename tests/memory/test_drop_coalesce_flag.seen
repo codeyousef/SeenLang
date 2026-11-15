@@ -1,0 +1,93 @@
+// `let x = found ?: fresh` (design 3.2, drop flags): the binding owns its
+// fallback only when that arm ran, and drops it at scope end; when the found
+// arm ran it is a borrow and nothing extra is dropped. Every round must
+// return to the allocator baseline. Run it under AddressSanitizer as well:
+// a double free or a use after free aborts there.
+// Not yet in seen_auto_drop_contract.sh: every `?:` over a T? still leaks
+// its 24-byte Option box (also before drop flags); register it once that
+// leak is fixed.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Guest {
+    var name: String
+    var tags: Array<Int>
+}
+
+class Book {
+    var entries: Array<Guest>
+
+    fun find(index: Int) r: Guest? {
+        if index < this.entries.length() {
+            return this.entries[index]
+        }
+        return null
+    }
+}
+
+fun makeGuest(seed: Int) r: Guest {
+    let tags = Array<Int>()
+    var i = 0
+    while i < seed % 5 + 1 {
+        tags.push(seed + i)
+        i = i + 1
+    }
+    return Guest{name: "guest-" + seed.toString(), tags: tags}
+}
+
+fun tagCount(guest: Guest) r: Int {
+    return guest.tags.length()
+}
+
+fun round(seed: Int) r: Int {
+    let book = Book{entries: Array<Guest>()}
+    book.entries.push(makeGuest(seed))
+    // Found arm, named fallback: the fallback stays with its own owner.
+    let found = book.find(0)
+    let spare = makeGuest(seed + 1)
+    let foundOrSpare = found ?: spare
+    // Fallback arm, named fallback: it moves into the binding.
+    let missing = book.find(5)
+    let backup = makeGuest(seed + 2)
+    let missingOrBackup = missing ?: backup
+    // Fallback arm, fresh value: owned through the drop flag.
+    let freshFallback = book.find(7) ?: makeGuest(seed + 3)
+    // Found arm, fresh value never created.
+    let foundNoFresh = book.find(0) ?: makeGuest(seed + 4)
+    var total = tagCount(foundOrSpare) + tagCount(missingOrBackup)
+    total = total + tagCount(freshFallback) + tagCount(foundNoFresh)
+    var inner = 0
+    while inner < 3 {
+        // A drop flag inside a loop body: one round of each arm per pass.
+        let pick = book.find(inner % 2) ?: makeGuest(seed + inner)
+        total = total + tagCount(pick)
+        inner = inner + 1
+    }
+    return total
+}
+
+fun main() r: Int {
+    let warm = round(1)
+    let baseline = usedBytes()
+    var sum = warm
+    var r = 0
+    while r < 200 {
+        sum = sum + round(r)
+        if usedBytes() != baseline {
+            println("FAIL: coalesce drop flag leaked or over-freed in round " + r.toString())
+            return 1
+        }
+        r = r + 1
+    }
+    if sum <= 0 { return 2 }
+    println("PASS: coalesce bindings drop their fallback exactly when that arm ran")
+    return 0
+}

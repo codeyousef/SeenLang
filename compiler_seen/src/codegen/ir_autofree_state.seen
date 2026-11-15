@@ -801,6 +801,97 @@ fun dropExprVariableName(expr: ParserExpressionNode) r: String {
     return getExprVariableNameImpl(expr.variableName, expr.literalValue)
 }
 
+// Drop flag for `let x = found ?: fresh` (the found arm borrows, the
+// fallback is a new owner). The let reserves a hidden slot; the outermost
+// `?:` of its initializer merges null on the found path and the fallback on
+// the other, and that slot is registered as the scope-exit owner. Glue drops
+// a slot only when it is not null, so the slot is the runtime flag.
+var g_dropElvisOwnerRequest: Int = 0
+var g_dropElvisOwnerReg: String = ""
+var g_dropElvisOwnerNames: Array<String> = Array<String>()
+
+fun dropElvisOwnerSlotNameState(letIndex: Int) r: String {
+    return "@elvis-owned:" + letIndex.toString()
+}
+
+// The reserved hidden slot of the let at pre-allocation index letIndex, or "".
+fun dropElvisOwnerSlotRegState(letIndex: Int) r: String {
+    if letIndex < 0 { return "" }
+    let name = dropElvisOwnerSlotNameState(letIndex)
+    let names = getPreAllocatedVarsWithGlobalStateImpl()
+    let regs = getPreAllocatedRegsWithGlobalStateImpl()
+    var i = 0
+    while i < names.length() and i < regs.length() {
+        if names[i] == name { return regs[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+// True when code generation agrees with the reference check that the let
+// owns only its fallback: the found arm transfers no owner, the fallback does.
+fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
+    initializer: ParserExpressionNode, varNames: Array<String>,
+    varTypes: Array<String>) r: Bool {
+    if not dropGlueActive() { return false }
+    if initializer.kind != "Elvis" and initializer.kind != "NullCoalesce" {
+        return false
+    }
+    if initializer.operands.length() != 2 { return false }
+    if dropInitializerShapeState(ctx, initializer.operands[0], varNames,
+        varTypes) != 0 { return false }
+    let fallbackShape = dropInitializerShapeState(ctx, initializer.operands[1],
+        varNames, varTypes)
+    if fallbackShape != 1 and fallbackShape != 2 { return false }
+    let fallbackType = inferLoweredExpressionType(ctx, initializer.operands[1])
+    let kind = dropKindOfTypeState(fallbackType)
+    return kind != 0 and dropSlotLlvmType(kind, fallbackType) == "i64" and
+        mapTypeState(fallbackType) == "i64"
+}
+
+fun dropRequestElvisOwnerState(varNames: Array<String>) r: Void {
+    g_dropElvisOwnerRequest = 1
+    g_dropElvisOwnerReg = ""
+    g_dropElvisOwnerNames = varNames
+}
+
+// Called first by the `?:` lowering: only the let's outermost operator, never
+// one nested in its operands, sees the request.
+fun dropTakeElvisOwnerRequestState() r: Bool {
+    let wanted = g_dropElvisOwnerRequest == 1
+    g_dropElvisOwnerRequest = 0
+    return wanted
+}
+
+// The fallback arm runs: a named owner moves into the binding.
+fun dropElvisMoveFallbackState(output: StringBuilder,
+    fallback: ParserExpressionNode) r: Void {
+    dropMoveOutOfExprState(output, fallback, g_dropElvisOwnerNames)
+}
+
+fun dropNoteElvisOwnerRegState(reg: String) r: Void {
+    g_dropElvisOwnerReg = reg
+}
+
+// After the let stored its value: put the merged owner word in the hidden
+// slot and make that slot the owner dropped at scope exit.
+fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, output: StringBuilder,
+    stmt: StatementNode, varNames: Array<String>, ownerSlot: String) r: Void {
+    g_dropElvisOwnerRequest = 0
+    let reg = g_dropElvisOwnerReg
+    g_dropElvisOwnerReg = ""
+    g_dropElvisOwnerNames = Array<String>()
+    if reg == "" or ownerSlot == "" { return }
+    let fallbackType = inferLoweredExpressionType(ctx, stmt.initializer.operands[1])
+    output.append("  store i64 " + reg + ", ptr " + ownerSlot + "\n")
+    let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
+        stmt.variableName)
+    if activeIndex < 0 { return }
+    dropEnsureGlueState(fallbackType)
+    dropRegisterOwner("@elvis-owned:" + stmt.variableName, ownerSlot,
+        fallbackType, activeIndex)
+}
+
 // Owner-table entry of the owner local this expression names, or -1.
 fun dropOwnerEntryOfExprState(expr: ParserExpressionNode,
     varNames: Array<String>) r: Int {

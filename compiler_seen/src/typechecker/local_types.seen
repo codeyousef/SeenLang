@@ -842,7 +842,15 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         typeRef.identityBase = typeRef.base
         if typeRef.base == "Future" { typeRef.identityBase = "__seen_async::Future" }
     } else {
-        return false
+        // An import alias of a builtin type whose declaration is not loaded.
+        let aliasTarget = env.registry.importTargetNameOf(declModule,
+            typeRef.base)
+        if aliasTarget == "" or aliasTarget == typeRef.base or
+            not (semanticIsBuiltinType(aliasTarget) or
+                semanticBuiltinGenericArity(aliasTarget) >= 0) {
+            return false
+        }
+        typeRef.identityBase = aliasTarget
     }
     while i < typeRef.arguments.length() {
         if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
