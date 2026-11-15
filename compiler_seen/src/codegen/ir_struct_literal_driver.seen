@@ -1,4 +1,5 @@
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
+import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
 import codegen.ir_autofree_state.{dropInitializeInheritedObjectState}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -300,9 +301,14 @@ fun makeFieldDefaultCallState(className: String, methodName: String,
     if ownerClass == "" {
         ownerClass = className
     }
+    // The static call is spelled with the physical class row, which names
+    // the default's method symbol; an inherited owner may be canonical.
+    var callOwner = ownerClass
+    let ownerRow = findStructReg(ownerClass, getGlobalStructNamesImpl())
+    if ownerRow >= 0 { callOwner = getGlobalStructNamesImpl()[ownerRow] }
     let defaultCall = ParserExpressionNode.new()
     defaultCall.kind = "MethodCall"
-    defaultCall.literalValue = ownerClass
+    defaultCall.literalValue = callOwner
     defaultCall.variableName = methodName
     defaultCall.callee = methodName
     let inputs = genericAggregateFieldDefaultInputsImpl(ownerClass,
@@ -475,7 +481,8 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
 
     // Bind before choosing storage, including synthetic global initializers.
     dropBindCurrentModuleState()
-    let structName = expr.literalType
+    let structName = moduleRenamedImportTypeRowImpl(expr.literalType,
+        getGlobalStructNamesImpl())
     let nativeCollection = genericAggregateNativeCollectionBaseImpl(structName,
         g_moduleFunctionOwner)
     if nativeCollection == "HashMap" or nativeCollection == "BTreeMap" {
