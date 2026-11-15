@@ -72,10 +72,8 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
     let promiseReg = getNextRegFn(regBox)
     if promiseType != "void" {
         output.append("  " + promiseReg + " = alloca " + promiseType + "\n")
-        output.append("  store " + promiseType + " zeroinitializer, ptr " + promiseReg + "\n")
     } else {
         output.append("  " + promiseReg + " = alloca i8, align 1\n")
-        output.append("  store i8 0, ptr " + promiseReg + "\n")
     }
     promiseBox[0] = promiseReg
 
@@ -94,6 +92,14 @@ fun emitAsyncCoroutinePreambleImpl(output: StringBuilder, regBox: Array<Int>, bl
         coroSize64Reg + ", i64 " + coroAlign64Reg + ")\n")
     let coroBeginReg = getNextRegFn(regBox)
     output.append("  " + coroBeginReg + " = call ptr @llvm.coro.begin(token " + coroIdReg + ", ptr " + coroAllocReg + ")\n")
+    // The promise is initialized only after coro.begin. A store before it
+    // lets SROA/CSE leave a field address of the stack promise that CoroSplit
+    // never redirects into the frame, so later field stores were lost.
+    if promiseType != "void" {
+        output.append("  store " + promiseType + " zeroinitializer, ptr " + promiseReg + "\n")
+    } else {
+        output.append("  store i8 0, ptr " + promiseReg + "\n")
+    }
 
     output.append("  %seen.async.context = alloca { ptr, ptr, ptr, ptr }, align 8\n")
     output.append("  call void @seen_async_context_enter(ptr %seen.async.context)\n")

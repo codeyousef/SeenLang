@@ -149,8 +149,12 @@ fun main() r: Int {
         boxed.toString().contains("load %Packet, ptr"),
         "aggregate Option unwrap read only its first word")
     let released = StringBuilder.new()
-    emitOptionAggregateDropImpl(released, registers, "%optionWord", 24, "Packet")
-    requireCallBoxing(released.toString().contains("@seen_pool_free(ptr"),
+    emitOptionAggregateDropImpl(released, registers, "%optionWord", 24, "Packet", "%Packet")
+    // The boxed payload is typed inline storage: it is released through the
+    // typed allocator with the payload layout, after the presence test.
+    requireCallBoxing(released.toString().contains("load i1, ptr") and
+        released.toString().contains("@seen_inline_storage_free(ptr") and
+        released.toString().contains("store i64 0, ptr"),
         "explicit Option cleanup did not release payload storage")
     requireCallBoxing(not released.toString().contains("__value_fields_release"),
         "inactive Value layout received active member cleanup")

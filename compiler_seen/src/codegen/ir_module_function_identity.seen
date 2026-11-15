@@ -608,7 +608,24 @@ fun moduleStaticMethodReturnTypeImpl(className: String, method: String)
 // "" when the result is not such a wrapper or a payload does not resolve.
 fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
     r: String {
-    let methodIndex = moduleStaticMethodDeclarationImpl(className, method)
+    var methodIndex = moduleStaticMethodDeclarationImpl(className, method)
+    if methodIndex < 0 and className != "" and not className.contains("<") {
+        // A class reached through a module import (`import framework::hotreload`
+        // then HotModule.loadNamed) is not a lexical binding of the caller;
+        // its recorded physical identity names the one declaration.
+        var owner = ""
+        var i = 0
+        while i < g_modulePhysicalClassNames.length() {
+            if g_modulePhysicalClassNames[i] == className {
+                if owner != "" and owner != g_modulePhysicalClassOwners[i] { return "" }
+                owner = g_modulePhysicalClassOwners[i]
+            }
+            i = i + 1
+        }
+        if owner == "" { return "" }
+        methodIndex = g_moduleFunctionBindingRegistry.findCanonical(owner + "." + method)
+        if methodIndex < 0 or g_moduleFunctionBindingRegistry.kinds[methodIndex] != "Method" { return "" }
+    }
     if methodIndex < 0 { return "" }
     let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(methodIndex)
     if spelling == "" { return "" }

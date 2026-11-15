@@ -613,7 +613,16 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     if not openParameter and typeRef.kind == "named" and
         (typeRef.base == "Result" or typeRef.base == "Option" or
             typeRef.base == "Optional") and typeRef.identityBase == "" {
-        let declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        var declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        if declared == -1 and g_genericAggregateTrustedStdlibRoot != "" and
+            typeRef.base != "Optional" {
+            // No declaration or import of that name in this module: the
+            // prelude supplies core.option.Option / core.result.Result, as it
+            // does for the module's own code (framework.hotreload has none).
+            var preludeOwner = "seen_std.src.core.option::Option"
+            if typeRef.base == "Result" { preludeOwner = "seen_std.src.core.result::Result" }
+            declared = g_genericAggregateRegistry.findCanonical(preludeOwner)
+        }
         if declared >= 0 {
             index = declared
             typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
