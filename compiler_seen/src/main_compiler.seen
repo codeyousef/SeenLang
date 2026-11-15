@@ -14982,7 +14982,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                     println("  Cross-compiling for macOS x86_64")
                 } else {
                     if normalizedCrossTarget == "linux-x86_64" {
-                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
                         println("  Cross-compiling for Linux x86_64")
                     } else {
                         if normalizedCrossTarget == "linux-arm64" {
@@ -14994,7 +14994,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                                 println("  Cross-compiling for Linux RISC-V 64")
                             } else {
                             if normalizedCrossTarget == "windows-x86_64" {
-                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
                                 println("  Cross-compiling for Windows x86_64")
                             } else {
                                 if normalizedCrossTarget == "android-arm64" {
@@ -18061,26 +18061,45 @@ fun defaultOutput(sourceFile: String) r: String {
     return sourceFile + "_out"
 }
 
-// Ensure JIT runtime object (non-LTO ELF) exists for lli --extra-object
+// Ensure the JIT runtime exists as a shared library for lli --dlopen. The
+// runtime keeps thread-local state (_Thread_local, per-thread initializers):
+// a relocatable object handed to the JIT linker carries local-exec TLS
+// relocations (R_X86_64_TPOFF32) it cannot apply, while the system dynamic
+// loader gives a shared library real per-thread storage.
 fun ensureJitRuntime() r: String {
     let jitRtDir = compilerRuntimeBasePath()
-    let jitObj = compilerArtifactPath("seen_runtime_jit.o")
+    let jitLib = compilerArtifactPath("seen_runtime_jit.so")
     let checkResult: CommandResult = runCommand("test " +
-        mainCompilerShellQuote(jitObj) + " -nt " +
+        mainCompilerShellQuote(jitLib) + " -nt " +
         mainCompilerShellQuote(jitRtDir + "/seen_runtime.c"))
     if commandWasSuccessful(checkResult) {
-        return jitObj
+        return jitLib
     }
     println("  [jit] Pre-compiling runtime for JIT...")
     let cmd: CommandResult = runCommand(
-        "clang -O2 -march=native -ffunction-sections -fdata-sections -pthread -c -I " +
+        "clang -O2 -march=native -fPIC -shared -pthread -I " +
         mainCompilerShellQuote(jitRtDir) + " " +
         mainCompilerShellQuote(jitRtDir + "/seen_runtime.c") + " -o " +
-        mainCompilerShellQuote(jitObj))
+        mainCompilerShellQuote(jitLib) + " -lm -ldl")
     if not commandWasSuccessful(cmd) {
+        println(cmd.output)
         return ""
     }
-    return jitObj
+    return jitLib
+}
+
+// The emitted IR follows the LLVM version that will consume it (the
+// coroutine end intrinsic's ABI and the coverage profile layout), exactly as
+// the compile path configures it.
+fun configureJitLlvmAbi() r: Void {
+    let optTool = resolveLlvmTool("opt")
+    if optTool == "" { return }
+    let versionResult: CommandResult = runCommand(optTool + " --version 2>/dev/null")
+    if commandWasSuccessful(versionResult) {
+        configureLlvmCoroutineEndAbi(versionResult.output)
+        configureSourceCoverageProfileLayout(
+            llvmMajorVersionFromText(versionResult.output))
+    }
 }
 
 ///
@@ -18111,12 +18130,13 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         return aotRunCommand(inputFile, verbose, language, useCache)
     }
 
-    // Build non-LTO runtime for lli
+    // Build the shared runtime library for lli
     let jitRt = ensureJitRuntime()
     if jitRt == "" {
-        println("[jit] JIT runtime build failed, falling back to AOT")
-        return aotRunCommand(inputFile, verbose, language, useCache)
+        println("error: the JIT runtime library could not be built; use 'seen run --aot' to compile and run instead")
+        return 1
     }
+    configureJitLlvmAbi()
 
     // Create generator
     let generator = newLLVMIRGenerator()
@@ -18284,9 +18304,25 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if verbose {
         println("[jit] Executing...")
     }
-    let execCmd = "lli --jit-kind=orc --extra-object=" +
+    // Drop unreferenced internal definitions before the JIT materializes the
+    // module as a whole: the AOT link discards them the same way, and an
+    // unused wrapper must not demand a symbol this program never calls.
+    let prunedFile = jitWorkRoot + "/seen_jit_pruned.ll"
+    let optTool = resolveLlvmTool("opt")
+    if optTool == "" {
+        println("error: opt was not found; the JIT needs it to prepare the module")
+        return 1
+    }
+    let pruneResult: CommandResult = runCommand(optTool + " -passes=globaldce -S " +
+        mainCompilerShellQuote(mergedFile) + " -o " + mainCompilerShellQuote(prunedFile))
+    if not commandWasSuccessful(pruneResult) {
+        println("error: the JIT module did not verify")
+        println(pruneResult.output)
+        return 1
+    }
+    let execCmd = "lli --jit-kind=orc --dlopen=" +
         mainCompilerShellQuote(jitRt) + " " +
-        mainCompilerShellQuote(mergedFile)
+        mainCompilerShellQuote(prunedFile)
     // Program output flows directly to terminal via runProgram (posix_spawn).
     let exitCode: Int = runProgram(execCmd)
     if exitCode != 0 {
