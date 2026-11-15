@@ -220,7 +220,8 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains,
+    safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -8570,9 +8571,12 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // its body consumes them. Keep its inferred conventions, so callers see
 // what it does instead of the legacy consume-by-default guess. Other
 // modules keep only their linkable rows, as before.
-fun conventionKeepsLibrarySummary(identity: String) r: Bool {
-    return identity.startsWith("seen_std.") and
-        not safetyUnmigratedListContains(identity)
+fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
+    // The list names checkout and installed standard-library modules by
+    // their path-derived identity, not the cache identity of this graph.
+    let listIdentity = safetyListIdentityForPath(modulePath)
+    return listIdentity.startsWith("seen_std.") and
+        not safetyUnmigratedListContains(listIdentity)
 }
 
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
@@ -8668,7 +8672,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly and not conventionKeepsLibrarySummary(identity) {
+            if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
                 summaries.push(conventionLinkableRowsOnly(summary.content))
             } else { summaries.push(summary.content) }
         } else {
@@ -8679,7 +8683,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
                     modulePath, registry)
                 let moduleSummary = conventionSummaryOfModule(frontend.program,
                     identity, registry, localTypes)
-                if linkOnly and not conventionKeepsLibrarySummary(identity) {
+                if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
                     summaries.push(conventionLinkableRowsOnly(moduleSummary))
                 } else { summaries.push(moduleSummary) }
             }
