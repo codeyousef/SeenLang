@@ -39,24 +39,31 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: generic method specialization: $*" >&2; exit 1; }
 
-source="$FIXTURES/method_copies.seen"
-expected='PASS: generic methods are specialized per receiver class and type arguments'
-bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$WORK/check.log" 2>&1 ||
-    { tail -n 40 "$WORK/check.log" >&2; fail "fixture does not check"; }
-for mode in default old-style; do
-    log="$WORK/run-$mode.log"
-    if [ "$mode" = old-style ]; then
-        SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
-            "$source" "$WORK/run-$mode" --fast --no-cache >"$log" 2>&1 ||
-            { tail -n 40 "$log" >&2; fail "fixture does not compile in $mode mode"; }
-    else
-        bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" "$WORK/run-$mode" \
-            --fast --no-cache >"$log" 2>&1 ||
-            { tail -n 40 "$log" >&2; fail "fixture does not compile in $mode mode"; }
-    fi
-    timeout --foreground --kill-after=5s 60s "$WORK/run-$mode" >>"$log" 2>&1 ||
-        { tail -n 40 "$log" >&2; fail "fixture failed in $mode mode"; }
-    grep -Fq "$expected" "$log" || fail "fixture printed no PASS line in $mode mode"
+# name|fixture|expected PASS line. Both copies mutate a parameter through a
+# method of the concrete class, so their conventions must match the template.
+CASES=(
+    "methods|$FIXTURES/method_copies.seen|PASS: generic methods are specialized per receiver class and type arguments"
+    "functions|$FIXTURES/function_copy_mutates.seen|PASS: specialized generic copies keep the template's parameter conventions"
+)
+for entry in "${CASES[@]}"; do
+    IFS='|' read -r name source expected <<<"$entry"
+    bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$WORK/$name-check.log" 2>&1 ||
+        { tail -n 40 "$WORK/$name-check.log" >&2; fail "$name fixture does not check"; }
+    for mode in default old-style; do
+        log="$WORK/$name-$mode.log"
+        if [ "$mode" = old-style ]; then
+            SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
+                "$source" "$WORK/$name-$mode" --fast --no-cache >"$log" 2>&1 ||
+                { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
+        else
+            bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" "$WORK/$name-$mode" \
+                --fast --no-cache >"$log" 2>&1 ||
+                { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
+        fi
+        timeout --foreground --kill-after=5s 60s "$WORK/$name-$mode" >>"$log" 2>&1 ||
+            { tail -n 40 "$log" >&2; fail "$name fixture failed in $mode mode"; }
+        grep -Fq "$expected" "$log" || fail "$name fixture printed no PASS line in $mode mode"
+    done
 done
 
 invalid="$FIXTURES/invalid/generic_class_method.seen"

@@ -1397,6 +1397,26 @@ fun genericFunctionItemDemandAtImpl(index: Int) r: GenericFunctionItemDemand {
     return g_genericFunctionItemDemands[index]
 }
 
+// Discovery instantiates each copy with the source spellings of closed
+// generic classes (`Bag<Int>`), which resolve to the generic template. Once
+// every demand is known, drop those discovery ASTs: the next materialization
+// rewrites them to the concrete classes, so prepared convention inference
+// and the reference check see the copy exactly as codegen will.
+fun releaseDiscoveredGenericFunctionItemsImpl() r: Void {
+    var i = 0
+    while i < g_genericFunctionItemDemands.length() {
+        let demand = g_genericFunctionItemDemands[i]
+        if demand.itemReady {
+            if demand.ownedItems.length() != 1 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] discovered callback AST has no single owner: " + demand.key)
+            }
+            let discovered = demand.ownedItems.pop()
+            demand.itemReady = false
+        }
+        i = i + 1
+    }
+}
+
 fun recordGenericFunctionItemDemandImpl(key: String, name: String,
     owner: String, file: String, declaration: String,
     arguments: Array<TypeRef>) r: GenericFunctionItemDemand {
