@@ -2543,8 +2543,18 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "TryPropagate" {
         if expression.operands.length() == 0 { return "" }
-        let inner = localTypeOfExpression(env, expression.operands[0])
+        var inner = localTypeOfExpression(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
+        if not localTypeIsResult(inner) and not localTypeIsNullable(inner) {
+            // A declared Result<T, E> local may hold the materialized
+            // concrete class; `?` reads its registered source identity.
+            let concrete = env.findCanonical(inner)
+            if concrete >= 0 {
+                let source = env.registry.concreteTypeSourceIdentity(
+                    env.registry.canonicalNames[concrete])
+                if source != "" { inner = source }
+            }
+        }
         if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {
