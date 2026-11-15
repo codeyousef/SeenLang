@@ -732,9 +732,9 @@ memory-safety work is complete.
   of them run before the region's memory is released, so a destructor may
   read other objects in the same region. `@c_resource` types are still
   rejected (`E_REGION_DROP_TYPE`) and belong in `outside { }`.
-- Fields can be moved out of an owned parameter one at a time, as from an
-  owned receiver; using the whole parameter after a field move is still an
-  error.
+- Fields can be moved out of any owner one at a time: a local, a parameter
+  or a receiver. Using the whole owner after a field move is still an
+  error, and the error names the moved field.
 - An unannotated parameter never consumes its argument by default: its
   convention is the written one, else the inferred one, else a borrow.
 - **Breaking:** a file is compiled only when something imports it or the
@@ -861,6 +861,10 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `return Some(x)` in a function declared to return `X?` no longer reports a
+  spurious type-bound error.
+- `unsafe fun` bodies, and bodies that are a single `unsafe { }` block, are
+  treated as unsafe by the ownership checker.
 - `seen run` works again. The JIT could not load the runtime's thread-local
   variables; the runtime is now loaded as a shared library, and thread-local
   globals keep one value per thread under `seen run`.
