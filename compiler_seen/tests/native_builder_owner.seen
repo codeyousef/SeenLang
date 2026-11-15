@@ -1,0 +1,32 @@
+// A native StringBuilder made by StringBuilder.new() in a non-entry module of
+// a compiler source graph is owned and dropped at scope exit. There
+// str.string is runtime-backed and never loaded, so the builder has no class
+// row (the shape that leaked in compatibility_owner_roundtrip).
+import native_builder_owner_support.{nativeBuilderRender}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+fun main() r: Int {
+    let warm = nativeBuilderRender(4)
+    let baseline = usedBytes()
+    var total = warm
+    var round = 0
+    while round < 50 {
+        total = total + nativeBuilderRender(round % 7 + 1)
+        if usedBytes() != baseline {
+            abort("a native StringBuilder owner leaked")
+        }
+        round = round + 1
+    }
+    if total <= 0 { return 2 }
+    println("PASS: native StringBuilder owners are dropped without str.string in the graph")
+    return 0
+}

@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, moduleNativeStringBuilderTypeImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
@@ -1576,6 +1576,13 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             if idx >= 0 {
                 receiverType = varTypes[idx]
             } else {
+                // The native builder's factory owns its result even when
+                // str.string is not part of the graph (an import of only the
+                // builtin name loads no module, so there is no class row).
+                if methodName == "new" and
+                    moduleNativeStringBuilderTypeImpl(expr.literalValue) {
+                    return true
+                }
                 if findStructReg(expr.literalValue,
                     getGlobalStructNamesImpl()) >= 0 {
                     // Static method of a class: a factory.

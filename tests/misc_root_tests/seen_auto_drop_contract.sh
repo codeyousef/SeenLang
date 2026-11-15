@@ -88,6 +88,7 @@ POSITIVE=(
     "conventions|$ROOT_DIR/tests/codegen/test_param_convention_field_access.seen|PASS: fields are read and written correctly through own, move, borrow and ref parameters"
     "runtime-strings|$ROOT_DIR/tests/memory/test_runtime_string_results.seen|PASS: runtime-built strings are owned in the active string layout"
     "coalesce-flag|$ROOT_DIR/tests/memory/test_drop_coalesce_flag.seen|PASS: coalesce bindings drop their fallback exactly when that arm ran"
+    "native-builder|$ROOT_DIR/compiler_seen/tests/native_builder_owner.seen|PASS: native StringBuilder owners are dropped without str.string in the graph"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"
