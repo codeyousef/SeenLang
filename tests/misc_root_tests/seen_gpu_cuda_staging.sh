@@ -11,6 +11,17 @@ bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+# Move rejections run with every rule on: each fixture's callee really
+# consumes its argument, so the error comes from inferred conventions rather
+# than the old-style switch's consume-by-default guess.
+run_purpose() {
+    local purpose=$1; shift
+    if [ "$purpose" = move ]; then
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    else
+        run_compiler "$@"
+    fi
+}
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/gpu-cuda-staging.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=gpu-cuda-staging
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
@@ -22,7 +33,7 @@ for purpose in move share; do
     # A ticket is a Link target (CUDA transfers link to it), and link targets
     # are never Send: the Send bound fails with the more specific E_LINK_SEND.
     if [ "$purpose" = share ]; then expected=E_LINK_SEND; fi
-    if run_compiler check "$ROOT_DIR/tests/production_gpu_runtime/cuda_staging_${purpose}_rejected.seen" > "$TMP_DIR/$purpose-rejected.log" 2>&1; then
+    if run_purpose "$purpose" check "$ROOT_DIR/tests/production_gpu_runtime/cuda_staging_${purpose}_rejected.seen" > "$TMP_DIR/$purpose-rejected.log" 2>&1; then
         echo 'FAIL: CUDA staging escaped move or creator confinement' >&2; exit 1
     fi
     rg -Fq "$expected" "$TMP_DIR/$purpose-rejected.log"
