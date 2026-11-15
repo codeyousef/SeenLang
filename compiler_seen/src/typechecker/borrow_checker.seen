@@ -1454,6 +1454,14 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
     if kind == "IndexAccess" and expression.operands.length() > 0 {
         return bcElementType(bcTypeOf(bc, expression.operands[0]))
     }
+    if kind == "Call" and expression.callee == "link" and
+        expression.arguments.length() == 1 and bcFindFunction(bc, "link") < 0 {
+        // The link builtin: link(x) is a Link<T> to the class of x, and a
+        // link passed to it is returned as is (local_types does the same).
+        let linked = bcTypeOf(bc, expression.arguments[0])
+        if linked == "" or bcTypeIsLink(linked) { return linked }
+        return "Link<" + linked + ">"
+    }
     if kind == "Call" {
         let resolved = bcResolveCall(bc, expression)
         defer {

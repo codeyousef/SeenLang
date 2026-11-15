@@ -31,7 +31,7 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity}
 import typechecker.semantic_registry.{semanticFoundationThreadProperty}
 import typechecker.semantic_registry.{semanticFoundationTypeBase}
-import typechecker.semantic_registry.{registerInferredLinkable}
+import typechecker.semantic_registry.{registerInferredLinkable, semanticLinkTargetObstacleIn}
 import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
@@ -96,30 +96,7 @@ fun semanticIdentityIsLinkOrLinkable(result: LexicalSemanticResult,
 fun semanticLinkTargetObstacle(result: LexicalSemanticResult,
     identity: String) r: String {
 
-    if result.registry.isLinkableDeclaration(identity) { return "" }
-    let index = result.registry.findCanonical(identity)
-    if index < 0 {
-        return "it is a builtin value type with no heap identity"
-    }
-    let kind = result.registry.kinds[index]
-    if kind == "Enum" { return "it is an enum, a value with no heap identity" }
-    if kind == "Trait" {
-        return "it is a trait; link to a class that implements it"
-    }
-    if kind != "Class" {
-        return "it is a value type (" + kind + ") with no heap identity"
-    }
-    if result.registry.hasDecorator(identity, "data") or
-        result.registry.hasDecorator(identity, "struct") or
-        result.registry.hasDecorator(identity, "repr") or
-        result.registry.hasDecorator(identity, "trivially_copyable") {
-        return "it is a value class, copied by value with no heap identity"
-    }
-    if result.registry.hasDecorator(identity, "type_alias") or
-        result.registry.hasDecorator(identity, "distinct") {
-        return "it is a type alias; link to the class it names"
-    }
-    return ""
+    return semanticLinkTargetObstacleIn(result.registry, identity)
 }
 
 // L1: a link target is a class with heap identity, or a generic parameter
