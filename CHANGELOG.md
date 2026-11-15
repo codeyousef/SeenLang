@@ -701,6 +701,20 @@ memory-safety work is complete.
 - Add execution, cancellation, allocation and resource-lifetime regressions,
   sanitizer profiles, stress fixtures and machine-readable software evidence.
 
+- Closure parameters are inferred without a declared function type: `|x|`
+  takes its type from the first call of the bound closure (`square(4)`) or
+  from how its body uses it (`acc += x` with `acc: Int`). When nothing
+  determines it, the error names the parameter and suggests a typed binding;
+  there is no unknown-type fallback.
+- Generic methods of plain classes (`fun upload<T>(b: GpuBuffer<T>)`) are
+  compiled once per concrete type-argument set, as generic functions are.
+  A generic method of a generic class is still
+  `E_GENERIC_METHOD_SPECIALIZATION`.
+- `assert` is in the implicit prelude, in all six keyword languages.
+- Type names that are not ASCII (for example an Arabic `data struct`) now
+  compile; their LLVM names are quoted, and diagnostics keep the source
+  spelling.
+
 ### Removed
 
 - The standard-library modules `net/poll`, `net/tcp`, `input/gamepad`,
@@ -709,6 +723,24 @@ memory-safety work is complete.
   `graphics/shader` remain.
 
 ### Changed
+
+- **Breaking:** a file is compiled only when something imports it or the
+  manifest lists it. Implicit inclusion of `<stem>_*.seen` companion files was
+  a bug and is removed.
+- **Breaking:** taking an object's address, as a raw pointer or as an
+  integer (`obj as Int`), needs `unsafe`; making a pointer from null, an
+  integer or another pointer does not. Freeing a module global needs `take`
+  or `replace`, even inside `unsafe`.
+- A local function, class or renamed import named like a prelude or builtin
+  name (`Some`, `None`, `Ok`, `Err`, `Link`) shadows it within its module.
+- Standard-library and compiler modules are always parsed with English
+  keywords, so a program written in another keyword language can import them.
+- An expression `a ?: b` whose arms are a borrow and an owned value now frees
+  the owned arm only when it was chosen (a runtime drop flag), instead of
+  being rejected.
+- Moving fields out of an owned receiver works like a destructor: a final
+  `this.free()` releases only the fields that were not moved, including
+  nested paths.
 
 - **Breaking:** `unsafe` is now enforced (FEL-3116). Outside an `unsafe` block
   or an `unsafe fun`, these are compile errors with the stable code
@@ -815,6 +847,31 @@ memory-safety work is complete.
   until their separate verification is completed.
 
 ### Fixed
+
+- A failed `?` leaked the empty Result it propagated (96 bytes per failure)
+  when automatic drop was off.
+- Strings returned by the runtime (`env.getOrDefault`, `getcwd`, `realpath`,
+  `readlink`, stdin lines, directory entries, `strerror`) lacked the count
+  word owned strings need, so freeing them read out of bounds.
+- A function returning `T?` that returned a borrowed element allocated a
+  wrapper on every call that callers never freed.
+- A computed `String` passed to a positional constructor (`Rect(w, h)` with a
+  default like `"r{w}x{h}"`) was freed while the object still held it.
+  Positional construction of a data struct copied only its first 8 bytes and
+  typed `Color(1, 2)` as `Int`.
+- `unwrap()` on a `Link<T>?` or `Option<Link<T>>` was looked up on `T`
+  (undefined symbol or a type-argument error).
+- A scalar type alias took its signedness from its own name instead of its
+  target (`Counter16` of `UInt16` was sign-extended), and a nullable alias
+  default was rejected as non-constant.
+- A narrowed `T?` returned from a function freed its payload along with the
+  wrapper.
+- Weak runtime fallbacks (`Result_isOkay`, `Ok`, `Err`, `Some`, `None`,
+  `Option_unwrap*`) hid wrong dispatch; they are deleted, so a wrong call now
+  fails to link.
+- Static calls through a renamed import whose class shares a name with a
+  local class called the local class; they now resolve by declaration, and a
+  real ambiguity is `E_SYMBOL_AMBIGUOUS`.
 
 - A method written with `=> expr` returned 0 instead of the expression's
   value, and a function written with `= expr` silently compiled to an empty

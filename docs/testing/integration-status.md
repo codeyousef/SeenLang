@@ -1026,3 +1026,29 @@ worker and 1.14 GiB to its parent. Declaration collection completed, but the
 main-module convention summary was not written. The check-path worker's growth
 is under investigation; no unchanged retry or higher cap is authorized by this
 receipt. The passing 50-module compile-memory test is a different code path.
+
+
+## Verify50 to Verify52 (2026-11-15)
+
+Verify50 (`faebd318`) compiled in 1117s. Its acceptance stopped after 27
+failures in clusters: the compatibility leak, JSON aliasing, hosted
+`Option` drop glue, narrow-field ABI, Option/Result fallback names, partial
+moves, move-only extern arguments, a link double free and Result contracts.
+
+Verify51 (`b775f084`) compiled in 1170s and passed hello. Keep-going
+acceptance recorded 23 failures, then hit the 14400s tier cap during
+accelerator gate B (status 124), so gate C and later checks did not run.
+Gate A is status 126 because strace is not installed (an environment gap).
+Every failure has an owner; most were fixed after the snapshot.
+
+Verify52 (`46aca027`) compiled in 1190s and passed hello. Its built-in
+acceptance stopped at the compatibility round-trip leak (a fix is pending
+verification). Keep-going acceptance for Verify52 is running. The keep-going
+copy keeps every registered check, including the link memory accounting
+contract that the Verify51 copy had dropped.
+
+Merged since Verify51: the lexer migration, hosted Option drop glue, runtime
+string layout, the `?` leak fix, `T?` wrapper release, generic method
+specialization, closure parameter inference, non-ASCII type names, prelude
+shadowing, static calls by declaration, `ref x = owner` as a borrow, and the
+link unwrap fix. The temporary migration list holds 296 modules.
