@@ -141,8 +141,13 @@ fun dropBindCurrentModuleState() r: Void {
         g_dropExcludedCacheModule = moduleKey
         g_dropExcludedHierarchyTypes = g_dropHierarchyMetadataTypes
     }
-    dropBindValueLayoutMetadataState()
-    dropBindCResources(cResources, getFeatureCResourceDestructorsImpl())
+    // Bind the class tables first: the layout metadata resolves destructor
+    // field paths through them, so a class registered since the last bind
+    // (one with its own drop()) must already be visible there.
+    dropBindRegistry(getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
+        getGlobalStructFieldTypesImpl(), getGlobalStructSizesImpl(),
+        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
+        g_dropExcludedCache)
     let classCount = genericAggregateClassCountImpl()
     if classCount != g_dropGenericTableCount {
         let genericNames = Array<String>()
@@ -151,10 +156,8 @@ fun dropBindCurrentModuleState() r: Void {
         dropBindGenericParameters(genericNames, genericParams)
         g_dropGenericTableCount = classCount
     }
-    dropBindRegistry(getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldTypesImpl(), getGlobalStructSizesImpl(),
-        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
-        g_dropExcludedCache)
+    dropBindValueLayoutMetadataState()
+    dropBindCResources(cResources, getFeatureCResourceDestructorsImpl())
 }
 
 // Resolve semantic Value evidence at the state boundary. The leaf glue
@@ -197,6 +200,9 @@ fun dropResolveDestructorFieldPathState(typeName: String, encoded: String) r: St
         let index = findStructWithGlobalStateImpl(current)
         if index < 0 { return "" }
         let field = resolveFieldIndexFromNamesImpl(parts[part], getGlobalStructFieldNamesImpl()[index])
+        // A class whose storage row is not complete yet (still being
+        // registered) has no path now; the metadata is rebuilt on every bind.
+        if dropClassStorageIndexOfBase(dropGenericBase(current)) < 0 { return "" }
         let fields = dropInlinePlaceFieldTypes(current)
         if field < 0 or field >= fields.length() { return "" }
         current = fields[field]
