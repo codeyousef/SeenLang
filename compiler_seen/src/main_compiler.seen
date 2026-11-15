@@ -62,7 +62,7 @@ import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
 import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled, setSemanticTrustedStdlibRoot}
-import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl}
+import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl, setSafetySmartCastModuleImpl}
 import codegen.ir_module_function_identity.{setModuleNativeStdlibRootImpl, resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
     setModuleSafetyLabelImpl}
@@ -220,7 +220,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn}
+    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
 import typechecker.local_types.{resolveLocalTypes as _seedResolveLocalTypes}
@@ -8053,6 +8053,21 @@ fun prepareCompilerModuleFunctionIdentity(inputFile: String,
         setSafetyZeroInitImpl(1)
         setSafetyMigratedModuleImpl(0)
     }
+    if safetyModuleGetsAllRules(modulePath) or
+        safetyLibraryModuleWrittenMigrated(modulePath) {
+        setSafetySmartCastModuleImpl(1)
+    } else {
+        setSafetySmartCastModuleImpl(0)
+    }
+}
+
+// A standard library or compiler module that is off the unmigrated list is
+// written for the 0.23 rules even while the old-style test switch is on.
+fun safetyLibraryModuleWrittenMigrated(modulePath: String) r: Bool {
+    let identity = lexicalSemanticModuleIdentity(modulePath)
+    if not identity.startsWith("seen_std.") and
+        not identity.startsWith("seen_compiler.") { return false }
+    return not safetyUnmigratedListContains(identity)
 }
 
 // FEL-3121: the source label a runtime safety trap prints. It is the stable
