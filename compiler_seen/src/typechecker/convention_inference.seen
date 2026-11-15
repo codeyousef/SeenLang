@@ -2196,9 +2196,12 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         }
     }
     // A bodiless function (an abstract trait method) contributes its slots
-    // at borrow, so implementations can join into them.
+    // at borrow, so implementations can join into them. So does a generic
+    // template whose body a prepared graph removed: its concrete instances
+    // join into it (seen_concrete_callback below).
     if not hasBody and not (hasClass and
-        cwHasDecorator(classNode.decorators, "trait")) {
+        cwHasDecorator(classNode.decorators, "trait")) and
+        not cwHasDecorator(function.decorators, "generic_parameter") {
         return
     }
     let resultBorrowCandidate = not function.isAsync and bc.returnConvention == "" and
@@ -2218,6 +2221,16 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.slotIndices[s].toString() + "\t" +
             w.slotDemands[s].toString() + "\t" + w.slotReasons[s] + "\t" +
             w.slotValues[s].toString())
+        let template = cwDecoratorArgument(function.decorators,
+            "seen_concrete_callback")
+        if template != "" {
+            // A call written against the generic template (a concrete body
+            // keeps its source spelling) needs every instance's demand.
+            w.out.push("E\t" + template + "\t" + w.slotIndices[s].toString() +
+                "\t" + w.functionCanonical + "\t" + w.slotIndices[s].toString() +
+                "\tw\tborrow\tinstantiated as " +
+                conventionCalleeName(w.functionCanonical + "#0"))
+        }
         if inherited != "" {
             // Implementations and overrides share one convention with the
             // declaration they implement: the join over all of them.
