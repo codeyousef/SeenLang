@@ -1116,13 +1116,17 @@ int64_t seen_memory_limit_bytes(void) {
 int64_t seen_memory_used_bytes(void) {
     SEEN_ALLOCATOR_SCOPE();
     seen_memory_init_from_env_once();
-    return g_seen_memory_used_bytes - pool_committed_bytes + pool_live_bytes;
+    // Allocator capacity is reserved, not used: pool slabs and link slabs
+    // count only their live slots. The budget still charges full capacity.
+    return g_seen_memory_used_bytes - pool_committed_bytes + pool_live_bytes -
+        seen_link_idle_capacity_bytes();
 }
 
 int64_t seen_memory_reserved_bytes(void) {
     SEEN_ALLOCATOR_SCOPE();
     seen_memory_init_from_env_once();
-    return pool_committed_bytes - pool_live_bytes;
+    return pool_committed_bytes - pool_live_bytes +
+        seen_link_idle_capacity_bytes();
 }
 
 int64_t seen_memory_peak_bytes(void) {

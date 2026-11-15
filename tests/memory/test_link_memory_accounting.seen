@@ -1,0 +1,81 @@
+// Link memory accounting: seen_memory_used_bytes counts live link objects,
+// not link slab capacity. The first link allocation maps a slab; its unused
+// capacity is reported as reserved (seen_memory_reserved_bytes), as for pool
+// slabs, so a create/free cycle returns used bytes to the baseline taken
+// before any link existed. While a link object is live it is used bytes.
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_memory_reserved_bytes() r: Int
+
+fun usedBytes() r: Int {
+    var used: Int = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+fun reservedBytes() r: Int {
+    var reserved: Int = 0
+    unsafe {
+        reserved = seen_memory_reserved_bytes()
+    }
+    return reserved
+}
+
+@linkable
+class Probe {
+    var value: Int
+}
+
+// One linkable object and a link to it; the object is freed at return.
+fun probeCycle(seed: Int) r: Int {
+    let probe = Probe{value: seed}
+    let watch = link(probe)
+    return watch.value
+}
+
+fun main() r: Int {
+    let usedBaseline = usedBytes()
+    let reservedBaseline = reservedBytes()
+
+    var checksum = 0
+    var i = 0
+    while i < 100 {
+        checksum = checksum + probeCycle(i)
+        i = i + 1
+    }
+    let usedAfterCycles = usedBytes()
+    let reservedAfterCycles = reservedBytes()
+
+    // A live object (and the link to it) is counted while it lives.
+    let held = Probe{value: 7}
+    let heldLink = link(held)
+    let usedWhileHeld = usedBytes()
+    let heldValue = heldLink.value
+    held.free()
+    let usedAfterRelease = usedBytes()
+
+    let cycleDelta = usedAfterCycles - usedBaseline
+    let heldDelta = usedWhileHeld - usedBaseline
+    let releaseDelta = usedAfterRelease - usedBaseline
+    println("cycleDelta={cycleDelta} heldDelta={heldDelta} releaseDelta={releaseDelta}")
+    if usedAfterCycles != usedBaseline {
+        println("FAIL: a link create/free cycle did not return used bytes to the baseline")
+        return 1
+    }
+    if reservedAfterCycles <= reservedBaseline {
+        println("FAIL: link slab capacity is not reported as reserved")
+        return 1
+    }
+    if usedWhileHeld <= usedBaseline or heldValue != 7 {
+        println("FAIL: a live link object is not counted in used bytes")
+        return 1
+    }
+    if usedAfterRelease != usedBaseline {
+        println("FAIL: freeing the held object did not return used bytes to the baseline")
+        return 1
+    }
+    println("checksum={checksum}")
+    println("PASS")
+    return 0
+}
