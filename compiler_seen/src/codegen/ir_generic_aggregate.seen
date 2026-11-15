@@ -15,6 +15,7 @@ import bootstrap.frontend.{FrontendResult}
 
 /// Source-facing lowering rejection uses the compiler's ordinary exit status,
 /// not the runtime panic/abort protocol used by compiled program invariants.
+var g_genericAggregateDemandReason: String = ""
 // What the specializer was lowering when it rejected, for its diagnostic.
 var g_genericAggregateVisitContext: String = ""
 fun setGenericAggregateVisitContextImpl(context: String) r: String {
@@ -810,7 +811,7 @@ fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
         genericAggregateResolveTypeImpl(reference, moduleName, 0)
         reference.nullable = false
         reference.ownership = ""
-        wanted = reference.canonicalIdentity()
+        wanted = genericAggregateSourceKeyImpl(reference, moduleName)
     }
     i = 0
     while i < g_genericAggregateDemands.length() {
@@ -1182,7 +1183,9 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
             }
             i = i + 1
         }
-        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class demand was not prepared: " + key + related)
+        var why = ""
+        if g_genericAggregateDemandReason != "" { why = "\n  needed because: " + g_genericAggregateDemandReason }
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class demand was not prepared: " + key + why + related)
     }
     return found
 }
@@ -1235,10 +1238,12 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] type nesting exceeds lowering limit")
     }
     var aggregateArgument = false
+    var demandReason = ""
     var i = 0
     while i < typeRef.arguments.length() {
         if genericAggregateSensitiveActualImpl(typeRef.arguments[i], moduleName, 0) {
             aggregateArgument = true
+            demandReason = "argument " + typeRef.arguments[i].canonicalIdentity() + " has Value/Drop layout"
         }
         i = i + 1
     }
@@ -1268,10 +1273,14 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
             g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
          localDeclarationNeedsConcreteRefAbi(g_genericAggregateRegistry, declarationIndex)) {
         aggregateArgument = true
+        if demandReason == "" { demandReason = "its declaration needs a concrete layout or body" }
     }
     let existingTypedResult = genericAggregateTypedResultNameImpl(
         typeRef.canonicalIdentity(), moduleName) != ""
-    if existingTypedResult { aggregateArgument = true }
+    if existingTypedResult {
+        aggregateArgument = true
+        if demandReason == "" { demandReason = "a typed Result demand already exists" }
+    }
     let trustedDefault = genericAggregateTrustedDefaultImpl(typeRef, moduleName)
     let concreteFunction = genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName) and
         declarationIndex >= 0 and g_genericAggregateRegistry.kinds[declarationIndex] == "Function" and
@@ -1345,7 +1354,9 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     if parameterCount != typeRef.arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic argument arity disagrees with declaration: " + owner)
     }
+    g_genericAggregateDemandReason = demandReason
     let found = genericAggregateRecordClassDemandImpl(typeRef, index, key, discover)
+    g_genericAggregateDemandReason = ""
     if not bindGenericAggregateClassUseImpl(found, moduleName) {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete type use conflicts with its selected declaration owner: " + key)
     }
@@ -1910,8 +1921,10 @@ fun discoverTypedResultPropagationOneWayImpl(sources: Array<String>,
                 source.ownership = ""
                 target.nullable = false
                 target.ownership = ""
-                let sourceKey = source.canonicalIdentity()
-                let targetKey = target.canonicalIdentity()
+                // The same keys as class demands: concrete arguments map
+                // back to their source identities.
+                let sourceKey = genericAggregateSourceKeyImpl(source, moduleName)
+                let targetKey = genericAggregateSourceKeyImpl(target, moduleName)
                 var exists = false
                 var edge = 0
                 while edge < g_genericResultPropagationSources.length() {
