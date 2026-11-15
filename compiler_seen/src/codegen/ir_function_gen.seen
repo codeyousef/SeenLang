@@ -4,12 +4,13 @@ preamble/exit coordination extracted from llvm_ir_gen.seen.
 Literal, signature, intrinsic, and dead-store helpers live in focused modules.
 ///
 
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, functionImplMethodName, functionDecoratorArgument}
 import simd.ir_types.{simdTargetFeatures}
 import codegen.ir_optimization.{getNextRegFn, setFpFastFunctionImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 import codegen.ir_trait_registry.{appendTraitImplEntryImpl, autoRegisterTraitImplsImpl}
+import codegen.ir_trait_registry.{registerImplMethodSymbolImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl}
 import codegen.ir_decl_registry.{registerFunctionStateImpl}
 import codegen.ir_string_collect.{trimSpacesImpl}
@@ -43,7 +44,7 @@ fun registerFunctionTraitImplDecoratorsImpl(fn: FunctionNode,
         if fn.decorators[itDecIdx].name == "impl_trait" {
             if fn.decorators[itDecIdx].arguments.length() > 0 {
                 let itInfo = fn.decorators[itDecIdx].arguments[0]
-                appendTraitImplEntryImpl(itInfo + ":" + fn.name,
+                appendTraitImplEntryImpl(itInfo + ":" + functionImplMethodName(fn),
                     traitImplRegistryBox, traitImplCountBox)
             }
         }
@@ -64,8 +65,19 @@ fun resolveImplementationFunctionNameImpl(fn: FunctionNode,
         if implFirstP.name == "this" {
             let implFirstPTN = implFirstP.paramType.typeName
             if isClassTypeImpl(implFirstPTN, structNames) == 1 {
-                autoRegisterTraitImplsImpl(fn.name, implFirstPTN,
-                    implFuncName, dynTraitNames, structNames,
+                // An `impl Trait for Type` method implements only that
+                // trait; an inherent receiver function matches structurally.
+                var candidateTraits = dynTraitNames
+                let implTrait = functionDecoratorArgument(fn, "impl_trait")
+                if implTrait != "" {
+                    registerImplMethodSymbolImpl(implFuncName)
+                    candidateTraits = ""
+                    if ("|" + dynTraitNames).contains("|" + implTrait + "|") {
+                        candidateTraits = implTrait + "|"
+                    }
+                }
+                autoRegisterTraitImplsImpl(functionImplMethodName(fn), implFirstPTN,
+                    implFuncName, candidateTraits, structNames,
                     structMethodNames, structMethodRetTypes,
                     traitImplRegistryBox, traitImplCountBox)
             }
