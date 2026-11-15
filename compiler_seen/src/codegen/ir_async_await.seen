@@ -7,6 +7,9 @@ import codegen.ir_decl_registry.{getAsyncDeclaredRetTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl}
+import codegen.ir_type_layout.{llvmVectorTypeSizeImpl}
+import codegen.ir_string_collect.{removeSpacesImpl}
 
 fun resolveAwaitExpressionResultLlvmTypeState(futureExpr: ParserExpressionNode,
     asyncFuncNames: String, asyncFuncRetTypes: String, asyncFuncCount: Int)
@@ -56,10 +59,13 @@ fun emitAwaitResultValueImpl(output: StringBuilder, regBox: Array<Int>,
     }
 
     let promisePtrReg = getNextRegFn(regBox)
+    // The alignment operand is an immediate (LLVM 23's CoroEarly requires a
+    // ConstantInt; a constant expression crashed opt). It must equal the ABI
+    // alignment of the promise alloca in the coroutine.
     output.append("  " + promisePtrReg +
         " = call ptr @llvm.coro.promise(ptr " + hdlReg +
-        ", i32 ptrtoint (ptr getelementptr ({ i8, " + resultLlvmType +
-        " }, ptr null, i32 0, i32 1) to i32), i1 false)\n")
+        ", i32 " + llvmAbiAlignmentImpl(resultLlvmType, 0).toString() +
+        ", i1 false)\n")
     let resultReg = getNextRegFn(regBox)
     output.append("  " + resultReg + " = load " + resultLlvmType +
         ", ptr " + promisePtrReg + "\n")
@@ -67,4 +73,65 @@ fun emitAwaitResultValueImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  store " + resultLlvmType + " zeroinitializer, ptr " + promisePtrReg + "\n")
     output.append("  call void @llvm.coro.destroy(ptr " + hdlReg + ")\n")
     return resultReg
+}
+
+// x86-64/AArch64 ABI alignment of an LLVM type spelled as text: scalars by
+// width, vectors by their size (power of two, at most 64), arrays by their
+// element, structs by their widest member (named structs via their layout).
+fun llvmAbiAlignmentImpl(llvmType: String, depth: Int) r: Int {
+    if depth > 64 { abort("error[E_TYPE_LIMIT]: promise type nesting exceeds the alignment analysis limit") }
+    let t = llvmType.trim()
+    if t == "i1" or t == "i8" { return 1 }
+    if t == "i16" { return 2 }
+    if t == "i32" or t == "float" { return 4 }
+    if t == "i64" or t == "double" or t == "ptr" or t == "%SeenString" { return 8 }
+    if t == "i128" or t == "fp128" { return 16 }
+    if t.startsWith("<") {
+        let size = llvmVectorTypeSizeImpl(removeSpacesImpl(t))
+        var align = 1
+        while align < size and align < 64 { align = align * 2 }
+        return align
+    }
+    if t.startsWith("[") {
+        let x = t.indexOf(" x ", 0)
+        if x < 0 { abort("error[E_TYPE_LAYOUT]: malformed array promise type " + t) }
+        return llvmAbiAlignmentImpl(t.substring(x + 3, t.length() - 1), depth + 1)
+    }
+    if t.startsWith("%") {
+        let name = t.substring(1, t.length())
+        let names = getGlobalStructNamesImpl()
+        let layouts = getGlobalStructLayoutsImpl()
+        var i = 0
+        while i < names.length() and i < layouts.length() {
+            if names[i] == name { return llvmAbiAlignmentImpl(layouts[i], depth + 1) }
+            i = i + 1
+        }
+        abort("error[E_TYPE_LAYOUT]: promise type " + t + " has no registered layout")
+    }
+    if t.startsWith("{") {
+        var best = 1
+        var level = 0
+        var start = 1
+        var i = 1
+        while i < t.length() {
+            let c = t.byteAt(i)
+            if c == 123 or c == 60 or c == 91 { level = level + 1 }
+            if (c == 125 or c == 62 or c == 93) and level > 0 { level = level - 1 }
+            let atEnd = i == t.length() - 1
+            if (c == 44 and level == 0) or atEnd {
+                var stop = i
+                if atEnd { stop = t.length() - 1 }
+                let member = t.substring(start, stop).trim()
+                if member != "" {
+                    let a = llvmAbiAlignmentImpl(member, depth + 1)
+                    if a > best { best = a }
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        return best
+    }
+    abort("error[E_TYPE_LAYOUT]: unsupported promise type " + t)
+    return 8
 }
