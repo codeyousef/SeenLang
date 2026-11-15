@@ -842,7 +842,15 @@ fun localResolveTypeRef(env: LocalTypeEnv, typeRef: TypeRef,
         typeRef.identityBase = typeRef.base
         if typeRef.base == "Future" { typeRef.identityBase = "__seen_async::Future" }
     } else {
-        return false
+        // An import alias of a builtin type whose declaration is not loaded.
+        let aliasTarget = env.registry.importTargetNameOf(declModule,
+            typeRef.base)
+        if aliasTarget == "" or aliasTarget == typeRef.base or
+            not (semanticIsBuiltinType(aliasTarget) or
+                semanticBuiltinGenericArity(aliasTarget) >= 0) {
+            return false
+        }
+        typeRef.identityBase = aliasTarget
     }
     while i < typeRef.arguments.length() {
         if not localResolveTypeRef(env, typeRef.arguments[i], declModule,
@@ -1500,6 +1508,29 @@ fun localScalarArgumentFamily(identity: String) r: String {
     return ""
 }
 
+// An already bound scalar generic parameter accepts a value of the same
+// family or one that converts to it without loss, as an ordinary parameter
+// of that type would: Some<Int64>(int32Value) widens the argument.
+fun localScalarArgumentWidensTo(actual: String, bound: String) r: Bool {
+    if actual == "" or bound == "" { return false }
+    if actual == bound { return true }
+    if actual == "i8" {
+        return bound == "i16" or bound == "i32" or bound == "i64"
+    }
+    if actual == "i16" { return bound == "i32" or bound == "i64" }
+    if actual == "i32" { return bound == "i64" }
+    if actual == "u8" {
+        return bound == "u16" or bound == "u32" or bound == "u64" or
+            bound == "i16" or bound == "i32" or bound == "i64"
+    }
+    if actual == "u16" {
+        return bound == "u32" or bound == "u64" or bound == "i32" or bound == "i64"
+    }
+    if actual == "u32" { return bound == "u64" or bound == "i64" }
+    if actual == "f32" { return bound == "f64" }
+    return false
+}
+
 fun localUnifyCallValueArgument(env: LocalTypeEnv, parameter: TypeRef,
     actual: TypeRef, genericNames: Array<String>, foundNames: Array<String>,
     foundValues: Array<TypeRef>) r: Bool {
@@ -1512,7 +1543,8 @@ fun localUnifyCallValueArgument(env: LocalTypeEnv, parameter: TypeRef,
             var i = 0
             while i < foundNames.length() {
                 if foundNames[i] == parameter.base and
-                    localScalarArgumentFamily(foundValues[i].canonicalIdentity()) == actualFamily {
+                    localScalarArgumentWidensTo(actualFamily,
+                        localScalarArgumentFamily(foundValues[i].canonicalIdentity())) {
                     return true
                 }
                 i = i + 1

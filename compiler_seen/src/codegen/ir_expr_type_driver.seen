@@ -28,7 +28,7 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl, splitFirstPathDotImpl, re
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_special_expr_infer.{inferIndexAccessExprTypeImpl, inferKnownArrayLiteralTypeImpl, inferArrayLiteralExprTypeImpl, inferUnaryExprTypeImpl, inferAwaitExprTypeImpl, inferTryPropagateExprTypeImpl, inferNullishSpecialExprTypeImpl, inferBranchingSpecialExprTypeImpl, inferFixedSpecialExprTypeImpl, inferSpecialExprTypeImpl}
 import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, resolveTryPropagateTypeImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive, moduleCanonicalOwnershipOperationImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipOperationCallKind, ownershipImplicitMethodCaptures}
 import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
@@ -680,7 +680,13 @@ fun codegenOwnershipIntrinsicKind(expr: ParserExpressionNode,
     let symbol = resolveModuleFreeFunctionSymbolImpl(expr.callee)
     // The fallback body of an operation (@ownership_operation) is not a
     // user callee: the call is that operation.
-    let declaredOperation = ownershipOperationOfSymbolImpl(symbol)
+    var declaredOperation = ownershipOperationOfSymbolImpl(symbol)
+    if declaredOperation == "" {
+        declaredOperation = moduleCanonicalOwnershipOperationImpl(expr.callee)
+    }
+    if declaredOperation == "" {
+        declaredOperation = moduleCanonicalOwnershipOperationImpl(symbol)
+    }
     if declaredOperation != "" {
         return ownershipOperationCallKind(expr, declaredOperation, false)
     }

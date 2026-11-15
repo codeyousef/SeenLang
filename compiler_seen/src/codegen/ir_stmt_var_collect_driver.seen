@@ -14,6 +14,7 @@ import codegen.ir_infer_type.{inferStaticFactoryMethodTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropFieldPathRoot, dropCollectPlaceFieldNamesState}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
+import codegen.ir_autofree_state.{dropElvisOwnerSlotNameState}
 import codegen.ir_drop_glue.{dropOwnedInlineType, dropScopedClassOwnerType, dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
@@ -248,8 +249,16 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             stmt.variableName) != 0 {
             traceGen("collectStmtVars: " + stmt.variableName + " -> " + varType)
         }
+        let letDeclarationIndex = getPreAllocatedVarsWithGlobalStateImpl().length()
         appendCollectedDeclarationWithGlobalStateImpl(stmt.variableName,
             varType)
+        if dropGlueActive() and (stmt.initializer.kind == "Elvis" or
+            stmt.initializer.kind == "NullCoalesce") {
+            // The drop flag of `let x = found ?: fresh`: a slot that holds the
+            // fallback only when that arm ran (dropNoteElvisOwnerState).
+            appendCollectedDeclarationWithGlobalStateImpl(
+                dropElvisOwnerSlotNameState(letDeclarationIndex), varType)
+        }
     }
     if collectedStmtKind == 2 {
         reserveNarrowedSitesState(narrowNamesWhenTrueImpl(stmt.condition),

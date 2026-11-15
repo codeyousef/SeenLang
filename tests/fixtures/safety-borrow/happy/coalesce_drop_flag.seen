@@ -1,0 +1,32 @@
+// EXPECT-OUTPUT: coalesce found=ada fallback=guest fresh=temp
+// `let x = found ?: fallback` with a borrowed found arm and an owned
+// fallback: the binding owns the fallback only when that arm runs (a runtime
+// drop flag); otherwise it borrows what the found arm borrows.
+class User {
+    var name: String
+}
+
+class Users {
+    var entries: Array<User>
+
+    fun get(index: Int) r: User? {
+        if index < this.entries.length() {
+            return this.entries[index]
+        }
+        return null
+    }
+}
+
+fun main() r: Int {
+    let users = Users{entries: Array<User>()}
+    users.entries.push(User{name: "ada"})
+    let present = users.get(0)
+    let spare = User{name: "spare"}
+    let found = present ?: spare
+    let missing = users.get(3)
+    let guest = User{name: "guest"}
+    let fallback = missing ?: guest
+    let fresh = users.get(4) ?: User{name: "temp"}
+    println("coalesce found={found.name} fallback={fallback.name} fresh={fresh.name}")
+    return 0
+}

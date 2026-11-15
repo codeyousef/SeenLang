@@ -59,6 +59,11 @@ fun tryInferPopMethodTypeState(methodName: String, receiverType: String)
 fun tryInferUnwrapMethodTypeState(methodName: String, receiverType: String,
     isClassInner: Int) r: String {
 
+    // intoSome is the consuming unwrap of an Option or nullable: it yields
+    // the payload type. Other receivers keep their registered method type.
+    if methodName == "intoSome" {
+        return resolveUnwrapTypeImpl(receiverType, 0)
+    }
     if methodName != "unwrap" {
         return ""
     }
@@ -79,6 +84,16 @@ fun tryInferUnwrapMethodTypeState(methodName: String, receiverType: String,
 fun tryInferBuiltinReceiverMethodCallTypeState(methodName: String,
     receiverType: String, isClassInner: Int) r: String {
 
+    // intoSome on a `T?` (or Option<T>) yields its payload T. Checked first:
+    // a nullable Array<...>? must not reach the Array element table below.
+    if methodName == "intoSome" and not receiverType.startsWith("*") {
+        if receiverType.endsWith("?") {
+            return receiverType.substring(0, receiverType.length() - 1)
+        }
+        if receiverType.startsWith("Option<") and receiverType.endsWith(">") {
+            return receiverType.substring(7, receiverType.length() - 1)
+        }
+    }
     // The same authoritative Array table serves lowering and extension
     // visibility checks. An unrelated free function must not hide a builtin
     // Array operation such as consuming remove or typed insert.

@@ -10,7 +10,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLite
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
-import codegen.ir_drop_glue.{dropInlineStorageHasReferences, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
+import codegen.ir_drop_glue.{dropInlineStorageHasReferences, dropSourceOptionIdentity, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl, emitOptionBorrowedPayloadHeaderImpl}
@@ -252,7 +252,16 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         return valueReg
     }
     if sourceSeenType == targetSeenType { return valueReg }
-    if moduleSourceOptionIdentityImpl(targetSeenType) != "" {
+    let targetSourceOption = moduleSourceOptionIdentityImpl(targetSeenType)
+    // The same Source Option spelled through another module's lexical
+    // names (or its hosted physical name) is already the target value.
+    if targetSourceOption != "" {
+        // A hosted Option is published under its Source Option identity.
+        if dropSourceOptionIdentity(sourceSeenType) == targetSourceOption {
+            return valueReg
+        }
+    }
+    if targetSourceOption != "" {
         let innerNullable = normalizeDeclaredTypePartsImpl(innerType, true)
         let inner = coerceOptionStoreValueCoreImpl(output, regBox,
             innerNullable, sourceSeenType, valueReg, valueKind, structNames)

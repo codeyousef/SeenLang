@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{ownershipOperationDecorator}
 import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryImpl}
 /// Concrete aggregate arguments cannot use the word-erased class ABI. This
 /// lowering-only pass gives such source classes ordinary concrete identities;
@@ -1865,6 +1866,13 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     var i = 0
     while i < table.functionItems.length() {
         let use = table.functionItems[i]
+        // A call of an @ownership_operation declaration is the compiler's
+        // take/replace/swap on the caller's place, never a call of its
+        // fallback body: it has no specialization and keeps its spelling.
+        if registry.hasDecorator(use.canonical, ownershipOperationDecorator()) {
+            i = i + 1
+            continue
+        }
         if discover and localDeclarationNeedsConcreteRefAbi(registry,
             registry.findCanonical(use.canonical)) {
             // Reuse the existing finite body-demand worklist so generic

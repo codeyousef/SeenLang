@@ -436,6 +436,8 @@ fun bcFlagLoopVariable() r: Int { return 4 }
 fun bcFlagReceiver() r: Int { return 8 }
 fun bcFlagInitialised() r: Int { return 16 }
 fun bcFlagTypedReceiver() r: Int { return 64 }
+// An owner of the enclosing frame seen from a closure body: a capture.
+fun bcFlagClosureCapture() r: Int { return 128 }
 
 // Rule A4 at run time. Code generation emits `if i == j { panic
 // borrow.overlap }` before a direct call to a module-local function whose
@@ -4531,7 +4533,11 @@ fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
         if frame.outerLive[i] != 0 { id = -1 }
         bc.bLive.push(id); bc.bKinds.push(frame.bKinds[i])
         bc.bMutable.push(frame.bMutable[i]); bc.bTypes.push(frame.bTypes[i])
-        bc.bDeclaredTypes.push(frame.bDeclaredTypes[i]); bc.bFlags.push(frame.bFlags[i])
+        var captureFlags = frame.bFlags[i]
+        if frame.bKinds[i] == 1 and not bcFlagSet(captureFlags, bcFlagClosureCapture()) {
+            captureFlags = captureFlags + bcFlagClosureCapture()
+        }
+        bc.bDeclaredTypes.push(frame.bDeclaredTypes[i]); bc.bFlags.push(captureFlags)
         i = i + 1
     }
     i = 0
@@ -7584,6 +7590,12 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
 
             sourceKind = 2
         }
+        // A closure body borrows its captures: naming a captured owner binds
+        // a borrow of it, as the ownership checker decides.
+        if binding >= 0 and place == bc.bTokens[binding] and
+            bcFlagSet(bc.bFlags[binding], bcFlagClosureCapture()) {
+            sourceKind = 2
+        }
         let tableKind = bindingKindForInitializer(shape, false, sourceKind,
             false)
         if tableKind == 2 or tableKind == 3 { return 2 }
@@ -7628,6 +7640,18 @@ fun bcMergeKinds(left: Int, right: Int) r: Int {
     // An unknown or "var from a place" result is still a borrow for loans.
     if merged == 0 or merged == 3 { return 2 }
     return merged
+}
+
+// `found ?: fallback` whose found arm borrows and whose fallback is a new
+// owner: code generation gives the binding a drop flag for that arm.
+fun bcFlaggedCoalesceOwner(bc: BorrowCheck, initializer: ParserExpressionNode)
+    r: Bool {
+    if initializer.kind != "NullCoalesce" and initializer.kind != "Elvis" {
+        return false
+    }
+    if initializer.operands.length() != 2 { return false }
+    return bcInitializerKind(bc, initializer.operands[0]) == 2 and
+        bcInitializerKind(bc, initializer.operands[1]) == 1
 }
 
 fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
@@ -7823,6 +7847,14 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
             statement.column)
     }
     var shapeKind = bcInitializerKind(bc, initializer)
+    var flaggedOwner = false
+    if shapeKind == 4 and bcFlaggedCoalesceOwner(bc, initializer) {
+        // `found ?: fresh`: the binding owns the fallback only when that arm
+        // runs (a runtime drop flag, as in Rust); for the checks it is a
+        // borrow of what the found arm borrows.
+        flaggedOwner = true
+        shapeKind = 2
+    }
     if shapeKind == 4 {
         bcReportMixedInit(bc, statement)
         // Continue as a borrow so later uses are still checked.
@@ -7915,6 +7947,22 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
         flags = flags + bcFlagOwnedNullableHeader()
         bindingKind = 1
+    } else if flaggedOwner {
+        // Loans come from the found arm; the fallback moves into the binding.
+        bcEval(bc, initializer.operands[0], 1)
+        bcEvalValue(bc, initializer.operands[1], "move")
+        bcCollectHolds(bc, initializer.operands[0], false, paths, exclusives)
+        // The fallback it may own is a local of this function: a loan on it
+        // keeps the binding (and anything derived from it) from being
+        // returned as a borrow.
+        if name != "" and name != "_" {
+            let fallbackOwner = bcDeclare(bc, "fallback_of_" + name, 1, false,
+                typeName, -1, bcFlagInitialised(),
+                "the fallback that " + bcQuote(name) + " owns when that arm runs")
+            paths.push(bc.bTokens[fallbackOwner])
+            exclusives.push(0)
+        }
+        bindingKind = 2
     } else if shapeKind == 2 {
         bcEval(bc, initializer, 1)
         bcCollectHolds(bc, initializer, false, paths, exclusives)

@@ -383,6 +383,17 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, typeRef: TypeRef,
         }
     }
     if resolvedBase == "" {
+        // `import core.result.{Result as Outcome}` whose declaration is not
+        // loaded (a single-module check) still names the builtin type.
+        let aliasTarget = result.registry.importTargetNameOf(moduleName,
+            typeRef.base)
+        if aliasTarget != "" and aliasTarget != typeRef.base and
+            (semanticIsBuiltinType(aliasTarget) or
+                semanticBuiltinGenericArity(aliasTarget) >= 0) {
+            resolvedBase = aliasTarget
+        }
+    }
+    if resolvedBase == "" {
         result.addError("E_TYPE_UNKNOWN", "unknown type '" + typeRef.base +
             "'", typeRef.file, typeRef.line, typeRef.column)
         return false
@@ -1889,6 +1900,87 @@ fun semNullReportReceiver(result: LexicalSemanticResult, described: String,
         semNullShow(spelled) + " and may be null; " + hint, file, line, column)
 }
 
+// 1 when class `owner` (or a parent) declares field or member `name`,
+// 0 when its declared fields and members are known and none matches, -1 when
+// the declaration cannot be read completely (an unresolved parent, or a
+// class with no recorded fields at all).
+fun semanticClassMemberKnown(result: LexicalSemanticResult, owner: String,
+    name: String) r: Int {
+    var current = owner
+    var depth = 0
+    while current != "" and depth < 64 {
+        if result.registry.hasDeclaredField(current, name) { return 1 }
+        if result.registry.findCanonical(current + "." + name) >= 0 { return 1 }
+        var rows = 0
+        var parent = ""
+        var parentModule = ""
+        var parentLine = 0
+        var parentColumn = 0
+        var parentFile = ""
+        var i = 0
+        while i < result.registry.lifecycleFieldOwners.length() {
+            if result.registry.lifecycleFieldOwners[i] == current {
+                rows = rows + 1
+                if result.registry.lifecycleFieldNames[i] == "@parent" {
+                    parent = result.registry.lifecycleFieldTypeNames[i]
+                    parentModule = result.registry.lifecycleFieldModules[i]
+                    parentLine = result.registry.lifecycleFieldLines[i]
+                    parentColumn = result.registry.lifecycleFieldColumns[i]
+                    parentFile = result.registry.lifecycleFieldFiles[i]
+                }
+            }
+            i = i + 1
+        }
+        if rows == 0 { return -1 }
+        if parent == "" {
+            if result.registry.instanceMethodIndex(owner, name) >= 0 { return 1 }
+            return 0
+        }
+        let parentRef = parseTypeRef(parent, parentLine, parentColumn, parentFile)
+        if not parentRef.valid or parentRef.base == "" { return -1 }
+        let parentIndex = result.registry.lookupIndex(parentModule, parentRef.base)
+        if parentIndex < 0 or parentIndex >= result.registry.kinds.length() { return -1 }
+        if result.registry.kinds[parentIndex] != "Class" { return -1 }
+        current = result.registry.canonicalNames[parentIndex]
+        depth = depth + 1
+    }
+    return -1
+}
+
+// Reading or writing a field a class does not declare is an error in every
+// mode. Before this check such a read compiled to a load of an unrelated
+// slot. Receivers whose type is not known here are left to later passes.
+fun semanticCheckFieldExists(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    let chain = expression.variableName
+    if chain == "" { return }
+    var current = semNullReceiverSpelled(result, expression, bindings, moduleName)
+    var start = 0
+    while start < chain.length() and current != "" {
+        var dot = chain.indexOf(".", start)
+        if dot < 0 { dot = chain.length() }
+        let field = chain.substring(start, dot)
+        let owner = semNullClassCanonical(result, moduleName,
+            semNullPayload(current))
+        if owner == "" { return }
+        let known = semanticClassMemberKnown(result, owner, field)
+        if known < 0 { return }
+        if known == 0 {
+            var shown = semNullBase(semNullPayload(current))
+            let qualifier = shown.lastIndexOf("::")
+            if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+            result.addError("E_UNKNOWN_FIELD", "'" + shown +
+                "' has no field or member '" + field +
+                "'; check the spelling or declare the field in the class",
+                file, line, column)
+            return
+        }
+        current = semNullFieldSpelled(result, moduleName, current, field)
+        start = dot + 1
+    }
+}
+
 // Node-local checks; the caller's walker visits the children.
 fun semNullCheckExpression(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
@@ -3335,6 +3427,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     if g_semanticSafetyChecks == 1 {
         semNullCheckExpression(result, expression, bindings, moduleName, file,
             line, column)
+    }
+    if expression.kind == "MemberAccess" {
+        semanticCheckFieldExists(result, expression, bindings, moduleName,
+            file, line, column)
     }
     if expression.kind == "Call" or expression.kind == "StructLiteral" {
         semanticCheckConstruction(result, expression, moduleName, file, line,

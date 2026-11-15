@@ -16,9 +16,6 @@ import codegen.ir_path_expr.{splitFirstPathDotImpl, splitChainedPathImpl}
 import codegen.type_registry_core.{getFieldInfoReg, isClassTypeReg}
 import codegen.ir_string_collect.{typeNameListContainsImpl, extractStructFieldTypesImpl, getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
-import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
-import json.builder.{seen_string_release_owned}
 
 ///
 resolveFieldAccessLayoutImpl — resolve the LLVM layout string plus field index
@@ -192,36 +189,6 @@ fun tryEmitSpecialFieldAccessChainImpl(output: StringBuilder, regBox: Array<Int>
     return ""
 }
 
-// Field storage retains its declared width. Only terminal expression reads use
-// Seen's scalar expression ABI; receiver traversal and address loads stay raw.
-fun fieldScalarExpressionLlvmTypeImpl(storageType: String) r: String {
-    if storageType == "float" { return "double" }
-    if storageType == "i8" or storageType == "i16" or storageType == "i32" { return "i64" }
-    return storageType
-}
-
-fun normalizeFieldExpressionScalarImpl(output: StringBuilder, regBox: Array<Int>,
-    valueReg: String, fieldSeenType: String, storageType: String,
-    typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int) r: String {
-    let expressionType = fieldScalarExpressionLlvmTypeImpl(storageType)
-    if expressionType == "double" and storageType == "float" {
-        return coerceValueForLlvmTargetImpl(output, regBox, expressionType,
-            fieldSeenType, storageType, valueReg)
-    }
-    if expressionType == storageType { return valueReg }
-    if typeAliasCount == 0 {
-        return coerceValueForLlvmTargetImpl(output, regBox, "i64",
-            fieldSeenType, storageType, valueReg)
-    }
-    // Preserve unsigned aliases rather than guessing signedness from width.
-    let scalar = foreignScalarAliasImpl(fieldSeenType, typeAliasNames,
-        typeAliasTargets, typeAliasCount)
-    let result = coerceValueForLlvmTargetImpl(output, regBox, "i64",
-        scalar, storageType, valueReg)
-    seen_string_release_owned(scalar)
-    return result
-}
-
 fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
     ptrReg: String, structType: String, fieldName: String, fieldSeenType: String,
     structNames: Array<String>, structLayouts: Array<String>,
@@ -246,22 +213,19 @@ fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
                     resultReg + " to i64 ; repr(C) pointer field\n")
                 return handleReg
             }
-            return normalizeFieldExpressionScalarImpl(output, regBox,
-                resultReg, fieldSeenType, llvmFieldType, typeAliasNames,
-                typeAliasTargets, typeAliasCount)
+            return resultReg
         }
     }
     if unionTypes != "" and unionTypes.contains(structType + "|") {
-        let loaded = emitFieldAccessLoadImpl(output, regBox, llvmFieldType, ptrReg)
-        return normalizeFieldExpressionScalarImpl(output, regBox, loaded,
-            fieldSeenType, llvmFieldType, typeAliasNames, typeAliasTargets, typeAliasCount)
+        return emitFieldAccessLoadImpl(output, regBox, llvmFieldType, ptrReg)
     }
-    let loaded = emitResolvedFieldAccessLoadImpl(output, regBox, ptrReg, structType,
+    // Field reads keep the LLVM type of their declared Seen type, exactly
+    // like locals and casts (UInt16 -> i16, Float32 -> float). Consumers
+    // widen from mapType(Seen type); never pre-widen here.
+    return emitResolvedFieldAccessLoadImpl(output, regBox, ptrReg, structType,
         fieldName, llvmFieldType, structNames, structLayouts,
         structFieldNames, bitfieldCount, bitfieldKeys, bitfieldWidths,
         isNativePointerFieldTypeImpl(fieldSeenType))
-    return normalizeFieldExpressionScalarImpl(output, regBox, loaded,
-        fieldSeenType, llvmFieldType, typeAliasNames, typeAliasTargets, typeAliasCount)
 }
 
 fun emitDirectFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
@@ -482,14 +446,12 @@ fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
     if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, actualType) {
         if declaredFieldType.startsWith("*") { actualFieldType = "ptr" }
     }
-    let loaded = emitDirectFieldAccessLoadImpl(output, regBox, ptrReg, actualType,
+    return emitDirectFieldAccessLoadImpl(output, regBox, ptrReg, actualType,
         fieldName, actualFieldType, structNames, structLayouts,
         structFieldNames, reprCClassNames, unionTypes, bitfieldCount,
         bitfieldKeys, bitfieldWidths,
         isNativePointerFieldValueImpl(actualType, fieldName, structNames,
             structFieldNames, structFieldTypes))
-    return normalizeFieldExpressionScalarImpl(output, regBox, loaded,
-        declaredFieldType, actualFieldType, typeAliasNames, typeAliasTargets, typeAliasCount)
 }
 
 fun isNativePointerFieldValueImpl(structType: String, fieldName: String,
