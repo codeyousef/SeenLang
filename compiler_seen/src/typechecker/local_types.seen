@@ -1490,6 +1490,23 @@ fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
 fun localCallResultExpectation(formal: TypeRef, expectedIdentity: String,
     names: Array<String>, boundNames: Array<String>,
     boundValues: Array<TypeRef>) r: TypeRef {
+    // A call producing the source Option (Some(x), None()) into an expected
+    // `X?` produces the box itself: unify against Option<X>, not the
+    // nullable spelling, so its type parameter binds to X.
+    var formalBase = formal.identityBase
+    if formalBase == "" { formalBase = formal.base }
+    if formal.kind == "named" and formal.arguments.length() == 1 and
+        (formalBase == "Option" or formalBase == "seen_std.src.core.option::Option") {
+        let expected = parseTypeRef(expectedIdentity, 0, 0, "")
+        if expected.valid and expected.nullable {
+            let emptyNames = Array<String>()
+            let emptyValues = Array<TypeRef>()
+            let boxed = typeRefSubstitute(formal, emptyNames, emptyValues)
+            boxed.arguments[0] = parseTypeRef(localStripNullable(expectedIdentity), 0, 0, "")
+            boxed.nullable = false
+            return boxed
+        }
+    }
     if localCallResultBindingsComplete(formal, names, boundNames, 0) {
         let selected = typeRefSubstitute(formal, boundNames, boundValues)
         if localImplicitNullableConstruction(expectedIdentity,
