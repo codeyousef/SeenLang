@@ -1,4 +1,5 @@
 import typechecker.type_ref.{parseTypeRef}
+import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl}
@@ -333,6 +334,13 @@ fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
 fun tryInferBuiltinCallExprTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    // A local or imported user function named Some/None/Ok/Err shadows the
+    // prelude constructor: its type is its declared return type.
+    if (expr.callee == "Some" or expr.callee == "None" or
+        expr.callee == "Ok" or expr.callee == "Err") and
+        moduleNameShadowsPreludeConstructorImpl(expr.callee) {
+        return ""
+    }
     if (expr.callee == "sizeof" or expr.callee == "alignof" or
         expr.callee == "offsetof" or expr.callee == "includeStr" or
         expr.callee == "includeBytes" or expr.callee.startsWith("transmute<")) and
@@ -663,7 +671,12 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
         fixedSpecialType = tryInferFixedSpecialExprTypeState(expr, varNames,
             varTypes, stringConstants)
     }
-    return inferSpecialExprTypeImpl(expr.kind, expr.literalType, indexType,
+    var specialLiteralType = expr.literalType
+    if expr.kind == "StructLiteral" {
+        specialLiteralType = moduleRenamedImportTypeRowImpl(expr.literalType,
+            getGlobalStructNamesImpl())
+    }
+    return inferSpecialExprTypeImpl(expr.kind, specialLiteralType, indexType,
         arrayLiteralType, stringInterpolationType, unaryType, awaitType,
         nullishSpecialType, branchingSpecialType, fixedSpecialType)
 }
