@@ -5855,7 +5855,8 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     }
     if kind == "StructLiteral" {
         acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
-            expression.literalType, bc.moduleName))
+            bcDeclaredValueType(bc, expression.literalType, false),
+            bc.moduleName))
     }
     if kind == "Closure" { acc[1] = "*" }
     // Pattern-bound aliases need their own provenance walk. Until that
@@ -6020,9 +6021,13 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
         var slot = p
         if p == 0 and parameter.name == "this" { slot = -1 }
         if written == "own" or written == "move" or written == "" {
+            // Resolve the declared spelling first: an explicit Option<T>
+            // class keeps its nominal identity (and its destructor), while
+            // nullable sugar `T?` drops only its payload.
             bcFootprintDropEdges(acc, canonical, slot, written,
-                bcCachedDropEffects(bc, parameter.paramType.typeName,
-                    bc.moduleName))
+                bcCachedDropEffects(bc, bcDeclaredValueType(bc,
+                    parameter.paramType.typeName,
+                    parameter.paramType.isNullable), bc.moduleName))
         }
         p = p + 1
     }

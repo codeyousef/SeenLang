@@ -989,14 +989,19 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             whole.push(0)
             let slot = cwPlaceSlot(w, receiverPlace, whole)
             if slot >= 0 {
+                // A consuming call on a field of the slot moves that field
+                // out (rule O7), as passing it to an `own` argument does:
+                // the slot itself must then be owned.
+                let movesSlot = whole[0] == 1 or
+                    cwFieldMoveOfSlot(w, cwReceiverExpression(expression))
                 if callee.canonical != "" and nativeMap == "" and
                     callee.declaredReceiver == "" {
-                    cwEdge(w, slot, callee.canonical, -1, whole[0] == 1,
+                    cwEdge(w, slot, callee.canonical, -1, movesSlot,
                         callee.receiver, text)
                 } else if callee.receiver == "ref" or
                     callee.receiver == "legacy" {
                     cwRaise(w, slot, 1, text)
-                } else if callee.receiver == "own" and whole[0] == 1 {
+                } else if callee.receiver == "own" and movesSlot {
                     if expression.callee == "free" and callee.known == 2 and
                         callee.canonical == "" and ownershipValueNeedsCount(
                             bc.registry, w.functionCanonical,
