@@ -47,7 +47,7 @@ rg -q 'compilerArtifactPath\("seen_thinlto_cache"\)' \
     fail "compiler ThinLTO cache is not routed through the artifact root"
 for quoted_name in irCacheFile irCacheObj \
     sanitizedRuntimeObj sanitizedTeeRuntimeObj rtTargetOut teeTargetOut \
-    targetRegionOut targetGpuOut targetHotReloadOut platformShimOut jitObj \
+    targetRegionOut targetGpuOut targetHotReloadOut platformShimOut jitLib \
     tmpX86 tmpArm tmpOut buildDir appDir; do
     rg -q "mainCompilerShellQuote\\($quoted_name" \
         "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
