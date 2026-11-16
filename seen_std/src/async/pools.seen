@@ -167,11 +167,10 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
             placement: Some<PoolPlacement>(snapshot), nextPlacement: 0, disposed: false})
     }
 
-    fun submit(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
+    // Takes ownership of the task; its ExecutorJob dispatch comes from T.
+    fun submit(task: T, context: AsyncOperationContext)
         r: Result<PoolJoinHandle<T>, SpawnFailure<T>> {
-        let bound = ExecutorOwnedJob<T>.bind(task, witness)
-        if bound.isErr() { return Err<PoolJoinHandle<T>, SpawnFailure<T>>(bound.intoErr()) }
-        let submitted = this.submitOwned(bound.intoOk(), context)
+        let submitted = this.submitOwned(ExecutorOwnedJob<T>.own(task), context)
         if submitted.isErr() {
             let failure = submitted.intoErr()
             let original = failure.takeTask()

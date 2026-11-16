@@ -72,7 +72,8 @@ and dispatch box; failed/cancelled/unjoined work releases them through the same
 owner. Generic scheduling code never calls unresolved methods on `T`.
 For a move-only concrete job, capture its dispatch first:
 `let witness = executorCaptureWitness(job)`, then
-`ExecutorOwnedJob<Job>.bind(job, witness)` or `pool.submit(job, witness, context)`.
+`ExecutorOwnedJob<Job>.bind(job, witness)`. `pool.submit(job, context)` takes
+ownership of the job like `spawn` and needs no witness.
 Capture borrows the concrete job and allocates only its trait box. Bind the box
 or pass it to `executorDropWitness` while that job is still alive; dropping a
 witness leaves concrete-job ownership intact. If the argument is already a

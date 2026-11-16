@@ -37,7 +37,7 @@ fun placementSnapshot(cfg: ExecutorLimits) r: Void { unsafe {
     cpus[0] = 1024; placement.release()
     let ctx = context(); var index = 0
     while index < 2 {
-        let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, job, ctx))
+        let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, ctx))
         let value = must(handle.join(ctx)); value.release(); must(handle.release()); must(handle.release()); handle.free()
         index = index + 1
     }
@@ -66,9 +66,9 @@ fun main() r: Int { unsafe {
     let ctx = context(); let cancelled = context(); cancelled.operation.cancellation = true
     let pool = must(TypedWorkerPool<AdversePoolJob>.create("cpu", cfg, placement))
     let retained = AdversePoolJob{fail: false}
-    let recovered = rejectedSpawn(pool.submit(retained, retained, cancelled), "async.cancelled", 0 as UInt64)
+    let recovered = rejectedSpawn(pool.submit(retained, cancelled), "async.cancelled", 0 as UInt64)
     recovered.release()
-    let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, job, ctx))
+    let job = AdversePoolJob{fail: false}; let handle = must(pool.submit(job, ctx))
     must(handle.inner.waitForTerminal(ctx))
     expectError(handle.joinDetailed(cancelled), "async.cancelled", 4 as UInt64)
     let report = must(handle.joinDetailed(ctx))
@@ -79,7 +79,7 @@ fun main() r: Int { unsafe {
     expectError(handle.join(ctx), "async.invalid", 0 as UInt64)
     expectError(handle.joinDetailed(ctx), "async.invalid", 0 as UInt64)
     must(handle.release()); must(handle.release()); handle.free()
-    let failed = AdversePoolJob{fail: true}; let failureHandle = must(pool.submit(failed, failed, ctx))
+    let failed = AdversePoolJob{fail: true}; let failureHandle = must(pool.submit(failed, ctx))
     let failure = must(failureHandle.joinDetailed(ctx))
     if failure.progress != (4 as UInt64) or failure.task.isSome() { abort("failed pool task retained ownership") }
     let error = must(failure.takeError())
@@ -90,7 +90,7 @@ fun main() r: Int { unsafe {
     must(queue.close()); must(queue.release())
     must(pool.shutdown(false)); must(pool.close())
     let stopped = AdversePoolJob{fail: false}
-    let recoveredStopped = rejectedSpawn(pool.submit(stopped, stopped, ctx), "async.invalid", 0 as UInt64)
+    let recoveredStopped = rejectedSpawn(pool.submit(stopped, ctx), "async.invalid", 0 as UInt64)
     recoveredStopped.release()
     must(pool.release()); pool.free(); cfg.free(); placement.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
