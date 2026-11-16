@@ -905,6 +905,11 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A local bound from an owned call result (`intoOk()`, `intoErr()`,
+  `intoSome()` or any function returning an owner) is marked moved when it
+  is passed to a consuming call, so it is no longer dropped a second time at
+  scope end. This removes a double free that aborted programs such as the
+  Vulkan provider during capability decoding.
 - A program function or class method with the same name as a standard
   library function gets its own symbol instead of colliding at link time
   (for example a user `round`).
