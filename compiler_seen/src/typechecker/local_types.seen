@@ -3515,7 +3515,18 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
         if formal.valid and formal.isOpen(names) and
             localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
+            var actualSpelling = localTypeOfExpression(env, expression.arguments[i])
+            // A generic call whose result is fixed only by its context
+            // (`vec.push(None())`) has no type of its own; the walk checked it
+            // against this argument's expected type (localWalkExpected), so
+            // that expectation is its type here.
+            let argumentKind = expression.arguments[i].kind
+            if (actualSpelling == "" or actualSpelling == "Unknown") and
+                (argumentKind == "Call" or argumentKind == "MethodCall") {
+                actualSpelling = localExpectedArgumentTypeInContext(env,
+                    expression, i, resolver.expectedType)
+            }
+            let actual = parseTypeRef(actualSpelling, 0, 0, "")
             if not localUnifyCallValueArgument(env, formal, actual, names, boundNames, boundValues) {
                 if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + actual.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false

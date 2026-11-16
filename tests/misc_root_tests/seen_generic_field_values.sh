@@ -50,6 +50,8 @@ grep -Fxq 'PASS: nullable header ownership metadata preserves payload convention
     "$TMP_DIR/nullable-header-contract.run.log"
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
+run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen" \
+    > "$TMP_DIR/context-argument-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" scalar-field-arguments "$ROOT_DIR/tests/fixtures/scalar-field-arguments/main.seen"
     grep -Fxq 'PASS: physical scalar field arguments match declared ABI' "$TMP_DIR/scalar-field-arguments-$profile.log"
@@ -59,5 +61,7 @@ for profile in fast release undefined address; do
     compile_case "$profile" owner-cleanup "$ROOT_DIR/tests/fixtures/generic-owner-cleanup/main.seen"
     compile_case "$profile" values "$source"
     compile_case "$profile" transitive "$ROOT_DIR/tests/fixtures/generic-field-values/transitive/main.seen"
+    compile_case "$profile" context-argument "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen"
+    grep -Fxq 'PASS: context-typed generic arguments check across modules' "$TMP_DIR/context-argument-$profile.log"
 done
 echo 'PASS: declared generic parameter field and method values'
