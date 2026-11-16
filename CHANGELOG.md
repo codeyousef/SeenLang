@@ -876,6 +876,10 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Calling a method on a global no longer conflicts with that global just
+  because the method calls a generic container operation (for example
+  `BTreeMap.insert`). A generic body's class type parameters drop nothing, and
+  a call never counts the destructor of a value it only borrows.
 - Boxing a class as a `dyn` trait works when the local's type is spelled
   with its canonical identity (`module::Name`); the box, trait table and
   vtable now name the class by its physical row.
