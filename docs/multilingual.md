@@ -1,7 +1,8 @@
 # Multi-language support
 
 Seen 0.23.0 development retains complete language packs for English (`en`), Arabic (`ar`),
-Spanish (`es`), Russian (`ru`), Chinese (`zh`), and Japanese (`ja`). A program
+Spanish (`es`), Russian (`ru`), Chinese (`zh`), Japanese (`ja`), and Filipino
+(`fil`). A program
 uses the same AST and compiler after the lexer maps a supported localized
 spelling to its canonical token.
 
@@ -40,7 +41,9 @@ language = "ar"
 ```
 
 An explicit command-line option overrides the manifest. The supported values
-are `en`, `ar`, `es`, `ru`, `zh`, and `ja`.
+are the installed packs: `en`, `ar`, `es`, `ru`, `zh`, `ja`, and `fil`. A
+language code is 2 to 8 lowercase ASCII letters, and any complete pack under
+`languages/<code>/` is accepted, so adding a language needs no compiler change.
 
 ## Hello World
 
@@ -83,6 +86,13 @@ función main() {
 // Japanese
 関数 main() {
     println("こんにちは、世界！")
+}
+```
+
+```seen
+// Filipino
+gawain main() {
+    println("Kumusta, Mundo!")
 }
 ```
 
@@ -175,10 +185,11 @@ languages/
 ├── es/
 ├── ru/
 ├── zh/
-└── ja/
+├── ja/
+└── fil/
 ```
 
-The distribution has 17 files per language, 102 files across 6 languages.
+The distribution has 17 files per language, 119 files across 7 languages.
 Keyword entries map a spelling to a compiler token name:
 
 ```toml

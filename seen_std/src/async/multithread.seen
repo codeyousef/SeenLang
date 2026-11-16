@@ -31,6 +31,15 @@ class ExecutorJoinSelection {
 }
 
 @unsafe
+// The join handle's own bound Core count. Nothing else unbound it, so a
+// joined and freed handle left its address bound and a later handle
+// allocated there was rejected by join binding (async.invalid).
+fun executorReturnJoinBinding(address: Int) r: Void { unsafe {
+    if seen_executor_join_release(address) != (0 as Int32) {
+        abort("executor join handle lost its bound core count")
+    }
+} }
+
 fun executorSelectJoin(address: Int, consume: Bool)
     r: Result<ExecutorJoinSelection, AsyncError> {
     let core = executorEmptyCoreLease(0)
@@ -164,6 +173,9 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
                 abort("executor failed to finish a rejected join")
             }
             owner.release()
+            // A finished join returns the handle's bound Core count and
+            // unbinds its address, so a later allocation there binds again.
+            executorReturnJoinBinding(this as Int)
             return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
         let pending = owner.core.detach(owner.slot, owner.id)
@@ -181,6 +193,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         var task = owner.target as ExecutorOwnedJob<T>
         executorReleaseTicket(ticket, false)
         owner.release()
+        executorReturnJoinBinding(this as Int)
         return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
     } }
 
@@ -221,6 +234,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         executorReleaseTicket(ticket, status != (0 as Int32))
         owner.release()
+        executorReturnJoinBinding(this as Int)
         let report = ExecutorJoinReport<T>{task: task, error: error,
             diagnostic: take(observation.diagnostic), fallback: take(observation.fallback),
             progress: observation.progress}

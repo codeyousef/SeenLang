@@ -186,9 +186,9 @@ func ParseWithOptions(content []byte, options Options) (*model.Manifest, error) 
 func validateStrictProject(project rawProject) error {
 	if project.Language != nil {
 		switch *project.Language {
-		case "en", "ar", "es", "ru", "zh", "ja":
+		case "en", "ar", "es", "ru", "zh", "ja", "fil":
 		default:
-			return fmt.Errorf("project.language must be one of en, ar, es, ru, zh, or ja")
+			return fmt.Errorf("project.language must be one of en, ar, es, ru, zh, ja, or fil")
 		}
 	}
 	if project.License != nil && *project.License == "" {

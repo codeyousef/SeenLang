@@ -13,6 +13,11 @@ memory-safety work is complete.
 
 ### Added
 
+- Filipino (`fil`) language pack: all 17 keyword and standard-library tables,
+  with the multilingual E2E suite translated to Filipino. Language support is
+  now discovered from the installed packs: `seen translate`, the LSP and the
+  CLI accept any complete `languages/<code>/` pack whose code is 2 to 8
+  lowercase ASCII letters, so adding a language needs no compiler change.
 - **Memory safety without a garbage collector or lifetimes** (FEL-3117 to
   FEL-3120, FEL-3126, FEL-3127). One rule set applies to all code; there are
   no safety levels, modes or flags. See `docs/memory-model.md`.
@@ -727,6 +732,13 @@ memory-safety work is complete.
 
 ### Changed
 
+- `AsyncDnsQuery.release` and `AsyncDnsResolver.release` no longer consume
+  the wrapper. A failed release keeps every owner so the caller can retry;
+  after success the caller frees the empty wrapper. `OwnedAsyncIoJob.own`
+  registers a reactor job without aliasing the notice.
+- `AsyncProcessSpawner` owns its quota counter directly instead of linking to
+  it, so the counter stays `Send`. `IoRequest` keeps its own copy of the
+  caller's context from creation instead of borrowing it in a field.
 - The Vulkan command graph takes a link to a caller-owned timestamp pool
   (`Link<GpuVulkanTimestampPool>?`, null when untimed) instead of consuming an
   `Option` of the pool. The caller keeps the owner and releases it.
@@ -876,6 +888,25 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `Option` of a nullable payload (for example `Some<Bool?>`) no longer
+  rejects its own `unwrap`, `expect` and `unwrapOr` as a move out of
+  `this.value`; a returned nullable-header field is inferred as a borrowed
+  view, and forwarding calls take the callee's result convention.
+- Joining an executor task now returns the join handle's binding. Before,
+  a later task whose handle reused a freed handle's address failed with
+  `async.invalid op=executor.join.bind`, and each join kept a strong count.
+- The DNS question and response release methods consume their receiver and
+  release their fields directly.
+- A generic instantiation such as `Option<X>` now proves `Send`/`Share` using
+  the using module's names for its type arguments, so a type defined in that
+  module no longer fails as unknown in `core.option`'s scope.
+- The standard library's gamepad, XInput and Lua bindings now call their
+  unchecked foreign functions inside `unsafe` blocks, and the integer sort
+  routines and SIMD progress helpers pass the reference check.
+- Calling a method on a global no longer conflicts with that global just
+  because the method calls a generic container operation (for example
+  `BTreeMap.insert`). A generic body's class type parameters drop nothing, and
+  a call never counts the destructor of a value it only borrows.
 - Boxing a class as a `dyn` trait works when the local's type is spelled
   with its canonical identity (`module::Name`); the box, trait table and
   vtable now name the class by its physical row.

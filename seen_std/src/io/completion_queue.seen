@@ -4,7 +4,6 @@ import core.result.{Result, Ok, Err}
 import core.option.{Option, Some, None}
 import io.completion_diagnostics.{IoQueueDiagnostics}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext, asyncDeadlineStatus}
-import async.executor_core.{executorCopyContext}
 import memory.aligned_buffer.{OwnedBuffer, ownedBufferByteRangeValid}
 import io.completion_types.{IO_DEVICE_REMOVED_STATUS, IoQueueLimits, IoOperation, IoRegistration, IoRequest,
     IoRejectedSubmission, IoCompletion, IoSubmissionView, ioQueueFailure, ioQueueStableError, ioCompletionStatusValid}
@@ -83,7 +82,7 @@ class IoQueue {
     }
     fun reserve(request: IoRequest) r: Result<IoRegistration, IoRejectedSubmission> {
         let descriptor = request.resources.descriptor; let buffer = request.resources.buffer
-        if request.contextOwned or not descriptor.valid or not descriptor.owned or descriptor.native == (-1 as Int64) {
+        if not request.contextOwned or not descriptor.valid or not descriptor.owned or descriptor.native == (-1 as Int64) {
             return this.reject(request, ioQueueFailure(1 as Int32, "io.queue.reserve", 0 as UInt64))
         }
         let validation = ioQueuePreflight(this, buffer, request.operation, request.fileOffset, request.bytes, request.context, descriptor.native)
@@ -93,7 +92,6 @@ class IoQueue {
         validation.releaseContainer()
         let metadata = (request.context.resourceId.length() as UInt64) + (request.context.operation.traceId.value.length() as UInt64)
         let ownedBytes = buffer.byteLength
-        request.context = executorCopyContext(request.context); request.contextOwned = true
         let index = this.freeSlots[this.freeCount - 1]; this.freeCount = this.freeCount - 1
         this.generations[index] = this.generations[index] + (1 as UInt64)
         let vacant = replace(this.entries[index], Some<IoRequest>(request)); vacant.free(); this.states[index] = 1
