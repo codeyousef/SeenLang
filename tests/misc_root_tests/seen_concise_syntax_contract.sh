@@ -228,6 +228,10 @@ check_rejected missing_field_cross_module E_MISSING_FIELD
 check_rejected native_vec_missing_field_literal E_MISSING_FIELD
 check_rejected user_vec_missing_field E_MISSING_FIELD
 check_rejected unknown_named_argument E_UNKNOWN_FIELD
+check_rejected unknown_method_class "E_UNKNOWN_METHOD]: 'Counter' has no method 'reset'"
+check_rejected unknown_method_inherited "E_UNKNOWN_METHOD]: 'Square' has no method 'perimeter'"
+check_rejected unknown_method_bound "E_UNKNOWN_METHOD]: type parameter 'T' has no method 'label'"
+check_rejected unknown_chain_root "E_BINDING_UNKNOWN]: unknown binding 'info'"
 check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
 check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT
 check_rejected duplicate_named_argument E_DUPLICATE_ARGUMENT
