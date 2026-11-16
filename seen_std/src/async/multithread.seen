@@ -3,6 +3,7 @@
 
 import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
+import core.raw_owner.{intoRawOwner, adoptRawOwner}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
 import sync.contracts.{Send}
 import async.join_report.{ExecutorJoinReport}
@@ -41,7 +42,7 @@ fun executorReturnJoinBinding(address: Int) r: Void { unsafe {
 } }
 
 fun executorSelectJoin(address: Int, consume: Bool)
-    r: Result<ExecutorJoinSelection, AsyncError> {
+    r: Result<ExecutorJoinSelection, AsyncError> { unsafe {
     let core = executorEmptyCoreLease(0)
     var slot = 0; var id = 0; var target = 0
     var status = 0 as Int32
@@ -59,7 +60,7 @@ fun executorSelectJoin(address: Int, consume: Bool)
     }
     return Ok<ExecutorJoinSelection, AsyncError>(ExecutorJoinSelection{
         core: core, slot: slot, id: id, target: target})
-}
+} }
 
 @move
 class ExecutorJoinHandle<T: Send + ExecutorJob> {
@@ -190,7 +191,8 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         if seen_executor_join_finish(this as Int, owner.slot, owner.id, owner.target) != (0 as Int32) {
             abort("executor failed to detach a joined owner")
         }
-        var task = owner.target as ExecutorOwnedJob<T>
+        // Join hands the registry's owner back (see executorSubmit).
+        let task: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(owner.target as UInt64)
         executorReleaseTicket(ticket, false)
         owner.release()
         executorReturnJoinBinding(this as Int)
@@ -224,7 +226,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         var task = None<ExecutorOwnedJob<T>>(); var error = None<AsyncError>()
         if status == (0 as Int32) {
-            var original = owner.target as ExecutorOwnedJob<T>
+            let original: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(owner.target as UInt64)
             let empty = replace(task, Some<ExecutorOwnedJob<T>>(original))
             empty.free()
         } else {
@@ -269,7 +271,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
 fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: ExecutorOwnedJob<T>,
     context: AsyncOperationContext, depth: Int)
     r: Result<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>> { unsafe {
-    let target = task as Int
     let valid = validateAsyncContext(context, "executor.spawn", 0 as UInt64)
     if valid.isErr() {
         return Err<ExecutorJoinHandle<T>, SpawnFailure<ExecutorOwnedJob<T>>>(
@@ -287,7 +288,11 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
     let joined = ExecutorJoinHandle<T>{slot: 0, id: 0, depth: depth}
     seen_region_outside_end(route)
     let snapshot = executorCopyContext(context)
-    let admitted = core.admit(task, snapshot, joined as Int, target, lease)
+    // The registry holds the job by address from here on. The dispatch box
+    // admit builds is a view of that owner; join or rejection adopts it back.
+    let target = intoRawOwner(task) as Int
+    let dispatch: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(target as UInt64)
+    let admitted = core.admit(dispatch, snapshot, joined as Int, target, lease)
     if admitted.isErr() {
         let rejected = admitted.intoErr()
         let dispatch = rejected.takeJob()
@@ -297,7 +302,7 @@ fun executorSubmit<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: Executo
         // Only the erased outer dispatch box is released. The concrete
         // ExecutorOwnedJob<T> remains the one original, unexecuted owner.
         executorDropWitness(dispatch)
-        var original = target as ExecutorOwnedJob<T>
+        let original: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(target as UInt64)
         executorReleaseSnapshot(rejected.takeOperation())
         let error = rejected.takeError()
         rejected.releaseEmpty(); joined.free(); lease.release()
@@ -367,7 +372,7 @@ fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: 
 
 @move
 class MultithreadExecutor<T: Send + ExecutorJob> {
-    var core: Option<ExecutorCoreLease>
+    var core: ExecutorCoreLease?
     var disposed: Bool
 
     static fun create(limits: ExecutorLimits)
@@ -437,7 +442,7 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
             return Err<MultithreadExecutor<T>, AsyncError>(executorFailure(
                 status, "executor.create", 0 as UInt64))
         }
-        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: Some<ExecutorCoreLease>(lease), disposed: false})
+        return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease, disposed: false})
     } }
 
     fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
@@ -448,7 +453,8 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
                 error: Some<AsyncError>(executorFailure(1 as Int32, "executor.submit", 0 as UInt64)),
                 task: Some<T>(task)})
         }
-        return executorSubmitWitness<T>(this.core.unwrap(), task, witness, context, 0)
+        if this.core == null { abort("live executor lost its core lease") }
+        return executorSubmitWitness<T>(this.core, task, witness, context, 0)
     }
 
     fun spawnOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)
@@ -458,12 +464,14 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
                 error: Some<AsyncError>(executorFailure(1 as Int32, "executor.submit", 0 as UInt64)),
                 task: Some<ExecutorOwnedJob<T>>(task)})
         }
-        return executorSubmit<T>(this.core.unwrap(), task, context, 0)
+        if this.core == null { abort("live executor lost its core lease") }
+        return executorSubmit<T>(this.core, task, context, 0)
     }
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        let status = this.core.unwrap().shutdown(cancelPending)
+        if this.core == null { abort("live executor lost its core lease") }
+        let status = this.core.shutdown(cancelPending)
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.shutdown", 0 as UInt64))
@@ -473,7 +481,8 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
 
     fun close() r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        let status = this.core.unwrap().close()
+        if this.core == null { abort("live executor lost its core lease") }
+        let status = this.core.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.close", 0 as UInt64))
@@ -487,7 +496,8 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
     // owner for retry; after success the owner may explicitly free the empty wrapper.
     fun release() r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        let status = this.core.unwrap().close()
+        if this.core == null { abort("live executor lost its core lease") }
+        let status = this.core.close()
         if status != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(status,
                 "executor.release", 0 as UInt64))
