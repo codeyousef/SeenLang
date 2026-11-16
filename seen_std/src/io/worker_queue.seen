@@ -8,14 +8,13 @@ import async.pools.{TypedWorkerPool, PoolJoinHandle}
 import async.pool_placement.{PoolPlacement}
 import io.completion_queue.{IoQueue}
 import io.completion_types.{IoQueueLimits, IoRequest, IoRegistration, IoRejectedSubmission, IoCompletion, IoSubmissionView, ioQueueFailure, ioQueueStableError, ioCompletionStatusValid}
-import io.worker_completion.{WorkerIoOutcome, WorkerIoSubmission}
+import io.worker_completion.{WorkerIoOutcome, WorkerIoSubmission, WorkerIoJob}
 
 @move
-class WorkerCompletionQueue<T: Send + ExecutorJob> {
+class WorkerCompletionQueue<T: Send + ExecutorJob + WorkerIoJob> {
     var core: IoQueue
     var pool: TypedWorkerPool<T>
     var joins: Array<Option<PoolJoinHandle<T>>>
-    var outcomes: Array<Option<WorkerIoOutcome>>
     var drainContext: AsyncOperationContext
     var workerCapacity: Int
     var scanCursor: Int
@@ -44,13 +43,13 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
             return Err<WorkerCompletionQueue<T>, AsyncError>(ioQueueStableError(error))
         }
         let pool: TypedWorkerPool<T> = started.intoOk()
-        let joins = Array<Option<PoolJoinHandle<T>>>(); let outcomes = Array<Option<WorkerIoOutcome>>(); var index = 0
-        while index < limits.depth { joins.push(None<PoolJoinHandle<T>>()); outcomes.push(None<WorkerIoOutcome>()); index = index + 1 }
+        let joins = Array<Option<PoolJoinHandle<T>>>(); var index = 0
+        while index < limits.depth { joins.push(None<PoolJoinHandle<T>>()); index = index + 1 }
         let drain = executorCopyContext(context)
         drain.operation.cancellation = false; drain.operation.monotonicDeadline = 9223372036854775807 as Int64
         drain.fallbackPolicy = 0
         return Ok<WorkerCompletionQueue<T>, AsyncError>(WorkerCompletionQueue<T>{core: core, pool: pool,
-            joins: joins, outcomes: outcomes, drainContext: drain, workerCapacity: workers, scanCursor: 0,
+            joins: joins, drainContext: drain, workerCapacity: workers, scanCursor: 0,
             pendingCancellation: None<IoRegistration>(), closed: false})
     }
     fun reserve(request: IoRequest) r: Result<IoRegistration, IoRejectedSubmission> { return this.core.reserve(request) }
@@ -58,16 +57,16 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
         if this.closed { return Err<WorkerIoSubmission, AsyncError>(ioQueueFailure(1 as Int32, "io.worker.prepare", 0 as UInt64)) }
         let result = this.core.submission(token)
         if result.isErr() { let error = result.intoErr(); return Err<WorkerIoSubmission, AsyncError>(error) }
-        let view: IoSubmissionView = result.intoOk(); let index = this.core.slot(token)
+        let view: IoSubmissionView = result.intoOk()
         let outcome = WorkerIoOutcome{token: token, progress: 0 as UInt64, status: 0 as Int32, nativeCode: 0 as Int64, finished: false}
-        this.outcomes[index].free(); this.outcomes[index] = Some<WorkerIoOutcome>(outcome)
         return Ok<WorkerIoSubmission, AsyncError>(WorkerIoSubmission{view: view, outcome: outcome})
     }
-    // Always consumes the job; its destructor must release only the job's own
-    // storage, never the queue-owned outcome or borrowed request resources.
+    // Always consumes the job. The job owns its outcome from here until join
+    // or rejection returns the job; its destructor never touches borrowed
+    // request resources.
     fun submit(token: UInt64, task: ExecutorOwnedJob<T>) r: Result<Bool, AsyncError> {
         let index = this.core.slot(token)
-        if this.closed or index < 0 or this.core.states[index] != 4 or this.outcomes[index].isNone() {
+        if this.closed or index < 0 or this.core.states[index] != 4 {
             if not task.release() { abort("worker I/O job destructor failed") }
             return Err<Bool, AsyncError>(ioQueueFailure(1 as Int32, "io.worker.submit", 0 as UInt64))
         }
@@ -80,9 +79,10 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
             let rejected = failure.takeTask()
             let error = failure.takeError()
             failure.releaseEmpty()
-            if not rejected.release() { abort("worker I/O job destructor failed") }
-            let outcome = this.outcomes[index].unwrap(); outcome.status = executorErrorStatus(error); outcome.finished = true
+            let job: T = rejected.take(); let outcome = job.intoOutcome()
+            outcome.status = executorErrorStatus(error); outcome.finished = true
             let completed = this.core.complete(token, 0 as UInt64, outcome.status, 0 as Int64); completed.releaseContainer()
+            outcome.free()
             return Err<Bool, AsyncError>(ioQueueStableError(error))
         }
         let handle: PoolJoinHandle<T> = scheduled.intoOk()
@@ -130,14 +130,24 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
                 if ready {
                     let joined = handle.joinDetailed(this.drainContext)
                     if joined.isErr() { let error = joined.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error)) }
-                    let report = joined.intoOk(); let outcome = this.outcomes[index].unwrap()
-                    var progress = outcome.progress; var status = outcome.status; var nativeCode = outcome.nativeCode
-                    if not outcome.finished { progress = report.progress; status = 3 as Int32; nativeCode = 0 as Int64 }
+                    let report = joined.intoOk(); let token = this.core.token(index)
+                    var progress = report.progress; var status = 3 as Int32; var nativeCode = 0 as Int64; var outcomeToken = token
+                    // Join returns a job that ran to completion, and the job
+                    // returns the outcome it owned. A failed, panicked or
+                    // cancelled job was released by the executor with its outcome.
+                    if report.task.isSome() {
+                        let finishedJob = report.takeTask()
+                        if finishedJob.isErr() {
+                            report.release()
+                            let error = finishedJob.intoErr(); return Err<UInt64, AsyncError>(ioQueueStableError(error))
+                        }
+                        let job: T = finishedJob.intoOk(); let outcome = job.intoOutcome()
+                        outcomeToken = outcome.token
+                        if outcome.finished { progress = outcome.progress; status = outcome.status; nativeCode = outcome.nativeCode }
+                        outcome.free()
+                    }
                     if report.error.isSome() { status = executorErrorStatus(report.error.unwrap()) }
-                    // Terminal publication and join end every synchronous job
-                    // borrow, including failed/panicked/cancelled job objects.
-                    let token = this.core.token(index)
-                    let invalid = outcome.token != token or progress > this.core.entries[index].unwrap().bytes or not ioCompletionStatusValid(status)
+                    let invalid = outcomeToken != token or progress > this.core.entries[index].unwrap().bytes or not ioCompletionStatusValid(status)
                     if invalid { progress = 0 as UInt64; status = 3 as Int32 }
                     let acknowledged = this.core.complete(token, progress, status, nativeCode)
                     if acknowledged.isErr() {
@@ -156,15 +166,7 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
         }
         return Ok<UInt64, AsyncError>(completedCount)
     }
-    fun poll() r: Option<IoCompletion> {
-        let ready = this.core.poll()
-        if ready.isSome() {
-            let completion = ready.unwrap(); let index = ((completion.token % (4294967296 as UInt64)) as Int) - 1
-            if this.outcomes[index].isSome() { this.outcomes[index].unwrap().free() }
-            this.outcomes[index].free(); this.outcomes[index] = None<WorkerIoOutcome>()
-        }
-        return ready
-    }
+    fun poll() r: Option<IoCompletion> { return this.core.poll() }
     fun shutdown() r: Void { this.core.shutdown() }
     fun close() r: Result<Bool, AsyncError> {
         if this.closed { return Ok<Bool, AsyncError>(true) }; this.shutdown()
@@ -177,8 +179,8 @@ class WorkerCompletionQueue<T: Send + ExecutorJob> {
         let poolReleased = this.pool.release(); if poolReleased.isErr() { return poolReleased }; poolReleased.releaseContainer()
         this.pool.free()
         let coreReleased = this.core.release(); coreReleased.releaseContainer(); var index = 0
-        while index < this.joins.length() { this.joins[index].free(); this.outcomes[index].free(); index = index + 1 }
-        this.joins.free(); this.outcomes.free(); executorReleaseSnapshot(this.drainContext)
+        while index < this.joins.length() { this.joins[index].free(); index = index + 1 }
+        this.joins.free(); executorReleaseSnapshot(this.drainContext)
         if this.pendingCancellation.isSome() { this.pendingCancellation.unwrap().free() }; this.pendingCancellation.free()
         this.free(); return Ok<Bool, AsyncError>(true)
     }

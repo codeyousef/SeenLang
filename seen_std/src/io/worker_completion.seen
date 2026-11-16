@@ -1,4 +1,4 @@
-/// Shared completion storage outlives a cancelled worker job object.
+/// Worker completion state moves between the coordinator and one worker job.
 import io.completion_types.{IoSubmissionView}
 
 @send
@@ -9,10 +9,22 @@ class WorkerIoOutcome {
     var nativeCode: Int64
     var finished: Bool
 }
-// The coordinator owns outcome. A synchronous worker has its only mutable
-// borrow; the coordinator reads it only after terminal publication and join.
+// prepare hands the adapter a fresh outcome. The adapter moves it into its
+// @send job, the job owns it while it runs, and the finished job returned by
+// join gives it back to the coordinator through intoOutcome.
 class WorkerIoSubmission {
     var view: IoSubmissionView
-    var outcome: WorkerIoOutcome
-    fun release() r: Void { this.view.free(); this.free() }
+    var outcome: WorkerIoOutcome?
+    /// Consumes the submission and hands its outcome to the caller.
+    fun intoOutcome() r: WorkerIoOutcome {
+        let outcome = take(this.outcome).intoSome()
+        this.view.free(); this.free()
+        return outcome
+    }
+    fun release() r: Void { this.view.free(); this.outcome.free(); this.free() }
+}
+/// A worker I/O job owns its outcome while it runs and gives it back, consuming
+/// the job, once the coordinator holds the finished or rejected job again.
+trait WorkerIoJob {
+    fun intoOutcome(this: WorkerIoJob) r: WorkerIoOutcome
 }

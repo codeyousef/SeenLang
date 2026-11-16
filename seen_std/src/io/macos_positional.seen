@@ -21,8 +21,9 @@ class MacPositionalJob {
     var bytes: UInt64
     var offset: Int64
     var write: UInt32
-    var outcome: WorkerIoOutcome
+    var outcome: WorkerIoOutcome?
     fun run(context: ExecutorTaskContext) r: Bool { unsafe {
+        if this.outcome == null { return false }
         if context.isCancelled() { this.outcome.status = 9 as Int32; this.outcome.finished = true; return true }
         let result = seen_macos_io_transfer(this.descriptor, this.bufferAddress as *UInt8, this.bytes, this.offset, this.write)
         this.outcome.nativeCode = result; this.outcome.status = macosIoStatus(result)
@@ -36,6 +37,7 @@ class MacPositionalJob {
         return true
     } }
     fun release() r: Bool { this.free(); return true }
+    fun intoOutcome() r: WorkerIoOutcome { let outcome = take(this.outcome).intoSome(); this.free(); return outcome }
 }
 @move
 class MacPositionalQueue {
@@ -80,9 +82,10 @@ class MacPositionalQueue {
         if prepared.isErr() { let error = prepared.intoErr(); return Err<Bool, AsyncError>(error) }
         let submission: WorkerIoSubmission = prepared.intoOk(); var write = 0 as UInt32
         if submission.view.operation == IoOperation.Write { write = 1 as UInt32 }
-        let job = MacPositionalJob{descriptor: submission.view.descriptor, bufferAddress: submission.view.buffer as UInt64,
-            bytes: submission.view.bytes, offset: submission.view.fileOffset, write: write, outcome: submission.outcome}
-        submission.release()
+        let descriptor = submission.view.descriptor; let bufferAddress = submission.view.buffer as UInt64
+        let bytes = submission.view.bytes; let offset = submission.view.fileOffset
+        let job = MacPositionalJob{descriptor: descriptor, bufferAddress: bufferAddress,
+            bytes: bytes, offset: offset, write: write, outcome: submission.intoOutcome()}
         return this.worker.submit(token, ExecutorOwnedJob<MacPositionalJob>.own(job))
     }
     fun deviceRemoved(nativeResult: Int64) r: UInt64 { return this.worker.deviceRemoved(nativeResult) }
