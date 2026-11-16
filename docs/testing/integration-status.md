@@ -1090,7 +1090,7 @@ runs each acceptance group as its own capped run.
 
 The Verify53 core group (snapshot 10d25402) reran with the standard 16 GiB caps from 20:07 to 00:10. It hit the 4-hour tier cap at the CLI thread admission check, which needs a provisioned TSan SDK manifest. It recorded 33 failures. Most were fixed by merges after 10d25402 (generic conventions, owned receivers, R5 region drops, O7 field moves, Option dispatch). The core tests after that point did not run.
 
-Verify54 snapshots ce8135fdf. Two changes in its keep-going copy (diagnostic only, not in scripts/):
+Verify54 snapshots 245d8470e (restarted after the jitObj gate fix; the first attempt at ce8135fdf failed its prebuild gate). Two changes in its keep-going copy (diagnostic only, not in scripts/):
 - Core runs as three capped runs (core-a, core-b, core-c), so each fits the 4-hour cap. The test list is unchanged.
 - The copy is derived fresh from the current acceptance script. Verify50 to Verify53 had silently dropped seen_narrow_scalar_expression_abi, because each copy came from the previous one. It runs again in Verify54, along with seen_run_jit_thread_local.
 
@@ -1102,3 +1102,23 @@ The Verify53 gpu-emitter rerun ended at 03:54. Gate A stopped at the known strac
 - SPIR-V failed with "official executable digest differs", the Ubuntu pin.
 - Metal failed with "official executable unavailable", which is checked on the Mac.
 - One real failure: metal_b's synchronization_contract.seen:39 was rejected with E_OWNERSHIP_POSSIBLY_MOVED. The loop passes `module` and `options` to a helper that only forwards them to buildGpuArtifact, so they should be borrowed. That inference predates the borrow-default merges after 10d25402. Verify54 rechecks it.
+
+Verify54 build: the compiler built (sha e336e39a) and passed the smoke test. The build's own Stage-1 acceptance failed only on the safety mode contract ("default-borrow-unmigrated was accepted"), which has failed since r1's build 15. Core-a finished with 10 failures:
+- Checker, routed to r2:
+  - safety mode, borrow (nullable_view_callback_result) and inference (scoped_nested_global_receiver) contracts.
+  - stdlib_string_io_cycle: moving `this.value` out of an owned receiver at option.seen:43, 50 and 55.
+  - return_snapshot: `Ok` type arguments and unresolved local.
+  - fs_file_ownership: unresolved `unwrap()` receiver type.
+  - generic_field_values: a compiler test touching the held LocalTypeEnv migration. r2 reports before changing anything.
+- Codegen and runtime, routed to r1:
+  - fs_close_error: exceptional close retained Seen resources.
+  - generic_reprc_abi: fails under ASan.
+  - stdlib_value_migration: undefined Result_isErr, Result_unwrap and Result_unwrapErr at link.
+- The snapshot predates r2's 147dfe39d merge, so some checker items may already be fixed.
+
+Merged stdmig-a bddd20345 (ccd879d0b):
+- 64167d75e boxes a canonically spelled class by its physical row.
+- 156b81961 links a caller-owned timestamp pool into the Vulkan command graph.
+- The native inventory was regenerated.
+- On stdmig-a's b16, gate C runtime_a_vulkan and runtime_h pass. runtime_f now fails on a byte-accounting leak in plain mode. That leak and the async_io_d, io_overlap and stress join-bind failures are stdmig-a's next items.
+- Anyone who lands extern changes must rerun scripts/check_native_inventory.py --write.
