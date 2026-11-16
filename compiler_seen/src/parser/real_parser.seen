@@ -234,6 +234,26 @@ class FunctionNode {
     }
 }
 
+// First argument of the function's decorator `name`, or "".
+fun functionDecoratorArgument(fn: FunctionNode, name: String) r: String {
+    var i = 0
+    while i < fn.decorators.length() {
+        if fn.decorators[i].name == name and fn.decorators[i].arguments.length() > 0 {
+            return fn.decorators[i].arguments[0]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Written name of a method declared in an impl block (the declaration itself
+// is keyed by target, trait and name), else the declared name.
+fun functionImplMethodName(fn: FunctionNode) r: String {
+    let written = functionDecoratorArgument(fn, "impl_method")
+    if written != "" { return written }
+    return fn.name
+}
+
 class ParamNode {
     var name: String
     var paramType: TypeNode
@@ -2006,10 +2026,8 @@ class RealParser {
                         if matchTokenStr(SeenTokenType.KeywordStatic) { continue }
                         if matchTokenStr(SeenTokenType.KeywordOverride) { continue }
 
-                        ///
-                        Parse function via parseFunctionItemInto (auto-pushes with raw name)
-                        The codegen detects 'this: ClassName' param and generates ClassName_method
-                        ///
+                        // Each method is keyed by (target, trait, name); see
+                        // keyLastImplMethod.
                         if matchTokenStr(getKeywordFunType()) {
                             let targetDecorator = AnnotationNode.new(
                                 "impl_target")
@@ -2022,6 +2040,7 @@ class RealParser {
                                 this.pendingDecorators.push(traitDecorator)
                             }
                             parseFunctionItemInto()
+                            keyLastImplMethod(implTargetName, implTraitName)
                             continue
                         }
                         // Skip unrecognized this.tokens to avoid infinite loop
@@ -3599,6 +3618,7 @@ class RealParser {
                         this.pendingDecorators.push(traitDecorator)
                     }
                     parseFunctionDeclarationItemInto()
+                    keyLastImplMethod(implTargetName, implTraitName)
                     continue
                 }
                 advance()
@@ -3859,6 +3879,29 @@ class RealParser {
     to work around a stage1 bootstrap codegen bug where returning or
     locally copying large struct values corrupts memory.
     ///
+    // An impl method is keyed by (target, trait, name). `impl T for C { fun m }`
+    // declares the receiver function C__T__m and `impl C { fun m }` declares
+    // C_m, the extension spelling. The written name stays in @impl_method;
+    // a call `c.m()` resolves to the one implementation that provides m.
+    fun keyLastImplMethod(targetName: String, traitName: String) r: Void {
+        let count = this.currentProgram.items.length()
+        if count == 0 or targetName == "" { return }
+        let item = this.currentProgram.items[count - 1]
+        if item.itemType != "Function" { return }
+        let function = item.function
+        let written = function.name
+        if written == "" { return }
+        let marker = AnnotationNode.new("impl_method")
+        marker.addArgument(written)
+        function.decorators.push(marker)
+        var keyed = targetName + "_" + written
+        if traitName != "" {
+            keyed = targetName + "__" + traitName + "__" + written
+        }
+        function.name = keyed
+        item.name = keyed
+    }
+
     fun parseFunctionItemInto() r: Void {
         if isAtEnd() {
             return

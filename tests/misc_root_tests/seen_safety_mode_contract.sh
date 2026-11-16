@@ -88,10 +88,15 @@ compile_and_run "$FIXTURES/happy/default_borrow.seen" default-borrow \
 compile_and_run "$FIXTURES/happy/explicit_borrow.seen" explicit-borrow \
     "PASS: explicit borrow and ref keep the caller's value"
 
-# 4. Under the internal switch the same source keeps the older
-#    consume-by-default rule, so the switch reaches the checker.
-expect_rejected 1 "$FIXTURES/happy/default_borrow.seen" \
-    default-borrow-unmigrated E_OWNERSHIP_USE_AFTER_MOVE
+# 4. The internal switch keeps the borrow default: both calls of the same
+#    source are accepted under it too.
+log="$WORK_DIR/default-borrow-unmigrated.log"
+run_compiler 1 check "$FIXTURES/happy/default_borrow.seen" >"$log" 2>&1 ||
+    { tail -n 30 "$log" >&2; fail "default-borrow-unmigrated was rejected"; }
+#    An unannotated parameter whose body consumes it still takes the value:
+#    using the argument again is rejected.
+expect_rejected 0 "$FIXTURES/invalid/inferred_consume.seen" \
+    inferred-consume E_OWNERSHIP_USE_AFTER_MOVE
 
 # 5. own and move parameters take the value with and without the switch.
 for fixture in own_moves move_moves; do

@@ -160,22 +160,17 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   only through an operation that leaves the container valid: `take()` on a
   nullable field, `replace(ref slot, own new)`, `swap(ref a, ref b)`,
   `arr.pop()`, `arr.remove(i)`, `arr.swapRemove(i)`.
-- **O7. Partial moves.** Moving a field out of an owner *local* whose class
-  has no user `drop` consumes the whole local: the field is extracted, the
-  remaining fields are dropped. Using the local afterwards is
-  `E_OWNERSHIP_USE_AFTER_MOVE`. (Rust lets the other fields live on; see 5.)
-  The exception is a method that owns its receiver (the class's `drop`, or a
-  hand-written destructor such as a `release()` whose `own this` is written
-  or inferred), and likewise any owned parameter, which the function
-  dismantles the same way: it may move fields out of `this` one at a time, for example
-  into consuming calls, and keep using the others. A moved field cannot be
-  used again, the whole receiver can then only be freed, and freeing or
-  dropping it releases just the fields that are left (the moved field's slot
-  is already empty, so nothing is freed twice). Field state covers nested
-  paths: after `this.a.b.free()` the other fields of `this.a` stay usable,
-  `this.a.free()` releases the rest of `a` once, and handing `this.a` on
-  whole is an error. A class with its own `drop` still cannot have fields
-  moved out of it anywhere but in that `drop`.
+- **O7. Partial moves.** Moving a field out of an owner (a local, an owned
+  parameter or an owned receiver) moves only that field: the other fields
+  stay usable, the moved field cannot be used again
+  (`E_OWNERSHIP_USE_AFTER_MOVE`, or `E_OWNERSHIP_POSSIBLY_MOVED` when it was
+  moved on some paths), and the owner can then only be freed or left to drop,
+  never used whole. Freeing or dropping it releases just the fields that are
+  left: the moved field's slot is already empty, so nothing is freed twice.
+  Field state covers nested paths: after `this.a.b.free()` the other fields
+  of `this.a` stay usable, `this.a.free()` releases the rest of `a` once, and
+  handing `this.a` on whole is an error. A class with its own `drop` cannot
+  have fields moved out of it anywhere but in that `drop`.
 - **O8. Control flow.** Loop bodies are checked to a fixed point (two passes
   suffice for a three-state lattice), `break`/`continue`/`return`/`?` edges
   carry state to their targets, and `when` arms merge like `if` branches.
@@ -557,7 +552,6 @@ Rejected here, accepted by Rust:
 | Structs with borrowed fields (`struct Parser<'a> { src: &'a str }`), `Vec<&T>`, iterator structs holding references | rejected (B2) | `Link<T>`; indices or cursors; internal iteration; pass the borrow as a parameter to each method. Planned after first ship: `@view` types, structs that are themselves second-class and may hold borrows |
 | Result tied to one of several inputs (`fn f<'a,'b>(x: &'a A, y: &'b B) -> &'a A`) | accepted but tied to all inputs (B4); some callers are rejected | make the source the receiver, or return a `Link`/index/clone |
 | Returning a closure that captures borrows | rejected (C2) | capture owned values or links |
-| Continuing to use the other fields after moving one out of a local | rejected (O7) | `take()`/`replace`, or bind the other fields first |
 | Zero-check shared references in long-lived arenas (`&'a T` from `typed_arena`) | region form only inside a lexical `region {}` | `Link<T>` (one compare per use) when the arena must outlive a block |
 | Sending a struct containing references to a scoped thread | only through `parallel_for` and scoped task APIs | restructure as captures of the scoped body |
 

@@ -21,8 +21,8 @@ fun projectedRoot() r: ProjectedRoot {
         last: ProjectedPart{number: 4}}
 }
 fun consumeProjected(own selected: ProjectedPart, before: Int) r: Int {
-    if projectedDrops != before + 2 {
-        abort("owning projection must drop remaining fields before the callee")
+    if projectedDrops != before {
+        abort("an owning projection must leave the remaining fields with their owner")
     }
     return selected.number
 }
@@ -37,16 +37,19 @@ fun projectedRound() r: Void {
     if consumeProjected(root.pair.first, before) != 1 {
         abort("owning projection lost the selected payload")
     }
-    if projectedDrops != before + 3 or projectedWeight != weight + 7 {
-        abort("owning projection must release all three owners exactly once")
+    if projectedDrops != before + 1 or projectedWeight != weight + 1 {
+        abort("the callee must release only the selected owner")
+    }
+    if root.last.number != 4 or root.pair.second.number != 2 {
+        abort("the remaining fields must stay usable after an owning projection")
     }
     if true {
         let selected = returnProjected()
-        if projectedDrops != before + 5 or selected.number != 1 {
-            abort("returning a projection must destroy the remaining fields")
+        if projectedDrops != before + 3 or selected.number != 1 {
+            abort("returning a projection must destroy the remaining fields at the callee's exit")
         }
     }
-    if projectedDrops != before + 6 or projectedWeight != weight + 14 {
+    if projectedDrops != before + 4 or projectedWeight != weight + 8 {
         abort("returned projection must transfer its own independent count")
     }
     if true {
@@ -55,20 +58,35 @@ fun projectedRound() r: Void {
         holder.first.free()
         if holder.second.number != 16 { abort("explicit in-place free invalidated sibling") }
     }
-    if projectedDrops != before + 8 or projectedWeight != weight + 38 {
+    if projectedDrops != before + 6 or projectedWeight != weight + 32 {
         abort("explicit field free and automatic remaining cleanup must run once")
     }
+}
+// The round's root releases its two remaining fields at the round's exit.
+fun checkedRound() r: Void {
+    let before = projectedDrops
+    let weight = projectedWeight
+    projectedRound()
+    if projectedDrops != before + 8 or projectedWeight != weight + 38 {
+        abort("every owner of a round must be released exactly once")
+    }
+}
+// A region value cannot be handed to an `own` parameter (R2-R4: the callee
+// may keep it); a projection inside a region is read through a borrow, and
+// every regional owner is released exactly once when the region ends.
+fun readProjected(selected: ProjectedPart) r: Int {
+    return selected.number
 }
 fun regionalProjected() r: Void {
     let before = projectedDrops
     let weight = projectedWeight
     region {
         let root = projectedRoot()
-        if consumeProjected(root.pair.first, before) != 1 {
+        if readProjected(root.pair.first) != 1 {
             abort("regional projection lost its selected payload")
         }
-        if projectedDrops != before + 2 or projectedWeight != weight + 6 {
-            abort("remaining regional fields must drop at whole-local consumption")
+        if projectedDrops != before or root.last.number != 4 {
+            abort("a borrowed regional projection must not release any owner")
         }
     }
     if projectedDrops != before + 3 or projectedWeight != weight + 7 {
@@ -76,16 +94,16 @@ fun regionalProjected() r: Void {
     }
 }
 fun main() r: Int {
-    projectedRound()
+    checkedRound()
     regionalProjected()
     let baseline = projectedBytes()
     var round = 0
     while round < 100 {
-        projectedRound()
+        checkedRound()
         regionalProjected()
         if projectedBytes() != baseline { abort("owning projection leaked storage") }
         round += 1
     }
-    println("PASS: owning projected transfers consume complete locals")
+    println("PASS: owning projected transfers move one field and release the rest once")
     return 0
 }

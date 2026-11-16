@@ -2,7 +2,7 @@ import typechecker.ownership_rules.{conventionForParameter, conventionForResult,
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
-import typechecker.ownership_rules.{ownershipDeclarationOperation}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipImplicitMethodCaptures}
 // Consumes the complete mutable builder through the native class-handle ABI.
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // Native identities are codegen state, never source annotations or AST names.
@@ -307,6 +307,18 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
     return g_moduleFunctionBindingRegistry.canonicalNames[index]
 }
 
+// The visible free function of this name is not an ownership operation and
+// cannot take a call of this arity, so it does not capture the call.
+fun moduleSourceFunctionArityMismatchImpl(name: String, argumentCount: Int) r: Bool {
+    let index = g_moduleFunctionBindingRegistry.lookupCallableIndex(
+        g_moduleFunctionOwner, name)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" { return false }
+    if ownershipDeclarationOperation(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionBindingRegistry.canonicalNames[index]) != "" { return false }
+    return not ownershipImplicitMethodCaptures(name, argumentCount,
+        g_moduleFunctionBindingRegistry.callableArgumentParameterCount(index))
+}
+
 // Ambiguity is also a binding: it cannot grant a fallback intrinsic.
 fun moduleSourceNameVisibleImpl(name: String) r: Bool {
     return g_moduleFunctionBindingRegistry.lookupIndex(
@@ -510,8 +522,14 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
 
 fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     if g_moduleFunctionBindingsActive == 0 { return name }
-    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+    var index = g_moduleFunctionBindingRegistry.lookupIndex(
         g_moduleFunctionOwner, name)
+    // Materialized generic bodies spell a free-function callee by its
+    // canonical declaration (module::name). It names the same function and
+    // the same native symbol as the ordinary lexical spelling.
+    if index < 0 and name.contains("::") {
+        index = g_moduleFunctionBindingRegistry.findCanonical(name)
+    }
     if index < 0 { return name }
     if g_moduleFunctionBindingRegistry.kinds[index] != "Function" {
         return name

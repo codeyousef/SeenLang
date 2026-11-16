@@ -11,6 +11,7 @@ inference pass; this module never invents an Int fallback for them.
 ///
 
 import parser.real_parser.{functionReceiverConvention}
+import parser.real_parser.{functionDecoratorArgument}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
@@ -800,10 +801,21 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     }
     registerSemanticDecorators(registry, canonical,
         function.decorators)
+    // A trait implementation method is keyed by (target, trait, name); a
+    // method call on the target reaches it through this index.
+    let implTrait = functionDecoratorArgument(function, "impl_trait")
+    if implTrait != "" {
+        registry.registerImplMethod(
+            functionDecoratorArgument(function, "impl_target"), implTrait,
+            functionDecoratorArgument(function, "impl_method"),
+            registry.findCanonical(canonical))
+    }
     // A typed receiver remains in the declared parameter list, unlike
     // `fun m(ref this)`. Preserve that exact syntax fact for imported
     // call sites; argument zero must not be mistaken for the receiver.
-    if kind == "Method" and not function.isStatic and
+    // An impl method is a receiver function with the same typed receiver.
+    let implMethod = functionDecoratorArgument(function, "impl_method") != ""
+    if (kind == "Method" or implMethod) and not function.isStatic and
         function.params.length() > 0 and function.params[0].name == "this" {
         registry.registerDecorator(canonical,
             "typed_receiver_parameter", Array<String>())
@@ -1197,6 +1209,9 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
 // FEL-3121: the nullable-use and definite-assignment diagnostics are enabled
 // by the driver for user programs. Compiler self-builds keep them off for now.
 var g_semanticSafetyChecks: Int = 0
+// Canonical of the function semanticCheckFunction is checking (bound traits
+// of a concrete generic copy select its trait implementation methods).
+var g_semanticCurrentFunction: String = ""
 
 fun setSemanticSafetyChecksEnabled(enabled: Int) r: Void {
     g_semanticSafetyChecks = enabled
@@ -3152,6 +3167,17 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
             let prefix = valueType + "."
             callee = prefix + expression.callee
             owned = true
+            if result.registry.lookupCallableIndex(moduleName, callee) < 0 {
+                let implemented = result.registry.implMethodIndex(moduleName,
+                    valueType, expression.callee, g_semanticCurrentFunction)
+                if implemented == -2 {
+                    result.addError("E_METHOD_AMBIGUOUS", "method '" +
+                        expression.callee + "' of '" + valueType +
+                        "' is provided by more than one trait implementation; call it through a dyn value of the intended trait",
+                        file, line, column)
+                }
+                boundDeclaration = implemented
+            }
             releaseJsonText(prefix)
             if valueType != receiver { releaseJsonText(valueType) }
         }
@@ -4024,7 +4050,11 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
                     statement.variableName + "' in this scope", file,
                     statement.line, statement.column)
             }
-            if statement.variableName != "_" {
+            // `var x = place` binds a rebindable borrow of the place (design
+            // O5 refined, ownership_checker ownLetStatement); only `let` (and
+            // a discard) hands a move-only owner over.
+            if statement.variableName != "_" and statement.kind != "Var" and
+                statement.kind != "UiState" {
                 semanticConsumeSimpleMove(result, statement.initializer,
                     bindings)
             }
@@ -4520,6 +4550,7 @@ fun semanticCheckFunction(result: LexicalSemanticResult,
     var functionOwner = semanticCanonicalDeclaration(moduleName,
         function.name)
     if ownerType != "" { functionOwner = ownerType + "." + function.name }
+    g_semanticCurrentFunction = functionOwner
     var genericIndex = 0
     while genericIndex < functionGenericNames.length() {
         let genericName = functionGenericNames[genericIndex]
@@ -4600,6 +4631,14 @@ fun semanticValidateDeclaredLifecycleProperty(result: LexicalSemanticResult,
             propertyName + ": linked objects and links are confined to " +
             "one thread",
             file, line, column)
+        return
+    }
+    // A compiler-made concrete class of a declared generic class is
+    // Send/Share exactly when its fields are (conditional, per
+    // instantiation). Its template's request was validated, and its own
+    // property is derived for every use; it is never a separate request.
+    if (propertyName == "Send" or propertyName == "Share") and
+        result.registry.concreteTypeSourceIdentity(ownerCanonical) != "" {
         return
     }
     let state = result.registry.lifecyclePropertyState(ownerCanonical,

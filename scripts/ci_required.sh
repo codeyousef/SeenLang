@@ -237,6 +237,7 @@ bash -n \
     tests/misc_root_tests/seen_args_ownership.sh \
     tests/misc_root_tests/seen_safety_borrow_contract.sh \
     tests/misc_root_tests/seen_safety_inference_contract.sh \
+    tests/misc_root_tests/seen_impl_method_keying_contract.sh \
     tests/misc_root_tests/seen_safety_syntax_contract.sh \
     tests/misc_root_tests/seen_unsigned_right_shift_contract.sh \
     tests/misc_root_tests/seen_coverage_profile_runtime_contract.sh \

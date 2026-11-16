@@ -1085,3 +1085,20 @@ slots. The retired agents' branches were merged after their handoffs:
 
 Acceptance cannot finish within one 14400 s cap, so Verify53 (10d25402)
 runs each acceptance group as its own capped run.
+
+## Verify53 core rerun and Verify54 setup (2026-11-16)
+
+The Verify53 core group (snapshot 10d25402) reran with the standard 16 GiB caps from 20:07 to 00:10. It hit the 4-hour tier cap at the CLI thread admission check, which needs a provisioned TSan SDK manifest. It recorded 33 failures. Most were fixed by merges after 10d25402 (generic conventions, owned receivers, R5 region drops, O7 field moves, Option dispatch). The core tests after that point did not run.
+
+Verify54 snapshots ce8135fdf. Two changes in its keep-going copy (diagnostic only, not in scripts/):
+- Core runs as three capped runs (core-a, core-b, core-c), so each fits the 4-hour cap. The test list is unchanged.
+- The copy is derived fresh from the current acceptance script. Verify50 to Verify53 had silently dropped seen_narrow_scalar_expression_abi, because each copy came from the previous one. It runs again in Verify54, along with seen_run_jit_thread_local.
+
+The CLI thread admission stop is an environment gap, not a compiler defect. The finite TSan SDK (scripts/install_finite_tsan_sdk.sh) builds against the Ubuntu-pinned LLVM 20.1.2 at /usr/lib/llvm-20. This Arch host has LLVM 23.1.4 and no llvm-20, so SEEN_TSAN_SDK_MANIFEST cannot be provisioned locally. scripts/provision_ci_host.sh provisions it on the CI host. Like the SPIR-V pin, it is left alone and certified on the pinned host.
+
+The Verify53 gpu-emitter rerun ended at 03:54. Gate A stopped at the known strace gap (126). In gate B:
+- PTX a, b, c and numeric passed.
+- AMDGPU failed with "LLVM library unavailable", the pinned LLVM 20 gap.
+- SPIR-V failed with "official executable digest differs", the Ubuntu pin.
+- Metal failed with "official executable unavailable", which is checked on the Mac.
+- One real failure: metal_b's synchronization_contract.seen:39 was rejected with E_OWNERSHIP_POSSIBLY_MOVED. The loop passes `module` and `options` to a helper that only forwards them to buildGpuArtifact, so they should be borrowed. That inference predates the borrow-default merges after 10d25402. Verify54 rechecks it.

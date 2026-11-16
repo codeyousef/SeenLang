@@ -727,14 +727,26 @@ memory-safety work is complete.
 
 ### Changed
 
+- Trait implementation methods are keyed by (type, trait, method). One trait
+  can now be implemented by several classes in one module, a class can
+  implement two traits that share a method name, and an ambiguous direct call
+  is reported as `E_METHOD_AMBIGUOUS`. A call through a generic bound uses the
+  bound's trait.
+
+- Declared `@send`/`@share` generic classes are now Send/Share per
+  instantiation, exactly when that instantiation's fields are (like Rust's
+  auto traits). `Option<T>` is Send when `T` is.
+- The executor gains `ExecutorOwnedJob<T>.own(value)` for a job that is its
+  own witness; passing one owner as both job and witness is now rejected.
+
 - Types with a user `drop()` may now be created inside a `region { }`. Their
   destructors run exactly once when the region ends, newest first, and all
   of them run before the region's memory is released, so a destructor may
   read other objects in the same region. `@c_resource` types are still
   rejected (`E_REGION_DROP_TYPE`) and belong in `outside { }`.
-- Fields can be moved out of an owned parameter one at a time, as from an
-  owned receiver; using the whole parameter after a field move is still an
-  error.
+- Fields can be moved out of any owner one at a time: a local, a parameter
+  or a receiver. Using the whole owner after a field move is still an
+  error, and the error names the moved field.
 - An unannotated parameter never consumes its argument by default: its
   convention is the written one, else the inferred one, else a borrow.
 - **Breaking:** a file is compiled only when something imports it or the
@@ -861,6 +873,25 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Returning a `Copy` element of a receiver (`return this.values[i]`) no longer
+  reports `E_BORROW_RETURN_ROOT`.
+- Consuming a nullable view now reports the escape (`E_BORROW_ESCAPES`) with
+  notes naming where the view was built and where the payload moved.
+- `let x = result?` on a declared `Result` local now types as the payload.
+- Region values reached through a projection can be read through a borrow;
+  handing one to an `own` parameter is still `E_REGION_ESCAPE`.
+
+- Send and Share bounds on generic function type parameters are now enforced
+  at every call; previously only `Copy` bounds were checked.
+- Generic bodies that call free functions by their canonical name now link
+  instead of emitting an undefined `module::name` symbol.
+- A free function of the same name but a different arity no longer shadows a
+  prelude operation such as `replace` in code generation.
+
+- `return Some(x)` in a function declared to return `X?` no longer reports a
+  spurious type-bound error.
+- `unsafe fun` bodies, and bodies that are a single `unsafe { }` block, are
+  treated as unsafe by the ownership checker.
 - `seen run` works again. The JIT could not load the runtime's thread-local
   variables; the runtime is now loaded as a shared library, and thread-local
   globals keep one value per thread under `seen run`.

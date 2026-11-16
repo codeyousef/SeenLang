@@ -1215,6 +1215,10 @@ fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
     if typeBase == "" { return -1 }
     let index = env.lookupName(localLeafName(typeBase) + "_" + methodName)
     if index >= 0 and env.registry.kinds[index] == "Function" { return index }
+    // A trait implementation method is keyed by (target, trait, name).
+    let implemented = env.registry.implMethodIndex(env.moduleName, typeBase,
+        methodName, env.functionOwner)
+    if implemented >= 0 { return implemented }
     return -1
 }
 
@@ -1490,6 +1494,23 @@ fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
 fun localCallResultExpectation(formal: TypeRef, expectedIdentity: String,
     names: Array<String>, boundNames: Array<String>,
     boundValues: Array<TypeRef>) r: TypeRef {
+    // A call producing the source Option (Some(x), None()) into an expected
+    // `X?` produces the box itself: unify against Option<X>, not the
+    // nullable spelling, so its type parameter binds to X.
+    var formalBase = formal.identityBase
+    if formalBase == "" { formalBase = formal.base }
+    if formal.kind == "named" and formal.arguments.length() == 1 and
+        (formalBase == "Option" or formalBase == "seen_std.src.core.option::Option") {
+        let expected = parseTypeRef(expectedIdentity, 0, 0, "")
+        if expected.valid and expected.nullable {
+            let emptyNames = Array<String>()
+            let emptyValues = Array<TypeRef>()
+            let boxed = typeRefSubstitute(formal, emptyNames, emptyValues)
+            boxed.arguments[0] = parseTypeRef(localStripNullable(expectedIdentity), 0, 0, "")
+            boxed.nullable = false
+            return boxed
+        }
+    }
     if localCallResultBindingsComplete(formal, names, boundNames, 0) {
         let selected = typeRefSubstitute(formal, boundNames, boundValues)
         if localImplicitNullableConstruction(expectedIdentity,
@@ -2526,8 +2547,18 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "TryPropagate" {
         if expression.operands.length() == 0 { return "" }
-        let inner = localTypeOfExpression(env, expression.operands[0])
+        var inner = localTypeOfExpression(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
+        if not localTypeIsResult(inner) and not localTypeIsNullable(inner) {
+            // A declared Result<T, E> local may hold the materialized
+            // concrete class; `?` reads its registered source identity.
+            let concrete = env.findCanonical(inner)
+            if concrete >= 0 {
+                let source = env.registry.concreteTypeSourceIdentity(
+                    env.registry.canonicalNames[concrete])
+                if source != "" { inner = source }
+            }
+        }
         if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {
@@ -3101,6 +3132,27 @@ fun localForwardSnapshotRequirement(resolver: LocalTypeResolver,
     }
 }
 
+// A generic function's Send/Share bound holds for the bound argument, as a
+// class type parameter's does (E_TYPE_BOUND). An argument whose property
+// cannot be proved is rejected: there is no skip for an unknown argument.
+fun localRequireThreadBounds(resolver: LocalTypeResolver, identity: String,
+    callable: String, parameter: String, line: Int, column: Int) r: Void {
+    if identity == "" { return }
+    let env = resolver.env
+    var p = 0
+    while p < 2 {
+        var property = "Send"
+        if p == 1 { property = "Share" }
+        if env.registry.genericParameterHasLifecycleBound(callable, parameter, property) and
+            env.registry.lifecycleIdentityPropertyState(env.functionOwner, identity, property) != 1 {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
+                "type argument '" + identity + "' for '" + parameter + "' does not satisfy " +
+                    property + " to call '" + callable + "'", env.file, line, column))
+        }
+        p = p + 1
+    }
+}
+
 fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
     callable: String, parameter: String, nativeSnapshot: Bool,
     line: Int, column: Int) r: Void {
@@ -3451,6 +3503,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
             }
         }
+        localRequireThreadBounds(resolver, actual, canonical, names[i], line, column)
         i = i + 1
     }
     if expression.kind == "Call" and registry.kinds[index] == "Function" {
@@ -3608,6 +3661,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
             localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
         }
+        localRequireThreadBounds(resolver, actual, canonical, names[i], line, column)
         i = i + 1
     }
     let arguments = Array<TypeRef>()

@@ -1384,20 +1384,14 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
     }
 }
 
-// A method that owns its receiver dismantles it: the lifecycle destructor,
-// or a hand-written one such as `release()` that hands a field to a
-// consuming call and then frees the rest. Its sibling fields stay live for
-// the remainder of the body; the moved field's slot is emptied (codegen
-// detaches it), so freeing or dropping the receiver afterwards releases only
-// what is left, and a whole use of the receiver is still an error. Any
-// other owner local is consumed whole (O7). The caller has checked that
-// `this` is an owner here, so a borrowed receiver never reaches this.
+// O7: moving a field out of an owner local (an owned receiver, an owned
+// parameter or an ordinary local) moves only that field. The other fields
+// stay usable; the moved field's slot is emptied (codegen detaches it), so
+// freeing or dropping the owner afterwards releases only what is left, and a
+// whole use of the owner is still an error. The caller has checked that the
+// root is an owner, and a class with its own drop is rejected before this.
 fun ownKeepsDestructorFields(c: OwnChecker, root: String) r: Bool {
-    if root == "this" { return true }
-    // An owned parameter is an input the function dismantles, like an owned
-    // receiver (restoreNestedScratchStateImpl moving each snapshot field).
-    let index = c.env.lookupIndex(root)
-    return index >= 0 and c.origins[index] == 1 and c.kinds[index] == 1
+    return root != ""
 }
 
 // Ownership of a field, element or safe-navigation path is required.
@@ -3054,6 +3048,12 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     c.dead = 0
     c.loopDepth = 0
     c.unsafeDepth = 0
+    // An `unsafe fun`, or a body that is exactly one `unsafe { }` block (the
+    // parser adopts the block's contents and marks the body), is an unsafe
+    // context throughout.
+    if function.hasDecorator("unsafe") or function.hasDecorator("unsafe_body") {
+        c.unsafeDepth = 1
+    }
     c.tryDepth = 0
     c.line = function.line
     c.column = function.column
