@@ -1839,13 +1839,47 @@ class SemanticDeclarationRegistry {
         if kind == "Class" or kind == "Struct" or kind == "Enum" {
             if typeRef.arguments.length() > 0 and
                 (propertyName == "Send" or propertyName == "Share") {
+                // The arguments are spelled in the using module; the
+                // declaration's fields are proved in its own module. Name
+                // each argument by its canonical declaration first, so
+                // Option<AsyncIoLeaseCounter> means the caller's class.
+                let resolvedArguments = Array<TypeRef>()
+                var a = 0
+                while a < typeRef.arguments.length() {
+                    resolvedArguments.push(this.lifecycleCanonicalArgument(
+                        this.canonicalNames[ownerIndex], this.modules[ownerIndex],
+                        typeRef.arguments[a], 0))
+                    a = a + 1
+                }
+                let instantiatedRef = typeRef
+                instantiatedRef.arguments = resolvedArguments
                 return this.lifecycleInstantiatedPropertyState(declarationIndex,
-                    typeRef, propertyName)
+                    instantiatedRef, propertyName)
             }
             return this.deriveLifecycleDeclarationProperty(declarationIndex,
                 propertyName)
         }
         return -3
+    }
+
+    fun lifecycleCanonicalArgument(ownerCanonical: String, moduleName: String,
+        reference: TypeRef, depth: Int) r: TypeRef {
+        if depth > 32 or not reference.valid or reference.kind != "named" { return reference }
+        if not this.isGenericParameter(ownerCanonical, reference.base) and
+            not semanticIsBuiltinType(reference.base) and
+            semanticBuiltinGenericArity(reference.base) < 0 and
+            not reference.base.startsWith("generic:") and
+            this.findCanonical(reference.base) < 0 {
+            let index = this.lookupIndex(moduleName, reference.base)
+            if index >= 0 { reference.base = this.canonicalNames[index] }
+        }
+        var i = 0
+        while i < reference.arguments.length() {
+            reference.arguments[i] = this.lifecycleCanonicalArgument(ownerCanonical,
+                moduleName, reference.arguments[i], depth + 1)
+            i = i + 1
+        }
+        return reference
     }
 
     fun lifecycleTypeMentionsUnboundedParameter(ownerCanonical: String,
