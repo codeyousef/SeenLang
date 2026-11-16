@@ -1,0 +1,40 @@
+// OUTPUT: plain=6 present=true chained=6 taken=7
+// A payload query on an Option or a raw-nullable field only borrows: the
+// Option stays usable and its payload readable. Only a receiver that is
+// already own (written `own this`, or a destructor) moves its nullable
+// field out, and that payload is dropped exactly once.
+class Done {
+    var amount: Int
+}
+
+class Holder {
+    var slot: Done?
+
+    fun take(own this) r: Done {
+        return this.slot.unwrap()
+    }
+}
+
+class Guard {
+    var slot: Done?
+
+    fun drop() r: Void {
+        let item = this.slot.unwrap()
+        println("dropped={item.amount}")
+        item.free()
+    }
+}
+
+fun main() r: Int {
+    let c = Some<Done>(Done{ amount: 6 })
+    let d = c.unwrap()
+    let plain = d.amount
+    let present = c.isSome()
+    let chained = Some<Done>(Done{ amount: 6 }).unwrap().amount
+    let holder = Holder{ slot: Done{ amount: 7 } }
+    let taken = holder.take()
+    let guard = Guard{ slot: Done{ amount: 8 } }
+    guard.free()
+    println("plain={plain} present={present} chained={chained} taken={taken.amount}")
+    return 0
+}

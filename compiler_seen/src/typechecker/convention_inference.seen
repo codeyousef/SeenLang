@@ -1400,16 +1400,20 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             value.variableName == "null") {
         return
     }
-    // Consuming extraction from a raw-nullable field of an owner
-    // (`return this.value.unwrap()`) moves that field out (rule O7): the
-    // owner is taken and the result is an owned value, not a projection.
+    // Extraction from a raw-nullable field (`return this.value.unwrap()`)
+    // never raises its owner: fields never consume implicitly (O6). Only an
+    // owner that is already own (a destructor's receiver) has the field
+    // moved out, so the result is an owned value, not a projection; any
+    // other owner keeps the borrowed getter.
     if cwConsumesNullableFieldOfSlot(w, value) {
         let whole = Array<Int>()
         whole.push(0)
         let slot = cwExpressionSlot(w, value.operands[0], whole)
-        cwRaise(w, slot, 2, cwAt(w, "takes its payload out with " + value.callee + "()"))
-        w.returnsProjection = 0
-        return
+        if slot >= 0 and slot < w.slotDemands.length() and
+            w.slotDemands[slot] >= 2 {
+            w.returnsProjection = 0
+            return
+        }
     }
     if cwNullableConstructorBorrows(w, value) {
         cwNoteReturnedPlace(w, cwNullablePayloadPlace(w, value.arguments[0]),
