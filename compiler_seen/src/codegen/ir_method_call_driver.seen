@@ -1,7 +1,7 @@
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
-import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl}
+import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl, setOptionIntoSomeFailMessageImpl, optionIntoSomeFailMessageImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp, dropSourceOptionIdentity, dropSourceOptionPayload}
 // ir_method_call_driver.seen - recursive method-call lowering driver.
@@ -144,18 +144,32 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
     let methodName = expr.callee
-    if methodName == "intoSome" and expr.arguments.length() == 0 {
+    // intoSome with one argument is a consuming `expect(message)`
+    // (typechecker/local_types consuming extraction). Its message is
+    // evaluated before the receiver, which the extraction lowers itself.
+    if methodName == "intoSome" and expr.arguments.length() <= 1 {
+        // A nested extraction inside the receiver keeps its own message.
+        let enclosingMessage = optionIntoSomeFailMessageImpl()
+        var messageReg: String = ""
+        if expr.arguments.length() == 1 {
+            messageReg = lowerExpression(ctx, expr.arguments[0])
+        }
+        setOptionIntoSomeFailMessageImpl(messageReg)
+        var extraction: String = ""
         if expr.operands.length() > 0 {
-            let extraction = tryGenerateOwnedOptionExtractionState(ctx, output,
+            extraction = tryGenerateOwnedOptionExtractionState(ctx, output,
                 expr.operands[0], varNames, varTypes)
-            if extraction != "" { return extraction }
         } else if expr.literalValue != "" {
             let source = buildChainedPathExprImpl(expr.literalValue)
             if source.kind != "None" {
-                let extraction = tryGenerateOwnedOptionExtractionState(ctx,
+                extraction = tryGenerateOwnedOptionExtractionState(ctx,
                     output, source, varNames, varTypes)
-                if extraction != "" { return extraction }
             }
+        }
+        setOptionIntoSomeFailMessageImpl(enclosingMessage)
+        if extraction != "" { return extraction }
+        if expr.arguments.length() == 1 {
+            abort("error[E_OPTION_LAYOUT]: a consuming expect requires an owned Option with a concrete payload")
         }
     }
     emitMethodDisjointnessChecksState(ctx, output, expr)

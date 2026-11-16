@@ -13,13 +13,14 @@
 //   DIAG <code> <line>:<column> <message>
 //   DONE <number of diagnostics>
 import bootstrap.frontend.{run_frontend}
-import typechecker.lexical_semantic.{runLexicalSemanticPass}
+import typechecker.lexical_semantic.{runLexicalSemanticPass, collectLexicalSemanticModule}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{SemanticDiagnostic}
-import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypesWithConsumingExtractions}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.ownership_rules.{conventionTableClear}
-import typechecker.convention_inference.{inferConventionsForModule}
+import typechecker.convention_inference.{conventionSummaryOfModule, solveConventions}
+import env.env.{getOrDefault}
 
 fun driverPrintDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Int {
     var i = 0
@@ -47,17 +48,51 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
     }
     let moduleName = "project.fixture"
     let registry = SemanticDeclarationRegistry.new()
+    // The implicit prelude, as the compiler loads it for user code: the
+    // fixture's synthetic core.option/core.result imports resolve to the
+    // standard-library declarations, never to a layout written here.
+    let root = getOrDefault("SEEN_COMPILER_SOURCE_ROOT", ".")
+    let optionPath = root + "/seen_std/src/core/option.seen"
+    let resultPath = root + "/seen_std/src/core/result.seen"
+    let optionModule = "seen_std.src.core.option"
+    let resultModule = "seen_std.src.core.result"
+    let optionFrontend = run_frontend(readText(optionPath), optionPath, "en")
+    let resultFrontend = run_frontend(readText(resultPath), resultPath, "en")
+    if optionFrontend.hasErrors() or resultFrontend.hasErrors() {
+        println("PARSE-ERROR prelude")
+        return 1
+    }
+    let _ = collectLexicalSemanticModule(optionFrontend.program, optionModule,
+        optionPath, registry)
+    let _ = collectLexicalSemanticModule(resultFrontend.program, resultModule,
+        resultPath, registry)
+    registry.registerResolvedImportModule(moduleName, "core.option",
+        optionModule)
+    registry.registerResolvedImportModule(moduleName, "core.result",
+        resultModule)
     // Declarations and the older checks, without the safety gate: the two
     // passes below are then called directly, whatever the module's level.
     let checked = runLexicalSemanticPass(frontend.program, moduleName, path,
         registry)
     var count = driverPrintDiagnostics(checked.diagnostics)
+    // Conventions are solved over the prelude and the fixture together, and
+    // the fixture gets the consuming-extraction rewrite every module with
+    // all safety rules gets (compiler: conventionModuleSummary).
     conventionTableClear()
-    let initialTable = resolveLocalTypes(frontend.program, moduleName, path,
-        registry)
-    let _ = inferConventionsForModule(frontend.program, moduleName,
-        registry, initialTable)
-    let table = resolveLocalTypes(frontend.program, moduleName, path, registry)
+    let summaries = Array<String>()
+    summaries.push(conventionSummaryOfModule(optionFrontend.program,
+        optionModule, registry, resolveLocalTypesWithConsumingExtractions(
+            optionFrontend.program, optionModule, optionPath, registry)))
+    summaries.push(conventionSummaryOfModule(resultFrontend.program,
+        resultModule, registry, resolveLocalTypesWithConsumingExtractions(
+            resultFrontend.program, resultModule, resultPath, registry)))
+    let initialTable = resolveLocalTypesWithConsumingExtractions(
+        frontend.program, moduleName, path, registry)
+    summaries.push(conventionSummaryOfModule(frontend.program, moduleName,
+        registry, initialTable))
+    solveConventions(summaries)
+    let table = resolveLocalTypesWithConsumingExtractions(frontend.program,
+        moduleName, path, registry)
     if showTypes {
         var i = 0
         while i < table.names.length() {
@@ -72,7 +107,8 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
         frontend.program, moduleName, path, registry, table))
     var repeat = 0
     while repeat < repeats {
-        let again = resolveLocalTypes(frontend.program, moduleName, path,
+        let again = resolveLocalTypesWithConsumingExtractions(
+            frontend.program, moduleName, path,
             registry)
         let _ = checkOwnershipModule(frontend.program, moduleName, path,
             registry, again)

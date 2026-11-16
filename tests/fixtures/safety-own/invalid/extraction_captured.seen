@@ -1,0 +1,31 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: cannot move out of 'made.unwrapErr(...)'
+// A local a closure captures may be read through the closure later, so an
+// extraction on it keeps the borrowed getter.
+class Failure {
+    var message: String
+}
+
+class Thing {
+    var name: String
+}
+
+fun make(ok: Bool) r: Result<Thing, Failure> {
+    if ok { return Ok<Thing, Failure>(Thing{ name: "t" }) }
+    return Err<Thing, Failure>(Failure{ message: "bad" })
+}
+
+fun relay() r: Result<Thing, Failure> {
+    let made = make(false)
+    let failed = |x| made.isErr() and x > 0
+    if failed(1) {
+        return Err<Thing, Failure>(made.unwrapErr())
+    }
+    return Ok<Thing, Failure>(Thing{ name: "none" })
+}
+
+fun main() r: Int {
+    let result = relay()
+    if result.isErr() { return 0 }
+    return 1
+}

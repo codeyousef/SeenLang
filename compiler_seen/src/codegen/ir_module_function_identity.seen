@@ -854,6 +854,12 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
     if index == -2 { return "" }
     if index < 0 {
         if not aliasTarget { return spelling }
+        // The canonical StringBuilder with no Source declaration is the
+        // compiler's intrinsic builtin (moduleNativeStringBuilderTypeImpl).
+        if reference.base == "seen_std.src.str.string::StringBuilder" and
+            reference.arguments.length() == 0 {
+            return reference.canonicalIdentity()
+        }
         if not semanticIsBuiltinType(reference.base) and
             semanticBuiltinGenericArity(reference.base) < 0 and
             not (reference.arguments.length() == 0 and
@@ -1035,27 +1041,30 @@ fun moduleReceiverHasDeclaredMethodImpl(receiverType: String, method: String) r:
 fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
     r: String {
     let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
-    if closed == "" {
-        // An open generic receiver (`Bucket` inside Bucket<T>'s own erased
-        // methods) is not a closed type, since 83ba1789 requires the actual
-        // arity, but its methods still belong to that declaration.
-        let open = parseTypeRef(receiverType, 0, 0, "")
-        defer { open.free() }
-        if not open.valid or open.kind != "named" or open.arguments.length() != 0 { return "" }
-        var index = g_moduleFunctionBindingRegistry.findCanonical(open.base)
-        if index < 0 {
-            index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, open.base)
-        }
-        if index < 0 { return "" }
-        let kind = g_moduleFunctionBindingRegistry.kinds[index]
-        if kind != "Class" and kind != "Struct" { return "" }
-        let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
-        if g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner) == 0 { return "" }
-        return owner + "." + method
+    if closed != "" {
+        let reference = parseTypeRef(closed, 0, 0, "")
+        if not reference.valid or reference.kind != "named" { return "" }
+        return reference.base + "." + method
     }
-    let reference = parseTypeRef(closed, 0, 0, "")
-    if not reference.valid or reference.kind != "named" { return "" }
-    return reference.base + "." + method
+    // An open generic receiver spelled without its arguments (`Bucket` inside
+    // Bucket<T>) is no closed type, but its methods still belong to exactly
+    // that declaration: a method identity carries no type arguments.
+    if g_moduleFunctionBindingsActive == 0 { return "" }
+    let openReceiver = parseTypeRef(receiverType, 0, 0, "")
+    if not openReceiver.valid or openReceiver.kind != "named" or openReceiver.nullable or
+        openReceiver.arguments.length() != 0 { return "" }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(openReceiver.base)
+    if index < 0 {
+        index = g_moduleFunctionBindingRegistry.lookupIndex(
+            g_moduleFunctionOwner, openReceiver.base)
+    }
+    if index < 0 { return "" }
+    let kind = g_moduleFunctionBindingRegistry.kinds[index]
+    if kind != "Class" and kind != "Struct" { return "" }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    if g_moduleFunctionBindingRegistry.genericParameterCountForOwner(
+        canonical) == 0 { return "" }
+    return canonical + "." + method
 }
 
 // Installed by the driver from its resolved standard-library source root.
