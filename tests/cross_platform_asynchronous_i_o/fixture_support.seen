@@ -10,11 +10,11 @@ import io.completion_queue.{IoQueue}
 fun ioRequire(value: Bool) r: Void { if not value { abort("completion I/O contract failed") } }
 fun ioMust<T,E>(result: Result<T,E>) r: T {
     if result.isErr() { abort("completion I/O fixture failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun ioErrorIs<T>(result: Result<T,AsyncError>, expected: String) r: Bool {
-    if result.isOkay() { result.releaseContainer(); return false }
-    let error = result.unwrapErr(); result.releaseContainer()
+    if result.isOkay() { let unexpected = result.intoOk(); return false }
+    let error = result.intoErr()
     let matches = error.code == expected; error.free(); return matches
 }
 fun ioContext() r: AsyncOperationContext {
@@ -37,13 +37,13 @@ fun ioFixtureRequest(context: AsyncOperationContext) r: IoRequest {
         IoOperation.Read, 0 as Int64, 16 as UInt64, context)
 }
 
-fun ioTake(borrow queue: IoQueue) r: IoCompletion {
+fun ioTake(queue: IoQueue) r: IoCompletion {
     let ready = queue.poll(); ioRequire(ready.isSome())
-    let completion = ready.unwrap(); ready.free(); return completion
+    return ready.intoSome()
 }
 
 fun ioRejectAndRelease(result: Result<IoRegistration, IoRejectedSubmission>, expected: String) r: Void {
     ioRequire(result.isErr())
-    let returned: IoRejectedSubmission = result.unwrapErr(); result.releaseContainer()
+    let returned: IoRejectedSubmission = result.intoErr()
     ioRequire(returned.error.code == expected); ioMust(returned.release())
 }

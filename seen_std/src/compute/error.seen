@@ -2,7 +2,7 @@
 /// classification, message bounds, redaction and cause lifetime.
 import core.error.{errorIdentityValid}
 import core.option.{Option, None}
-import json.builder.{seen_string_clone_owned, seen_string_release_owned}
+import json.builder.{seen_string_clone_owned}
 
 let GPU_ERROR_MAX_MESSAGE_BYTES: Int = 4096
 let GPU_ERROR_MAX_CAUSES: Int = 8
@@ -19,13 +19,9 @@ class GpuError {
     var progress: UInt64
     var causes: Array<GpuError>
 
-    fun release() r: Void { unsafe {
-        while this.causes.length() > 0 { this.causes.pop().release() }
-        this.causes.free(); this.nativeCode.free()
-        seen_string_release_owned(this.code); seen_string_release_owned(this.subsystem)
-        seen_string_release_owned(this.operation); seen_string_release_owned(this.message)
-        this.free()
-    } }
+    // Every field is an owner that the automatic drop releases, causes
+    // included; releasing them by hand as well dropped them twice.
+    fun release() r: Void { this.free() }
 }
 
 fun gpuErrorIdentityValid(value: String) r: Bool {

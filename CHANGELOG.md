@@ -732,6 +732,10 @@ memory-safety work is complete.
 
 ### Changed
 
+- async.task_diagnostics and async.queue now follow the full safety rules.
+- The standard library modules async.dns_wire, async.join_report,
+  async.barrier, async.reduction, async.wait_group, collections.list_utils and
+  collections.vecdeque now follow the full safety rules.
 - `AsyncDnsQuery.release` and `AsyncDnsResolver.release` no longer consume
   the wrapper. A failed release keeps every owner so the caller can retry;
   after success the caller frees the empty wrapper. `OwnedAsyncIoJob.own`
@@ -888,6 +892,21 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `unwrap`, `expect` and `unwrapOr` on a nullable field with an owned
+  payload move the payload out of an owned receiver, consistently in
+  inference, the ownership check and the reference check; a `Copy` payload is
+  copied. `Some<T>(x)` is typed in local inference.
+- A generic extern function is declared when a concrete copy of its
+  template needs it, so the concrete async queue links.
+- Region values whose class declares `drop()` are destroyed in reverse
+  creation order again (newest first); they join the region's cleanup queue
+  when constructed.
+- A call that never returns (`abort`, `panic`, `exit`, or a function typed
+  `r: Never`) ends its branch, so `if x == null { abort(..) }` narrows `x`
+  afterwards, in the checker and in generated code.
+- `GpuError` no longer frees its fields twice: its release is a plain drop.
+  `GpuVulkanMemoryInfo.release` frees its memory types in declaration order
+  again, with the array intact while each one drops.
 - `Option` of a nullable payload (for example `Some<Bool?>`) no longer
   rejects its own `unwrap`, `expect` and `unwrapOr` as a move out of
   `this.value`; a returned nullable-header field is inferred as a borrowed
