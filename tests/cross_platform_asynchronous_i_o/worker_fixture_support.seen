@@ -34,11 +34,12 @@ class WorkerMockJob {
         workerAdd(this.started); workerWait(this.released, 1 as Int64)
         let pointer = this.bufferAddress as *UInt8; var count = this.progressValue
         if count > (16 as UInt64) { count = 16 as UInt64 }
-        var i = 0; while (i as UInt64) < count { pointer[i] = 73 as UInt8; i = i + 1 }
+        var i = 0; while (i as UInt64) < count { unsafe { pointer[i] = 73 as UInt8 }; i = i + 1 }
         this.outcome.progress = this.progressValue; this.outcome.status = this.statusValue
         this.outcome.nativeCode = this.progressValue as Int64; this.outcome.finished = true
         let advanced = context.advanceProgress(this.progressValue)
-        if advanced.isErr() { advanced.unwrapErr().free() }; advanced.releaseContainer(); return true
+        if advanced.isErr() { advanced.intoErr().free() } else { let ok = advanced.intoOk() }
+        return true
     }
     fun release() r: Bool { this.free(); return true }
 }
@@ -47,7 +48,7 @@ fun workerFixture(context: AsyncOperationContext) r: WorkerCompletionQueue<Worke
     let queue: WorkerCompletionQueue<WorkerMockJob> = ioMust(WorkerCompletionQueue<WorkerMockJob>.create(limits, 2, 262144 as UInt64, context))
     limits.free(); return queue
 }
-fun workerFixtureSubmit(borrow queue: WorkerCompletionQueue<WorkerMockJob>, context: AsyncOperationContext,
+fun workerFixtureSubmit(queue: WorkerCompletionQueue<WorkerMockJob>, context: AsyncOperationContext,
     started: UInt64, released: UInt64, progress: UInt64, status: Int32) r: IoRegistration {
     let registration: IoRegistration = ioMust(queue.reserve(ioFixtureRequest(context)))
     let prepared: WorkerIoSubmission = ioMust(queue.prepare(registration.token))
@@ -55,15 +56,18 @@ fun workerFixtureSubmit(borrow queue: WorkerCompletionQueue<WorkerMockJob>, cont
         started: started, released: released, progressValue: progress, statusValue: status}
     prepared.release(); ioMust(queue.submit(registration.token, ExecutorOwnedJob<WorkerMockJob>.own(job))); return registration
 }
-fun workerDrain(borrow queue: WorkerCompletionQueue<WorkerMockJob>, invalid: Bool) r: Void { unsafe {
+fun workerDrain(queue: WorkerCompletionQueue<WorkerMockJob>, invalid: Bool) r: Void { unsafe {
     let start = seen_time_monotonic_nanos(); ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     let deadline = start + (5000000000 as Int64); var now = start
     while queue.core.nativeActive != 0 {
         let result = queue.reap(2)
-        if result.isErr() { ioRequire(invalid and result.unwrapErr().operation == "io.worker.outcome.invalid"); result.unwrapErr().free() }
-        result.releaseContainer(); let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
+        if result.isErr() {
+            let error = result.intoErr()
+            ioRequire(invalid and error.operation == "io.worker.outcome.invalid"); error.free()
+        } else { let reaped = result.intoOk() }
+        let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
     }
 } }
-fun workerTake(borrow queue: WorkerCompletionQueue<WorkerMockJob>) r: IoCompletion {
-    let ready = queue.poll(); ioRequire(ready.isSome()); let completion = ready.unwrap(); ready.free(); return completion
+fun workerTake(queue: WorkerCompletionQueue<WorkerMockJob>) r: IoCompletion {
+    let ready = queue.poll(); ioRequire(ready.isSome()); return ready.intoSome()
 }
