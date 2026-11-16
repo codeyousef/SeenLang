@@ -1,0 +1,30 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: cannot move out of 'thing'
+// A borrowed getter on a local is not the payload's owner: storing it after
+// the Result is released would keep a payload the Result already freed.
+class Failure {
+    var message: String
+}
+
+class Thing {
+    var name: String
+}
+
+fun make(ok: Bool) r: Result<Thing, Failure> {
+    if ok { return Ok<Thing, Failure>(Thing{ name: "t" }) }
+    return Err<Thing, Failure>(Failure{ message: "bad" })
+}
+
+fun keep() r: Array<Thing> {
+    let kept = Array<Thing>()
+    let made = make(true)
+    let thing = made.unwrap()
+    made.releaseContainer()
+    kept.push(thing)
+    return kept
+}
+
+fun main() r: Int {
+    let kept = keep()
+    return kept.length() - 1
+}

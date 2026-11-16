@@ -101,6 +101,38 @@ fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  store i64 0, ptr " + slot + "\n  br label %" + done + "\n" + done + ":\n")
 }
 
+// The message of a consuming `expect(message)` lowered as intoSome
+// (typechecker/local_types consuming extraction), or "" for intoSome itself.
+var g_optionIntoSomeFailMessage: String = ""
+
+fun setOptionIntoSomeFailMessageImpl(messageReg: String) r: Void {
+    g_optionIntoSomeFailMessage = messageReg
+}
+
+fun optionIntoSomeFailMessageImpl() r: String {
+    return g_optionIntoSomeFailMessage
+}
+
+// The None edge of a consuming extraction: the established nullable trap,
+// or a panic with the caller's expect message.
+fun emitOptionIntoSomeFailImpl(output: StringBuilder, regBox: Array<Int>,
+    headerArgument: String) r: Void {
+    if g_optionIntoSomeFailMessage != "" {
+        let lengthReg = getNextRegFn(regBox)
+        output.append("  " + lengthReg + " = extractvalue %SeenString " +
+            g_optionIntoSomeFailMessage + ", 0\n")
+        let dataReg = getNextRegFn(regBox)
+        output.append("  " + dataReg + " = extractvalue %SeenString " +
+            g_optionIntoSomeFailMessage + ", 1\n")
+        output.append("  call void @__panic(i64 " + lengthReg + ", ptr " +
+            dataReg + ") noreturn\n  unreachable\n")
+        return
+    }
+    let invalid = getNextRegFn(regBox)
+    output.append("  " + invalid + " = call i64 @__seen_nullable_unwrap(ptr " +
+        headerArgument + ")\n  unreachable\n")
+}
+
 // The validated header owns its payload. Move the bits before clearing the
 // tag and release storage only: the caller now owns every transferred count.
 fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
@@ -113,9 +145,9 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
         let present = getNextRegFn(regBox)
         output.append("  " + present + " = icmp ne i64 " + receiverWord + ", 0\n")
         output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
-        let invalid = getNextRegFn(regBox)
         // The established None trap has no payload access on this edge.
-        output.append("  " + invalid + " = call i64 @__seen_nullable_unwrap(ptr null)\n  unreachable\n" + live + ":\n")
+        emitOptionIntoSomeFailImpl(output, regBox, "null")
+        output.append(live + ":\n")
         return receiverWord
     }
     let suffix = regBox[0].toString()
@@ -130,8 +162,8 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
     let present = getNextRegFn(regBox)
     output.append("  " + present + " = load i1, ptr " + header + "\n")
     output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
-    let invalid = getNextRegFn(regBox)
-    output.append("  " + invalid + " = call i64 @__seen_nullable_unwrap(ptr " + header + ")\n  unreachable\n" + live + ":\n")
+    emitOptionIntoSomeFailImpl(output, regBox, header)
+    output.append(live + ":\n")
     let slot = getNextRegFn(regBox)
     // The direct Bool constructor uses { i1, i1 }, whose payload starts
     // at byte one. All wider scalar/handle payloads start at byte eight.
@@ -190,8 +222,8 @@ fun emitSourceOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
     let present = getNextRegFn(regBox)
     output.append("  " + present + " = load i1, ptr " + header + "\n")
     output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
-    let invalid = getNextRegFn(regBox)
-    output.append("  " + invalid + " = call i64 @__seen_nullable_unwrap(ptr null)\n  unreachable\n" + live + ":\n")
+    emitOptionIntoSomeFailImpl(output, regBox, "null")
+    output.append(live + ":\n")
     let slot = getNextRegFn(regBox)
     output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + header + ", i32 0, i32 1\n")
     let inner = getNextRegFn(regBox)

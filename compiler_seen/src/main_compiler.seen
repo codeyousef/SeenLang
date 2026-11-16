@@ -235,7 +235,7 @@ import typechecker.convention_inference.{solveConventions,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
-import typechecker.local_types.{resolveLocalTypes}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
 import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
@@ -8694,19 +8694,43 @@ fun conventionModuleSummary(program: ProgramNode, modulePath: String,
     identity: String, registry: SemanticDeclarationRegistry,
     language: String, prepared: Bool) r: String {
     var written = ""
+    // The consuming-extraction rewrite is the one the checkers and code
+    // generation apply to modules that get every safety rule.
+    let consuming = safetyModuleGetsAllRules(modulePath)
     if prepared and (genericAggregateDemandsImpl().length() > 0 or
         genericFunctionItemDemandsImpl().length() > 0) {
-        let writtenTypes = resolveLocalTypes(program, identity, modulePath,
-            registry)
+        let writtenTypes = conventionModuleLocalTypes(program, identity,
+            modulePath, registry, consuming)
         written = conventionSummaryOfModule(program, identity, registry,
             writtenTypes)
         prepareGenericAggregateModuleForLowering(program, modulePath, language)
     }
-    let localTypes = resolveLocalTypes(program, identity, modulePath, registry)
+    let localTypes = conventionModuleLocalTypes(program, identity, modulePath,
+        registry, consuming)
     let summary = conventionSummaryOfModule(program, identity, registry,
         localTypes)
     if written == "" { return summary }
     return written + "\n" + summary
+}
+
+fun conventionModuleLocalTypes(program: ProgramNode, identity: String,
+    modulePath: String, registry: SemanticDeclarationRegistry,
+    consuming: Bool) r: LocalTypeTable {
+    if consuming {
+        return resolveLocalTypesWithConsumingExtractions(program, identity,
+            modulePath, registry)
+    }
+    return resolveLocalTypes(program, identity, modulePath, registry)
+}
+
+// Code generation applies the same consuming-extraction rewrite as the
+// checkers (typechecker/local_types.seen) to the module it lowers.
+fun prepareConsumingExtractionsForLowering(program: ProgramNode,
+    path: String) r: Void {
+    if not safetyModuleGetsAllRules(path) { return }
+    let _ = resolveLocalTypesWithConsumingExtractions(program,
+        lexicalSemanticModuleIdentity(path), path,
+        genericAggregateRegistryImpl())
 }
 
 fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
@@ -15814,6 +15838,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             // large-graph semantic gate runs in its isolated coordinator.
             installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
             prepareGenericAggregateModuleForLowering(frontend.program, path, language)
+            prepareConsumingExtractionsForLowering(frontend.program, path)
             let irWritten =
                 generator.generateSingleToFileWithInitializationIndex(
                     frontend.program, moduleIndex,
@@ -15896,6 +15921,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                     prepareCompilerModuleFunctionIdentity(resolvedInput, path)
                     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
                     prepareGenericAggregateModuleForLowering(frontend.program, path, language)
+                    prepareConsumingExtractionsForLowering(frontend.program, path)
                     let irWritten =
                         generator.generateSingleToFileWithInitializationIndex(
                             frontend.program, moduleIndex,
@@ -18378,6 +18404,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         prepareCompilerModuleFunctionIdentity(jitInput, path)
         installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
         prepareGenericAggregateModuleForLowering(frontend.program, path, language)
+        prepareConsumingExtractionsForLowering(frontend.program, path)
         if not generator.generateSingleToFileWithInitializationIndex(
             frontend.program, moduleIndex,
             jitGlobalInitializationRanks[moduleIndex], llFile) {

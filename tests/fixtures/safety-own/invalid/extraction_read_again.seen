@@ -1,0 +1,32 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: 'made' is read again at line 23, column 5
+// EXPECT-TEXT: 'made.intoErr()'
+// An extraction on a local that is read again later only borrows the
+// payload, so it cannot hand the payload to an owner.
+class Failure {
+    var message: String
+}
+
+class Thing {
+    var name: String
+}
+
+fun make(ok: Bool) r: Result<Thing, Failure> {
+    if ok { return Ok<Thing, Failure>(Thing{ name: "t" }) }
+    return Err<Thing, Failure>(Failure{ message: "bad" })
+}
+
+fun relay() r: Result<Thing, Failure> {
+    let made = make(false)
+    let failure = Err<Thing, Failure>(made.unwrapErr())
+    var count = 0
+    if made.isErr() { count = 1 }
+    if count == 0 { return Ok<Thing, Failure>(Thing{ name: "none" }) }
+    return failure
+}
+
+fun main() r: Int {
+    let result = relay()
+    if result.isErr() { return 0 }
+    return 1
+}
