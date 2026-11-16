@@ -900,6 +900,24 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A program function or class method with the same name as a standard
+  library function gets its own symbol instead of colliding at link time
+  (for example a user `round`).
+- Coroutine promises are initialised after `coro.begin`, with their immediate
+  alignment.
+- Standard library framework modules import `Option` explicitly; a missing
+  import no longer links through weak runtime fallbacks.
+- Native fallible operations (`tryInsert`, `tryPush`, `tryReserve`, …) and
+  `removeEntryAt` hand back owned results, fixing per-insert leaks.
+- The runtime's allocation-failure message is a static string, so releasing it
+  no longer decrements a refcount in read-only memory.
+- Freeing a class with subclasses goes through its descriptor's drop.
+- Concrete closed `Result<A, B>` uses get their own class, so their methods
+  link.
+- `toString` on a class named by its canonical identity calls its own method.
+- `seen translate` keeps names the source declares (a local named like a
+  builtin alias is not translated) and validates the language code before
+  pack completeness.
 - `unwrap`, `expect` and `unwrapOr` on a nullable field with an owned
   payload move the payload out of an owned receiver, consistently in
   inference, the ownership check and the reference check; a `Copy` payload is
