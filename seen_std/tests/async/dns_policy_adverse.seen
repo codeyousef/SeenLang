@@ -55,7 +55,7 @@ fun main() r: Int { unsafe {
     expectError(resolver.start("bad..name", 1, ctx), "async.invalid")
     let query = must(resolver.start("example.test", 1, ctx))
     expectError(resolver.start("example.test", 1, ctx), "async.limit")
-    expectError(resolver.release(), "async.unavailable")
+    expectError(resolver.close(), "async.unavailable")
     let notification = must(query.notificationLease())
     expectError(query.notificationLease(), "async.limit")
     expectError(query.close(), "async.unavailable"); notification.release()
@@ -84,19 +84,19 @@ fun main() r: Int { unsafe {
         response.addresses[0].ttl != (60 as UInt64) { abort("DNS loopback answer mismatch") }
     response.release(); answer.release(); packet.close(); packet.free()
     expectError(query.step(), "async.invalid"); expectError(query.notificationLease(), "async.invalid")
-    must(query.close()); must(query.close()); must(query.release()); query.free()
+    must(query.close()); must(query.close()); must(query.release())
     ctx.operation.cancellation = false
     let cancelledQuery = must(resolver.start("example.test", 1, ctx))
     cancelledQuery.context.operation.cancellation = true
     expectError(cancelledQuery.step(), "async.cancelled")
     if not cancelledQuery.finished { abort("cancelled DNS query retained live state") }
-    must(cancelledQuery.release()); cancelledQuery.free()
+    must(cancelledQuery.release())
     let expiredQuery = must(resolver.start("example.test", 1, ctx))
     expiredQuery.context.operation.monotonicDeadline = 0 as Int64
-    expectError(expiredQuery.step(), "async.timeout"); must(expiredQuery.release()); expiredQuery.free()
+    expectError(expiredQuery.step(), "async.timeout"); must(expiredQuery.release())
     let closed = must(resolver.start("example.test", 1, ctx)); must(closed.close())
     expectError(closed.step(), "async.invalid"); expectError(closed.notificationLease(), "async.invalid")
-    must(closed.release()); closed.free(); must(resolver.release()); resolver.free(); must(server.close()); server.free(); address.release()
+    must(closed.release()); resolver.release(); must(server.close()); server.free(); address.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_memory_used_bytes() != memory or seen_sync_live_atomics() != atomics {
         abort("DNS policy paths leaked allocations or leases")

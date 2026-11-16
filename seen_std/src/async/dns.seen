@@ -85,21 +85,26 @@ class AsyncDnsQuery {
         closed.releaseContainer(); this.closed = true
         return Ok<Bool, AsyncError>(true)
     }
-    // Retires resources without consuming this wrapper: a failure keeps
-    // every owner for a retry; after success the owner frees the empty wrapper.
+    // Ends the query whether or not closing its socket succeeds; an Err only
+    // reports the close failure. A borrowed readiness notification must be
+    // returned first: close() reports it and may be retried.
     fun release() r: Result<Bool, AsyncError> {
-        let closed = this.close()
-        if closed.isErr() { return closed }
-        closed.releaseContainer()
-        let released = this.notifications.close()
-        if released != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(released, "dns.release", 0 as UInt64))
+        if this.notifications.idleStatus() != (0 as Int32) {
+            abort("DNS query released while a readiness notification is borrowed")
         }
-        take(this.notifications).free()
-        take(this.quota).release()
-        take(this.question).release()
-        take(this.response).release()
-        executorReleaseSnapshot(take(this.context)); this.descriptor.free()
+        var closeFailed = false
+        let closed = this.descriptor.close()
+        if closed.isErr() { closed.intoErr().free(); closeFailed = true } else { closed.releaseContainer() }
+        if this.notifications.release() != (0 as Int32) {
+            abort("DNS query notification counter could not be retired")
+        }
+        this.quota.release()
+        this.question.release()
+        this.response.release()
+        executorReleaseSnapshot(this.context); this.descriptor.free(); this.free()
+        if closeFailed {
+            return Err<Bool, AsyncError>(executorFailure(3 as Int32, "dns.close", 0 as UInt64))
+        }
         return Ok<Bool, AsyncError>(true)
     }
 }
@@ -196,13 +201,21 @@ class AsyncDnsResolver {
         return Ok<AsyncDnsQuery, AsyncError>(query)
     } }
 
-    // Retires resources without consuming this wrapper; see AsyncDnsQuery.
-    fun release() r: Result<Bool, AsyncError> {
+    // Stops new queries. While a query still holds a quota lease this fails
+    // and leaves the resolver usable, so it may be retried.
+    fun close() r: Result<Bool, AsyncError> {
         let status = this.quota.close()
         if status != (0 as Int32) {
-            return Err<Bool, AsyncError>(executorFailure(status, "dns.release", 0 as UInt64))
+            return Err<Bool, AsyncError>(executorFailure(status, "dns.close", 0 as UInt64))
         }
-        take(this.quota).free()
-        take(this.server).release(); return Ok<Bool, AsyncError>(true)
+        return Ok<Bool, AsyncError>(true)
+    }
+
+    // Ends the resolver. Its queries must be released first; close() checks.
+    fun release() r: Void {
+        if this.quota.release() != (0 as Int32) {
+            abort("DNS resolver released with outstanding queries")
+        }
+        this.server.release(); this.free()
     }
 }
