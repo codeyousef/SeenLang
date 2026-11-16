@@ -1309,3 +1309,38 @@ fun moduleFunctionValueExpressionSignatureImpl(expression: ParserExpressionNode)
     }
     return signature + ") -> Int"
 }
+
+// A program class named like a runtime-backed collection (a user
+// `class HashMap`) would emit HashMap_insert, the runtime's own symbol. Its
+// methods take a module-owned prefix instead, in this module's IR text:
+// definitions and calls alike (the same rule as program free functions that
+// shadow stdlib names).
+fun moduleRuntimeNamedClassPrefixesImpl(ir: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 or g_moduleFunctionOwner == "" or
+        g_moduleFunctionOwner.startsWith("seen_std.") { return ir }
+    let runtimeNames = ["Vec", "Map", "HashMap", "BTreeMap", "StringHashMap", "LinkedList"]
+    var text = ir
+    var i = 0
+    while i < runtimeNames.length() {
+        let name = runtimeNames[i]
+        let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, name)
+        if index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Class" and
+            g_moduleFunctionBindingRegistry.modules[index] == g_moduleFunctionOwner {
+            let prefix = moduleFunctionNamespaceImpl("hosted/runtime-name/" +
+                g_moduleFunctionOwner)
+            text = text.replace("@" + name + "_", "@" + prefix + name + "_")
+        }
+        i = i + 1
+    }
+    runtimeNames.free()
+    return text
+}
+
+// The class `name` is declared by the current program (non-stdlib) module.
+fun moduleOwnRuntimeNamedClassImpl(name: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 or g_moduleFunctionOwner == "" or
+        g_moduleFunctionOwner.startsWith("seen_std.") { return false }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, name)
+    return index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Class" and
+        g_moduleFunctionBindingRegistry.modules[index] == g_moduleFunctionOwner
+}
