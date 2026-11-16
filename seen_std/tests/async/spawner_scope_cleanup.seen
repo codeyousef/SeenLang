@@ -3,7 +3,6 @@ import async.executor_core.{ExecutorLimits}
 import async.pools.{TypedWorkerPool}
 import async.pool_placement.{PoolPlacement}
 import async.processes.{ProcessSpawnJob, AsyncProcessSpawner}
-import async.io_lease.{AsyncIoLeaseCounter}
 
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_link_live_count() r: Int64
@@ -12,11 +11,16 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 extern "C" fun seen_sync_live_mutexes() r: UInt64
 extern "C" fun seen_sync_live_conditions() r: UInt64
 
+// The quota counter is Send (each job carries one to its worker), so it is
+// never a link target (L5). Its native counter is a live atomic: the scope
+// proves the counter exists while the spawner lives and is destroyed with it.
 fun scopedSpawner(pool: TypedWorkerPool<ProcessSpawnJob>, cleanupFirst: Bool)
-    r: Link<AsyncIoLeaseCounter> {
+    r: UInt64 { unsafe {
+    let atomicsBefore = seen_sync_live_atomics()
     let spawner = must(AsyncProcessSpawner.create(pool, 1, 1 as UInt64))
-    let observer = spawner.quota
-    if not observer.isAlive() { abort("spawner quota observer started stale") }
+    if spawner.quotaOwner == null or seen_sync_live_atomics() <= atomicsBefore {
+        abort("spawner quota counter was not created")
+    }
     if spawner.maxTransferBytes != (1 as UInt64) { abort("spawner configuration changed") }
     // An actual attachment prevents close, rather than merely retaining a
     // wrapper that appears live after its underlying core has disappeared.
@@ -32,8 +36,8 @@ fun scopedSpawner(pool: TypedWorkerPool<ProcessSpawnJob>, cleanupFirst: Bool)
     }
     // No release/free here: the canonical destructor must detach once and
     // destroy the quota owner before the caller can close the same pool.
-    return observer
-}
+    return atomicsBefore
+} }
 
 fun spawnerLifecycle(cleanupFirst: Bool) r: Void {
     let limits = ExecutorLimits{workers: 1, tasks: 4, queued: 4,
@@ -41,8 +45,12 @@ fun spawnerLifecycle(cleanupFirst: Bool) r: Void {
     let placement = PoolPlacement.inherited()
     let pool = must(TypedWorkerPool<ProcessSpawnJob>.create("blocking", limits, placement))
     placement.release(); limits.free()
-    let observer = scopedSpawner(pool, cleanupFirst)
-    if observer.isAlive() { abort("spawner destruction retained its quota target") }
+    let atomicsBefore = scopedSpawner(pool, cleanupFirst)
+    unsafe {
+        if seen_sync_live_atomics() != atomicsBefore {
+            abort("spawner destruction retained its quota counter")
+        }
+    }
     must(pool.close())
     must(pool.release()); pool.free()
 }

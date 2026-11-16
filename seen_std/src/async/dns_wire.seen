@@ -152,8 +152,8 @@ class DnsQuestion {
         return Ok<DnsQuestion, AsyncError>(DnsQuestion{wire: wire, name: ownedName, id: id, kind: kind})
     }
     fun release() r: Bool { unsafe {
-        let wire = take(this.wire)
-        wire.release()
+        // The question is consumed: release its wire field directly.
+        this.wire.release()
         seen_string_release_owned(this.name)
         this.free()
         return true
@@ -172,20 +172,19 @@ class DnsResponse {
     var addresses: Array<DnsAddress>
     var canonicalName: String
     fun release() r: Void { unsafe {
-        let addresses = take(this.addresses)
         // Preserve declaration order while taking each element's owner.
         var left = 0
-        var right = addresses.length() - 1
+        var right = this.addresses.length() - 1
         while left < right {
-            addresses.swap(left, right)
+            this.addresses.swap(left, right)
             left = left + 1
             right = right - 1
         }
-        while addresses.length() > 0 {
-            let address = addresses.pop()
+        while this.addresses.length() > 0 {
+            let address = this.addresses.pop()
             address.release()
         }
-        addresses.free(); seen_string_release_owned(this.canonicalName); this.free()
+        this.addresses.free(); seen_string_release_owned(this.canonicalName); this.free()
     } }
 }
 class DnsResourceRecord {
