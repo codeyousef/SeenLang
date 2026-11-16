@@ -1344,3 +1344,42 @@ fun moduleOwnRuntimeNamedClassImpl(name: String) r: Bool {
     return index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Class" and
         g_moduleFunctionBindingRegistry.modules[index] == g_moduleFunctionOwner
 }
+
+// The concrete class a closed spelling of a generic class with a user drop()
+// names (Handle<Int> -> its hosted specialization), or "". Glue and every
+// glue call site use it, so the specialized drop symbol is the one called;
+// the erased template's drop is never emitted for such a class.
+fun moduleUserDropSpecializationImpl(spelling: String, moduleName: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 or not spelling.contains("<") or
+        spelling.endsWith("?") { return "" }
+    // Cheap gate first: the spelled template must declare drop().
+    let spelledBase = spelling.substring(0, spelling.indexOf("<", 0))
+    var spelledIndex = g_moduleFunctionBindingRegistry.findCanonical(spelledBase)
+    if spelledIndex < 0 {
+        spelledIndex = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, spelledBase)
+    }
+    if spelledIndex < 0 or g_moduleFunctionBindingRegistry.kinds[spelledIndex] != "Class" { return "" }
+    let spelledDrop = g_moduleFunctionBindingRegistry.findCanonical(
+        g_moduleFunctionBindingRegistry.canonicalNames[spelledIndex] + ".drop")
+    if spelledDrop < 0 { return "" }
+    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        moduleName, spelling)
+    if closed == "" { return "" }
+    let open = closed.indexOf("<", 0)
+    if open <= 0 { return "" }
+    let template = closed.substring(0, open)
+    let registry = g_moduleFunctionBindingRegistry
+    let templateIndex = registry.findCanonical(template)
+    if templateIndex < 0 or registry.kinds[templateIndex] != "Class" { return "" }
+    let dropIndex = registry.findCanonical(template + ".drop")
+    if dropIndex < 0 or registry.kinds[dropIndex] != "Method" { return "" }
+    var i = 0
+    while i < registry.canonicalNames.length() {
+        if (registry.kinds[i] == "Class" or registry.kinds[i] == "Struct") and
+            registry.concreteTypeSourceIdentity(registry.canonicalNames[i]) == closed {
+            return registry.names[i]
+        }
+        i = i + 1
+    }
+    return ""
+}

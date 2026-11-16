@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
+import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
 // Work item D (FEL-3118), design section 3.2.
@@ -396,6 +396,11 @@ fun dropCanonicalType(typeName: String) r: String {
     if trimmed.startsWith("Optional<") {
         return "Option<" + trimmed.substring(9, trimmed.length())
     }
+    // A closed generic class with its own drop() is its concrete
+    // specialization: field, payload and region glue all call that class's
+    // drop, never the erased template's (which is not emitted).
+    let userDropConcrete = moduleUserDropSpecializationImpl(trimmed, g_moduleFunctionOwner)
+    if userDropConcrete != "" { return userDropConcrete }
     // Leaf metadata and callbacks describe the registered physical owner.
     // Resolve only an exact canonical declaration binding; stripping a leaf
     // name would confuse unrelated modules and bypass allocator exclusions.
