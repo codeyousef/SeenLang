@@ -22,13 +22,15 @@ class AsyncQueueState<T: Send> {
     var closed: Bool
 
     fun putLocked(value: T) r: Void {
-        let previous = replace(this.values[this.tail], Some<T>(value))
+        let tail = this.tail
+        let previous = replace(this.values[tail], Some<T>(value))
         previous.free()
         this.tail = (this.tail + 1) % this.capacity
         this.count += 1
     }
     fun takeLocked() r: T {
-        let slot = replace(this.values[this.head], None<T>())
+        let head = this.head
+        let slot = replace(this.values[head], None<T>())
         let value = slot.intoSome()
         this.head = (this.head + 1) % this.capacity
         this.count -= 1
@@ -42,18 +44,24 @@ class AsyncQueueState<T: Send> {
     // is not sufficient for arbitrary T and is not certified by this callback.
     @unsafe
     fun dispose() r: Void {
+        // The native slot is keyed by this allocation's address; read it while
+        // the queue is still whole.
+        let nativeAddress = this as Int
         let core = replace(this.core, None<ExecutorCoreLease>()).intoSome()
         if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("queue final cleanup lost its core") }
         this.closed = true
         if this.waiters != 0 { abort("last queue owner still has waiters") }
         core.notifyState(); core.endState()
         // Preserve physical slot cleanup order while extracting real owners.
-        this.values.reverse()
+        // Array has no reverse(); swap in place so pop returns slots in order.
+        var left = 0
+        var right = this.values.length() - 1
+        while left < right { this.values.swap(left, right); left = left + 1; right = right - 1 }
         while this.values.length() > 0 { this.values.pop().free() }
         this.values.free()
         asyncSyncDetach(core); core.release()
         this.core.free()
-        asyncSyncFinishCleanup(this as Int)
+        asyncSyncFinishCleanup(nativeAddress)
         this.free()
     }
 }

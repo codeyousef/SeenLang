@@ -21,10 +21,14 @@ fun workerRound(cancel: Bool) r: Void {
         else { ioRequire(completion.token == second.token and not secondSeen); secondSeen = true }
         let outcome = completion.outcome()
         if cancel and completion.token == second.token {
-            ioRequire(outcome.isErr() and outcome.unwrapErr().code == "async.cancelled" and outcome.unwrapErr().progress == (7 as UInt64))
-            outcome.unwrapErr().free()
-        } else { ioRequire(outcome.isOkay() and outcome.unwrap() == (7 as UInt64)) }
-        outcome.releaseContainer()
+            ioRequire(outcome.isErr())
+            let error = outcome.intoErr()
+            ioRequire(error.code == "async.cancelled" and error.progress == (7 as UInt64))
+            error.free()
+        } else {
+            ioRequire(outcome.isOkay())
+            ioRequire(outcome.intoOk() == (7 as UInt64))
+        }
         var firstByte = 0 as UInt8
         unsafe { firstByte = completion.request.resources.buffer.data[0] }
         ioRequire(firstByte == (73 as UInt8))
