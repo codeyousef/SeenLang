@@ -160,6 +160,7 @@ BOTH_MODES=(
     "cast-views|$ACCEPT/cast_views.seen|PASS: casts to class handles are views and let fields borrow"
     "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
     "dyn-return|$ACCEPT/dyn_return.seen|PASS: dyn Trait returns box their concrete class"
+    "closure-capture|$ACCEPT/closure_capture.seen|PASS: closures capture enclosing locals by reference"
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 for entry in "${BOTH_MODES[@]}"; do

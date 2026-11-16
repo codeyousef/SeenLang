@@ -1,0 +1,30 @@
+// Closures capture enclosing locals by reference: reads see the current
+// value, writes reach the enclosing local, and a capture-free closure and a
+// named function still pass as plain function values.
+class Counter { var hits: Int }
+fun apply(action: (Int) -> Int, value: Int) r: Int { return action(value) }
+fun twice(action: (Int) -> Int) r: Int { return action(1) + action(2) }
+fun plusTen(value: Int) r: Int { return value + 10 }
+
+fun main() r: Int {
+    var total = 0
+    let counter = Counter{hits: 0}
+    let offset = 100
+    let first = apply(|value| {
+        total = total + value
+        counter.hits = counter.hits + 1
+        value + offset
+    }, 5)
+    if first != 105 or total != 5 or counter.hits != 1 { abort("capture by reference lost a write") }
+    let second = twice(|value| {
+        total = total + value
+        counter.hits = counter.hits + 1
+        total
+    })
+    if total != 8 or second != 6 + 8 or counter.hits != 3 { abort("repeated captured calls diverged") }
+    if apply(|value| { value * 2 }, 21) != 42 { abort("capture-free closure changed") }
+    if apply(plusTen, 32) != 42 { abort("named function value changed") }
+    counter.free()
+    println("PASS: closures capture enclosing locals by reference")
+    return 0
+}

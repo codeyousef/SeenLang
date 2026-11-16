@@ -47,24 +47,53 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: String {
 
-    // This backend representation is a direct function pointer, with no
-    // captured environment. Reject only actual enclosing lexical bindings;
-    // global declarations/functions keep their normal independent authority.
+    // A closure that names enclosing locals captures them by reference: its
+    // environment record holds each captured local's storage address, and
+    // the closure function takes the record as a hidden first parameter.
+    // The value is the record address tagged with bit 0; indirect calls test
+    // the bit (emitIndirectTypedValueCallImpl). A capture-free closure stays
+    // a direct function pointer. The reference check proves the captured
+    // locals outlive every call (a capturing closure does not escape them).
+    // Globals and functions keep their normal independent authority.
     let captures = Array<String>()
     parserClosureCaptureNames(expr, captures)
     let outerCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let captureNames = Array<String>()
+    let captureSlots = Array<String>()
+    let captureTypes = Array<String>()
     var captureIndex = 0
     while captureIndex < captures.length() {
-        var outerIndex = 0
-        while outerIndex < outerCount {
-            if varNames[outerIndex] == captures[captureIndex] {
-                abort("error[E_FUNCTION_VALUE_ABI]: direct closure cannot capture an enclosing lexical binding")
+        var outerIndex = outerCount - 1
+        var found = -1
+        while outerIndex >= 0 and found < 0 {
+            if varNames[outerIndex] == captures[captureIndex] { found = outerIndex }
+            outerIndex = outerIndex - 1
+        }
+        if found >= 0 {
+            var already = false
+            var seenIndex = 0
+            while seenIndex < captureNames.length() {
+                if captureNames[seenIndex] == captures[captureIndex] { already = true }
+                seenIndex = seenIndex + 1
             }
-            outerIndex = outerIndex + 1
+            if not already {
+                if found >= varRegs.length() or not varRegs[found].startsWith("%") {
+                    abort("error[E_FUNCTION_VALUE_ABI]: captured binding '" + captures[captureIndex] +
+                        "' has no addressable storage")
+                }
+                captureNames.push(captures[captureIndex])
+                captureSlots.push(varRegs[found])
+                var captureType: String = ""
+                if found < varTypes.length() { captureType = varTypes[found] }
+                captureTypes.push(captureType)
+            }
         }
         captureIndex = captureIndex + 1
     }
     captures.free()
+    if captureNames.length() > 64 {
+        abort("error[E_FUNCTION_VALUE_ABI]: closure captures more than 64 bindings")
+    }
 
     let closureId = reserveFeatureClosureIdImpl()
     let closureName = moduleOwnedGeneratedFunctionSymbolImpl(
@@ -97,9 +126,10 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
     let returnLlvmType = mapTypeState(returnType)
     var paramList: String = ""
+    if captureNames.length() > 0 { paramList = "ptr %__seen_env" }
     var paramIdx = 0
     while paramIdx < expr.arguments.length() {
-        if paramIdx > 0 {
+        if paramIdx > 0 or captureNames.length() > 0 {
             paramList = paramList + ", "
         }
         let parameter = signature.arguments[paramIdx]
@@ -160,6 +190,40 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         setActiveVarCountWithGlobalStateImpl(cpCount)
         nestedState.activeVarCount = cpCount
         paramIdx = paramIdx + 1
+    }
+
+    // Captured locals bind to their enclosing storage, read from the
+    // environment record; a parameter of the same name shadows a capture.
+    var envRecordType: String = "{ ptr"
+    var envField = 0
+    while envField < captureNames.length() {
+        envRecordType = envRecordType + ", ptr"
+        envField = envField + 1
+    }
+    envRecordType = envRecordType + " }"
+    envField = 0
+    while envField < captureNames.length() {
+        var shadowed = false
+        var parameterIndex = 0
+        while parameterIndex < expr.arguments.length() {
+            if expr.arguments[parameterIndex].literalValue == captureNames[envField] { shadowed = true }
+            parameterIndex = parameterIndex + 1
+        }
+        if not shadowed {
+            let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
+            let envFieldIndex = envField + 1
+            entryOutput.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+                ", ptr %__seen_env, i32 0, i32 " + envFieldIndex.toString() + "\n")
+            let slot = getNextRegFn(getFeatureRegBoxImpl())
+            entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
+            let captureCount = storeActiveVariableBindingImpl(nestedState.varNames,
+                nestedState.varRegs, nestedState.varTypes,
+                getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
+                captureNames[envField], slot, captureTypes[envField])
+            setActiveVarCountWithGlobalStateImpl(captureCount)
+            nestedState.activeVarCount = captureCount
+        }
+        envField = envField + 1
     }
 
     dropBindCurrentModuleState()
@@ -224,7 +288,30 @@ fun generateClosureState(ctx: CodegenLoweringContext,
 
     // Structural function values map to LLVM ptr. Integer interop, when
     // explicitly requested by a caller, uses the common coercion boundary.
-    return "@" + quoteIdentIfNeededImpl(closureName)
+    if captureNames.length() == 0 {
+        return "@" + quoteIdentIfNeededImpl(closureName)
+    }
+    // The environment lives in the enclosing frame, beside the captured
+    // locals it points to.
+    let record = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + record + " = alloca " + envRecordType + ", align 8\n")
+    output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
+    var recordField = 0
+    while recordField < captureNames.length() {
+        let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
+        let recordFieldIndex = recordField + 1
+        output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+            ", ptr " + record + ", i32 0, i32 " + recordFieldIndex.toString() + "\n")
+        output.append("  store ptr " + captureSlots[recordField] + ", ptr " + fieldAddress + "\n")
+        recordField = recordField + 1
+    }
+    let recordWord = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + recordWord + " = ptrtoint ptr " + record + " to i64\n")
+    let taggedWord = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
+    let closureValue = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
+    return closureValue
 }
 
 fun generateUiCallbackState(ctx: CodegenLoweringContext,
