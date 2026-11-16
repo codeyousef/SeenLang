@@ -883,6 +883,9 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Joining an executor task now returns the join handle's binding. Before,
+  a later task whose handle reused a freed handle's address failed with
+  `async.invalid op=executor.join.bind`, and each join kept a strong count.
 - The DNS question and response release methods consume their receiver and
   release their fields directly.
 - A generic instantiation such as `Option<X>` now proves `Send`/`Share` using
