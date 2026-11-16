@@ -22,13 +22,15 @@ class AsyncQueueState<T: Send> {
     var closed: Bool
 
     fun putLocked(value: T) r: Void {
-        let previous = replace(this.values[this.tail], Some<T>(value))
+        let tail = this.tail
+        let previous = replace(this.values[tail], Some<T>(value))
         previous.free()
         this.tail = (this.tail + 1) % this.capacity
         this.count += 1
     }
     fun takeLocked() r: T {
-        let slot = replace(this.values[this.head], None<T>())
+        let head = this.head
+        let slot = replace(this.values[head], None<T>())
         let value = slot.intoSome()
         this.head = (this.head + 1) % this.capacity
         this.count -= 1
@@ -42,6 +44,9 @@ class AsyncQueueState<T: Send> {
     // is not sufficient for arbitrary T and is not certified by this callback.
     @unsafe
     fun dispose() r: Void {
+        // The native slot is keyed by this allocation's address; read it while
+        // the queue is still whole.
+        let nativeAddress = this as Int
         let core = replace(this.core, None<ExecutorCoreLease>()).intoSome()
         if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("queue final cleanup lost its core") }
         this.closed = true
@@ -53,7 +58,7 @@ class AsyncQueueState<T: Send> {
         this.values.free()
         asyncSyncDetach(core); core.release()
         this.core.free()
-        asyncSyncFinishCleanup(this as Int)
+        asyncSyncFinishCleanup(nativeAddress)
         this.free()
     }
 }
