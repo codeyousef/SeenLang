@@ -91,7 +91,7 @@ class WindowsIocpQueue {
         let opened = iocpOpenHandle(path, options, operation)
         if opened.isErr() {
             let failure: IocpOpenFailure = opened.intoErr()
-            let error = failure.error; this.lastNativeResult = failure.nativeResult; failure.free()
+            let error = failure.takeError(); this.lastNativeResult = failure.nativeResult; failure.free()
             return this.rejectBuffer(buffer, operation, offset, bytes, context, error)
         }
         let descriptor: OwnedHandle = opened.intoOk()
@@ -186,7 +186,8 @@ class WindowsIocpQueue {
     fun release() r: Result<Bool, AsyncError> {
         let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
         let released = this.core.release(); released.releaseContainer()
-        if this.pendingCancellation.isSome() { this.pendingCancellation.unwrap().free() }; this.pendingCancellation.free()
+        let pending = replace(this.pendingCancellation, None<IoRegistration>())
+        if pending.isSome() { pending.intoSome().free() } else { pending.free() }
         this.records.free(); this.port.free(); this.free(); return Ok<Bool, AsyncError>(true)
     }
 }
