@@ -1,4 +1,5 @@
-import io.completion_types.{IoQueueLimits, IoRegistration}
+import io.completion_types.{IoQueueLimits, IoRegistration, IoRequest}
+import core.option.{Option, Some, None}
 import io.worker_queue.{WorkerCompletionQueue}
 import io.worker_completion.{WorkerIoSubmission}
 import async.executor_core.{executorReleaseContext, executorCopyContext, executorReleaseSnapshot}
@@ -23,7 +24,10 @@ fun workerRound(cancel: Bool) r: Void {
             ioRequire(outcome.isErr() and outcome.unwrapErr().code == "async.cancelled" and outcome.unwrapErr().progress == (7 as UInt64))
             outcome.unwrapErr().free()
         } else { ioRequire(outcome.isOkay() and outcome.unwrap() == (7 as UInt64)) }
-        outcome.releaseContainer(); ioRequire(completion.request.resources.buffer.data[0] == (73 as UInt8))
+        outcome.releaseContainer()
+        var firstByte = 0 as UInt8
+        unsafe { firstByte = completion.request.resources.buffer.data[0] }
+        ioRequire(firstByte == (73 as UInt8))
         ioMust(completion.release()); delivered = delivered + 1
     }
     ioRequire(firstSeen and secondSeen); first.free(); second.free(); ioMust(queue.close()); ioMust(queue.close()); ioMust(queue.release())
@@ -51,7 +55,12 @@ fun main() r: Int { unsafe {
     println("PASS: IO-002D preparing borrow survives shutdown until explicit rejection")
     let timedContext = ioContext(); let timedQueue = workerFixture(timedContext)
     let timed: IoRegistration = ioMust(timedQueue.reserve(ioFixtureRequest(timedContext)))
-    timedQueue.core.entries[timedQueue.core.slot(timed.token)].unwrap().context.operation.monotonicDeadline = 0 as Int64
+    // Expire the queued request in place: move it out of its slot, change its
+    // owned context snapshot, and put it back.
+    let timedSlot = timedQueue.core.slot(timed.token)
+    let queued = replace(timedQueue.core.entries[timedSlot], None<IoRequest>()).intoSome()
+    queued.context.operation.monotonicDeadline = 0 as Int64
+    let vacant = replace(timedQueue.core.entries[timedSlot], Some<IoRequest>(queued)); vacant.free()
     ioRequire(ioErrorIs(timedQueue.prepare(timed.token), "async.timeout"))
     let expired = workerTake(timedQueue); ioRequire(ioErrorIs(expired.outcome(), "async.timeout")); ioMust(expired.release()); timed.free()
     ioMust(timedQueue.release()); executorReleaseContext(timedContext)
