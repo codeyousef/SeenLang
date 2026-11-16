@@ -83,15 +83,7 @@ class MacPositionalQueue {
         let job = MacPositionalJob{descriptor: submission.view.descriptor, bufferAddress: submission.view.buffer as UInt64,
             bytes: submission.view.bytes, offset: submission.view.fileOffset, write: write, outcome: submission.outcome}
         submission.release()
-        let bound = ExecutorOwnedJob<MacPositionalJob>.bind(job, job)
-        if bound.isErr() {
-            let failure = bound.intoErr()
-            let rejected = failure.takeTask()
-            let error = failure.takeError()
-            failure.releaseEmpty(); rejected.release()
-            return Err<Bool, AsyncError>(error)
-        }
-        let owner = bound.intoOk(); return this.worker.submit(token, owner)
+        return this.worker.submit(token, ExecutorOwnedJob<MacPositionalJob>.own(job))
     }
     fun deviceRemoved(nativeResult: Int64) r: UInt64 { return this.worker.deviceRemoved(nativeResult) }
     fun cancel(token: UInt64) r: Result<Bool, AsyncError> { return this.worker.cancel(token) }

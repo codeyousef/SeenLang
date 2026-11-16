@@ -36,6 +36,10 @@ IMPORTED_CAPABILITY_MISSING_SRC="$ROOT_DIR/tests/fixtures/current_limitations/ca
 IMPORTED_CAPABILITY_ALIAS_SRC="$ROOT_DIR/tests/fixtures/current_limitations/capability_imported_effect_alias_entry.seen"
 IMPORTED_CAPABILITY_OK_SRC="$ROOT_DIR/tests/fixtures/current_limitations/capability_imported_effect_ok_entry.seen"
 SEND_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_annotation_invalid_field.seen"
+SEND_CONDITIONAL_OK_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_ok.seen"
+SEND_CONDITIONAL_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_invalid.seen"
+SEND_CONDITIONAL_POINTER_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_conditional_generic_pointer_invalid.seen"
+SEND_FUNCTION_BOUND_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_function_bound_invalid.seen"
 SHARE_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/share_annotation_invalid_field.seen"
 SEND_IMPORTED_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/send_annotation_imported_invalid_entry.seen"
 SHARE_IMPORTED_INVALID_SRC="$ROOT_DIR/tests/fixtures/current_limitations/share_annotation_imported_invalid_entry.seen"
@@ -2111,6 +2115,17 @@ run_check_failure_case "imported effect(FileToken) propagates to caller" "$IMPOR
 run_check_failure_case "aliased imported effect(FileToken) propagates to caller" "$IMPORTED_CAPABILITY_ALIAS_SRC" "$TMP_ROOT/imported_capability_alias.log" 'Calling imported function that requires capability token|requires @using\(FileToken\)'
 run_check_success_case "imported effect(FileToken) stays allowed with caller capability" "$IMPORTED_CAPABILITY_OK_SRC" "$TMP_ROOT/imported_capability_ok.log"
 run_check_failure_case "@send rejects non-send field" "$SEND_INVALID_SRC" "$TMP_ROOT/send_invalid.log" 'E_PROPERTY_FIELD'
+run_success_case "@send generic class is Send for a Send instantiation" "$SEND_CONDITIONAL_OK_SRC" "$TMP_ROOT/send_conditional_ok" "$TMP_ROOT/send_conditional_ok.log"
+run_check_failure_case "@send generic class rejects a non-Send instantiation" "$SEND_CONDITIONAL_INVALID_SRC" "$TMP_ROOT/send_conditional_invalid.log" 'E_TYPE_BOUND'
+run_check_failure_case "@send generic class still rejects a raw pointer field" "$SEND_CONDITIONAL_POINTER_SRC" "$TMP_ROOT/send_conditional_pointer.log" 'E_PROPERTY_FIELD'
+# Call-site type-argument bounds are a 0.23 local-type rule; the old-style
+# test switch keeps the previous checks, so run this case without it.
+SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED="${SEEN_INTERNAL_UNMIGRATED_TESTS-}"
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
+run_check_failure_case "generic function Send bound rejects a non-Send argument" "$SEND_FUNCTION_BOUND_SRC" "$TMP_ROOT/send_function_bound.log" 'E_TYPE_BOUND'
+if [ -n "$SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED" ]; then
+    export SEEN_INTERNAL_UNMIGRATED_TESTS="$SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED"
+fi
 run_check_failure_case "@share rejects non-Share field" "$SHARE_INVALID_SRC" "$TMP_ROOT/share_invalid.log" 'E_PROPERTY_FIELD'
 run_check_failure_case "@send rejects imported non-send field" "$SEND_IMPORTED_INVALID_SRC" "$TMP_ROOT/send_imported_invalid.log" 'E_PROPERTY_FIELD'
 run_check_failure_case "@share rejects imported non-Share field" "$SHARE_IMPORTED_INVALID_SRC" "$TMP_ROOT/share_imported_invalid.log" 'E_PROPERTY_FIELD'

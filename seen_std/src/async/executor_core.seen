@@ -841,6 +841,14 @@ class SpawnFailure<T> {
 class ExecutorOwnedJob<T: Send + ExecutorJob> {
     var value: Option<T>
 
+    /// Wrap a job the caller owns. T is closed, so run and release dispatch
+    /// through T's own methods; no separate witness box is needed. Passing
+    /// the same value as both job and witness (bind(job, job)) would alias
+    /// one owner as two arguments, which the 0.23 rules reject.
+    static fun own(value: T) r: ExecutorOwnedJob<T> {
+        return ExecutorOwnedJob<T>{value: Some<T>(value)}
+    }
+
     static fun bind(value: T, dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, SpawnFailure<T>> {
         let matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
         unsafe { releaseTraitDispatchBox(dispatch as UInt64) }

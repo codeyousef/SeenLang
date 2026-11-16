@@ -4024,7 +4024,11 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
                     statement.variableName + "' in this scope", file,
                     statement.line, statement.column)
             }
-            if statement.variableName != "_" {
+            // `var x = place` binds a rebindable borrow of the place (design
+            // O5 refined, ownership_checker ownLetStatement); only `let` (and
+            // a discard) hands a move-only owner over.
+            if statement.variableName != "_" and statement.kind != "Var" and
+                statement.kind != "UiState" {
                 semanticConsumeSimpleMove(result, statement.initializer,
                     bindings)
             }
@@ -4600,6 +4604,14 @@ fun semanticValidateDeclaredLifecycleProperty(result: LexicalSemanticResult,
             propertyName + ": linked objects and links are confined to " +
             "one thread",
             file, line, column)
+        return
+    }
+    // A compiler-made concrete class of a declared generic class is
+    // Send/Share exactly when its fields are (conditional, per
+    // instantiation). Its template's request was validated, and its own
+    // property is derived for every use; it is never a separate request.
+    if (propertyName == "Send" or propertyName == "Share") and
+        result.registry.concreteTypeSourceIdentity(ownerCanonical) != "" {
         return
     }
     let state = result.registry.lifecyclePropertyState(ownerCanonical,
