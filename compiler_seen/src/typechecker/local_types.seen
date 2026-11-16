@@ -40,7 +40,7 @@ import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind, ownershipImplicitMethodCaptures}
-import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionForParameter, auditedPayloadQueryContract, nativeMapMethodContract}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument, functionNativeSnapshotParameters}
 
@@ -3751,6 +3751,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
 
     let kind = expression.kind
     let env = resolver.env
+    let projectionBase = g_localProjectionBase
+    g_localProjectionBase = 0
     if not resolver.replaying and (kind == "VarExpr" or kind == "Variable") {
         var name = expression.variableName
         if name == "" { name = expression.literalValue }
@@ -3762,7 +3764,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         }
     }
     if g_localConsumingExtractions == 1 and not resolver.replaying and
-        kind == "MethodCall" {
+        kind == "MethodCall" and projectionBase == 0 {
         localRewriteConsumingExtraction(resolver, expression, line, column)
     }
     if kind == "None" or kind == "" or kind == "Literal" or
@@ -3883,7 +3885,12 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             kind == "Elvis" or kind == "NullCoalesce" {
             expected = resolver.expectedType
         }
+        if i == 0 and (kind == "MemberAccess" or kind == "MethodCall" or
+            kind == "IndexAccess" or kind == "SafeNavigation") {
+            g_localProjectionBase = 1
+        }
         localWalkExpected(resolver, expression.operands[i], expected, line, column)
+        g_localProjectionBase = 0
         i = i + 1
     }
     if kind == "StringInterpolation" { return }
@@ -4293,6 +4300,10 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
 // the module it parsed, so all of them see the same rewritten callee.
 
 var g_localConsumingExtractions: Int = 0
+// Set while the walker visits the receiver of a field, method or index
+// projection (`r.unwrap().name`): such an extraction only reads through the
+// payload, so it keeps the borrowed getter and the wrapper stays intact.
+var g_localProjectionBase: Int = 0
 // Last-use extraction sites of the function being walked: keys
 // "line|column|name|method" of the enclosing statement, with the local's
 // declaration "line|column|name" at the same index.
@@ -4302,9 +4313,11 @@ var g_localLastUseDecls: Array<String> = Array<String>()
 // returns a borrowed result: such a local never owns its wrapper.
 var g_localBorrowedInitKeys: Array<String> = Array<String>()
 // Names read by an initializer or assignment of the function being walked,
-// as "line|column|name" of that statement: a value bound from a local may
+// with the position of that statement: a value bound from a local may
 // borrow it, so the local cannot be consumed while such a binding lives.
-var g_localAliasReads: Array<String> = Array<String>()
+var g_localAliasNames: Array<String> = Array<String>()
+var g_localAliasLines: Array<Int> = Array<Int>()
+var g_localAliasColumns: Array<Int> = Array<Int>()
 // Extraction sites of the module kept as borrowed getters because the
 // local is read again: key "owner|line|column|name|method", text names
 // the later use. Diagnostics read it to suggest the consuming form.
@@ -4342,11 +4355,19 @@ fun localConsumingExtractionName(receiverIdentity: String, method: String)
     return ""
 }
 
-// A call result the caller owns: not declared or inferred `borrow`/`ref`.
+// A call result the caller owns: a resolved declaration whose result is not
+// declared or inferred `borrow`/`ref`, and not a payload query or native map
+// lookup, whose wrapper owns only a header around a borrowed payload view.
+// An unresolved callee is not known to give an owner.
 fun localCallResultIsOwned(env: LocalTypeEnv, call: ParserExpressionNode)
     r: Bool {
     if call.kind != "Call" and call.kind != "MethodCall" { return false }
-    return not localCallableReturnsBorrow(env, localCalleeIndex(env, call))
+    let index = localCalleeIndex(env, call)
+    if index < 0 { return false }
+    let canonical = env.registry.canonicalNames[index]
+    if auditedPayloadQueryContract(canonical) or
+        nativeMapMethodContract(canonical) != "" { return false }
+    return not localCallableReturnsBorrow(env, index)
 }
 
 fun localStringListHas(values: Array<String>, value: String) r: Bool {
@@ -4362,7 +4383,9 @@ fun localResetLastUses() r: Void {
     while g_localLastUseKeys.length() > 0 { g_localLastUseKeys.pop() }
     while g_localLastUseDecls.length() > 0 { g_localLastUseDecls.pop() }
     while g_localBorrowedInitKeys.length() > 0 { g_localBorrowedInitKeys.pop() }
-    while g_localAliasReads.length() > 0 { g_localAliasReads.pop() }
+    while g_localAliasNames.length() > 0 { g_localAliasNames.pop() }
+    while g_localAliasLines.length() > 0 { g_localAliasLines.pop() }
+    while g_localAliasColumns.length() > 0 { g_localAliasColumns.pop() }
 }
 
 fun localResetLaterUses() r: Void {
@@ -4474,7 +4497,7 @@ fun localStatementMentions(statement: StatementNode, name: String) r: Int {
 // deferred block, bound by a pattern or loop, assigned after declaration,
 // declared more than once, or bound by `ref`.
 fun localCollectExcludedInExpression(expression: ParserExpressionNode,
-    excluded: Array<String>, position: String) r: Void {
+    excluded: Array<String>, line: Int, column: Int) r: Void {
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return }
     if kind == "Closure" or getUiSlotCount(expression) > 0 {
@@ -4486,7 +4509,7 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
     }
     if kind == "Assignment" or kind == "MemberAssignment" or
         kind == "IndexAssignment" {
-        localRecordAliasReads(expression, position)
+        localRecordAliasReads(expression, line, column)
     }
     if kind == "Unary" and expression.operator == "&" {
         localCollectMentionedNames(expression, excluded)
@@ -4504,13 +4527,13 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
     var i = 0
     while i < expression.operands.length() {
         localCollectExcludedInExpression(expression.operands[i], excluded,
-            position)
+            line, column)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
         localCollectExcludedInExpression(expression.arguments[i], excluded,
-            position)
+            line, column)
         i = i + 1
     }
 }
@@ -4524,28 +4547,29 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
         if kind == "Defer" or kind == "Errdefer" or kind.startsWith("Ui") {
             localCollectStatementNames(statement, excluded)
         } else {
-            let position = statement.line.toString() + "|" +
-                statement.column.toString()
+            let line = statement.line
+            let column = statement.column
             if kind == "Let" or kind == "Var" {
                 if localStringListHas(declared, statement.variableName) or
                     statement.bindingKind != "" {
                     excluded.push(statement.variableName)
                 }
                 declared.push(statement.variableName)
-                localRecordAliasReads(statement.initializer, position)
+                localRecordAliasReads(statement.initializer, statement.line,
+                    statement.column)
             } else if statement.variableName != "" {
                 excluded.push(statement.variableName)
             }
             localCollectExcludedInExpression(statement.initializer, excluded,
-                position)
+                line, column)
             localCollectExcludedInExpression(statement.returnValue, excluded,
-                position)
+                line, column)
             localCollectExcludedInExpression(statement.expression, excluded,
-                position)
+                line, column)
             localCollectExcludedInExpression(statement.condition, excluded,
-                position)
+                line, column)
             localCollectExcludedInExpression(statement.loopCondition, excluded,
-                position)
+                line, column)
             localCollectExcludedInBlock(statement.thenBranch, excluded, declared)
             localCollectExcludedInBlock(statement.elseBranch, excluded, declared)
             localCollectExcludedInBlock(statement.loopBody, excluded, declared)
@@ -4555,28 +4579,34 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
 }
 
 fun localRecordAliasReads(expression: ParserExpressionNode,
-    position: String) r: Void {
+    line: Int, column: Int) r: Void {
     let names = Array<String>()
     localCollectMentionedNames(expression, names)
     var i = 0
     while i < names.length() {
-        g_localAliasReads.push(position + "|" + names[i])
+        g_localAliasNames.push(names[i])
+        g_localAliasLines.push(line)
+        g_localAliasColumns.push(column)
         i = i + 1
     }
 }
 
-// True when a binding other than the one at `site` (the extraction's own
-// statement) or `declaration` (the local's) reads `name`: that binding may
-// hold a borrow of the local, so the local is not consumed implicitly.
-fun localAliasReadElsewhere(name: String, site: String,
-    declaration: String) r: Bool {
-    let suffix = "|" + name
+// True when a binding before the extraction's statement (at line, column),
+// other than the local's own declaration, reads `name`: that binding may
+// still hold a borrow of the local, so the local is not consumed
+// implicitly. A binding after the extraction cannot hold one yet, and a
+// loop-carried local never consumes.
+fun localAliasReadElsewhere(name: String, line: Int, column: Int,
+    declarationLine: Int, declarationColumn: Int) r: Bool {
     var i = 0
-    while i < g_localAliasReads.length() {
-        let row = g_localAliasReads[i]
-        if row.endsWith(suffix) {
-            let position = row.substring(0, row.length() - suffix.length())
-            if position != site and position != declaration { return true }
+    while i < g_localAliasNames.length() {
+        let readLine = g_localAliasLines[i]
+        let readColumn = g_localAliasColumns[i]
+        if g_localAliasNames[i] == name and
+            not (readLine == declarationLine and
+                readColumn == declarationColumn) and
+            (readLine < line or (readLine == line and readColumn < column)) {
+            return true
         }
         i = i + 1
     }
@@ -4727,8 +4757,8 @@ fun localLastUseVisitStatement(body: BlockNode, statement: StatementNode,
             let site = position + "|" + name + "|" + methods[c]
             // Another binding may still borrow it: keep the getter.
             let aliased = after == "" and localAliasReadElsewhere(name,
-                position, declaration[0].toString() + "|" +
-                    declaration[1].toString())
+                statement.line, statement.column, declaration[0],
+                declaration[1])
             if after == "" and not aliased {
                 g_localLastUseKeys.push(site)
                 g_localLastUseDecls.push(declaration[0].toString() + "|" +
