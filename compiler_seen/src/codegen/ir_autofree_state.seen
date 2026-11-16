@@ -1563,6 +1563,14 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             if dropGenericBase(fallibleType) == "Result" or
                 fallibleType.contains("core.result::Result<") { return true }
         }
+        // A native map's keys()/values() hand back a fresh snapshot Array
+        // (mapSnapshotArrayImpl) whose elements were copied or retained for
+        // it; left unowned, every snapshot leaked its buffer.
+        if (collectionBase == "HashMap" or collectionBase == "Map" or
+            collectionBase == "BTreeMap") and
+            (methodName == "keys" or methodName == "values") {
+            return dropGenericBase(inferLoweredExpressionType(ctx, expr)) == "Array"
+        }
         if not builtinMethodYieldsOwner(methodName) { return false }
         let resultType = inferLoweredExpressionType(ctx, expr)
         let typeArgs = dropGenericArgumentsState(receiverType)

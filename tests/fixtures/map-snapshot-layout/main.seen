@@ -22,11 +22,32 @@ fun stringSnapshots() r: Void {
     map.free()
     if keys[0] != "key-17" or values[0] != "value-29" { abort("snapshot String lifetime") }
 }
+// A snapshot indexed as a temporary reads its element by value, also when
+// the map's value type is a generic Copy parameter of the reading function.
+fun firstValue<K, V: Copy>(map: Map<K, V>) r: V {
+    return map.values()[0]
+}
+fun firstKey<K: Copy, V>(map: Map<K, V>) r: K {
+    return map.keys()[0]
+}
+fun temporarySnapshots() r: Void {
+    let map = Map<String,Int>()
+    map.put("only", 17)
+    let direct = map.values()[0]
+    let generic = firstValue(map)
+    let maps = Array<Map<String,Int>>()
+    maps.push(map)
+    let nested = firstValue(maps[0])
+    if direct != 17 or generic != 17 or nested != 17 { abort("snapshot temporary value read as an address") }
+    let ints = Map<Int,Int>()
+    ints.put(41, 1)
+    if ints.keys()[0] != 41 or firstKey(ints) != 41 { abort("snapshot temporary key read as an address") }
+}
 fun main() r: Int {
-    scalarSnapshots(); stringSnapshots()
+    scalarSnapshots(); stringSnapshots(); temporarySnapshots()
     let baseline = usedBytes()
     var i = 0
-    while i < 50 { scalarSnapshots(); stringSnapshots(); i = i + 1 }
+    while i < 50 { scalarSnapshots(); stringSnapshots(); temporarySnapshots(); i = i + 1 }
     if usedBytes() != baseline { abort("snapshot allocation imbalance") }
     println("PASS: native map snapshots preserve element layout and ownership")
     return 0
