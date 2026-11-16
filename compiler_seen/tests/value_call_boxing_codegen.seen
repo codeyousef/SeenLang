@@ -352,10 +352,19 @@ fun main() r: Int {
     requireCallBoxing(aggregatePromise.toString().contains("alloca %Packet\n") and
         aggregatePromise.toString().contains("store %Packet zeroinitializer"),
         "inline promise must preserve its actual aggregate type and natural alignment")
+    // coro.promise takes the promise's ABI alignment as an immediate (LLVM
+    // 23 CoroEarly rejects a constant expression), read from its layout.
+    getGlobalStructNamesImpl().push("Packet")
+    getGlobalStructLayoutsImpl().push("{ i64, i64, i64 }")
+    getGlobalStructFieldTypesImpl().push("Int|Int|Int")
+    getGlobalStructSizesImpl().push(24)
+    getGlobalStructMethodNamesImpl().push("")
+    getGlobalStructMethodRetTypesImpl().push("")
+    getGlobalStructFieldNamesImpl().push("a,b,c")
     let awaited = StringBuilder.new()
     emitAwaitResultValueImpl(awaited, registers, "%handle", "%Packet")
     let awaitedText = awaited.toString()
-    requireCallBoxing(awaitedText.contains("getelementptr ({ i8, %Packet }") and
+    requireCallBoxing(awaitedText.contains("@llvm.coro.promise(ptr %handle, i32 8, i1 false)") and
         awaitedText.indexOf("store %Packet zeroinitializer") <
         awaitedText.indexOf("@llvm.coro.destroy"),
         "await must transfer and clear actual typed promise before frame destruction")

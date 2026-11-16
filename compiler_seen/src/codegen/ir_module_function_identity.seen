@@ -139,8 +139,7 @@ fun moduleOwnedGeneratedFunctionSymbolImpl(name: String) r: String {
 }
 
 fun declaredModuleFreeFunctionSymbolImpl(fn: FunctionNode) r: String {
-    if g_moduleFunctionNamespace == "" or
-        moduleFunctionKeepsNativeAbiImpl(fn) { return fn.name }
+    if moduleFunctionKeepsNativeAbiImpl(fn) { return fn.name }
     let canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
         fn.name)
     var i = 0
@@ -179,7 +178,13 @@ fun prepareModuleFunctionIdentityImpl(ownerModule: String,
 fun registerModuleFreeFunctionNativeSymbolImpl(sourceName: String,
     nativeName: String) r: Void {
 
-    if g_moduleFunctionNamespace == "" or sourceName == nativeName { return }
+    if g_moduleFunctionNamespace == "" { return }
+    recordModuleFreeFunctionNativeSymbolImpl(sourceName, nativeName)
+}
+
+fun recordModuleFreeFunctionNativeSymbolImpl(sourceName: String,
+    nativeName: String) r: Void {
+    if sourceName == nativeName { return }
     let canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
         sourceName)
     var i = 0
@@ -225,10 +230,42 @@ fun moduleCanonicalOwnershipOperationImpl(callee: String) r: String {
 }
 
 fun registerModuleFreeFunctionDeclarationImpl(fn: FunctionNode) r: Void {
-    if not moduleFunctionKeepsNativeAbiImpl(fn) {
+    if moduleFunctionKeepsNativeAbiImpl(fn) { return }
+    if g_moduleFunctionNamespace != "" {
         registerModuleFreeFunctionNativeSymbolImpl(fn.name,
             moduleOwnedGeneratedFunctionSymbolImpl(fn.name))
+    } else if moduleFreeFunctionShadowsStdlibImpl(fn.name) {
+        // A program function named like a standard-library function (a
+        // user `round` beside math.round) would emit the same native
+        // symbol: the program's own one takes a module-owned name.
+        let collision = moduleFunctionNamespaceImpl("hosted/collision/" +
+            g_moduleFunctionOwner)
+        recordModuleFreeFunctionNativeSymbolImpl(fn.name, collision + fn.name)
     }
+}
+
+// Whether `name`, declared by the current non-stdlib module, is also an
+// emitted (non-extern, non-export) free function of a standard-library module.
+fun moduleFreeFunctionShadowsStdlibImpl(name: String) r: Bool {
+    if name == "main" or g_moduleFunctionOwner == "" or
+        g_moduleFunctionOwner.startsWith("seen_std.") { return false }
+    let registry = g_moduleFunctionBindingRegistry
+    var i = 0
+    while i < registry.names.length() {
+        if registry.names[i] == name and registry.kinds[i] == "Function" and
+            registry.modules[i] != g_moduleFunctionOwner and
+            registry.modules[i].startsWith("seen_std.") {
+            let canonical = registry.canonicalNames[i]
+            let detail = registry.declarationDetails[i]
+            if detail != "#extern" and detail != "#safe_extern" and
+                not registry.hasDecorator(canonical, "export") and
+                registry.genericParameterCountForOwner(canonical) == 0 {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
 }
 
 // Declaration discovery updates this existing graph reference before any

@@ -26,7 +26,9 @@ grep -Fxq 'PASS: method receiver aliases resolve in their actual lexical modules
 compile_fixture fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen"
 (unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast open-receiver)
 grep -Fxq 'PASS: open generic receiver ownership requires complete terminal consumption' "$TMP_DIR/open-receiver-fast.log"
-compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
+# Same for the boxing proof: it enables drop mode itself.
+compile_fixture fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
+(unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast boxing)
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
 compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
