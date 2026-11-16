@@ -469,7 +469,13 @@ fun main() r: Int {
         "inline cleanup must never free storage supplied by its caller")
     expectValueFields(not release.contains("%vh0 = load i64"),
         "an aggregate's first word must not be mistaken for its address")
+    // d6edf9595: copying a member retains it only where its class's
+    // reference-counted representation is active in the module; activate
+    // just the Child value class for this definition, so the nested inline
+    // owner kinds stay inactive as asserted below.
+    dropBindActiveValueLayouts("", "Child")
     let retain = dropValueFieldsDefinitionsFor("Envelope", true)
+    dropBindActiveValueLayouts("", "")
     expectValueFields(retain.contains(
         "@\"Nested.__value_fields_retain\"(i64 %vh0)"),
         "retaining a containing value must retain nested inline fields")
@@ -481,7 +487,11 @@ fun main() r: Int {
         "callback definitions must be emitted only once per module")
     expectValueFields(dropTypeKind("Nested") == 0,
         "preparing callbacks must not silently activate aggregate owner kinds")
+    // As for retaining (d6edf9595): the member's reference count is released
+    // where Child's reference-counted representation is active.
+    dropBindActiveValueLayouts("", "Child")
     let envelopeRelease = dropValueFieldsDefinitionsFor("Envelope", false)
+    dropBindActiveValueLayouts("", "")
     expectValueFields(envelopeRelease.contains("@seen_value_release(ptr %p)"),
         "immutable member cleanup must release its reference count")
     expectValueFields(envelopeRelease.contains(
