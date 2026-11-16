@@ -732,6 +732,7 @@ memory-safety work is complete.
 
 ### Changed
 
+- async.task_diagnostics and async.queue now follow the full safety rules.
 - The standard library modules async.dns_wire, async.join_report,
   async.barrier, async.reduction, async.wait_group, collections.list_utils and
   collections.vecdeque now follow the full safety rules.
@@ -891,6 +892,8 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A generic extern function is declared when a concrete copy of its
+  template needs it, so the concrete async queue links.
 - Region values whose class declares `drop()` are destroyed in reverse
   creation order again (newest first); they join the region's cleanup queue
   when constructed.
