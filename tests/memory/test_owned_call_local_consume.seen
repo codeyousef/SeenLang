@@ -1,0 +1,61 @@
+// A local bound from an owned call result (intoOk, intoErr, intoSome, or a
+// function returning an owner) that a consuming method frees is moved by
+// that call: automatic drop must not free it again (double free).
+import core.result.{Result, Ok, Err}
+import core.option.{Option, Some}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Rec { var flags: UInt32 }
+class Info {
+    var types: Array<Rec>
+    fun release() r: Void { this.free() }
+}
+
+fun makeInfo(count: Int) r: Info {
+    let info = Info{types: Array<Rec>()}
+    var i = 0
+    while i < count { info.types.push(Rec{flags: i as UInt32}); i = i + 1 }
+    return info
+}
+fun decodeOk() r: Result<Info, Info> { return Ok<Info, Info>(makeInfo(1)) }
+fun decodeErr() r: Result<Info, Info> { return Err<Info, Info>(makeInfo(2)) }
+
+fun round() r: Int {
+    let decoded = decodeOk()
+    let fromOk = decoded.intoOk()
+    var total = fromOk.types.length()
+    fromOk.release()
+
+    let failed = decodeErr()
+    let fromErr = failed.intoErr()
+    total = total + fromErr.types.length()
+    fromErr.release()
+
+    let boxed = Some<Info>(makeInfo(3))
+    let fromSome = boxed.intoSome()
+    total = total + fromSome.types.length()
+    fromSome.release()
+
+    let direct = makeInfo(4)
+    total = total + direct.types.length()
+    direct.release()
+    return total
+}
+
+fun main() r: Int {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    if round() != 10 { abort("owned-call locals lost their values") }
+    var baseline: Int64 = 0
+    unsafe { baseline = seen_memory_used_bytes() }
+    var i = 0
+    while i < 50 {
+        if round() != 10 { abort("owned-call locals lost their values") }
+        i = i + 1
+    }
+    var after: Int64 = 0
+    unsafe { after = seen_memory_used_bytes() }
+    if after != baseline { abort("owned-call locals leaked or were freed twice") }
+    println("PASS: consuming calls move locals bound from owned call results")
+    return 0
+}

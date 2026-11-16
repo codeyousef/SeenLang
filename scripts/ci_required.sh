@@ -168,6 +168,7 @@ bash -n \
     tests/misc_root_tests/seen_gpu_cuda_staging.sh \
     tests/misc_root_tests/seen_gpu_cuda_peer.sh \
     tests/misc_root_tests/seen_fs_close_error.sh \
+    tests/misc_root_tests/seen_owned_call_consume.sh \
     tests/misc_root_tests/seen_scalar_print_ownership.sh \
     tests/misc_root_tests/seen_fs_file_ownership.sh \
     tests/misc_root_tests/seen_json_float_serialization.sh \
