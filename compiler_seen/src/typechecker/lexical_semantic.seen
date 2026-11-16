@@ -44,7 +44,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, u
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -2000,6 +2000,43 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult,
     }
 }
 
+// Calling a method the receiver's type does not have is an error in every
+// mode, like reading an unknown field (FEL-3164). Before this check `check`
+// accepted `readText(path).isErr()` and code generation either lowered a
+// default result or stopped with an internal error. Receivers whose type is
+// not known here are left to later passes.
+fun semanticCheckMethodExists(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    let method = expression.callee
+    if method == "" { return }
+    var receiver = ""
+    if expression.operands.length() > 0 {
+        receiver = semanticExpressionBindingIdentity(result,
+            expression.operands[0], bindings, moduleName)
+    } else if expression.literalValue != "" {
+        receiver = bindings.lookup(expression.literalValue)
+    }
+    if receiver != "String" { return }
+    if localBuiltinStringMethodKnown(method) { return }
+    if result.registry.implMethodIndex(moduleName, "String", method,
+        g_semanticCurrentFunction) != -1 { return }
+    // An extension `fun String.m(...)` is declared as the free function
+    // String_m; code generation binds it program-wide, so any declaration of
+    // it (or of a String.m callable) in the program makes the call valid.
+    let extension = "String_" + method
+    let qualified = "String." + method
+    var i = 0
+    while i < result.registry.names.length() {
+        let name = result.registry.names[i]
+        if name == extension or name == qualified { return }
+        i = i + 1
+    }
+    result.addError("E_UNKNOWN_METHOD", "'String' has no method '" + method +
+        "'; check the spelling, or declare it as an extension (fun String." +
+        method + "(...))", file, line, column)
+}
+
 // Node-local checks; the caller's walker visits the children.
 fun semNullCheckExpression(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
@@ -3520,6 +3557,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     }
     if expression.kind == "MemberAccess" {
         semanticCheckFieldExists(result, expression, bindings, moduleName,
+            file, line, column)
+    }
+    if expression.kind == "MethodCall" {
+        semanticCheckMethodExists(result, expression, bindings, moduleName,
             file, line, column)
     }
     if expression.kind == "Call" or expression.kind == "StructLiteral" {

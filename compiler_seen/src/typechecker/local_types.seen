@@ -1739,6 +1739,45 @@ fun localBuiltinMethodType(env: LocalTypeEnv, receiverIdentity: String,
     return identity
 }
 
+// Instance methods code generation lowers natively on a builtin String
+// (ir_receiver_method_emit, the length/conversion fast paths and the
+// String_* bridges of str.string), with their result types. "" means String
+// has no such builtin method; extensions (fun String.m) are looked up
+// separately. The checker's unknown-method error uses the same table, so
+// the two cannot drift apart.
+fun localBuiltinStringMethodType(methodName: String) r: String {
+    // The native bridge returns an address in the existing i64 pointer
+    // expression ABI. It is not the unrelated source CString class.
+    if methodName == "toCString" { return "Int" }
+    // The frozen scalar readText ABI returns String; its historical
+    // unwrap() is an identity that code generation lowers as such
+    // (0.22.3), so it has the receiver's String type.
+    if methodName == "unwrap" { return "String" }
+    if methodName == "length" or methodName == "size" or
+        methodName == "len" or methodName == "count" or
+        methodName == "indexOf" or methodName == "lastIndexOf" or
+        methodName == "byteAt" or methodName == "charCodeAt" or
+        methodName == "toInt" or methodName == "lengthCodepoints" {
+        return "Int"
+    }
+    if methodName == "toFloat" { return "Float" }
+    if methodName == "charAt" { return "Char" }
+    if methodName == "substring" or methodName == "trim" or
+        methodName == "replace" or methodName == "toLowerCase" or
+        methodName == "toUpperCase" or methodName == "repeat" or
+        methodName == "reverse" or methodName == "toString" { return "String" }
+    if methodName == "startsWith" or methodName == "endsWith" or
+        methodName == "contains" or methodName == "isEmpty" {
+        return "Bool"
+    }
+    if methodName == "split" { return "Array<String>" }
+    return ""
+}
+
+fun localBuiltinStringMethodKnown(methodName: String) r: Bool {
+    return localBuiltinStringMethodType(methodName) != ""
+}
+
 fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
     receiverIdentity: String, methodName: String) r: String {
 
@@ -1771,36 +1810,14 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         return ""
     }
     if base == "String" {
-        // The native bridge returns an address in the existing i64 pointer
-        // expression ABI. It is not the unrelated source CString class.
-        // Nominal user String classes must keep declaration-based lookup.
-        // The frozen scalar readText ABI returns String; its historical
-        // unwrap() is an identity that code generation lowers as such
-        // (0.22.3), so it has the receiver's String type.
-        if receiverIdentity == "String" and methodName == "unwrap" {
-            return "String"
+        // Nominal user String classes must keep declaration-based lookup;
+        // unwrap and toCString belong to the builtin String only.
+        if receiverIdentity == "String" and (methodName == "unwrap" or
+            methodName == "toCString") {
+            return localBuiltinStringMethodType(methodName)
         }
-        if receiverIdentity == "String" and methodName == "toCString" {
-            return "Int"
-        }
-        if methodName == "length" or methodName == "size" or
-            methodName == "indexOf" or methodName == "lastIndexOf" or
-            methodName == "byteAt" or methodName == "charCodeAt" or
-            methodName == "toInt" or methodName == "lengthCodepoints" {
-            return "Int"
-        }
-        if methodName == "toFloat" { return "Float" }
-        if methodName == "charAt" { return "Char" }
-        if methodName == "substring" or methodName == "trim" or
-            methodName == "replace" or methodName == "toLowerCase" or
-            methodName == "toUpperCase" or methodName == "repeat" or
-            methodName == "reverse" { return "String" }
-        if methodName == "startsWith" or methodName == "endsWith" or
-            methodName == "contains" or methodName == "isEmpty" {
-            return "Bool"
-        }
-        if methodName == "split" { return "Array<String>" }
-        return ""
+        if methodName == "unwrap" or methodName == "toCString" { return "" }
+        return localBuiltinStringMethodType(methodName)
     }
     if base == "StringBuilder" {
         if methodName == "length" or methodName == "capacity" {
