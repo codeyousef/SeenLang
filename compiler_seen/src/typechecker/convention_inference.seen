@@ -68,7 +68,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration, semanticLinkTargetObstacleIn}
 import typechecker.local_types.{LocalTypeTable, localImplicitNullableConstruction}
 import typechecker.liveness.{FunctionLiveness, computeFunctionParameterLiveness, livenessParameterId}
-import typechecker.ownership_rules.{ownershipStatementSuspends}
+import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipTypeIsCopy}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableWord}
 import typechecker.ownership_rules.{nativeFunctionNeverReturns}
 import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
@@ -1370,6 +1370,26 @@ fun cwForwardedReturnInputs(w: ConventionWalk, value: ParserExpressionNode,
     return "f:" + callee.canonical + "|" + callee.declaredResult + "|" + roots
 }
 
+// `place.unwrap()` / `expect(...)` / `unwrapOr(...)` on a raw-nullable field
+// of a tracked owner: a consuming extraction of that field.
+fun cwConsumesNullableFieldOfSlot(w: ConventionWalk,
+    value: ParserExpressionNode) r: Bool {
+    if value.kind != "MethodCall" or value.operands.length() == 0 { return false }
+    if value.callee != "unwrap" and value.callee != "expect" and
+        value.callee != "unwrapOr" { return false }
+    let receiver = value.operands[0]
+    if not bcExpressionIsPlaceKind(receiver) { return false }
+    if not cwIsFieldOfSlot(w, bcPlace(w.bc, receiver)) { return false }
+    // The declared identity keeps the raw `T?` spelling.
+    let declared = bcDeclaredMethodReceiverIdentity(w.bc, value)
+    if not declared.endsWith("?") { return false }
+    // A Copy payload is copied out; only an owned payload moves the field.
+    // The payload keeps its own nullability (T = Bool? makes T? a nested
+    // raw nullable, which is not Copy), as the ownership checker sees it.
+    let payload = declared.substring(0, declared.length() - 1)
+    return ownershipTypeIsCopy(w.bc.registry, w.functionCanonical, payload) != 1
+}
+
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
@@ -1378,6 +1398,17 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     if (value.kind == "Literal" and value.literalValue == "null") or
         ((value.kind == "VarExpr" or value.kind == "Variable") and
             value.variableName == "null") {
+        return
+    }
+    // Consuming extraction from a raw-nullable field of an owner
+    // (`return this.value.unwrap()`) moves that field out (rule O7): the
+    // owner is taken and the result is an owned value, not a projection.
+    if cwConsumesNullableFieldOfSlot(w, value) {
+        let whole = Array<Int>()
+        whole.push(0)
+        let slot = cwExpressionSlot(w, value.operands[0], whole)
+        cwRaise(w, slot, 2, cwAt(w, "takes its payload out with " + value.callee + "()"))
+        w.returnsProjection = 0
         return
     }
     if cwNullableConstructorBorrows(w, value) {

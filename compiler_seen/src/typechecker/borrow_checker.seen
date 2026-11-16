@@ -3034,8 +3034,13 @@ fun bcApplyOptionMethodRule(bc: BorrowCheck, expression: ParserExpressionNode,
     }
     if not ownBuiltinMethodConsumesReceiver(method) { return }
     if not bcCallHasReceiver(bc, expression) { return }
-    // A user class that defines its own method of that name keeps it.
-    if callee.known == 1 and callee.canonical != "" { return }
+    // A user class that defines its own method of that name keeps it. A raw
+    // `T?` receiver is the builtin nullable extraction, never a class method.
+    var rawNullable = false
+    if expression.literalValue == "" and expression.operands.length() > 0 {
+        rawNullable = bcDeclaredExpressionIdentity(bc, expression.operands[0], 0).endsWith("?")
+    }
+    if callee.known == 1 and callee.canonical != "" and not rawNullable { return }
     if expression.literalValue == "" and expression.operands.length() > 0 {
         bcApplyOptionReceiverRule(bc, expression.operands[0], callee)
     } else {
@@ -3066,6 +3071,27 @@ fun bcApplyOptionReceiverRule(bc: BorrowCheck,
     }
 }
 
+fun bcConsumesNullableFieldOfOwner(bc: BorrowCheck,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "MethodCall" or expression.operands.length() == 0 {
+        return false
+    }
+    if expression.callee != "unwrap" and expression.callee != "expect" and
+        expression.callee != "unwrapOr" { return false }
+    let receiver = expression.operands[0]
+    if receiver.kind != "MemberAccess" { return false }
+    let place = bcPlace(bc, receiver)
+    let binding = bcPlaceBinding(bc, place)
+    if place == "" or binding < 0 or place == bc.bTokens[binding] { return false }
+    if bc.bKinds[binding] != 1 { return false }
+    let declared = bcDeclaredExpressionIdentity(bc, receiver, 0)
+    if not declared.endsWith("?") { return false }
+    // A Copy payload is copied out (its own nullability kept, as the
+    // ownership checker sees it); only an owned payload moves the field.
+    let payload = declared.substring(0, declared.length() - 1)
+    return ownershipTypeIsCopy(bc.registry, bc.functionCanonical, payload) != 1
+}
+
 fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
     r: BorrowCallee {
 
@@ -3083,6 +3109,14 @@ fun bcResolveCall(bc: BorrowCheck, expression: ParserExpressionNode)
         }
     }
     bcApplyOptionMethodRule(bc, expression, resolved)
+    // Consuming extraction from a raw-nullable field of an owned value
+    // (`this.value.unwrap()` with an own receiver) moves the field out
+    // (rule O7): the receiver is taken and the result is owned.
+    if bcConsumesNullableFieldOfOwner(bc, expression) {
+        resolved.known = 2
+        resolved.receiver = "own"
+        resolved.result = ""
+    }
     if expression.kind == "Call" and bcLookup(bc, expression.callee) < 0 {
         var operation = ownershipDeclarationOperation(bc.registry,
             resolved.canonical)
