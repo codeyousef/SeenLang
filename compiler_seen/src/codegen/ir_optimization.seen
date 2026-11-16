@@ -252,11 +252,37 @@ fun narrowNamesWhenFalseImpl(cond: ParserExpressionNode) r: Array<String> {
     return names
 }
 
+// Functions declared `r: Never` (registered with their declarations).
+var g_narrowNeverFunctions: Array<String> = Array<String>()
+
+fun registerNarrowNeverFunctionImpl(name: String) r: Void {
+    var i = 0
+    while i < g_narrowNeverFunctions.length() {
+        if g_narrowNeverFunctions[i] == name { return }
+        i = i + 1
+    }
+    g_narrowNeverFunctions.push(name)
+}
+
+// A call that never returns (abort, panic, exit, a declared `r: Never`)
+// ends its branch, as the checker's null narrowing assumes.
+fun narrowCallNeverReturnsImpl(callee: String) r: Bool {
+    if callee == "abort" or callee == "panic" or callee == "exit" { return true }
+    var i = 0
+    while i < g_narrowNeverFunctions.length() {
+        if g_narrowNeverFunctions[i] == callee { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun narrowBlockExitsImpl(block: BlockNode) r: Bool {
     if block.statements.length() == 0 { return false }
     let last = block.statements[block.statements.length() - 1]
     if last.kind == "Return" or last.kind == "Throw" { return true }
     if last.kind == "Break" or last.kind == "Continue" { return true }
+    if last.kind == "Expression" and last.expression.kind == "Call" and
+        narrowCallNeverReturnsImpl(last.expression.callee) { return true }
     if last.kind == "If" and last.elseBranch.statements.length() > 0 {
         return narrowBlockExitsImpl(last.thenBranch) and
             narrowBlockExitsImpl(last.elseBranch)

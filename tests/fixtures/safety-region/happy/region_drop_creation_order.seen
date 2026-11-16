@@ -1,0 +1,33 @@
+// R5: region destructors follow creation, not declaration. `later` is
+// declared first but its value is created last, so it is destroyed first;
+// scope-exit order (reverse declaration) would destroy it last.
+var order = Array<Int>()
+
+class Tagged {
+    var tag: Int
+    fun drop() r: Void { order.push(this.tag) }
+}
+
+fun round() r: Void {
+    region scratch {
+        var later: Tagged? = null
+        let early = Tagged{tag: 1}
+        later = Tagged{tag: 2}
+        if early.tag != 1 or later == null { abort("region values changed") }
+    }
+}
+
+fun main() r: Int {
+    var i = 0
+    while i < 50 {
+        while order.length() > 0 { order.pop() }
+        round()
+        if order.length() != 2 { abort("each destructor must run exactly once") }
+        if order[0] != 2 or order[1] != 1 {
+            abort("region destructors must run in reverse creation order")
+        }
+        i = i + 1
+    }
+    println("PASS: region destructors follow creation order, not declaration")
+    return 0
+}

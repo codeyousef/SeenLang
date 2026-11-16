@@ -732,6 +732,15 @@ memory-safety work is complete.
 
 ### Changed
 
+- `GpuVulkanCommandGraph.prepare` always takes ownership of its region and
+  node arrays and returns them inside the error on a preflight rejection.
+  Passing the same owner twice is now a compile-time error. sync.atomic, async.completion_io,
+  io.completion_queue, async.pools and io.worker_queue follow the full safety
+  rules.
+- A worker I/O job owns its outcome while it runs and returns it to the
+  queue at join (`WorkerIoJob.intoOutcome`); the outcome is no longer shared
+  by aliasing. The I/O overlap timestamps are atomic cells.
+- async.task_diagnostics and async.queue now follow the full safety rules.
 - The standard library modules async.dns_wire, async.join_report,
   async.barrier, async.reduction, async.wait_group, collections.list_utils and
   collections.vecdeque now follow the full safety rules.
@@ -891,6 +900,18 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `unwrap`, `expect` and `unwrapOr` on a nullable field with an owned
+  payload move the payload out of an owned receiver, consistently in
+  inference, the ownership check and the reference check; a `Copy` payload is
+  copied. `Some<T>(x)` is typed in local inference.
+- A generic extern function is declared when a concrete copy of its
+  template needs it, so the concrete async queue links.
+- Region values whose class declares `drop()` are destroyed in reverse
+  creation order again (newest first); they join the region's cleanup queue
+  when constructed.
+- A call that never returns (`abort`, `panic`, `exit`, or a function typed
+  `r: Never`) ends its branch, so `if x == null { abort(..) }` narrows `x`
+  afterwards, in the checker and in generated code.
 - `GpuError` no longer frees its fields twice: its release is a plain drop.
   `GpuVulkanMemoryInfo.release` frees its memory types in declaration order
   again, with the array intact while each one drops.

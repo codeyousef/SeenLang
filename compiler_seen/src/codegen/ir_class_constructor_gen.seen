@@ -1,4 +1,4 @@
-import codegen.ir_autofree_state.{dropInitializeInheritedObjectState}
+import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState}
 import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
 // ir_class_constructor_gen.seen - Class constructor allocation and return helpers.
 
@@ -90,6 +90,12 @@ fun emitClassHeapAllocationImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
             ", i8 0, i64 " + bytes + ", i1 false)\n")
         dropInitializeInheritedObjectState(output, regBox, structNames[structIdx], allocReg)
+        let regionalDrop = dropRegionalUserDropCallbackState(structNames[structIdx])
+        if regionalDrop != "" {
+            let queued = getNextRegFn(regBox)
+            output.append("  " + queued + " = call i1 @seen_region_defer_drop(ptr " +
+                allocReg + ", ptr " + regionalDrop + ") ; R5 creation order\n")
+        }
         return allocReg
     }
     let allocReg = getNextRegFn(regBox)

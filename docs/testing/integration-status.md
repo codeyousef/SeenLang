@@ -1122,3 +1122,37 @@ Merged stdmig-a bddd20345 (ccd879d0b):
 - The native inventory was regenerated.
 - On stdmig-a's b16, gate C runtime_a_vulkan and runtime_h pass. runtime_f now fails on a byte-accounting leak in plain mode. That leak and the async_io_d, io_overlap and stress join-bind failures are stdmig-a's next items.
 - Anyone who lands extern changes must rerun scripts/check_native_inventory.py --write.
+
+Verify54 finished at 15:49 (snapshot 245d8470e, compiler e336e39a). Failures per group:
+
+| Group | Failures |
+|---|---|
+| core-a | 14 |
+| core-b | 15 |
+| core-c | 15 |
+| io-simd | 5 |
+| async | 8 |
+| regressions | 5 |
+| gpu-runtime | 1 (gate C) |
+| gpu-emitter | 2 (gates A and B) |
+
+- Every failure was routed to r1 (codegen and runtime), r2/r3 (checker) or stdmig-a (stdlib). Most are already fixed on those branches, and many are merged here since the snapshot.
+- New issues opened: FEL-3159 (closures that capture locals) and FEL-3160 (generic classes with drop(), including the missing field glue behind the executor and pool leaks).
+- Gate A stopped at the known strace gap (126).
+- Gate B's failures are environment gaps only:
+  - AMDGPU: LLVM library unavailable (LLVM 20 pin).
+  - SPIR-V: official executable digest differs (Ubuntu pin).
+  - Metal: official executable unavailable (checked on the Mac).
+  - PTX and the GPU IR children pass.
+- metal_b's E_OWNERSHIP_POSSIBLY_MOVED in synchronization_contract, seen on Verify53, is gone.
+- Gate C failed only on children already owned: runtime_b/e/g by r1, runtime_f by stdmig-a.
+- The CLI thread admission stop remains the TSan SDK environment gap.
+
+Shared cause found while routing: SEEN_INTERNAL_UNMIGRATED_TESTS turns automatic drop off for the whole program, so an explicit free() of a migrated stdlib owner runs neither its drop() nor its field glue. Decision: run the affected contracts with the switch unset and migrate their test sources, removing each one from the switch list.
+
+Merged since the snapshot:
+- stdmig-a: bddd20345, 8cd053295, 28337522a, 2dea53224, 5f96fd01e, f3ff1f1f9, 4f4612cf1, ca0a6634c, 3a1845abf (check-clean).
+- r2: b165e08e4, 00214f52b, 1444200f9 (consuming extraction, marked WIP).
+- The Filipino language pack: 3080b7d8b.
+
+r2's context ran out, and r3 continues its checker queue on safety/accept-r2. Verify55 starts once r1's build 22 head is merged.

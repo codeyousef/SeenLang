@@ -3,6 +3,7 @@ import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
+import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
@@ -763,6 +764,22 @@ fun dropInitializeInheritedObjectState(output: StringBuilder, regBox: Array<Int>
     }
     output.append("  store ptr @\"" + dropHierarchyDescriptorName(typeName) +
         "\", ptr " + pointer + " ; immutable concrete class descriptor\n")
+}
+
+// R5: a value with a user drop is queued with its region when it is
+// constructed, so region exit (newest first) runs destructors in reverse
+// creation order; its later owning drop finds the queued entry. Returns the
+// regional drop callback, or "" when the class declares no user drop.
+fun dropRegionalUserDropCallbackState(typeName: String) r: String {
+    if not dropGlueActive() { return "" }
+    let classIdx = dropClassIndex(typeName)
+    if classIdx < 0 or not dropClassHasMethod(classIdx, "drop") { return "" }
+    let userReturn = dropClassMethodReturnType(classIdx, "drop")
+    if userReturn != "" and userReturn != "Void" and userReturn != "Unit" {
+        return ""
+    }
+    dropEnsureGlueState(typeName)
+    return "@\"" + dropHierarchyConcreteName(typeName) + ".__region_drop\""
 }
 
 // Make sure the module being lowered defines the glue of this type.

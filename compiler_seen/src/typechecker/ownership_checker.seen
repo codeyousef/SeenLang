@@ -1260,12 +1260,40 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
 fun ownCheckBorrowedConsumed(c: OwnChecker, expression: ParserExpressionNode,
     context: String) r: Void {
 
+    // Consuming extraction from a raw-nullable field of an owned value
+    // (`this.value.unwrap()` with an own receiver) moves that field out
+    // (rule O7); the result is an owned value, not a view.
+    if ownConsumesNullableFieldOfOwner(c, expression) {
+        ownConsumePlace(c, expression.operands[0], context)
+        return
+    }
     if not ownIsBorrowedValue(c, expression) { return }
     if ownCopyState(c, localTypeOfExpression(c.env, expression)) != 0 {
         return
     }
     ownReportMoveFromPlace(c, ownPlaceText(expression),
         "a value its container keeps owning", context, ownMoveHint(0))
+}
+
+fun ownConsumesNullableFieldOfOwner(c: OwnChecker,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "MethodCall" or expression.operands.length() == 0 {
+        return false
+    }
+    if expression.callee != "unwrap" and expression.callee != "expect" and
+        expression.callee != "unwrapOr" { return false }
+    let receiver = expression.operands[0]
+    if receiver.kind != "MemberAccess" { return false }
+    let fieldType = localTypeOfExpression(c.env, receiver)
+    if not fieldType.endsWith("?") { return false }
+    // A Copy payload is copied out; only an owned payload moves the field.
+    if ownCopyState(c, fieldType.substring(0, fieldType.length() - 1)) == 1 {
+        return false
+    }
+    let root = ownPlaceRootName(c, receiver)
+    if root == "" { return false }
+    let index = c.env.lookupIndex(root)
+    return index >= 0 and c.kinds[index] == 1
 }
 
 fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,

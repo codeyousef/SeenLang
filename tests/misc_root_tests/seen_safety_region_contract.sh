@@ -155,6 +155,8 @@ run_positive region_drop_order "$FIXTURES/happy/region_drop_order.seen" \
     'PASS: region destructors run once in reverse creation order' 0
 run_positive region_drop_reads_peer "$FIXTURES/happy/region_drop_reads_peer.seen" \
     'PASS: a region destructor reads another region object' 0
+run_positive region_drop_creation_order "$FIXTURES/happy/region_drop_creation_order.seen" \
+    'PASS: region destructors follow creation order, not declaration' 0
 # outside { } needs the parser of the safety-syntax work item.
 if grep -Fq '"Outside"' "$SOURCES/parser/real_parser.seen"; then
     run_positive outside_block "$FIXTURES/happy/outside_block.seen" \
@@ -191,7 +193,7 @@ done
 
 # Region destructors under ASan: each runs exactly once and before any region
 # memory is released.
-for fixture in region_drop_order region_drop_reads_peer; do
+for fixture in region_drop_order region_drop_reads_peer region_drop_creation_order; do
     asan_log="$WORK_DIR/$fixture-asan.log"
     run_compiler compile "$FIXTURES/happy/$fixture.seen" "$WORK_DIR/$fixture-asan" \
         --fast --sanitize=address --no-cache --target-cpu=x86-64 --jobs 1 \
