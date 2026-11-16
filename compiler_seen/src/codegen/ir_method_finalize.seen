@@ -422,9 +422,13 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         return ""
     }
 
+    // A consuming `expect(message)` (local_types consuming extraction)
+    // arrives as intoOk with its message: the read is then the specialised
+    // expect, which reports the message when the Result holds an error.
     if instanceTypeName == "Result" and
-        (methodName == "intoOk" or methodName == "intoErr") and
-        argRegs.length() == 0 {
+        (((methodName == "intoOk" or methodName == "intoErr") and
+            argRegs.length() == 0) or
+         (methodName == "intoOk" and argRegs.length() == 1)) {
         // F20: a generic Result method has one erased body, where the
         // payload is a word and a String or data payload is still boxed.
         // Moving the payload out is lowered here, at the instantiated call
@@ -433,9 +437,10 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         // (frees the payload box and the container).
         var readName = "unwrap"
         if methodName == "intoErr" { readName = "unwrapErr" }
-        let movedPayloadReg = tryGenerateSpecializedInstanceMethodCallImpl(
+        if argRegs.length() == 1 { readName = "expect" }
+        let movedPayloadReg = tryGenerateSpecializedInstanceMethodWithTypesImpl(
             output, regBox, readName, instanceTypeName, receiverType,
-            returnTypeStr, receiverLlvmType, receiverReg, argRegs)
+            returnTypeStr, receiverLlvmType, receiverReg, argRegs, argTypeStrs)
         if movedPayloadReg == "" { return "" }
         var selectedType: String = extractResultInnerType(receiverType)
         var selectedIndex = 1
@@ -473,7 +478,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         if methodName == "intoErr" { releaseName = "releaseContainerAfterMoveErr" }
         tryGenerateSpecializedInstanceMethodCallImpl(output, regBox,
             releaseName, instanceTypeName, receiverType, "Void",
-            receiverLlvmType, receiverReg, argRegs)
+            receiverLlvmType, receiverReg, Array<String>())
         return movedPayloadReg
     }
 
@@ -747,7 +752,12 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     let rawNullableQuery = receiverType.endsWith("?") and
         (methodName == "unwrap" or methodName == "Unwrap" or
             methodName == "expect" or methodName == "Expect")
-    if shouldEmitUserMethod and receiverLlvmType == "ptr" and not rawNullableQuery {
+    // A consuming expect is intoOk carrying its message; Result_intoOk
+    // itself takes no message, so only Result_expect is declared below.
+    let consumingExpect = instanceTypeName == "Result" and
+        methodName == "intoOk" and argTypeStrs.length() == 1
+    if shouldEmitUserMethod and receiverLlvmType == "ptr" and
+        not rawNullableQuery and not consumingExpect {
         recordLateUserDeclareIntoStateImpl(funcName, llvmReturnType,
             argTypeStrs, 1, lateState)
     }
@@ -758,7 +768,10 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         (methodName == "intoOk" or methodName == "intoErr") {
         // The call site expands into unwrap/unwrapErr + releaseContainer.
         let noArgTypes = Array<String>()
-        if methodName == "intoOk" {
+        if methodName == "intoOk" and argTypeStrs.length() == 1 {
+            recordLateUserDeclareIntoStateImpl("Result_expect", "i64",
+                argTypeStrs, 1, lateState)
+        } else if methodName == "intoOk" {
             recordLateUserDeclareIntoStateImpl("Result_unwrap", "i64",
                 noArgTypes, 1, lateState)
         } else {

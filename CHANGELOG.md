@@ -905,6 +905,27 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A method that owns its receiver can move a nullable field's payload out
+  with `this.slot.unwrap()`; it lowers to taking the field, so the payload is
+  moved once instead of read through a dangling slot.
+- The validation pass no longer types a generic call's result as its type
+  parameter's name, which caused a false E012.
+- Under all safety rules the built-in `String.unwrap()` has type String.
+- `unwrap()`, `expect()` and the other Option and Result payload queries
+  borrow again. A method that returned a nullable field's payload had been
+  inferred to take ownership of its receiver, so a plain `c.unwrap()` left
+  `c` empty and the next call on it panicked.
+- `unwrap()`, `unwrapErr()` and `expect()` on a temporary, or on a named
+  owned local at its last use, consume the value instead of borrowing it, so
+  the payload is not dropped under the caller. A later read is reported with
+  a suggestion to call `intoOk()`/`intoErr()`.
+- `Ok<Option<T>, E>(Some<T>(x))` type-checks: the ownership checker loads the
+  core Option and Result declarations instead of a built-in special case.
+- The reference check accepts the raw-owner pair inside generic code that is
+  specialized from another module; it takes the operation's conventions from
+  its declaration instead of stopping on a missing instance.
+- `async.multithread` now runs under the full ownership rules: submitted jobs
+  cross to worker threads through the raw-owner pair and come back at join.
 - A local bound from an owned call result (`intoOk()`, `intoErr()`,
   `intoSome()` or any function returning an owner) is marked moved when it
   is passed to a consuming call, so it is no longer dropped a second time at

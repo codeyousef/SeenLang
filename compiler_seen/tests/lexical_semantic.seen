@@ -133,6 +133,12 @@ fun semanticOwnedProgram(decoratorName: String) r: ProgramNode {
     program.items.push(resource.items[0])
     let entry = semanticFunctionProgram("exercise", "OwnedHandle", "Int")
     program.items.push(entry.items[0])
+    // The callee of semanticConsumeStatement takes its argument: since
+    // 5007def76 an unannotated or unknown callee borrows, so the transfer
+    // these checks exercise is written on the parameter.
+    let consumer = semanticFunctionProgram("consumeOwned", "own:OwnedHandle",
+        "Void")
+    program.items.push(consumer.items[0])
     return program
 }
 
@@ -1672,10 +1678,14 @@ fun testImmutableValueMetadata() r: Void {
         boxedIndex = boxedIndex + 1
     }
     semanticExpect(registry.lifecycleIdentityPropertyState("values::Text", "Link<Text>?", "Copy") == 1 and
-        registry.lifecycleIdentityPropertyState("values::Text", "Link<Text>?", "Drop") == 0 and
-        registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Copy") == 1 and
-        registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Drop") == 0,
+        registry.lifecycleIdentityPropertyState("values::Text", "Link<Text>?", "Drop") == 0,
         "nullable links preserve the actual zero-or-link word representation")
+    // 25c101a2e: the zero-or-link word belongs to the genuine Link<T>?
+    // identity only; a nominal Option<Link<T>> owns its container box like
+    // every other Option, whatever its payload.
+    semanticExpect(registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Copy") == 0 and
+        registry.lifecycleIdentityPropertyState("values::Text", "Option<Link<Text>>", "Drop") == 1,
+        "a nominal Option of a link owns its box, distinct from the nullable link word")
     registry.registerDeclaration("values", "Open", "Class", "values::Open", "values.seen", 9, 1)
     registry.registerGenericParameter("values::Open", "T", "bound:Copy")
     registry.registerLifecycleField("values::Open", "values", "name", "T", "values.seen", 9, 10)
@@ -1821,6 +1831,12 @@ fun testNullableDefaultRootIdentity() r: Void {
         "Environment?", "nullable-defaults.seen", 1, 1)
     registry.registerDeclaration("nullable_defaults", "Nested", "TypeAlias",
         "Array<Environment?>", "nullable-defaults.seen", 1, 1)
+    // A type alias records its target in its @type_alias decorator, as
+    // collectSemanticDeclarations registers it (42bd0374a).
+    registry.registerDecorator("nullable_defaults::MetaParent", "type_alias",
+        ["Environment?"])
+    registry.registerDecorator("nullable_defaults::Nested", "type_alias",
+        ["Array<Environment?>"])
     semanticExpect(semanticDefaultTargetIsNullable(registry, "nullable_defaults",
         "MetaParent", 0), "actual nullable alias target admits null")
     semanticExpect(not semanticDefaultTargetIsNullable(registry, "nullable_defaults",

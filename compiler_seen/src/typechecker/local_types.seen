@@ -40,7 +40,7 @@ import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind, ownershipImplicitMethodCaptures}
-import typechecker.ownership_rules.{conventionForParameter}
+import typechecker.ownership_rules.{conventionForParameter, auditedPayloadQueryContract, nativeMapMethodContract}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult, ownershipTypeIsCopy, builtinMethodCopyTypeArgument, functionNativeSnapshotParameters}
 
@@ -1774,6 +1774,12 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         // The native bridge returns an address in the existing i64 pointer
         // expression ABI. It is not the unrelated source CString class.
         // Nominal user String classes must keep declaration-based lookup.
+        // The frozen scalar readText ABI returns String; its historical
+        // unwrap() is an identity that code generation lowers as such
+        // (0.22.3), so it has the receiver's String type.
+        if receiverIdentity == "String" and methodName == "unwrap" {
+            return "String"
+        }
         if receiverIdentity == "String" and methodName == "toCString" {
             return "Int"
         }
@@ -2147,14 +2153,6 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             let payload = localTypeOfExpression(env, expression.arguments[0])
             if payload == "" or payload == "Null" { return "" }
             return "Option<" + payload + ">"
-        }
-        // Some<T>(x) names its payload type explicitly.
-        if name.startsWith("Some<") and name.endsWith(">") and
-            expression.arguments.length() == 1 and
-            not localCalleeShadowsPrelude(env, expression) {
-            let written = localResolveLocalSpelling(env,
-                name.substring(5, name.length() - 1), false)
-            if written != "" { return "Option<" + written + ">" }
         }
         let index = localCalleeIndex(env, expression)
         if index >= 0 {
@@ -3759,6 +3757,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
 
     let kind = expression.kind
     let env = resolver.env
+    let projectionBase = g_localProjectionBase
+    g_localProjectionBase = 0
     if not resolver.replaying and (kind == "VarExpr" or kind == "Variable") {
         var name = expression.variableName
         if name == "" { name = expression.literalValue }
@@ -3768,6 +3768,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
                 localCheckFunctionItem(resolver, declaration, expression, line, column)
             }
         }
+    }
+    if g_localConsumingExtractions == 1 and not resolver.replaying and
+        kind == "MethodCall" and projectionBase == 0 {
+        localRewriteConsumingExtraction(resolver, expression, line, column)
     }
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "VarExpr" or kind == "Sentinel" { return }
@@ -3887,7 +3891,12 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             kind == "Elvis" or kind == "NullCoalesce" {
             expected = resolver.expectedType
         }
+        if i == 0 and (kind == "MemberAccess" or kind == "MethodCall" or
+            kind == "IndexAccess" or kind == "SafeNavigation") {
+            g_localProjectionBase = 1
+        }
         localWalkExpected(resolver, expression.operands[i], expected, line, column)
+        g_localProjectionBase = 0
         i = i + 1
     }
     if kind == "StringInterpolation" { return }
@@ -3969,6 +3978,13 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
                         identity = g_localLastClosureSignature
                     }
                 }
+            }
+            let initializerKind = statement.initializer.kind
+            if g_localConsumingExtractions == 1 and not resolver.replaying and
+                (initializerKind == "Call" or initializerKind == "MethodCall") and
+                not localCallResultIsOwned(env, statement.initializer) {
+                g_localBorrowedInitKeys.push(line.toString() + "|" +
+                    column.toString() + "|" + statement.variableName)
             }
             localBind(resolver, statement.variableName, identity, annotated,
                 "add a type annotation", line, column)
@@ -4269,8 +4285,672 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
     let returnIdentity = localResolveLocalSpelling(env, function.returnType.typeName,
         function.returnType.isNullable)
     localNoteBoundClassDependency(resolver, returnIdentity, localGenericBodyOwner(env), 0)
+    if g_localConsumingExtractions == 1 and hasBody {
+        localAnalyzeLastUses(function, functionOwner)
+    } else {
+        localResetLastUses()
+    }
     localWalkBlock(resolver, function.body)
     env.endScope()
+}
+
+// ---- Consuming extraction: temporaries and last use ----
+// One shared decision for inference, the ownership check, the reference
+// check and code generation. A payload extraction (unwrap, expect,
+// unwrapErr) on a core Result or Option that nothing else can observe is
+// lowered as its consuming form (intoOk, intoErr, intoSome): when the
+// receiver is an owned call result (a temporary), or a local initialised
+// from a call at its last use. A field, a parameter, a captured or
+// loop-carried local, or a local read again later keeps the borrowed
+// getter. Every phase runs resolveLocalTypesWithConsumingExtractions on
+// the module it parsed, so all of them see the same rewritten callee.
+
+var g_localConsumingExtractions: Int = 0
+// Set while the walker visits the receiver of a field, method or index
+// projection (`r.unwrap().name`): such an extraction only reads through the
+// payload, so it keeps the borrowed getter and the wrapper stays intact.
+var g_localProjectionBase: Int = 0
+// Last-use extraction sites of the function being walked: keys
+// "line|column|name|method" of the enclosing statement, with the local's
+// declaration "line|column|name" at the same index.
+var g_localLastUseKeys: Array<String> = Array<String>()
+var g_localLastUseDecls: Array<String> = Array<String>()
+// Declarations of the function being walked whose initializer call
+// returns a borrowed result: such a local never owns its wrapper.
+var g_localBorrowedInitKeys: Array<String> = Array<String>()
+// Names read by an initializer or assignment of the function being walked,
+// with the position of that statement: a value bound from a local may
+// borrow it, so the local cannot be consumed while such a binding lives.
+var g_localAliasNames: Array<String> = Array<String>()
+var g_localAliasLines: Array<Int> = Array<Int>()
+var g_localAliasColumns: Array<Int> = Array<Int>()
+// Extraction sites of the module kept as borrowed getters because the
+// local is read again: key "owner|line|column|name|method", text names
+// the later use. Diagnostics read it to suggest the consuming form.
+var g_localLaterUseKeys: Array<String> = Array<String>()
+var g_localLaterUseTexts: Array<String> = Array<String>()
+
+fun localExtractionArity(method: String) r: Int {
+    if method == "unwrap" or method == "unwrapErr" { return 0 }
+    if method == "expect" { return 1 }
+    return -1
+}
+
+// The consuming form of an extraction on a core Result or Option, or "".
+// A payload of a generic parameter keeps the borrowed getter: an erased
+// generic body has no concrete payload layout to move out with.
+fun localConsumingExtractionName(receiverIdentity: String, method: String)
+    r: String {
+    if receiverIdentity == "" or receiverIdentity.endsWith("?") or
+        receiverIdentity.contains("generic:") { return "" }
+    let typeRef = parseTypeRef(receiverIdentity, 0, 0, "")
+    if not typeRef.valid or typeRef.kind != "named" or typeRef.nullable {
+        return ""
+    }
+    let base = typeRef.base
+    if (base == "Result" or base == "seen_std.src.core.result::Result") and
+        typeRef.arguments.length() == 2 {
+        if method == "unwrap" or method == "expect" { return "intoOk" }
+        if method == "unwrapErr" { return "intoErr" }
+        return ""
+    }
+    if (base == "Option" or base == "seen_std.src.core.option::Option") and
+        typeRef.arguments.length() == 1 {
+        if method == "unwrap" or method == "expect" { return "intoSome" }
+    }
+    return ""
+}
+
+// A call result the caller owns: a resolved declaration whose result is not
+// declared or inferred `borrow`/`ref`, and not a payload query or native map
+// lookup, whose wrapper owns only a header around a borrowed payload view.
+// An unresolved callee is not known to give an owner.
+fun localCallResultIsOwned(env: LocalTypeEnv, call: ParserExpressionNode)
+    r: Bool {
+    if call.kind != "Call" and call.kind != "MethodCall" { return false }
+    let index = localCalleeIndex(env, call)
+    if index < 0 { return false }
+    let canonical = env.registry.canonicalNames[index]
+    if auditedPayloadQueryContract(canonical) or
+        nativeMapMethodContract(canonical) != "" { return false }
+    return not localCallableReturnsBorrow(env, index)
+}
+
+fun localStringListHas(values: Array<String>, value: String) r: Bool {
+    var i = 0
+    while i < values.length() {
+        if values[i] == value { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localResetLastUses() r: Void {
+    while g_localLastUseKeys.length() > 0 { g_localLastUseKeys.pop() }
+    while g_localLastUseDecls.length() > 0 { g_localLastUseDecls.pop() }
+    while g_localBorrowedInitKeys.length() > 0 { g_localBorrowedInitKeys.pop() }
+    while g_localAliasNames.length() > 0 { g_localAliasNames.pop() }
+    while g_localAliasLines.length() > 0 { g_localAliasLines.pop() }
+    while g_localAliasColumns.length() > 0 { g_localAliasColumns.pop() }
+}
+
+fun localResetLaterUses() r: Void {
+    while g_localLaterUseKeys.length() > 0 { g_localLaterUseKeys.pop() }
+    while g_localLaterUseTexts.length() > 0 { g_localLaterUseTexts.pop() }
+}
+
+// The later use that kept `name.method()` (inside the statement at line,
+// column of function owner) a borrowed getter, as "line L, column C", or "".
+fun localExtractionLaterUse(owner: String, line: Int, column: Int,
+    name: String, method: String) r: String {
+    let key = owner + "|" + line.toString() + "|" + column.toString() +
+        "|" + name + "|" + method
+    var i = 0
+    while i < g_localLaterUseKeys.length() {
+        if g_localLaterUseKeys[i] == key { return g_localLaterUseTexts[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+fun localLastUseConsumes(line: Int, column: Int, name: String,
+    method: String) r: Bool {
+    let key = line.toString() + "|" + column.toString() + "|" + name + "|" +
+        method
+    var i = 0
+    while i < g_localLastUseKeys.length() {
+        if g_localLastUseKeys[i] == key {
+            return not localStringListHas(g_localBorrowedInitKeys,
+                g_localLastUseDecls[i])
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Names an expression mentions, over-approximated: any variable, receiver
+// root or callee spelling, including closure bodies and UI slots.
+fun localCollectMentionedNames(expression: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "" { return }
+    if kind != "Literal" {
+        if expression.variableName != "" { names.push(expression.variableName) }
+        let text = expression.literalValue
+        if text != "" {
+            let dot = text.indexOf(".", 0)
+            if dot > 0 { names.push(text.substring(0, dot)) }
+            else { names.push(text) }
+        }
+        if kind == "Call" and expression.callee != "" {
+            names.push(expression.callee)
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localCollectMentionedNames(expression.operands[i], names)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        localCollectMentionedNames(expression.arguments[i], names)
+        i = i + 1
+    }
+    if kind == "Closure" and closureHasBlock(expression) {
+        localCollectBlockNames(getClosureBlock(expression), names)
+    }
+    i = 0
+    while i < getUiSlotCount(expression) {
+        localCollectBlockNames(getUiSlotBlock(expression, i), names)
+        i = i + 1
+    }
+}
+
+fun localCollectStatementNames(statement: StatementNode,
+    names: Array<String>) r: Void {
+    if statement.variableName != "" { names.push(statement.variableName) }
+    localCollectMentionedNames(statement.initializer, names)
+    localCollectMentionedNames(statement.returnValue, names)
+    localCollectMentionedNames(statement.expression, names)
+    localCollectMentionedNames(statement.condition, names)
+    localCollectMentionedNames(statement.loopCondition, names)
+    localCollectBlockNames(statement.thenBranch, names)
+    localCollectBlockNames(statement.elseBranch, names)
+    localCollectBlockNames(statement.loopBody, names)
+}
+
+fun localCollectBlockNames(block: BlockNode, names: Array<String>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        localCollectStatementNames(block.statements[i], names)
+        i = i + 1
+    }
+}
+
+fun localStatementMentions(statement: StatementNode, name: String) r: Int {
+    let names = Array<String>()
+    localCollectStatementNames(statement, names)
+    var count = 0
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
+// Names that never consume implicitly: captured by a closure, UI slot or
+// deferred block, bound by a pattern or loop, assigned after declaration,
+// declared more than once, or bound by `ref`.
+fun localCollectExcludedInExpression(expression: ParserExpressionNode,
+    excluded: Array<String>, line: Int, column: Int) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" { return }
+    if kind == "Closure" or getUiSlotCount(expression) > 0 {
+        localCollectMentionedNames(expression, excluded)
+        return
+    }
+    if kind == "Assignment" and expression.variableName != "" {
+        excluded.push(expression.variableName)
+    }
+    if kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment" {
+        localRecordAliasReads(expression, line, column)
+    }
+    if kind == "Unary" and expression.operator == "&" {
+        localCollectMentionedNames(expression, excluded)
+    }
+    if kind == "WhenExpression" {
+        var arm = 0
+        while arm < expression.arguments.length() {
+            let pattern = expression.arguments[arm]
+            if pattern.operands.length() > 0 {
+                localCollectMentionedNames(pattern.operands[0], excluded)
+            }
+            arm = arm + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localCollectExcludedInExpression(expression.operands[i], excluded,
+            line, column)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        localCollectExcludedInExpression(expression.arguments[i], excluded,
+            line, column)
+        i = i + 1
+    }
+}
+
+fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
+    declared: Array<String>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        let kind = statement.kind
+        if kind == "Defer" or kind == "Errdefer" or kind.startsWith("Ui") {
+            localCollectStatementNames(statement, excluded)
+        } else {
+            let line = statement.line
+            let column = statement.column
+            if kind == "Let" or kind == "Var" {
+                if localStringListHas(declared, statement.variableName) or
+                    statement.bindingKind != "" {
+                    excluded.push(statement.variableName)
+                }
+                declared.push(statement.variableName)
+                localRecordAliasReads(statement.initializer, statement.line,
+                    statement.column)
+            } else if statement.variableName != "" {
+                excluded.push(statement.variableName)
+            }
+            localCollectExcludedInExpression(statement.initializer, excluded,
+                line, column)
+            localCollectExcludedInExpression(statement.returnValue, excluded,
+                line, column)
+            localCollectExcludedInExpression(statement.expression, excluded,
+                line, column)
+            localCollectExcludedInExpression(statement.condition, excluded,
+                line, column)
+            localCollectExcludedInExpression(statement.loopCondition, excluded,
+                line, column)
+            localCollectExcludedInBlock(statement.thenBranch, excluded, declared)
+            localCollectExcludedInBlock(statement.elseBranch, excluded, declared)
+            localCollectExcludedInBlock(statement.loopBody, excluded, declared)
+        }
+        i = i + 1
+    }
+}
+
+fun localRecordAliasReads(expression: ParserExpressionNode,
+    line: Int, column: Int) r: Void {
+    let names = Array<String>()
+    localCollectMentionedNames(expression, names)
+    var i = 0
+    while i < names.length() {
+        g_localAliasNames.push(names[i])
+        g_localAliasLines.push(line)
+        g_localAliasColumns.push(column)
+        i = i + 1
+    }
+}
+
+// True when a binding before the extraction's statement (at line, column),
+// other than the local's own declaration, reads `name`: that binding may
+// still hold a borrow of the local, so the local is not consumed
+// implicitly. A binding after the extraction cannot hold one yet, and a
+// loop-carried local never consumes.
+fun localAliasReadElsewhere(name: String, line: Int, column: Int,
+    declarationLine: Int, declarationColumn: Int) r: Bool {
+    var i = 0
+    while i < g_localAliasNames.length() {
+        let readLine = g_localAliasLines[i]
+        let readColumn = g_localAliasColumns[i]
+        if g_localAliasNames[i] == name and
+            not (readLine == declarationLine and
+                readColumn == declarationColumn) and
+            (readLine < line or (readLine == line and readColumn < column)) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun localStatementIsLoop(statement: StatementNode) r: Bool {
+    let kind = statement.kind
+    return kind == "While" or kind == "ForIn" or kind == "ParallelFor" or
+        statement.loopBody.statements.length() > 0
+}
+
+fun localStatementPosition(statement: StatementNode) r: String {
+    return "line " + statement.line.toString() + ", column " +
+        statement.column.toString()
+}
+
+// The block at frame `level`. Frames are a statement path from the function
+// body: indices[l] is the statement index inside the block at level l, and
+// roles[l] says which block of the statement at level l - 1 the block at
+// level l is (0 then, 1 else, 2 loop body).
+fun localBlockAtLevel(block: BlockNode, indices: Array<Int>,
+    roles: Array<Int>, from: Int, level: Int) r: BlockNode {
+    if from >= level { return block }
+    let statement = block.statements[indices[from]]
+    let role = roles[from + 1]
+    if role == 0 {
+        return localBlockAtLevel(statement.thenBranch, indices, roles,
+            from + 1, level)
+    }
+    if role == 1 {
+        return localBlockAtLevel(statement.elseBranch, indices, roles,
+            from + 1, level)
+    }
+    return localBlockAtLevel(statement.loopBody, indices, roles, from + 1,
+        level)
+}
+
+// Whether `name` is dead after the statement the frames end at: "" when it
+// is (the extraction may consume), "line L, column C" naming a later
+// statement that reads it, or "-" when it may not consume for another
+// reason (not a local initialised by a call, or carried by a loop).
+// The declaration position is returned through declaration[0..1].
+fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
+    roles: Array<Int>, name: String, declaration: Array<Int>) r: String {
+    let top = indices.length() - 1
+    var declaringLevel = -1
+    var declaringIndex = -1
+    var level = top
+    while level >= 0 and declaringLevel < 0 {
+        let block = localBlockAtLevel(body, indices, roles, 0, level)
+        var j = indices[level] - 1
+        while j >= 0 and declaringLevel < 0 {
+            let candidate = block.statements[j]
+            if (candidate.kind == "Let" or candidate.kind == "Var") and
+                candidate.variableName == name {
+                declaringLevel = level
+                declaringIndex = j
+            }
+            j = j - 1
+        }
+        level = level - 1
+    }
+    if declaringLevel < 0 { return "-" }
+    let declaringBlock = localBlockAtLevel(body, indices, roles, 0,
+        declaringLevel)
+    let declared = declaringBlock.statements[declaringIndex]
+    let initializerKind = declared.initializer.kind
+    if initializerKind != "Call" and initializerKind != "MethodCall" {
+        return "-"
+    }
+    declaration[0] = declared.line
+    declaration[1] = declared.column
+    let innermostBlock = localBlockAtLevel(body, indices, roles, 0, top)
+    let innermost = innermostBlock.statements[indices[top]]
+    if innermost.kind == "Return" or innermost.kind == "Throw" { return "" }
+    level = top
+    while level >= declaringLevel {
+        let block = localBlockAtLevel(body, indices, roles, 0, level)
+        var k = indices[level] + 1
+        while k < block.statements.length() {
+            let later = block.statements[k]
+            if localStatementMentions(later, name) > 0 {
+                return localStatementPosition(later)
+            }
+            if later.kind == "Return" or later.kind == "Throw" { return "" }
+            k = k + 1
+        }
+        // Leaving a loop body the local was not declared in: it is read
+        // again by the next iteration.
+        if level > declaringLevel and roles[level] == 2 { return "-" }
+        level = level - 1
+    }
+    return ""
+}
+
+// Extraction calls in one statement's own expressions (not its blocks, not
+// closures): receiver names and methods, in parallel.
+fun localCollectExtractionCandidates(expression: ParserExpressionNode,
+    names: Array<String>, methods: Array<String>) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" or
+        kind == "Closure" { return }
+    if kind == "MethodCall" and expression.operands.length() == 0 and
+        expression.literalValue != "" and
+        not expression.literalValue.contains(".") and
+        localExtractionArity(expression.callee) >= 0 and
+        expression.arguments.length() ==
+            localExtractionArity(expression.callee) {
+        names.push(expression.literalValue)
+        methods.push(expression.callee)
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localCollectExtractionCandidates(expression.operands[i], names,
+            methods)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        localCollectExtractionCandidates(expression.arguments[i], names,
+            methods)
+        i = i + 1
+    }
+}
+
+fun localLastUseVisitStatement(body: BlockNode, statement: StatementNode,
+    indices: Array<Int>, roles: Array<Int>, excluded: Array<String>,
+    owner: String) r: Void {
+    // A synthetic statement has no position to key its sites by.
+    if statement.line <= 0 or localStatementIsLoop(statement) { return }
+    let names = Array<String>()
+    let methods = Array<String>()
+    localCollectExtractionCandidates(statement.initializer, names, methods)
+    localCollectExtractionCandidates(statement.returnValue, names, methods)
+    localCollectExtractionCandidates(statement.expression, names, methods)
+    localCollectExtractionCandidates(statement.condition, names, methods)
+    var c = 0
+    while c < names.length() {
+        let name = names[c]
+        if not localStringListHas(excluded, name) and
+            localStatementMentions(statement, name) == 1 {
+            let declaration = [0, 0]
+            let after = localLastUseAfter(body, indices, roles, name,
+                declaration)
+            let position = statement.line.toString() + "|" +
+                statement.column.toString()
+            let site = position + "|" + name + "|" + methods[c]
+            // Another binding may still borrow it: keep the getter.
+            let aliased = after == "" and localAliasReadElsewhere(name,
+                statement.line, statement.column, declaration[0],
+                declaration[1])
+            if after == "" and not aliased {
+                g_localLastUseKeys.push(site)
+                g_localLastUseDecls.push(declaration[0].toString() + "|" +
+                    declaration[1].toString() + "|" + name)
+            } else if after != "-" and after != "" {
+                g_localLaterUseKeys.push(owner + "|" + site)
+                g_localLaterUseTexts.push(after)
+            }
+        }
+        c = c + 1
+    }
+}
+
+fun localLastUseVisitBlock(body: BlockNode, block: BlockNode,
+    indices: Array<Int>, roles: Array<Int>, role: Int,
+    excluded: Array<String>, owner: String) r: Void {
+    if block.statements.length() == 0 { return }
+    indices.push(0)
+    roles.push(role)
+    let top = indices.length() - 1
+    var i = 0
+    while i < block.statements.length() {
+        indices[top] = i
+        let statement = block.statements[i]
+        let kind = statement.kind
+        if kind != "Defer" and kind != "Errdefer" and not kind.startsWith("Ui") {
+            localLastUseVisitStatement(body, statement, indices, roles,
+                excluded, owner)
+            localLastUseVisitBlock(body, statement.thenBranch, indices, roles,
+                0, excluded, owner)
+            localLastUseVisitBlock(body, statement.elseBranch, indices, roles,
+                1, excluded, owner)
+            localLastUseVisitBlock(body, statement.loopBody, indices, roles,
+                2, excluded, owner)
+        }
+        i = i + 1
+    }
+    indices.pop()
+    roles.pop()
+}
+
+// Compute the last-use extraction sites of one function body.
+fun localAnalyzeLastUses(function: FunctionNode, owner: String) r: Void {
+    localResetLastUses()
+    let excluded = Array<String>()
+    let declared = Array<String>()
+    var p = 0
+    while p < function.params.length() {
+        declared.push(function.params[p].name)
+        p = p + 1
+    }
+    localCollectExcludedInBlock(function.body, excluded, declared)
+    let indices = Array<Int>()
+    let roles = Array<Int>()
+    localLastUseVisitBlock(function.body, function.body, indices, roles, -1,
+        excluded, owner)
+}
+
+// The receiver of the function being walked is already own: written
+// `own this` (or move), or a validated destructor's receiver.
+fun localReceiverIsOwn(env: LocalTypeEnv) r: Bool {
+    let canonical = env.functionOwner
+    if canonical == "" or env.thisType == "" { return false }
+    let registry = env.registry
+    if registry.isLifecycleDestructor(canonical) { return true }
+    var declared = ""
+    if registry.decoratorHasArgument(canonical, "receiver_convention", "own") or
+        registry.decoratorHasArgument(canonical, "receiver_convention", "move") {
+        declared = "own"
+    }
+    let word = conventionForReceiver(canonical, declared)
+    return word == "own" or word == "move"
+}
+
+// The field named by `this.field` (a MemberAccess whose object is `this`,
+// or a method-call receiver spelled "this.field"), or "".
+fun localThisFieldName(receiverText: String, source: ParserExpressionNode)
+    r: String {
+    if receiverText != "" {
+        if not receiverText.startsWith("this.") { return "" }
+        let field = receiverText.substring(5, receiverText.length())
+        if field == "" or field.contains(".") { return "" }
+        return field
+    }
+    if source.kind != "MemberAccess" or source.variableName == "" { return "" }
+    if source.operands.length() == 0 {
+        if source.literalValue == "this" { return source.variableName }
+        return ""
+    }
+    if source.literalValue != "" or source.operands.length() != 1 { return "" }
+    let root = source.operands[0]
+    if root.kind != "VarExpr" and root.kind != "Variable" { return "" }
+    var rootName = root.variableName
+    if rootName == "" { rootName = root.literalValue }
+    if rootName != "this" { return "" }
+    return source.variableName
+}
+
+// `this.field.unwrap()` (or expect) on a raw-nullable field with an owned
+// payload, inside a method whose receiver is already own, moves the payload
+// out of the field: the reference and ownership checks accept the move only
+// there and never raise the receiver for it (0429a7703). Lower it as
+// take(this.field).intoSome(): the field is left null, so dropping the
+// receiver afterwards no longer releases the moved payload, and the
+// emptied box is consumed. A read through a projection never gets here,
+// and a visible user `take` keeps the plain getter.
+fun localRewriteOwnedNullableFieldMove(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Bool {
+    var source = ParserExpressionNode.new()
+    if expression.literalValue == "" {
+        if expression.operands.length() == 0 { return false }
+        source = expression.operands[0]
+    } else if expression.operands.length() > 0 {
+        return false
+    }
+    let field = localThisFieldName(expression.literalValue, source)
+    if field == "" { return false }
+    let place = ParserExpressionNode.new()
+    place.kind = "MemberAccess"
+    place.literalValue = "this"
+    place.variableName = field
+    let fieldType = localTypeOfExpression(env, place)
+    if not fieldType.endsWith("?") or fieldType.contains("generic:") {
+        return false
+    }
+    let payload = fieldType.substring(0, fieldType.length() - 1)
+    if payload == "" or ownershipTypeIsCopy(env.registry, env.functionOwner,
+        payload) != 0 {
+        return false
+    }
+    if env.lookupCallable("take") >= 0 { return false }
+    if not localReceiverIsOwn(env) { return false }
+    let takeCall = ParserExpressionNode.new()
+    takeCall.kind = "Call"
+    takeCall.callee = "take"
+    takeCall.arguments.push(place)
+    expression.literalValue = ""
+    while expression.operands.length() > 0 { expression.operands.pop() }
+    expression.operands.push(takeCall)
+    expression.callee = "intoSome"
+    expression.variableName = "intoSome"
+    return true
+}
+
+// Rename a payload extraction to its consuming form when the shared
+// decision above allows it. Runs before the call's own operands are walked.
+fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    let method = expression.callee
+    let arity = localExtractionArity(method)
+    if arity < 0 or expression.arguments.length() != arity { return }
+    let env = resolver.env
+    if localRewriteOwnedNullableFieldMove(env, expression) { return }
+    var receiver = ""
+    if expression.literalValue == "" {
+        if expression.operands.length() == 0 { return }
+        let source = expression.operands[0]
+        if not localCallResultIsOwned(env, source) { return }
+        receiver = localTypeOfExpression(env, source)
+    } else {
+        let name = expression.literalValue
+        if expression.operands.length() > 0 or name.contains(".") { return }
+        let index = env.lookupIndex(name)
+        if index < 0 { return }
+        if not localLastUseConsumes(line, column, name, method) { return }
+        receiver = env.types[index]
+    }
+    let consuming = localConsumingExtractionName(receiver, method)
+    if consuming == "" { return }
+    expression.callee = consuming
+    expression.variableName = consuming
+}
+
+// resolveLocalTypes that also applies the consuming-extraction rewrite.
+// Callers run it for modules that get every safety rule; the result and
+// diagnostics are those of resolveLocalTypes.
+fun resolveLocalTypesWithConsumingExtractions(program: ProgramNode,
+    moduleName: String, file: String, registry: SemanticDeclarationRegistry)
+    r: LocalTypeTable {
+    let saved = g_localConsumingExtractions
+    g_localConsumingExtractions = 1
+    localResetLaterUses()
+    let table = resolveLocalTypes(program, moduleName, file, registry)
+    g_localConsumingExtractions = saved
+    localResetLastUses()
+    return table
 }
 
 // Resolve the local types of one module.

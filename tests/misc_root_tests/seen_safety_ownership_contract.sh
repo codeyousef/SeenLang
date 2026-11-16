@@ -311,6 +311,18 @@ grep -Fxq "text=a-b taken=9 swapped=5 old=2" "$WORK_DIR/stdlib-coexist.out" ||
 log="$WORK_DIR/check-crossmodule.log"
 run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
     >"$log" 2>&1 || { show "$log"; fail "cross-module factories rejected"; }
+RAW_OWNER="$ROOT_DIR/tests/fixtures/safety-own/raw-owner-instance"
+log="$WORK_DIR/check-raw-owner-instance.log"
+run_strict check "$RAW_OWNER/main.seen" >"$log" 2>&1 ||
+    { show "$log"; fail "raw-owner pair rejected in a concrete generic instance"; }
+run_strict compile "$RAW_OWNER/main.seen" "$WORK_DIR/raw-owner-instance" --fast \
+    --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/raw-owner-instance.compile.log" 2>&1 ||
+    { show "$WORK_DIR/raw-owner-instance.compile.log"; fail "raw-owner instance did not compile"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/raw-owner-instance" \
+    >"$WORK_DIR/raw-owner-instance.out" 2>&1 ||
+    { show "$WORK_DIR/raw-owner-instance.out"; fail "raw-owner instance failed at run time"; }
+grep -Fxq "value=9 drops=1" "$WORK_DIR/raw-owner-instance.out" ||
+    { show "$WORK_DIR/raw-owner-instance.out"; fail "raw-owner instance output"; }
 for source in "$HAPPY"/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/check-happy-$name.log"

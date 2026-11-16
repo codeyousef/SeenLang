@@ -132,7 +132,7 @@ class PoolJoinHandle<T: Send + ExecutorJob> {
 @move
 class TypedWorkerPool<T: Send + ExecutorJob> {
     var kind: String
-    var executor: Option<MultithreadExecutor<PlacedJob<T>>>
+    var executor: MultithreadExecutor<PlacedJob<T>>?
     var placement: Option<PoolPlacement>
     var nextPlacement: Int
     var disposed: Bool
@@ -163,7 +163,7 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         var ownedKind = "cpu"
         if kind == "blocking" { ownedKind = "blocking" }
         return Ok<TypedWorkerPool<T>, AsyncError>(TypedWorkerPool<T>{kind: ownedKind,
-            executor: Some<MultithreadExecutor<PlacedJob<T>>>(executor),
+            executor: executor,
             placement: Some<PoolPlacement>(snapshot), nextPlacement: 0, disposed: false})
     }
 
@@ -194,7 +194,8 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         if this.placement.unwrap().cpus.length() > 0 { cpu = this.placement.unwrap().cpus[this.nextPlacement] }
         let wrapped = PlacedJob<T>{task: Some<ExecutorOwnedJob<T>>(task), cpu: cpu,
             numaNode: this.placement.unwrap().numaNode}
-        let admitted = this.executor.unwrap().spawnOwned(ExecutorOwnedJob<PlacedJob<T>>.own(wrapped), context)
+        if this.executor == null { abort("live worker pool lost its executor") }
+        let admitted = this.executor.spawnOwned(ExecutorOwnedJob<PlacedJob<T>>.own(wrapped), context)
         if admitted.isErr() {
             let failure = admitted.intoErr()
             let original = failure.takeTask().take()
@@ -214,19 +215,22 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
 
     fun shutdown(cancelPending: Bool) r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        return this.executor.unwrap().shutdown(cancelPending)
+        if this.executor == null { abort("live worker pool lost its executor") }
+        return this.executor.shutdown(cancelPending)
     }
 
     fun close() r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        return this.executor.unwrap().close()
+        if this.executor == null { abort("live worker pool lost its executor") }
+        return this.executor.close()
     }
 
     // Retires resources without consuming this wrapper. Failure preserves its
     // owner for retry; after success the owner may explicitly free the empty wrapper.
     fun release() r: Result<Bool, AsyncError> {
         if this.disposed { return Ok<Bool, AsyncError>(true) }
-        let closed = this.executor.unwrap().close()
+        if this.executor == null { abort("live worker pool lost its executor") }
+        let closed = this.executor.close()
         if closed.isErr() { return closed }
         closed.releaseContainer()
         this.cleanup()

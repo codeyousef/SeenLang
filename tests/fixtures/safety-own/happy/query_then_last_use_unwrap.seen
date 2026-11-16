@@ -1,0 +1,59 @@
+// OUTPUT: result=11 option=7 loop=36 ok
+// A query on a local wrapper followed by its last-use extraction: the
+// query reads the wrapper as it is (Result/Option, not the payload type),
+// and only the final unwrap() moves the payload out (intoOk/intoSome).
+class Item {
+    var weight: Int
+}
+
+fun load(weight: Int) r: Result<Item, String> {
+    if weight < 0 { return Err<Item, String>("negative " + weight.toString()) }
+    return Ok<Item, String>(Item{ weight: weight })
+}
+
+fun find(weight: Int) r: Option<Item> {
+    if weight == 0 { return None<Item>() }
+    return Some<Item>(Item{ weight: weight })
+}
+
+fun resultPath() r: Int {
+    let loaded = load(11)
+    if loaded.isErr() { return -1 }
+    let item = loaded.unwrap()
+    let weight = item.weight
+    item.free()
+    return weight
+}
+
+fun optionPath() r: Int {
+    let found = find(7)
+    if not found.isSome() { return -1 }
+    let item = found.unwrap()
+    let weight = item.weight
+    item.free()
+    return weight
+}
+
+fun loopPath() r: Int {
+    var total = 0
+    var i = 0
+    while i < 9 {
+        let loaded = load(i)
+        if loaded.isOk() {
+            let item = loaded.unwrap()
+            total = total + item.weight
+            item.free()
+        }
+        i = i + 1
+    }
+    return total
+}
+
+fun main() r: Int {
+    let result = resultPath()
+    let option = optionPath()
+    let looped = loopPath()
+    if result != 11 or option != 7 or looped != 36 { return 1 }
+    println("result={result} option={option} loop={looped} ok")
+    return 0
+}

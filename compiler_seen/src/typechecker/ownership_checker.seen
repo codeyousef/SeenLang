@@ -59,7 +59,7 @@ import typechecker.local_types.{LocalTypeTable, LocalTypeEnv, localTypeIsResult}
 import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
-import typechecker.local_types.{localCallableReturnsBorrow}
+import typechecker.local_types.{localCallableReturnsBorrow, localExtractionLaterUse}
 import typechecker.local_types.{localCallableConsumesReceiver}
 import typechecker.local_types.{localArgumentTransfers, localCallOperation}
 import typechecker.local_types.{localParameterSpelling, localResolveSpelling}
@@ -1272,7 +1272,8 @@ fun ownCheckBorrowedConsumed(c: OwnChecker, expression: ParserExpressionNode,
         return
     }
     ownReportMoveFromPlace(c, ownPlaceText(expression),
-        "a value its container keeps owning", context, ownMoveHint(0))
+        "a value its container keeps owning", context,
+        ownExtractionMoveHint(c, expression))
 }
 
 fun ownConsumesNullableFieldOfOwner(c: OwnChecker,
@@ -1290,8 +1291,11 @@ fun ownConsumesNullableFieldOfOwner(c: OwnChecker,
     if ownCopyState(c, fieldType.substring(0, fieldType.length() - 1)) == 1 {
         return false
     }
+    // Fields never consume implicitly (O6): only a receiver that is already
+    // own (written own, or a destructor's) has its field moved out; any
+    // other root keeps the borrowed getter.
     let root = ownPlaceRootName(c, receiver)
-    if root == "" { return false }
+    if root != "this" { return false }
     let index = c.env.lookupIndex(root)
     return index >= 0 and c.kinds[index] == 1
 }
@@ -1481,6 +1485,33 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     var what = "owned by its container"
     if fieldOnly == 0 { what = "an element owned by its container" }
     ownReportMoveFromPlace(c, placeText, what, context, ownMoveHint(0))
+}
+
+// An extraction on a local stays a borrowed getter when the local is read
+// again (typechecker/local_types consuming extraction). Name that later
+// read and the consuming form that moves the payload out instead.
+fun ownExtractionMoveHint(c: OwnChecker, expression: ParserExpressionNode)
+    r: String {
+    if expression.kind != "MethodCall" or expression.literalValue == "" or
+        expression.operands.length() > 0 or
+        not ownBuiltinMethodBorrowsPayload(expression.callee) {
+        return ownMoveHint(0)
+    }
+    let name = expression.literalValue
+    let later = localExtractionLaterUse(c.env.functionOwner, c.line,
+        c.column, name, expression.callee)
+    if later == "" { return ownMoveHint(0) }
+    var consuming = "intoOk()"
+    if expression.callee == "unwrapErr" { consuming = "intoErr()" }
+    let index = c.env.lookupIndex(name)
+    if index >= 0 and not localTypeIsResult(c.env.types[index]) {
+        consuming = "intoSome()"
+    }
+    return "'" + name + "' is read again at " + later + ", so '" + name +
+        "." + expression.callee + "()' only borrows the payload; move that " +
+        "read before this point so this is the last use of '" + name +
+        "' (the last use moves the payload out, like '" + name + "." +
+        consuming + "'), or keep borrowing it"
 }
 
 // ---- Calls ----

@@ -1,0 +1,52 @@
+// OUTPUT: taken=9 expected=11 pair=5
+// An own-this method that returns its raw-nullable field's payload moves
+// the payload out: the caller gets the real payload, and dropping the
+// receiver afterwards leaves it alone (no wrong payload, no second release
+// of the same storage). Plain extraction and expect(message) both move.
+class Done {
+    var amount: Int
+}
+
+class Holder {
+    var slot: Done?
+
+    fun take(own this) r: Done {
+        return this.slot.unwrap()
+    }
+
+    fun takeChecked(own this) r: Done {
+        return this.slot.expect("slot is set")
+    }
+}
+
+class Counted {
+    var marker: Int
+
+    fun drop() r: Void {
+        println("dropped={this.marker}")
+    }
+}
+
+class Pair {
+    var label: Counted
+    var slot: Done?
+
+    fun take(own this) r: Done {
+        return this.slot.unwrap()
+    }
+}
+
+fun main() r: Int {
+    let holder = Holder{ slot: Done{ amount: 9 } }
+    let item = holder.take()
+    let checked = Holder{ slot: Done{ amount: 11 } }
+    let other = checked.takeChecked()
+    let pair = Pair{ label: Counted{ marker: 1 }, slot: Done{ amount: 5 } }
+    let moved = pair.take()
+    if moved.amount != 5 { abort("pair payload") }
+    println("taken={item.amount} expected={other.amount} pair={moved.amount}")
+    item.free()
+    other.free()
+    moved.free()
+    return 0
+}

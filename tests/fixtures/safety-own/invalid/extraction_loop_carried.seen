@@ -1,0 +1,32 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: cannot move out of 'made.unwrapErr(...)'
+// A local declared outside a loop is read again by the next iteration, so an
+// extraction inside the loop keeps the borrowed getter.
+class Failure {
+    var message: String
+}
+
+class Thing {
+    var name: String
+}
+
+fun make(ok: Bool) r: Result<Thing, Failure> {
+    if ok { return Ok<Thing, Failure>(Thing{ name: "t" }) }
+    return Err<Thing, Failure>(Failure{ message: "bad" })
+}
+
+fun gather(count: Int) r: Array<Failure> {
+    let failures = Array<Failure>()
+    let made = make(false)
+    var i = 0
+    while i < count {
+        failures.push(made.unwrapErr())
+        i = i + 1
+    }
+    return failures
+}
+
+fun main() r: Int {
+    let failures = gather(2)
+    return failures.length() - 2
+}

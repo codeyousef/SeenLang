@@ -1,0 +1,66 @@
+// OUTPUT: made=4 relayed=bad direct=7 some=3 expect=5 kept=2
+// An extraction on a temporary, or on a local at its last use, moves the
+// payload out of its Result or Option (the consuming form), so the payload
+// can be returned or stored with no annotation and no explicit intoOk().
+class Failure {
+    var message: String
+}
+
+class Thing {
+    var name: String
+}
+
+fun make(ok: Bool, name: String) r: Result<Thing, Failure> {
+    if ok { return Ok<Thing, Failure>(Thing{ name: name }) }
+    return Err<Thing, Failure>(Failure{ message: "bad" })
+}
+
+fun maybe(ok: Bool, name: String) r: Option<Thing> {
+    if ok { return Some<Thing>(Thing{ name: name }) }
+    return None<Thing>()
+}
+
+// The std_string / io.direct shape: test the local, then hand its error on.
+fun relay(ok: Bool, name: String) r: Result<Thing, Failure> {
+    let made = make(ok, name)
+    if made.isErr() {
+        return Err<Thing, Failure>(made.unwrapErr())
+    }
+    let thing = made.unwrap()
+    return Ok<Thing, Failure>(thing)
+}
+
+// A temporary: nothing else can see the Result.
+fun direct(name: String) r: Thing {
+    return make(true, name).expect("make failed")
+}
+
+fun someName(name: String) r: Thing {
+    return maybe(true, name).unwrap()
+}
+
+fun expectName(name: String) r: Thing {
+    return maybe(true, name).expect("maybe failed")
+}
+
+// A local read again keeps the borrowed getter; the read happens first.
+fun kept() r: Int {
+    let made = make(true, "ab")
+    let length = made.unwrap().name.length()
+    if made.isOk() { return length }
+    return 0
+}
+
+fun main() r: Int {
+    let made = relay(true, "four").unwrap()
+    let failed = relay(false, "x")
+    var relayed = ""
+    if failed.isErr() {
+        relayed = failed.unwrapErr().message
+    }
+    let directThing = direct("seven!!")
+    let some = someName("abc")
+    let expected = expectName("fives")
+    println("made={made.name.length()} relayed={relayed} direct={directThing.name.length()} some={some.name.length()} expect={expected.name.length()} kept={kept()}")
+    return 0
+}
