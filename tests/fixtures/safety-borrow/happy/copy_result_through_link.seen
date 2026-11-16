@@ -1,0 +1,31 @@
+// EXPECT-OUTPUT: link=4 field=5 local=6
+// A Copy result never carries a borrow, whatever path produced it: through
+// a Link<T> field (auto-dereferenced), a plain field, or a local.
+@linkable
+class Heap {
+    var slots: Array<Int>
+    fun first() r: Int { return this.slots[0] }
+}
+class Loop {
+    var heap: Link<Heap>
+    fun first() r: Int { return this.heap.first() }
+}
+class Holder {
+    var heap: Heap
+    fun first() r: Int { return this.heap.first() }
+}
+fun viaLocal(heap: Heap) r: Int {
+    let view = heap
+    return view.first()
+}
+fun main() r: Int {
+    let linked = Heap{slots: Array<Int>()}
+    linked.slots.push(4)
+    let loop = Loop{heap: link(linked)}
+    let holder = Holder{heap: Heap{slots: Array<Int>()}}
+    holder.heap.slots.push(5)
+    let local = Heap{slots: Array<Int>()}
+    local.slots.push(6)
+    println("link={loop.first()} field={holder.first()} local={viaLocal(local)}")
+    return 0
+}

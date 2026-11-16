@@ -2703,6 +2703,16 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
         methodType = target + methodType.substring(bcTypeBase(methodType).length(),
             methodType.length())
     }
+    // A link auto-dereferences (design 3.6 L3): every method except its own
+    // isAlive() is its target's, with the target's declared conventions.
+    // Unresolved, `link.first()` fell to the builtin collection queries and
+    // was treated as a borrow of the Link itself, so even a Copy result
+    // could not be returned. A nullable link keeps its wrapper methods.
+    if bcTypeIsLink(methodType) and not methodType.endsWith("?") and
+        method != "isAlive" and method != "free" {
+        let target = bcTypeArgument(methodType, 0)
+        if target != "" { methodType = target }
+    }
     let base = bcTypeBase(methodType)
     if method == "free" and base != "" and bcFindMethod(bc, base, method) < 0 {
         return bcBuiltinCallee(bc, receiverType, method, display)
@@ -3667,6 +3677,10 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
     }
     if kind == "Call" or kind == "MethodCall" {
         let callee = bcResolveCall(bc, expression)
+        // A value of a Copy type never carries a borrow, whatever path
+        // produced it (only a declared view result stays a view).
+        if not callee.viewResult and
+            bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
         if (callee.result == "borrow" or callee.result == "ref") and
             not bcCallResultIsCopy(bc, expression, callee) {
 
