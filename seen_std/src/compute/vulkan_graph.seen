@@ -57,6 +57,40 @@ class GpuVulkanGraphNode {
     }
 }
 
+/// A rejected GpuVulkanCommandGraph.prepare. After a preflight rejection it
+/// holds both arrays the caller passed, intact; after a later rejection the
+/// graph already released them and only the error remains.
+class GpuVulkanGraphRejection {
+    var error: GpuError?
+    var regions: Array<GpuBufferRegion>?
+    var nodes: Array<GpuVulkanGraphNode>?
+    fun ownersReturned() r: Bool { return this.regions != null }
+    fun takeError() r: GpuError { return take(this.error).intoSome() }
+    fun takeRegions() r: Array<GpuBufferRegion> { return take(this.regions).intoSome() }
+    fun takeNodes() r: Array<GpuVulkanGraphNode> { return take(this.nodes).intoSome() }
+    /// Frees the rejection once the caller took the error and any owners.
+    fun releaseEmpty() r: Void {
+        if this.error != null or this.regions != null or this.nodes != null { abort("graph rejection still owns a returned resource") }
+        this.free()
+    }
+}
+
+/// Borrow-only admission: rejects oversized collections and stale or
+/// duplicate owners before prepare transfers anything.
+fun gpuVkGraphPreflight(regions: Array<GpuBufferRegion>, nodes: Array<GpuVulkanGraphNode>) r: Result<Bool, GpuError> {
+    if regions.length() > 256 or nodes.length() > 64 { return Err<Bool, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.graph.prepare", "oversized owner collections are rejected without transfer")) }
+    var i = 0
+    while i < regions.length() {
+        var j = 0; while j < i { if regions[j] == regions[i] { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "duplicate region ownership is not transferred")) }; j = j + 1 }
+        if not regions[i].valid() { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "stale region ownership is not transferred")) }; i = i + 1
+    }
+    i = 0; while i < nodes.length() {
+        var j = 0; while j < i { if nodes[j] == nodes[i] { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "duplicate node ownership is not transferred")) }; j = j + 1 }
+        if nodes[i].closed or nodes[i].graphOwned { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "stale node ownership is not transferred")) }; i = i + 1
+    }
+    return Ok<Bool, GpuError>(true)
+}
+
 @move
 class GpuVulkanCommandGraph {
     // The stream timeline and the optional timestamp pool are reached through
@@ -80,29 +114,30 @@ class GpuVulkanCommandGraph {
     var terminal: Bool
     var closed: Bool
     var faultBits: UInt32
-    /// Preflight rejects oversized collections and stale/duplicate owners WITHOUT transfer:
-    /// caller retains both arrays, every element, and the Option wrapper. Alias
-    /// identities are compared before any element can be released. After this
-    /// preflight, all three containers and node/region payloads transfer on EVERY
-    /// return. The optional timestamp pool stays owned by the caller: the graph
-    /// reaches it through a link and only borrows it while retained.
-    static fun prepare(borrow stream: GpuVulkanStream, regions: Array<GpuBufferRegion>, nodes: Array<GpuVulkanGraphNode>, timing: Link<GpuVulkanTimestampPool>?, operation: OperationContext) r: Result<GpuVulkanCommandGraph, GpuError> {
-        if regions.length() > 256 or nodes.length() > 64 { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.graph.prepare", "oversized owner collections are rejected without transfer")) }
-        var i = 0
-        while i < regions.length() {
-            var j = 0; while j < i { if regions[j] == regions[i] { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "duplicate region ownership is not transferred")) }; j = j + 1 }
-            if not regions[i].valid() { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "stale region ownership is not transferred")) }; i = i + 1
+    /// Always consumes both arrays. A preflight rejection (oversized
+    /// collections, stale or duplicate owners) hands both arrays back intact
+    /// inside the rejection, every element unreleased, so the caller can reuse
+    /// them. Alias identities are compared before any element is touched:
+    /// safe code cannot put one owner in an array twice, but raw handles and
+    /// FFI can. A rejection after preflight has already released every node
+    /// and region with the graph. The optional timestamp pool stays owned by
+    /// the caller: the graph reaches it through a link and only borrows it
+    /// while retained.
+    static fun prepare(borrow stream: GpuVulkanStream, regions: Array<GpuBufferRegion>, nodes: Array<GpuVulkanGraphNode>, timing: Link<GpuVulkanTimestampPool>?, operation: OperationContext) r: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection> {
+        let preflight = gpuVkGraphPreflight(regions, nodes)
+        if preflight.isErr() {
+            return Err<GpuVulkanCommandGraph, GpuVulkanGraphRejection>(GpuVulkanGraphRejection{error: preflight.intoErr(), regions: regions, nodes: nodes})
         }
-        i = 0; while i < nodes.length() {
-            var j = 0; while j < i { if nodes[j] == nodes[i] { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "duplicate node ownership is not transferred")) }; j = j + 1 }
-            if nodes[i].closed or nodes[i].graphOwned { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "stale node ownership is not transferred")) }; i = i + 1
-        }
+        preflight.releaseContainer()
         // Sole transfer boundary. Cleanup below never deduplicates freed owners.
         let graph = GpuVulkanCommandGraph{core: link(stream.core), regions: regions, nodes: nodes, order: Array<Int>(), reaches: Array<Int>(), faultRegions: Array<Int>(), faultAddresses: Array<UInt64>(), timing: timing, sample: GpuVulkanTimestampSample.empty(), timingRetained: false, retained: false, descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, terminal: false, closed: false, faultBits: 0 as UInt32}
-        i = 0; while i < graph.nodes.length() { graph.nodes[i].graphOwned = true; i = i + 1 }
+        var i = 0; while i < graph.nodes.length() { graph.nodes[i].graphOwned = true; i = i + 1 }
         let built = graph.construct(operation)
-        if built.isErr() { let error = built.intoErr(); let released = graph.release(); if released.isErr() { abort("unsubmitted graph constructor could not drain") }; released.releaseContainer(); return Err<GpuVulkanCommandGraph, GpuError>(error) }
-        built.releaseContainer(); return Ok<GpuVulkanCommandGraph, GpuError>(graph)
+        if built.isErr() {
+            let error = built.intoErr(); let released = graph.release(); if released.isErr() { abort("unsubmitted graph constructor could not drain") }; released.releaseContainer()
+            return Err<GpuVulkanCommandGraph, GpuVulkanGraphRejection>(GpuVulkanGraphRejection{error: error, regions: null, nodes: null})
+        }
+        built.releaseContainer(); return Ok<GpuVulkanCommandGraph, GpuVulkanGraphRejection>(graph)
     }
     fun construct(operation: OperationContext) r: Result<Bool, GpuError> {
         if this.closed or this.retained or this.commandPool != (0 as UInt64) or this.descriptorPool != (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "graph construction is single-use")) }

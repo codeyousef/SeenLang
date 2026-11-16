@@ -61,27 +61,26 @@ fun provider(counts: ProviderCounts, context: OperationContext) r: FixtureProvid
 }
 fun opened(result: Result<GpuDevice, GpuError>) r: GpuDevice {
     if result.isErr() { abort("valid provider could not open device") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun created(result: Result<GpuContext, GpuError>) r: GpuContext {
     if result.isErr() { abort("valid provider could not create context") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun rejectedContext(result: Result<GpuContext, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("invalid context creation succeeded") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code or error.retryable { abort("context diagnostic changed") }
     error.release()
 }
 fun completed(result: Result<Bool, GpuError>, expected: Bool) r: Void {
-    if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.operation); println(error.message); abort("native cleanup failed") }
-    if result.unwrap() != expected { abort("context cleanup result changed") }
-    result.releaseContainer()
+    if result.isErr() { let error = result.intoErr(); println(error.code); println(error.operation); println(error.message); abort("native cleanup failed") }
+    if result.intoOk() != expected { abort("context cleanup result changed") }
 }
 fun newProviderCounts() r: ProviderCounts { return ProviderCounts{creates: 0, destroys: 0, live: 0, releases: 0, next: 0 as UInt64, failCreate: false,
         failDestroy: 0, empty: false, alias: 0 as UInt64, late: false, refuseDestroy: false} }
 
 fun leased(result: Result<GpuContextLease, GpuError>) r: GpuContextLease {
     if result.isErr() { abort("valid provider context resource lease rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }

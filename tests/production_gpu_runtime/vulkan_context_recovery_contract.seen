@@ -8,7 +8,7 @@ import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
 import compute.vulkan_pipeline_dispatch.{GpuVulkanDispatch}
-import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph}
+import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph, GpuVulkanGraphRejection}
 import compute.vulkan_timestamps.{GpuVulkanTimestampPool}
 import compute.vulkan_stream.{GpuVulkanStream}
 import compute.vulkan_transfer.{GpuVulkanCopyQueue, gpuVkCopy}
@@ -36,6 +36,13 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 fun recoveryTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native recovery setup or healthy operation failed") }
     let value = result.unwrap(); result.releaseContainer(); return value
+}
+fun recoveryGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r: GpuVulkanCommandGraph {
+    if result.isErr() {
+        let rejection = result.intoErr(); let error = rejection.takeError(); println(error.code); println(error.operation)
+        abort("native recovery setup or healthy operation failed")
+    }
+    return result.intoOk()
 }
 fun recoveryReject<T>(result: Result<T, GpuError>, code: String, native: Int64, progress: UInt64) r: Void {
     if result.isOkay() { abort("native recovery rejection became success") }
@@ -126,7 +133,7 @@ fun recoveryShared(borrow device: GpuDevice, borrow context: GpuContext, borrow 
     let bindings = Array<Int>(); bindings.push(0); bindings.push(1); bindings.push(2); bindings.push(3)
     let nodes = Array<GpuVulkanGraphNode>()
     nodes.push(recoveryTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(graphWork.pipeline, bindings, Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op)))
-    let graph = recoveryTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(graphWork.stream, graphWork.regions(op), nodes, link(clock), op))
+    let graph = recoveryGraphTake(GpuVulkanCommandGraph.prepare(graphWork.stream, graphWork.regions(op), nodes, link(clock), op))
     let sibling = recoveryTake<GpuVulkanStream>(GpuVulkanStream.open(allocator, 2, op))
     let copy = recoveryTake<GpuVulkanCopyQueue>(GpuVulkanCopyQueue.open(allocator, 2, op))
     let source = recoveryTake<GpuBuffer<UInt8>>(GpuBuffer<UInt8>.allocate(allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op))
