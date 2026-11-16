@@ -31,8 +31,12 @@ for profile in ('fast', 'release', 'undefined', 'address'):
     definitions = '\n'.join(modules)
     for method, aggregate in [('GenericSpanProbe_lengthOf', 'Span'),
                               ('GenericSpanProbe_mutableLengthOf', 'MutableSpan')]:
-        assert re.search(r'define[^\n]*@' + method + r'\(ptr[^,]*, %' + aggregate + r' ', definitions), method
-        assert re.search(r'call[^\n]*@' + method + r'\(ptr[^,]*, %' + aggregate + r' ', definitions), method
+        # Span<UInt8> may be its own concrete class (Span's methods return
+        # Result<Span<T>, ...>); that class is named by its hosted identity.
+        hosted = '__seen_module_' + ('hosted/aggregate/seen_std.src.inference.span::' + aggregate + '<UInt8>').encode().hex() + '_'
+        spelled = '(?:' + aggregate + '|' + re.escape(hosted) + ')'
+        assert re.search(r'define[^\n]*@' + method + r'\(ptr[^,]*, %' + spelled + r' ', definitions), method
+        assert re.search(r'call[^\n]*@' + method + r'\(ptr[^,]*, %' + spelled + r' ', definitions), method
 print('PASS: concrete aggregate method call/definition IR contracts')
 PY
 echo 'PASS: generic and plain repr(C) value storage and method ABI'

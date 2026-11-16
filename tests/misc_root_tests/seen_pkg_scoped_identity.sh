@@ -249,7 +249,7 @@ import calc_alt.seen_std.value.{alternate_marker_seen_std}
 import calc.project_root.value.{marker_project_root}
 import calc_alt.project_root.value.{alternate_marker_project_root}
 
-fun callShadowedAnswer(answer: Int) r: Int {
+fun callShadowedAnswer(answer: () -> Int) r: Int {
     return answer()
 }
 

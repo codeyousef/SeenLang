@@ -8821,7 +8821,11 @@ static int64_t seen_result_err_alloc(int64_t requested_bytes) {
     error->requestedBytes = requested_bytes;
     error->limitBytes = seen_memory_limit_bytes();
     error->usedBytes = seen_memory_used_bytes();
-    error->message = seen_cstr_to_str("Seen allocation budget exceeded");
+    /* Static header: consumers release the message whatever the string
+     * mode (a headerless C view made release read foreign bytes). */
+    SEEN_STATIC_STRING(seen_alloc_budget_text, "Seen allocation budget exceeded");
+    error->message.len = (int64_t)sizeof(seen_alloc_budget_text.data) - 1;
+    error->message.data = (char*)seen_alloc_budget_text.data;
     SeenArray* ok = seen_arr_new_ptr_ptr();
     SeenArray* err = seen_arr_new_ptr_ptr();
     seen_arr_push_ptr(err, error);

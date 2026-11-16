@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleTraitMetadataRowImpl}
+import codegen.ir_module_function_identity.{moduleTraitMetadataRowImpl, modulePhysicalInstanceMethodSymbolImpl}
 ///
 ir_method_fastpath.seen — Shared method-call fast-path and fallback helpers
 Extracted from ir_method_receiver.seen to keep receiver typing separate from
@@ -262,6 +262,20 @@ fun tryGeneratePrimitiveConversionMethodCallImpl(output: StringBuilder,
         var isClassReceiver = 0
         if isClassTypeImpl(receiverType, structNames) == 1 {
             isClassReceiver = 1
+        }
+        // A class receiver spelled by its canonical identity (a hosted
+        // Result's unwrap) calls the declaration's physical method symbol.
+        if receiverType.contains("::") {
+            let physicalSymbol = modulePhysicalInstanceMethodSymbolImpl(
+                receiverType, "toString", structNames)
+            if physicalSymbol != "" {
+                let objectPointer = getNextRegFn(regBox)
+                output.append("  " + objectPointer + " = inttoptr i64 " + receiverReg + " to ptr\n")
+                let rendered = getNextRegFn(regBox)
+                output.append("  " + rendered + " = call %SeenString @" +
+                    quoteIdentIfNeededImpl(physicalSymbol) + "(ptr " + objectPointer + ")\n")
+                return rendered
+            }
         }
         return emitToStringMethodImpl(output, regBox, receiverReg, receiverType,
             isClassReceiver)

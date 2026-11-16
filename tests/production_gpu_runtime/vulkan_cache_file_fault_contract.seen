@@ -44,7 +44,7 @@ fun postCreateRegressions(path: Path, staging: String, bytes: Array<Int>,
     unsafe { seen_string_release_owned(existing) }
     let collision = gpuVkAtomicCacheWrite(path, bytes, operation)
     if collision.isOkay() { abort("competing exclusive staging was reused") }
-    let error = collision.unwrapErr(); collision.releaseContainer()
+    let error = collision.intoErr()
     if error.code != "gpu.busy" or error.nativeCode.isNone() or
         error.nativeCode.unwrap() != (6 as Int64) or error.progress != (0 as UInt64) {
         abort("competing staging lost its typed exclusive-open failure")
@@ -64,7 +64,7 @@ fun main() r: Int { unsafe {
     if not writeText(destinationText, "OLD") { abort("could not establish previous cache visibility") }
     let pathResult = Path.fromString(destinationText)
     if pathResult.isErr() { abort("cache fault destination invalid") }
-    let path = pathResult.unwrap(); pathResult.releaseContainer()
+    let path = pathResult.intoOk()
     let operation = OperationContext{
         cancellation: false, monotonicDeadline: seen_time_monotonic_nanos() + (30000000000 as Int64),
         limits: OperationLimits{maxTargets: 8, maxIdentityBytes: 128, maxVersionBytes: 128,
@@ -75,7 +75,7 @@ fun main() r: Int { unsafe {
     while i < 64 { bytes.push((i * 17) % 256); i = i + 1 }
     let result = gpuVkAtomicCacheWrite(path, bytes, operation)
     if result.isOkay() { abort("designated native cache publication fault was hidden") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if mode == "expire" {
         if error.code != "gpu.timeout" or error.progress != (0 as UInt64) { abort("expiry after staging sync was not a precommit timeout") }
     } else {

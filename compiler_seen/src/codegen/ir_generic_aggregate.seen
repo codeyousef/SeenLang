@@ -626,10 +626,34 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     if not openParameter and typeRef.kind == "named" and
         (typeRef.base == "Result" or typeRef.base == "Option" or
             typeRef.base == "Optional") and typeRef.identityBase == "" {
-        let declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        var declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        if declared == -1 and g_genericAggregateTrustedStdlibRoot != "" and
+            typeRef.base != "Optional" {
+            // No declaration or import of that name in this module: the
+            // prelude supplies core.option.Option / core.result.Result, as it
+            // does for the module's own code (framework.hotreload has none).
+            var preludeOwner = "seen_std.src.core.option::Option"
+            if typeRef.base == "Result" { preludeOwner = "seen_std.src.core.result::Result" }
+            declared = g_genericAggregateRegistry.findCanonical(preludeOwner)
+        }
         if declared >= 0 {
             index = declared
             typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
+        }
+    }
+    // A builtin family name (HashSet) that the module binds to a declared
+    // generic class whose methods need concrete bodies names that class: the
+    // erased template is never emitted, so only its specializations exist.
+    if typeRef.kind == "named" and not openParameter and
+        typeRef.identityBase == "" and typeRef.base != "Result" and
+        typeRef.base != "Option" and typeRef.base != "Optional" and
+        semanticBuiltinGenericArity(typeRef.base) > 0 and
+        not genericAggregateNativeLoweredFamilyImpl(typeRef.base) {
+        let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" and
+            genericHierarchyClassBodyRequiredImpl(g_genericAggregateRegistry.canonicalNames[boundClass]) {
+            index = boundClass
+            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[boundClass]
         }
     }
     if typeRef.kind == "named" and not openParameter and
@@ -1078,6 +1102,17 @@ fun genericAggregateMetaBuiltinAllowedImpl(callee: String,
     return trusted
 }
 
+// Builtin family names that codegen lowers natively (runtime containers,
+// arrays, pointers, GPU handles, futures). Their stdlib declarations are not
+// the implementation, so they are never redirected to a specialized class.
+fun genericAggregateNativeLoweredFamilyImpl(name: String) r: Bool {
+    if name == "Vec" or name == "LinkedList" or name == "HashMap" or
+        name == "Map" or name == "BTreeMap" or name == "SmallVec" { return true }
+    if name == "Array" or name == "List" or name == "Box" or name == "Pointer" { return true }
+    if name == "Buffer" or name == "Uniform" or name == "Image" or name == "Link" { return true }
+    return name == "Future" or name == "__seen_async::Future"
+}
+
 fun genericAggregateRuntimeTypeImpl(name: String) r: Bool {
     return semanticBuiltinGenericArity(name) >= 0 or name == "StringHashMap" or
         name == "Ok" or name == "Err" or name == "Some" or name == "None"
@@ -1337,6 +1372,19 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
     if declarationIndex >= 0 and
         (typeRef.base == "Option" or typeRef.base == "Optional") {
+        runtimeFamily = false
+    }
+    // A declared class whose methods need concrete bodies has no erased
+    // template (genericBoundTemplateImpl skips it), so every closed use is
+    // its own class. This includes the trusted Result: Result.swap calls the
+    // generic Ok/Err, so a closed Result<A, B> left in the runtime family
+    // called Result_isErr/Result_swap that nothing defines.
+    // Open uses (Result<T, E> inside an erased generic body) belong to that
+    // body's own specialization and keep the family spelling here.
+    if closed and declarationIndex >= 0 and
+        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        genericHierarchyClassBodyRequiredImpl(
+            g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
         runtimeFamily = false
     }
     if declarationIndex >= 0 and typeRef.base == "Result" {

@@ -7,7 +7,7 @@ import codegen.source_coverage_state.{boundsSiteChecksEnabled, emitBoundsSiteArr
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, emitArrayTypedPopImpl, emitArrayTypedRemoveImpl, emitArrayTypedInsertImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEmitValueReferenceState, dropEnsureGlueState, dropOwnsInlineDataState}
-import codegen.ir_drop_glue.{dropSourceOptionPayload, dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType, dropGlueActive}
+import codegen.ir_drop_glue.{dropSourceOptionPayload, dropClassStorageIndexOfBase, dropTypeKind, dropNativeStringBuilderType, dropCanonicalType, dropGlueActive, dropHierarchyType, emitDropHandle}
 import codegen.ir_codegen_feature_state.{appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructLayoutsImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl}
 import codegen.ir_member_access.{extractLastMemberFieldSegmentImpl}
@@ -769,6 +769,15 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
             var handle = freePtrReg
             if freeVarIdx >= 0 {
                 handle = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[freeVarIdx])
+            }
+            // A class in an inheritance hierarchy may hold a subclass (an
+            // upcast element): its descriptor's drop frees the dynamic
+            // object's fields and storage. The static layout would release
+            // the wrong size class.
+            if handle != "" and dropGlueActive() and dropHierarchyType(baseType) {
+                dropEnsureGlueState(baseType)
+                emitDropHandle(output, baseType, handle)
+                return "0"
             }
             if handle != "" {
                 let pointer = getNextRegFn(regBox)

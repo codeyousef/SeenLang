@@ -197,6 +197,14 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
     let indexReg = lowerExpression(ctx, expr.operands[1])
     arrayReg = applyBlockStatementsIndexAccessFallbackState(output,
         arrayReg, expr.operands[0].variableName, varRegs, varTypes)
+    // A runtime array held as a word handle (a native map's keys()/values()
+    // snapshot is typed Vec<K>) is addressed as the array it points to.
+    if arrayReg.startsWith("%") and
+        mapTypeState(inferLoweredExpressionType(ctx, expr.operands[0])) == "i64" {
+        let arrayPointer = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + arrayPointer + " = inttoptr i64 " + arrayReg + " to ptr\n")
+        arrayReg = arrayPointer
+    }
     var checked = boundsCheckEnabled
     if checked == 1 and consumeBoundsProof(expr.operands[0], expr.operands[1]) {
         output.append("  ; bounds-proof: canonical zero-to-stable-length read\n")

@@ -1446,8 +1446,18 @@ fun dropMoveStructLiteralFieldsState(ctx: CodegenLoweringContext,
     while i < expr.arguments.length() {
         let fieldExpr = expr.arguments[i]
         if fieldExpr.operands.length() > 0 {
-            dropMoveOutOfExprCtxState(ctx, output, fieldExpr.operands[0],
-                varNames)
+            let valueExpr = fieldExpr.operands[0]
+            // parkStructLiteralFieldState already took Strings, copied
+            // memberwise values and moved handle owners while the literal
+            // was built. Moving those again would re-consume a projected
+            // root it already disposed of (a null dereference).
+            let valueType = inferLoweredExpressionType(ctx, valueExpr)
+            let valueLlvm = mapTypeState(valueType)
+            let parked = valueType == "String" or dropUsesMemberwiseCopyState(valueType) or
+                (dropKindOfTypeState(valueType) > 0 and (valueLlvm == "ptr" or valueLlvm == "i64"))
+            if not parked {
+                dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+            }
         }
         i = i + 1
     }
@@ -1542,6 +1552,17 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         // One list for checker and codegen (ownership_rules.seen); the
         // result must also have the shape the runtime returns, so a wrong
         // inferred type can never drive glue of the wrong type.
+        // The native ordered-map helper moves the removed entry into fresh
+        // storage the caller owns (ir_btree_helper_dispatch).
+        if collectionBase == "BTreeMap" and methodName == "removeEntryAt" { return true }
+        // A fallible native mutation (tryInsert, tryPut, tryPush,
+        // tryReserve) hands the caller a fresh Result envelope; left
+        // unowned, every successful call leaked it.
+        if collectionBase != "Array" and methodName.startsWith("try") {
+            let fallibleType = inferLoweredExpressionType(ctx, expr)
+            if dropGenericBase(fallibleType) == "Result" or
+                fallibleType.contains("core.result::Result<") { return true }
+        }
         if not builtinMethodYieldsOwner(methodName) { return false }
         let resultType = inferLoweredExpressionType(ctx, expr)
         let typeArgs = dropGenericArgumentsState(receiverType)
@@ -2441,7 +2462,9 @@ fun dropOpenReceiverConsumesState(expr: ParserExpressionNode,
     if expr.operands.length() == 1 { receiver = dropOpenReceiverIsThisState(expr.operands[0]) }
     if not receiver { return false }
     let canonical = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
-    if canonical == "" { return false }
+    // An open generic receiver has no declared free(): this.free() is the
+    // intrinsic header free, complete once its fields were disposed.
+    if canonical == "" { return expr.callee == "free" and headerFree }
     let registry = genericAggregateRegistryImpl()
     let declaration = registry.findCanonical(canonical)
     // Only an absent source method denotes the intrinsic complete header free.

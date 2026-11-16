@@ -1,3 +1,4 @@
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, rewriteGenericAggregateSpellingImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
 // ir_infer_method_leaf_driver.seen - method/call inference leaves.
 
@@ -15,7 +16,7 @@ import codegen.ir_type_tables.{inferMethodCallTypeTable, inferCallTypeTable}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleStaticMethodSymbolImpl, moduleStaticMethodReturnTypeImpl}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleStaticMethodSymbolImpl, moduleStaticMethodReturnTypeImpl, moduleStaticMethodWrapperResultImpl, g_moduleFunctionOwner}
 
 fun tryInferExplicitThisMethodCallType(expr: ParserExpressionNode) r: String {
     var implicitMethodRetType: String = ""
@@ -89,6 +90,13 @@ fun tryInferDeclaredStaticMethodCallTypeState(expr: ParserExpressionNode,
             } else {
                 receiverMethodRetType = getMethodReturnTypeState(
                     expr.literalValue, expr.callee)
+                // A declared Option/Result result names its payload in the
+                // declaring module's scope (Option<HotModule> where the
+                // caller imports neither name): use its closed identity so
+                // the caller resolves the concrete wrapper.
+                let closedResult = moduleStaticMethodWrapperResultImpl(
+                    expr.literalValue, expr.callee)
+                if closedResult != "" { receiverMethodRetType = closedResult }
             }
             let staticOwnerType = getBaseTypeNameImpl(expr.literalValue)
             if staticOwnerType != expr.literalValue {
@@ -158,8 +166,25 @@ fun tryInferReceiverRegistryMethodCallType(expr: ParserExpressionNode, receiverT
     if isSimdVectorTypeImpl(receiverType) == 1 {
         simdFlag = 1
     }
-    let registeredMethodRetType = getMethodReturnTypeState(receiverType,
+    var registeredMethodRetType = getMethodReturnTypeState(receiverType,
         expr.callee)
+    // The native ordered map hands back its concrete entry class (the same
+    // spelling the helper dispatch allocates), not the erased template row.
+    if expr.callee == "removeEntryAt" and registeredMethodRetType != "" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "BTreeMap" {
+        registeredMethodRetType = rewriteGenericAggregateSpellingImpl(
+            registeredMethodRetType, g_moduleFunctionOwner, false)
+    }
+    // A static call on a class name (HotModule.loadNamed) reaches this
+    // registry before the static path: its declared Option/Result result is
+    // spelled in the declaring module's scope, so use its closed identity.
+    if expr.literalValue != "" and expr.literalValue == receiverType and
+        (registeredMethodRetType.startsWith("Option<") or
+            registeredMethodRetType.startsWith("Result<")) {
+        let closedResult = moduleStaticMethodWrapperResultImpl(receiverType,
+            expr.callee)
+        if closedResult != "" { registeredMethodRetType = closedResult }
+    }
     return inferReceiverRegistryMethodCallTypeImpl(expr.callee,
         receiverType, simdFlag, registeredMethodRetType)
 }

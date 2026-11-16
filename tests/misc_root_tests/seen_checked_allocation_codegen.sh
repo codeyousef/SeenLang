@@ -66,7 +66,11 @@ SEEN
 bash "$ATTESTED_SEEN" "$SEEN_BIN" compile \
     --emit-module-ir-dir "$IR_DIR" --stop-after-ir "$SRC" >/dev/null
 
-grep -R -q 'call ptr @seen_checked_malloc' "$IR_DIR"
+# Class storage goes through the checked typed allocator
+# (seen_inline_storage_alloc: the size-classed pool or checked aligned
+# allocation, both aborting on exhaustion), sized from WideBox's layout.
+grep -R -E -q 'getelementptr \{ (i64, ){11}i64 \}, ptr null, i32 1' "$IR_DIR"
+grep -R -q 'call ptr @seen_inline_storage_alloc(' "$IR_DIR"
 ! grep -R -q 'call ptr @malloc' "$IR_DIR"
 ! grep -R -q 'call noalias ptr @malloc' "$IR_DIR"
 

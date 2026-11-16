@@ -38,7 +38,7 @@ trap cleanup EXIT
 
 command -v lli >/dev/null || { echo "FAIL: lli is required for seen run" >&2; exit 1; }
 
-for entry in "hello|PASS: seen run hello" \
+for entry in "run_hello|PASS: seen run hello" \
     "thread_local_global|PASS: seen run keeps one copy of a mutable global per thread"; do
     name=${entry%%|*}
     expected=${entry#*|}

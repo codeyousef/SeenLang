@@ -646,26 +646,25 @@ fun main() r: Int {
 }
 EOF
 
-    if ! run_compile "$source_file" "$output_file" "$log_file"; then
-        echo "FAIL: scalar get guard case did not compile"
+    # Int has no get(): the call must be rejected, never lowered to a
+    # nominal Int_get symbol nor to a substituted default value.
+    if run_compile "$source_file" "$output_file" "$log_file"; then
+        echo "FAIL: scalar get guard case compiled a get() on an Int"
         cat "$log_file"
         exit 1
     fi
-
+    if ! grep -Fq "value.get(...)' has receiver type 'Int'" "$log_file"; then
+        echo "FAIL: scalar get guard did not name the expression and its receiver type"
+        cat "$log_file"
+        exit 1
+    fi
     if grep -q '@Int_get' "$log_file" "${output_file}".module*.ll 2>/dev/null; then
         echo "FAIL: scalar get guard still emitted Int_get"
         cat "$log_file"
-        grep -n '@Int_get' "${output_file}".module*.ll 2>/dev/null || true
         exit 1
     fi
 
-    if ! timeout --foreground --kill-after=5s 30s "$output_file" >/dev/null 2>&1; then
-        echo "FAIL: scalar get guard binary exited non-zero"
-        cat "$log_file"
-        exit 1
-    fi
-
-    echo "PASS: scalar get receivers do not lower to Int_get"
+    echo "PASS: scalar get receivers are rejected, never lowered to Int_get or a default"
 }
 
 run_local_system_dependency_case() {
