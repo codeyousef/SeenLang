@@ -727,6 +727,12 @@ memory-safety work is complete.
 
 ### Changed
 
+- Trait implementation methods are keyed by (type, trait, method). One trait
+  can now be implemented by several classes in one module, a class can
+  implement two traits that share a method name, and an ambiguous direct call
+  is reported as `E_METHOD_AMBIGUOUS`. A call through a generic bound uses the
+  bound's trait.
+
 - Declared `@send`/`@share` generic classes are now Send/Share per
   instantiation, exactly when that instantiation's fields are (like Rust's
   auto traits). `Option<T>` is Send when `T` is.
@@ -866,6 +872,14 @@ memory-safety work is complete.
   until their separate verification is completed.
 
 ### Fixed
+
+- Returning a `Copy` element of a receiver (`return this.values[i]`) no longer
+  reports `E_BORROW_RETURN_ROOT`.
+- Consuming a nullable view now reports the escape (`E_BORROW_ESCAPES`) with
+  notes naming where the view was built and where the payload moved.
+- `let x = result?` on a declared `Result` local now types as the payload.
+- Region values reached through a projection can be read through a borrow;
+  handing one to an `own` parameter is still `E_REGION_ESCAPE`.
 
 - Send and Share bounds on generic function type parameters are now enforced
   at every call; previously only `Copy` bounds were checked.
