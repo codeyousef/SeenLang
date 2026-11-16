@@ -727,6 +727,10 @@ memory-safety work is complete.
 
 ### Changed
 
+- `AsyncDnsQuery.release` and `AsyncDnsResolver.release` no longer consume
+  the wrapper. A failed release keeps every owner so the caller can retry;
+  after success the caller frees the empty wrapper. `OwnedAsyncIoJob.own`
+  registers a reactor job without aliasing the notice.
 - `AsyncProcessSpawner` owns its quota counter directly instead of linking to
   it, so the counter stays `Send`. `IoRequest` keeps its own copy of the
   caller's context from creation instead of borrowing it in a field.
