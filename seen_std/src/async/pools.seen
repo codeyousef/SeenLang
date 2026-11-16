@@ -194,10 +194,10 @@ class TypedWorkerPool<T: Send + ExecutorJob> {
         if this.placement.unwrap().cpus.length() > 0 { cpu = this.placement.unwrap().cpus[this.nextPlacement] }
         let wrapped = PlacedJob<T>{task: Some<ExecutorOwnedJob<T>>(task), cpu: cpu,
             numaNode: this.placement.unwrap().numaNode}
-        let admitted = this.executor.unwrap().spawn(wrapped, wrapped, context)
+        let admitted = this.executor.unwrap().spawnOwned(ExecutorOwnedJob<PlacedJob<T>>.own(wrapped), context)
         if admitted.isErr() {
             let failure = admitted.intoErr()
-            let original = failure.takeTask()
+            let original = failure.takeTask().take()
             let task = original.takeTask()
             let error = failure.takeError()
             failure.releaseEmpty()

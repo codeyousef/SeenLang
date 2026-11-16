@@ -220,9 +220,9 @@ class AsyncFileCompletionQueue {
             }
         }
         if status == (0 as Int32) { status = asyncDeadlineStatus(entry.context) }
-        let completed = CompletedFileIo{descriptor: take(entry.descriptor), buffer: take(entry.buffer),
+        let completed = CompletedFileIo{descriptor: entry.descriptor, buffer: entry.buffer,
             progress: progress, status: status, nativeResult: nativeResult}
-        entry.request.close(); entry.request.free(); executorReleaseSnapshot(take(entry.context)); entry.free()
+        entry.request.close(); entry.request.free(); executorReleaseSnapshot(entry.context); entry.free()
         this.active = this.active - 1
         if generation < (4294967295 as UInt64) {
             this.freeSlots[this.freeCount] = slot; this.freeCount = this.freeCount + 1
@@ -236,12 +236,13 @@ class AsyncFileCompletionQueue {
         if not this.matches(registration) {
             return Err<Option<CompletedFileIo>, AsyncError>(executorFailure(1 as Int32, "io.completion.cancel", 0 as UInt64))
         }
-        let pending = replace(this.entries[registration.slot], None<PendingFileIo>())
+        let slot = registration.slot
+        let pending = replace(this.entries[slot], None<PendingFileIo>())
         let entry = pending.intoSome()
         entry.cancellation = 9 as Int32
         var token = 0 as UInt64; var nativeResult = 0 as Int64
         let status = seen_async_completion_cancel(this.native, entry.request.data as *Void, &token, &nativeResult)
-        let empty = replace(this.entries[registration.slot], Some<PendingFileIo>(entry))
+        let empty = replace(this.entries[slot], Some<PendingFileIo>(entry))
         empty.free()
         if status == (8 as Int32) { return Ok<Option<CompletedFileIo>, AsyncError>(None<CompletedFileIo>()) }
         if status != (0 as Int32) {
@@ -315,7 +316,7 @@ class AsyncFileCompletionQueue {
         closed.releaseContainer()
         while this.entries.length() > 0 { this.entries.pop().free() }
         this.entries.free(); this.generations.free(); this.freeSlots.free()
-        take(this.leases).free(); this.free()
+        this.leases.free(); this.free()
         return Ok<Bool, AsyncError>(true)
     }
 }
