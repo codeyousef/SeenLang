@@ -11,7 +11,7 @@ import async.executor_core.{ExecutorTaskContext, executorReleaseContext}
 import async.process_native.{seen_async_process_pipe}
 import reactor.reactor.{OwnedHandle}
 import memory.aligned_buffer.{OwnedBuffer}
-import sync.atomic.{seen_sync_atomic_destroy}
+import sync.atomic.{seen_sync_atomic_destroy, seen_sync_atomic_store}
 import sync.contracts.{seen_time_monotonic_nanos}
 import io.stdio.{flushStdout}
 import json.builder.{JsonBuilder_new, destroyJsonBuilder, releaseJsonText}
@@ -22,23 +22,37 @@ extern "C" fun getpid() r: Int32
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_async_stream_write(descriptor: Int64, buffer: *Void, bytes: UInt64, completed: *UInt64) r: Int32
 
-@send
+// Read timestamps live in atomic cells: the worker stores them and the
+// coordinator loads them after join, so no job field aliases a test object.
 class ReadInterval {
-    var started: Int64
-    var finished: Int64
+    var started: UInt64
+    var finished: UInt64
+    static fun create() r: ReadInterval { return ReadInterval{started: workerCounter(), finished: workerCounter()} }
+    fun startedAt() r: Int64 { return workerCount(this.started) }
+    fun finishedAt() r: Int64 { return workerCount(this.finished) }
+    fun destroy() r: Void { unsafe {
+        var started = this.started; var finished = this.finished
+        ioRequire(seen_sync_atomic_destroy(&started) == (0 as Int32) and seen_sync_atomic_destroy(&finished) == (0 as Int32))
+        this.free()
+    } }
 }
+fun overlapStamp(cell: UInt64) r: Void { unsafe {
+    ioRequire(seen_sync_atomic_store(cell, seen_time_monotonic_nanos(), 4 as Int32) == (0 as Int32))
+} }
 @send
 class PipeReadJob {
     var descriptor: Int32
     var address: UInt64
-    var outcome: WorkerIoOutcome
-    var interval: ReadInterval
+    var outcome: WorkerIoOutcome?
+    var startedCell: UInt64
+    var finishedCell: UInt64
     var startedCounter: UInt64
     fun run(context: ExecutorTaskContext) r: Bool { unsafe {
-        this.interval.started = seen_time_monotonic_nanos()
+        if this.outcome == null { return false }
+        overlapStamp(this.startedCell)
         workerAdd(this.startedCounter)
         let bytes = read(this.descriptor, this.address as *UInt8, 16 as UInt64)
-        this.interval.finished = seen_time_monotonic_nanos()
+        overlapStamp(this.finishedCell)
         this.outcome.nativeCode = bytes
         this.outcome.status = 0 as Int32
         this.outcome.progress = 0 as UInt64
@@ -46,10 +60,11 @@ class PipeReadJob {
         else { this.outcome.progress = bytes as UInt64 }
         this.outcome.finished = true
         let progress = context.advanceProgress(this.outcome.progress)
-        if progress.isErr() { progress.unwrapErr().free() }; progress.releaseContainer()
+        if progress.isErr() { progress.intoErr().free() } else { let advanced = progress.intoOk() }
         return true
     } }
     fun release() r: Bool { this.free(); return true }
+    fun intoOutcome() r: WorkerIoOutcome { let outcome = take(this.outcome).intoSome(); this.free(); return outcome }
 }
 class PipeSubmission {
     var registration: IoRegistration
@@ -58,11 +73,11 @@ class PipeSubmission {
     fun releaseWriter(address: UInt64) r: Void {
         var bytes = 0 as UInt64
         unsafe { ioRequire(seen_async_stream_write(this.writer.native, address as *Void, 16 as UInt64, &bytes) == (0 as Int32)) }
-        ioRequire(bytes == (16 as UInt64)); ioMust(this.writer.close()); this.writer.free()
+        ioRequire(bytes == (16 as UInt64)); ioMust(this.writer.close())
     }
     fun release() r: Void { this.registration.free(); this.free() }
 }
-fun overlapSubmit(borrow queue: WorkerCompletionQueue<PipeReadJob>, context: AsyncOperationContext,
+fun overlapSubmit(queue: WorkerCompletionQueue<PipeReadJob>, context: AsyncOperationContext,
     interval: ReadInterval, counter: UInt64) r: PipeSubmission {
     var input = -1 as Int64; var output = -1 as Int64
     unsafe { ioRequire(seen_async_process_pipe(1 as Int32, &input, &output) == (0 as Int32)) }
@@ -71,12 +86,13 @@ fun overlapSubmit(borrow queue: WorkerCompletionQueue<PipeReadJob>, context: Asy
         IoOperation.Read, 0 as Int64, 16 as UInt64, context)
     let registration: IoRegistration = ioMust(queue.reserve(request))
     let prepared: WorkerIoSubmission = ioMust(queue.prepare(registration.token))
-    let job = PipeReadJob{descriptor: prepared.view.descriptor as Int32, address: prepared.view.buffer as UInt64,
-        outcome: prepared.outcome, interval: interval, startedCounter: counter}
-    prepared.release(); ioMust(queue.submit(registration.token, ExecutorOwnedJob<PipeReadJob>.own(job)))
+    let descriptor = prepared.view.descriptor as Int32; let address = prepared.view.buffer as UInt64
+    let job = PipeReadJob{descriptor: descriptor, address: address, outcome: prepared.intoOutcome(),
+        startedCell: interval.started, finishedCell: interval.finished, startedCounter: counter}
+    ioMust(queue.submit(registration.token, ExecutorOwnedJob<PipeReadJob>.own(job)))
     return PipeSubmission{registration: registration, writer: OwnedHandle{native: output, owned: true, valid: true}, reader: input}
 }
-fun overlapDrain(borrow queue: WorkerCompletionQueue<PipeReadJob>, first: UInt64, second: UInt64) r: Void { unsafe {
+fun overlapDrain(queue: WorkerCompletionQueue<PipeReadJob>, first: UInt64, second: UInt64) r: Void { unsafe {
     let start = seen_time_monotonic_nanos()
     ioRequire(start > (0 as Int64) and start < (9223372031854775807 as Int64))
     var seenFirst = false; var seenSecond = false; var delivered = 0
@@ -84,14 +100,13 @@ fun overlapDrain(borrow queue: WorkerCompletionQueue<PipeReadJob>, first: UInt64
         ioMust(queue.reap(2))
         let ready = queue.poll()
         if ready.isSome() {
-            let completion = ready.unwrap()
+            let completion = ready.intoSome()
             if completion.token == first { ioRequire(not seenFirst); seenFirst = true }
             else { ioRequire(completion.token == second and not seenSecond); seenSecond = true }
             let bytes: UInt64 = ioMust(completion.outcome()); ioRequire(bytes == (16 as UInt64))
             var i = 0; while i < 16 { ioRequire(completion.request.resources.buffer.data[i] == (73 as UInt8)); i = i + 1 }
             ioMust(completion.release()); delivered = delivered + 1
-        }
-        ready.free()
+        } else { ready.free() }
         ioRequire(seen_time_monotonic_nanos() - start < (5000000000 as Int64))
     }
     ioRequire(seenFirst and seenSecond and queue.core.active == 0 and queue.core.nativeActive == 0)
@@ -130,8 +145,8 @@ class OverlapEvidence {
         ioRequire(read(0 as Int32, &acknowledgement, 1 as UInt64) == (1 as Int64) and acknowledgement == (71 as UInt8))
     } }
 }
-fun overlapSnapshot(evidence: OverlapEvidence, borrow queue: WorkerCompletionQueue<PipeReadJob>) r: Void {
-    evidence.stats.free(); evidence.stats = queue.core.diagnostics.snapshot()
+fun overlapSnapshot(evidence: OverlapEvidence, queue: WorkerCompletionQueue<PipeReadJob>) r: Void {
+    let previous = replace(evidence.stats, queue.core.diagnostics.snapshot()); previous.free()
 }
 fun main() r: Int { unsafe {
     let evidence = OverlapEvidence{stats: IoQueueDiagnostics.create(), firstReader: -1 as Int64, secondReader: -1 as Int64,
@@ -143,7 +158,7 @@ fun main() r: Int { unsafe {
     let queue: WorkerCompletionQueue<PipeReadJob> = ioMust(WorkerCompletionQueue<PipeReadJob>.create(limits, 2, 262144 as UInt64, context)); limits.free()
     let payload: OwnedBuffer<UInt8> = ioMust(OwnedBuffer<UInt8>.allocate(16 as UInt64, 1 as UInt64, 16 as UInt64))
     var i = 0; while i < 16 { payload.data[i] = 73 as UInt8; i = i + 1 }
-    let a = ReadInterval{started: 0 as Int64, finished: 0 as Int64}; let b = ReadInterval{started: 0 as Int64, finished: 0 as Int64}
+    let a = ReadInterval.create(); let b = ReadInterval.create()
     var counter = workerCounter(); overlapSnapshot(evidence, queue); evidence.checkpoint("setup")
     let first = overlapSubmit(queue, context, a, counter); let second = overlapSubmit(queue, context, b, counter)
     workerWait(counter, 2 as Int64)
@@ -156,9 +171,9 @@ fun main() r: Int { unsafe {
     evidence.checkpoint("computed")
     first.releaseWriter(payload.data as UInt64); second.releaseWriter(payload.data as UInt64)
     overlapDrain(queue, first.registration.token, second.registration.token)
-    evidence.firstStart = a.started; evidence.firstEnd = a.finished; evidence.secondStart = b.started; evidence.secondEnd = b.finished
-    ioRequire(a.started <= evidence.computeStart and evidence.computeStart < evidence.computeEnd and evidence.computeEnd <= a.finished)
-    ioRequire(b.started <= evidence.computeStart and evidence.computeEnd <= b.finished)
+    evidence.firstStart = a.startedAt(); evidence.firstEnd = a.finishedAt(); evidence.secondStart = b.startedAt(); evidence.secondEnd = b.finishedAt()
+    ioRequire(evidence.firstStart <= evidence.computeStart and evidence.computeStart < evidence.computeEnd and evidence.computeEnd <= evidence.firstEnd)
+    ioRequire(evidence.secondStart <= evidence.computeStart and evidence.computeEnd <= evidence.secondEnd)
     first.release(); second.release(); overlapSnapshot(evidence, queue); evidence.checkpoint("drained")
     let baseline = seen_memory_used_bytes(); i = 0
     while i < 10000 {
@@ -168,7 +183,7 @@ fun main() r: Int { unsafe {
         left.release(); right.release(); ioRequire(seen_memory_used_bytes() == baseline); i = i + 1
     }
     overlapSnapshot(evidence, queue); evidence.checkpoint("soak")
-    ioMust(queue.release()); ioRequire(payload.close()); payload.free(); a.free(); b.free()
+    ioMust(queue.release()); ioRequire(payload.close()); payload.free(); a.destroy(); b.destroy()
     ioRequire(seen_sync_atomic_destroy(&counter) == (0 as Int32)); executorReleaseContext(context)
     evidence.checkpoint("closed"); evidence.stats.free(); evidence.free()
     return 0
