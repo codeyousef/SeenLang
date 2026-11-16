@@ -1,0 +1,33 @@
+// Audited raw-owner pair (the Box::into_raw / Box::from_raw of Seen).
+//
+// intoRawOwner(x) consumes x and returns its address. No drop runs: whoever
+// holds the address now holds the only owner, typically a native registry.
+// It is safe to call, because giving up an owner cannot alias one.
+//
+// adoptRawOwner<T>(address) turns an address back into a fresh owner. It is
+// legal only inside `unsafe`: the caller vouches that the address came from
+// intoRawOwner of a T and that nothing else adopts it. This is the single,
+// greppable place where a raw address becomes an owner; a plain Int-to-class
+// cast stays a view.
+//
+// The contract is the caller's to keep, and the checker cannot see it:
+// adopting the same address twice creates two owners of one value, which
+// frees it twice; adopting an address that did not come from intoRawOwner
+// of a T, or after its owner was already adopted and dropped, is a forged or
+// dangling owner. Each address from intoRawOwner must be adopted exactly once.
+//
+// The compiler lowers both calls by declaration identity. These bodies only
+// run under a compiler that does not know the pair, so they stop the program
+// instead of doing the wrong thing.
+@ownership_operation("intoRawOwner")
+fun intoRawOwner<T>(move value: T) r: UInt64 {
+    abort("intoRawOwner(value) must be lowered by the compiler; this compiler does not know it")
+    return intoRawOwner<T>(value)
+}
+
+@unsafe
+@ownership_operation("adoptRawOwner")
+fun adoptRawOwner<T>(address: UInt64) r: T {
+    abort("adoptRawOwner(address) must be lowered by the compiler; this compiler does not know it")
+    unsafe { return adoptRawOwner<T>(address) }
+}
