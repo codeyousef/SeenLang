@@ -905,6 +905,12 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A method that owns its receiver can move a nullable field's payload out
+  with `this.slot.unwrap()`; it lowers to taking the field, so the payload is
+  moved once instead of read through a dangling slot.
+- The validation pass no longer types a generic call's result as its type
+  parameter's name, which caused a false E012.
+- Under all safety rules the built-in `String.unwrap()` has type String.
 - `unwrap()`, `expect()` and the other Option and Result payload queries
   borrow again. A method that returned a nullable field's payload had been
   inferred to take ownership of its receiver, so a plain `c.unwrap()` left
