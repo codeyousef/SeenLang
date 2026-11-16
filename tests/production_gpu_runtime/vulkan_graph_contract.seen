@@ -126,7 +126,7 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
             }
             nodes.push(graphFTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(pipeline, graphFBindings(0, 2), dependencies, 5 as UInt64, 1 as UInt64, 1 as UInt64, op))); node = node + 1
         }
-        let built = GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), nodes, None<GpuVulkanTimestampPool>(), op)
+        let built = GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), nodes, null, op)
         if possibilities == 1 {
             let graph = graphFTake<GpuVulkanCommandGraph>(built)
             if graph.order.length() != 3 or graph.order[0] != first or graph.order[1] != second or graph.order[2] != third { abort("native graph differs from exhaustive permutation oracle") }
@@ -139,7 +139,7 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
         let dependencies = Array<Int>(); if node > 0 { dependencies.push(node - 1) }
         nodes.push(graphFTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(pipeline, graphFBindings(0, 2), dependencies, 5 as UInt64, 1 as UInt64, 1 as UInt64, op))); node = node + 1
     }
-    let maximum = graphFTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), nodes, None<GpuVulkanTimestampPool>(), op))
+    let maximum = graphFTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), nodes, null, op))
     if maximum.order.length() != 64 { abort("64-node native graph boundary was truncated") }
     node = 0; while node < 64 { if maximum.order[node] != node { abort("maximum graph dependency order differs") }; node = node + 1 }
     completed(maximum.release(), true)
@@ -186,42 +186,44 @@ fun main() r: Int { unsafe {
     if not nativeFault {
         if mode == "plain" { graphFGraphSpace(stream, consumer, input, intermediate, output, scale, fault, op) }
         i = 1; while i <= 6 {
-            graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, i, op), None<GpuVulkanTimestampPool>(), op), "gpu.invalid"); i = i + 1
+            graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, i, op), null, op), "gpu.invalid"); i = i + 1
         }
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, false, op), graphFNodes(producer, consumer, 0, op), None<GpuVulkanTimestampPool>(), op), "gpu.invalid")
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, false, op), graphFNodes(producer, consumer, 0, op), null, op), "gpu.invalid")
         let negativeDependency = graphFNodes(producer, consumer, 0, op); negativeDependency[1].dependencies[0] = -1
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeDependency, None<GpuVulkanTimestampPool>(), op), "gpu.invalid")
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeDependency, null, op), "gpu.invalid")
         let negativeBinding = graphFNodes(producer, consumer, 0, op); negativeBinding[0].regions[0] = -1
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeBinding, None<GpuVulkanTimestampPool>(), op), "gpu.invalid")
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeBinding, null, op), "gpu.invalid")
         let stale = graphFTake<GpuBufferRegion>(input.region(0 as UInt64, 4 as UInt64, false, op)); completed(stale.close(), true)
-        let staleRegions = Array<GpuBufferRegion>(); staleRegions.push(stale); let staleNodes = graphFNodes(producer, consumer, 0, op); let staleTiming = None<GpuVulkanTimestampPool>()
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, staleRegions, staleNodes, staleTiming, op), "gpu.invalid")
-        completed(stale.release(), true); staleRegions.free(); graphFDropNodes(staleNodes); staleTiming.free()
-        let duplicateRegions = graphFRegions(input, intermediate, output, scale, fault, true, op); duplicateRegions.push(duplicateRegions[0]); let duplicateNodes = graphFNodes(producer, consumer, 0, op); let duplicateTiming = None<GpuVulkanTimestampPool>()
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, duplicateRegions, duplicateNodes, duplicateTiming, op), "gpu.invalid")
-        i = 0; while i < 5 { completed(duplicateRegions[i].release(), true); i = i + 1 }; duplicateRegions.free(); graphFDropNodes(duplicateNodes); duplicateTiming.free()
-        let nodes = graphFNodes(producer, consumer, 0, op); nodes.push(nodes[0]); let regions = graphFRegions(input, intermediate, output, scale, fault, true, op); let timing = None<GpuVulkanTimestampPool>()
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, regions, nodes, timing, op), "gpu.invalid")
-        completed(nodes[0].release(), true); completed(nodes[1].release(), true); nodes.free(); graphFDropRegions(regions); timing.free()
+        let staleRegions = Array<GpuBufferRegion>(); staleRegions.push(stale); let staleNodes = graphFNodes(producer, consumer, 0, op)
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, staleRegions, staleNodes, null, op), "gpu.invalid")
+        completed(stale.release(), true); staleRegions.free(); graphFDropNodes(staleNodes)
+        let duplicateRegions = graphFRegions(input, intermediate, output, scale, fault, true, op); duplicateRegions.push(duplicateRegions[0]); let duplicateNodes = graphFNodes(producer, consumer, 0, op)
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, duplicateRegions, duplicateNodes, null, op), "gpu.invalid")
+        i = 0; while i < 5 { completed(duplicateRegions[i].release(), true); i = i + 1 }; duplicateRegions.free(); graphFDropNodes(duplicateNodes)
+        let nodes = graphFNodes(producer, consumer, 0, op); nodes.push(nodes[0]); let regions = graphFRegions(input, intermediate, output, scale, fault, true, op)
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, regions, nodes, null, op), "gpu.invalid")
+        completed(nodes[0].release(), true); completed(nodes[1].release(), true); nodes.free(); graphFDropRegions(regions)
         let oversized = Array<GpuVulkanGraphNode>(); let single = graphFTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(producer, graphFBindings(0, 1), Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op)); i = 0
-        while i < 65 { oversized.push(single); i = i + 1 }; let boundedRegions = Array<GpuBufferRegion>(); let boundedTiming = None<GpuVulkanTimestampPool>()
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, boundedRegions, oversized, boundedTiming, op), "gpu.limit")
-        completed(single.release(), true); oversized.free(); boundedRegions.free(); boundedTiming.free()
+        while i < 65 { oversized.push(single); i = i + 1 }; let boundedRegions = Array<GpuBufferRegion>()
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, boundedRegions, oversized, null, op), "gpu.limit")
+        completed(single.release(), true); oversized.free(); boundedRegions.free()
         graphFRejected<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(producer, graphFBindings(0, 1), Array<Int>(), 0 as UInt64, 1 as UInt64, 1 as UInt64, op), "gpu.invalid")
         graphFRejected<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(producer, graphFBindings(0, 1), Array<Int>(), producer.maxX + (1 as UInt64), 1 as UInt64, 1 as UInt64, op), "gpu.invalid")
         let cancelledRegions = graphFRegions(input, intermediate, output, scale, fault, true, op); let cancelledNodes = graphFNodes(producer, consumer, 0, op); op.cancellation = true
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, cancelledRegions, cancelledNodes, None<GpuVulkanTimestampPool>(), op), "gpu.cancelled"); op.cancellation = false
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, cancelledRegions, cancelledNodes, null, op), "gpu.cancelled"); op.cancellation = false
         let expiredRegions = graphFRegions(input, intermediate, output, scale, fault, true, op); let expiredNodes = graphFNodes(producer, consumer, 0, op); op.monotonicDeadline = -1 as Int64
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, expiredRegions, expiredNodes, None<GpuVulkanTimestampPool>(), op), "gpu.timeout"); op.monotonicDeadline = 9223372036854775807 as Int64
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, expiredRegions, expiredNodes, null, op), "gpu.timeout"); op.monotonicDeadline = 9223372036854775807 as Int64
         let otherContext = graphFTake(device.createContext(op)); let foreignAllocator = graphFTake<GpuAllocator>(GpuAllocator.create(otherContext, GpuMemoryKind.HostCoherent, 4096 as UInt64, 2, op))
         let foreign = graphFTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(foreignAllocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
-        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(foreign, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, 0, op), None<GpuVulkanTimestampPool>(), op), "gpu.invalid")
+        graphFRejected<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, graphFRegions(foreign, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, 0, op), null, op), "gpu.invalid")
         completed(foreign.release(), true); completed(foreignAllocator.release(), true); completed(otherContext.release(), true)
         if stream.core.lastSubmitted != (0 as UInt64) or producer.borrowers != 0 or consumer.borrowers != 0 { abort("graph rejection retained owners or admitted native work") }
     }
-    var optionalPool: Option<GpuVulkanTimestampPool> = None<GpuVulkanTimestampPool>()
-    if mode == "timed" { optionalPool.free(); optionalPool = Some<GpuVulkanTimestampPool>(graphFTake<GpuVulkanTimestampPool>(GpuVulkanTimestampPool.open(allocator, stream, physical, op))) }
-    let built = GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, 8, op), optionalPool, op)
+    // The timestamp pool stays owned here; the graph only links to it.
+    var timedPool: GpuVulkanTimestampPool? = null
+    var timedLink: Link<GpuVulkanTimestampPool>? = null
+    if mode == "timed" { let opened = graphFTake<GpuVulkanTimestampPool>(GpuVulkanTimestampPool.open(allocator, stream, physical, op)); timedLink = link(opened); timedPool = opened }
+    let built = GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, 8, op), timedLink, op)
     if mode == "prepare-fault" {
         graphFRejected<GpuVulkanCommandGraph>(built, arguments[5])
     } else {
@@ -313,9 +315,8 @@ fun main() r: Int { unsafe {
                 }
             }
         }
-        // Keep the borrowed timestamp payload separately before graph consumes
-        // its Option wrapper, then release it only after dropGraph.
-        if mode == "timed" { let pool = graph.timing.unwrap(); completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); completed(graph.release(), true); completed(pool.release(), true) }
+        // The pool's owner releases it only after the graph dropped its borrow.
+        if mode == "timed" { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); completed(graph.release(), true); let pool = take(timedPool).intoSome(); completed(pool.release(), true) }
         else { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); completed(graph.release(), true) }
         if mode == "plain" or mode == "timed" { graphFOracle(output, intermediate, fault, op) }
     }

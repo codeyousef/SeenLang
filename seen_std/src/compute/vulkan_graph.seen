@@ -84,8 +84,9 @@ class GpuVulkanCommandGraph {
     /// caller retains both arrays, every element, and the Option wrapper. Alias
     /// identities are compared before any element can be released. After this
     /// preflight, all three containers and node/region payloads transfer on EVERY
-    /// return; a Some pool payload remains borrowed and is never freed here.
-    static fun prepare(borrow stream: GpuVulkanStream, regions: Array<GpuBufferRegion>, nodes: Array<GpuVulkanGraphNode>, timing: Option<GpuVulkanTimestampPool>, operation: OperationContext) r: Result<GpuVulkanCommandGraph, GpuError> {
+    /// return. The optional timestamp pool stays owned by the caller: the graph
+    /// reaches it through a link and only borrows it while retained.
+    static fun prepare(borrow stream: GpuVulkanStream, regions: Array<GpuBufferRegion>, nodes: Array<GpuVulkanGraphNode>, timing: Link<GpuVulkanTimestampPool>?, operation: OperationContext) r: Result<GpuVulkanCommandGraph, GpuError> {
         if regions.length() > 256 or nodes.length() > 64 { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.graph.prepare", "oversized owner collections are rejected without transfer")) }
         var i = 0
         while i < regions.length() {
@@ -97,10 +98,7 @@ class GpuVulkanCommandGraph {
             if nodes[i].closed or nodes[i].graphOwned { return Err<GpuVulkanCommandGraph, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.graph.prepare", "stale node ownership is not transferred")) }; i = i + 1
         }
         // Sole transfer boundary. Cleanup below never deduplicates freed owners.
-        var pool: Link<GpuVulkanTimestampPool>? = null
-        if timing.isSome() { pool = link(timing.unwrap()) }
-        timing.free()
-        let graph = GpuVulkanCommandGraph{core: link(stream.core), regions: regions, nodes: nodes, order: Array<Int>(), reaches: Array<Int>(), faultRegions: Array<Int>(), faultAddresses: Array<UInt64>(), timing: pool, sample: GpuVulkanTimestampSample.empty(), timingRetained: false, retained: false, descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, terminal: false, closed: false, faultBits: 0 as UInt32}
+        let graph = GpuVulkanCommandGraph{core: link(stream.core), regions: regions, nodes: nodes, order: Array<Int>(), reaches: Array<Int>(), faultRegions: Array<Int>(), faultAddresses: Array<UInt64>(), timing: timing, sample: GpuVulkanTimestampSample.empty(), timingRetained: false, retained: false, descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, terminal: false, closed: false, faultBits: 0 as UInt32}
         i = 0; while i < graph.nodes.length() { graph.nodes[i].graphOwned = true; i = i + 1 }
         let built = graph.construct(operation)
         if built.isErr() { let error = built.intoErr(); let released = graph.release(); if released.isErr() { abort("unsubmitted graph constructor could not drain") }; released.releaseContainer(); return Err<GpuVulkanCommandGraph, GpuError>(error) }
