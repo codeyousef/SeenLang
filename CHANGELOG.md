@@ -13,6 +13,11 @@ memory-safety work is complete.
 
 ### Added
 
+- Filipino (`fil`) language pack: all 17 keyword and standard-library tables,
+  with the multilingual E2E suite translated to Filipino. Language support is
+  now discovered from the installed packs: `seen translate`, the LSP and the
+  CLI accept any complete `languages/<code>/` pack whose code is 2 to 8
+  lowercase ASCII letters, so adding a language needs no compiler change.
 - **Memory safety without a garbage collector or lifetimes** (FEL-3117 to
   FEL-3120, FEL-3126, FEL-3127). One rule set applies to all code; there are
   no safety levels, modes or flags. See `docs/memory-model.md`.

@@ -1,0 +1,71 @@
+///
+E2E na pagsubok (Filipino), isinalin mula sa test_stdlib_io_en.seen
+///
+
+extern gawain __OpenFile(path: Teksto, mode: Teksto) r: Buumbilang
+extern gawain __WriteFile(fd: Buumbilang, content: Teksto) r: Buumbilang
+extern gawain __CloseFile(fd: Buumbilang) r: Buumbilang
+extern gawain __FileSize(fd: Buumbilang) r: Buumbilang
+extern gawain __FileExists(path: Teksto) r: Lohika
+extern gawain __DeleteFile(path: Teksto) r: Lohika
+
+gawain pangunahin() r: Buumbilang {
+    hayaan path = "/tmp/seen_e2e_test_en.txt"
+    hayaan content = "hello from seen e2e test"
+
+    // Test 1: open file for writing
+    hayaan fd1 = __OpenFile(path, "w")
+    kung fd1 < 0 {
+        ilimbag("BIGO: open file for write")
+        ibalik 1
+    }
+    ilimbag("PASADO: open file for write")
+
+    // Test 2: write content
+    hayaan written = __WriteFile(fd1, content)
+    hayaan c1 = __CloseFile(fd1)
+    kung written >= 0 {
+        ilimbag("PASADO: writeFile")
+    } kundi {
+        ilimbag("BIGO: writeFile")
+        ibalik 1
+    }
+
+    // Test 3: file exists (bool return, use directly in if)
+    kung __FileExists(path) {
+        ilimbag("PASADO: fileExists")
+    } kundi {
+        ilimbag("BIGO: fileExists")
+        ibalik 1
+    }
+
+    ///
+    Test 4: read back and verify size
+    (Cannot compare string content due to __ReadFile return type bug)
+    ///
+    hayaan fd2 = __OpenFile(path, "r")
+    kung fd2 < 0 {
+        ilimbag("BIGO: open file for read")
+        ibalik 1
+    }
+    hayaan sz = __FileSize(fd2)
+    hayaan c2 = __CloseFile(fd2)
+    kung sz == 24 {
+        ilimbag("PASADO: file size matches content length")
+    } kundi {
+        ilimbag("BIGO: file size, got " + sz.saTeksto())
+        ibalik 1
+    }
+
+    // Test 5: delete file
+    __DeleteFile(path)
+    kung __FileExists(path) {
+        ilimbag("BIGO: deleteFile (file still exists)")
+        ibalik 1
+    } kundi {
+        ilimbag("PASADO: deleteFile")
+    }
+
+    ilimbag("PASADO: all IO stdlib tests passed")
+    ibalik 0
+}
