@@ -8,8 +8,22 @@ CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-mode
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 
+# --tier quick|verify is the Stage-1 acceptance tier that runs this contract
+# (scripts/seen_stage1_acceptance.sh passes its own --tier). Run on its own,
+# or from CI, the contract has no tier and runs every step.
+TIER=""
+case "${1:-}" in
+    --tier) TIER="${2:-}"; [ $# -ge 2 ] && shift 2 ;;
+    --tier=*) TIER="${1#--tier=}"; shift ;;
+esac
+case "$TIER" in
+    ""|quick|verify) ;;
+    *) echo "ERROR: --tier must be quick or verify" >&2; exit 2 ;;
+esac
+
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
-    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- \
+        bash "$0" ${TIER:+--tier "$TIER"}
 fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
@@ -69,6 +83,13 @@ expect_rejected() {
         { tail -n 30 "$log" >&2; fail "$name was rejected without $code"; }
 }
 
+# Steps 1 and 2 compile compiler sources: test_ownership_rules (79 modules)
+# and safety_stub_interfaces (105 modules), uncached. Together they take
+# about 12 minutes under build load, which does not fit the 1800 s quick-tier
+# acceptance budget (scripts/safe_rebuild.sh) after the groups before this
+# contract. The verify tier, which full rebuilds also run, and a standalone or
+# CI run keep both; the quick tier runs every other step.
+if [ "$TIER" != quick ]; then
 # 1. Shared ownership kernel (work item S).
 compile_and_run "$ROOT_DIR/tests/memory/test_ownership_rules.seen" \
     ownership-rules 'PASS: ownership rules kernel'
@@ -81,6 +102,7 @@ SEEN_INTERNAL_UNMIGRATED_TESTS=1 timeout --foreground --kill-after=5s 120s \
     "$WORK_DIR/safety-interfaces" >"$WORK_DIR/safety-interfaces-switch.log" 2>&1 ||
     { cat "$WORK_DIR/safety-interfaces-switch.log" >&2;
       fail "module surface under the internal switch"; }
+fi
 
 # 3. Default rules: an unannotated parameter borrows.
 compile_and_run "$FIXTURES/happy/default_borrow.seen" default-borrow \
@@ -129,4 +151,4 @@ if grep -v '^memory_guard\[' "$WORK_DIR/help.stderr.log" |
     fail "--help mentions a safety knob or the internal switch on stderr"
 fi
 
-echo "PASS: safety mode contract"
+echo "PASS: safety mode contract${TIER:+ ($TIER tier)}"
