@@ -905,6 +905,11 @@ memory-safety work is complete.
 
 ### Fixed
 
+- The reference check accepts the raw-owner pair inside generic code that is
+  specialized from another module; it takes the operation's conventions from
+  its declaration instead of stopping on a missing instance.
+- `async.multithread` now runs under the full ownership rules: submitted jobs
+  cross to worker threads through the raw-owner pair and come back at join.
 - A local bound from an owned call result (`intoOk()`, `intoErr()`,
   `intoSome()` or any function returning an owner) is marked moved when it
   is passed to a consuming call, so it is no longer dropped a second time at
