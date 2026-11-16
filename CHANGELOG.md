@@ -734,8 +734,9 @@ memory-safety work is complete.
 
 - `GpuVulkanCommandGraph.prepare` always takes ownership of its region and
   node arrays and returns them inside the error on a preflight rejection.
-  Passing the same owner twice is now a compile-time error. sync.atomic follows
-  the full safety rules.
+  Passing the same owner twice is now a compile-time error. sync.atomic, async.completion_io,
+  io.completion_queue, async.pools and io.worker_queue follow the full safety
+  rules.
 - A worker I/O job owns its outcome while it runs and returns it to the
   queue at join (`WorkerIoJob.intoOutcome`); the outcome is no longer shared
   by aliasing. The I/O overlap timestamps are atomic cells.
