@@ -377,6 +377,27 @@ if ! grep -Fq "assert" <<<"$arbitrary_output" || grep -Fq "afirmar" <<<"$arbitra
     fail "translation rewrote the inactive KeywordAssert spelling"
 fi
 
+# assert is a builtin alias in every pack: a real call is translated, while
+# a name the source declares shadows the alias and stays as written (ru).
+printf 'fun main() r: Int {\n    let assert = 2\n    return assert\n}\n' > "$TMP_DIR/work/assert_local.seen"
+printf 'fun main() r: Int {\n    assert(1 == 1, "holds")\n    return 0\n}\n' > "$TMP_DIR/work/assert_call.seen"
+assert_local_ru="$(cd "$TMP_DIR/work" && seen_command translate assert_local.seen --from en --to ru 2>&1)" || {
+    echo "$assert_local_ru" >&2
+    fail "ru translation of a local assert binding failed"
+}
+if ! grep -Fq "assert = 2" <<<"$assert_local_ru" || grep -Fq "утверждать" <<<"$assert_local_ru"; then
+    echo "$assert_local_ru" >&2
+    fail "ru translation rewrote a local binding named assert"
+fi
+assert_call_ru="$(cd "$TMP_DIR/work" && seen_command translate assert_call.seen --from en --to ru 2>&1)" || {
+    echo "$assert_call_ru" >&2
+    fail "ru translation of an assert call failed"
+}
+if ! grep -Fq "утверждать(1 == 1" <<<"$assert_call_ru"; then
+    echo "$assert_call_ru" >&2
+    fail "ru translation did not translate the builtin assert call"
+fi
+
 dash_output="$(cd "$TMP_DIR/work" && seen_command translate --from en --to es -- --input.seen 2>&1)" || {
     echo "$dash_output" >&2
     fail "-- source path translation failed"
