@@ -39,7 +39,7 @@ import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl, releaseTypedLiteralStorageImpl}
-import codegen.ir_optimization.{getNextRegFn, getNextBlockFn, narrowOptionMemberImpl}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn, narrowOptionMemberImpl, narrowIsNullLiteralImpl}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
@@ -1805,6 +1805,9 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     if kind == "StructLiteral" or kind == "ArrayLiteral" or kind == "Await" {
         return 1
     }
+    // `var x: T? = null` owns its (empty) nullable: a later explicit free
+    // of the local is a no-op, not a free of a borrow.
+    if narrowIsNullLiteralImpl(expr) { return 1 }
     if kind == "MethodCall" {
         if dropMethodCallReturnsOwnerState(ctx, expr, varNames, varTypes) {
             return 1
@@ -3273,7 +3276,11 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     // intoOk()/intoErr()/intoSome() or another owned call result) names the
     // physical class its methods and convention marks are registered under;
     // left canonical, a consuming call was missed and the local dropped twice.
-    if not receiverIsNarrowedPayload and owner.contains("::") {
+    // A generic canonical spelling is a concrete specialization with its own
+    // methods and conventions, never the erased template's: only plain
+    // classes map to their physical row here.
+    if not receiverIsNarrowedPayload and owner.contains("::") and
+        not owner.contains("<") {
         owner = dropPhysicalType(owner)
     }
     let genericStart = owner.indexOf("<")

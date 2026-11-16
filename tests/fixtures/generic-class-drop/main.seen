@@ -1,0 +1,48 @@
+// Generic class drop() through a field, inside Option<T> and in an Array,
+// specialized at two type arguments across modules: exactly one drop each.
+import guard.{Guard, guardDrops, resetGuardDrops}
+import core.option.{Option, Some}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Holder {
+    var number: Guard<Int>
+    var text: Guard<String>
+}
+
+fun round() r: Void {
+    resetGuardDrops()
+    let holder = Holder{number: Guard<Int>{value: 7, tag: 1},
+        text: Guard<String>{value: "held " + (7).toString(), tag: 2}}
+    holder.free()
+    if guardDrops(1) != 1 or guardDrops(2) != 1 { abort("field guards did not drop once each") }
+
+    resetGuardDrops()
+    let boxedInt = Some<Guard<Int>>(Guard<Int>{value: 8, tag: 1})
+    let boxedText = Some<Guard<String>>(Guard<String>{value: "boxed", tag: 2})
+    boxedInt.free()
+    boxedText.free()
+    if guardDrops(1) != 1 or guardDrops(2) != 1 { abort("Option payload guards did not drop once each") }
+
+    resetGuardDrops()
+    let numbers = Array<Guard<Int>>()
+    numbers.push(Guard<Int>{value: 1, tag: 1})
+    numbers.push(Guard<Int>{value: 2, tag: 1})
+    let texts = Array<Guard<String>>()
+    texts.push(Guard<String>{value: "a" + (1).toString(), tag: 2})
+    numbers.free()
+    texts.free()
+    if guardDrops(1) != 2 or guardDrops(2) != 1 { abort("array guards did not drop once each") }
+}
+
+fun main() r: Int {
+    round()
+    var baseline: Int64 = 0
+    unsafe { baseline = seen_memory_used_bytes() }
+    var i = 0
+    while i < 20 { round(); i = i + 1 }
+    var after: Int64 = 0
+    unsafe { after = seen_memory_used_bytes() }
+    if after != baseline { abort("generic class drop leaked") }
+    println("PASS: generic class drop() runs once per concrete instance")
+    return 0
+}
