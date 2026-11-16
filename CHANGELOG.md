@@ -924,6 +924,13 @@ memory-safety work is complete.
 - The reference check accepts the raw-owner pair inside generic code that is
   specialized from another module; it takes the operation's conventions from
   its declaration instead of stopping on a missing instance.
+- More of the standard library now runs under the full ownership rules:
+  `collections.map`, `collections.string_hash_map`, `sync.mutex`,
+  `async.streams`, `async.sockets`, the Windows IOCP, macOS and io_uring file
+  backends, and `framework.component`, `framework.routing` and
+  `framework.store`. `Map` and `StringHashMap` declare their natively lowered
+  methods' ownership in the same contract as `HashMap` and `BTreeMap`.
+- `Mutex` guard `get()` copies the value out and therefore requires `T: Copy`.
 - `async.multithread` now runs under the full ownership rules: submitted jobs
   cross to worker threads through the raw-owner pair and come back at join.
 - A local bound from an owned call result (`intoOk()`, `intoErr()`,
