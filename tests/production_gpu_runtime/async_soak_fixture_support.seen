@@ -2,7 +2,7 @@ import compute.vulkan_provider.{GpuVulkanProvider, openVulkanDevice}
 import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
-import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph}
+import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph, GpuVulkanGraphRejection}
 import compute.vulkan_timestamps.{GpuVulkanTimestampPool}
 import compute.vulkan_stream.{GpuVulkanStream}
 import compute.buffer.{GpuBuffer}
@@ -36,6 +36,13 @@ extern "C" fun __ThreadYield() r: Void
 fun graphFTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.message); error.release(); result.releaseContainer(); abort("native soak GPU operation failed; no fallback") }
     let value = result.unwrap(); result.releaseContainer(); return value
+}
+fun soakGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r: GpuVulkanCommandGraph {
+    if result.isErr() {
+        let rejection = result.intoErr(); let error = rejection.takeError(); println(error.code); println(error.operation)
+        abort("native soak GPU operation failed; no fallback")
+    }
+    return result.intoOk()
 }
 fun soakDeadline() r: Int64 { unsafe {
     let now = seen_time_monotonic_nanos()
@@ -148,7 +155,7 @@ class SoakGpu {
         // Registration precedes native submission. The callback can only become
         // ready after actual graph completion AND every independent oracle word.
         let registration = must(reactor.register(job, job, handle(readFd, true), Interest.Readable, -1 as Int64, ctx))
-        let graph = graphFTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(this.stream,
+        let graph = soakGraphTake(GpuVulkanCommandGraph.prepare(this.stream,
             graphFRegions(this.input, this.middle, this.output, this.scale, this.fault, this.operation),
             graphFNodes(this.pipeline, this.operation),
             null, this.operation))

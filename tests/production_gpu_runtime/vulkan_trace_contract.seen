@@ -6,7 +6,7 @@ import compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice}
 import compute.vulkan_pipeline_artifact.{GpuVulkanArtifact}
 import compute.vulkan_pipeline.{GpuVulkanPipeline}
 import compute.vulkan_pipeline_cache.{gpuVkCacheEncode, GpuVulkanCacheData}
-import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph}
+import compute.vulkan_graph.{GpuVulkanGraphNode, GpuVulkanCommandGraph, GpuVulkanGraphRejection}
 import compute.vulkan_timestamps.{GpuVulkanTimestampPool}
 import compute.vulkan_stream.{GpuVulkanStream}
 import compute.vulkan_mapping.{GpuVulkanMappedRegion, gpuVkMapBuffer}
@@ -44,6 +44,13 @@ fun hTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native H operation failed; no CPU fallback") }
     let value = result.unwrap(); result.releaseContainer(); return value
 }
+fun hGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r: GpuVulkanCommandGraph {
+    if result.isErr() {
+        let rejection = result.intoErr(); let error = rejection.takeError(); println(error.code); println(error.operation)
+        abort("native H operation failed; no CPU fallback")
+    }
+    return result.intoOk()
+}
 /// Concrete array return avoids generic Result<Array<Int>> payload erasure.
 fun hCacheTake(result: Result<Array<Int>, GpuError>) r: Array<Int> {
     if result.isErr() { println(result.unwrapErr().code); abort("native H cache capture/envelope failed") }
@@ -66,7 +73,7 @@ fun hGraph(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanPipeline, b
     let bindings = Array<Int>(); bindings.push(0); bindings.push(1); bindings.push(2); bindings.push(3)
     let nodes = Array<GpuVulkanGraphNode>()
     nodes.push(hTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(pipeline, bindings, Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op)))
-    return hTake<GpuVulkanCommandGraph>(GpuVulkanCommandGraph.prepare(stream, regions, nodes, link(clock), op))
+    return hGraphTake(GpuVulkanCommandGraph.prepare(stream, regions, nodes, link(clock), op))
 }
 fun hCycle(borrow graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 { unsafe {
     let before = seen_memory_used_bytes(); let started = seen_time_monotonic_nanos()
