@@ -17,9 +17,16 @@ FIXTURE_ARTIFACT_PREFIX=value-layout
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # Run the lowering helper contract before native language behavior. A source
 # fixture without execution cannot establish callback/state restoration rules.
+# Held LocalTypeEnv migration: this compiler test calls compiler modules that
+# alias global codegen state (getFeature*Impl getters returning globals, which
+# createDeclarationItemContextWithGlobalStateImpl stores), so all-rules
+# checking correctly rejects it. Compile it under the unmigrated switch like
+# those modules; remove this override with that migration.
+run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source="$ROOT_DIR/compiler_seen/tests/inline_value_fields_codegen.seen"
 run_compiler check "$source" > "$TMP_DIR/helpers-check.log" 2>&1
 compile_case fast helpers "$source"
+run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source="$ROOT_DIR/tests/fixtures/value-copy-lifecycle/main.seen"
 run_compiler check "$source" > "$TMP_DIR/lifecycle-check.log" 2>&1
 for profile in fast release undefined address; do
