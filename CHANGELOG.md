@@ -892,6 +892,10 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `unwrap`, `expect` and `unwrapOr` on a nullable field with an owned
+  payload move the payload out of an owned receiver, consistently in
+  inference, the ownership check and the reference check; a `Copy` payload is
+  copied. `Some<T>(x)` is typed in local inference.
 - A generic extern function is declared when a concrete copy of its
   template needs it, so the concrete async queue links.
 - Region values whose class declares `drop()` are destroyed in reverse
