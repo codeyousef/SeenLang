@@ -40,6 +40,7 @@ import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ow
 // Binding kinds: 1 owner, 2 shared borrow, 3 exclusive borrow, 4 Copy value.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
+import env.env.{has}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
@@ -5765,7 +5766,18 @@ fun bcCachedDropEffects(bc: BorrowCheck, typeName: String,
         }
         parameter = parameter + 1
     }
-    let key = moduleName + ":" + genericScope + ":" + typeName
+    // A method of a generic class sees the class's type parameters too.
+    var classScope = ""
+    if bc.ownerCanonical != "" {
+        parameter = 0
+        while parameter < bc.registry.genericOwners.length() {
+            if bc.registry.genericOwners[parameter] == bc.ownerCanonical {
+                classScope = bc.ownerCanonical
+            }
+            parameter = parameter + 1
+        }
+    }
+    let key = moduleName + ":" + genericScope + ":" + classScope + ":" + typeName
     var index = 0
     while index < bc.dropEffectKeys.length() {
         if bc.dropEffectKeys[index] == key { return bc.dropEffectValues[index] }
@@ -5775,6 +5787,11 @@ fun bcCachedDropEffects(bc: BorrowCheck, typeName: String,
     bc.dropEffectKeys.push(key)
     bc.dropEffectValues.push(effects)
     return effects
+}
+
+fun bcGenericOwnerIs(text: String, owner: String) r: Bool {
+    if owner == "" { return false }
+    return text == owner or text.endsWith(":" + owner)
 }
 
 fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
@@ -5787,10 +5804,25 @@ fun bcDropEffectKeys(bc: BorrowCheck, typeName: String, moduleName: String,
     let base = reference.base
     if base == "Link" or base == "Pointer" { return "" }
     if base == "Any" { return "*" }
+    // A resolved type parameter of this function or its class
+    // (generic:<owner>::<name>) is the instantiation's, as below.
+    if base.startsWith("generic:") {
+        let ownerEnd = base.lastIndexOf("::")
+        if ownerEnd > 8 {
+            // An optional bound modifier ("bound:Copy:") precedes the owner.
+            let owner = base.substring(8, ownerEnd)
+            if bcGenericOwnerIs(owner, bc.functionCanonical) or
+                bcGenericOwnerIs(owner, bc.ownerCanonical) {
+                return ""
+            }
+        }
+    }
     var generic = 0
     while generic < bc.registry.genericNames.length() {
         if bc.registry.genericNames[generic] == base and
             (bc.registry.genericOwners[generic] == bc.functionCanonical or
+             (bc.ownerCanonical != "" and
+                 bc.registry.genericOwners[generic] == bc.ownerCanonical) or
              bcListHas(seen, bc.registry.genericOwners[generic])) {
             // A type parameter's destructor is the instantiation's: every
             // call of a generic callee adds the destructors of the concrete
@@ -6372,19 +6404,39 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
     if callee.known != 1 or callee.canonical == "" { return "" }
     if not bcCalleeIsGeneric(bc, callee.canonical) { return "" }
     var result = ""
+    // Only a value the callee takes can be dropped by it: an argument
+    // passed to a consuming parameter, or an owned receiver. A borrowed
+    // receiver can still lose stored values of its type arguments (an insert
+    // replacing an entry), so their destructors count.
     var i = 0
     while i < call.arguments.length() {
-        result = bcListUnion(result, bcCachedDropEffects(bc,
-            bcTypeOf(bc, call.arguments[i]), bc.moduleName))
+        let word = callee.conventionAt(i)
+        if word == "own" or word == "move" {
+            result = bcListUnion(result, bcCachedDropEffects(bc,
+                bcTypeOf(bc, call.arguments[i]), bc.moduleName))
+        }
         i = i + 1
     }
     if call.kind == "MethodCall" {
+        var receiverType = ""
         if call.literalValue != "" {
-            result = bcListUnion(result, bcCachedDropEffects(bc,
-                bcTypeOf(bc, bcNameExpression(call.literalValue)), bc.moduleName))
+            receiverType = bcTypeOf(bc, bcNameExpression(call.literalValue))
         } else if call.operands.length() > 0 {
+            receiverType = bcTypeOf(bc, call.operands[0])
+        }
+        if callee.receiver == "own" or callee.receiver == "move" {
             result = bcListUnion(result, bcCachedDropEffects(bc,
-                bcTypeOf(bc, call.operands[0]), bc.moduleName))
+                receiverType, bc.moduleName))
+        } else if receiverType != "" {
+            let receiverRef = parseTypeRef(receiverType, 0, 0, "")
+            if receiverRef.valid {
+                var r = 0
+                while r < receiverRef.arguments.length() {
+                    result = bcListUnion(result, bcCachedDropEffects(bc,
+                        receiverRef.arguments[r].canonical(), bc.moduleName))
+                    r = r + 1
+                }
+            }
         }
     }
     let produced = bcTypeOf(bc, call)
@@ -6454,6 +6506,12 @@ fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
         dropIndex = dropIndex + 1
     }
     let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
+    if has("SEEN_TRACE_GLOBAL_EFFECTS") {
+        var solved = ""
+        if keys.startsWith("c:") { solved = conventionGlobalEffects(keys.substring(2, keys.length())) }
+        println("[trace:global-effects] call " + bcText(bc, call, 0) + " keys=" +
+            keys + " solved=" + solved + " drops=" + drops)
+    }
     if keys == "*" { return true }
     if keys.startsWith("c:") {
         let known = conventionGlobalEffects(keys.substring(2, keys.length()))
