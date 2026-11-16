@@ -1463,6 +1463,15 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     if returnedBinding >= 0 and
         bcFlagSet(w.bc.bFlags[returnedBinding], bcFlagOwnedNullableHeader()) and
         w.returnsProjection > 0 { w.returnsProjection = 3 }
+    // A nullable field with an owned header (Option<Bool?>.value after the
+    // nullable-T normalization returns `this.value`) is returned as a view of
+    // that header, exactly as an owned nullable local is.
+    if returnedPlace != bcRootOf(returnedPlace) and w.returnsProjection > 0 {
+        let declared = bcDeclaredExpressionIdentity(w.bc, value, 0)
+        if declared.endsWith("?") and bcDeclaredNullableHasHeader(w.bc, declared, true) {
+            w.returnsProjection = 3
+        }
+    }
     cwNoteReturnedPlace(w, returnedPlace, false,
         cwAt(w, "returns " + bcDisplay(bcPlace(w.bc, value))))
 }
