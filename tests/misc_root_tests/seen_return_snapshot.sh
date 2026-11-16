@@ -318,13 +318,19 @@ for case_name in reuse-invalid link-wrapper-reuse-invalid scalar-reuse-invalid p
         echo "FAIL: nullable extraction rejection came from the standard library: $case_name" >&2; exit 1
     fi
 done
-# collections.map lowers to the native indexed map: lookups lend, put and
-# removeOrDefault move whole owners.
+# collections.map and StringHashMap lower to the native map: lookups lend,
+# insertion and removeOrDefault move whole owners.
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/map-lookups.seen"
 SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/map-lookups-check.log" 2>&1
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" map-lookups "$source"
     grep -Fxq 'PASS: Map put, lookups and removals keep one owner per payload' "$TMP_DIR/map-lookups-$profile.log"
+done
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/string-hash-map-lookups.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-hash-map-lookups-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" string-hash-map-lookups "$source"
+    grep -Fxq 'PASS: StringHashMap insert, lookups and removals keep one owner per payload' "$TMP_DIR/string-hash-map-lookups-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/none.seen"
 SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-none-check.log" 2>&1
