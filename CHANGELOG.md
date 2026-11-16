@@ -727,6 +727,12 @@ memory-safety work is complete.
 
 ### Changed
 
+- Declared `@send`/`@share` generic classes are now Send/Share per
+  instantiation, exactly when that instantiation's fields are (like Rust's
+  auto traits). `Option<T>` is Send when `T` is.
+- The executor gains `ExecutorOwnedJob<T>.own(value)` for a job that is its
+  own witness; passing one owner as both job and witness is now rejected.
+
 - Types with a user `drop()` may now be created inside a `region { }`. Their
   destructors run exactly once when the region ends, newest first, and all
   of them run before the region's memory is released, so a destructor may
@@ -860,6 +866,13 @@ memory-safety work is complete.
   until their separate verification is completed.
 
 ### Fixed
+
+- Send and Share bounds on generic function type parameters are now enforced
+  at every call; previously only `Copy` bounds were checked.
+- Generic bodies that call free functions by their canonical name now link
+  instead of emitting an undefined `module::name` symbol.
+- A free function of the same name but a different arity no longer shadows a
+  prelude operation such as `replace` in code generation.
 
 - `return Some(x)` in a function declared to return `X?` no longer reports a
   spurious type-bound error.
