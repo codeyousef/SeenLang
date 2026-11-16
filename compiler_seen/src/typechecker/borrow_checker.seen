@@ -59,7 +59,7 @@ import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeF
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
-import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures}
+import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord, functionNeverReturns}
@@ -2895,6 +2895,12 @@ fun bcFunctionItemInstance(bc: BorrowCheck, name: String, argumentCount: Int)
     if template < 0 or template >= bc.registry.modules.length() or
         bc.registry.kinds[template] != "Function" {
         return BorrowCallee.new(name)
+    }
+    // An @ownership_operation call keeps its spelling and has no instance
+    // (core.raw_owner's adoptRawOwner<T> spells its type argument): its
+    // declaration states the conventions.
+    if bc.registry.hasDecorator(bc.registry.canonicalNames[template], ownershipOperationDecorator()) {
+        return bcCalleeFromRegistry(bc, bc.registry.canonicalNames[template], argumentCount, false, name)
     }
     // The instance is keyed by the call's closed identity, the same key its
     // demand was recorded under: the template's canonical name and each type

@@ -1,0 +1,21 @@
+// Generic helpers over a generic aggregate that use the raw-owner pair, in
+// a module of their own so the caller's concrete instances are specialized
+// from another module, as async.multithread's are.
+import core.raw_owner.{intoRawOwner, adoptRawOwner}
+
+trait Weighed {
+    fun weight(this: Weighed) r: Int
+}
+
+class Boxed<T: Weighed> {
+    var item: T
+}
+
+fun parkBoxed<T: Weighed>(boxed: Boxed<T>) r: UInt64 {
+    if boxed.item.weight() < 0 { abort("negative weight") }
+    return intoRawOwner<Boxed<T>>(boxed)
+}
+
+fun unparkBoxed<T: Weighed>(address: UInt64) r: Boxed<T> {
+    unsafe { return adoptRawOwner<Boxed<T>>(address) }
+}
