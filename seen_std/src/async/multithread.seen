@@ -9,7 +9,7 @@ import sync.contracts.{Send}
 import async.join_report.{ExecutorJoinReport}
 import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext,
     ExecutorCore, ExecutorCoreLease, ExecutorTicket, SpawnFailure, executorEmptyCoreLease, executorFailure, executorCopyContext, executorDropWitness,
-    executorWitnessMatches, executorReleaseTicket, seen_executor_join_clone, seen_executor_join_take, seen_executor_join_finish, seen_executor_join_release,
+    executorWitnessMatches, executorReleaseTicket, seen_executor_join_clone, seen_executor_join_take, seen_executor_join_finish,
     executorContextFailure, executorReleaseContext, executorReleaseSnapshot, executorWorkerEntry,
     seen_region_route_target, seen_region_outside_end, EXECUTOR_FOREVER}
 import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until, seen_sync_mutex_unlock,
@@ -30,16 +30,6 @@ class ExecutorJoinSelection {
         this.free()
     }
 }
-
-@unsafe
-// The join handle's own bound Core count. Nothing else unbound it, so a
-// joined and freed handle left its address bound and a later handle
-// allocated there was rejected by join binding (async.invalid).
-fun executorReturnJoinBinding(address: Int) r: Void { unsafe {
-    if seen_executor_join_release(address) != (0 as Int32) {
-        abort("executor join handle lost its bound core count")
-    }
-} }
 
 fun executorSelectJoin(address: Int, consume: Bool)
     r: Result<ExecutorJoinSelection, AsyncError> { unsafe {
@@ -174,9 +164,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
                 abort("executor failed to finish a rejected join")
             }
             owner.release()
-            // A finished join returns the handle's bound Core count and
-            // unbinds its address, so a later allocation there binds again.
-            executorReturnJoinBinding(this as Int)
             return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
         let pending = owner.core.detach(owner.slot, owner.id)
@@ -195,7 +182,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         let task: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(owner.target as UInt64)
         executorReleaseTicket(ticket, false)
         owner.release()
-        executorReturnJoinBinding(this as Int)
         return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
     } }
 
@@ -236,7 +222,6 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         executorReleaseTicket(ticket, status != (0 as Int32))
         owner.release()
-        executorReturnJoinBinding(this as Int)
         let report = ExecutorJoinReport<T>{task: task, error: error,
             diagnostic: take(observation.diagnostic), fallback: take(observation.fallback),
             progress: observation.progress}
@@ -247,7 +232,8 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
     fun release() r: Void { this.cleanup(); this.free() }
 
     fun cleanup() r: Void { unsafe {
-        // Take moves the EXISTING native count/record into an empty lease.
+        // Take moves the EXISTING native count/record into an empty lease,
+        // so a joined handle returns its bound Core count here as well.
         // Destruction therefore works even when all count/binding budgets
         // are full and revokes this address before its header is reusable.
         let selected = executorSelectJoin(this as Int, true)
@@ -334,31 +320,28 @@ fun spawnExecutorTask<T: Send + ExecutorJob>(context: ExecutorTaskContext,
     return submitted
 }
 
+// Takes ownership of the task; its ExecutorJob dispatch comes from T.
 fun spawnExecutorTaskWitness<T: Send + ExecutorJob>(context: ExecutorTaskContext,
-    task: T, witness: dyn ExecutorJob) r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
+    task: T) r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
     if context.isCancelled() {
-        executorDropWitness(witness)
         return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
             error: Some<AsyncError>(executorFailure(9 as Int32, "executor.spawn", 0 as UInt64)), task: Some<T>(task)})
     }
     let retained = context.core.cloneShared()
     if retained.isErr() {
-        executorDropWitness(witness)
         return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
             error: Some<AsyncError>(retained.intoErr()), task: Some<T>(task)})
     }
     let core = retained.intoOk()
-    let submitted = executorSubmitWitness<T>(core, task, witness, context.operation(), context.depth)
+    let submitted = executorSubmitWitness<T>(core, task, context.operation(), context.depth)
     core.release()
     return submitted
 }
 
 fun executorSubmitWitness<T: Send + ExecutorJob>(core: ExecutorCoreLease, task: T,
-    witness: dyn ExecutorJob, context: AsyncOperationContext, depth: Int)
+    context: AsyncOperationContext, depth: Int)
     r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
-    let bound = ExecutorOwnedJob<T>.bind(task, witness)
-    if bound.isErr() { return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(bound.intoErr()) }
-    let submitted = executorSubmit<T>(core, bound.intoOk(), context, depth)
+    let submitted = executorSubmit<T>(core, ExecutorOwnedJob<T>.own(task), context, depth)
     if submitted.isErr() {
         let rejected = submitted.intoErr()
         let original = rejected.takeTask()
@@ -445,16 +428,16 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
         return Ok<MultithreadExecutor<T>, AsyncError>(MultithreadExecutor<T>{core: lease, disposed: false})
     } }
 
-    fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext)
+    // Takes ownership of the task; its ExecutorJob dispatch comes from T.
+    fun spawn(task: T, context: AsyncOperationContext)
         r: Result<ExecutorJoinHandle<T>, SpawnFailure<T>> {
         if this.disposed {
-            executorDropWitness(witness)
             return Err<ExecutorJoinHandle<T>, SpawnFailure<T>>(SpawnFailure<T>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "executor.submit", 0 as UInt64)),
                 task: Some<T>(task)})
         }
         if this.core == null { abort("live executor lost its core lease") }
-        return executorSubmitWitness<T>(this.core, task, witness, context, 0)
+        return executorSubmitWitness<T>(this.core, task, context, 0)
     }
 
     fun spawnOwned(task: ExecutorOwnedJob<T>, context: AsyncOperationContext)

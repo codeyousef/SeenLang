@@ -64,8 +64,9 @@ Before submission, bind the concrete job and its trait view with
 while the concrete type is available; the factory rejects views of different
 objects with `async.invalid` and releases only that trait box. On success the
 returned owner exclusively owns the job and box. Pass this owner to `spawnOwned`
-or `spawnExecutorTask`. Alternatively, `spawn(job, job, context)` captures the
-concrete witness and retains the concrete job if admission fails. Failed admission retains the owner for retry or
+or `spawnExecutorTask`. Alternatively, `spawn(job, context)` takes ownership of
+the concrete job, dispatches through its own `ExecutorJob` methods, and returns
+the job if admission fails. Failed admission retains the owner for retry or
 `release()`. Successful join returns the concrete job and consumes its wrapper
 and dispatch box; failed/cancelled/unjoined work releases them through the same
 owner. Generic scheduling code never calls unresolved methods on `T`.
@@ -85,7 +86,7 @@ original context after submission.
 
 Jobs borrow `ExecutorTaskContext` only for the duration of `run`. Use
 `context.isCancelled()` at bounded work checkpoints. Nested jobs use
-`spawnExecutorTaskWitness<T>(context, task, task)`. When a worker joins a task on its own
+`spawnExecutorTaskWitness<T>(context, task)`. When a worker joins a task on its own
 pool, it executes queued work while waiting, allowing a single-worker parent
 to spawn and join a child. Helping has an explicit depth bound; it does not
 create extra threads. Joining oneself is invalid. Jobs must not construct

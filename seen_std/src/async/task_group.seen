@@ -2,7 +2,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
-import async.executor_core.{SpawnFailure, ExecutorCoreLease, ExecutorJob, ExecutorOwnedJob, executorFailure, executorDropWitness,
+import async.executor_core.{SpawnFailure, ExecutorCoreLease, ExecutorJob, ExecutorOwnedJob, executorFailure,
     executorCopyContext, executorReleaseSnapshot, EXECUTOR_FOREVER}
 import async.multithread.{ExecutorJoinHandle, executorSubmitWitness}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
@@ -44,7 +44,7 @@ class TaskGroupStorage<T: Send + ExecutorJob> {
 // exclusive to the owner. Results are returned in submission order.
 @move
 class TaskGroup<T: Send + ExecutorJob> {
-    var core: Option<ExecutorCoreLease>
+    var core: ExecutorCoreLease?
     var cleanup: Option<AsyncOperationContext>
     var owner: Option<TaskGroupStorage<T>>
     var storage: Link<TaskGroupStorage<T>>
@@ -87,21 +87,22 @@ class TaskGroup<T: Send + ExecutorJob> {
         cleanup.operation.monotonicDeadline = EXECUTOR_FOREVER
         let storage = TaskGroupStorage<T>{handles: handles}
         let observer = link(storage)
-        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: Some<ExecutorCoreLease>(lease), cleanup: Some<AsyncOperationContext>(cleanup),
+        return Ok<TaskGroup<T>, AsyncError>(TaskGroup<T>{core: lease, cleanup: Some<AsyncOperationContext>(cleanup),
             owner: Some<TaskGroupStorage<T>>(storage),
             storage: observer, count: 0, limit: limit,
             cancelled: false, sealed: false, closed: false, disposed: false})
     }
 
-    fun spawn(task: T, witness: dyn ExecutorJob, context: AsyncOperationContext) r: Result<Bool, SpawnFailure<T>> {
+    // Takes ownership of the task; its ExecutorJob dispatch comes from T.
+    fun spawn(task: T, context: AsyncOperationContext) r: Result<Bool, SpawnFailure<T>> {
         if this.sealed or this.closed or this.count >= this.limit {
             var status = 2 as Int32
             if this.sealed or this.closed { status = 1 as Int32 }
-            executorDropWitness(witness)
             return Err<Bool, SpawnFailure<T>>(SpawnFailure<T>{error: Some<AsyncError>(executorFailure(
                 status, "task_group.spawn", this.count as UInt64)), task: Some<T>(task)})
         }
-        let submitted = executorSubmitWitness<T>(this.core.unwrap(), task, witness, context, 0)
+        if this.core == null { abort("live task group lost its core lease") }
+        let submitted = executorSubmitWitness<T>(this.core, task, context, 0)
         if submitted.isErr() {
             let error = submitted.intoErr()
             return Err<Bool, SpawnFailure<T>>(error)
@@ -246,8 +247,11 @@ class TaskGroup<T: Send + ExecutorJob> {
         this.disposed = true
         take(this.owner).intoSome().release()
         executorReleaseSnapshot(take(this.cleanup).intoSome())
-        asyncSyncDetach(this.core.unwrap())
-        take(this.core).intoSome().release()
+        // An already-emptied core has nothing left to detach or release.
+        if this.core != null {
+            asyncSyncDetach(this.core)
+            take(this.core).intoSome().release()
+        }
     }
     fun drop() r: Void { this.cleanupStorage() }
 

@@ -78,7 +78,7 @@ fun waitingErrors(ctx: AsyncOperationContext, cancelled: AsyncOperationContext,
     let started = counter(); let gate = counter(); let cfg = limits()
     let pool = must(MultithreadExecutor<PausedExecutorJob>.create(cfg)); cfg.free()
     let job = PausedExecutorJob{started: started, gate: gate}
-    let handle = must(pool.spawn(job, job, ctx))
+    let handle = must(pool.spawn(job, ctx))
     var spins = 0
     while atomicValue(started) == (0 as Int64) and spins < 1000000 { __ThreadYield(); spins = spins + 1 }
     if atomicValue(started) != (1 as Int64) { abort("paused executor job did not start") }
@@ -157,7 +157,7 @@ fun staleTickets(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
     expectError(foreign.panic("private"), "async.invalid", 0 as UInt64)
     expectError(foreign.recordFallback(TaskBackend.Scalar, "private"), "async.invalid", 0 as UInt64)
     let retained = AdverseExecutorJob{number: 1}
-    let recovered = rejectedSpawn(spawnExecutorTaskWitness<AdverseExecutorJob>(foreign, retained, retained),
+    let recovered = rejectedSpawn(spawnExecutorTaskWitness<AdverseExecutorJob>(foreign, retained),
         "async.cancelled", 0 as UInt64)
     recovered.release(); foreign.free()
 }
@@ -239,7 +239,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
         let values = Array<Int>(); values.push(61)
         let terminal = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
             expected: 0 as Int64, blocking: false, values: values}
-        let finished = must(pool.spawn(terminal, terminal, ctx))
+        let finished = must(pool.spawn(terminal, ctx))
         must(finished.waitForTerminal(ctx))
         let address = finished as Int
         let slot = finished.slot; let id = finished.id
@@ -259,7 +259,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
         let liveValues = Array<Int>(); liveValues.push(61)
         let running = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
             expected: (round + 1) as Int64, blocking: true, values: liveValues}
-        let active = must(pool.spawn(running, running, ctx))
+        let active = must(pool.spawn(running, ctx))
         waitCounter(started, (round + 1) as Int64)
         active.free()
         if atomicValue(releases) != ((round * 2 + 1) as Int64) {
@@ -275,7 +275,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
     let otherPool = must(MultithreadExecutor<WrongJoinProbe>.create(cfg))
     let otherValues = Array<Int>(); otherValues.push(73)
     let other = WrongJoinProbe{number: 73, values: otherValues}
-    let otherHandle = must(otherPool.spawn(other, other, ctx))
+    let otherHandle = must(otherPool.spawn(other, ctx))
     let completed = must(otherHandle.join(ctx))
     if completed.number != 73 or completed.values[0] != 73 {
         abort("fresh second-type Join returned a different task layout")
@@ -294,20 +294,20 @@ fun rejectedOwnerRoundTrip(ctx: AsyncOperationContext) r: Void { unsafe {
     let activeValues = Array<Int>(); activeValues.push(61)
     let active = JoinDropProbe{executions: executions, releases: releases, started: started,
         gate: gate, expected: 1 as Int64, blocking: true, values: activeValues}
-    let handle = must(pool.spawn(active, active, ctx))
+    let handle = must(pool.spawn(active, ctx))
     waitCounter(started, 1 as Int64)
     let values = Array<Int>(); values.push(61)
     let rejected = JoinDropProbe{executions: executions, releases: releases, started: started,
         gate: gate, expected: 0 as Int64, blocking: false, values: values}
     let identity = rejected as Int
-    let recovered = rejectedSpawn(pool.spawn(rejected, rejected, ctx), "async.limit", 0 as UInt64)
+    let recovered = rejectedSpawn(pool.spawn(rejected, ctx), "async.limit", 0 as UInt64)
     if recovered as Int != identity or recovered.values[0] != 61 or
         atomicValue(executions) != (1 as Int64) or atomicValue(releases) != (0 as Int64) {
         abort("rejected spawn did not return the same unexecuted task owner")
     }
     let ignored = addOne(gate)
     let completed = must(handle.join(ctx)); completed.release(); handle.free()
-    let retry = must(pool.spawn(recovered, recovered, ctx))
+    let retry = must(pool.spawn(recovered, ctx))
     let returned = must(retry.join(ctx))
     if returned as Int != identity or returned.values[0] != 61 {
         abort("retry replaced the rejected task owner")
@@ -331,20 +331,20 @@ fun main() r: Int { unsafe {
     let cfg = limits(); let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg)); cfg.free()
     if pool.core.unwrap().progress() != (0 as UInt64) { abort("new executor had progress") }
     let first = AdverseExecutorJob{number: 1}
-    let recoveredfirst = rejectedSpawn(pool.spawn(first, first, cancelled), "async.cancelled", 0 as UInt64)
+    let recoveredfirst = rejectedSpawn(pool.spawn(first, cancelled), "async.cancelled", 0 as UInt64)
     recoveredfirst.release()
     let second = AdverseExecutorJob{number: 2}
-    let recoveredsecond = rejectedSpawn(pool.spawn(second, second, expired), "async.timeout", 0 as UInt64)
+    let recoveredsecond = rejectedSpawn(pool.spawn(second, expired), "async.timeout", 0 as UInt64)
     recoveredsecond.release()
     staleTickets(pool.core.unwrap(), ctx)
     let task = AdverseExecutorJob{number: 7}
-    let handle = must(pool.spawn(task, task, ctx))
+    let handle = must(pool.spawn(task, ctx))
     if must(handle.waitForTerminal(ctx)) != (0 as Int32) or not must(handle.isTerminal()) { abort("completed task not terminal") }
     let value = must(handle.join(ctx)); if value.number != 7 { abort("join changed its owned task") }
     value.release(); inactive(handle, ctx); handle.free()
     let detailed = AdverseExecutorJob{number: 9}
     ctx.fallbackPolicy = 1
-    let reportHandle = must(pool.spawn(detailed, detailed, ctx))
+    let reportHandle = must(pool.spawn(detailed, ctx))
     let report = must(reportHandle.joinDetailed(ctx))
     if report.progress != (3 as UInt64) or report.error.isSome() { abort("detailed join progress changed") }
     let taken = must(report.takeTask()); if taken.number != 9 { abort("report lost task ownership") }; taken.release()
@@ -361,7 +361,7 @@ fun main() r: Int { unsafe {
         abort("shutdown after close changed the completed executor state")
     }
     let retained = AdverseExecutorJob{number: 10}
-    let recoveredretained = rejectedSpawn(pool.spawn(retained, retained, ctx), "async.invalid", 0 as UInt64)
+    let recoveredretained = rejectedSpawn(pool.spawn(retained, ctx), "async.invalid", 0 as UInt64)
     recoveredretained.release()
     expectError(pool.core.unwrap().observe(0, 0, true), "async.invalid", 0 as UInt64)
     must(pool.release()); must(pool.release()); pool.free()
