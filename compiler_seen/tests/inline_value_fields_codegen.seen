@@ -730,13 +730,30 @@ fun main() r: Int {
     let chainOutput = StringBuilder.new()
     emitDropGlueDefinition(chainOutput, "RegionChain")
     let chainGlue = chainOutput.toString()
-    expectValueFields(chainGlue.contains("@seen_region_defer_drop(ptr %bp, ptr @\"Option<RegionChain>.__region_drop\")"),
+    // Since 3dee5d4ee a chain is destroyed by RegionChain.__chain_step
+    // frames on an explicit work stack (declaration-order destruction).
+    let boxDefer = chainGlue.indexOf("%box.defer = call i1 @seen_region_defer_drop(ptr %box, ptr @\"Option<RegionChain>.__region_drop\")")
+    let boxRead = chainGlue.indexOf("%box.tag = load i1, ptr %box")
+    let boxRelease = chainGlue.indexOf("call void @seen_pool_free(ptr %box")
+    expectValueFields(boxDefer >= 0 and boxRead > boxDefer and
+        boxRelease > boxDefer,
         "a regional Option tail must be deferred before reading or releasing its box")
-    expectValueFields(chainGlue.contains("@seen_region_defer_drop(ptr %nextp, ptr @\"RegionChain.__region_drop\")"),
-        "a heap chain must defer its next regional node before entering the body loop")
-    expectValueFields(chainGlue.contains("[ %nextv, %chaincontinue ]") and
-        chainGlue.contains("chaincontinue:\n  br label %loop"),
-        "nonregional tail chains must retain their constant-stack loop")
+    let successorDefer = chainGlue.indexOf("%successor.defer = call i1 @seen_region_defer_drop(ptr %successor.ptr, ptr @\"RegionChain.__region_drop\")")
+    let successorPush = chainGlue.indexOf("call void @seen_drop_frames_push(ptr %work, i64 %successor, ptr @\"RegionChain.__chain_step\"")
+    expectValueFields(successorDefer >= 0 and successorPush > successorDefer,
+        "a heap chain must defer its next regional node before scheduling its destruction")
+    let stepStart = chainGlue.indexOf("define linkonce_odr void @\"RegionChain.__chain_step\"")
+    var stepBody = ""
+    if stepStart >= 0 {
+        let rest = chainGlue.substring(stepStart, chainGlue.length())
+        let stepEnd = rest.indexOf("\n}\n")
+        if stepEnd > 0 { stepBody = rest.substring(0, stepEnd) }
+    }
+    expectValueFields(chainGlue.contains("call void @seen_drop_frames_run(i64 %h, ptr @\"RegionChain.__chain_step\"") and
+        stepBody != "" and
+        not stepBody.contains("call void @\"RegionChain.__region_drop\"") and
+        not stepBody.contains("call void @\"RegionChain.__chain_step\""),
+        "tail chains are destroyed in constant stack through work frames, never by recursion")
     let futureType = "__seen_async::Future<Int>"
     expectValueFields(dropTypeKind(futureType) == 10 and
         dropTypeKind("user::Future<Int>") != 10,
