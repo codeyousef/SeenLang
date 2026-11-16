@@ -14,19 +14,18 @@ ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-call-boxing.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=value-call-boxing
 ATTESTED_SEEN="$ATTESTED"
-# The old-style test switch applies to compiling these compiler tests (the
-# compiler modules they link are on the temporary unmigrated list), not to
-# running them: compiler code linked into a test binary reads the switch at
-# run time and would then judge every module unmigrated, which is not what
-# the binaries assert (open_receiver_cleanup's receiver conventions).
+# Compiler code linked into these test binaries reads the old-style test
+# switch at run time. open_receiver_cleanup asserts migrated-module receiver
+# conventions, so its binary runs without the switch (it is still compiled
+# with it, like every compile here); the other binaries keep it.
 run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast receiver-alias "$ROOT/compiler_seen/tests/method_receiver_alias.seen"
 grep -Fxq 'PASS: method receiver aliases resolve in their actual lexical modules' "$TMP_DIR/receiver-alias-fast.log"
-compile_case fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen"
+(unset SEEN_INTERNAL_UNMIGRATED_TESTS
+    compile_case fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen")
 grep -Fxq 'PASS: open generic receiver ownership requires complete terminal consumption' "$TMP_DIR/open-receiver-fast.log"
 compile_case fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
