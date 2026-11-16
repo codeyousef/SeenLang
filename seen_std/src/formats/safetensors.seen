@@ -26,6 +26,10 @@ fun safeTensorError(code: String, tensor: String, message: String)
     return SafeTensorError{ code: code, tensor: tensor, message: message }
 }
 
+fun safeTensorMissing(name: String) r: SafeTensorError {
+    return safeTensorError("safetensors.missing", name, "tensor name is not present")
+}
+
 class SafeTensorPolicy {
     var maxHeaderBytes: UInt64
     var maxTensors: UInt64
@@ -48,9 +52,10 @@ class TensorBytes {
     var shape: Array<UInt64>
 
 
-    fun close() r: Void {
+    fun release() r: Void {
         unsafe { seen_string_release_owned(this.dtype) }
         this.shape.free()
+        this.free()
     }
 }
 
@@ -60,37 +65,31 @@ class SafeTensorMetadata {
     var tensors: Array<TensorBytes>
     var dataStart: UInt64
     var fileLength: UInt64
-    var closed: Bool
 
 
-    fun tensor(name: String) r: Result<TensorBytes, SafeTensorError> {
+    // A borrowed view of the named tensor, or null when it is absent. The
+    // view cannot outlive the metadata; copy it with cloneTensorBytes to keep it.
+    fun tensor(name: String) r: TensorBytes? {
         var index = 0
         while index < this.names.length() {
-            if this.names[index] == name {
-                return Ok<TensorBytes, SafeTensorError>(this.tensors[index])
-            }
+            if this.names[index] == name { return this.tensors[index] }
             index = index + 1
         }
-        return Err<TensorBytes, SafeTensorError>(safeTensorError(
-            "safetensors.missing", name, "tensor name is not present"))
+        return null
     }
 
-    fun close() r: Void {
-        if this.closed { return }
-        this.closed = true
-        // Still frees fields through a borrowed receiver: waits for nullable
-        // array fields (take) to lower correctly.
+    fun release() r: Void {
         while this.names.length() > 0 {
             let name = this.names.pop()
             unsafe { seen_string_release_owned(name) }
         }
         while this.tensors.length() > 0 {
             let tensor = this.tensors.pop()
-            tensor.close()
-            tensor.free()
+            tensor.release()
         }
         this.names.free()
         this.tensors.free()
+        this.free()
     }
 }
 
@@ -173,11 +172,10 @@ class SafeTensorFile {
     } }
 
     fun tensorWindow(name: String) r: Result<MappedWindow, SafeTensorError> {
-        let tensor = this.metadata.tensor(name)
-        if tensor.isErr() {
-            return Err<MappedWindow, SafeTensorError>(tensor.intoErr())
+        let geometry = this.metadata.tensor(name)
+        if geometry == null {
+            return Err<MappedWindow, SafeTensorError>(safeTensorMissing(name))
         }
-        let geometry = tensor.unwrap()
         let mapped = this.file.window(geometry.dataOffset, geometry.dataLength)
         if mapped.isErr() {
             mapped.intoErr().free()
@@ -187,16 +185,29 @@ class SafeTensorFile {
         return Ok<MappedWindow, SafeTensorError>(mapped.intoOk())
     }
 
+    // Consumes the file. A close failure is returned as the error; the
+    // metadata and wrapper are retired either way.
     fun close() r: Result<Bool, SafeTensorError> {
-        this.metadata.close()
+        // The class declares drop(), so the metadata is swapped out, not moved.
+        replace(this.metadata, SafeTensorMetadata{names: Array<String>(),
+            tensors: Array<TensorBytes>(), dataStart: 0 as UInt64,
+            fileLength: 0 as UInt64}).release()
         let closed = this.file.close()
-        if closed.isErr() {
-            closed.intoErr().free()
+        var failed = false
+        if closed.isErr() { closed.intoErr().free(); failed = true } else { closed.releaseContainer() }
+        this.free()
+        if failed {
             return Err<Bool, SafeTensorError>(safeTensorError(
                 "safetensors.close", "", "failed to close tensor file"))
         }
-        let didClose = closed.intoOk()
-        return Ok<Bool, SafeTensorError>(didClose)
+        return Ok<Bool, SafeTensorError>(true)
+    }
+
+    // A file that was never closed is closed here; errors are ignored, as
+    // for Rust's File. Closing is idempotent, so this is safe after close().
+    fun drop() r: Void {
+        let closed = this.file.close()
+        if closed.isErr() { closed.intoErr().free() } else { closed.releaseContainer() }
     }
 }
 
@@ -227,6 +238,7 @@ class SafeTensorShardIndex {
             unsafe { seen_string_release_owned(name) }
         }
         this.tensorNames.free(); this.shardNames.free()
+        this.free()
     }
 }
 
@@ -264,8 +276,7 @@ fun releaseSafeTensorNames(names: Array<String>) r: Void {
 fun releaseSafeTensorRecords(tensors: Array<TensorBytes>) r: Void {
     while tensors.length() > 0 {
         let tensor = tensors.pop()
-        tensor.close()
-        tensor.free()
+        tensor.release()
     }
     tensors.free()
 }
@@ -373,8 +384,7 @@ fun openIndexedSafeTensor(index: SafeTensorShardIndex, root: String,
         return Err<SafeTensorFile, SafeTensorError>(opened.intoErr())
     }
     let indexedFile = opened.intoOk()
-    let geometry = indexedFile.metadata.tensor(tensor)
-    if geometry.isErr() {
+    if indexedFile.metadata.tensor(tensor) == null {
         let closeIndexMismatch = indexedFile.close()
         return Err<SafeTensorFile, SafeTensorError>(safeTensorError(
             "safetensors.index_mismatch", tensor,
@@ -413,7 +423,7 @@ fun safeTensorStringCopies(source: Array<String>) r: Array<String> {
     return copied
 }
 
-fun closeSafeTensorPolicy(policy: SafeTensorPolicy) r: Void {
+fun closeSafeTensorPolicy(move policy: SafeTensorPolicy) r: Void {
     while policy.allowPrefixes.length() > 0 {
         let prefix = policy.allowPrefixes.pop()
         unsafe { seen_string_release_owned(prefix) }
@@ -424,6 +434,7 @@ fun closeSafeTensorPolicy(policy: SafeTensorPolicy) r: Void {
     }
     policy.allowPrefixes.free()
     policy.denyPrefixes.free()
+    policy.free()
 }
 
 /// A deterministic shard-or-index facade. Metadata and mapped windows remain
@@ -454,13 +465,13 @@ class SafeTensorSet {
             if parsed.isErr() {
                 return Err<SafeTensorSet, SafeTensorError>(parsed.intoErr())
             }
-            parsed.unwrap().close()
+            parsed.intoOk().close()
         } else {
             let opened = SafeTensorFile.open(indexOrShard, policy)
             if opened.isErr() {
                 return Err<SafeTensorSet, SafeTensorError>(opened.intoErr())
             }
-            let closeValidatedShard = opened.unwrap().close()
+            let closeValidatedShard = opened.intoOk().close()
         }
         return Ok<SafeTensorSet, SafeTensorError>(SafeTensorSet{
             sourcePath: seen_string_clone_owned(indexOrShard),
@@ -484,20 +495,20 @@ class SafeTensorSet {
             if parsed.isErr() {
                 return Err<TensorBytes, SafeTensorError>(parsed.intoErr())
             }
-            let index = parsed.unwrap()
+            let index = parsed.intoOk()
             let opened = openIndexedSafeTensor(index, dirname(this.sourcePath),
                 name, this.policy)
             index.close()
             if opened.isErr() {
                 return Err<TensorBytes, SafeTensorError>(opened.intoErr())
             }
-            let file = opened.unwrap()
+            let file = opened.intoOk()
             let found = file.metadata.tensor(name)
-            if found.isErr() {
+            if found == null {
                 let closeMissingFile = file.close()
-                return Err<TensorBytes, SafeTensorError>(found.intoErr())
+                return Err<TensorBytes, SafeTensorError>(safeTensorMissing(name))
             }
-            let result = cloneTensorBytes(found.unwrap())
+            let result = cloneTensorBytes(found)
             let closeTensorFile = file.close()
             return Ok<TensorBytes, SafeTensorError>(result)
         }
@@ -505,13 +516,13 @@ class SafeTensorSet {
         if opened.isErr() {
             return Err<TensorBytes, SafeTensorError>(opened.intoErr())
         }
-        let file = opened.unwrap()
+        let file = opened.intoOk()
         let found = file.metadata.tensor(name)
-        if found.isErr() {
+        if found == null {
             let closeMissingFile = file.close()
-            return Err<TensorBytes, SafeTensorError>(found.intoErr())
+            return Err<TensorBytes, SafeTensorError>(safeTensorMissing(name))
         }
-        let result = cloneTensorBytes(found.unwrap())
+        let result = cloneTensorBytes(found)
         let closeTensorFile = file.close()
         return Ok<TensorBytes, SafeTensorError>(result)
     }
@@ -525,7 +536,7 @@ class SafeTensorSet {
             let parsed = parseSafeTensorShardIndex(text.content,
                 this.policy.maxHeaderBytes, this.policy.maxTensors)
             if parsed.isErr() { return names }
-            let index = parsed.unwrap()
+            let index = parsed.intoOk()
             var position = 0
             while position < index.tensorNames.length() {
                 names.push(seen_string_clone_owned(index.tensorNames[position]))
@@ -536,7 +547,7 @@ class SafeTensorSet {
         }
         let opened = SafeTensorFile.open(this.sourcePath, this.policy)
         if opened.isErr() { return names }
-        let file = opened.unwrap()
+        let file = opened.intoOk()
         var position = 0
         while position < file.metadata.names.length() {
             names.push(seen_string_clone_owned(file.metadata.names[position]))
@@ -547,10 +558,9 @@ class SafeTensorSet {
     }
 
     fun close() r: Bool {
-        if not this.active { return false }
-        this.active = false
         unsafe { seen_string_release_owned(this.sourcePath) }
         closeSafeTensorPolicy(this.policy)
+        this.free()
         return true
     }
 }
@@ -800,6 +810,6 @@ fun parseSafeTensorHeader(header: String, fileLength: UInt64,
     destroyJsonParseResult(result, true)
     return Ok<SafeTensorMetadata, SafeTensorError>(SafeTensorMetadata{
         names: names, tensors: tensors, dataStart: dataStart,
-        fileLength: fileLength, closed: false
+        fileLength: fileLength
     })
 }

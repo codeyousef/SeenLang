@@ -46,20 +46,16 @@ fun main() r: Int {
         require(file.metadata.names.length() == 1,
             "read one-tensor metadata")
         let tensor = file.metadata.tensor("x")
-        require(tensor.isOkay() and tensor.unwrap().dtype == "F32" and
+        require(tensor != null and tensor.unwrap().dtype == "F32" and
             tensor.unwrap().dataLength == (4 as UInt64) and
             tensor.unwrap().shape.length() == 1 and
             tensor.unwrap().shape[0] == (1 as UInt64),
             "validate one-tensor geometry")
-        // Geometry is a read-only metadata alias; retire only its Result
-        // storage before metadata.close destroys the actual tensor owner.
-        tensor.releaseContainer()
+        // Geometry is a read-only view of the file's metadata; it is not
+        // released, and close() consumes the file after its last use.
         let closed = file.close()
         require(closed.isOkay(), "close one-tensor file exactly once")
         closed.intoOk()
-        file.metadata.free()
-        file.file.free()
-        file.free()
         repetition = repetition + 1
     }
 
@@ -78,24 +74,18 @@ fun main() r: Int {
         let middle = file.metadata.tensor(
             "model.language_model.layers.7.self_attn.o_proj.weight")
         let last = file.metadata.tensor("mtp.norm.weight")
-        require(first.isOkay() and first.unwrap().dataLength ==
+        require(first != null and first.unwrap().dataLength ==
             (49152 as UInt64), "validate first Qwen tensor")
-        require(middle.isOkay() and middle.unwrap().shape.length() == 2 and
+        require(middle != null and middle.unwrap().shape.length() == 2 and
             middle.unwrap().shape[0] == (48 as UInt64) and
             middle.unwrap().shape[1] == (144 as UInt64),
             "validate middle Qwen tensor")
-        require(last.isOkay() and last.unwrap().shape.length() == 1 and
+        require(last != null and last.unwrap().shape.length() == 1 and
             last.unwrap().shape[0] == (48 as UInt64),
             "validate final Qwen tensor")
-        first.releaseContainer()
-        middle.releaseContainer()
-        last.releaseContainer()
         let closed = file.close()
         require(closed.isOkay(), "close Qwen fixture exactly once")
         closed.intoOk()
-        file.metadata.free()
-        file.file.free()
-        file.free()
         repetition = repetition + 1
     }
 

@@ -12,21 +12,16 @@ fun closeValid(path: String, policy: SafeTensorPolicy) r: Bool {
         opened.releaseContainer()
         return false
     }
-    let file = opened.unwrap()
-    opened.releaseContainer()
+    let file = opened.intoOk()
 
+    // tensor() lends a view of the file's metadata; it is not released.
     let tensor = file.metadata.tensor("x")
-    if tensor.isErr() {
-        tensor.unwrapErr().free()
-        tensor.releaseContainer()
-        return false
-    }
+    if tensor == null { return false }
     let geometry = tensor.unwrap()
     let valid = geometry.dtype == "F32" and
         geometry.dataLength == (4 as UInt64) and
         geometry.shape.length() == 1 and
         geometry.shape[0] == (1 as UInt64)
-    tensor.releaseContainer()
 
     let closed = file.close()
     if closed.isErr() {
@@ -36,31 +31,26 @@ fun closeValid(path: String, policy: SafeTensorPolicy) r: Bool {
     }
     closed.releaseContainer()
 
-    // A second close must be deterministic and must not debit live usage.
-    let closedAgain = file.close()
-    if closedAgain.isErr() {
-        closedAgain.unwrapErr().free()
-        closedAgain.releaseContainer()
+    // close() consumes the file, so it cannot be closed twice. A file that
+    // is never closed is closed by drop and must not debit live usage either.
+    let dropped = SafeTensorFile.open(path, policy)
+    if dropped.isErr() {
+        dropped.unwrapErr().free()
+        dropped.releaseContainer()
         return false
     }
-    closedAgain.releaseContainer()
-    file.metadata.free()
-    file.file.free()
-    file.free()
+    let unclosed = dropped.intoOk()
+    if unclosed.metadata.names.length() != 1 { return false }
     return valid
 }
 
 fun rejectMalformed(path: String, policy: SafeTensorPolicy) r: Bool {
     let opened = SafeTensorFile.open(path, policy)
     if opened.isOkay() {
-        let file = opened.unwrap()
-        opened.releaseContainer()
+        let file = opened.intoOk()
         let closed = file.close()
         if closed.isErr() { closed.unwrapErr().free() }
         closed.releaseContainer()
-        file.metadata.free()
-        file.file.free()
-        file.free()
         return false
     }
     let error = opened.unwrapErr()
@@ -118,7 +108,6 @@ fun main() r: Int {
     if rejectAfter.usedBytes != rejectBaseline.usedBytes { return 8 }
 
     closeSafeTensorPolicy(policy)
-    policy.free()
     unsafe { seen_string_release_owned(validPath) }
     unsafe { seen_string_release_owned(malformedPath) }
     unsafe { seen_string_release_owned(root) }
