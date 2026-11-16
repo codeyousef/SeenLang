@@ -64,9 +64,11 @@ assert_ordinary_layout() {
     timeout --foreground --kill-after=5s 60s "$OPT_BIN" -S \
         -passes=instcombine -o "$folded" "${modules[0]}" \
         >"$WORK_DIR/layout-$profile.log" 2>&1
+    # instcombine marks a free of a just-allocated owner `ptr nonnull`; the
+    # size and alignment are what this contract checks.
     sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$folded" >"$body"
     grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)' "$body"
-    grep -Eq 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 88, i64 8\)' "$body"
+    grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' "$body"
     # Check every warmup/loop allocation and free, not merely one matching call.
     if grep -F '@seen_inline_storage_alloc(' "$body" |
         grep -Ev 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)'; then
@@ -74,7 +76,7 @@ assert_ordinary_layout() {
         exit 1
     fi
     if grep -F '@seen_inline_storage_free(' "$body" |
-        grep -Ev 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 88, i64 8\)'; then
+        grep -Ev 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)'; then
         echo "FAIL: ordinary class free changed requested size/alignment ($profile)" >&2
         exit 1
     fi

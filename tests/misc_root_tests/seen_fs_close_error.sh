@@ -42,6 +42,10 @@ for profile in fast release undefined address; do
 done
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+# The contract is migrated: compile it under the full rules. The old-style
+# switch turns automatic drop off for the whole program, so explicit free()
+# of migrated stdlib owners would run neither drop() nor field glue.
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 FIXTURE_ARTIFACT_PREFIX=fs-close-error
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"

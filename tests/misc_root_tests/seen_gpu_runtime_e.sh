@@ -63,7 +63,9 @@ for target in vulkan1.2 vulkan1.3; do
     spirv-val --target-env "$target" "$TMP_DIR/$target.spv"
 done
 for profile in fast release undefined address; do
-    compile_fixture "$profile" cache-fault "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_file_fault_contract.seen"
+    # Migrated: compiled under the full rules (the old-style switch turns
+    # automatic drop off, so explicit frees of stdlib owners leaked).
+    (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_fixture "$profile" cache-fault "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_file_fault_contract.seen")
     for mode in expire sync-error close-error directory-error fstat-error; do
         run_cache_fault "$profile" cache-fault "$mode"
     done
@@ -100,7 +102,7 @@ compile_fixture fast pipeline-artifact-coverage "$ROOT_DIR/tests/production_gpu_
 LLVM_PROFILE_FILE="$TMP_DIR/artifact.profraw" run_fixture fast pipeline-artifact-coverage "$TMP_DIR/vulkan1.2.spv" "$TMP_DIR/vulkan1.2.json" fuzz
 compile_vulkan_fixture fast pipeline-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_pipeline_contract.seen"
 LLVM_PROFILE_FILE="$TMP_DIR/native.profraw" seen_run_vulkan_reference fast pipeline-coverage "$TMP_DIR/vulkan1.2.spv" "$TMP_DIR/vulkan1.2.json" "$TMP_DIR/cache-coverage" software-reference
-compile_fixture fast cache-fault-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_file_fault_contract.seen"
+(unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_fixture fast cache-fault-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_file_fault_contract.seen")
 for mode in expire sync-error close-error directory-error fstat-error; do
     LLVM_PROFILE_FILE="$TMP_DIR/cache-$mode.profraw" run_cache_fault fast cache-fault-coverage "$mode"
 done
