@@ -3,7 +3,9 @@ seen_std.collections.map
 Compatibility Map<K, V> API.
 
 The LLVM backend lowers Map constructors and methods to the indexed HashMap
-runtime. The source body remains a bootstrap fallback for older stage compilers.
+runtime, which is the one storage and ownership authority: lookups lend the
+stored value, insertion takes key and value, removal hands the value back.
+Natively lowered methods have no source implementation.
 ///
 
 import collections.vec.{Vec}
@@ -50,23 +52,7 @@ class Map<K, V> {
     }
 
     fun tryPut(key: K, value: V) r: Result<Unit, AllocError> {
-        var i = 0
-        while i < this.length {
-            if this.keys.get(i) == key {
-                this.values.set(i, value)
-                return Ok<Unit, AllocError>(Unit{})
-            }
-            i = i + 1
-        }
-
-        // Admission may grow individual capacities, but must not append any
-        // entry until all three vectors can accept it without allocation.
-        this.tryReserve(this.length + 1)?
-        this.keys.push(key)
-        this.values.push(value)
-        this.hashes.push(0)
-        this.length = this.length + 1
-        return Ok<Unit, AllocError>(Unit{})
+        abort("Map.tryPut requires native lowering")
     }
 
     fun reserve(capacity: Int) r: Void {
@@ -77,132 +63,47 @@ class Map<K, V> {
     }
 
     fun tryReserve(capacity: Int) r: Result<Unit, AllocError> {
-        let keyReserve = this.keys.tryReserve(capacity)
-        if keyReserve.isErr() {
-            return keyReserve
-        }
-        let valueReserve = this.values.tryReserve(capacity)
-        if valueReserve.isErr() {
-            return valueReserve
-        }
-        let hashReserve = this.hashes.tryReserve(capacity)
-        if hashReserve.isErr() {
-            return hashReserve
-        }
-        return Ok<Unit, AllocError>(Unit{})
+        abort("Map.tryReserve requires native lowering")
     }
 
     fun get(key: K) r: Option<V> {
-        // Route through locals for proper type resolution
-        var keysVec: Vec<K> = this.keys
-        var valuesVec: Vec<V> = this.values
-        var i = 0
-        while i < this.length {
-            if keysVec.get(i) == key {
-                return Some(valuesVec.get(i))
-            }
-            i = i + 1
-        }
-        return None()
+        abort("Map.get requires native lowering")
     }
 
     fun getOrDefault(key: K, defaultValue: V) r: V {
-        let found = this.get(key)
-        if found.isSome() {
-            return found.unwrap()
-        }
-        return defaultValue
+        abort("Map.getOrDefault requires native lowering")
     }
 
     fun getUnchecked(key: K) r: V {
-        let found = this.get(key)
-        if found.isNone() {
-            panic("Map.getUnchecked missing key")
-        }
-        return found.unwrap()
+        abort("Map.getUnchecked requires native lowering")
     }
 
     fun containsKey(key: K) r: Bool {
-        var keysVec: Vec<K> = this.keys
-        var i = 0
-        while i < this.length {
-            if keysVec.get(i) == key {
-                return true
-            }
-            i = i + 1
-        }
-        return false
+        abort("Map.containsKey requires native lowering")
     }
 
     fun containsValue(value: V) r: Bool {
-        var valuesVec: Vec<V> = this.values
-        var i = 0
-        while i < this.length {
-            if valuesVec.get(i) == value {
-                return true
-            }
-            i = i + 1
-        }
-        return false
+        abort("Map.containsValue requires native lowering")
     }
 
     fun keys() r: Array<K> where K: Copy {
-        let keysVec: Vec<K> = this.keys
-        // Return a copy of the keys
-        let result = Array<K>()
-        var i = 0
-        while i < this.length {
-            result.push(keysVec.get(i))
-            i = i + 1
-        }
-        return result
+        abort("Map.keys requires native lowering")
     }
 
     fun values() r: Array<V> where V: Copy {
-        let valuesVec: Vec<V> = this.values
-        // Return a copy of the values
-        let result = Array<V>()
-        var i = 0
-        while i < this.length {
-            result.push(valuesVec.get(i))
-            i = i + 1
-        }
-        return result
-    }
-
-    fun keyIndex(key: K) r: Int {
-        var i = 0
-        while i < this.length {
-            if this.keys.get(i) == key { return i }
-            i = i + 1
-        }
-        return -1
-    }
-
-    fun removeValueAt(index: Int) r: V {
-        let value = this.values.remove(index)
-        this.keys.remove(index)
-        this.hashes.remove(index)
-        this.length = this.length - 1
-        return value
+        abort("Map.values requires native lowering")
     }
 
     fun remove(key: K) r: Option<V> {
-        let index = this.keyIndex(key)
-        if index < 0 { return None<V>() }
-        return Some<V>(this.removeValueAt(index))
+        abort("Map.remove requires native lowering")
     }
 
     fun removeOrDefault(key: K, defaultValue: V) r: V {
-        let index = this.keyIndex(key)
-        if index < 0 { return defaultValue }
-        return this.removeValueAt(index)
+        abort("Map.removeOrDefault requires native lowering")
     }
 
     fun removeUnchecked(key: K) r: V {
-        let index = this.keyIndex(key)
-        if index < 0 { panic("Map.removeUnchecked missing key") }
-        return this.removeValueAt(index)
+        abort("Map.removeUnchecked requires native lowering")
     }
 
     fun size() r: Int {

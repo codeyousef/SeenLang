@@ -1101,6 +1101,8 @@ fun nativeHashMapReceiverContract(method: String) r: String {
 fun nativeMapMethodContract(canonical: String) r: String {
     let hashed = nativeHashMapMethodContract(canonical)
     if hashed != "" { return hashed }
+    let indexed = nativeIndexedMapMethodContract(canonical)
+    if indexed != "" { return indexed }
     let prefix = "seen_std.src.collections.btree_map::BTreeMap."
     if not canonical.startsWith(prefix) { return "" }
     let method = canonical.substring(prefix.length(), canonical.length())
@@ -1108,12 +1110,33 @@ fun nativeMapMethodContract(canonical: String) r: String {
     if methods.contains("|" + method + "|") { return method }
     return ""
 }
+// The compatibility Map and the String-keyed StringHashMap lower to the same
+// native hashed map runtime and share its ownership operations.
+fun nativeIndexedMapMethodContract(canonical: String) r: String {
+    let mapPrefix = "seen_std.src.collections.map::Map."
+    if canonical.startsWith(mapPrefix) {
+        let method = canonical.substring(mapPrefix.length(), canonical.length())
+        let methods = "|new|withCapacity|tryWithCapacity|put|tryPut|set|reserve|tryReserve|get|getOrDefault|getUnchecked|containsKey|containsValue|remove|removeOrDefault|removeUnchecked|keys|values|size|len|length|isEmpty|clear|free|"
+        if methods.contains("|" + method + "|") { return method }
+        return ""
+    }
+    let stringPrefix = "seen_std.src.collections.string_hash_map::StringHashMap."
+    if canonical.startsWith(stringPrefix) {
+        let method = canonical.substring(stringPrefix.length(), canonical.length())
+        let methods = "|new|withCapacity|tryWithCapacity|insert|tryInsert|reserve|tryReserve|get|getOrDefault|getUnchecked|contains|remove|removeOrDefault|removeUnchecked|keys|len|length|isEmpty|capacity|loadFactorPercent|clear|free|"
+        if methods.contains("|" + method + "|") { return method }
+    }
+    return ""
+}
 fun nativeMapParameterContract(method: String, index: Int) r: String {
     if method == "insertEntryAt" and index == 1 { return "own" }
+    if (method == "put" or method == "tryPut" or method == "set") and
+        (index == 0 or index == 1) { return "own" }
     return nativeHashMapParameterContract(method, index)
 }
 fun nativeMapReceiverContract(method: String) r: String {
-    if method == "insertEntryAt" or method == "removeEntryAt" { return "ref" }
+    if method == "insertEntryAt" or method == "removeEntryAt" or
+        method == "put" or method == "tryPut" or method == "set" { return "ref" }
     return nativeHashMapReceiverContract(method)
 }
 
@@ -1328,9 +1351,11 @@ fun ownershipNativeNullableLookup(receiverIdentity: String, method: String) r: B
     var base = receiverIdentity
     if open >= 0 { base = receiverIdentity.substring(0, open) }
     return base == "Map" or base == "HashMap" or base == "BTreeMap" or
+        base == "StringHashMap" or
         base == "seen_std.src.collections.map::Map" or
         base == "seen_std.src.collections.hash_map::HashMap" or
-        base == "seen_std.src.collections.btree_map::BTreeMap"
+        base == "seen_std.src.collections.btree_map::BTreeMap" or
+        base == "seen_std.src.collections.string_hash_map::StringHashMap"
 }
 
 // Raw source spellings are valid native identities only when unshadowed.

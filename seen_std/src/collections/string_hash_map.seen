@@ -1,6 +1,11 @@
 ///
 seen_std.collections.string_hash_map
 High-performance hash map specialized for String keys.
+
+The LLVM backend lowers StringHashMap to the native String-keyed HashMap
+runtime, the one storage and ownership authority: lookups lend the stored
+value, insertion takes key and value, removal hands the value back.
+Natively lowered methods have no source implementation.
 ///
 
 import collections.vec.{Vec}
@@ -78,12 +83,7 @@ class StringHashMap<V> {
     }
 
     fun tryInsert(key: String, value: V) r: Result<Unit, AllocError> {
-        let reserved = this.tryEnsureCapacityFor(length + 1)
-        if reserved.isErr() {
-            return reserved
-        }
-        this.insertInternal(key, value)
-        return Ok<Unit, AllocError>(Unit{})
+        abort("StringHashMap.tryInsert requires native lowering")
     }
 
     fun reserve(requiredEntries: Int) r: Void {
@@ -94,69 +94,35 @@ class StringHashMap<V> {
     }
 
     fun tryReserve(requiredEntries: Int) r: Result<Unit, AllocError> {
-        return this.tryEnsureCapacityFor(requiredEntries)
+        abort("StringHashMap.tryReserve requires native lowering")
     }
 
     fun get(key: String) r: Option<V> {
-        let slot = this.findSlot(key)
-        if slot < 0 {
-            return None()
-        }
-        let entryOpt = entries.get(slot)
-        if entryOpt.isNone() {
-            return None()
-        }
-        let entry = entryOpt.unwrap()
-        return Some(entry.value)
+        abort("StringHashMap.get requires native lowering")
     }
 
     fun getOrDefault(key: String, defaultValue: V) r: V {
-        let opt = this.get(key)
-        if opt.isSome() {
-            return opt.unwrap()
-        }
-        return defaultValue
+        abort("StringHashMap.getOrDefault requires native lowering")
     }
 
     fun getUnchecked(key: String) r: V {
-        let opt = this.get(key)
-        if opt.isNone() {
-            panic("StringHashMap.getUnchecked missing key")
-        }
-        return opt.unwrap()
+        abort("StringHashMap.getUnchecked requires native lowering")
     }
 
     fun contains(key: String) r: Bool {
-        return this.findSlot(key) >= 0
+        abort("StringHashMap.contains requires native lowering")
     }
 
     fun remove(key: String) r: Bool {
-        let slot = this.findSlot(key)
-        if slot < 0 {
-            return false
-        }
-        entries.set(slot, None())
-        states.set(slot, tombstoneState())
-        length = length - 1
-        return true
+        abort("StringHashMap.remove requires native lowering")
     }
 
     fun removeOrDefault(key: String, defaultValue: V) r: V {
-        let opt = this.get(key)
-        if opt.isSome() {
-            this.remove(key)
-            return opt.unwrap()
-        }
-        return defaultValue
+        abort("StringHashMap.removeOrDefault requires native lowering")
     }
 
     fun removeUnchecked(key: String) r: V {
-        let opt = this.get(key)
-        if opt.isNone() {
-            panic("StringHashMap.removeUnchecked missing key")
-        }
-        this.remove(key)
-        return opt.unwrap()
+        abort("StringHashMap.removeUnchecked requires native lowering")
     }
 
     fun keys() r: Array<String> {
@@ -182,126 +148,20 @@ class StringHashMap<V> {
         return (length * 100) / this.capacity()
     }
 
-    fun insertInternal(key: String, value: V) r: Void {
-        var index = this.probeIndex(key)
-        var firstTombstone = -1
-        while true {
-            let state = states.get(index)
-            if state == emptyState() {
-                let insertIndex = if firstTombstone >= 0 { firstTombstone } else { index }
-                if firstTombstone >= 0 {
-                    index = insertIndex
-                }
-                let entry = HashEntry<V>{ key: key, value: value }
-                entries.set(insertIndex, Some(entry))
-                states.set(insertIndex, occupiedState())
-                length = length + 1
-                return
-            }
-            if state == tombstoneState() and firstTombstone < 0 {
-                firstTombstone = index
-            } else if state == occupiedState() {
-                let entryOpt = entries.get(index)
-                if entryOpt.isSome() {
-                    let entry = entryOpt.unwrap()
-                    if entry.key == key {
-                        let updated = HashEntry<V>{ key: key, value: value }
-                        entries.set(index, Some(updated))
-                        return
-                    }
-                }
-            }
-            index = (index + 1) % this.capacity()
-        }
-    }
-
-    fun findSlot(key: String) r: Int {
-        if this.capacity() == 0 {
-            return -1
-        }
-        var index = this.probeIndex(key)
-        var steps = 0
-        while steps < this.capacity() {
-            let state = states.get(index)
-            if state == emptyState() {
-                return -1
-            }
-            if state == occupiedState() {
-                let entryOpt = entries.get(index)
-                if entryOpt.isSome() {
-                    let entry = entryOpt.unwrap()
-                    if entry.key == key {
-                        return index
-                    }
-                }
-            }
-            index = (index + 1) % this.capacity()
-            steps = steps + 1
-        }
-        return -1
-    }
-
     fun ensureCapacityFor(required: Int) r: Void {
-        let reserved = this.tryEnsureCapacityFor(required)
+        let reserved = this.tryReserve(required)
         if reserved.isErr() {
             panic("StringHashMap.ensureCapacityFor allocation failed")
         }
     }
 
-    fun tryEnsureCapacityFor(required: Int) r: Result<Unit, AllocError> {
-        if this.capacity() == 0 {
-            return this.tryResize(defaultCapacity())
-        }
-        if ((required * 100) / this.capacity()) <= maxLoadPercent() {
-            return Ok<Unit, AllocError>(Unit{})
-        }
-        return this.tryResize(this.capacity() * 2)
-    }
-
     fun resize(newCapacity: Int) r: Void {
-        let resized = this.tryResize(newCapacity)
+        let resized = this.tryReserve(newCapacity)
         if resized.isErr() {
             panic("StringHashMap.resize allocation failed")
         }
     }
 
-    fun tryResize(newCapacity: Int) r: Result<Unit, AllocError> {
-        let target = nextPowerOfTwo(newCapacity)
-        let budget = ensureAllocationBudget(target * 48)
-        if budget.isErr() {
-            return budget
-        }
-        let oldEntries = entries
-        let oldStates = states
-        entries = initializeBuckets<V>(target)
-        states = initializeStates(target)
-        length = 0
-        var index = 0
-        while index < oldEntries.len() {
-            if oldStates.get(index) == occupiedState() {
-                let entryOpt = oldEntries.get(index)
-                if entryOpt.isSome() {
-                    let entry = entryOpt.unwrap()
-                    this.insertInternal(entry.key, entry.value)
-                }
-            }
-            index = index + 1
-        }
-        return Ok<Unit, AllocError>(Unit{})
-    }
-
-    fun probeIndex(key: String) r: Int {
-        let hash = hashString(key)
-        let cap = this.capacity()
-        if cap == 0 {
-            return 0
-        }
-        var index = hash % cap
-        if index < 0 {
-            index = -index
-        }
-        return index
-    }
 }
 
 fun nextPowerOfTwo(value: Int) r: Int {
