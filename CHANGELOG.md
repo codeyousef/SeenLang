@@ -727,6 +727,9 @@ memory-safety work is complete.
 
 ### Changed
 
+- `AsyncProcessSpawner` owns its quota counter directly instead of linking to
+  it, so the counter stays `Send`. `IoRequest` keeps its own copy of the
+  caller's context from creation instead of borrowing it in a field.
 - The Vulkan command graph takes a link to a caller-owned timestamp pool
   (`Link<GpuVulkanTimestampPool>?`, null when untimed) instead of consuming an
   `Option` of the pool. The caller keeps the owner and releases it.
@@ -876,6 +879,8 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Releasing a DNS response built from string literals no longer crashes; the
+  DNS question and response release methods consume their receiver.
 - A generic instantiation such as `Option<X>` now proves `Send`/`Share` using
   the using module's names for its type arguments, so a type defined in that
   module no longer fails as unknown in `core.option`'s scope.
