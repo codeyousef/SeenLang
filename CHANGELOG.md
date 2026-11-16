@@ -732,6 +732,9 @@ memory-safety work is complete.
 
 ### Changed
 
+- The standard library modules async.dns_wire, async.join_report,
+  async.barrier, async.reduction, async.wait_group, collections.list_utils and
+  collections.vecdeque now follow the full safety rules.
 - `AsyncDnsQuery.release` and `AsyncDnsResolver.release` no longer consume
   the wrapper. A failed release keeps every owner so the caller can retry;
   after success the caller frees the empty wrapper. `OwnedAsyncIoJob.own`
@@ -888,6 +891,13 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `GpuError` no longer frees its fields twice: its release is a plain drop.
+  `GpuVulkanMemoryInfo.release` frees its memory types in declaration order
+  again, with the array intact while each one drops.
+- `Option` of a nullable payload (for example `Some<Bool?>`) no longer
+  rejects its own `unwrap`, `expect` and `unwrapOr` as a move out of
+  `this.value`; a returned nullable-header field is inferred as a borrowed
+  view, and forwarding calls take the callee's result convention.
 - Joining an executor task now returns the join handle's binding. Before,
   a later task whose handle reused a freed handle's address failed with
   `async.invalid op=executor.join.bind`, and each join kept a strong count.
