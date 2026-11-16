@@ -756,6 +756,38 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
     return "0"
 }
 
+// The audited raw-owner pair (core.raw_owner). intoRawOwner(value) moves the
+// value out of its source with no drop and yields its address word;
+// adoptRawOwner<T>(address) yields that address as a fresh owner of T.
+fun generateRawOwnerOperationState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
+    varNames: Array<String>) r: String {
+    let argument = expr.arguments[0]
+    if kind == 1 {
+        let valueType = inferLoweredExpressionType(ctx, argument)
+        let valueReg = lowerOwningExpression(ctx, argument)
+        dropMoveOutOfExprCtxState(ctx, output, argument, varNames)
+        let layout = mapTypeState(valueType)
+        if layout == "i64" { return valueReg }
+        if layout != "ptr" {
+            abort("error[E_RAW_OWNER_LAYOUT]: intoRawOwner needs a heap owner, not " + valueType)
+        }
+        let word = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + word + " = ptrtoint ptr " + valueReg + " to i64\n")
+        return word
+    }
+    let ownerType = inferLoweredExpressionType(ctx, expr)
+    let address = lowerExpression(ctx, argument)
+    let layout = mapTypeState(ownerType)
+    if layout == "i64" { return address }
+    if layout != "ptr" {
+        abort("error[E_RAW_OWNER_LAYOUT]: adoptRawOwner needs a heap owner type, not " + ownerType)
+    }
+    let owner = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + owner + " = inttoptr i64 " + address + " to ptr\n")
+    return owner
+}
+
 fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     boundsCheckEnabled: Int, boundsCheckLabelCount: Int, varNames: Array<String>)

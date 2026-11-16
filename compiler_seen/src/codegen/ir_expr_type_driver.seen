@@ -697,6 +697,31 @@ fun inferSpecialExprTypeLocalState(expr: ParserExpressionNode,
         arrayLiteralType, stringInterpolationType, unaryType, awaitType,
         nullishSpecialType, branchingSpecialType, fixedSpecialType)
 }
+// The audited raw-owner pair (core.raw_owner), recognized by declaration
+// identity: 1 for intoRawOwner(value), 2 for adoptRawOwner<T>(address),
+// 0 otherwise. Neither is a place operation, so the checkers see ordinary
+// calls (a consuming parameter, an @unsafe declaration); only codegen
+// lowers them.
+fun codegenRawOwnerOperationKind(expr: ParserExpressionNode,
+    varNames: Array<String>) r: Int {
+    if expr.kind != "Call" or expr.arguments.length() != 1 { return 0 }
+    var callee = expr.callee
+    let angle = callee.indexOf("<")
+    if angle > 0 { callee = callee.substring(0, angle) }
+    if findActiveVariableIndexWithGlobalStateImpl(varNames, callee) >= 0 { return 0 }
+    var operation = ownershipOperationOfSymbolImpl(resolveModuleFreeFunctionSymbolImpl(callee))
+    if operation == "" { operation = moduleCanonicalOwnershipOperationImpl(callee) }
+    if operation == "" and g_moduleFunctionBindingsActive != 0 {
+        let sourceCanonical = moduleSourceDeclarationOwnerImpl(callee)
+        if sourceCanonical != "" {
+            operation = moduleCanonicalOwnershipOperationImpl(sourceCanonical)
+        }
+    }
+    if operation == "intoRawOwner" { return 1 }
+    if operation == "adoptRawOwner" { return 2 }
+    return 0
+}
+
 // The compiler-known ownership operation a call performs (design O6), or
 // 0: decided by the shared kernel predicate, with the callees codegen would
 // resolve for this call (local function value, module function, generic
@@ -822,6 +847,14 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
     if expr.kind == "__seen_reg" { return expr.literalType }
     if expr.kind == "PrecomputedValue" { return expr.literalType }
     if expr.kind == "Closure" { return moduleFunctionValueExpressionSignatureImpl(expr) }
+    let rawOwnerKind = codegenRawOwnerOperationKind(expr, varNames)
+    if rawOwnerKind == 1 { return "UInt64" }
+    if rawOwnerKind == 2 {
+        let angle = expr.callee.indexOf("<")
+        if angle > 0 and expr.callee.endsWith(">") {
+            return normalizeSeenTypeNameImpl(expr.callee.substring(angle + 1, expr.callee.length() - 1))
+        }
+    }
     let intrinsicKind = codegenOwnershipIntrinsicKind(expr, varNames)
     if intrinsicKind == 3 { return "Void" }
     if intrinsicKind > 0 {

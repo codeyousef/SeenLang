@@ -14,8 +14,8 @@ import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_binary_driver.{generateBinaryState}
 import codegen.ir_call_driver.{generateCallState}
 import codegen.ir_closure_driver.{generateClosureState, generateUiCallbackState}
-import codegen.ir_assignment_driver.{generateOwnershipIntrinsicState}
-import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind}
+import codegen.ir_assignment_driver.{generateOwnershipIntrinsicState, generateRawOwnerOperationState}
+import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwnerOperationKind}
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
@@ -592,6 +592,10 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         // A value an ownership operation already loaded (see
         // generateOwnershipIntrinsicState).
         return expr.literalValue
+    }
+    let rawOwnerKind = codegenRawOwnerOperationKind(expr, varNames)
+    if rawOwnerKind > 0 {
+        return generateRawOwnerOperationState(ctx, output, expr, rawOwnerKind, varNames)
     }
     let intrinsicKind = codegenOwnershipIntrinsicKind(expr, varNames)
     if intrinsicKind > 0 {
