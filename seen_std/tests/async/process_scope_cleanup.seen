@@ -15,10 +15,13 @@ extern "C" fun seen_sync_live_mutexes() r: UInt64
 extern "C" fun seen_sync_live_conditions() r: UInt64
 
 fun abandonUnsubmitted(spawner: AsyncProcessSpawner, arguments: Array<String>, environment: Array<String>) r: Void {
-    let lease = must(spawner.quota.acquire(0 as UInt64))
-    let job = must(ProcessSpawnJob.create("/bin/sleep", arguments, environment,
-        1 as UInt64, lease))
-    if job.arguments.isNone() or job.environment.isNone() { abort("job packing lost owners") }
+    var counter = spawner.quotaOwner
+    if counter != null {
+        let lease = must(counter.acquire(0 as UInt64))
+        let job = must(ProcessSpawnJob.create("/bin/sleep", arguments, environment,
+            1 as UInt64, lease))
+        if job.arguments.isNone() or job.environment.isNone() { abort("job packing lost owners") }
+    } else { abort("spawner quota owner is missing") }
     // No release: automatic job destruction owns the packed buffers and lease.
 }
 fun abandonProcess(spawner: AsyncProcessSpawner, arguments: Array<String>, environment: Array<String>,
@@ -66,10 +69,13 @@ fun lifecycle(mode: Int) r: Void { unsafe {
     if mode == 0 { abandonUnsubmitted(spawner, arguments, environment) }
     else if mode == 1 { requireReaped(abandonProcess(spawner, arguments, environment, ctx)) }
     else { requireReaped(abandonJoinedJob(spawner, arguments, environment, ctx)) }
-    if seen_async_process_live_children() != children or
-        spawner.quota.idleStatus() != (0 as Int32) {
-        abort("abandoned owner retained a child or quota lease")
-    }
+    var counter = spawner.quotaOwner
+    if counter != null {
+        if seen_async_process_live_children() != children or
+            counter.idleStatus() != (0 as Int32) {
+            abort("abandoned owner retained a child or quota lease")
+        }
+    } else { abort("spawner quota owner is missing") }
     arguments.free(); environment.free()
     executorReleaseContext(ctx)
     must(spawner.release()); spawner.free(); must(pool.close()); must(pool.release()); pool.free()
