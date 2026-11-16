@@ -21,13 +21,20 @@ fun macosIoStatus(result: Int64) r: Int32 {
 }
 @move
 class MacOpenFailure {
-    var descriptor: OwnedHandle
-    var error: AsyncError
+    // Nullable so a consumer can move either owner out before freeing the rest.
+    var descriptor: OwnedHandle?
+    var error: AsyncError?
     var nativeResult: Int64
+    fun takeDescriptor() r: OwnedHandle { return take(this.descriptor).intoSome() }
+    fun takeError() r: AsyncError { return take(this.error).intoSome() }
     fun release() r: Result<Bool, AsyncError> {
-        let closed = this.descriptor.close()
-        if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)) }
-        closed.releaseContainer(); this.descriptor.free(); this.error.free(); this.free(); return Ok<Bool, AsyncError>(true)
+        if this.descriptor != null {
+            let closed = this.descriptor.close()
+            if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)) }
+            closed.releaseContainer(); take(this.descriptor).intoSome().free()
+        }
+        if this.error != null { take(this.error).intoSome().free() }
+        this.free(); return Ok<Bool, AsyncError>(true)
     }
 }
 fun macosOpenRejected(descriptor: OwnedHandle, result: Int64, operation: String) r: Result<OwnedHandle, MacOpenFailure> {
