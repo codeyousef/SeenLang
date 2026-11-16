@@ -5661,8 +5661,13 @@ fun bcListUnion(left: String, right: String) r: String {
 fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
     insideClass: String) r: String {
 
-    let name = call.callee
+    var name = call.callee
     if call.kind == "Call" {
+        // Explicit type arguments (Some<Int>(n), None<Int>()) select an
+        // instantiation of the same declaration: its footprint is the
+        // declaration's, plus the instantiation's drops counted at the call.
+        let typeArguments = name.indexOf("<", 0)
+        if typeArguments > 0 { name = name.substring(0, typeArguments) }
         if bcFindFunction(bc, name) >= 0 { return "f:" + name }
         if insideClass != "" and bcFindMethod(bc, insideClass, name) >= 0 {
             return bcMethodKeys(bc, name)
@@ -6041,7 +6046,13 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         write or assigned or receiverWrites)
     if (kind == "Call" or kind == "MethodCall") and
         not bcCallNeverReturns(bc, expression) {
-        if kind == "Call" { acc[2] = bcListAdd(acc[2], expression.callee) }
+        if kind == "Call" {
+            // The declaration, without explicit type arguments (Some<Int>).
+            var calleeName = expression.callee
+            let typeArguments = calleeName.indexOf("<", 0)
+            if typeArguments > 0 { calleeName = calleeName.substring(0, typeArguments) }
+            acc[2] = bcListAdd(acc[2], calleeName)
+        }
         acc[1] = bcListUnion(acc[1], bcCallInstantiationDrops(bc, expression))
         let keys = bcCallFootprintKeys(bc, expression, insideClass)
         if keys.startsWith("builtin-or-value:") {
