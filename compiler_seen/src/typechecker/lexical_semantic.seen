@@ -806,7 +806,7 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     let implTrait = functionDecoratorArgument(function, "impl_trait")
     if implTrait != "" {
         registry.registerImplMethod(
-            functionDecoratorArgument(function, "impl_target"),
+            functionDecoratorArgument(function, "impl_target"), implTrait,
             functionDecoratorArgument(function, "impl_method"),
             registry.findCanonical(canonical))
     }
@@ -1209,6 +1209,9 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
 // FEL-3121: the nullable-use and definite-assignment diagnostics are enabled
 // by the driver for user programs. Compiler self-builds keep them off for now.
 var g_semanticSafetyChecks: Int = 0
+// Canonical of the function semanticCheckFunction is checking (bound traits
+// of a concrete generic copy select its trait implementation methods).
+var g_semanticCurrentFunction: String = ""
 
 fun setSemanticSafetyChecksEnabled(enabled: Int) r: Void {
     g_semanticSafetyChecks = enabled
@@ -3166,7 +3169,7 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
             owned = true
             if result.registry.lookupCallableIndex(moduleName, callee) < 0 {
                 let implemented = result.registry.implMethodIndex(moduleName,
-                    valueType, expression.callee)
+                    valueType, expression.callee, g_semanticCurrentFunction)
                 if implemented == -2 {
                     result.addError("E_METHOD_AMBIGUOUS", "method '" +
                         expression.callee + "' of '" + valueType +
@@ -4543,6 +4546,7 @@ fun semanticCheckFunction(result: LexicalSemanticResult,
     var functionOwner = semanticCanonicalDeclaration(moduleName,
         function.name)
     if ownerType != "" { functionOwner = ownerType + "." + function.name }
+    g_semanticCurrentFunction = functionOwner
     var genericIndex = 0
     while genericIndex < functionGenericNames.length() {
         let genericName = functionGenericNames[genericIndex]

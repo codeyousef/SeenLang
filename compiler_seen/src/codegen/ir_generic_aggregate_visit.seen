@@ -1,6 +1,6 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
 import codegen.ir_generic_aggregate.{requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -916,6 +916,30 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback type argument count mismatch")
     }
     let decorators = Array<AnnotationNode>()
+    // Each trait a type argument was bound by stays with the concrete copy:
+    // a call through the bound reaches that trait's implementation method,
+    // even when the class implements another trait with the same method name.
+    i = 0
+    while i < parameters.length() {
+        let modifier = genericParameterModifierAt(function.decorators, i)
+        if modifier.startsWith("bound:") {
+            var start = 6
+            var end = 6
+            while end <= modifier.length() {
+                if end == modifier.length() or modifier.byteAt(end) == 43 {
+                    if end > start {
+                        let bound = AnnotationNode.new("seen_bound_trait")
+                        bound.addArgument(demand.arguments[i].canonical())
+                        bound.addArgument(modifier.substring(start, end))
+                        decorators.push(bound)
+                    }
+                    start = end + 1
+                }
+                end = end + 1
+            }
+        }
+        i = i + 1
+    }
     i = 0
     while i < function.decorators.length() {
         let decorator = function.decorators[i]

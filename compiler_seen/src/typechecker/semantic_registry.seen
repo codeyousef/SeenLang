@@ -471,6 +471,7 @@ class SemanticDeclarationRegistry {
     // leaf, written method name and the keyed declaration.
     var implTargetLeaves: Array<String>
     var implMethodNames: Array<String>
+    var implTraitLeaves: Array<String>
     var implDeclarations: Array<Int>
 
     static fun new() r: SemanticDeclarationRegistry {
@@ -520,23 +521,28 @@ class SemanticDeclarationRegistry {
             lifecycleDestructorPathLists: Array<String>(),
             implTargetLeaves: Array<String>(),
             implMethodNames: Array<String>(),
+            implTraitLeaves: Array<String>(),
             implDeclarations: Array<Int>()
         }
     }
 
-    fun registerImplMethod(target: String, method: String,
+    fun registerImplMethod(target: String, traitName: String, method: String,
         declaration: Int) r: Void {
         if declaration < 0 { return }
         this.implTargetLeaves.push(semanticImplTypeLeaf(target))
         this.implMethodNames.push(method)
+        this.implTraitLeaves.push(semanticImplTypeLeaf(traitName))
         this.implDeclarations.push(declaration)
     }
 
     // The trait implementation a method call `receiver.method()` reaches:
     // its declaration index, -1 when no trait implementation provides the
-    // method, or -2 when implementations of two traits both provide it.
+    // method, or -2 when implementations of two traits both provide it. A
+    // concrete copy of a generic function records the traits its type
+    // arguments were bound by (@seen_bound_trait); a call in it reaches
+    // that trait's method.
     fun implMethodIndex(callerModule: String, receiver: String,
-        method: String) r: Int {
+        method: String, callerFunction: String) r: Int {
         if this.implDeclarations.length() == 0 { return -1 }
         let leaf = semanticImplTypeLeaf(receiver)
         if leaf == "" { return -1 }
@@ -556,12 +562,44 @@ class SemanticDeclarationRegistry {
                 if target >= 0 { targetCanonical = this.canonicalNames[target] }
                 if receiverCanonical == "" or targetCanonical == "" or
                     receiverCanonical == targetCanonical {
-                    if found >= 0 and found != declaration { return -2 }
+                    if found >= 0 and found != declaration {
+                        return this.implBoundMethodIndex(callerFunction, leaf, method)
+                    }
                     found = declaration
                 }
             }
             i = i + 1
         }
+        return found
+    }
+
+    fun implBoundMethodIndex(callerFunction: String, leaf: String,
+        method: String) r: Int {
+        if callerFunction == "" { return -2 }
+        var found = -1
+        var d = 0
+        while d < this.decoratorOwners.length() {
+            if this.decoratorOwners[d] == callerFunction and
+                this.decoratorNames[d] == "seen_bound_trait" and
+                this.decoratorArgumentCounts[d] == 2 {
+                let start = this.decoratorArgumentStarts[d]
+                if semanticImplTypeLeaf(this.decoratorArguments[start]) == leaf {
+                    let traitLeaf = semanticImplTypeLeaf(this.decoratorArguments[start + 1])
+                    var i = 0
+                    while i < this.implDeclarations.length() {
+                        if this.implTargetLeaves[i] == leaf and
+                            this.implMethodNames[i] == method and
+                            this.implTraitLeaves[i] == traitLeaf {
+                            if found >= 0 and found != this.implDeclarations[i] { return -2 }
+                            found = this.implDeclarations[i]
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            d = d + 1
+        }
+        if found < 0 { return -2 }
         return found
     }
 
