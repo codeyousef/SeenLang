@@ -727,6 +727,9 @@ memory-safety work is complete.
 
 ### Changed
 
+- The Vulkan command graph takes a link to a caller-owned timestamp pool
+  (`Link<GpuVulkanTimestampPool>?`, null when untimed) instead of consuming an
+  `Option` of the pool. The caller keeps the owner and releases it.
 - Trait implementation methods are keyed by (type, trait, method). One trait
   can now be implemented by several classes in one module, a class can
   implement two traits that share a method name, and an ambiguous direct call
@@ -873,6 +876,13 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Calling a method on a global no longer conflicts with that global just
+  because the method calls a generic container operation (for example
+  `BTreeMap.insert`). A generic body's class type parameters drop nothing, and
+  a call never counts the destructor of a value it only borrows.
+- Boxing a class as a `dyn` trait works when the local's type is spelled
+  with its canonical identity (`module::Name`); the box, trait table and
+  vtable now name the class by its physical row.
 - Returning a `Copy` element of a receiver (`return this.values[i]`) no longer
   reports `E_BORROW_RETURN_ROOT`.
 - Consuming a nullable view now reports the escape (`E_BORROW_ESCAPES`) with

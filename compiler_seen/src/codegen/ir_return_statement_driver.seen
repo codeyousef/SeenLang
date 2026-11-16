@@ -29,7 +29,7 @@ import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType}
 import codegen.ir_variable_gen.{getExprVariableNameImpl, findActiveVariableIndexImpl}
 import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, modulePhysicalClassNameForIdentityImpl}
 
 class ReturnValueResolutionState {
     var valueReg: String
@@ -464,7 +464,9 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     if currentReturnType.startsWith("dyn ") and not returnExprType.startsWith("dyn ") and
         isClassTypeState(trimGenericTypeNameImpl(returnExprType)) {
         let traitName = currentReturnType.substring(4, currentReturnType.length()).trim()
-        let concreteName = trimGenericTypeNameImpl(returnExprType)
+        let concreteName = modulePhysicalClassNameForIdentityImpl(
+            trimGenericTypeNameImpl(returnExprType), getGlobalStructNamesImpl())
+        returnExprType = concreteName
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
         returnValueReg = emitDynTraitBoxImpl(output, getFeatureRegBoxImpl(),
             returnValueReg, returnExprType, traitName)
