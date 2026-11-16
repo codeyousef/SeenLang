@@ -53,7 +53,10 @@ class AsyncQueueState<T: Send> {
         if this.waiters != 0 { abort("last queue owner still has waiters") }
         core.notifyState(); core.endState()
         // Preserve physical slot cleanup order while extracting real owners.
-        this.values.reverse()
+        // Array has no reverse(); swap in place so pop returns slots in order.
+        var left = 0
+        var right = this.values.length() - 1
+        while left < right { this.values.swap(left, right); left = left + 1; right = right - 1 }
         while this.values.length() > 0 { this.values.pop().free() }
         this.values.free()
         asyncSyncDetach(core); core.release()
