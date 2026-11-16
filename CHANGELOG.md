@@ -732,6 +732,9 @@ memory-safety work is complete.
 
 ### Changed
 
+- A worker I/O job owns its outcome while it runs and returns it to the
+  queue at join (`WorkerIoJob.intoOutcome`); the outcome is no longer shared
+  by aliasing. The I/O overlap timestamps are atomic cells.
 - async.task_diagnostics and async.queue now follow the full safety rules.
 - The standard library modules async.dns_wire, async.join_report,
   async.barrier, async.reduction, async.wait_group, collections.list_utils and
