@@ -30,7 +30,7 @@ fun simdRangesDisjoint(borrow left: OwnedBuffer<UInt8>, leftOffset: UInt64, left
     return leftBytes == (0 as UInt64) or rightBytes == (0 as UInt64) or
         a + leftBytes <= b or b + rightBytes <= a
 }
-fun simdMemoryStatus(context: OperationContext, borrow progress: SimdMemoryProgress) r: Int {
+fun simdMemoryStatus(context: OperationContext, progress: SimdMemoryProgress) r: Int {
     if context.cancellation { return 1 }
     if context.monotonicDeadline < (0 as Int64) { return 2 }
     if context.monotonicDeadline == (9223372036854775807 as Int64) { return 0 }
@@ -45,11 +45,11 @@ fun simdMemoryStatusFailure(status: Int) r: SimdIrError {
     if status == 2 { return simdMemoryFailure("simd.timeout", "deadline") }
     return simdMemoryFailure("simd.unavailable", "clock")
 }
-fun beginSimdMemoryOperation(context: OperationContext, borrow progress: SimdMemoryProgress) r: Int {
+fun beginSimdMemoryOperation(context: OperationContext, progress: SimdMemoryProgress) r: Int {
     progress.completed = 0 as UInt64; progress.previousTime = 0 as Int64
     return simdMemoryStatus(context, progress)
 }
-fun completeSimdMemoryOperation(context: OperationContext, borrow progress: SimdMemoryProgress,
+fun completeSimdMemoryOperation(context: OperationContext, progress: SimdMemoryProgress,
     completed: UInt64) r: Result<Bool, SimdIrError> {
     progress.completed = completed
     let status = simdMemoryStatus(context, progress)
@@ -63,7 +63,7 @@ fun simdPackingBitsValid(bits: Int) r: Bool { return bits == 2 or bits == 3 or b
 fun transformPackedSimdBytes(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     borrow destination: OwnedBuffer<UInt8>, destinationOffset: UInt64,
     count: UInt64, bits: Int, pack: Bool, context: OperationContext,
-    borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
+    progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     if not simdPackingBitsValid(bits) or count > (4096 as UInt64) {
         return Err<Bool, SimdIrError>(simdMemoryFailure("simd.limit", "packing-geometry"))
     }
@@ -121,7 +121,7 @@ fun transformPackedSimdBytes(borrow source: OwnedBuffer<UInt8>, sourceOffset: UI
 // lanes are 32 or 64 bits, so one integer lowering serves every value type.
 fun copyMaskedSimd(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
     borrow destination: OwnedBuffer<UInt8>, destinationOffset: UInt64, vector: String,
-    active: Int, context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
+    active: Int, context: OperationContext, progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     let lanes = simdBuiltinLanes(vector)
     let scalarBytes = simdLaneBits(simdBuiltinLane(vector)) / 8
     if lanes == 0 or active < 0 or active > lanes {
@@ -162,7 +162,7 @@ fun copyMaskedSimd(borrow source: OwnedBuffer<UInt8>, sourceOffset: UInt64,
 // A hint covers one admitted byte in an owned allocation; it never promises
 // residency, completion, or timing. Locality is a closed caller policy.
 fun prefetchSimdBlock(borrow buffer: OwnedBuffer<UInt8>, offset: UInt64, locality: Int,
-    context: OperationContext, borrow progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
+    context: OperationContext, progress: SimdMemoryProgress) r: Result<Bool, SimdIrError> { unsafe {
     if locality < 0 or locality > 3 {
         return Err<Bool, SimdIrError>(simdMemoryFailure("simd.invalid_policy", "prefetch-locality"))
     }

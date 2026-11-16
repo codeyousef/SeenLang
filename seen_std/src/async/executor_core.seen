@@ -850,8 +850,11 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
     }
 
     static fun bind(value: T, dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, SpawnFailure<T>> {
-        let matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
-        unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
+        var matched = false
+        unsafe {
+            matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
+            releaseTraitDispatchBox(dispatch as UInt64)
+        }
         if not matched {
             return Err<ExecutorOwnedJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "executor.job.alias", 0 as UInt64)), task: Some<T>(value)})

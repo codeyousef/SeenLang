@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # E2E Multi-Language Test Runner for Seen Compiler
-# Tests all keywords and stdlib across 6 languages (en, ar, es, ja, ru, zh)
+# Tests all keywords and stdlib across 7 languages (en, ar, es, ja, ru, zh, fil)
 
 set -euo pipefail
 
@@ -15,7 +15,7 @@ SERIALIZER_VERIFY="$ROOT_DIR/scripts/verify_fork_serializer.sh"
 BOUNDED_TOOLCHAIN_PREPARE="$ROOT_DIR/scripts/prepare_bounded_toolchain.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 BUILD_CMD="compile"
-LANGS="en ar es ja ru zh"
+LANGS="${SEEN_E2E_LANGS:-en ar es ja ru zh fil}"
 PASS=0
 FAIL=0
 SKIP=0
