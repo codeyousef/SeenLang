@@ -188,6 +188,7 @@ class ConventionWalk {
     // Empty outside a callback; otherwise its actual result convention.
     var closureResult: String
     var resultCandidate: Bool
+    var returnsForwarded: Bool
     var line: Int
     // Footprint of the current method on its receiver (E9).
     var receiverToken: String
@@ -223,6 +224,7 @@ class ConventionWalk {
             inReturn: 0,
             closureResult: "",
             resultCandidate: false,
+            returnsForwarded: false,
             line: 0,
             receiverToken: "",
             rTokens: Array<String>(),
@@ -1449,6 +1451,10 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         }
         if resolved.canonical != "" {
             w.resultCandidate = true
+            // A nullable-header result (bcTypeCore sees its payload, a Copy
+            // Bool for Bool?) may be a forwarded header view; the solve
+            // decides from the callee's own result word.
+            w.returnsForwarded = true
             w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, returned, resolved))
             if w.returnReason == "" { w.returnReason = cwAt(w, "forwards a call result") }
             return
@@ -2079,6 +2085,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     }
     w.inReturn = 0
     w.resultCandidate = false
+    w.returnsForwarded = false
     w.returnCount = 0
     w.returnsProjection = 1
     w.returnRoots = ""
@@ -2242,7 +2249,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     let resultBorrowCandidate = not function.isAsync and bc.returnConvention == "" and
         w.resultCandidate and w.returnCount > 0 and w.returnsProjection > 0 and
         w.returnRoots != "" and (bcTypeCopy(bc, bc.returnType) == 0 or
-            (w.returnsProjection == 3 and cwNullableResultHeaderWord(w, function) != ""))
+            ((w.returnsProjection == 3 or w.returnsForwarded) and
+                cwNullableResultHeaderWord(w, function) != ""))
     if not resultBorrowCandidate and bc.returnConvention == "" {
         var f = 0
         while f < w.fieldReturnSlots.length() {
@@ -2287,7 +2295,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         w.resultCandidate and w.returnCount > 0 and
         w.returnsProjection > 0 and w.returnRoots != "" and
         (bcTypeCopy(bc, bc.returnType) == 0 or
-            (w.returnsProjection == 3 and cwNullableResultHeaderWord(w, function) != "")) {
+            ((w.returnsProjection == 3 or w.returnsForwarded) and
+                cwNullableResultHeaderWord(w, function) != "")) {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
             "\t" + w.returnReason + "\t" + functionReceiverConvention(function) +
             "\t" + w.returnsProjection.toString() + "\t" +
