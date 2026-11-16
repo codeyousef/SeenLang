@@ -773,13 +773,26 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
     collectGenericFunctionItemsImpl(parsed.program, "seen_std.src.core.option", true)
     if not genericHierarchyClassBodyRequiredImpl("seen_std.src.core.option::Option") or
         not genericHierarchyBodyRequiredImpl("seen_std.src.core.option::wrap") { return false }
-    let flags = rewriteGenericAggregateSpellingImpl("Option<Bool>", "seen_std.src.core.option", true)
-    let small = rewriteGenericAggregateSpellingImpl("Option<UInt8>", "seen_std.src.core.option", true)
-    let text = rewriteGenericAggregateSpellingImpl("Option<String>", "seen_std.src.core.option", true)
-    let absent = rewriteGenericAggregateSpellingImpl("Option<Int?>", "seen_std.src.core.option", true)
+    // Discovery (discover = true) records the demand and returns the source
+    // spelling unchanged, as rewriteGenericAggregateSpellingImpl has since
+    // 8192fa292; the concrete class name is read back without discovering,
+    // which must not record a second demand.
+    let option = "seen_std.src.core.option"
+    let spellings = ["Option<Bool>", "Option<UInt8>", "Option<String>", "Option<Int?>"]
+    var s = 0
+    while s < spellings.length() {
+        if rewriteGenericAggregateSpellingImpl(spellings[s], option, true) != spellings[s] { return false }
+        s = s + 1
+    }
+    let flags = rewriteGenericAggregateSpellingImpl("Option<Bool>", option, false)
+    let small = rewriteGenericAggregateSpellingImpl("Option<UInt8>", option, false)
+    let text = rewriteGenericAggregateSpellingImpl("Option<String>", option, false)
+    let absent = rewriteGenericAggregateSpellingImpl("Option<Int?>", option, false)
     if flags == "Option<Bool>" or small == "Option<UInt8>" or text == "Option<String>" or
         absent == "Option<Int?>" or flags == small or flags == text or text == absent { return false }
-    let record = rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", "seen_std.src.core.option", true)
+    if genericAggregateDemandsImpl().length() != 4 { return false }
+    rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", option, true)
+    let record = rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", option, false)
     let concreteNames = [flags, small, text, absent, record]
     let actualNames = ["Bool", "UInt8", "String", "Int?", "seen_std.src.core.option::QueryRecord"]
     if genericAggregateDemandsImpl().length() != 5 { return false }
@@ -805,8 +818,12 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
         let statement = parserClosureBlockAt(callbackBlock).statements[0]
         // The literal binder and subsequent type visitor must both reach the
         // registered preceding statement, not only the synthetic tail operand.
+        // The visitor substitutes T in the annotation; like every discovered
+        // spelling it keeps the source form, which names the concrete class.
         if statement.initializer.literalType != concreteNames[i] or
-            statement.variableType.typeName != concreteNames[i] { return false }
+            statement.variableType.typeName.contains("<T>") or
+            rewriteGenericAggregateSpellingImpl(statement.variableType.typeName,
+                option, false) != concreteNames[i] { return false }
         fresh.free()
         i = i + 1
     }
