@@ -4,7 +4,7 @@ import core.operation_context.{OperationContext, OperationLimits}
 import async.structured.{AsyncError, AsyncLimits, AsyncOperationContext}
 import async.executor_core.{ExecutorLimits, ExecutorTaskContext, executorReleaseContext}
 import async.multithread.{MultithreadExecutor}
-import async.event_loop.{AsyncIoJob, AsyncIoEvent, ReadyIoJob, AsyncEventLoop}
+import async.event_loop.{AsyncIoJob, AsyncIoEvent, ReadyIoJob, AsyncEventLoop, OwnedAsyncIoJob}
 import async.io_lease.{AsyncIoLease}
 import async.pools.{TypedWorkerPool}
 import async.pool_placement.{PoolPlacement}
@@ -60,7 +60,7 @@ class Notice {
 fun awaitNotice(reactor: AsyncEventLoop<Notice>, lease: AsyncIoLease, context: AsyncOperationContext) r: Void {
     let descriptor = must(OwnedHandle.borrow(lease.native as Int64))
     let notice = Notice{lease: lease, observed: false}
-    let registration = must(reactor.register(notice, notice, descriptor,
+    let registration = must(reactor.registerOwned(OwnedAsyncIoJob<Notice>.own(notice), descriptor,
         Interest.Readable, -1 as Int64, context))
     must(reactor.pollOnce(2, context))
     let handle = must(reactor.dispatchNext()); let job = must(handle.join(context))
@@ -141,7 +141,7 @@ fun main() r: Int { unsafe {
     if not errorIs(resolver.release(), "async.unavailable") { return 15 }
     let lease = must(query.notificationLease())
     if not errorIs(query.release(), "async.unavailable") { return 16 }
-    lease.release(); must(query.release()); must(resolver.release())
+    lease.release(); must(query.release()); query.free(); must(resolver.release()); resolver.free()
     println("PASS: ASYNC-002E_partial")
     must(reactor.release()); must(executor.release()); executor.free(); executorReleaseContext(ctx)
     if seen_async_process_live_children() != children or seen_executor_live_threads() != threads or
