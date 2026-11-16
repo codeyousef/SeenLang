@@ -1741,6 +1741,27 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
 
+// A native map's keys()/values() snapshot read only as the base of an
+// index (`map.values()[0]`) has no binding to own it: park it as a
+// statement temporary so it is released once the element was read.
+fun dropParkIndexedSnapshotTempState(ctx: CodegenLoweringContext,
+    output: StringBuilder, baseExpr: ParserExpressionNode, arrayReg: String)
+    r: Void {
+    if not dropGlueActive() or not arrayReg.startsWith("%") or
+        baseExpr.kind != "MethodCall" or baseExpr.arguments.length() != 0 or
+        (baseExpr.callee != "keys" and baseExpr.callee != "values") { return }
+    if not dropMethodCallReturnsOwnerState(ctx, baseExpr, Array<String>(),
+        Array<String>()) { return }
+    let arrayType = inferLoweredExpressionType(ctx, baseExpr)
+    if dropGenericBase(arrayType) != "Array" { return }
+    dropEnsureGlueState(arrayType)
+    let handle = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + handle + " = ptrtoint ptr " + arrayReg + " to i64\n")
+    if not dropRegisterOwnedHandleTemp(output, handle, arrayType) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park a native map snapshot temporary")
+    }
+}
+
 // Producers own a disposable header. A branch/cast may alias a source
 // header, so snapshot it rather than registering a second owner of one box.
 fun dropNullableHeaderProducedState(ctx: CodegenLoweringContext,
