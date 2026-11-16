@@ -1215,6 +1215,10 @@ fun localExtensionIndex(env: LocalTypeEnv, typeBase: String,
     if typeBase == "" { return -1 }
     let index = env.lookupName(localLeafName(typeBase) + "_" + methodName)
     if index >= 0 and env.registry.kinds[index] == "Function" { return index }
+    // A trait implementation method is keyed by (target, trait, name).
+    let implemented = env.registry.implMethodIndex(env.moduleName, typeBase,
+        methodName, env.functionOwner)
+    if implemented >= 0 { return implemented }
     return -1
 }
 
@@ -2543,8 +2547,18 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "TryPropagate" {
         if expression.operands.length() == 0 { return "" }
-        let inner = localTypeOfExpression(env, expression.operands[0])
+        var inner = localTypeOfExpression(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
+        if not localTypeIsResult(inner) and not localTypeIsNullable(inner) {
+            // A declared Result<T, E> local may hold the materialized
+            // concrete class; `?` reads its registered source identity.
+            let concrete = env.findCanonical(inner)
+            if concrete >= 0 {
+                let source = env.registry.concreteTypeSourceIdentity(
+                    env.registry.canonicalNames[concrete])
+                if source != "" { inner = source }
+            }
+        }
         if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {

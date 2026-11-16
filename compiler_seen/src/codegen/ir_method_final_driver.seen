@@ -1,5 +1,6 @@
 import codegen.ir_module_function_identity.{modulePhysicalInstanceMethodSymbolImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalFuncNamesImpl}
+import codegen.ir_trait_registry.{resolveImplMethodSymbolImpl, implMethodSymbolCandidateImpl}
 // ir_method_final_driver.seen - final method-call dispatch driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -62,7 +63,26 @@ fun resolveMethodDispatchTargetState(output: StringBuilder,
     let physicalSymbol = modulePhysicalInstanceMethodSymbolImpl(target.instanceTypeName,
         methodName, getGlobalStructNamesImpl())
     if physicalSymbol != "" { target.funcName = physicalSymbol }
+    else {
+        // A method the type declares itself (inline, inherent impl or
+        // extension) wins; otherwise the one trait implementation providing
+        // it, keyed by (target, trait, name).
+        let candidate = implMethodSymbolCandidateImpl(target.instanceTypeName, methodName)
+        if candidate != "" and not methodSymbolIsDeclaredState(target.funcName) {
+            target.funcName = resolveImplMethodSymbolImpl(target.instanceTypeName, methodName)
+        }
+    }
     return target
+}
+
+fun methodSymbolIsDeclaredState(symbol: String) r: Bool {
+    let names = getGlobalFuncNamesImpl()
+    var i = 0
+    while i < names.length() {
+        if names[i] == symbol { return true }
+        i = i + 1
+    }
+    return false
 }
 
 fun tryEmitPreparedMethodHotReloadFinalState(output: StringBuilder,

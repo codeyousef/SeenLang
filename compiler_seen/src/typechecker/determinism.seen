@@ -3,6 +3,7 @@
 
 import parser.real_parser.{ProgramNode, FunctionNode, StatementNode, ParserExpressionNode, BlockNode, ClassNode}
 import parser.real_parser.{genericParameterCount, genericParameterNameAt}
+import parser.real_parser.{functionImplMethodName, functionDecoratorArgument}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefEraseCallArguments, typeRefSubstitute}
 
 // Known nondeterministic types from stdlib require annotation in
@@ -946,7 +947,7 @@ class DeterminismEffectGraph {
         let receiverIdentity = this.functionReceiverIdentity(moduleName, func)
         if receiverIdentity == "" { return func.name }
         if func.params.length() > 0 and func.params[0].name == "this" {
-            return func.name
+            return functionImplMethodName(func)
         }
         return this.extensionMethodName(func.name, receiverIdentity)
     }
@@ -955,7 +956,11 @@ class DeterminismEffectGraph {
         r: String {
 
         let receiverIdentity = this.functionReceiverIdentity(moduleName, func)
-        let declarationName = this.functionDeclarationName(moduleName, func)
+        var declarationName = this.functionDeclarationName(moduleName, func)
+        // Trait implementations stay distinct by (target, trait, name).
+        if functionDecoratorArgument(func, "impl_trait") != "" {
+            declarationName = func.name
+        }
         if receiverIdentity == "" {
             return determinismCanonicalDeclaration(moduleName, func.name)
         }

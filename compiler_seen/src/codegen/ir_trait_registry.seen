@@ -1,6 +1,122 @@
 // Trait registry helpers extracted from llvm_ir_gen.seen.
 
 import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
+import parser.real_parser.{FunctionNode}
+
+// Native symbols of trait implementation methods, keyed by (target, trait,
+// name) as Target__Trait__name (parser keyLastImplMethod).
+var g_implMethodSymbols: Array<String> = Array<String>()
+
+fun registerImplMethodSymbolImpl(symbol: String) r: Void {
+    var i = 0
+    while i < g_implMethodSymbols.length() {
+        if g_implMethodSymbols[i] == symbol { return }
+        i = i + 1
+    }
+    g_implMethodSymbols.push(symbol)
+}
+
+// Native symbol of the trait implementation method a call `value.method()`
+// on a `typeName` value reaches: "" when no trait implementation provides
+// it, "?" when implementations of two traits both provide it.
+fun implMethodSymbolCandidateImpl(typeSpelling: String, method: String) r: String {
+    if g_implMethodSymbols.length() == 0 or typeSpelling == "" { return "" }
+    // A specialized receiver may carry its canonical module prefix.
+    let typeName = implTypeLeafImpl(typeSpelling)
+    let prefix = typeName + "__"
+    let suffix = "__" + method
+    var found = ""
+    var i = 0
+    while i < g_implMethodSymbols.length() {
+        let symbol = g_implMethodSymbols[i]
+        if symbol.length() > prefix.length() + suffix.length() and
+            symbol.startsWith(prefix) and symbol.endsWith(suffix) {
+            let traitName = symbol.substring(prefix.length(),
+                symbol.length() - suffix.length())
+            if not traitName.contains("__") {
+                if found != "" and found != symbol { return "?" }
+                found = symbol
+            }
+        }
+        i = i + 1
+    }
+    return found
+}
+
+// Traits the type arguments of the function being generated were bound by
+// (@seen_bound_trait on a concrete generic copy): type leaf and trait leaf.
+var g_implBoundTypes: Array<String> = Array<String>()
+var g_implBoundTraits: Array<String> = Array<String>()
+
+fun implTypeLeafImpl(spelling: String) r: String {
+    var text = spelling
+    let generic = text.indexOf("<", 0)
+    if generic >= 0 { text = text.substring(0, generic) }
+    var start = 0
+    var i = 0
+    while i < text.length() {
+        if text.byteAt(i) == 58 { start = i + 1 }
+        i = i + 1
+    }
+    return text.substring(start, text.length())
+}
+
+fun beginImplBoundTraitsImpl(fn: FunctionNode) r: Void {
+    while g_implBoundTypes.length() > 0 { g_implBoundTypes.pop() }
+    while g_implBoundTraits.length() > 0 { g_implBoundTraits.pop() }
+    var i = 0
+    while i < fn.decorators.length() {
+        let decorator = fn.decorators[i]
+        if decorator.name == "seen_bound_trait" and decorator.arguments.length() == 2 {
+            g_implBoundTypes.push(implTypeLeafImpl(decorator.arguments[0]))
+            g_implBoundTraits.push(implTypeLeafImpl(decorator.arguments[1]))
+        }
+        i = i + 1
+    }
+}
+
+// The symbol a direct call reaches. Two trait implementations providing the
+// method resolve through the trait the receiver's type argument was bound
+// by; otherwise the direct call is ambiguous, an error.
+fun resolveImplMethodSymbolImpl(typeName: String, method: String) r: String {
+    let found = implMethodSymbolBoundImpl(typeName, method)
+    if found == "?" {
+        abort("error[E_METHOD_AMBIGUOUS]: method `" + method + "` of `" + typeName +
+            "` is provided by more than one trait implementation; call it through a dyn value of the intended trait")
+    }
+    return found
+}
+
+// As implMethodSymbolCandidateImpl, with a bound trait choosing between
+// implementations; "?" when the call stays ambiguous.
+fun implMethodSymbolBoundImpl(typeSpelling: String, method: String) r: String {
+    let typeName = implTypeLeafImpl(typeSpelling)
+    var found = implMethodSymbolCandidateImpl(typeName, method)
+    if found == "?" {
+        var bound = ""
+        var b = 0
+        while b < g_implBoundTypes.length() {
+            if g_implBoundTypes[b] == typeName {
+                let keyed = implMethodSymbolImpl(typeName, g_implBoundTraits[b], method)
+                var k = 0
+                while k < g_implMethodSymbols.length() {
+                    if g_implMethodSymbols[k] == keyed {
+                        if bound != "" and bound != keyed { bound = "?" }
+                        else if bound == "" { bound = keyed }
+                    }
+                    k = k + 1
+                }
+            }
+            b = b + 1
+        }
+        if bound != "" and bound != "?" { found = bound }
+    }
+    return found
+}
+
+fun implMethodSymbolImpl(typeName: String, traitName: String, method: String) r: String {
+    return typeName + "__" + traitName + "__" + method
+}
 
 fun ensureTraitStringBoxValue(box: Array<String>) r: Void {
     if box.length() == 0 {
@@ -76,6 +192,7 @@ fun registerClassTraitImplsImpl(receiverType: String, dynTraitNames: String,
         while index < structNames.length() and structNames[index] != traitName { index = index + 1 }
         if index < structNames.length() and traitName != receiverType {
             let methods = structMethodNames[index]; var position = 0; let planned = Array<String>(); var complete = methods != ""
+            let plannedSymbols = Array<String>()
             while position < methods.length() and complete {
                 var next = methods.indexOf(",", position)
                 if next < 0 { next = methods.length() }
@@ -84,30 +201,42 @@ fun registerClassTraitImplsImpl(receiverType: String, dynTraitNames: String,
                 while seen < planned.length() { if planned[seen] == method { duplicate = true }; seen = seen + 1 }
                 if not duplicate {
                     let expected = getMethodReturnTypeImpl(traitName, method, structNames, structMethodNames, structMethodRetTypes)
-                    var actual = getMethodReturnTypeImpl(receiverType, method, structNames, structMethodNames, structMethodRetTypes)
-                    // Receiver functions from impl blocks have declarations
-                    // before their bodies, just like inline class methods.
+                    var symbol = receiverType + "_" + method
+                    var actual = ""
+                    // An `impl Trait for Type` method is keyed by the trait;
+                    // it implements only that trait's table.
+                    let keyed = implMethodSymbolImpl(receiverType, traitName, method)
+                    var functionIndex = 0
+                    while functionIndex < funcNames.length() and functionIndex < funcRetTypes.length() {
+                        if funcNames[functionIndex] == keyed { actual = funcRetTypes[functionIndex]; symbol = keyed; break }
+                        functionIndex = functionIndex + 1
+                    }
                     if actual == "" {
-                        var functionIndex = 0
-                        let implementationName = receiverType + "_" + method
+                        actual = getMethodReturnTypeImpl(receiverType, method, structNames, structMethodNames, structMethodRetTypes)
+                    }
+                    // Receiver functions from inherent impl blocks have
+                    // declarations before their bodies, like inline methods.
+                    if actual == "" {
+                        functionIndex = 0
                         while functionIndex < funcNames.length() and functionIndex < funcRetTypes.length() {
-                            if funcNames[functionIndex] == implementationName { actual = funcRetTypes[functionIndex]; break }
+                            if funcNames[functionIndex] == symbol { actual = funcRetTypes[functionIndex]; break }
                             functionIndex = functionIndex + 1
                         }
                     }
                     if expected == "" or actual != expected { complete = false }
-                    else { planned.push(method) }
+                    else { planned.push(method); plannedSymbols.push(symbol) }
                 }
                 position = next + 1
             }
             if complete {
                 var slot = 0
                 while slot < planned.length() {
-                    appendTraitImplEntryImpl(traitName + ":" + receiverType + ":" + receiverType + "_" + planned[slot], traitImplRegistryBox, traitImplCountBox)
+                    appendTraitImplEntryImpl(traitName + ":" + receiverType + ":" + plannedSymbols[slot], traitImplRegistryBox, traitImplCountBox)
                     slot = slot + 1
                 }
             }
             planned.free()
+            plannedSymbols.free()
         }
         scan = end + 1
     }

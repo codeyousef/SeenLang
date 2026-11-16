@@ -106,6 +106,22 @@ fun semanticCanonicalDeclaration(moduleName: String, name: String) r: String {
     return moduleName + "::" + name
 }
 
+// Unqualified declaration name of a type spelling: `m::Robot<Int>?` and
+// `own:Robot` both name Robot.
+fun semanticImplTypeLeaf(spelling: String) r: String {
+    var text = spelling
+    let generic = text.indexOf("<", 0)
+    if generic >= 0 { text = text.substring(0, generic) }
+    if text.endsWith("?") { text = text.substring(0, text.length() - 1) }
+    var start = 0
+    var i = 0
+    while i < text.length() {
+        if text.byteAt(i) == 58 { start = i + 1 }
+        i = i + 1
+    }
+    return text.substring(start, text.length())
+}
+
 fun semanticNormalizeModuleIdentity(path: String) r: String {
     var normalized = path
     if normalized.endsWith(".seen") {
@@ -451,6 +467,12 @@ class SemanticDeclarationRegistry {
     var lifecycleInstantiationDepth: Int
     var lifecycleDestructorPathOwners: Array<String>
     var lifecycleDestructorPathLists: Array<String>
+    // Trait implementation methods, keyed by (target, trait, name): target
+    // leaf, written method name and the keyed declaration.
+    var implTargetLeaves: Array<String>
+    var implMethodNames: Array<String>
+    var implTraitLeaves: Array<String>
+    var implDeclarations: Array<Int>
 
     static fun new() r: SemanticDeclarationRegistry {
         return SemanticDeclarationRegistry{
@@ -496,8 +518,111 @@ class SemanticDeclarationRegistry {
             lifecyclePropertyStates: Array<Int>(),
             lifecycleInstantiationDepth: 0,
             lifecycleDestructorPathOwners: Array<String>(),
-            lifecycleDestructorPathLists: Array<String>()
+            lifecycleDestructorPathLists: Array<String>(),
+            implTargetLeaves: Array<String>(),
+            implMethodNames: Array<String>(),
+            implTraitLeaves: Array<String>(),
+            implDeclarations: Array<Int>()
         }
+    }
+
+    fun registerImplMethod(target: String, traitName: String, method: String,
+        declaration: Int) r: Void {
+        if declaration < 0 { return }
+        this.implTargetLeaves.push(semanticImplTypeLeaf(target))
+        this.implMethodNames.push(method)
+        this.implTraitLeaves.push(semanticImplTypeLeaf(traitName))
+        this.implDeclarations.push(declaration)
+    }
+
+    // The trait implementation a method call `receiver.method()` reaches:
+    // its declaration index, -1 when no trait implementation provides the
+    // method, or -2 when implementations of two traits both provide it. A
+    // concrete copy of a generic function records the traits its type
+    // arguments were bound by (@seen_bound_trait); a call in it reaches
+    // that trait's method.
+    fun implMethodIndex(callerModule: String, receiver: String,
+        method: String, callerFunction: String) r: Int {
+        if this.implDeclarations.length() == 0 { return -1 }
+        let leaf = semanticImplTypeLeaf(receiver)
+        if leaf == "" { return -1 }
+        var receiverCanonical = ""
+        var receiverResolved = false
+        var found = -1
+        var i = 0
+        while i < this.implDeclarations.length() {
+            if this.implMethodNames[i] == method and this.implTargetLeaves[i] == leaf {
+                let declaration = this.implDeclarations[i]
+                if not receiverResolved {
+                    receiverResolved = true
+                    receiverCanonical = this.implReceiverCanonical(callerModule, receiver, leaf)
+                }
+                var targetCanonical = ""
+                let target = this.lookupIndex(this.modules[declaration], leaf)
+                if target >= 0 { targetCanonical = this.canonicalNames[target] }
+                if receiverCanonical == "" or targetCanonical == "" or
+                    receiverCanonical == targetCanonical {
+                    if found >= 0 and found != declaration {
+                        return this.implBoundMethodIndex(callerFunction, leaf, method)
+                    }
+                    found = declaration
+                }
+            }
+            i = i + 1
+        }
+        return found
+    }
+
+    fun implBoundMethodIndex(callerFunction: String, leaf: String,
+        method: String) r: Int {
+        if callerFunction == "" { return -2 }
+        var found = -1
+        var d = 0
+        while d < this.decoratorOwners.length() {
+            if this.decoratorOwners[d] == callerFunction and
+                this.decoratorNames[d] == "seen_bound_trait" and
+                this.decoratorArgumentCounts[d] == 2 {
+                let start = this.decoratorArgumentStarts[d]
+                if semanticImplTypeLeaf(this.decoratorArguments[start]) == leaf {
+                    let traitLeaf = semanticImplTypeLeaf(this.decoratorArguments[start + 1])
+                    var i = 0
+                    while i < this.implDeclarations.length() {
+                        if this.implTargetLeaves[i] == leaf and
+                            this.implMethodNames[i] == method and
+                            this.implTraitLeaves[i] == traitLeaf {
+                            if found >= 0 and found != this.implDeclarations[i] { return -2 }
+                            found = this.implDeclarations[i]
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            d = d + 1
+        }
+        if found < 0 { return -2 }
+        return found
+    }
+
+    fun implReceiverCanonical(callerModule: String, receiver: String,
+        leaf: String) r: String {
+        var base = receiver
+        let generic = base.indexOf("<", 0)
+        if generic >= 0 { base = base.substring(0, generic) }
+        if base.endsWith("?") { base = base.substring(0, base.length() - 1) }
+        let qualified = base.indexOf("::", 0)
+        if qualified >= 0 {
+            // An ownership word (own:, ref:, ...) precedes the identity.
+            let word = base.indexOf(":", 0)
+            if word >= 0 and word < qualified {
+                base = base.substring(word + 1, base.length())
+            }
+            let direct = this.findCanonical(base)
+            if direct >= 0 { return this.canonicalNames[direct] }
+            return ""
+        }
+        let index = this.lookupIndex(callerModule, leaf)
+        if index >= 0 { return this.canonicalNames[index] }
+        return ""
     }
 
     fun invalidateLifecycleProperties() r: Void {
@@ -755,7 +880,8 @@ class SemanticDeclarationRegistry {
         if declarationIndex < 0 or declarationIndex >= this.kinds.length() {
             return 0
         }
-        if this.kinds[declarationIndex] == "Method" and
+        let kind = this.kinds[declarationIndex]
+        if (kind == "Method" or kind == "Function") and
             this.hasDecorator(this.canonicalNames[declarationIndex],
                 "typed_receiver_parameter") { return 1 }
         return 0
