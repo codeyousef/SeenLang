@@ -165,8 +165,18 @@ fun tryInferReceiverRegistryMethodCallType(expr: ParserExpressionNode, receiverT
     if isSimdVectorTypeImpl(receiverType) == 1 {
         simdFlag = 1
     }
-    let registeredMethodRetType = getMethodReturnTypeState(receiverType,
+    var registeredMethodRetType = getMethodReturnTypeState(receiverType,
         expr.callee)
+    // A static call on a class name (HotModule.loadNamed) reaches this
+    // registry before the static path: its declared Option/Result result is
+    // spelled in the declaring module's scope, so use its closed identity.
+    if expr.literalValue != "" and expr.literalValue == receiverType and
+        (registeredMethodRetType.startsWith("Option<") or
+            registeredMethodRetType.startsWith("Result<")) {
+        let closedResult = moduleStaticMethodWrapperResultImpl(receiverType,
+            expr.callee)
+        if closedResult != "" { registeredMethodRetType = closedResult }
+    }
     return inferReceiverRegistryMethodCallTypeImpl(expr.callee,
         receiverType, simdFlag, registeredMethodRetType)
 }

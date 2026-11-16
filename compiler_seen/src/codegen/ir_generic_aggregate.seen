@@ -634,7 +634,8 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     if typeRef.kind == "named" and not openParameter and
         typeRef.identityBase == "" and typeRef.base != "Result" and
         typeRef.base != "Option" and typeRef.base != "Optional" and
-        semanticBuiltinGenericArity(typeRef.base) > 0 {
+        semanticBuiltinGenericArity(typeRef.base) > 0 and
+        not genericAggregateNativeLoweredFamilyImpl(typeRef.base) {
         let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
         if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" and
             genericHierarchyClassBodyRequiredImpl(g_genericAggregateRegistry.canonicalNames[boundClass]) {
@@ -1066,6 +1067,17 @@ fun genericAggregateMetaBuiltinAllowedImpl(callee: String,
     let trusted = genericAggregateTrustedDefaultImpl(reference, g_moduleFunctionOwner)
     reference.free()
     return trusted
+}
+
+// Builtin family names that codegen lowers natively (runtime containers,
+// arrays, pointers, GPU handles, futures). Their stdlib declarations are not
+// the implementation, so they are never redirected to a specialized class.
+fun genericAggregateNativeLoweredFamilyImpl(name: String) r: Bool {
+    if name == "Vec" or name == "LinkedList" or name == "HashMap" or
+        name == "Map" or name == "BTreeMap" or name == "SmallVec" { return true }
+    if name == "Array" or name == "List" or name == "Box" or name == "Pointer" { return true }
+    if name == "Buffer" or name == "Uniform" or name == "Image" or name == "Link" { return true }
+    return name == "Future" or name == "__seen_async::Future"
 }
 
 fun genericAggregateRuntimeTypeImpl(name: String) r: Bool {
