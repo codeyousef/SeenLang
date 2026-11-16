@@ -61,13 +61,15 @@ for profile in fast release; do
     compile_case cross_module "$profile"
 done
 
+# The aggregate is copied from its stack temporary by the typed push
+# (seen_arr_push_typed carries the element size) or the older Array_push.
 SAME_IR="$WORK_DIR/same-module.ll"
 find "$WORK_DIR/ir-same_module-release" -maxdepth 1 -type f \
     -name '*.ll' -print0 | sort -z | xargs -0 cat >"$SAME_IR"
 grep -Eq '%BufferView = type \{ i64, i64 \}' "$SAME_IR"
 grep -Eq '= alloca %BufferView' "$SAME_IR"
 grep -Eq 'store %BufferView %[^,]+, ptr %[0-9]+' "$SAME_IR"
-grep -Eq 'call i64 @Array_push\(ptr [^,]+, ptr %[0-9]+\)' "$SAME_IR"
+grep -Eq 'call i64 @(Array_push\(ptr [^,]+, ptr %[0-9]+\)|seen_arr_push_typed\(ptr [^,]+, ptr %[0-9]+, i64 [^)]+\))' "$SAME_IR"
 grep -Eq 'call ptr @llvm\.stacksave\(\)' "$SAME_IR"
 grep -Eq 'call void @llvm\.stackrestore\(ptr %[0-9]+\)' "$SAME_IR"
 grep -Eq 'call void @seen_arr_push_ptr\(ptr [^,]+, ptr %[0-9]+\)' "$SAME_IR"
@@ -82,7 +84,7 @@ grep -Eq '= alloca %BufferView' "$CROSS_IR"
 grep -Eq 'store %BufferView %[^,]+, ptr %[0-9]+' "$CROSS_IR"
 grep -Eq '= alloca %NestedView' "$CROSS_IR"
 grep -Eq 'store %NestedView %[^,]+, ptr %[0-9]+' "$CROSS_IR"
-grep -Eq 'call i64 @Array_push\(ptr [^,]+, ptr %[0-9]+\)' "$CROSS_IR"
+grep -Eq 'call i64 @(Array_push\(ptr [^,]+, ptr %[0-9]+\)|seen_arr_push_typed\(ptr [^,]+, ptr %[0-9]+, i64 [^)]+\))' "$CROSS_IR"
 if grep -Eq 'call void @seen_arr_push_ptr\(' "$CROSS_IR"; then
     echo "FAIL: repr(C) aggregate push used the pointer-array helper" >&2
     exit 1

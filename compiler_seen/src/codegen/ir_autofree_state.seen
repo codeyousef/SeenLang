@@ -1535,6 +1535,17 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         // One list for checker and codegen (ownership_rules.seen); the
         // result must also have the shape the runtime returns, so a wrong
         // inferred type can never drive glue of the wrong type.
+        // The native ordered-map helper moves the removed entry into fresh
+        // storage the caller owns (ir_btree_helper_dispatch).
+        if collectionBase == "BTreeMap" and methodName == "removeEntryAt" { return true }
+        // A fallible native mutation (tryInsert, tryPut, tryPush,
+        // tryReserve) hands the caller a fresh Result envelope; left
+        // unowned, every successful call leaked it.
+        if collectionBase != "Array" and methodName.startsWith("try") {
+            let fallibleType = inferLoweredExpressionType(ctx, expr)
+            if dropGenericBase(fallibleType) == "Result" or
+                fallibleType.contains("core.result::Result<") { return true }
+        }
         if not builtinMethodYieldsOwner(methodName) { return false }
         let resultType = inferLoweredExpressionType(ctx, expr)
         let typeArgs = dropGenericArgumentsState(receiverType)
