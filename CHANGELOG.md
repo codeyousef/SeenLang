@@ -876,6 +876,16 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A generic instantiation such as `Option<X>` now proves `Send`/`Share` using
+  the using module's names for its type arguments, so a type defined in that
+  module no longer fails as unknown in `core.option`'s scope.
+- The standard library's gamepad, XInput and Lua bindings now call their
+  unchecked foreign functions inside `unsafe` blocks, and the integer sort
+  routines and SIMD progress helpers pass the reference check.
+- Calling a method on a global no longer conflicts with that global just
+  because the method calls a generic container operation (for example
+  `BTreeMap.insert`). A generic body's class type parameters drop nothing, and
+  a call never counts the destructor of a value it only borrows.
 - Boxing a class as a `dyn` trait works when the local's type is spelled
   with its canonical identity (`module::Name`); the box, trait table and
   vtable now name the class by its physical row.
