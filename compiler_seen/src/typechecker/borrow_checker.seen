@@ -6908,8 +6908,27 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             bcFlagSet(bc.bFlags[receiverBinding], bcFlagOwnedNullableHeader()) and
             callee.receiver != "borrow" and
             not (expression.callee == "free" and expression.arguments.length() == 0) {
-            bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner",
-                bc.currentLine, bc.currentColumn)
+            if callee.receiver == "own" or ownershipConsumingNullablePayload(
+                bc.registry, bc.moduleName, bc.bDeclaredTypes[receiverBinding],
+                expression.callee) != "" or expression.callee == "intoSome" {
+                // Consuming the view moves a borrowed payload into an owner:
+                // the borrow taken when the view was built would escape.
+                bcReport(bc, "E_BORROW_ESCAPES", "the payload of " +
+                    bcQuote(bc.bNames[receiverBinding]) +
+                    " is borrowed from its owner and cannot be moved out by " +
+                    bcQuote(expression.callee) +
+                    bcNote("view built, " + bcPosition(bc.bLines[receiverBinding],
+                        bc.bColumns[receiverBinding]) + ": " +
+                        bcQuote(bc.bNames[receiverBinding]) +
+                        " is a nullable view of a place it does not own") +
+                    bcNote("payload moved out, " + bcPosition(bc.currentLine,
+                        bc.currentColumn) + ": " + bcQuote(text)) +
+                    bcHelp("read the payload through the view, or build the Option from an owned value (for example with `.clone()`)"),
+                    bc.currentLine, bc.currentColumn)
+            } else {
+                bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner",
+                    bc.currentLine, bc.currentColumn)
+            }
         }
         if receiverPlace == "" and expression.kind == "MethodCall" and
             expression.operands.length() > 0 {
@@ -7583,6 +7602,13 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
             bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
         } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
+        // A Copy element or field holds no loan, but it is still a place:
+        // `return this.values[i]` from `r: borrow Int?` is rooted in its
+        // receiver, and the caller copies the result (F6 rule 4).
+        if paths.length() == 0 and not bcBorrowCallHasImplicitBoxSource(bc, value) {
+            let copyPlace = bcPlace(bc, value)
+            if copyPlace != "" { paths.push(copyPlace); flags.push(0) }
+        }
         var allowedRoot = "one of its `borrow`/`ref` parameters"
         if bc.hasReceiver {
             allowedRoot = "its receiver `this` or one of its `borrow`/`ref` " +
