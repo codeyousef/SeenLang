@@ -130,6 +130,68 @@ fun loadAllStdlib(root: String, lang: String, names: Array<String>, paths: Array
     loadStdlibTomlPairs(langDir + prefix + "str.toml", names, paths)
 }
 
+// Names the source itself declares (let/var/const/fun/class/struct/enum/
+// trait/for bindings and parameters): a local `assert` shadows the builtin
+// alias, so translation keeps it as written. Keywords are never names.
+fun collectSourceDeclaredNames(source: String, kwTexts: Array<String>,
+    kwTypes: Array<String>) r: Array<String> {
+    let names = Array<String>()
+    let len = source.length()
+    var previousType = ""
+    var previousByte = 0
+    var pos = 0
+    while pos < len {
+        let b = source.byteAt(pos)
+        if b == 34 or b == 39 {
+            var end = pos + 1
+            while end < len {
+                let sc = source.byteAt(end)
+                if sc == 92 { end = end + 2 } else if sc == b { end = end + 1; break } else { end = end + 1 }
+            }
+            previousType = ""
+            previousByte = b
+            pos = end
+        } else if b == 47 and pos + 1 < len and source.byteAt(pos + 1) == 47 {
+            while pos < len and source.byteAt(pos) != 10 { pos = pos + 1 }
+        } else if isAlphaOrUnderscore(b) == 1 or b >= 128 {
+            var end = pos
+            while end < len {
+                let ib = source.byteAt(end)
+                if isAlphaNumOrUnderscore(ib) == 1 { end = end + 1 }
+                else if ib >= 128 { end = end + utf8CharLen(source, end) }
+                else { break }
+            }
+            let word = source.substring(pos, end)
+            var wordType = ""
+            var k = 0
+            while k < kwTexts.length() {
+                if kwTexts[k] == word { wordType = kwTypes[k]; break }
+                k = k + 1
+            }
+            var next = end
+            while next < len and (source.byteAt(next) == 32 or source.byteAt(next) == 9) { next = next + 1 }
+            let parameter = (previousByte == 40 or previousByte == 44) and
+                next < len and source.byteAt(next) == 58
+            let bound = previousType == "KeywordLet" or previousType == "KeywordVar" or
+                previousType == "KeywordConst" or previousType == "KeywordFun" or
+                previousType == "KeywordClass" or previousType == "KeywordStruct" or
+                previousType == "KeywordEnum" or previousType == "KeywordTrait" or
+                previousType == "KeywordFor"
+            if wordType == "" and (bound or parameter) { names.push(word) }
+            previousType = wordType
+            previousByte = 0
+            pos = end
+        } else {
+            if b != 32 and b != 9 and b != 10 and b != 13 {
+                previousByte = b
+                previousType = ""
+            }
+            pos = pos + 1
+        }
+    }
+    return names
+}
+
 ///
 Look up a source keyword text, find its token type, then find the target text
 for that same token type. Returns "" if not found.
@@ -326,6 +388,7 @@ fun translateSource(source: String, fromLang: String, toLang: String) r: String 
     var tgtStdPaths = Array<String>()
     loadAllStdlib(targetRoot, toLang, tgtStdNames, tgtStdPaths)
 
+    let declaredNames = collectSourceDeclaredNames(source, srcKwTexts, srcKwTypes)
     let len = source.length()
     let result = StringBuilder.new()
     var pos = 0
@@ -403,8 +466,17 @@ fun translateSource(source: String, fromLang: String, toLang: String) r: String 
             if kwResult != "" {
                 result.append(kwResult)
             } else {
-                // Try stdlib translation
-                let stdResult = translateStdlib(word, srcStdNames, srcStdPaths, tgtStdNames, tgtStdPaths)
+                // Try stdlib translation, unless the source declares the name
+                var declared = false
+                var d = 0
+                while d < declaredNames.length() {
+                    if declaredNames[d] == word { declared = true; break }
+                    d = d + 1
+                }
+                var stdResult = ""
+                if not declared {
+                    stdResult = translateStdlib(word, srcStdNames, srcStdPaths, tgtStdNames, tgtStdPaths)
+                }
                 if stdResult != "" {
                     result.append(stdResult)
                 } else {
