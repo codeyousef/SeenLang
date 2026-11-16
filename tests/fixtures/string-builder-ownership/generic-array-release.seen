@@ -18,23 +18,23 @@ class GenericArrayOwner<T> {
     }
 }
 // The outer Source class is regional, but this nullable field header was
-// allocated before entering the region. Explicit storage release must defer
-// BOTH header mutation and outside-heap reclamation until region teardown.
+// allocated before entering the region. Region values are released by the
+// region at teardown, never one by one (design R2; an explicit free() is
+// E_REGION_EXPLICIT_FREE): aliases keep reading the header and the outside
+// storage until then, and the round's allocation balance (main) shows the
+// teardown released them.
 fun releaseRegionalOptionRound() r: Void {
     var heapNullable: Bool? = true
     region optionStorage {
         let regional = Some<Bool?>(ownershipTake(heapNullable))
         let alias = regional
-        regional.free()
         if not alias.isSome() { abort("regional Source Option tag cleared early") }
         if not alias.unwrap().unwrap() { abort("regional outside inner storage released early") }
         let empty = None<Bool>()
         let emptyAlias = empty
-        empty.free()
         if not emptyAlias.isNone() { abort("regional Source None changed") }
         let record = Some<ReleaseMarker>(ReleaseMarker{value: 37})
         let recordAlias = record
-        record.free()
         if recordAlias.unwrap().value != 37 { abort("regional Source Data storage released early") }
     }
     if heapNullable != null { abort("outside nullable ownership was not transferred") }
