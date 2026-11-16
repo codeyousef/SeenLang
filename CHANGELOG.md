@@ -879,8 +879,8 @@ memory-safety work is complete.
 
 ### Fixed
 
-- Releasing a DNS response built from string literals no longer crashes; the
-  DNS question and response release methods consume their receiver.
+- The DNS question and response release methods consume their receiver and
+  release their fields directly.
 - A generic instantiation such as `Option<X>` now proves `Send`/`Share` using
   the using module's names for its type arguments, so a type defined in that
   module no longer fails as unknown in `core.option`'s scope.
