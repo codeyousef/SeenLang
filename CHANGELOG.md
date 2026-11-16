@@ -933,6 +933,13 @@ memory-safety work is complete.
 - `Mutex` guard `get()` copies the value out and therefore requires `T: Copy`.
 - `async.multithread` now runs under the full ownership rules: submitted jobs
   cross to worker threads through the raw-owner pair and come back at join.
+- A generic class can declare `drop()`. Each concrete instance gets its own
+  drop function, and every cleanup site (fields, values inside Option or
+  Result, arrays, regions) calls that instance's drop and frees its own
+  layout.
+- `GpuVulkanPipeline.prepare` reads device features from its stream core; it
+  referred to a local that no longer existed, which older compilers silently
+  compiled as an integer.
 - A local bound from an owned call result (`intoOk()`, `intoErr()`,
   `intoSome()` or any function returning an owner) is marked moved when it
   is passed to a consuming call, so it is no longer dropped a second time at
