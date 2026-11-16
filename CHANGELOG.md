@@ -905,6 +905,16 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `unwrap()`, `expect()` and the other Option and Result payload queries
+  borrow again. A method that returned a nullable field's payload had been
+  inferred to take ownership of its receiver, so a plain `c.unwrap()` left
+  `c` empty and the next call on it panicked.
+- `unwrap()`, `unwrapErr()` and `expect()` on a temporary, or on a named
+  owned local at its last use, consume the value instead of borrowing it, so
+  the payload is not dropped under the caller. A later read is reported with
+  a suggestion to call `intoOk()`/`intoErr()`.
+- `Ok<Option<T>, E>(Some<T>(x))` type-checks: the ownership checker loads the
+  core Option and Result declarations instead of a built-in special case.
 - The reference check accepts the raw-owner pair inside generic code that is
   specialized from another module; it takes the operation's conventions from
   its declaration instead of stopping on a missing instance.
