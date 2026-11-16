@@ -14,7 +14,13 @@ ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-call-boxing.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=value-call-boxing
 ATTESTED_SEEN="$ATTESTED"
-run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+# The old-style test switch applies to compiling these compiler tests (the
+# compiler modules they link are on the temporary unmigrated list), not to
+# running them: compiler code linked into a test binary reads the switch at
+# run time and would then judge every module unmigrated, which is not what
+# the binaries assert (open_receiver_cleanup's receiver conventions).
+run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+unset SEEN_INTERNAL_UNMIGRATED_TESTS
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
