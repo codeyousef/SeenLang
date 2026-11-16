@@ -888,6 +888,10 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `Option` of a nullable payload (for example `Some<Bool?>`) no longer
+  rejects its own `unwrap`, `expect` and `unwrapOr` as a move out of
+  `this.value`; a returned nullable-header field is inferred as a borrowed
+  view, and forwarding calls take the callee's result convention.
 - Joining an executor task now returns the join handle's binding. Before,
   a later task whose handle reused a freed handle's address failed with
   `async.invalid op=executor.join.bind`, and each join kept a strong count.
