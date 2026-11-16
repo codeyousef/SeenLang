@@ -312,6 +312,19 @@ for case_name in reuse-invalid link-wrapper-reuse-invalid scalar-reuse-invalid p
         124|125|126|127|137|143) exit "$rejected_status" ;;
     esac
     rg -q 'E_OWNERSHIP_USE_AFTER_MOVE|E_BORROW_ESCAPES|E_OWNERSHIP_MOVE_FROM_PLACE' "$TMP_DIR/option-extraction-$case_name-check.log"
+    # The rejection must be the fixture's own, never a library module's.
+    rg -q -F -- "--> $source:" "$TMP_DIR/option-extraction-$case_name-check.log"
+    if rg -q -- '--> .*/seen_std/' "$TMP_DIR/option-extraction-$case_name-check.log"; then
+        echo "FAIL: nullable extraction rejection came from the standard library: $case_name" >&2; exit 1
+    fi
+done
+# collections.map lowers to the native indexed map: lookups lend, put and
+# removeOrDefault move whole owners.
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/map-lookups.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/map-lookups-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" map-lookups "$source"
+    grep -Fxq 'PASS: Map put, lookups and removals keep one owner per payload' "$TMP_DIR/map-lookups-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/none.seen"
 SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-none-check.log" 2>&1
