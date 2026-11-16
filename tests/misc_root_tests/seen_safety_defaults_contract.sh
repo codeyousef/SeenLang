@@ -273,6 +273,12 @@ expect_out smart_cast "returned null: none"
 expect_out smart_cast "field null: none"
 expect_out smart_cast "PASS: smart casts"
 
+compile strict/never_smart_cast never_smart_cast
+run never_smart_cast
+expect_out never_smart_cast "after abort: 7"
+expect_out never_smart_cast "after never: 8"
+expect_out never_smart_cast "PASS: never-returning calls end the branch"
+
 compile strict/uninit_ok uninit_ok
 run uninit_ok
 expect_out uninit_ok "both: 1 2"
