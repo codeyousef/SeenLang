@@ -1,6 +1,6 @@
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
-import codegen.ir_autofree_state.{dropInitializeInheritedObjectState}
+import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 // ir_struct_literal_driver.seen - struct literal layout and field planning.
@@ -684,6 +684,16 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             structLiteralStorageCleanupNameState(structName)) {
             println("error[E_VALUE_REFERENCE_TRACKING]: missing construction allocation")
             processExit(1)
+        }
+    }
+    // R5: a constructed value with a user drop joins its region's queue now,
+    // so region exit runs destructors in reverse creation order.
+    if not isDataTypeState(structName) {
+        let regionalDrop = dropRegionalUserDropCallbackState(structName)
+        if regionalDrop != "" {
+            let queued = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + queued + " = call i1 @seen_region_defer_drop(ptr " +
+                mallocReg + ", ptr " + regionalDrop + ") ; R5 creation order\n")
         }
     }
 
