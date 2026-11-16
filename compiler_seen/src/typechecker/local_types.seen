@@ -4817,6 +4817,92 @@ fun localAnalyzeLastUses(function: FunctionNode, owner: String) r: Void {
         excluded, owner)
 }
 
+// The receiver of the function being walked is already own: written
+// `own this` (or move), or a validated destructor's receiver.
+fun localReceiverIsOwn(env: LocalTypeEnv) r: Bool {
+    let canonical = env.functionOwner
+    if canonical == "" or env.thisType == "" { return false }
+    let registry = env.registry
+    if registry.isLifecycleDestructor(canonical) { return true }
+    var declared = ""
+    if registry.decoratorHasArgument(canonical, "receiver_convention", "own") or
+        registry.decoratorHasArgument(canonical, "receiver_convention", "move") {
+        declared = "own"
+    }
+    let word = conventionForReceiver(canonical, declared)
+    return word == "own" or word == "move"
+}
+
+// The field named by `this.field` (a MemberAccess whose object is `this`,
+// or a method-call receiver spelled "this.field"), or "".
+fun localThisFieldName(receiverText: String, source: ParserExpressionNode)
+    r: String {
+    if receiverText != "" {
+        if not receiverText.startsWith("this.") { return "" }
+        let field = receiverText.substring(5, receiverText.length())
+        if field == "" or field.contains(".") { return "" }
+        return field
+    }
+    if source.kind != "MemberAccess" or source.variableName == "" { return "" }
+    if source.operands.length() == 0 {
+        if source.literalValue == "this" { return source.variableName }
+        return ""
+    }
+    if source.literalValue != "" or source.operands.length() != 1 { return "" }
+    let root = source.operands[0]
+    if root.kind != "VarExpr" and root.kind != "Variable" { return "" }
+    var rootName = root.variableName
+    if rootName == "" { rootName = root.literalValue }
+    if rootName != "this" { return "" }
+    return source.variableName
+}
+
+// `this.field.unwrap()` (or expect) on a raw-nullable field with an owned
+// payload, inside a method whose receiver is already own, moves the payload
+// out of the field: the reference and ownership checks accept the move only
+// there and never raise the receiver for it (0429a7703). Lower it as
+// take(this.field).intoSome(): the field is left null, so dropping the
+// receiver afterwards no longer releases the moved payload, and the
+// emptied box is consumed. A read through a projection never gets here,
+// and a visible user `take` keeps the plain getter.
+fun localRewriteOwnedNullableFieldMove(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Bool {
+    var source = ParserExpressionNode.new()
+    if expression.literalValue == "" {
+        if expression.operands.length() == 0 { return false }
+        source = expression.operands[0]
+    } else if expression.operands.length() > 0 {
+        return false
+    }
+    let field = localThisFieldName(expression.literalValue, source)
+    if field == "" { return false }
+    let place = ParserExpressionNode.new()
+    place.kind = "MemberAccess"
+    place.literalValue = "this"
+    place.variableName = field
+    let fieldType = localTypeOfExpression(env, place)
+    if not fieldType.endsWith("?") or fieldType.contains("generic:") {
+        return false
+    }
+    let payload = fieldType.substring(0, fieldType.length() - 1)
+    if payload == "" or ownershipTypeIsCopy(env.registry, env.functionOwner,
+        payload) != 0 {
+        return false
+    }
+    if env.lookupCallable("take") >= 0 { return false }
+    if not localReceiverIsOwn(env) { return false }
+    let takeCall = ParserExpressionNode.new()
+    takeCall.kind = "Call"
+    takeCall.callee = "take"
+    takeCall.arguments.push(place)
+    expression.literalValue = ""
+    while expression.operands.length() > 0 { expression.operands.pop() }
+    expression.operands.push(takeCall)
+    expression.callee = "intoSome"
+    expression.variableName = "intoSome"
+    return true
+}
+
 // Rename a payload extraction to its consuming form when the shared
 // decision above allows it. Runs before the call's own operands are walked.
 fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
@@ -4825,6 +4911,7 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
     let arity = localExtractionArity(method)
     if arity < 0 or expression.arguments.length() != arity { return }
     let env = resolver.env
+    if localRewriteOwnedNullableFieldMove(env, expression) { return }
     var receiver = ""
     if expression.literalValue == "" {
         if expression.operands.length() == 0 { return }
