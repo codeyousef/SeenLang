@@ -21,7 +21,13 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/physical-layout-refresh" \
     >"$TMP_DIR/physical-layout-refresh.run.log" 2>&1
 grep -Fxq 'PASS: graph layout refresh preserves exact declaration owner' \
     "$TMP_DIR/physical-layout-refresh.run.log"
-run_compiler compile "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
+# Held LocalTypeEnv migration: this compiler test aliases the global
+# generic-aggregate registry into LocalTypeEnv.new and resolveLocalTypes,
+# which store it, so all-rules checking correctly rejects it. Compile it
+# under the unmigrated switch, like the compiler modules it calls; remove
+# this override with that migration.
+SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
+    "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
     "$TMP_DIR/metadata-lookup" --fast --no-cache --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/metadata-lookup.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/metadata-lookup" \
