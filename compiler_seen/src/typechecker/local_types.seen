@@ -1876,6 +1876,17 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
             methodName == "tryResize")) {
             return "Result<Unit,AllocError>"
         }
+        // The native table helpers code generation lowers for HashMap
+        // (nativeHashMapHelperMethodNameImpl), typed as collections.hash_map
+        // declares them; a program need not import that module to call them.
+        if base == "HashMap" {
+            if methodName == "hashKey" or methodName == "bucketIndex" or
+                methodName == "findEntryIndex" { return "Int" }
+            if methodName == "keysEqual" { return "Bool" }
+            if methodName == "initializeBuckets" or methodName == "writeEntry" or
+                methodName == "insertWithHash" or methodName == "markRemoved" or
+                methodName == "resize" or methodName == "reserve" { return "Void" }
+        }
         if (base == "Map" or base == "HashMap") and
             methodName == "tryWithCapacity" {
             return "Result<" + receiverIdentity + ",AllocError>"
@@ -2216,6 +2227,12 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             }
             if staticBase == "Array" and methodName == "withLength" {
                 return receiverIdentity
+            }
+            // The fallible factory of a native map is typed like the
+            // instance table types it: Result<the map, AllocError>.
+            if (staticBase == "Map" or staticBase == "HashMap") and
+                methodName == "tryWithCapacity" {
+                return localBuiltinMethodType(env, receiverIdentity, methodName)
             }
             if semanticBuiltinGenericArity(staticBase) >= 0 and
                 (methodName == "new" or methodName == "withCapacity") {
