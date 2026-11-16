@@ -3441,6 +3441,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var i = 0
     if names.length() == 0 { return }
     var bindingsValid = true
+    var disagreement = ""
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
     var classOwner: String = ""
@@ -3470,6 +3471,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
         if localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
             if not localUnifyCallArgument(env, formal, receiverRef, names, boundNames, boundValues, 0) {
+                if bindingsValid { disagreement = "receiver " + receiverRef.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3485,6 +3487,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
                     let formal = parseTypeRef(names[i], 0, 0, "")
                     if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
+                        if bindingsValid { disagreement = "type argument " + actual.canonicalIdentity() + " for " + names[i] }
                         bindingsValid = false
                     }
                 }
@@ -3502,6 +3505,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             let actualResult = localCallResultExpectation(formalResult,
                 resolver.expectedType, names, boundNames, boundValues)
             if not localUnifyCallArgument(env, formalResult, actualResult, names, boundNames, boundValues, 0) {
+                if bindingsValid { disagreement = "expected result " + actualResult.canonicalIdentity() + " for " + formalResult.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3513,6 +3517,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
             let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
             if not localUnifyCallValueArgument(env, formal, actual, names, boundNames, boundValues) {
+                if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + actual.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3520,7 +3525,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-            "type arguments disagree with the generic call '" + canonical + "'",
+            "type arguments disagree with the generic call '" + canonical + "': " + disagreement,
             env.file, line, column))
         return
     }
