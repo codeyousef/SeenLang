@@ -891,6 +891,12 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Region values whose class declares `drop()` are destroyed in reverse
+  creation order again (newest first); they join the region's cleanup queue
+  when constructed.
+- A call that never returns (`abort`, `panic`, `exit`, or a function typed
+  `r: Never`) ends its branch, so `if x == null { abort(..) }` narrows `x`
+  afterwards, in the checker and in generated code.
 - `GpuError` no longer frees its fields twice: its release is a plain drop.
   `GpuVulkanMemoryInfo.release` frees its memory types in declaration order
   again, with the array intact while each one drops.
