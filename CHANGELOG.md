@@ -13,6 +13,11 @@ memory-safety work is complete.
 
 ### Added
 
+- `intoRawOwner(x)` gives up an owner and returns its address without dropping
+  it; `adoptRawOwner<T>(address)`, allowed only inside `unsafe`, turns that
+  address back into an owner. This is the audited round trip for handing an
+  owned value to native code and back (like Rust's `Box::into_raw` and
+  `Box::from_raw`). Adopting the same address twice is a contract violation.
 - Filipino (`fil`) language pack: all 17 keyword and standard-library tables,
   with the multilingual E2E suite translated to Filipino. Language support is
   now discovered from the installed packs: `seen translate`, the LSP and the
