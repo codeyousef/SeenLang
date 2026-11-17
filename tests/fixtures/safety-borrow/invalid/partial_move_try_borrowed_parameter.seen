@@ -1,0 +1,20 @@
+// EXPECT: E_BORROW_ESCAPES
+// A field reached through a borrowed parameter is never moved by `?`: the
+// caller still owns it.
+class Payload { var value: Int }
+class ResultBox { var result: Result<Payload, Int> }
+fun consume(own payload: Payload) r: Int {
+    let value = payload.value
+    payload.free()
+    return value
+}
+fun invalid(borrow box: ResultBox) r: Result<Int, Int> {
+    let payload = box.result?
+    return Ok(consume(payload))
+}
+fun main() r: Int {
+    let box = ResultBox{result: Ok(Payload{value: 1})}
+    let outcome = invalid(box)
+    if outcome.isErr() { return 1 }
+    return 0
+}

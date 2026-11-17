@@ -1,0 +1,50 @@
+// EXPECT-OUTPUT: moved=23 payloadDrops=1 otherDrops=1 errors=17 otherDropsAfterError=2
+// `?` on a field of an owned local moves that field out (a partial move at
+// the root's last use): the payload is an owner that can be passed on, the
+// root's other field is still dropped exactly once, and the moved field is
+// not dropped again.
+var payloadDrops: Int = 0
+var otherDrops: Int = 0
+class Payload {
+    var value: Int
+    fun drop() r: Void { payloadDrops = payloadDrops + 1 }
+}
+class Other {
+    var tag: Int
+    fun drop() r: Void { otherDrops = otherDrops + 1 }
+}
+class Pair {
+    var result: Result<Payload, Int>
+    var other: Other
+}
+
+fun makePair(fail: Bool) r: Pair {
+    if fail { return Pair{result: Err(17), other: Other{tag: 2}} }
+    return Pair{result: Ok(Payload{value: 23}), other: Other{tag: 1}}
+}
+
+fun consume(own payload: Payload) r: Int {
+    let value = payload.value
+    payload.free()
+    return value
+}
+
+fun moveOut(fail: Bool) r: Result<Int, Int> {
+    let pair = makePair(fail)
+    let payload = pair.result?
+    return Ok(consume(payload))
+}
+
+fun main() r: Int {
+    let moved = moveOut(false)
+    var value = 0
+    if moved.isOk() { value = moved.unwrap() }
+    let dropsAfterMove = otherDrops
+    let failed = moveOut(true)
+    var error = 0
+    if failed.isErr() { error = failed.unwrapErr() }
+    println("moved=" + value.toString() + " payloadDrops=" + payloadDrops.toString() +
+        " otherDrops=" + dropsAfterMove.toString() + " errors=" + error.toString() +
+        " otherDropsAfterError=" + otherDrops.toString())
+    return 0
+}

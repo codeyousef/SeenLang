@@ -7946,6 +7946,10 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
     if kind == "Cast" and bcTypeCopy(bc, expression.literalValue) == 1 {
         return 1
     }
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        bcPropagatesOwnedPlace(bc, expression.operands[0], 0) {
+        return 1
+    }
     if kind == "Cast" or kind == "TryPropagate" {
         var i = 0
         while i < expression.operands.length() {
@@ -7956,6 +7960,56 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         }
     }
     return 1
+}
+
+// `?` consumes the Result it propagates. On a field path rooted at an owned
+// local (directly, or selected by if/when, through a cast) that consumption
+// is a partial move the ownership check records against the root (design
+// O7: a later use of the root names the moved field, and a class on the
+// path that declares drop() is rejected with a take() suggestion). The
+// payload is then an owner, not a view of the root.
+fun bcPropagatesOwnedPlace(bc: BorrowCheck, expression: ParserExpressionNode,
+    depth: Int) r: Bool {
+    if depth > 64 { return false }
+    let kind = expression.kind
+    if kind == "Cast" and expression.operands.length() > 0 {
+        return bcPropagatesOwnedPlace(bc, expression.operands[0], depth + 1)
+    }
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        let armCount = initializerArmCount(expression)
+        if armCount == 0 { return false }
+        var selected = 0
+        var arm = 0
+        while arm < armCount {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) {
+                if not bcPropagatesOwnedPlace(bc, value, depth + 1) { return false }
+                selected = selected + 1
+            }
+            arm = arm + 1
+        }
+        return selected > 0
+    }
+    if kind != "MemberAccess" { return false }
+    // Only a field chain: an element of a container is never moved out.
+    var node = expression
+    var steps = 0
+    while node.kind == "MemberAccess" and node.literalValue == "" and
+        node.operands.length() > 0 and steps < 64 {
+        node = node.operands[0]
+        steps = steps + 1
+    }
+    if node.kind != "MemberAccess" and node.kind != "VarExpr" and
+        node.kind != "Variable" { return false }
+    let place = bcPlace(bc, expression)
+    if place == "" or place.contains("[") or bcPlaceExempt(bc, place) { return false }
+    let binding = bcPlaceBinding(bc, place)
+    if binding < 0 or bc.bKinds[binding] != 1 { return false }
+    if bcRootOf(place) == "this" { return false }
+    let flags = bc.bFlags[binding]
+    if bcFlagSet(flags, bcFlagClosureCapture()) or
+        bcFlagSet(flags, bcFlagLoopVariable()) { return false }
+    return true
 }
 
 fun bcMergeKinds(left: Int, right: Int) r: Int {
