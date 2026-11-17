@@ -5,6 +5,66 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
+## Stopping point (2026-11-17)
+
+Work stopped at the owner's request. Integration head: `b1d6e26a7`. No build,
+verify or agent is running.
+
+The unmigrated list has 265 entries: 262 compiler modules and 3 stdlib
+modules (`async.event_loop`, `async.task_group`, `framework.vdom`). It had
+289 entries (27 stdlib) on 2026-11-16.
+
+### Verify55 (`8faf96dea`, verify tier, keep-going acceptance)
+
+The compiler built (SHA256 `637e73a1…`) and passed hello. Its own Stage-1
+acceptance stopped at `result-string-unwrap/packaged_readtext.seen`, a
+fixture that called `isErr()` on readText's String; that fixture is fixed in
+r4's `47299d223`, now merged. Per-group failures:
+
+| Group | Verify55 | Verify54 |
+|---|---|---|
+| core-a | 8 | 14 |
+| core-b | 13 | 15 |
+| core-c | not complete (see below) | 15 |
+| io-simd | 3 | 5 |
+| async | 8 | 8 |
+| regressions | 2 | 5 |
+| gpu-runtime | 1 | 1 |
+| gpu-emitter | 2 | 2 |
+
+- core-c was stopped by the memory guard's system reserve
+  (`state=reserve_limit`) while other agents' builds ran. Its own cgroup
+  peaked at 10 GB with no OOM events. The one failure it recorded before the
+  kill is `cli_thread_admission` (missing TSan SDK, owner item). A rerun was
+  scheduled and then stopped with the session; core-c still needs a run.
+- The new FEL-3161 regression test (owned-call local consume) passed in
+  core-a.
+- Every other failure is assigned, except one new one: `tests/core/test_utf8_chars.seen`
+  fails because a character literal with a multi-byte UTF-8 character
+  (`'ا'`) lexes as "Unterminated character literal", and the checker then
+  reports the message as an unknown binding.
+- gpu-runtime and gpu-emitter failures are the known environment gaps
+  (strace, Ubuntu-pinned SPIR-V tools, Metal on macOS).
+
+Verify55 predates everything merged after `8faf96dea`: generic class drop
+(FEL-3160), the temporary free fix (FEL-3167), the borrowed-unwrap fix
+(FEL-3162), and the dns, safetensors, map and IO migrations. Verify56 must
+be the first verify that includes them; no issue they touch may close
+before it passes.
+
+### Work on agent branches, not merged
+
+None of these has passed acceptance on its own build; each needs a build and
+its contract scripts before merging.
+
+| Branch (worktree) | Head | Contents |
+|---|---|---|
+| `safety/accept-r1` (`seen-ms-accept-r1`) | `33b7623b5` | Closure capture by reference (FEL-3159). Capturing closures are allowed only as borrowing Seen call arguments. The errdefer slot no longer leaks between functions. Build 27 passed block_closure_local_frame and parallel_for. |
+| `safety/r6-dev2` (`seen-ms-r6dev2`) | `cbf21b598` | r5 and r6 checker work: E_UNKNOWN_METHOD and E_BINDING_UNKNOWN (FEL-3164), E_REGION_EXPLICIT_FREE, the Link Copy-result fix, Map.values snapshot ownership, `?` partial move, the Map+StringHashMap E_TYPE_BOUND fix, the native-hashmap checker fix, a dead `resolver` reference in local_types, plus r7's explicit-type-argument footprint, cast and region-contract commits. |
+| `safety/stdlib-mig-a` (`seen-ms-stdmig-a`) | `731020074` | async.task_group migrated again with its nullable core. The uncommitted async_io_d/f, gpu_runtime_f and safetensors script flips and the worker_contract fixture fix wait for their scripts to pass. |
+| `safety/cg2` (`seen-ms-cg2`) | `a1abf35ba` | partial-moves fixture aligned with O7. An uncommitted borrow_checker change (about 150 lines, cg3's footprint-scan work for the io_f compile blowup) is unreviewed. |
+| `safety/lex1` (`seen-ms-lex1`) | `b1d6e26a7` | Created for the UTF-8 character literal fix; no commits yet. |
+
 ## Current verification boundary (2026-11-14)
 
 The migration list has 349 entries: 264 compiler modules and 85 stdlib
