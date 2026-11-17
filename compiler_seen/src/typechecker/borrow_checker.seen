@@ -6518,15 +6518,12 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
             }
         }
     }
-    let written = parseTypeRef(call.callee, 0, 0, "")
-    var produced = bcTypeOf(bc, call)
-    if written.valid {
-        produced = bcInstantiateCalleeGenerics(bc, produced, callee.canonical, written)
-    }
+    let produced = bcTypeOf(bc, call)
     if produced != "" and produced != "Void" and produced != "Unit" {
         result = bcListUnion(result, bcCachedDropEffects(bc, produced,
             bc.moduleName))
     }
+    let written = parseTypeRef(call.callee, 0, 0, "")
     if written.valid {
         var a = 0
         while a < written.arguments.length() {
@@ -6536,57 +6533,6 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
         }
     }
     return result
-}
-
-// The result of a call with explicit type arguments (Some<Int>(n),
-// None<Int>()) can still name the callee's own type parameters
-// (generic:<callee>::T): they are the written arguments, in declaration
-// order. Left in place they read as an unknown type whose drop may run any
-// code, which made every such call opaque to the global footprint.
-fun bcInstantiateCalleeGenerics(bc: BorrowCheck, spelling: String,
-    canonical: String, written: TypeRef) r: String {
-    if canonical == "" { return spelling }
-    let marker = "generic:" + canonical + "::"
-    if not spelling.contains(marker) { return spelling }
-    var result = spelling
-    var position = 0
-    var g = 0
-    while g < bc.registry.genericNames.length() {
-        if bc.registry.genericOwners[g] == canonical {
-            if position < written.arguments.length() {
-                result = bcReplaceTypeName(result, marker + bc.registry.genericNames[g],
-                    written.arguments[position].canonicalIdentity())
-            }
-            position = position + 1
-        }
-        g = g + 1
-    }
-    return result
-}
-
-// Replace whole occurrences of a type name (not a prefix of a longer name).
-fun bcReplaceTypeName(text: String, name: String, replacement: String) r: String {
-    let out = StringBuilder.new()
-    var i = 0
-    while i < text.length() {
-        let at = text.indexOf(name, i)
-        if at < 0 {
-            out.append(text.substring(i, text.length()))
-            i = text.length()
-        } else {
-            let end = at + name.length()
-            var whole = true
-            if end < text.length() {
-                let next = text.byteAt(end)
-                if (next >= 48 and next <= 57) or (next >= 65 and next <= 90) or
-                    (next >= 97 and next <= 122) or next == 95 { whole = false }
-            }
-            out.append(text.substring(i, at))
-            if whole { out.append(replacement) } else { out.append(name) }
-            i = end
-        }
-    }
-    return out.toString()
 }
 
 // A call that never returns cannot be followed by the use it would
