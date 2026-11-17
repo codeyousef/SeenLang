@@ -235,7 +235,7 @@ unsupported-platform and unavailable/permission errors. A partial placement
 failure can affect the owned worker's OS policy; later explicitly placed jobs
 apply their policy again. Workers belong to one pool for their entire lifetime.
 
-`submit(task, task, ctx)` moves the task only on success and returns
+`submit(task, ctx)` moves the task only on success and returns
 `PoolJoinHandle<T>`. A successful join transfers the original typed task and
 consumes its placement wrapper. Failed/cancelled tasks are released once by
 the executor. A timed-out join retains ownership for retry. `cancel` propagates
