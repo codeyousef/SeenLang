@@ -164,6 +164,14 @@ class MappedFile {
         this.length = 0 as UInt64
         return Ok<Bool, MmapError>(true)
     } }
+
+    // A file that was never closed is closed when it is dropped and the error
+    // is ignored, like Rust's File. close() is idempotent, so this is also
+    // safe after an explicit close.
+    fun drop() r: Void {
+        let closed = this.close()
+        if closed.isErr() { closed.intoErr().free() } else { closed.releaseContainer() }
+    }
 }
 
 /// Consume a window on success. On failure the error owns the unchanged,

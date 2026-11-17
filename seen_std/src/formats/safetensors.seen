@@ -186,28 +186,19 @@ class SafeTensorFile {
     }
 
     // Consumes the file. A close failure is returned as the error; the
-    // metadata and wrapper are retired either way.
+    // metadata and wrapper are retired either way. A file that is never
+    // closed is closed when dropped (MappedFile.drop), ignoring errors.
     fun close() r: Result<Bool, SafeTensorError> {
-        // The class declares drop(), so the metadata is swapped out, not moved.
-        replace(this.metadata, SafeTensorMetadata{names: Array<String>(),
-            tensors: Array<TensorBytes>(), dataStart: 0 as UInt64,
-            fileLength: 0 as UInt64}).release()
+        this.metadata.release()
         let closed = this.file.close()
         var failed = false
         if closed.isErr() { closed.intoErr().free(); failed = true } else { closed.releaseContainer() }
-        this.free()
+        this.file.free(); this.free()
         if failed {
             return Err<Bool, SafeTensorError>(safeTensorError(
                 "safetensors.close", "", "failed to close tensor file"))
         }
         return Ok<Bool, SafeTensorError>(true)
-    }
-
-    // A file that was never closed is closed here; errors are ignored, as
-    // for Rust's File. Closing is idempotent, so this is safe after close().
-    fun drop() r: Void {
-        let closed = this.file.close()
-        if closed.isErr() { closed.intoErr().free() } else { closed.releaseContainer() }
     }
 }
 
