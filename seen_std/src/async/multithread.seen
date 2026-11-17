@@ -9,7 +9,7 @@ import sync.contracts.{Send}
 import async.join_report.{ExecutorJoinReport}
 import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorOwnedJob, ExecutorTaskContext,
     ExecutorCore, ExecutorCoreLease, ExecutorTicket, SpawnFailure, executorEmptyCoreLease, executorFailure, executorCopyContext, executorDropWitness,
-    executorWitnessMatches, executorReleaseTicket, seen_executor_join_clone, seen_executor_join_take, seen_executor_join_finish,
+    executorWitnessMatches, executorReleaseTicket, seen_executor_join_clone, seen_executor_join_take, seen_executor_join_finish, seen_executor_join_release,
     executorContextFailure, executorReleaseContext, executorReleaseSnapshot, executorWorkerEntry,
     seen_region_route_target, seen_region_outside_end, EXECUTOR_FOREVER}
 import async.executor_native.{seen_sync_mutex_create, seen_sync_mutex_lock_until, seen_sync_mutex_unlock,
@@ -30,6 +30,18 @@ class ExecutorJoinSelection {
         this.free()
     }
 }
+
+@unsafe
+// The join handle's own bound Core count. A program without drop mode frees
+// a joined handle without running cleanup(), so a finished join returns the
+// count here; otherwise the address stayed bound and a later handle
+// allocated there was rejected by join binding (async.invalid). When drop
+// mode runs cleanup() afterwards, its join take finds nothing and returns.
+fun executorReturnJoinBinding(address: Int) r: Void { unsafe {
+    if seen_executor_join_release(address) != (0 as Int32) {
+        abort("executor join handle lost its bound core count")
+    }
+} }
 
 fun executorSelectJoin(address: Int, consume: Bool)
     r: Result<ExecutorJoinSelection, AsyncError> { unsafe {
@@ -164,6 +176,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
                 abort("executor failed to finish a rejected join")
             }
             owner.release()
+            executorReturnJoinBinding(this as Int)
             return Err<ExecutorOwnedJob<T>, AsyncError>(error)
         }
         let pending = owner.core.detach(owner.slot, owner.id)
@@ -182,6 +195,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         let task: ExecutorOwnedJob<T> = adoptRawOwner<ExecutorOwnedJob<T>>(owner.target as UInt64)
         executorReleaseTicket(ticket, false)
         owner.release()
+        executorReturnJoinBinding(this as Int)
         return Ok<ExecutorOwnedJob<T>, AsyncError>(task)
     } }
 
@@ -222,6 +236,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
         }
         executorReleaseTicket(ticket, status != (0 as Int32))
         owner.release()
+        executorReturnJoinBinding(this as Int)
         let report = ExecutorJoinReport<T>{task: task, error: error,
             diagnostic: take(observation.diagnostic), fallback: take(observation.fallback),
             progress: observation.progress}
@@ -232,8 +247,7 @@ class ExecutorJoinHandle<T: Send + ExecutorJob> {
     fun release() r: Void { this.cleanup(); this.free() }
 
     fun cleanup() r: Void { unsafe {
-        // Take moves the EXISTING native count/record into an empty lease,
-        // so a joined handle returns its bound Core count here as well.
+        // Take moves the EXISTING native count/record into an empty lease.
         // Destruction therefore works even when all count/binding budgets
         // are full and revokes this address before its header is reusable.
         let selected = executorSelectJoin(this as Int, true)
