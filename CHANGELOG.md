@@ -930,6 +930,14 @@ memory-safety work is complete.
   backends, and `framework.component`, `framework.routing` and
   `framework.store`. `Map` and `StringHashMap` declare their natively lowered
   methods' ownership in the same contract as `HashMap` and `BTreeMap`.
+- `async.dns` and `formats.safetensors` run under the full ownership rules.
+  A DNS query's `release()` and a safetensors file's `close()` end the
+  value's life; `close()` reports its error as a Result, and an unclosed
+  mapped file closes itself when dropped. `tensor()` returns a borrowed view,
+  and `cloneTensorBytes` copies it.
+- `TaskGroup.spawn`, `MultithreadExecutor.spawn` and `TypedWorkerPool.submit`
+  take the task once; the executor derives the job view from the task it now
+  owns, so a call can no longer move and borrow the same value.
 - `Mutex` guard `get()` copies the value out and therefore requires `T: Copy`.
 - `async.multithread` now runs under the full ownership rules: submitted jobs
   cross to worker threads through the raw-owner pair and come back at join.
