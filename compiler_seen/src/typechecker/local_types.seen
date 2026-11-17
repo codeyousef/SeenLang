@@ -1456,8 +1456,27 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     let remaining = [1048576]
     let semanticParameter = localCallUnificationType(env, parameterCopy, 0, remaining)
     let semanticActual = localCallUnificationType(env, actualCopy, 0, remaining)
-    return localUnifyGenericArgument(semanticParameter, semanticActual,
-        genericNames, foundNames, foundValues, depth)
+    // Bindings already taken from a receiver or explicit type arguments keep
+    // their spelling, which in a prepared concrete copy can name a physical
+    // class (Vec<Option<X>> becomes Vec<physical Option<X>>). Compare them in
+    // the same source identity space as this argument; stored bindings stay
+    // as they were and new bindings are recorded as before.
+    let known = foundValues.length()
+    let semanticFound = Array<TypeRef>()
+    var i = 0
+    while i < known {
+        semanticFound.push(localCallUnificationType(env,
+            typeRefSubstitute(foundValues[i], emptyNames, emptyValues), 0, remaining))
+        i = i + 1
+    }
+    let unified = localUnifyGenericArgument(semanticParameter, semanticActual,
+        genericNames, foundNames, semanticFound, depth)
+    i = known
+    while i < semanticFound.length() {
+        foundValues.push(semanticFound[i])
+        i = i + 1
+    }
+    return unified
 }
 
 fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
