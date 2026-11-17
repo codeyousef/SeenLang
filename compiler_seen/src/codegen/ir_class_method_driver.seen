@@ -7,7 +7,7 @@ import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropSetInDestructor, dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
 import codegen.ir_autofree_state.{dropRegisterInlineDestructorReceiverState, dropRegisterOwnParamsState, dropFunctionFallthroughState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropAsyncPromiseCleanupSymbolState, dropVariableExprNamed, dropBeginConstructorState}
 import codegen.ir_class_method_gen.{collectClassMethodParameterInfoImpl, emitClassMethodSignatureStateImpl, emitClassMethodReceiverBindingStateImpl, emitClassMethodParameterBindingsStateImpl, emitClassMethodConstructorSetupStateImpl, tryEmitClassMethodConstructorReturnStateImpl, emitClassMethodDefaultReturnStateImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, setFeatureCurrentClassParentNameImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, setFeatureCurrentClassParentNameImpl, setFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{setCurrentFunctionReturnTypeWithGlobalStateImpl, setGlobalCurrentClassNameImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, getMetricsSelfCallFuncsImpl, getMetricsSelfCallNamesImpl, getMetricsSelfCallCountImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -167,6 +167,9 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
         getGlobalStructFieldTypesImpl()))
 
+    // A function starts without an errdefer result slot: the previous
+    // function's slot register means nothing here.
+    setFeatureErrdeferTempAllocaImpl("")
     let output = dropBeginFunctionBodyState(ctx)
     if methodName == "new" and not method.isStatic {
         let thisIndex = findActiveVariableIndexImpl(methodVarNames,

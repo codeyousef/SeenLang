@@ -183,6 +183,22 @@ for entry in "${BOTH_MODES[@]}"; do
     done
 done
 
+# A capturing closure keeps its environment in the enclosing frame: it may
+# only be passed directly to a borrowing parameter of a Seen function. Return,
+# field or collection store, a nested escaping closure, a C callback and a raw
+# pointer cast are each rejected at compile time (or by the reference check).
+for fixture in closure_capture_return closure_capture_nested_return \
+    closure_capture_field closure_capture_collection closure_capture_extern \
+    closure_capture_cast; do
+    log="$WORK_DIR/invalid-$fixture.log"
+    if run_compiler compile "$ACCEPT/invalid/$fixture.seen" "$WORK_DIR/invalid-$fixture" \
+        --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
+        fail "$fixture was accepted"
+    fi
+    grep -Eq 'E_FUNCTION_VALUE_ABI|E_BORROW_ESCAPES' "$log" ||
+        fail "$fixture failed without a closure escape diagnostic (see $log)"
+done
+
 # Reading or writing a field the class does not declare is E_UNKNOWN_FIELD in
 # both modes (it used to compile to a read of an unrelated slot).
 for fixture in unknown_field unknown_field_write; do
