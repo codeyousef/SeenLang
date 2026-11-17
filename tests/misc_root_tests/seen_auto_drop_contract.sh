@@ -162,6 +162,11 @@ BOTH_MODES=(
     "dyn-return|$ACCEPT/dyn_return.seen|PASS: dyn Trait returns box their concrete class"
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
+# Also run under AddressSanitizer with leak detection.
+BOTH_MODES_ASAN=(
+    "nullable-view-header|$ACCEPT/nullable_view_header.seen|PASS: narrowed nullable views read their payload members"
+)
+BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
 for entry in "${BOTH_MODES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
     for mode in old-style default; do
@@ -180,6 +185,23 @@ for entry in "${BOTH_MODES[@]}"; do
         grep -Fq "$expected" "$log" ||
             fail "$name printed no PASS line in $mode mode"
     done
+done
+
+# Old-style programs release nothing automatically, so the leak check runs
+# with the default rules only.
+for entry in "${BOTH_MODES_ASAN[@]}"; do
+    IFS='|' read -r name source expected <<<"$entry"
+    log="$WORK_DIR/$name-default-asan.log"
+    run_compiler compile "$source" "$WORK_DIR/$name-default-asan" --fast \
+        --sanitize=address "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
+        fail "$name does not compile under AddressSanitizer (see $log)"
+    timeout --foreground --kill-after=5s 180s \
+        bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+            --compile-log "$log" -- "$WORK_DIR/$name-default-asan" \
+            >>"$log" 2>&1 ||
+        fail "$name failed under AddressSanitizer (see $log)"
+    grep -Fq "$expected" "$log" ||
+        fail "$name printed no PASS line under AddressSanitizer"
 done
 
 # Reading or writing a field the class does not declare is E_UNKNOWN_FIELD in

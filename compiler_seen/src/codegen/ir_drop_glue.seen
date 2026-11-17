@@ -3416,9 +3416,27 @@ fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
 
 // Emit "if the slot is non-zero, call the type's glue", then zero the slot
 // so a later drop of the same slot does nothing (D3).
+// Without drop mode a let binding of an inferred nullable view with a class
+// payload owns the callee's fresh 24-byte Option header, and only that
+// (dropLegacyNullableHeaderBindingState). Nothing else is ever registered.
+fun dropLegacyNullableHeaderOwnerType(typeName: String) r: Bool {
+    return ownershipNullableHeaderPayload(typeName) != "" and
+        not ownershipIsSourceNullableHeader(typeName)
+}
+
 fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     typeName: String, slotReg: String) r: Void {
 
+    if not dropGlueActive() {
+        if not dropLegacyNullableHeaderOwnerType(typeName) or not slotReg.startsWith("%") { return }
+        let header = getNextRegFn(regBox)
+        output.append("  " + header + " = load i64, ptr " + slotReg + "\n")
+        let box = getNextRegFn(regBox)
+        output.append("  " + box + " = inttoptr i64 " + header + " to ptr\n")
+        output.append("  call void @seen_pool_free(ptr " + box + ", i64 24) ; legacy nullable view header\n")
+        output.append("  store i64 0, ptr " + slotReg + "\n")
+        return
+    }
     if typeName == "String" {
         if dropGlueActive() and slotReg.startsWith("%") {
             emitDropStringSlot(output, regBox, slotReg)
@@ -3971,7 +3989,7 @@ fun dropOwnerIndex(entry: Int) r: Int {
 fun dropRegisterOwner(name: String, slotReg: String, typeName: String,
     activeIndex: Int) r: Void {
 
-    if not dropGlueActive() { return }
+    if not dropGlueActive() and not dropLegacyNullableHeaderOwnerType(typeName) { return }
     if slotReg == "" or not slotReg.startsWith("%") { return }
     if g_dropOwnerCount < g_dropOwnerNames.length() {
         g_dropOwnerNames[g_dropOwnerCount] = name
@@ -4039,7 +4057,7 @@ fun dropForgetOwnersFrom(firstActiveIndex: Int) r: Void {
 fun emitDropOwnersFrom(output: StringBuilder, regBox: Array<Int>,
     firstActiveIndex: Int, skipVar: String) r: Void {
 
-    if not dropGlueActive() { return }
+    // Without drop mode only legacy nullable headers are registered.
     var i = g_dropOwnerCount - 1
     while i >= g_dropOwnerBase and
         g_dropOwnerIndexes[i] >= firstActiveIndex {
@@ -4094,7 +4112,6 @@ fun emitDropSlot(output: StringBuilder, regBox: Array<Int>,
 // A loop body starts: owners bound at or after activeVarCount belong to one
 // iteration and are dropped by break and continue.
 fun dropLoopEnter(activeVarCount: Int) r: Void {
-    if not dropGlueActive() { return }
     if g_dropLoopDepth < g_dropLoopBases.length() {
         g_dropLoopBases[g_dropLoopDepth] = activeVarCount
     } else {
@@ -4109,7 +4126,6 @@ fun dropLoopEnter(activeVarCount: Int) r: Void {
 }
 
 fun dropLoopExit() r: Void {
-    if not dropGlueActive() { return }
     if g_dropLoopDepth > g_dropLoopFloor {
         g_dropLoopDepth = g_dropLoopDepth - 1
     }

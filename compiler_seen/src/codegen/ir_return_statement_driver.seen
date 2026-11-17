@@ -256,7 +256,9 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
             source, returnValue.kind == "StructLiteral")
         header = coerceBorrowedNullableTargetCoreImpl(output, resultType, actualType, value)
     }
-    let parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header)
+    // Without drop mode nothing tracks the header: it is returned directly.
+    var parked = header
+    if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header) }
     emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
     if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
     let emission = getCurrentFunctionEmissionStateImpl()
@@ -267,7 +269,7 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
         emission.profiledFlag, profileStringIndex)
-    commitOrdinaryCallArgumentCoreImpl(output, descriptor, parked)
+    if dropGlueActive() { commitOrdinaryCallArgumentCoreImpl(output, descriptor, parked) }
     emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
     emitLinkPinReleasesForReturn(output)
     emitFinalReturnStatementValueImpl(output, getFeatureRegBoxImpl(),

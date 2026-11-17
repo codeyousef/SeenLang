@@ -5,7 +5,7 @@ import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState}
-import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl}
+import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl, resetNarrowPayloadRewritesImpl, narrowPayloadRewritesImpl, narrowIsNullLiteralImpl, narrowSimpleNameImpl, narrowOptionMemberImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
@@ -84,6 +84,7 @@ fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
 
 fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    g_legacyHeaderLetKeys = Array<String>()
     collectVariableDeclarationsCoreState(block, varNames, varTypes, stringConstants)
     if not dropGlueActive() { return }
     dropBindCurrentModuleState()
@@ -113,6 +114,10 @@ fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<Strin
     var i = 0
     while i < block.statements.length() {
         let stmt = block.statements[i]
+        if stmt.kind == "Let" and not dropGlueActive() and
+            legacyHeaderBlockSafeState(block, i + 1, stmt.variableName) {
+            g_legacyHeaderLetKeys.push(legacyHeaderLetKeyState(stmt))
+        }
         collectStmtVarsState(stmt, varNames, varTypes, stringConstants)
         if stmt.kind == "If" {
             // `if x == null { return }`: x stays narrowed for the rest of
@@ -171,21 +176,32 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     tag: String, region: BlockNode, start: Int, varNames: Array<String>,
     varTypes: Array<String>) r: Void {
 
-    // Smart casts are a 0.23 language rule: modules that are not migrated
-    // keep their previous lowering.
-    if not safetySmartCastModuleImpl() { return }
+    // Smart casts are a 0.23 language rule. A module that is not migrated
+    // keeps its previous lowering, except where a narrowed local is read
+    // through a payload member (`found.shape` after `found != null`): the
+    // previous lowering read that member from the Option box itself.
+    let smartCasts = safetySmartCastModuleImpl()
     var i = 0
     while i < names.length() {
         let name = names[i]
         let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
-        if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64") {
-            appendCollectedDeclarationWithGlobalStateImpl(
-                narrowSlotNameImpl(name, line, column, tag), "Int")
-            appendCollectedDeclarationWithGlobalStateImpl(
-                narrowReceiverNameImpl(name), payload)
+        var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64")
+        if eligible and not smartCasts {
+            // Field paths keep the previous lowering: their rewrite reads
+            // every use from the slot, not only payload members.
+            eligible = name.indexOf(".", 0) < 0 and isClassTypeState(payload)
+        }
+        if eligible {
+            resetNarrowPayloadRewritesImpl()
             let _ = narrowRewriteStatementsImpl(region, start, name,
                 narrowReceiverNameImpl(name), narrowPayloadMembersState(payload))
+            if smartCasts or narrowPayloadRewritesImpl() > 0 {
+                appendCollectedDeclarationWithGlobalStateImpl(
+                    narrowSlotNameImpl(name, line, column, tag), "Int")
+                appendCollectedDeclarationWithGlobalStateImpl(
+                    narrowReceiverNameImpl(name), payload)
+            }
         }
         i = i + 1
     }
@@ -501,4 +517,132 @@ fun reserveInlineOwnedBlockTempsState(block: BlockNode, names: Array<String>,
         rows.pop()
     }
     setActiveVarCountWithGlobalStateImpl(base)
+}
+
+// ---------------------------------------------------------------------------
+// Without drop mode a `let` bound to a borrowed nullable result owns only
+// the fresh Option header the callee returned (its payload is borrowed).
+// Old-style code has no way to release that header, so the compiler does,
+// when the binding provably never shares it: every later use in its scope
+// is a null comparison or a read through it (`found.unwrap()`,
+// `found.isSome()`, a narrowed `found.field`). Any other use (an argument,
+// a store, a return, a capture, a consuming Option method) keeps the
+// previous lowering.
+// ---------------------------------------------------------------------------
+var g_legacyHeaderLetKeys: Array<String> = Array<String>()
+
+fun legacyHeaderLetKeyState(stmt: StatementNode) r: String {
+    return stmt.variableName + "@" + stmt.line.toString() + ":" + stmt.column.toString()
+}
+
+fun legacyHeaderLetSafeState(stmt: StatementNode) r: Bool {
+    let key = legacyHeaderLetKeyState(stmt)
+    var i = 0
+    while i < g_legacyHeaderLetKeys.length() {
+        if g_legacyHeaderLetKeys[i] == key { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Option members that read the header without consuming or replacing it.
+fun legacyHeaderReadMemberState(member: String) r: Bool {
+    return member == "isSome" or member == "isNone" or member == "unwrap" or
+        member == "expect" or member == "unwrapOr" or member == "IsSome" or
+        member == "IsNone" or member == "Unwrap" or member == "Expect" or
+        member == "UnwrapOr" or member == "hasValue" or member == "value"
+}
+
+fun legacyHeaderExprListSafeState(exprs: Array<ParserExpressionNode>, from: Int,
+    name: String, depth: Int) r: Bool {
+    var i = from
+    while i < exprs.length() {
+        if not legacyHeaderExprSafeState(exprs[i], name, depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun legacyHeaderExprSafeState(expr: ParserExpressionNode, name: String,
+    depth: Int) r: Bool {
+    if depth > 256 { return false }
+    // Closure bodies are not visible here: any capture may keep the header.
+    if expr.kind == "Closure" or expr.kind == "UiCallback" { return false }
+    let lb = "{"
+    if expr.literalValue.indexOf(lb + name, 0) >= 0 { return false }
+    if expr.kind == "Binary" and (expr.operator == "==" or expr.operator == "!=") and
+        expr.operands.length() == 2 {
+        if narrowIsNullLiteralImpl(expr.operands[1]) and narrowSimpleNameImpl(expr.operands[0]) == name { return true }
+        if narrowIsNullLiteralImpl(expr.operands[0]) and narrowSimpleNameImpl(expr.operands[1]) == name { return true }
+    }
+    if expr.kind == "MemberAccess" or expr.kind == "MethodCall" {
+        var member = expr.variableName
+        if expr.kind == "MethodCall" and expr.callee != "" { member = expr.callee }
+        var receiverIsName = expr.literalValue == name
+        var firstOperand = 0
+        if expr.literalValue == "" and expr.operands.length() > 0 and
+            narrowSimpleNameImpl(expr.operands[0]) == name {
+            receiverIsName = true
+            firstOperand = 1
+        }
+        if receiverIsName {
+            var firstSegment = member
+            let dot = member.indexOf(".", 0)
+            if dot > 0 { firstSegment = member.substring(0, dot) }
+            if firstSegment == "" { return false }
+            if narrowOptionMemberImpl(firstSegment) and not legacyHeaderReadMemberState(firstSegment) {
+                return false
+            }
+            return legacyHeaderExprListSafeState(expr.operands, firstOperand, name, depth) and
+                legacyHeaderExprListSafeState(expr.arguments, 0, name, depth)
+        }
+        // `found.shape.length()`: the chained receiver path reads a field.
+        if expr.literalValue.startsWith(name + ".") {
+            let rest = expr.literalValue.substring(name.length() + 1, expr.literalValue.length())
+            var segment = rest
+            let restDot = rest.indexOf(".", 0)
+            if restDot > 0 { segment = rest.substring(0, restDot) }
+            if narrowOptionMemberImpl(segment) and not legacyHeaderReadMemberState(segment) {
+                return false
+            }
+            return legacyHeaderExprListSafeState(expr.operands, 0, name, depth) and
+                legacyHeaderExprListSafeState(expr.arguments, 0, name, depth)
+        }
+    }
+    if narrowSimpleNameImpl(expr) == name { return false }
+    if expr.variableName == name or expr.literalValue == name or expr.callee == name { return false }
+    return legacyHeaderExprListSafeState(expr.operands, 0, name, depth) and
+        legacyHeaderExprListSafeState(expr.arguments, 0, name, depth)
+}
+
+fun legacyHeaderStmtSafeState(stmt: StatementNode, name: String, depth: Int) r: Bool {
+    if depth > 256 { return false }
+    // An assignment or a nested binding of the same name hides the
+    // original; neither is followed.
+    if stmt.variableName == name { return false }
+    // A deferred body runs at the exits, after the header is released.
+    if stmt.kind == "Defer" or stmt.kind == "Errdefer" { return false }
+    return legacyHeaderExprSafeState(stmt.initializer, name, depth + 1) and
+        legacyHeaderExprSafeState(stmt.returnValue, name, depth + 1) and
+        legacyHeaderExprSafeState(stmt.expression, name, depth + 1) and
+        legacyHeaderExprSafeState(stmt.condition, name, depth + 1) and
+        legacyHeaderExprSafeState(stmt.loopCondition, name, depth + 1) and
+        legacyHeaderBlockSafeStateAt(stmt.thenBranch, 0, name, depth + 1) and
+        legacyHeaderBlockSafeStateAt(stmt.elseBranch, 0, name, depth + 1) and
+        legacyHeaderBlockSafeStateAt(stmt.loopBody, 0, name, depth + 1)
+}
+
+fun legacyHeaderBlockSafeStateAt(block: BlockNode, start: Int, name: String,
+    depth: Int) r: Bool {
+    var i = start
+    while i < block.statements.length() {
+        if not legacyHeaderStmtSafeState(block.statements[i], name, depth) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun legacyHeaderBlockSafeState(block: BlockNode, start: Int, name: String) r: Bool {
+    if name == "" or name == "_" { return false }
+    return legacyHeaderBlockSafeStateAt(block, start, name, 0)
 }

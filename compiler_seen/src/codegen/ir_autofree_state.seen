@@ -55,7 +55,7 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, ownershipCastIsHandleView}
-import codegen.ir_codegen_type_state.{isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
+import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -1676,6 +1676,39 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     return dropInitializerShapeState(ctx, argument, varNames, varTypes) == 0
 }
 
+// Without drop mode only a call to an inferred nullable view gives a let
+// binding a header it owns (the callee always returns a fresh one). The
+// binding owns it when its payload is a class handle; otherwise "".
+fun dropLegacyNullableHeaderBindingState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>) r: String {
+    if dropGlueActive() { return "" }
+    if expr.kind != "Call" and expr.kind != "MethodCall" { return "" }
+    if expr.kind == "Call" and dropCallIsNullableConstructorState(expr, varNames) { return "" }
+    if expr.kind == "MethodCall" {
+        var receiverType: String = ""
+        if expr.operands.length() > 0 {
+            receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+        } else {
+            if expr.literalValue == "" { return "" }
+            let receiver = buildChainedPathExprImpl(expr.literalValue)
+            if receiver.kind == "None" { return "" }
+            receiverType = inferLoweredExpressionType(ctx, receiver)
+        }
+        // Native collection lookups keep their own result lowering.
+        if genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) != "" { return "" }
+    }
+    if not dropOwnsNullableViewHeaderState(ctx, expr, varNames, varTypes) { return "" }
+    let expressionType = inferLoweredExpressionType(ctx, expr)
+    if moduleSourceOptionPayloadImpl(expressionType) != "" { return "" }
+    var payload = genericAggregateOwnedOptionPayloadImpl(expressionType, g_moduleFunctionOwner)
+    if payload == "" or payload == "Unknown" or payload == "Any" { return "" }
+    let closed = moduleClosedTypeIdentityImpl(payload, g_moduleFunctionOwner)
+    if closed != "" { payload = closed }
+    if not isClassTypeState(payload) or dropInlineValueType(payload) or
+        mapTypeState(expressionType) != "i64" { return "" }
+    return ownershipNullableHeaderTypeFor(payload)
+}
+
 fun dropCallIsNullableConstructorState(expr: ParserExpressionNode,
     varNames: Array<String>) r: Bool {
     if expr.kind != "Call" or expr.arguments.length() != 1 { return false }
@@ -1755,6 +1788,8 @@ fun dropNullableHeaderProducedState(ctx: CodegenLoweringContext,
 
 fun dropTakeNullableHeaderBindingState(output: StringBuilder,
     descriptor: String, value: String) r: String {
+    // Without drop mode the binding takes the callee's fresh header itself.
+    if not dropGlueActive() { return value }
     if dropClaimOwnedHandleTemp(output, value, descriptor) { return value }
     return dropSnapshotNullableHeaderState(output, descriptor, value)
 }
@@ -1913,6 +1948,13 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     varTypes: Array<String>, slotReg: String, varType: String,
     llvmType: String, nullableHeaderDescriptor: String) r: Void {
 
+    if nullableHeaderDescriptor != "" and not dropGlueActive() {
+        // dropLegacyNullableHeaderBindingState: the header is the only owner.
+        let legacyIndex = findActiveVariableIndexWithGlobalStateImpl(varNames, stmt.variableName)
+        if legacyIndex < 0 { abort("error[E_NULLABLE_HEADER_TRACKING]: view header binding is missing") }
+        dropRegisterOwner(stmt.variableName, slotReg, nullableHeaderDescriptor, legacyIndex)
+        return
+    }
     if not dropGlueActive() { return }
     if nullableHeaderDescriptor != "" {
         if llvmType != "i64" { abort("error[E_NULLABLE_HEADER_LAYOUT]: view header binding requires its word ABI") }
@@ -2215,7 +2257,9 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     // cannot publish a second-class borrow beyond this invocation.
     dropSetCurrentResultBorrowed(not fn.isAsync and
         hasConventionMarkImpl("rb!" + implFuncName))
-    dropSetCurrentResultHeaderView(dropGlueActive() and not fn.isAsync and
+    // An inferred nullable view always returns an independent header, with
+    // or without drop mode: its caller owns that header and nothing else.
+    dropSetCurrentResultHeaderView(not fn.isAsync and
         hasConventionMarkImpl("rh!" + implFuncName))
     if not dropGlueActive() { return }
     // A canonical destructor body is entered by complete drop glue. Its
@@ -2700,9 +2744,9 @@ fun dropRegisterOwnedReceiverState(output: StringBuilder,
 fun dropScopeExitState(output: StringBuilder, savedActiveVarCount: Int,
     terminated: Bool) r: Void {
 
-    if not dropGlueActive() { return }
+    // Without drop mode the table holds only legacy nullable headers.
     if not terminated {
-        dropBindCurrentModuleState()
+        if dropGlueActive() { dropBindCurrentModuleState() }
         emitDropOwnersFrom(output, getFeatureRegBoxImpl(),
             savedActiveVarCount, "")
     }
@@ -2714,15 +2758,18 @@ fun dropScopeExitState(output: StringBuilder, savedActiveVarCount: Int,
 fun dropFunctionFallthroughState(output: StringBuilder, terminated: Bool)
     r: Void {
 
-    if not dropGlueActive() or terminated { return }
-    dropBindCurrentModuleState()
+    if terminated { return }
+    if dropGlueActive() { dropBindCurrentModuleState() }
     emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, "")
 }
 
 // return, "?" propagation and a returning when-arm leave every scope of the
 // function: drop every owner except the returned binding.
 fun dropReturnEdgeState(output: StringBuilder, skipVar: String) r: Void {
-    if not dropGlueActive() { return }
+    if not dropGlueActive() {
+        emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, skipVar)
+        return
+    }
     dropBindCurrentModuleState()
     emitDropStringReleaseTempsFrom(output, getFeatureRegBoxImpl(), 0)
     emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, skipVar)
@@ -2730,9 +2777,12 @@ fun dropReturnEdgeState(output: StringBuilder, skipVar: String) r: Void {
 
 // break and continue leave the scopes of the innermost loop body.
 fun dropLoopEdgeState(output: StringBuilder) r: Void {
-    if not dropGlueActive() { return }
     let base = dropInnermostLoopBase()
     if base < 0 { return }
+    if not dropGlueActive() {
+        emitDropOwnersFrom(output, getFeatureRegBoxImpl(), base, "")
+        return
+    }
     dropBindCurrentModuleState()
     let stringBase = dropStringInnermostLoopTempBase()
     if stringBase >= 0 {

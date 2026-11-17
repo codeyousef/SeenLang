@@ -4,7 +4,7 @@ import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
 import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
 import codegen.ir_autofree_state.{dropElvisFlaggedOwnerState, dropElvisOwnerSlotRegState, dropRequestElvisOwnerState, dropNoteElvisOwnerState}
-import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState}
+import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState, dropLegacyNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
 import parser.real_parser.{StatementNode}
@@ -18,7 +18,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, low
 import codegen.ir_stmt_dead_code.{shouldSkipDeadLiteralInitializerImpl}
 import codegen.ir_optimization.{safetyZeroInitImpl}
 import codegen.ir_stmt_decl.{shouldInferDeclarationInitializerTypeImpl, shouldSeedDeclarationPendingArrayLiteralTypeImpl, resolveLetStatementAllocaImpl, emitDeadLiteralInitializerSkipNoteImpl, emitDeclarationInitializerStoreImpl}
-import codegen.ir_stmt_var_collect_driver.{inferDeclarationInitializerTypeState}
+import codegen.ir_stmt_var_collect_driver.{inferDeclarationInitializerTypeState, legacyHeaderLetSafeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl}
@@ -182,6 +182,10 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     var nullableHeaderDescriptor: String = ""
     if dropGlueActive() and dropOwnsNullableViewHeaderState(ctx, stmt.initializer, varNames, varTypes) {
         nullableHeaderDescriptor = dropNullableHeaderDescriptorState(ctx,
+            stmt.initializer, varNames, varTypes)
+    } else if not dropGlueActive() and stmt.bindingKind != "ref" and
+        legacyHeaderLetSafeState(stmt) {
+        nullableHeaderDescriptor = dropLegacyNullableHeaderBindingState(ctx,
             stmt.initializer, varNames, varTypes)
     }
     if nullableHeaderDescriptor == "" {

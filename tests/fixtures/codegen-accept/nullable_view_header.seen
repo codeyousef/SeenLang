@@ -1,0 +1,63 @@
+// A method that returns one of its receiver's elements as `T?` returns a
+// view of that element. After a null check the local reads its payload's
+// members (`found.shape`), not the Option box's, in both modes; it used to
+// be E_CODEGEN_RECEIVER_TYPE or a read of the box's tag without drop mode.
+// Releasing the view's header is covered by seen_safetensors_reader_ownership
+// (a migrated library view read from old-style code) and, with drop mode,
+// by the AddressSanitizer leak check of this fixture.
+class Record {
+    var size: Int
+    var shape: Array<Int>
+}
+class Table {
+    var records: Array<Record>
+    fun find(size: Int) r: Record? {
+        var i = 0
+        while i < this.records.length() {
+            if this.records[i].size == size { return this.records[i] }
+            i = i + 1
+        }
+        return null
+    }
+}
+// The view is narrowed for the rest of the block by the early return.
+fun shapeAfterReturn(table: Table, size: Int) r: Int {
+    let found = table.find(size)
+    if found == null { return -1 }
+    return found.shape.length() + found.size
+}
+// The view is narrowed inside the checked branch.
+fun shapeInBranch(table: Table, size: Int) r: Int {
+    let found = table.find(size)
+    if found != null { return found.shape.length() * 10 + found.size }
+    return -1
+}
+fun main() r: Int {
+    let table = Table{records: Array<Record>()}
+    let shape = Array<Int>()
+    shape.push(2)
+    shape.push(3)
+    table.records.push(Record{size: 4, shape: shape})
+    var hits = 0
+    var i = 0
+    while i < 100 {
+        let found = table.find(4)
+        if found != null {
+            if found.unwrap().shape.length() == 2 { hits = hits + 1 }
+        }
+        let missing = table.find(9)
+        if missing == null { hits = hits + 1 }
+        i = i + 1
+    }
+    if hits != 200 { abort("nullable view lookups returned the wrong records") }
+    i = 0
+    var total = 0
+    while i < 100 {
+        total = total + shapeAfterReturn(table, 4) + shapeInBranch(table, 4) +
+            shapeAfterReturn(table, 9) + shapeInBranch(table, 9)
+        i = i + 1
+    }
+    if total != 100 * (6 + 24 - 2) { abort("narrowed nullable views read the wrong members") }
+    println("PASS: narrowed nullable views read their payload members")
+    return 0
+}
