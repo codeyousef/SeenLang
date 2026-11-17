@@ -145,7 +145,7 @@ run_positive region_containers "$MEMORY_TESTS/test_region_containers.seen" \
     'PASS: runtime containers live in regions and heap containers survive them' 1
 # `region <strategy> { }` and `region <name> { }` used to parse the word as
 # the first statement of the body (undefined symbol at link time).
-run_positive region_lifetime_ok "$ROOT_DIR/tests/test_region_lifetime_ok.seen" \
+run_positive region_lifetime_ok "$FIXTURES/happy/region_strategy_word.seen" \
     'Region lifetime OK test passed' 0
 run_positive accepted_patterns "$FIXTURES/happy/accepted_patterns.seen" \
     'PASS: region checker accepts Copy results, promote and borrows' 0
