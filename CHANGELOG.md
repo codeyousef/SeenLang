@@ -941,6 +941,13 @@ memory-safety work is complete.
 - `Mutex` guard `get()` copies the value out and therefore requires `T: Copy`.
 - `async.multithread` now runs under the full ownership rules: submitted jobs
   cross to worker threads through the raw-owner pair and come back at join.
+- Calling `free()` directly on a value returned by a call (`make().free()`,
+  `opt.intoSome().free()`, `arr.pop().free()`) releases everything the value
+  owns, the same as freeing a named local.
+- `take()`, `replace()` and `swap()` inside a null check operate on the
+  nullable field or local itself, not on the narrowed payload.
+- After a null check, reading a member through the narrowed local reads the
+  payload in every module, not the Option box.
 - A generic class can declare `drop()`. Each concrete instance gets its own
   drop function, and every cleanup site (fields, values inside Option or
   Result, arrays, regions) calls that instance's drop and frees its own
