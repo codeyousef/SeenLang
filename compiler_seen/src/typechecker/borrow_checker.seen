@@ -1444,7 +1444,15 @@ fun bcDeclaredMethodReceiverIdentity(bc: BorrowCheck,
 fun bcNameIsType(bc: BorrowCheck, name: String) r: Bool {
     if name == "" { return false }
     if bcLookup(bc, name) >= 0 { return false }
-    if name.contains("<") { return true }
+    if name.contains("<") {
+        // Explicit type arguments select an instantiation of whatever the
+        // base names: `Some<Int>` is still the function Some, not a type.
+        let base = bcTypeBase(name)
+        if bcFindFunction(bc, base) >= 0 { return false }
+        let index = bc.registry.lookupIndex(bc.moduleName, base)
+        if index >= 0 and bc.registry.kinds[index] == "Function" { return false }
+        return true
+    }
     if semanticIsBuiltinType(name) or semanticBuiltinGenericArity(name) >= 0 {
         return true
     }
