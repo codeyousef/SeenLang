@@ -1,0 +1,58 @@
+// An explicit free() of an owned call result frees the whole value, exactly
+// as freeing a named owner does: its owned fields, an Option's payload and
+// the Option box itself. Each round restores the live-usage baseline.
+import core.option.{Option, Some, None}
+extern "C" fun seen_memory_used_bytes() r: Int64
+class Msg { var code: Int; var text: String }
+class Handle<T> { var value: T }
+class Holder<T> {
+    var slots: Array<Option<Handle<T>>>
+    fun releaseByPop() r: Void {
+        while this.slots.length() > 0 { this.slots.pop().free() }
+        this.slots.free(); this.free()
+    }
+}
+fun make(n: Int) r: Msg { return Msg{code: n, text: "trace-" + n.toString()} }
+fun fill() r: Holder<Int> {
+    let slots = Array<Option<Handle<Int>>>()
+    slots.push(None<Handle<Int>>()); slots.push(Some<Handle<Int>>(Handle<Int>{value: 5}))
+    return Holder<Int>{slots: slots}
+}
+fun localOptionsByPop() r: Void {
+    let slots = Array<Option<Handle<Int>>>()
+    slots.push(None<Handle<Int>>()); slots.push(Some<Handle<Int>>(Handle<Int>{value: 3}))
+    while slots.length() > 0 { slots.pop().free() }
+    slots.free()
+}
+fun classesByPop() r: Void {
+    let slots = Array<Handle<Int>>(); slots.push(Handle<Int>{value: 1}); slots.push(Handle<Int>{value: 2})
+    while slots.length() > 0 { slots.pop().free() }
+    slots.free()
+}
+fun used() r: Int64 {
+    var bytes = 0 as Int64
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun main() r: Int {
+    // Warm every allocation size class first.
+    make(1).free(); localOptionsByPop(); classesByPop(); fill().releaseByPop()
+    let o0 = Some<Msg>(make(0)); o0.intoSome().free()
+    var before = used()
+    make(3).free()
+    if used() != before { abort("make().free() kept the String field") }
+    before = used()
+    let o = Some<Msg>(make(4)); o.intoSome().free()
+    if used() != before { abort("opt.intoSome().free() kept the payload's fields") }
+    before = used()
+    localOptionsByPop()
+    if used() != before { abort("pop().free() on local Option elements freed nothing") }
+    before = used()
+    fill().releaseByPop()
+    if used() != before { abort("pop().free() on field Option elements freed nothing") }
+    before = used()
+    classesByPop()
+    if used() != before { abort("pop().free() on class elements leaked") }
+    println("PASS: explicit free of a temporary frees the whole value")
+    return 0
+}

@@ -3553,7 +3553,13 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
         dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames, canonicalDrop)
         return 1
     }
-    if canonicalDrop and dropManualReceiverOwnsValueState(ctx, receiverExpr,
+    // An explicit free() of an owned temporary (`make().free()`,
+    // `arr.pop().free()`, `opt.intoSome().free()`) destroys the whole value
+    // exactly as freeing a named owner does: owned fields, Option payload and
+    // storage, through the type's drop glue. A class with its own free()
+    // keeps calling it.
+    let temporaryFree = expr.callee == "free" and not dropTypeHasUserFree(receiverType)
+    if (canonicalDrop or temporaryFree) and dropManualReceiverOwnsValueState(ctx, receiverExpr,
         varNames, varTypes, 0) {
         let value = lowerOwningExpression(ctx, receiverExpr)
         if not value.startsWith("%") { return 0 }
