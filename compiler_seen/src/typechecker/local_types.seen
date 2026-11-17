@@ -2402,6 +2402,25 @@ fun localBinaryIsBoolean(operator: String) r: Bool {
         operator == "is" or operator == "&&" or operator == "||"
 }
 
+// Type of the operand of `?`. A Result<T, E> value may have the
+// materialized concrete class as its type (a declared local, or a cast whose
+// spelling lowering replaced with the physical class name when it replays a
+// body); `?` reads that class's registered source identity.
+fun localPropagatedType(env: LocalTypeEnv, operand: ParserExpressionNode)
+    r: String {
+
+    let inner = localTypeOfExpression(env, operand)
+    if inner == "" or inner == "Null" { return inner }
+    if localTypeIsResult(inner) or localTypeIsNullable(inner) { return inner }
+    let concrete = env.findCanonical(inner)
+    if concrete >= 0 {
+        let source = env.registry.concreteTypeSourceIdentity(
+            env.registry.canonicalNames[concrete])
+        if source != "" { return source }
+    }
+    return inner
+}
+
 // Type identity of an expression, or "" when it cannot be resolved. The
 // pseudo identities "Null" (the null literal) and "Range" are returned for
 // those two forms only.
@@ -2604,18 +2623,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "TryPropagate" {
         if expression.operands.length() == 0 { return "" }
-        var inner = localTypeOfExpression(env, expression.operands[0])
+        let inner = localPropagatedType(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
-        if not localTypeIsResult(inner) and not localTypeIsNullable(inner) {
-            // A declared Result<T, E> local may hold the materialized
-            // concrete class; `?` reads its registered source identity.
-            let concrete = env.findCanonical(inner)
-            if concrete >= 0 {
-                let source = env.registry.concreteTypeSourceIdentity(
-                    env.registry.canonicalNames[concrete])
-                if source != "" { inner = source }
-            }
-        }
         if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {
