@@ -1,7 +1,8 @@
 // Automatic drop (FEL-3118, design O7): moving one owned field out of an
-// owner local consumes that whole local. Remaining fields are dropped at
-// the transfer; the selected field is transferred and never dropped twice.
-// In-place replace preserves the container by installing a real new owner.
+// owner local moves only that field. The remaining fields stay owned and are
+// dropped with the owner at its scope exit; the moved field is transferred
+// and never dropped twice. In-place replace preserves the container by
+// installing a real new owner.
 
 extern "C" fun seen_memory_used_bytes() r: Int64
 
@@ -72,15 +73,23 @@ fun moveIntoLocal(seed: Int) r: Int {
 }
 
 // Replace transfers the first payload while keeping a valid whole owner.
-// The later projected move consumes the root, including its replacement.
-fun moveTwoFields(seed: Int) r: Int {
+// The later projected move transfers only the right field: the replacement
+// and the spare stay owned by `whole` until its scope exit.
+fun moveTwoFieldsInner(seed: Int) r: Int {
     let whole = makeWhole(seed)
     let before = partDrops
     let first = consume(replace(whole.left, Part{value: -1}))
     if partDrops != before + 1 { abort("replace destroyed retained siblings") }
     let second = consume(whole.right)
-    if partDrops != before + 4 { abort("projected move did not destroy remaining owners immediately") }
+    if partDrops != before + 2 { abort("projected move destroyed retained siblings before scope exit") }
     return first + second
+}
+
+fun moveTwoFields(seed: Int) r: Int {
+    let before = partDrops
+    let result = moveTwoFieldsInner(seed)
+    if partDrops != before + 4 { abort("owner scope exit did not drop the fields left after a projected move") }
+    return result
 }
 
 fun round(seed: Int) r: Int {
