@@ -313,9 +313,28 @@ fun narrowNamesAfterIfImpl(stmt: StatementNode, whenTrue: Array<String>,
     return Array<String>()
 }
 
+// Places written by an ownership operation call: take(place) and
+// replace(place, value) write their first argument, swap(a, b) both. The
+// operations have exactly these arities (ownershipIntrinsicCandidate).
+fun narrowOperationPlaceCountImpl(expr: ParserExpressionNode) r: Int {
+    if expr.kind != "Call" { return 0 }
+    let count = expr.arguments.length()
+    if expr.callee == "take" and count == 1 { return 1 }
+    if expr.callee == "replace" and count == 2 { return 1 }
+    if expr.callee == "swap" and count == 2 { return 2 }
+    return 0
+}
+
 fun narrowExprAssignsImpl(expr: ParserExpressionNode, name: String) r: Bool {
     let root = narrowRootOfImpl(name)
     if expr.kind == "Assignment" and expr.variableName == root { return true }
+    // take(this.core) leaves the place null: the narrowing ends there.
+    var place = 0
+    while place < narrowOperationPlaceCountImpl(expr) {
+        let target = narrowPathOfImpl(expr.arguments[place])
+        if target != "" and (target == name or narrowPathWithinImpl(name, target)) { return true }
+        place = place + 1
+    }
     if root != name and expr.kind == "MemberAssignment" and
         expr.operands.length() > 0 {
         let target = narrowPathOfImpl(expr.operands[0])
@@ -440,8 +459,15 @@ fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
         i = i + 1
     }
     i = 0
+    // An ownership operation reads and writes its place, the Option box
+    // itself: take(this.core) must take the field, not the narrowed handle.
+    let places = narrowOperationPlaceCountImpl(expr)
     while i < expr.arguments.length() {
         let argument = expr.arguments[i]
+        if i < places and narrowPathOfImpl(argument) == name {
+            i = i + 1
+            continue
+        }
         if narrowPathOfImpl(argument) == name {
             narrowPathNodeToSlotImpl(argument, newName)
         } else {

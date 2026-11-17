@@ -1,0 +1,32 @@
+// take(place) on a narrowed nullable field writes the field itself, so a
+// chained take(this.core).intoSome() inside a generic class takes the
+// stored payload, and the narrowing of this.core ends at the take.
+class Lease {
+    var id: Int
+    fun release() r: Int {
+        let id = this.id
+        this.free()
+        return id
+    }
+}
+class Group<T> {
+    var core: Lease?
+    var count: Int
+    fun dispose() r: Int {
+        if this.core != null {
+            return take(this.core).intoSome().release()
+        }
+        return -1
+    }
+}
+fun main() r: Int {
+    let group = Group<Int>{core: Lease{id: 7}, count: 0}
+    if group.dispose() != 7 { abort("take(this.core) did not take the stored lease") }
+    if group.dispose() != -1 { abort("take(this.core) left the field set") }
+    group.free()
+    let named = Group<String>{core: Lease{id: 3}, count: 1}
+    if named.dispose() != 3 or named.core != null { abort("generic take chain failed") }
+    named.free()
+    println("PASS: take on a narrowed nullable field takes the stored payload")
+    return 0
+}
