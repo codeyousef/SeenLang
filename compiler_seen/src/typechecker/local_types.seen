@@ -37,6 +37,7 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
+import simd.operation_types.{simdOperationArity, simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
 import typechecker.ownership_rules.{conventionTransfersOwnership, ownershipPlacePath, placeRoot, placesOverlap}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges, ownershipCastIsHandleView, ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
@@ -1804,6 +1805,8 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
     receiverIdentity: String, methodName: String) r: String {
 
 
+    let reduction = simdReductionResult(receiverIdentity, methodName)
+    if reduction != "" { return reduction }
     let typeRef = parseTypeRef(receiverIdentity, 0, 0, "")
     if not typeRef.valid or typeRef.kind != "named" { return "" }
     let base = localLeafName(typeRef.base)
@@ -2207,6 +2210,18 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
                 return localResolveLocalSpelling(env, name, false)
             }
             return ""
+        }
+        // Ordinary declarations and callable locals keep their own result.
+        // The lexical SIMD gate validates input shapes and shuffle indices.
+        if index == -1 and name.startsWith("simd_") {
+            let count = expression.arguments.length()
+            if simdReturnsSelectedVector(name) and count >= 2 {
+                let vector = localTypeOfExpression(env, expression.arguments[1])
+                if simdBuiltinLanes(vector) > 0 { return vector }
+            }
+            if count > 0 and simdOperationArity(name) == count {
+                return simdOperationResult(name)
+            }
         }
         if localStartsUppercase(name) {
             return localResolveLocalSpelling(env, name, false)

@@ -1,5 +1,5 @@
 import typechecker.semantic_registry.{semanticFutureType}
-import simd.operation_types.{simdOperationResult}
+import simd.operation_types.{simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
 ///
 ir_infer_type.seen — Type inference helpers for inferExpressionType
 Extracted from llvm_ir_gen.seen to follow SRP
@@ -421,7 +421,7 @@ fun inferGeneratedCallTypeImpl(callee: String, isSimdCallee: Int,
 fun inferBuiltinCallExprTypeStateImpl(callee: String, selectedArgType: String,
     builtinType: String, enumParentType: String) r: String {
 
-    if callee == "simd_select" or callee == "simd_shuffle" {
+    if simdReturnsSelectedVector(callee) {
         return selectedArgType
     }
     if builtinType != "" {
@@ -455,14 +455,7 @@ fun inferSimdReduceMethodTypeImpl(methodName: String, receiverType: String,
     if isSimdReceiver != 1 {
         return ""
     }
-    if methodName == "reduce_add" or methodName == "reduce_min" or
-        methodName == "reduce_max" {
-        if receiverType.startsWith("f32") or receiverType.startsWith("f64") {
-            return "Float"
-        }
-        return "Int"
-    }
-    return ""
+    return simdReductionResult(receiverType, methodName)
 }
 
 fun inferReceiverRegistryMethodCallTypeImpl(methodName: String,

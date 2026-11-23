@@ -6,7 +6,7 @@ extern "C" fun seen_memory_used_bytes() r: Int64
 fun require(value: Bool) r: Void { if not value { abort("portable SIMD operation mismatch") } }
 fun closeBuffer(buffer: OwnedBuffer<UInt8>) r: Void { require(buffer.close()); buffer.free() }
 fun raw_f32x4(borrow input: OwnedBuffer<UInt8>, borrow output: OwnedBuffer<UInt8>, offset: Int) r: Void { unsafe {
-    let rounded: f32x4 = simd_fma_f32x4(
+    let rounded = simd_fma_f32x4(
         f32x4(1.0000001192092896, 1.0000001192092896, 1.0000001192092896, 1.0000001192092896),
         f32x4(0.9999998807907104, 0.9999998807907104, 0.9999998807907104, 0.9999998807907104),
         f32x4(-1, -1, -1, -1))
@@ -434,7 +434,10 @@ fun integerChecks(borrow input: OwnedBuffer<UInt8>, borrow output: OwnedBuffer<U
     unsafe { simd_unsafe_prefetch_read_2(input.data as Int) }
     unsafe { simd_unsafe_prefetch_read_3(input.data as Int) }
     let shuffled = simd_shuffle(i32x4(1, 2, 3, 4), i32x4(5, 6, 7, 8), 7, 0, 4, 3)
-    require(shuffled.reduce_add() == 18)
+    let shuffleSum = shuffled.reduce_add()
+    require(shuffleSum == 18)
+    let selected = simd_select(mask4(true, false, true, false), shuffled, i32x4(10, 20, 30, 40))
+    require(selected.reduce_min() == 5 and selected.reduce_max() == 40)
 }
 fun main() r: Int { unsafe {
     let input: OwnedBuffer<UInt8> = must(OwnedBuffer<UInt8>.allocate(8192 as UInt64, 1 as UInt64, 64 as UInt64))
