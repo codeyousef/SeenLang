@@ -25,7 +25,7 @@ VALID="$ROOT_DIR/tests/fixtures/fel-1535/imported_extension.seen"
 WORK_DIR=$(mktemp -d "$SEEN_ARTIFACT_ROOT/unimported-extension-contract.XXXXXX")
 cleanup() {
     local status=$?
-    if [ "$status" -eq 0 ]; then
+    if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
         case "$WORK_DIR" in
             "$SEEN_ARTIFACT_ROOT"/unimported-extension-contract.*)
                 [ -d "$WORK_DIR" ] && [ ! -L "$WORK_DIR" ] &&
@@ -93,20 +93,18 @@ test "$(grep -c 'E_DEFAULT_NOT_CONSTANT' "$WORK_DIR/check-parameter-defaults.log
 
 SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_seen check "$VALID" >"$WORK_DIR/check-valid.log" 2>&1
 env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-fast" --fast --no-cache --no-fork \
-    --target-cpu "$RELEASE_TARGET_CPU" \
+    --target-cpu "$RELEASE_TARGET_CPU" --emit-module-ir-dir "$WORK_DIR/valid-fast-ir" \
     >"$WORK_DIR/compile-fast.log" 2>&1
 bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/valid-fast"
 timeout --kill-after=5s 120s "$WORK_DIR/valid-fast"
 SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_seen compile "$VALID" "$WORK_DIR/valid-release" --release --lto thin \
-    --no-fork --no-cache --target-cpu "$RELEASE_TARGET_CPU" \
+    --no-fork --no-cache --target-cpu "$RELEASE_TARGET_CPU" --emit-module-ir-dir "$WORK_DIR/valid-release-ir" \
     >"$WORK_DIR/compile-release.log" 2>&1
 bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/valid-release"
 timeout --kill-after=5s 120s "$WORK_DIR/valid-release"
 
-if rg -q '(^|[[:space:]])(int3|llvm\.trap)([[:space:](]|$)' "$WORK_DIR"; then
-    echo "FAIL: extension-call contract emitted a trap" >&2
-    exit 1
-fi
+python3 -I "$ROOT_DIR/tests/misc_root_tests/extension_call_ir.py" \
+    "$WORK_DIR/valid-fast-ir/seen_module_0.ll" "$WORK_DIR/valid-release-ir/seen_module_0.ll"
 
 # A same-named free function in the graph cannot turn real Array methods
 # into unimported extensions. Keep the rejected String.lines control above.
