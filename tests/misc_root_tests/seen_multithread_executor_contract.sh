@@ -80,7 +80,11 @@ coverage_sources=(async-002a async-002a-adverse async-002b async-002b-adverse as
 coverage_arguments=()
 for name in "${coverage_sources[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+    if [ "$name" = async-002g ]; then
+        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+    else
+        compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+    fi
     coverage_arguments+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 export LLVM_PROFILE_FILE="$TMP_DIR/move-witness.profraw"
