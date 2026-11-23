@@ -34,6 +34,26 @@ Both global `None` and `Some` initializers aborted, while the local
 control printed `mounted=2`. The candidate at `86a52ed39` includes the
 initializer specialization fix and awaits a fresh build and native run.
 
+The closure branch at `2fc44674c` also rebuilt all 528 modules and passed
+hello-world. Its Linux compiler SHA-256 is
+`d05f7672479ef88ef31d80928b6a089e56108b7ad90a97f4bab2341bb42bcb5f`.
+Quick Stage-1 passed the packaged `readText` regression in fast and release
+modes, and the argument-ownership contract in fast, release, UBSan and ASan.
+The later closure-escape diagnostics at `d3db20cd3` still need their own run.
+
+The original Vulkan graph contract reproduced on Mesa's software driver.
+At its assertion, the two live file strings accounted for 7,565 bytes,
+the command-line mode string for 16 bytes, and the timestamp-pool option
+for 24 bytes. The fixture evaluated its counters before its local owners
+left scope. A candidate moves the assertion into the caller, after the
+scenario returns, and checks both original counters against their baselines.
+
+The retained async stress executable grew by 6,400 bytes per batch of
+32 tasks. The allocation trace identified five unreleased 40-byte option
+replacements per task. The lifecycle fixture also retained a 96-byte reactor
+wrapper after releasing its native reactor. The strict-mode stress and
+reactor cleanup candidates await native reruns.
+
 ## Stopping point (2026-11-17)
 
 Work stopped at the owner's request. Integration head: `b1d6e26a7`. No build,
