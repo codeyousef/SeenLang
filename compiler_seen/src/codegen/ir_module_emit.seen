@@ -1,3 +1,4 @@
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateStaticConstantDeclarationSymbolImpl}
 ///
 Shared LLVM IR module-emission helpers.
@@ -51,6 +52,7 @@ fun quoteModuleEmitIdentIfNeeded(name: String) r: String {
 }
 
 fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
+    if isTopLevelNullableTypeImpl(seenType) { return "i64" }
     if dropActiveInlineValueType(seenType) {
         return "%" + dropPhysicalType(seenType)
     }
@@ -70,6 +72,7 @@ fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
 }
 
 fun defaultGlobalVarInitializerImpl(seenType: String) r: String {
+    if isTopLevelNullableTypeImpl(seenType) { return "0" }
     if dropActiveInlineValueType(seenType) { return "zeroinitializer" }
     if seenType == "Float" {
         return "0.0"
@@ -106,7 +109,7 @@ fun normalizeGlobalIntegerLiteralImpl(initVal: String) r: String {
 
 fun computeGlobalVarInitializerImpl(seenType: String, initVal: String) r: String {
     let defaultInit = defaultGlobalVarInitializerImpl(seenType)
-    if initVal == "" {
+    if initVal == "" or isTopLevelNullableTypeImpl(seenType) {
         return defaultInit
     }
     if seenType == "Bool" {

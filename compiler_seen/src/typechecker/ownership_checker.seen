@@ -1,6 +1,7 @@
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
+import typechecker.local_types.{localTypeIsRawNullable}
 import parser.real_parser.{closureHasBlock, getClosureBlock}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
@@ -2912,6 +2913,16 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         kind == "UiComputed" {
 
         ownLetStatement(c, statement)
+        return
+    }
+    if kind == "Assignment" {
+        // Startup and worker initializers use StatementNode.initializer instead
+        // of an assignment expression. A raw nullable global owns its header.
+        let target = c.env.lookupName(statement.variableName)
+        if target >= 0 and c.env.registry.kinds[target] == "Global" and
+            localTypeIsRawNullable(c.env.registry.typeIdentities[target]) {
+            ownConsume(c, statement.initializer, "stored in global '" + statement.variableName + "'")
+        }
         return
     }
     if kind == "Return" {

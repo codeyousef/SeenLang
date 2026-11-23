@@ -1,4 +1,5 @@
 import parser.real_parser.{parserClosureCaptureNames, parserCaptureBlock}
+import parser.real_parser.{parserGlobalType, parserGlobalLiteral}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import json.builder.{releaseJsonText}
 import simd.operation_types.{simdOperationArity, simdOperationArgumentValid, simdOperationPrefix}
@@ -44,7 +45,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, u
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localTypeIsRawNullable}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -1022,19 +1023,7 @@ fun semanticCollectDestructorBlockPaths(block: BlockNode, locals: Array<String>,
 }
 
 fun semanticGlobalEncodedType(encoded: String) r: String {
-    var start = 0
-    if encoded.length() > 0 {
-        let firstByte = encoded.byteAt(0)
-        if firstByte == 76 or firstByte == 86 { start = 1 }
-    }
-    var i = start
-    while i < encoded.length() {
-        if encoded.byteAt(i) == 58 {
-            return encoded.substring(start, i)
-        }
-        i = i + 1
-    }
-    return encoded.substring(start, encoded.length())
+    return parserGlobalType(encoded)
 }
 
 fun semanticFindGlobalInitializer(program: ProgramNode, globalName: String)
@@ -1422,7 +1411,7 @@ fun semNullSignatureParamRaw(signature: Int, index: Int) r: String {
 
 fun semNullIsNullable(spelled: String) r: Bool {
     if spelled == "" or spelled == "null" { return false }
-    if spelled.endsWith("?") and not spelled.startsWith("*") { return true }
+    if localTypeIsRawNullable(spelled) { return true }
     return spelled.startsWith("Option<") or spelled.indexOf(".Option<", 0) >= 0
 }
 
@@ -1627,14 +1616,42 @@ fun semNullLocalSpelled(bindings: ScopedBindings, name: String) r: String {
     return spelled
 }
 
+fun semNullGlobalSpelled(result: LexicalSemanticResult, moduleName: String, name: String) r: String {
+    let index = result.registry.lookupIndex(moduleName, name)
+    if index < 0 or result.registry.kinds[index] != "Global" { return "" }
+    return result.registry.typeIdentities[index]
+}
+
+fun semNullNonlocalSpelled(result: LexicalSemanticResult, bindings: ScopedBindings,
+    moduleName: String, name: String) r: String {
+    let global = semNullGlobalSpelled(result, moduleName, name)
+    if global == "" { return "" }
+    // Respect a field that shadows this otherwise visible global.
+    let receiver = bindings.lookup("this")
+    if receiver != "" {
+        let field = semNullFieldSpelled(result, moduleName, receiver, name)
+        if field != "" { return field }
+    }
+    return global
+}
+
+// Global reads carry their declared nullable type. Only a lexical local
+// binding can be narrowed across expressions and statements.
+fun semNullReadSpelled(result: LexicalSemanticResult, bindings: ScopedBindings,
+    moduleName: String, name: String) r: String {
+    let local = semNullLocalSpelled(bindings, name)
+    if local != "" { return local }
+    return semNullNonlocalSpelled(result, bindings, moduleName, name)
+}
+
 // Type of a dotted receiver path `a.b.c` (a binding followed by fields),
 // with narrowed prefixes read as their payload.
 fun semNullPathSpelled(result: LexicalSemanticResult,
     bindings: ScopedBindings, moduleName: String, path: String) r: String {
 
     var dot = path.indexOf(".", 0)
-    if dot < 0 { return semNullLocalSpelled(bindings, path) }
-    var current = semNullLocalSpelled(bindings, path.substring(0, dot))
+    if dot < 0 { return semNullReadSpelled(result, bindings, moduleName, path) }
+    var current = semNullReadSpelled(result, bindings, moduleName, path.substring(0, dot))
     var start = dot + 1
     while start < path.length() and current != "" {
         dot = path.indexOf(".", start)
@@ -1717,7 +1734,7 @@ fun semNullTypeOf(result: LexicalSemanticResult,
     if kind == "VarExpr" or kind == "Variable" {
         let name = semanticSimpleVariableName(expression)
         if name == "" { return "" }
-        return semNullLocalSpelled(bindings, name)
+        return semNullReadSpelled(result, bindings, moduleName, name)
     }
     if kind == "MemberAccess" {
         let receiver = semNullReceiverSpelled(result, expression, bindings,
@@ -1819,6 +1836,7 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, target: String,
     let name = semanticSimpleVariableName(value)
     if name != "" and not smartCast {
         valueType = semNullBindingSpelled(bindings, name)
+        if valueType == "" { valueType = semNullNonlocalSpelled(result, bindings, moduleName, name) }
     }
     if semNullIsNullable(valueType) {
         var hint = "check it with 'if x != null' first, or use '?:' to supply a default"
@@ -1850,7 +1868,7 @@ fun semNullCheckReceiver(result: LexicalSemanticResult,
         var dot = path.indexOf(".", 0)
         if dot < 0 { dot = path.length() }
         described = path.substring(0, dot)
-        current = semNullLocalSpelled(bindings, described)
+        current = semNullReadSpelled(result, bindings, moduleName, described)
         var start = dot + 1
         while start < path.length() and current != "" {
             if semNullIsNullable(current) {
@@ -2171,8 +2189,9 @@ fun semNullCheckExpression(result: LexicalSemanticResult,
     if kind == "Assignment" and expression.variableName != "" and
         expression.operands.length() > 0 and
         expression.variableName.indexOf(".", 0) < 0 {
-        semNullCheckValueInto(result, semNullBindingSpelled(bindings,
-            expression.variableName), expression.operands[0], bindings,
+        var targetType = semNullBindingSpelled(bindings, expression.variableName)
+        if targetType == "" { targetType = semNullNonlocalSpelled(result, bindings, moduleName, expression.variableName) }
+        semNullCheckValueInto(result, targetType, expression.operands[0], bindings,
             moduleName, file, line, column, false)
     }
     if kind == "MemberAssignment" and expression.operands.length() > 1 {
@@ -2352,7 +2371,8 @@ fun semNullNarrowable(result: LexicalSemanticResult, bindings: ScopedBindings,
     var i = 0
     while i < names.length() {
         var spelled = semNullBindingSpelled(bindings, names[i])
-        if semNullRootOf(names[i]) != names[i] {
+        if semNullRootOf(names[i]) != names[i] and
+            semNullBindingSpelled(bindings, semNullRootOf(names[i])) != "" {
             spelled = semNullPathDeclaredSpelled(result, bindings, moduleName,
                 names[i])
         }
@@ -4269,8 +4289,10 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
             }
         } else if statement.kind == "Assignment" {
             // A global initializer, parsed into the module init function.
-            // Only the unsafe gate applies here; other initializer rules
-            // belong to the declaration checks.
+            if g_semanticSafetyChecks == 1 {
+                semNullCheckValueInto(result, semNullGlobalSpelled(result, moduleName, statement.variableName),
+                    statement.initializer, bindings, moduleName, file, statement.line, statement.column, false)
+            }
             if g_semanticUnsafePolicy != 1 {
                 g_semanticGlobalInitializer = 1
                 semanticScanUnsafeSubtree(result, statement.initializer,
@@ -4453,14 +4475,7 @@ fun semanticDefaultParameterValue(rawType: String) r: String {
 }
 
 fun semanticGlobalEncodedValue(encoded: String) r: String {
-    var i = 0
-    while i < encoded.length() {
-        if encoded.byteAt(i) == 58 {
-            return encoded.substring(i + 1, encoded.length())
-        }
-        i = i + 1
-    }
-    return ""
+    return parserGlobalLiteral(encoded)
 }
 
 fun semanticIsIntegerDefaultLiteral(value: String) r: Bool {

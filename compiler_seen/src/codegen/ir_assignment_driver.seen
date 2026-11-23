@@ -1,3 +1,4 @@
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
 // ir_assignment_driver.seen - recursive assignment lowering.
@@ -5,18 +6,18 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
-import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropTakeValueReferenceState, dropEmitValueReferenceState}
+import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
 import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, narrowIsNullLiteralImpl}
 import codegen.ir_index_access_driver.{emitTypedIndexAccessState, emitIndexBoundsCheckState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeOrSlotDefaultState}
 import codegen.ir_index_access_driver.{emitPreparedIndexAssignmentState}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareOwnedValueStoreCoreImpl}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl, prepareOwnedValueStoreCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_assignment_driver.{emitValueReceiverMemberAssignmentState, emitNamedReceiverMemberAssignmentState, emitImplicitThisMemberAssignmentState}
 import codegen.ir_assignment_receiver_driver.{tryAssignInlineReceiverFieldState, assignmentReceiverAddressState}
@@ -61,16 +62,6 @@ fun coerceAssignmentValueForLlvmTargetState(output: StringBuilder,
         targetLlvmType, sourceSeenType, sourceLlvmType, valueReg)
 }
 
-fun generateAssignmentValuePreservingPendingTypeState(
-    ctx: CodegenLoweringContext,
-    valueExpr: ParserExpressionNode) r: String {
-
-    let savedPendingType = getPendingArrayLiteralTypeWithGlobalStateImpl()
-    let valueReg = lowerOwningExpression(ctx, valueExpr)
-    setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
-    return valueReg
-}
-
 fun generateAssignmentValueForSeenTypeState(
     ctx: CodegenLoweringContext, valueExpr: ParserExpressionNode,
     targetSeenType: String) r: String {
@@ -98,24 +89,47 @@ fun tryGenerateModuleConstantAssignmentState(
         return 0
     }
     let constType = getModuleConstantTypeWithModuleStateImpl(constIdx)
-    prepareModuleFunctionValueExpressionImpl(valueExpr, getModuleConstSeenTypeWithModuleStateImpl(constIdx))
-    let rawValueReg = generateAssignmentValuePreservingPendingTypeState(ctx,
-        valueExpr)
     let targetType = getModuleConstSeenTypeWithModuleStateImpl(constIdx)
-    let valueReg = prepareOwnedValueStoreState(output, targetType, rawValueReg,
-        valueExpr.kind == "StructLiteral")
+    let rawNullable = isTopLevelNullableTypeImpl(targetType)
+    var payloadType = targetType
+    if rawNullable and valueExpr.kind == "ArrayLiteral" {
+        payloadType = optionStoreInnerTypeCoreImpl(targetType)
+    }
+    let rawValueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr, payloadType)
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
-    let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
-        constType, valueSeenType, valueReg)
+    var storedValueReg: String = ""
+    if rawNullable {
+        var payload = rawValueReg
+        if valueSeenType == "String" {
+            payload = dropStringTakeValueState(output, valueExpr, rawValueReg)
+        } else if targetType == "Float?" and valueSeenType == "Int" and
+            not narrowIsNullLiteralImpl(valueExpr) {
+            payload = coerceAssignmentValueForLlvmTargetState(output, "double", valueSeenType, rawValueReg)
+        }
+        storedValueReg = coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            targetType, valueSeenType, payload, valueExpr.kind, getGlobalStructNamesImpl())
+    } else {
+        let valueReg = prepareOwnedValueStoreState(output, targetType, rawValueReg,
+            valueExpr.kind == "StructLiteral")
+        storedValueReg = coerceAssignmentValueForLlvmTargetState(output, constType, valueSeenType, valueReg)
+    }
+    let ownedBox = rawNullable and dropKindOfTypeState(targetType) == 4
     var oldValue: String = ""
-    if dropUsesMemberwiseCopyState(targetType) and not dropOverwriteSuppressed() {
+    if (ownedBox or dropUsesMemberwiseCopyState(targetType)) and not dropOverwriteSuppressed() {
         oldValue = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
     }
     emitStoreValueToPtrImpl(output, constType, storedValueReg,
         "@" + varName)
     dropTrackValueGlobalState(output, targetType, varName, constIdx)
-    if oldValue != "" and not dropEmitValueReferenceState(output,
+    if oldValue != "" and ownedBox {
+        // Self-assignment keeps the live header. A zero handle is a no-op for glue.
+        let different = getNextRegFn(getFeatureRegBoxImpl())
+        let retired = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + different + " = icmp ne i64 " + oldValue + ", " + storedValueReg + "\n")
+        output.append("  " + retired + " = select i1 " + different + ", i64 " + oldValue + ", i64 0\n")
+        emitDropValue(output, getFeatureRegBoxImpl(), targetType, retired)
+    } else if oldValue != "" and not dropEmitValueReferenceState(output,
         targetType, oldValue, false, false) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten global Value")
     }

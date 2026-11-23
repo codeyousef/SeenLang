@@ -21,6 +21,9 @@ extern fun __PrintInt(n: Int)
 // Keep this list equal to the synchronised entries of
 // semanticFoundationThreadProperty in typechecker/semantic_registry.seen.
 fun seenGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
+    // A nullable slot can replace its box independently of any lock inside
+    // the payload. Only the synchronised object itself is shared.
+    if typeSpelling.endsWith("?") { return false }
     var leaf = typeSpelling
     let genericStart = leaf.indexOf("<", 0)
     if genericStart > 0 { leaf = leaf.substring(0, genericStart) }
@@ -28,7 +31,6 @@ fun seenGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
     if cut >= 0 { leaf = leaf.substring(cut + 2, leaf.length()) }
     cut = leaf.lastIndexOf(".")
     if cut >= 0 { leaf = leaf.substring(cut + 1, leaf.length()) }
-    if leaf.endsWith("?") { leaf = leaf.substring(0, leaf.length() - 1) }
     return leaf == "Atomic" or leaf == "AtomicInt" or leaf == "AtomicBool" or
         leaf == "Mutex" or leaf == "RwLock" or leaf == "Arc" or
         leaf == "BoundedChannel" or leaf == "AsyncQueue" or
@@ -39,6 +41,53 @@ fun seenGlobalTypeIsSynchronised(typeSpelling: String) r: Bool {
 // A mutable global of any other type gets one copy per thread.
 fun seenGlobalIsThreadLocal(isMutable: Bool, typeSpelling: String) r: Bool {
     return isMutable and not seenGlobalTypeIsSynchronised(typeSpelling)
+}
+
+// GlobalVar.visibility carries [L|V]Type:literal, including older unprefixed
+// metadata. Qualified names and function parameter/result conventions contain
+// colons of their own. The literal is opaque after the type delimiter.
+fun parserGlobalTypeEnd(encoded: String) r: Int {
+    var start = 0
+    if encoded.startsWith("L") or encoded.startsWith("V") { start = 1 }
+    var i = start
+    var word = start
+    var nesting = 0
+    while i < encoded.length() {
+        let ch = encoded.byteAt(i)
+        if ch == 58 {
+            if i + 1 < encoded.length() and encoded.byteAt(i + 1) == 58 {
+                i = i + 1
+            } else if nesting == 0 {
+                let token = encoded.substring(word, i)
+                if token != "borrow" and token != "ref" and token != "own" and
+                    token != "move" and token != "comptime" and token != "generic" { return i }
+            }
+            word = i + 1
+        } else if ch == 40 or ch == 60 or ch == 91 {
+            nesting = nesting + 1
+            word = i + 1
+        } else if ch == 41 or ch == 93 or (ch == 62 and (i == 0 or encoded.byteAt(i - 1) != 45)) {
+            if nesting > 0 { nesting = nesting - 1 }
+            word = i + 1
+        } else if not ((ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or
+            (ch >= 48 and ch <= 57) or ch == 95 or ch >= 128) {
+            word = i + 1
+        }
+        i = i + 1
+    }
+    return encoded.length()
+}
+
+fun parserGlobalType(encoded: String) r: String {
+    var start = 0
+    if encoded.startsWith("L") or encoded.startsWith("V") { start = 1 }
+    return encoded.substring(start, parserGlobalTypeEnd(encoded))
+}
+
+fun parserGlobalLiteral(encoded: String) r: String {
+    let end = parserGlobalTypeEnd(encoded)
+    if end >= encoded.length() { return "" }
+    return encoded.substring(end + 1, encoded.length())
 }
 
 fun seenThreadInitFunctionName() r: String {
@@ -275,7 +324,7 @@ class ParamNode {
 data TypeNode { typeName: String; isNullable: Bool }
 fun TypeNode.new() r: TypeNode { return TypeNode{ typeName: "Unknown", isNullable: false } }
 
-// Alias metadata has no separate nullable bit. Preserve the declared root
+// Serialized declaration metadata has no separate nullable bit. Preserve the declared root
 // layer structurally so callback returns and pointer children stay distinct.
 fun parserDeclaredTypeSpelling(typeNode: TypeNode) r: String {
     if not typeNode.isNullable { return typeNode.typeName }
@@ -3154,35 +3203,6 @@ class RealParser {
         return false
     }
 
-    fun parseTopLevelGlobalEncodedType(encoded: String) r: String {
-        var start = 0
-        if encoded.length() > 0 {
-            let firstByte = encoded.byteAt(0)
-            if firstByte == 76 or firstByte == 86 {
-                start = 1
-            }
-        }
-        var i = start
-        while i < encoded.length() {
-            if encoded.byteAt(i) == 58 {
-                return encoded.substring(start, i)
-            }
-            i = i + 1
-        }
-        return encoded.substring(start, encoded.length())
-    }
-
-    fun parseTopLevelGlobalEncodedStaticValue(encoded: String) r: String {
-        var i = 0
-        while i < encoded.length() {
-            if encoded.byteAt(i) == 58 {
-                return encoded.substring(i + 1, encoded.length())
-            }
-            i = i + 1
-        }
-        return ""
-    }
-
     fun normalizeTopLevelInferredType(typeName: String) r: String {
         if typeName == "" {
             return ""
@@ -3209,7 +3229,7 @@ class RealParser {
             let item = this.currentProgram.items[i]
             if item.itemType == "Function" {
                 if item.function.name == functionName {
-                    let returnType = item.function.returnType.typeName
+                    let returnType = parserDeclaredTypeSpelling(item.function.returnType)
                     if returnType != "" and returnType != "Unknown" {
                         return returnType
                     }
@@ -3226,7 +3246,7 @@ class RealParser {
             let item = this.currentProgram.items[i]
             if item.itemType == "GlobalVar" {
                 if item.name == globalName {
-                    return parseTopLevelGlobalEncodedType(item.visibility)
+                    return parserGlobalType(item.visibility)
                 }
             }
             i = i - 1
@@ -3248,7 +3268,7 @@ class RealParser {
                     while fieldIdx < item.classNode.fields.length() {
                         let field = item.classNode.fields[fieldIdx]
                         if field.name == fieldName {
-                            return field.paramType.typeName
+                            return parserDeclaredTypeSpelling(field.paramType)
                         }
                         fieldIdx = fieldIdx + 1
                     }
@@ -3273,7 +3293,7 @@ class RealParser {
                     while methodIdx < item.classNode.methods.length() {
                         let method = item.classNode.methods[methodIdx]
                         if method.name == methodName {
-                            let returnType = method.returnType.typeName
+                            let returnType = parserDeclaredTypeSpelling(method.returnType)
                             if returnType != "" and returnType != "Unknown" {
                                 return returnType
                             }
@@ -3331,10 +3351,10 @@ class RealParser {
             if item.itemType == "GlobalVar" {
                 let initExpr = findTopLevelGlobalInitializerExpr(item.name)
                 if initExpr.kind != "None" {
-                    let currentType = parseTopLevelGlobalEncodedType(item.visibility)
+                    let currentType = parserGlobalType(item.visibility)
                     let inferredType = inferTopLevelGlobalType(initExpr)
                     if shouldRefineTopLevelGlobalType(currentType, inferredType) {
-                        let staticValue = parseTopLevelGlobalEncodedStaticValue(item.visibility)
+                        let staticValue = parserGlobalLiteral(item.visibility)
                         var mutPrefix = "L"
                         if isTopLevelGlobalMutableEncoded(item.visibility) {
                             mutPrefix = "V"
@@ -3471,10 +3491,17 @@ class RealParser {
         return ""
     }
 
-    fun extractTopLevelStaticInitializer(initExpr: ParserExpressionNode) r: String {
+    fun extractTopLevelStaticInitializer(initExpr: ParserExpressionNode,
+        gvType: String) r: String {
+        // Nullable storage is an Option handle. Its runtime initializer owns
+        // construction, even for a source literal such as 0 or 1.5.
+        if gvType.endsWith("?") { return "" }
         if initExpr.kind != "Literal" {
             return ""
         }
+        // Only the concrete Float slot has a static double initializer.
+        // Named/aliased declarations are resolved after parsing.
+        if initExpr.literalType == "Float" and gvType != "Float" { return "" }
         if initExpr.literalType == "Int" or initExpr.literalType == "Float" {
             return initExpr.literalValue
         }
@@ -3495,7 +3522,7 @@ class RealParser {
         var gvType = ""
         if matchTokenStr(SeenTokenType.Colon) {
             let gvTypeNode = parseTypeNode()
-            gvType = gvTypeNode.typeName
+            gvType = parserDeclaredTypeSpelling(gvTypeNode)
         }
 
         var initializerStart = -1
@@ -3521,7 +3548,7 @@ class RealParser {
         gvItem.name = gvName
         var gvPrefix = "L"
         if isMutable { gvPrefix = "V" }
-        gvItem.visibility = gvPrefix + gvType + ":" + extractTopLevelStaticInitializer(gvInitExpr)
+        gvItem.visibility = gvPrefix + gvType + ":" + extractTopLevelStaticInitializer(gvInitExpr, gvType)
         gvItem.line = gvNameToken.getLine()
         gvItem.column = gvNameToken.getColumn()
         this.currentProgram.items.push(gvItem)
@@ -3551,7 +3578,7 @@ class RealParser {
         var gvType = ""
         if matchTokenStr(SeenTokenType.Colon) {
             let gvTypeNode = parseTypeNode()
-            gvType = gvTypeNode.typeName
+            gvType = parserDeclaredTypeSpelling(gvTypeNode)
         }
 
         var gvStaticValue = ""
@@ -3560,7 +3587,7 @@ class RealParser {
             if gvType == "" {
                 gvType = inferTopLevelGlobalType(gvInitExpr)
             }
-            gvStaticValue = extractTopLevelStaticInitializer(gvInitExpr)
+            gvStaticValue = extractTopLevelStaticInitializer(gvInitExpr, gvType)
         }
         if gvType == "" {
             gvType = "Unknown"

@@ -1,0 +1,49 @@
+extern fun __ThreadCurrent() r: Int
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var optionalFraction: Float? = 1.5
+var optionalNumbers: Array<Int>? = [7, 11]
+let optionalZero: Int? = 0
+
+fun numberCount(borrow values: Array<Int>?) r: Int {
+    return values.unwrap().length()
+}
+
+fun fractionValue(borrow value: Float?) r: Float { return value.unwrap() }
+fun zeroValue(borrow value: Int?) r: Int { return value.unwrap() }
+
+fun replaceGlobals() r: Void {
+    optionalNumbers = Array<Int>()
+    optionalFraction = 2.5
+}
+
+fun checkWorker() r: Void {
+    if fractionValue(optionalFraction) != 1.5 or numberCount(optionalNumbers) != 2 {
+        abort("worker did not start with initialized nullable globals")
+    }
+    optionalFraction = null
+    optionalNumbers = null
+    if optionalFraction != null or optionalNumbers != null { abort("nullable global reset failed") }
+}
+
+fun main() r: Int {
+    if optionalZero == null or zeroValue(optionalZero) != 0 { return 1 }
+    if fractionValue(optionalFraction) != 1.5 or numberCount(optionalNumbers) != 2 { return 2 }
+    replaceGlobals()
+    var before: Int64 = 0
+    unsafe { before = seen_memory_used_bytes() }
+    var i = 0
+    while i < 20 {
+        replaceGlobals()
+        i = i + 1
+    }
+    unsafe { if seen_memory_used_bytes() != before { return 3 } }
+    let mainThread = __ThreadCurrent()
+    parallel_for index in 0..2 {
+        if __ThreadCurrent() == mainThread { abort("expected fresh worker") }
+        checkWorker()
+    }
+    if fractionValue(optionalFraction) != 2.5 or numberCount(optionalNumbers) != 0 { return 4 }
+    println("PASS: nullable globals preserve boxed values and per-thread initialization")
+    return 0
+}

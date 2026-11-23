@@ -2012,7 +2012,8 @@ fun dropValueClassReleaseDefinitionsFor(typeName: String) r: String {
 fun dropValueGlobalSlotDefinitionsFor(symbol: String, typeName: String)
     r: String {
 
-    if not dropActiveImmutableValueClass(typeName) and
+    let rawNullable = typeName.endsWith("?") and dropTypeKind(typeName) == 4
+    if not rawNullable and not dropActiveImmutableValueClass(typeName) and
         not dropActiveInlineValueType(typeName) { return "" }
     let marker = "#value-global-slot:" + symbol
     if dropGlueWasEmitted(marker) { return "" }
@@ -2021,7 +2022,11 @@ fun dropValueGlobalSlotDefinitionsFor(symbol: String, typeName: String)
     output.append("define internal void " + symbol +
         "(i64 %slot) nounwind {\nentry:\n")
     output.append("  %p = inttoptr i64 %slot to ptr\n")
-    if dropActiveImmutableValueClass(typeName) {
+    if rawNullable {
+        output.append("  %value = load i64, ptr %p\n")
+        output.append("  store i64 0, ptr %p\n")
+        emitDropHandle(output, typeName, "%value")
+    } else if dropActiveImmutableValueClass(typeName) {
         output.append("  %value = load i64, ptr %p\n")
         output.append("  store i64 0, ptr %p\n")
         output.append("  call void @\"" + dropCanonicalType(typeName) +
