@@ -22,7 +22,7 @@
 
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, BlockNode}
-import parser.real_parser.{StatementNode}
+import parser.real_parser.{StatementNode, parserCaptureExpression}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
@@ -112,6 +112,196 @@ fun placePathOf(expression: ParserExpressionNode) r: String {
         return base + "[]"
     }
     return ""
+}
+
+fun nullableGuardPath(expr: ParserExpressionNode) r: String {
+    if expr.kind == "VarExpr" or expr.kind == "Variable" {
+        var name = expr.variableName
+        if name == "" { name = expr.literalValue }
+        if name == "null" { return "" }
+        return name
+    }
+    if expr.kind == "MemberAccess" and expr.variableName != "" {
+        if expr.literalValue != "" {
+            return expr.literalValue + "." + expr.variableName
+        }
+        if expr.operands.length() > 0 {
+            let inner = nullableGuardPath(expr.operands[0])
+            if inner != "" { return inner + "." + expr.variableName }
+        }
+    }
+    return ""
+}
+
+fun nullableGuardNullLiteral(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "Literal" and expr.literalValue == "null" { return true }
+    if expr.kind == "VarExpr" or expr.kind == "Variable" {
+        if expr.variableName == "null" { return true }
+        if expr.variableName == "" and expr.literalValue == "null" { return true }
+    }
+    return false
+}
+
+// Both operands have evaluated on the true edge of `and` or the false edge
+// of `or`. A fact from the left survives only if the right preserves it.
+fun nullableGuardCollect(expression: ParserExpressionNode, onTrue: Bool,
+    names: Array<String>, callables: Array<String>) r: Void {
+    if expression.kind != "Binary" or expression.operands.length() != 2 { return }
+    let left = expression.operands[0]
+    let right = expression.operands[1]
+    if (onTrue and expression.operator == "and") or
+        (not onTrue and expression.operator == "or") {
+        let leftNames = nullableGuardNames(left, onTrue, callables)
+        var i = 0
+        while i < leftNames.length() {
+            if not nullableGuardMayChange(right, leftNames[i], callables) {
+                nullableGuardAdd(names, leftNames[i])
+            }
+            i = i + 1
+        }
+        nullableGuardCollect(right, onTrue, names, callables)
+        return
+    }
+    if (onTrue and expression.operator != "!=") or
+        (not onTrue and expression.operator != "==") { return }
+    var path: String = ""
+    if nullableGuardNullLiteral(right) {
+        path = nullableGuardPath(left)
+    } else if nullableGuardNullLiteral(left) {
+        path = nullableGuardPath(right)
+    }
+    if path != "" and path != "this" { nullableGuardAdd(names, path) }
+}
+
+fun nullableGuardAdd(names: Array<String>, path: String) r: Void {
+    var i = 0
+    while i < names.length() {
+        if names[i] == path { return }
+        i = i + 1
+    }
+    names.push(path)
+}
+
+fun nullableGuardNames(expression: ParserExpressionNode, onTrue: Bool, callables: Array<String>) r: Array<String> {
+    let names = Array<String>()
+    nullableGuardCollect(expression, onTrue, names, callables)
+    return names
+}
+
+// Each entry records a possible callable local. A noncallable shadow hides
+// the outer value until its block ends.
+fun nullableGuardCallable(callables: Array<String>, name: String) r: Bool {
+    if name == "" or callables.length() == 0 { return false }
+    let shadow = "-" + name
+    var i = callables.length() - 1
+    while i >= 0 {
+        if callables[i] == name { return true }
+        if callables[i] == shadow { return false }
+        i = i - 1
+    }
+    return false
+}
+
+fun nullableGuardDeclare(callables: Array<String>, name: String, spelling: String) r: Void {
+    if functionTypeIsFunction(spelling) or spelling == "Fn" or spelling == "Unknown" {
+        callables.push(name)
+    } else if nullableGuardCallable(callables, name) {
+        callables.push("-" + name)
+    }
+}
+
+fun nullableGuardCallables(names: Array<String>, types: Array<String>, limit: Int) r: Array<String> {
+    let callables = Array<String>()
+    var i = 0
+    while i < limit and i < names.length() and i < types.length() {
+        nullableGuardDeclare(callables, names[i], types[i])
+        i = i + 1
+    }
+    return callables
+}
+
+// A callee may execute a forwarded callback before it returns. A function
+// value's capture set is opaque at the call site. For a literal callback the
+// parser exposes its free names across both its statement block and its tail.
+fun nullableGuardCallCaptures(expression: ParserExpressionNode, path: String,
+    callables: Array<String>) r: Bool {
+    if expression.kind != "Call" and expression.kind != "MethodCall" { return false }
+    if expression.kind == "Call" and
+        (expression.callee == "" or nullableGuardCallable(callables, expression.callee)) { return true }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if nullableGuardCallable(callables, ownershipExpressionName(argument)) { return true }
+        if argument.kind == "Closure" or argument.kind == "UiCallback" {
+            let captures = Array<String>()
+            parserCaptureExpression(argument, Array<String>(), captures, false)
+            var c = 0
+            while c < captures.length() {
+                if placeIsPrefix(captures[c], path) or nullableGuardCallable(callables, captures[c]) or
+                    path.startsWith("this.") { return true }
+                c = c + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// A null test inside a compound condition only proves the original place
+// until a later operand can replace it. Keep this syntactic bound shared by
+// the checker and lowering, including calls that receive a field owner.
+fun nullableGuardMayChange(expression: ParserExpressionNode, path: String,
+    callables: Array<String>) r: Bool {
+    if expression.kind == "Closure" or expression.kind == "UiCallback" { return false }
+    if nullableGuardCallCaptures(expression, path, callables) { return true }
+    if expression.kind == "Assignment" and placeIsPrefix(expression.variableName, path) { return true }
+    if expression.kind == "MemberAssignment" and expression.operands.length() > 0 and
+        placeIsPrefix(placePathOf(expression.operands[0]), path) { return true }
+    if (expression.kind == "Assignment" or expression.kind == "MemberAssignment") and
+        expression.operands.length() > 0 and path.contains(".") and
+        placePathOf(expression.operands[expression.operands.length() - 1]) == path { return true }
+    if expression.kind == "MethodCall" {
+        var receiver = expression.literalValue
+        if receiver == "" and expression.operands.length() > 0 { receiver = placePathOf(expression.operands[0]) }
+        if placeIsPrefix(receiver, path) { return true }
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if (expression.kind == "Call" or expression.kind == "MethodCall") and
+            placeIsPrefix(placePathOf(argument), path) { return true }
+        if nullableGuardMayChange(argument, path, callables) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.operands.length() {
+        if nullableGuardMayChange(expression.operands[i], path, callables) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Uses in an expression's final call precede that call's own mutation. An
+// earlier operand or argument, however, can invalidate a later use.
+fun nullableGuardInterrupted(expression: ParserExpressionNode, path: String,
+    callables: Array<String>) r: Bool {
+    if expression.kind == "Closure" or expression.kind == "UiCallback" { return false }
+    var i = 0
+    while i < expression.operands.length() {
+        let operand = expression.operands[i]
+        if nullableGuardInterrupted(operand, path, callables) { return true }
+        if (i + 1 < expression.operands.length() or expression.arguments.length() > 0) and
+            nullableGuardMayChange(operand, path, callables) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if nullableGuardInterrupted(argument, path, callables) { return true }
+        if i + 1 < expression.arguments.length() and nullableGuardMayChange(argument, path, callables) { return true }
+        i = i + 1
+    }
+    return false
 }
 
 // Length of the root name of a place path.

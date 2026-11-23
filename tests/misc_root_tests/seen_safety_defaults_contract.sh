@@ -248,6 +248,33 @@ grep -Fq "'total' may be read before it is assigned" "$WORK_DIR/strict/uninit_re
 expect_rejections uninit_paths E_UNINITIALIZED_READ 4
 
 expect_rejections field_paths_bad E_NULLABLE_UNCHECKED 5
+expect_rejections short_circuit_nullable_bad E_NULLABLE_UNCHECKED 9
+if SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=10s 120s \
+    bash "$ATTESTED_SEEN" "$COMPILER" check "$FIXTURES/strict/short_circuit_nullable_bad.seen" \
+    >"$WORK_DIR/short-circuit-bad.check.log" 2>&1; then
+    fail "check accepted invalid short-circuit narrowing"
+fi
+for log in "$WORK_DIR/short-circuit-bad.check.log" "$WORK_DIR/strict/short_circuit_nullable_bad.compile.log"; do
+    awk '
+        NR == FNR { if (/\/\/ BAD:/) expected[FNR] = 1; next }
+        /error\[E_NULLABLE_UNCHECKED\]/ { nullable = 1; next }
+        nullable && / --> .*short_circuit_nullable_bad[.]seen:[0-9]+:[0-9]+/ {
+            count = split($0, parts, ":")
+            delete expected[parts[count - 1]]
+        }
+        { nullable = 0 }
+        END { for (line in expected) { print "Missing nullable diagnostic at line " line; missing = 1 }; exit missing }
+    ' "$FIXTURES/strict/short_circuit_nullable_bad.seen" "$log" ||
+        { cat "$log" >&2; fail "missing short-circuit narrowing diagnostic"; }
+done
+SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=10s 120s \
+    bash "$ATTESTED_SEEN" "$COMPILER" check "$FIXTURES/strict/short_circuit_nullable.seen" \
+    >"$WORK_DIR/short-circuit.check.log" 2>&1 ||
+    { cat "$WORK_DIR/short-circuit.check.log" >&2; fail "check rejected valid short-circuit narrowing"; }
+compile strict/short_circuit_nullable short_circuit_nullable
+run short_circuit_nullable
+[ "$(cat "$WORK_DIR/short_circuit_nullable.status")" -eq 0 ] || fail "short-circuit runtime result"
+expect_out short_circuit_nullable "PASS: nullable short-circuit operands"
 
 # --- Accepted forms ---------------------------------------------------------
 compile strict/smart_cast smart_cast

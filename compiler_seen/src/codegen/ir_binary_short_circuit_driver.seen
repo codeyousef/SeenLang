@@ -1,5 +1,7 @@
 // ir_binary_short_circuit_driver.seen - recursive short-circuit lowering.
 
+import codegen.ir_if_statement_driver.{bindNarrowedPathsState}
+import codegen.ir_codegen_global_state.{bindNarrowedNamesWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_binary_expr.{emitBoolCoercionImpl, emitShortCircuitPhiImpl}
@@ -8,70 +10,53 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 
-fun generateShortCircuitAndState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
-
-    let leftExpr = expr.operands[0]
-    let rightExpr = expr.operands[1]
-    let leftType = inferLoweredExpressionType(ctx, leftExpr)
-    let rightType = inferLoweredExpressionType(ctx, rightExpr)
-
-    let leftReg = lowerExpression(ctx, leftExpr)
-    let labels = allocateShortCircuitBinaryLabelsImpl(getFeatureRegBoxImpl())
+fun generateShortCircuitState(ctx: CodegenLoweringContext, output: StringBuilder,
+    expr: ParserExpressionNode, conjunction: Bool, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>) r: String {
+    let left = expr.operands[0]
+    let right = expr.operands[1]
+    let registers = getFeatureRegBoxImpl()
+    let leftType = inferLoweredExpressionType(ctx, left)
+    let leftReg = lowerExpression(ctx, left)
+    let labels = allocateShortCircuitBinaryLabelsImpl(registers)
     emitShortCircuitCheckBridgeImpl(output, labels.checkLabel)
     cseClear()
 
-    let leftBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(),
-        leftReg, leftType, leftExpr.operator)
-    emitShortCircuitAndDecisionImpl(output, leftBool, labels.rightLabel,
-        labels.mergeLabel)
+    let leftBool = emitBoolCoercionImpl(output, registers, leftReg, leftType, left.operator)
+    var shortValue: String = "false"
+    if conjunction {
+        emitShortCircuitAndDecisionImpl(output, leftBool, labels.rightLabel, labels.mergeLabel)
+    } else {
+        shortValue = "true"
+        emitShortCircuitOrDecisionImpl(output, leftBool, labels.rightLabel, labels.mergeLabel)
+    }
 
     emitShortCircuitRightLabelImpl(output, labels.rightLabel)
     cseClear()
-    let rightReg = lowerExpression(ctx, rightExpr)
+    let hasNarrowing = expr.callee.startsWith("rhs")
+    var before = 0
+    if hasNarrowing {
+        before = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        let sites = expr.callee.split("\t")
+        let names = Array<String>()
+        var i = 1
+        while i < sites.length() {
+            names.push(sites[i])
+            i = i + 1
+        }
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output, registers, varNames,
+            varRegs, varTypes, names, 0, 0, sites[0])
+        bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes, names, 0, 0, sites[0])
+    }
+    let rightType = inferLoweredExpressionType(ctx, right)
+    let rightReg = lowerExpression(ctx, right)
+    if hasNarrowing { setActiveVarCountWithGlobalStateImpl(before) }
     emitShortCircuitDoneBridgeImpl(output, labels.doneLabel)
     cseClear()
-
-    let rightBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(),
-        rightReg, rightType, rightExpr.operator)
+    let rightBool = emitBoolCoercionImpl(output, registers, rightReg, rightType, right.operator)
     emitShortCircuitMergeJumpImpl(output, labels.mergeLabel)
 
     cseClear()
-    return emitShortCircuitPhiImpl(output, getFeatureRegBoxImpl(),
-        labels.mergeLabel, "false", labels.checkLabel, rightBool,
-        labels.doneLabel)
-}
-
-fun generateShortCircuitOrState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
-
-    let leftExpr = expr.operands[0]
-    let rightExpr = expr.operands[1]
-    let leftType = inferLoweredExpressionType(ctx, leftExpr)
-    let rightType = inferLoweredExpressionType(ctx, rightExpr)
-
-    let leftReg = lowerExpression(ctx, leftExpr)
-    let labels = allocateShortCircuitBinaryLabelsImpl(getFeatureRegBoxImpl())
-    emitShortCircuitCheckBridgeImpl(output, labels.checkLabel)
-    cseClear()
-
-    let leftBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(),
-        leftReg, leftType, leftExpr.operator)
-    emitShortCircuitOrDecisionImpl(output, leftBool, labels.rightLabel,
-        labels.mergeLabel)
-
-    emitShortCircuitRightLabelImpl(output, labels.rightLabel)
-    cseClear()
-    let rightReg = lowerExpression(ctx, rightExpr)
-    emitShortCircuitDoneBridgeImpl(output, labels.doneLabel)
-    cseClear()
-
-    let rightBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(),
-        rightReg, rightType, rightExpr.operator)
-    emitShortCircuitMergeJumpImpl(output, labels.mergeLabel)
-
-    cseClear()
-    return emitShortCircuitPhiImpl(output, getFeatureRegBoxImpl(),
-        labels.mergeLabel, "true", labels.checkLabel, rightBool,
-        labels.doneLabel)
+    return emitShortCircuitPhiImpl(output, registers, labels.mergeLabel, shortValue,
+        labels.checkLabel, rightBool, labels.doneLabel)
 }

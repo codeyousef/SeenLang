@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{nullableGuardInterrupted, nullableGuardNames, nullableGuardDeclare, nullableGuardCallables}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 // ir_stmt_var_collect_driver.seen - pre-body declaration collection driver.
 
@@ -5,7 +6,7 @@ import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState}
-import codegen.ir_optimization.{narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl}
+import codegen.ir_optimization.{narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteExprImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
@@ -84,7 +85,11 @@ fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
 
 fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: Void {
-    collectVariableDeclarationsCoreState(block, varNames, varTypes, stringConstants)
+    var callables = Array<String>()
+    if safetySmartCastModuleImpl() {
+        callables = nullableGuardCallables(varNames, varTypes, getBoundedActiveVarCountWithGlobalStateImpl(varNames))
+    }
+    collectVariableDeclarationsCoreState(block, varNames, varTypes, stringConstants, callables)
     if not dropGlueActive() { return }
     dropBindCurrentModuleState()
     if not dropInlineUserCleanupLayoutsPresent() { return }
@@ -108,23 +113,25 @@ fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
 }
 
 fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    varTypes: Array<String>, stringConstants: Array<String>, callables: Array<String>) r: Void {
+    let mark = callables.length()
 
     var i = 0
     while i < block.statements.length() {
         let stmt = block.statements[i]
-        collectStmtVarsState(stmt, varNames, varTypes, stringConstants)
-        if stmt.kind == "If" {
+        collectStmtVarsState(stmt, varNames, varTypes, stringConstants, callables)
+        if stmt.kind == "If" and safetySmartCastModuleImpl() {
             // `if x == null { return }`: x stays narrowed for the rest of
             // this block.
             let afterNames = narrowNamesAfterIfImpl(stmt,
-                narrowNamesWhenTrueImpl(stmt.condition),
-                narrowNamesWhenFalseImpl(stmt.condition))
+                nullableGuardNames(stmt.condition, true, callables),
+                nullableGuardNames(stmt.condition, false, callables))
             reserveNarrowedSitesState(afterNames, stmt.line, stmt.column, "a",
                 block, i + 1, varNames, varTypes)
         }
         i = i + 1
     }
+    while callables.length() > mark { callables.pop() }
 }
 
 // FEL-3121: type of a name as the pre-scan sees it (latest collected local,
@@ -191,6 +198,57 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     }
 }
 
+// A Binary node has no callee. After declaration collection, its callee field
+// carries the reserved slot tag and original paths for this short-circuit
+// edge. Nested RHS rewrites may rename a field path in the left operand.
+fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>, callables: Array<String>) r: Void {
+    if not safetySmartCastModuleImpl() or expr.kind == "" or expr.kind == "None" or expr.kind == "Closure" or
+        expr.kind == "UiCallback" { return }
+    if expr.kind == "Binary" and expr.operands.length() == 2 and
+        (expr.operator == "and" or expr.operator == "or") {
+        let left = expr.operands[0]
+        let right = expr.operands[1]
+        let names = nullableGuardNames(left, expr.operator == "and", callables)
+        let tag = "rhs" + getPreAllocatedVarsWithGlobalStateImpl().length().toString()
+        var sites: String = ""
+        let selected = Array<String>()
+        let payloads = Array<String>()
+        var n = 0
+        while n < names.length() {
+            let name = names[n]
+            let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
+            if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64") and
+                not nullableGuardInterrupted(right, name, callables) {
+                appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag), "Int")
+                appendCollectedDeclarationWithGlobalStateImpl(narrowReceiverNameImpl(name), payload)
+                selected.push(name)
+                payloads.push(payload)
+                sites = sites + "\t" + name
+            }
+            n = n + 1
+        }
+        // Match a tested subfield before replacing its nullable prefix.
+        n = selected.length() - 1
+        while n >= 0 {
+            narrowRewriteExprImpl(right, selected[n], narrowReceiverNameImpl(selected[n]),
+                narrowPayloadMembersState(payloads[n]))
+            n = n - 1
+        }
+        if sites != "" { expr.callee = tag + sites }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        reserveShortCircuitNarrowingState(expr.operands[i], varNames, varTypes, callables)
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        reserveShortCircuitNarrowingState(expr.arguments[i], varNames, varTypes, callables)
+        i = i + 1
+    }
+}
+
 // Option member names that the payload class also declares; on a smart-cast
 // receiver they mean the class member.
 fun narrowPayloadMembersState(payload: String) r: Array<String> {
@@ -230,8 +288,13 @@ fun narrowPayloadMembersState(payload: String) r: Array<String> {
 }
 
 fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    varTypes: Array<String>, stringConstants: Array<String>, callables: Array<String>) r: Void {
 
+    reserveShortCircuitNarrowingState(stmt.initializer, varNames, varTypes, callables)
+    reserveShortCircuitNarrowingState(stmt.returnValue, varNames, varTypes, callables)
+    reserveShortCircuitNarrowingState(stmt.expression, varNames, varTypes, callables)
+    reserveShortCircuitNarrowingState(stmt.condition, varNames, varTypes, callables)
+    reserveShortCircuitNarrowingState(stmt.loopCondition, varNames, varTypes, callables)
     let collectedStmtKind = classifyCollectedStatementKindImpl(stmt.kind)
     if collectedStmtKind == 1 {
         let declaredType = normalizeDeclaredTypeNodeImpl(stmt.variableType)
@@ -249,6 +312,9 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             stmt.variableName) != 0 {
             traceGen("collectStmtVars: " + stmt.variableName + " -> " + varType)
         }
+        if safetySmartCastModuleImpl() {
+            nullableGuardDeclare(callables, stmt.variableName, varType)
+        }
         let letDeclarationIndex = getPreAllocatedVarsWithGlobalStateImpl().length()
         appendCollectedDeclarationWithGlobalStateImpl(stmt.variableName,
             varType)
@@ -261,29 +327,30 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
         }
     }
     if collectedStmtKind == 2 {
-        reserveNarrowedSitesState(narrowNamesWhenTrueImpl(stmt.condition),
+        reserveNarrowedSitesState(nullableGuardNames(stmt.condition, true, callables),
             stmt.line, stmt.column, "t", stmt.thenBranch, 0, varNames,
             varTypes)
         collectVariableDeclarationsCoreState(stmt.thenBranch, varNames, varTypes,
-            stringConstants)
+            stringConstants, callables)
         if stmt.elseBranch.statements.length() > 0 {
-            reserveNarrowedSitesState(narrowNamesWhenFalseImpl(stmt.condition),
+            reserveNarrowedSitesState(nullableGuardNames(stmt.condition, false, callables),
                 stmt.line, stmt.column, "e", stmt.elseBranch, 0, varNames,
                 varTypes)
         }
         collectVariableDeclarationsCoreState(stmt.elseBranch, varNames, varTypes,
-            stringConstants)
+            stringConstants, callables)
     }
     if collectedStmtKind == 3 {
         if stmt.kind == "While" {
-            reserveNarrowedSitesState(narrowNamesWhenTrueImpl(
-                stmt.loopCondition), stmt.line, stmt.column, "w",
+            reserveNarrowedSitesState(nullableGuardNames(
+                stmt.loopCondition, true, callables), stmt.line, stmt.column, "w",
                 stmt.loopBody, 0, varNames, varTypes)
         }
         collectVariableDeclarationsCoreState(stmt.loopBody, varNames, varTypes,
-            stringConstants)
+            stringConstants, callables)
     }
     if collectedStmtKind == 4 {
+        let mark = callables.length()
         if stmt.variableName != "" {
             let forInExprKind = stmt.expression.kind
             var forInIterType: String = ""
@@ -300,6 +367,7 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             }
             let forInElemType = resolveCollectedForInElementTypeImpl(
                 forInExprKind, forInIterType, forInFirstElementType)
+            if safetySmartCastModuleImpl() { nullableGuardDeclare(callables, stmt.variableName, forInElemType) }
             let loopDeclarationIndex = getPreAllocatedVarsWithGlobalStateImpl().length()
             appendCollectedDeclarationWithGlobalStateImpl(stmt.variableName,
                 forInElemType)
@@ -316,7 +384,8 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             }
         }
         collectVariableDeclarationsCoreState(stmt.loopBody, varNames, varTypes,
-            stringConstants)
+            stringConstants, callables)
+        while callables.length() > mark { callables.pop() }
     }
 }
 

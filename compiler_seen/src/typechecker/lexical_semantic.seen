@@ -1,3 +1,4 @@
+import typechecker.ownership_rules.{nullableGuardMayChange, nullableGuardInterrupted, nullableGuardNames, nullableGuardPath, nullableGuardNullLiteral, nullableGuardCallables, nullableGuardCallCaptures}
 import parser.real_parser.{parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import json.builder.{releaseJsonText}
@@ -1538,16 +1539,7 @@ fun semNullFieldSpelled(result: LexicalSemanticResult, moduleName: String,
 }
 
 fun semNullIsNullLiteral(expression: ParserExpressionNode) r: Bool {
-    if expression.kind == "Literal" and expression.literalValue == "null" {
-        return true
-    }
-    if expression.kind == "VarExpr" or expression.kind == "Variable" {
-        if expression.variableName == "null" { return true }
-        if expression.variableName == "" and expression.literalValue == "null" {
-            return true
-        }
-    }
-    return false
+    return nullableGuardNullLiteral(expression)
 }
 
 fun semNullOptionMember(name: String) r: Bool {
@@ -2244,70 +2236,22 @@ fun semNullCheckReturn(result: LexicalSemanticResult, statement: StatementNode,
 
 // --- narrowing regions (mirror of codegen narrow* helpers) ----------------
 
-fun semNullSimpleName(expression: ParserExpressionNode) r: String {
-    let path = semNullPathOf(expression)
-    if path == "this" { return "" }
-    return path
-}
-
-// `x`, `this.f` or `a.b.c` for a local or field path, else "".
 fun semNullPathOf(expression: ParserExpressionNode) r: String {
-    if expression.kind == "VarExpr" or expression.kind == "Variable" {
-        var name = expression.variableName
-        if name == "" { name = expression.literalValue }
-        if name == "null" { return "" }
-        return name
-    }
-    if expression.kind == "MemberAccess" and expression.variableName != "" {
-        if expression.literalValue != "" {
-            return expression.literalValue + "." + expression.variableName
-        }
-        if expression.operands.length() > 0 {
-            let inner = semNullPathOf(expression.operands[0])
-            if inner != "" { return inner + "." + expression.variableName }
-        }
-    }
-    return ""
+    return nullableGuardPath(expression)
 }
 
-fun semNullCollect(expression: ParserExpressionNode, op: String,
-    joiner: String, names: Array<String>) r: Bool {
-
-    if expression.kind == "Binary" and expression.operator == joiner and
-        expression.operands.length() == 2 {
-        let leftOk = semNullCollect(expression.operands[0], op, joiner, names)
-        let rightOk = semNullCollect(expression.operands[1], op, joiner, names)
-        if joiner == "and" { return true }
-        return leftOk and rightOk
-    }
-    if expression.kind == "Binary" and expression.operator == op and
-        expression.operands.length() == 2 {
-        var name = ""
-        if semNullIsNullLiteral(expression.operands[1]) {
-            name = semNullSimpleName(expression.operands[0])
-        } else if semNullIsNullLiteral(expression.operands[0]) {
-            name = semNullSimpleName(expression.operands[1])
-        }
-        if name != "" {
-            if not semNullHas(names, name) { names.push(name) }
-            return true
-        }
-    }
-    return joiner == "and"
+fun semNullCallables(bindings: ScopedBindings) r: Array<String> {
+    return nullableGuardCallables(bindings.names, bindings.typeIdentities, bindings.names.length())
 }
 
-fun semNullNamesWhenTrue(condition: ParserExpressionNode) r: Array<String> {
-    let names = Array<String>()
-    let _ = semNullCollect(condition, "!=", "and", names)
-    return names
+fun semNullNamesWhenTrue(condition: ParserExpressionNode, bindings: ScopedBindings) r: Array<String> {
+    if g_semanticSafetyChecks != 1 { return Array<String>() }
+    return nullableGuardNames(condition, true, semNullCallables(bindings))
 }
 
-fun semNullNamesWhenFalse(condition: ParserExpressionNode) r: Array<String> {
-    let names = Array<String>()
-    if not semNullCollect(condition, "==", "or", names) {
-        return Array<String>()
-    }
-    return names
+fun semNullNamesWhenFalse(condition: ParserExpressionNode, bindings: ScopedBindings) r: Array<String> {
+    if g_semanticSafetyChecks != 1 { return Array<String>() }
+    return nullableGuardNames(condition, false, semNullCallables(bindings))
 }
 
 fun semNullBlockExits(result: LexicalSemanticResult, moduleName: String,
@@ -2422,6 +2366,8 @@ fun semNullExprAssigns(result: LexicalSemanticResult, moduleName: String,
     bindings: ScopedBindings, expression: ParserExpressionNode, name: String)
     r: Bool {
 
+    if (expression.kind == "Call" or expression.kind == "MethodCall") and
+        nullableGuardCallCaptures(expression, name, semNullCallables(bindings)) { return true }
     let root = semNullRootOf(name)
     let isPath = root != name
     if expression.kind == "Assignment" and expression.variableName == root {
@@ -2481,6 +2427,18 @@ fun semNullExprAssigns(result: LexicalSemanticResult, moduleName: String,
         i = i + 1
     }
     return false
+}
+
+fun semNullAfterCondition(result: LexicalSemanticResult, moduleName: String,
+    bindings: ScopedBindings, condition: ParserExpressionNode, before: Array<String>) r: Array<String> {
+    if before.length() == 0 { return before }
+    let kept = Array<String>()
+    var i = 0
+    while i < before.length() {
+        if not semNullExprAssigns(result, moduleName, bindings, condition, before[i]) { kept.push(before[i]) }
+        i = i + 1
+    }
+    return kept
 }
 
 fun semNullStatementAssigns(result: LexicalSemanticResult, moduleName: String,
@@ -2554,8 +2512,8 @@ fun semNullAfterStatement(result: LexicalSemanticResult,
     var after = semNullWithoutAssigned(result, moduleName, bindings, before,
         statement)
     if statement.kind == "If" {
-        let whenTrue = semNullNamesWhenTrue(statement.condition)
-        let whenFalse = semNullNamesWhenFalse(statement.condition)
+        let whenTrue = semNullNamesWhenTrue(statement.condition, bindings)
+        let whenFalse = semNullNamesWhenFalse(statement.condition, bindings)
         let hasElse = statement.elseBranch.statements.length() > 0
         let thenExits = semNullBlockExits(result, moduleName, statement.thenBranch)
         if whenFalse.length() > 0 and thenExits and not hasElse {
@@ -3842,6 +3800,9 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     }
 
     if expression.kind == "Closure" {
+        // The closure runs in its own function and may outlive this edge.
+        let enclosingNarrowed = g_semNarrowed
+        g_semNarrowed = Array<String>()
         bindings.beginScope()
         var parameterIndex = 0
         while parameterIndex < expression.arguments.length() {
@@ -3859,6 +3820,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
                 expression, bindings, moduleName, file, ownerType,
                 genericOwner, genericNames)
             bindings.endScope()
+            g_semNarrowed = enclosingNarrowed
             return
         }
         var bodyIndex = 0
@@ -3868,6 +3830,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
             bodyIndex = bodyIndex + 1
         }
         bindings.endScope()
+        g_semNarrowed = enclosingNarrowed
         return
     }
     if expression.kind == "WhenExpression" {
@@ -3964,6 +3927,33 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
 
         result.addError("E_BINDING_UNKNOWN", "unknown binding 'this'", file,
             line, column)
+    }
+    if g_semanticSafetyChecks == 1 and expression.kind == "Binary" and
+        (expression.operator == "and" or expression.operator == "or") and
+        expression.operands.length() == 2 {
+        let left = expression.operands[0]
+        let right = expression.operands[1]
+        let before = g_semNarrowed
+        semanticCheckExpression(result, left, bindings, moduleName, file, line,
+            column, ownerType, genericOwner, genericNames)
+        let callables = semNullCallables(bindings)
+        let facts = nullableGuardNames(left, expression.operator == "and", callables)
+        let candidates = semNullUnion(before, semNullNarrowable(result, bindings, moduleName, facts))
+        let stable = Array<String>()
+        var n = 0
+        while n < candidates.length() {
+            let name = candidates[n]
+            if (semNullHas(facts, name) or not nullableGuardMayChange(left, name, callables)) and
+                not nullableGuardInterrupted(right, name, callables) {
+                stable.push(name)
+            }
+            n = n + 1
+        }
+        g_semNarrowed = stable
+        semanticCheckExpression(result, right, bindings, moduleName, file, line,
+            column, ownerType, genericOwner, genericNames)
+        g_semNarrowed = before
+        return
     }
     var i = 0
     while i < expression.operands.length() {
@@ -4280,17 +4270,18 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
             semanticCheckExpression(result, statement.condition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             let beforeMoves = bindings.copyMoveStates()
-            g_semNarrowed = semNullUnion(narrowBefore, semNullNarrowable(result,
-                bindings, moduleName, semNullNamesWhenTrue(statement.condition)))
+            let stable = semNullAfterCondition(result, moduleName, bindings, statement.condition, narrowBefore)
+            g_semNarrowed = semNullUnion(stable, semNullNarrowable(result,
+                bindings, moduleName, semNullNamesWhenTrue(statement.condition, bindings)))
             semanticCheckBlock(result, statement.thenBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
             let thenMoves = bindings.copyMoveStates()
             bindings.restoreMoveStates(beforeMoves)
             g_semNarrowed = narrowBefore
             if statement.elseBranch.statements.length() > 0 {
-                g_semNarrowed = semNullUnion(narrowBefore, semNullNarrowable(
+                g_semNarrowed = semNullUnion(stable, semNullNarrowable(
                     result, bindings, moduleName,
-                    semNullNamesWhenFalse(statement.condition)))
+                    semNullNamesWhenFalse(statement.condition, bindings)))
             }
             semanticCheckBlock(result, statement.elseBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
@@ -4321,7 +4312,7 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
             let beforeMoves = bindings.copyMoveStates()
             g_semNarrowed = semNullUnion(loopNarrow, semNullNarrowable(result,
                 bindings, moduleName,
-                semNullNamesWhenTrue(statement.loopCondition)))
+                semNullNamesWhenTrue(statement.loopCondition, bindings)))
             semanticCheckBlock(result, statement.loopBody, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
             g_semNarrowed = loopNarrow
