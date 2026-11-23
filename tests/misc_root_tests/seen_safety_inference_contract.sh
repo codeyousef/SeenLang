@@ -578,6 +578,33 @@ TOML
         rm -- "$SUMMARY_DIR/0.summary"
         rmdir "$SUMMARY_DIR" || fail "unexpected read-fault artifacts"
         echo 'PASS: convention summary filesystem failures are rejected'
+
+        # A real bound-method graph forces both solves. The scalar leaves
+        # must cross the compile coordinator fork, while the concrete jobs
+        # must retain their runtime behavior. Check uses its in-process table.
+        sed -i.bak '/^fun main()/,$d' "$SUMMARY_PROJECT/src/main.seen"
+        cat "$ROOT_DIR/tests/fixtures/bound-method-demand/main.seen" >>"$SUMMARY_PROJECT/src/main.seen"
+        for operation in check compile; do
+            trace="$WORK_DIR/prepared-$operation.trace"
+            args=("$operation" "$SUMMARY_PROJECT/src/main.seen")
+            if [ "$operation" = compile ]; then
+                args+=("$WORK_DIR/prepared-jobs.bin" --fast --no-cache --jobs 1 --opt-jobs 1)
+            fi
+            SEEN_TRACE_BUILD="$trace" run_compiler "${args[@]}" >"$WORK_DIR/prepared-$operation.log" 2>&1 || {
+                tail -n 30 "$WORK_DIR/prepared-$operation.log" >&2; fail "prepared $operation failed"; }
+            python3 - "$trace" <<'PYVERIFY' || fail "prepared $operation lost unchanged summaries"
+import json, re, sys
+with open(sys.argv[1]) as stream:
+    rows = [row["detail"] for line in stream if (row := json.loads(line))["phase"] == "convention inference"]
+assert len(rows) == 2, rows
+assert int(re.search(r"written_reused=(\d+)", rows[1])[1]) >= 49, rows
+assert int(re.search(r"prepared_unchanged=(\d+)", rows[1])[1]) >= 49, rows
+PYVERIFY
+        done
+        timeout 30s "$WORK_DIR/prepared-jobs.bin" >"$WORK_DIR/prepared-jobs.log" ||
+            fail "prepared jobs executable failed"
+        grep -Fq 'PASS: bound methods use actual mutable class contracts and exact owning release' \
+            "$WORK_DIR/prepared-jobs.log" || fail "prepared jobs runtime result changed"
         ;;
     *) echo 'note: process isolation unavailable on this platform; summary fault cases not executed' ;;
 esac

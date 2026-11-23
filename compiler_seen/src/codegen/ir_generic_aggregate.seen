@@ -145,6 +145,18 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     resetGenericFunctionItemsImpl()
 }
 
+// A prepared convention walk may reuse its as-written rows only if lowering
+// left this module and the facts used to resolve it unchanged.
+var g_genericAggregateRewriteCount: Int = 0
+
+fun noteGenericAggregateRewriteImpl() r: Void {
+    g_genericAggregateRewriteCount = g_genericAggregateRewriteCount + 1
+}
+
+fun genericAggregateRewriteCountImpl() r: Int {
+    return g_genericAggregateRewriteCount
+}
+
 fun genericAggregateDiscoveryEffectsImpl() r: Int {
     return g_genericAggregateDiscoveryEffects
 }
@@ -1310,6 +1322,7 @@ fun bindGenericAggregateClassUseImpl(demandIndex: Int, moduleName: String) r: Bo
         i = i + 1
     }
     if not present {
+        noteGenericAggregateRewriteImpl()
         g_genericAggregateRegistry.registerImport(moduleName, demand.name, demand.owner, demand.name)
     }
     return true
@@ -2187,6 +2200,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         i = i + 1
     }
     if not discover and hasRewrite {
+        noteGenericAggregateRewriteImpl()
         let rewritten = rewriteLocalFunctionItems(program, moduleName, registry,
             symbols, sources)
         if rewritten.diagnostics.length() > 0 {
@@ -2207,6 +2221,7 @@ fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: 
             }
             // Each output AST gets a real owner. Later output phases reparse
             // the template instead of sharing/dropping this stored Item twice.
+            noteGenericAggregateRewriteImpl()
             let owned = demand.ownedItems.pop()
             if genericFunctionItemIsMethodImpl(demand) {
                 // A method copy joins its own class in the defining module.
@@ -2264,6 +2279,7 @@ fun removeGenericBoundTemplateBodiesImpl(program: ProgramNode,
             genericHierarchyClassBodyRequiredImpl(semanticCanonicalDeclaration(moduleName, item.classNode.name)) {
             var method = 0
             while method < item.classNode.methods.length() {
+                noteGenericAggregateRewriteImpl()
                 item.classNode.methods[method].body = BlockNode.new()
                 method = method + 1
             }
@@ -2276,12 +2292,14 @@ fun removeGenericBoundTemplateBodiesImpl(program: ProgramNode,
                 if genericParameterCount(candidate.decorators) > 0 and
                     genericHierarchyBodyRequiredImpl(semanticCanonicalDeclaration(moduleName,
                         item.classNode.name + "." + candidate.name)) {
+                    noteGenericAggregateRewriteImpl()
                     candidate.body = BlockNode.new()
                 }
                 method = method + 1
             }
         } else if item.itemType == "Function" and genericParameterCount(item.function.decorators) > 0 and
             genericHierarchyBodyRequiredImpl(semanticCanonicalDeclaration(moduleName, item.function.name)) {
+            noteGenericAggregateRewriteImpl()
             item.function.body = BlockNode.new()
         }
         i = i + 1

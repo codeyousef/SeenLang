@@ -42,6 +42,8 @@ limitation where boolean variables generate invalid IR.
 
 import bootstrap.frontend.{FrontendResult, FrontendDiagnostic, runFrontendCompat, runFrontendDeclarationsCompat, encodeDiagMessage, parseDiagBaseMessage, parseDiagCode, parseDiagSuggestion, parseDiagNote, parseDiagEndColumn}
 import core.result.{Result as _seedResult}
+import str.string.{StringBuilder, destroyStringBuilder}
+import json.builder.{seen_string_builder_flatten_owned, seen_string_clone_owned, seen_string_release_owned}
 import io.file.{readText, readTextChecked, writeText, writeTextAtomically, appendText, exists, deleteFile}
 import process.process.{runCommand, runProgram, runProgramRequest, CommandResult, commandWasSuccessful, processFork, processForkAvailable, waitPid, processExit, getPid}
 import env.env.{args, getOrDefault, set, removeEnv, has}
@@ -60,7 +62,7 @@ import math.math.{copysign}
 import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
 import lsp.server.{runLspServer}
 import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity, semanticLocalTypeShadow}
 import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled, setSemanticTrustedStdlibRoot}
 import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl, setSafetySmartCastModuleImpl}
 import codegen.ir_module_function_identity.{setModuleNativeStdlibRootImpl, resetModuleFunctionIdentitiesImpl,
@@ -235,7 +237,7 @@ import typechecker.convention_inference.{solveConventions,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
-import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
+import typechecker.local_types.{LocalTypeTable, localIsNumericIdentity, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
 import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
@@ -296,7 +298,7 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl}
-import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateRewriteCountImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
@@ -1778,22 +1780,23 @@ fun moduleSourceLanguage(path: String, lang: String) r: String {
     return lang
 }
 
+fun unreadableModule(path: String) r: FrontendResult {
+    let frontend = mainCompilerFrontendResult()
+    let message = encodeDiagMessage(
+        "could not read module `" + path + "`",
+        "E005", "",
+        "note: imported and Seen.toml-declared modules must exist on disk", 0)
+    frontend.addDiagnostic(mainCompilerDiagnostic(path, 1, 1, "error", message))
+    return frontend
+}
+
 // Helper to parse a module and return its program
 fun parseModule(path: String, lang: String) r: FrontendResult {
-    if not exists(path) {
-        let frontend = mainCompilerFrontendResult()
-        let message = encodeDiagMessage(
-            "could not read module `" + path + "`",
-            "E005",
-            "",
-            "note: imported and Seen.toml-declared modules must exist on disk",
-            0
-        )
-        frontend.addDiagnostic(mainCompilerDiagnostic(path, 1, 1, "error",
-            message))
-        return frontend
-    }
-    let source = readText(path)
+    if not exists(path) { return unreadableModule(path) }
+    return parseModuleSource(readText(path), path, lang)
+}
+
+fun parseModuleSource(source: String, path: String, lang: String) r: FrontendResult {
     let frontend = runFrontendCompat(source, path,
         moduleSourceLanguage(path, lang))
     if frontend.success {
@@ -8422,9 +8425,9 @@ fun revisitGenericAggregateDiscovery(inputFile: String,
 
 fun prepareGenericAggregateClasses(inputFile: String,
     modulePaths: Array<String>, language: String,
-    generator: LLVMIRGenerator) r: Bool {
+    generator: LLVMIRGenerator, scratchRoot: String) r: Bool {
     if not prepareGenericAggregateDemands(inputFile, modulePaths, language) { return false }
-    if not validatePreparedBoundGenericGraph(inputFile, modulePaths, language) { return false }
+    if not validatePreparedBoundGenericGraph(inputFile, modulePaths, language, scratchRoot) { return false }
     // All demands, including those reached through instantiated method bodies,
     // now exist. Register ABI markers before any enclosing concrete layout.
     var i = 0
@@ -8624,11 +8627,12 @@ fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
 // establish actual ownership/effects. Solve the entire rewritten graph, rather
 // than replacing the table with clone-only records or copying stub conventions.
 fun validatePreparedBoundGenericGraph(inputFile: String,
-    modulePaths: Array<String>, language: String) r: Bool {
+    modulePaths: Array<String>, language: String, scratchRoot: String) r: Bool {
+    defer { clearWrittenConventionGraph() }
     if not genericBoundMethodBodiesRequiredImpl() { return true }
     setGenericBoundConventionsReadyImpl(false)
     let registry = genericAggregateRegistryImpl()
-    if inferConventionsForGraph(inputFile, modulePaths, language, registry, true) != 0 { return false }
+    if inferConventionsForGraph(inputFile, modulePaths, language, registry, true, scratchRoot) != 0 { return false }
     setGenericBoundConventionsReadyImpl(true)
     return validateLexicalSemanticModulePaths(modulePaths, language, registry, 0, true) == 0
 }
@@ -8684,33 +8688,241 @@ fun noForkSerialIsolationEnabled(modulePaths: Array<String>) r: Bool {
 // its body consumes them. Keep its inferred conventions, so callers see
 // what it does instead of the legacy consume-by-default guess. Other
 // modules keep only their linkable rows, as before.
-// The convention summary of one parsed module. Preparing a module for
-// lowering removes the bodies of trait-bound generic templates (their
-// concrete clones are appended instead), so a template such as
-// dotContextStatus<C: DotClock> would get no conventions and every call of
-// the template itself would find none. Summarise the module as written
-// first, then the prepared module; the solve joins the two.
-fun conventionModuleSummary(program: ProgramNode, modulePath: String,
-    identity: String, registry: SemanticDeclarationRegistry,
-    language: String, prepared: Bool) r: String {
-    var written = ""
-    // The consuming-extraction rewrite is the one the checkers and code
-    // generation apply to modules that get every safety rule.
+// The source and lowering registries are independently collected. A new
+// concrete type, import, destructor or call target can change even an
+// unchanged AST's summary. Scalar foreign declarations and literal-return
+// leaves have no such dependencies. Check each registry for local shadows.
+fun conventionIntrinsicSlot(slot: TypeNode, identity: String,
+    registry: SemanticDeclarationRegistry) r: Bool {
+    if slot.isNullable { return false }
+    var name = slot.typeName
+    while name.startsWith("*") { name = name.substring(1, name.length()) }
+    return (localIsNumericIdentity(name) or name == "Bool" or name == "Char" or
+        name == "Void") and semanticLocalTypeShadow(registry, identity, name) < 0
+}
+
+fun conventionRegistryIndependent(program: ProgramNode, identity: String,
+    registry: SemanticDeclarationRegistry) r: Bool {
+    var functions = 0
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Import" { i = i + 1; continue }
+        if item.itemType != "Function" { return false }
+        let fn = item.function
+        if fn.name.contains(".") or fn.isAsync { return false }
+        let canonical = identity + "::" + fn.name
+        let declaration = registry.findCanonical(canonical)
+        if declaration < 0 or registry.kinds[declaration] != "Function" or
+            registry.genericParameterCountForOwner(canonical) != 0 { return false }
+        // Type_method is an extension method when Type resolves.
+        let separator = fn.name.indexOf("_", 0)
+        if separator > 0 and registry.resolveTypeBase(identity,
+            fn.name.substring(0, separator)) != "" { return false }
+        var d = 0
+        while d < fn.decorators.length() {
+            if fn.decorators[d].name != "safe" and fn.decorators[d].name != "extern" { return false }
+            d = d + 1
+        }
+        if not conventionIntrinsicSlot(fn.returnType, identity, registry) { return false }
+        if fn.isExtern {
+            if fn.body.statements.length() != 0 { return false }
+            var p = 0
+            while p < fn.params.length() {
+                let parameter = fn.params[p]
+                if parameter.name == "this" or
+                    not conventionIntrinsicSlot(parameter.paramType, identity, registry) { return false }
+                p = p + 1
+            }
+        } else {
+            if fn.params.length() != 0 or fn.body.statements.length() != 1 { return false }
+            let stmt = fn.body.statements[0]
+            if stmt.kind != "Return" or stmt.returnValue.kind != "Literal" or
+                stmt.returnValue.literalType != "Int" { return false }
+        }
+        functions = functions + 1
+        i = i + 1
+    }
+    return functions > 0
+}
+
+// In-process paths retain records in memory. A coordinator publishes the
+// same records in its caller's fresh compile directory before exiting.
+var g_writtenConventionGraph: String = ""
+var g_writtenConventionRecords: Array<String> = Array<String>()
+
+fun appendConventionFrame(text: StringBuilder, value: String) r: Void {
+    let size = value.length().toString()
+    text.append(size)
+    text.append("\n")
+    text.append(value)
+    unsafe { seen_string_release_owned(size) }
+}
+
+fun conventionGraphKey(input: String, paths: Array<String>, language: String) r: String {
+    let key = StringBuilder.new()
+    defer { destroyStringBuilder(key) }
+    appendConventionFrame(key, input)
+    appendConventionFrame(key, language)
+    var linkOnly = true
+    var i = 0
+    while i < paths.length() {
+        let identity = lexicalSemanticModuleIdentity(paths[i])
+        appendConventionFrame(key, paths[i])
+        appendConventionFrame(key, identity)
+        if moduleOnUnmigratedList(identity) { key.append("compat\n") }
+        else {
+            linkOnly = false
+            key.append("strict\n")
+        }
+        i = i + 1
+    }
+    if linkOnly { key.append("link-only\n") } else { key.append("full\n") }
+    return seen_string_builder_flatten_owned(key.parts, key.totalLength)
+}
+
+// Nonempty records are complete owned slices or concatenations. An empty
+// slot is the literal sentinel, never a buffer to release.
+fun releaseWrittenConventionRecords(records: Array<String>) r: Void {
+    while records.length() > 0 {
+        let record = records.pop()
+        if record.length() > 0 { unsafe { seen_string_release_owned(record) } }
+    }
+    records.free()
+}
+
+fun clearWrittenConventionGraph() r: Void {
+    if g_writtenConventionGraph == "" { return }
+    releaseWrittenConventionRecords(g_writtenConventionRecords)
+    g_writtenConventionRecords = Array<String>()
+    unsafe { seen_string_release_owned(g_writtenConventionGraph) }
+    g_writtenConventionGraph = ""
+}
+
+fun resetWrittenConventionGraph(key: String, count: Int) r: Void {
+    clearWrittenConventionGraph()
+    g_writtenConventionGraph = seen_string_clone_owned(key)
+    var i = 0
+    while i < count {
+        g_writtenConventionRecords.push("")
+        i = i + 1
+    }
+}
+
+// The producer and consumer agree on the entire ordered graph. Frame every
+// module, including skipped ones, so an empty or truncated transfer cannot
+// shift a summary onto another module or masquerade as a complete file.
+fun writeWrittenConventionTransfer(path: String) r: Bool {
+    let text = StringBuilder.new()
+    defer { destroyStringBuilder(text) }
+    text.append(g_writtenConventionGraph)
+    var i = 0
+    while i < g_writtenConventionRecords.length() {
+        appendConventionFrame(text, g_writtenConventionRecords[i])
+        i = i + 1
+    }
+    return text.writeToFile(path)
+}
+
+// Parse a canonical decimal byte count bounded by the remaining bytes.
+// Check each digit before multiplying, including on malformed transfers.
+fun conventionFrameSize(text: String, start: Int, newline: Int) r: Int {
+    if newline <= start or newline >= text.length() { return -1 }
+    if newline > start + 1 and text.byteAt(start) == 48 { return -1 }
+    let limit = text.length() - newline - 1
+    var size = 0
+    var i = start
+    while i < newline {
+        let digit = text.byteAt(i) - 48
+        if digit < 0 or digit > 9 or size > limit / 10 or
+            (size == limit / 10 and digit > limit % 10) { return -1 }
+        size = size * 10 + digit
+        i = i + 1
+    }
+    return size
+}
+
+fun loadWrittenConventionTransfer(text: String, graph: String, count: Int) r: Bool {
+    if not text.startsWith(graph) { return false }
+    let records = Array<String>()
+    var pos = graph.length()
+    while records.length() < count {
+        let newline = text.indexOf("\n", pos)
+        let size = conventionFrameSize(text, pos, newline)
+        if size < 0 { releaseWrittenConventionRecords(records); return false }
+        pos = newline + 1
+        records.push(text.substring(pos, pos + size))
+        pos = pos + size
+    }
+    if pos != text.length() { releaseWrittenConventionRecords(records); return false }
+    resetWrittenConventionGraph(graph, 0)
+    g_writtenConventionRecords.free()
+    g_writtenConventionRecords = records
+    return true
+}
+
+// A reusable worker record is <byte length> LF <exact source><raw rows>.
+// Other records have an empty source and carry only a trace tag and rows.
+// Source comes from the very read parsed below, including alias normalization.
+fun conventionModuleRecord(modulePath: String, identity: String,
+    registry: SemanticDeclarationRegistry, language: String, prepared: Bool,
+    previous: String) r: String {
+    let source = readTextChecked(modulePath)
+    if not source.success {
+        printFrontendDiagnostics(unreadableModule(modulePath))
+        return ""
+    }
+    let frontend = parseModuleSource(source.content, modulePath, language)
+    if not frontend.success { printFrontendDiagnostics(frontend); return "" }
+    let program = frontend.program
     let consuming = safetyModuleGetsAllRules(modulePath)
+    let eligible = (not prepared or previous != "") and
+        conventionRegistryIndependent(program, identity, registry)
+    var sourceEnd = -1
+    if prepared and eligible {
+        let newline = previous.indexOf("\n", 0)
+        let size = conventionFrameSize(previous, 0, newline)
+        if size > 0 and size == source.content.length() and
+            previous.indexOf(source.content, newline + 1) == newline + 1 {
+            sourceEnd = newline + 1 + size
+        }
+    }
+    let reuse = sourceEnd >= 0
+    var written = ""
+    var extractionChanged = false
+    if reuse { written = previous.substring(sourceEnd, previous.length()) }
+    defer { if reuse and written != "" { unsafe { seen_string_release_owned(written) } } }
     if prepared and (genericAggregateDemandsImpl().length() > 0 or
         genericFunctionItemDemandsImpl().length() > 0) {
-        let writtenTypes = conventionModuleLocalTypes(program, identity,
-            modulePath, registry, consuming)
-        written = conventionSummaryOfModule(program, identity, registry,
-            writtenTypes)
+        if not reuse {
+            let types = conventionModuleLocalTypes(program, identity, modulePath, registry, consuming)
+            extractionChanged = types.rewroteConsumingExtraction
+            written = conventionSummaryOfModule(program, identity, registry, types)
+        }
+        let before = genericAggregateRewriteCountImpl()
+        let beforeDiscovery = genericAggregateDiscoveryEffectsImpl()
         prepareGenericAggregateModuleForLowering(program, modulePath, language)
+        if before == genericAggregateRewriteCountImpl() and
+            beforeDiscovery == genericAggregateDiscoveryEffectsImpl() and not extractionChanged {
+            var tag = "u\n"
+            if reuse { tag = "b\n" }
+            if written == "" { return tag }
+            return tag + written
+        }
+    } else if reuse { return "r\n" + written }
+    let types = conventionModuleLocalTypes(program, identity, modulePath, registry, consuming)
+    let summary = conventionSummaryOfModule(program, identity, registry, types)
+    if not prepared and eligible {
+        let frame = StringBuilder.new()
+        defer { destroyStringBuilder(frame) }
+        appendConventionFrame(frame, source.content)
+        frame.append(summary)
+        return seen_string_builder_flatten_owned(frame.parts, frame.totalLength)
     }
-    let localTypes = conventionModuleLocalTypes(program, identity, modulePath,
-        registry, consuming)
-    let summary = conventionSummaryOfModule(program, identity, registry,
-        localTypes)
-    if written == "" { return summary }
-    return written + "\n" + summary
+    var tag = "0\n"
+    if reuse { tag = "r\n" }
+    if written == "" { return tag + summary }
+    return tag + written + "\n" + summary
 }
 
 fun conventionModuleLocalTypes(program: ProgramNode, identity: String,
@@ -8742,23 +8954,21 @@ fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
 }
 
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
-    language: String, registry: SemanticDeclarationRegistry, prepared: Bool) r: Int {
+    language: String, registry: SemanticDeclarationRegistry, prepared: Bool, scratchRoot: String) r: Int {
 
-    conventionTableClear()
-    var strictModules = 0
-    var i = 0
-    while i < modulePaths.length() {
-        if not moduleOnUnmigratedList(lexicalSemanticModuleIdentity(
-            modulePaths[i])) {
-            strictModules = strictModules + 1
-        }
-        i = i + 1
+    let graphKey = conventionGraphKey(inputFile, modulePaths, language)
+    defer { unsafe { seen_string_release_owned(graphKey) } }
+    if not prepared or graphKey != g_writtenConventionGraph or
+        g_writtenConventionRecords.length() != modulePaths.length() {
+        resetWrittenConventionGraph(graphKey, modulePaths.length())
     }
+    conventionTableClear()
+    var i = 0
     // Linkability (E7) is a program-wide layout fact, not a convention: a
     // class used as Link<T> needs its generation header whether or not the
     // modules get all rules. Old-style test graphs, where every module is on
     // the temporary list, still run the walk but keep only its linkable rows.
-    let linkOnly = strictModules == 0
+    let linkOnly = graphKey.endsWith("link-only\n")
     if linkOnly and not safetyUnmigratedTestSwitchOn() { return 0 }
     let startTime = getTraceTimeSeconds()
     // Large graphs: one forked worker per module, as the semantic gate does,
@@ -8775,13 +8985,17 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     let isolate = largeGraph and
         processForkAvailable()
     var summaryDir = ""
+    var temporarySummaryDir = ""
+    defer { if temporarySummaryDir != "" { removePathIfExists(temporarySummaryDir) } }
     if isolate {
         summaryDir = compilerArtifactPath("convention-summaries")
+        if scratchRoot != "" { summaryDir = scratchRoot + "/convention-summaries" }
         if summaryDir == "" {
             // `seen check` and other paths without an artifact root.
             let scratch = runCommand("mktemp -d")
             if commandWasSuccessful(scratch) {
                 summaryDir = scratch.output.trim()
+                temporarySummaryDir = summaryDir
             }
         }
         if summaryDir == "" or not ensureDirectory(summaryDir) {
@@ -8790,6 +9004,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         }
     }
     let summaries = Array<String>()
+    var reused = 0
+    var unchanged = 0
     // The link-only walk keeps just linkable rows, which only a module that
     // spells a link, link(x) or a Linkable-bounded generic can produce.
     var linkableGenericNames = Array<String>()
@@ -8805,61 +9021,86 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
             i = i + 1
             continue
         }
+        let previous = g_writtenConventionRecords[i]
+        var record = ""
         if isolate {
             let summaryPath = summaryDir + "/" + i.toString() + ".summary"
+            let producer = getPid().toString() + "\t" + i.toString() + "\n"
             let pid = processFork()
             if pid < 0 {
-                println("    Error: convention worker fork failed for: " +
-                    modulePath)
+                println("    Error: convention worker fork failed for: " + modulePath)
                 return 1
             }
             if pid == 0 {
-                var exitCode = 0
-                let frontend = parseModule(modulePath, language)
-                if frontend.success {
-                    if not writeText(summaryPath, conventionModuleSummary(
-                        frontend.program, modulePath, identity, registry,
-                        language, prepared)) {
-                        println("    Error: could not write convention summary for: " + modulePath)
-                        exitCode = 1
-                    }
-                } else {
-                    printFrontendDiagnostics(frontend)
-                    exitCode = 1
+                let result = conventionModuleRecord(modulePath, identity, registry, language, prepared, previous)
+                if result == "" { processExit(1) }
+                if not writeText(summaryPath, producer + result) {
+                    println("    Error: could not write convention summary for: " + modulePath)
+                    processExit(1)
                 }
-                processExit(exitCode)
+                processExit(0)
             }
             if waitPid(pid) != 0 {
                 println("    Error: convention worker failed for: " + modulePath)
                 return 1
             }
-            let summary = readTextChecked(summaryPath)
-            if not summary.success {
+            let result = readTextChecked(summaryPath)
+            let fileBytes = replace(result.content, "")
+            if not result.success or not fileBytes.startsWith(producer) {
+                if fileBytes != "" { unsafe { seen_string_release_owned(fileBytes) } }
                 println("    Error: could not read convention summary for: " + modulePath)
                 return 1
             }
-            if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
-                summaries.push(conventionLinkableRowsOnly(summary.content))
-            } else { summaries.push(summary.content) }
+            record = fileBytes.substring(producer.length(), fileBytes.length())
+            unsafe { seen_string_release_owned(fileBytes) }
         } else {
-            let frontend = parseModule(modulePath, language)
-            if frontend.success {
-                let moduleSummary = conventionModuleSummary(frontend.program,
-                    modulePath, identity, registry, language, prepared)
-                if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
-                    summaries.push(conventionLinkableRowsOnly(moduleSummary))
-                } else { summaries.push(moduleSummary) }
-            }
+            record = conventionModuleRecord(modulePath, identity, registry, language, prepared, previous)
         }
+        let newline = record.indexOf("\n", 0)
+        var tag = ""
+        var start = -1
+        if newline == 1 { tag = record.substring(0, 1) }
+        if tag == "0" or (prepared and (tag == "u" or tag == "b" or tag == "r")) {
+            start = newline + 1
+        } else if not prepared {
+            let size = conventionFrameSize(record, 0, newline)
+            if size > 0 { start = newline + 1 + size }
+        }
+        if start < 0 {
+            if tag != "" { unsafe { seen_string_release_owned(tag) } }
+            if isolate and record != "" { unsafe { seen_string_release_owned(record) } }
+            return 1
+        }
+        if tag == "u" or tag == "b" { unchanged = unchanged + 1 }
+        if tag == "r" or tag == "b" { reused = reused + 1 }
+        if tag != "0" and not prepared {
+            g_writtenConventionRecords[i] = record
+        }
+        var moduleSummary = record.substring(start, record.length())
+        if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
+            moduleSummary = conventionLinkableRowsOnly(moduleSummary)
+        }
+        summaries.push(moduleSummary)
+        // The solver reads nonempty lines from each entry in order. When
+        // both walks are identical it needs the same sequence twice, but
+        // the worker only needs to serialize it once.
+        if tag == "u" or tag == "b" { summaries.push(moduleSummary) }
+        if isolate and (prepared or tag == "0") {
+            // The worker frame was sliced from its file into a fresh buffer.
+            // An eligible as-written frame stays owned by the cache instead.
+            unsafe { seen_string_release_owned(record) }
+        }
+        if tag != "" { unsafe { seen_string_release_owned(tag) } }
         i = i + 1
     }
     solveConventions(summaries)
     // Both the mktemp directory and the artifact-root one
     // (convention-summaries) exist only for this solve.
-    if summaryDir != "" { removePathIfExists(summaryDir) }
+    if summaryDir != "" and temporarySummaryDir == "" { removePathIfExists(summaryDir) }
     buildTraceFinish("convention inference", startTime, "ok",
         "modules=" + modulePaths.length().toString() + " slots=" +
-        conventionTableSize().toString())
+        conventionTableSize().toString() + " written_reused=" + reused.toString() +
+        " prepared_unchanged=" + unchanged.toString())
     if buildTracePath() != "" {
         // Exercise the export the isolated coordinator performs, so a
         // traced `seen check` measures it too (memory regression check in
@@ -9106,7 +9347,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
 /// and the generator declaration registry into Pass 2.
 fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
     inputFile: String, language: String, parseFullDeclarations: Bool,
-    showCompileProgress: Int) r: Int {
+    showCompileProgress: Int, scratchRoot: String) r: Int {
 
     let registry = SemanticDeclarationRegistry.new()
     registerLexicalSemanticAggregateDomains(inputFile, modulePaths, registry)
@@ -9134,12 +9375,12 @@ fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
         moduleIndex = moduleIndex + 1
     }
     if inferConventionsForGraph(inputFile, modulePaths, language,
-        registry, false) != 0 {
+        registry, false, scratchRoot) != 0 {
         return 1
     }
     if g_conventionTableExportPath != "" {
-        if not writeText(g_conventionTableExportPath,
-            conventionTableText()) {
+        if not writeText(g_conventionTableExportPath, conventionTableText()) or
+            not writeWrittenConventionTransfer(g_conventionTableExportPath + ".written") {
             println("    Error: could not export the convention table")
             return 1
         }
@@ -14809,8 +15050,8 @@ var g_noFork = 0
 // seen check --explain-conventions / --write-conventions (FEL-3127).
 var g_explainConventions = 0
 var g_writeConventions = 0
-// When set, the isolated semantic coordinator writes the solved
-// convention table here for the parent to load.
+// The isolated coordinator publishes its solved table and raw source
+// records under this invocation's fresh compile directory.
 var g_conventionTableExportPath: String = ""
 // Show per-module compile details and full warning diagnostics.
 var g_compilerVerbose = 0
@@ -14875,6 +15116,7 @@ compile subcommand. Orchestrates a two-pass architecture:
 Returns 0 on success, 1 on any compilation or linking failure.
 ///
 fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile: String, panicOnOverflow: Bool, useCache: Bool, language: String, targetCpu: String, simdPolicy: String, simdReport: Bool, sanitizePolicy: String, pgoMode: String, pgoPath: String, mlLogPath: String, crossTarget: String) r: Int {
+    defer { clearWrittenConventionGraph() }
     ///
     Canonicalize the entry path so symlinked workspaces behave the same as
     the real source tree during module discovery.
@@ -15522,31 +15764,43 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if isolateCompileSemanticGate {
         // The coordinator infers conventions; codegen workers fork from
         // this process, so the table comes back through a file.
-        conventionExportPath = compilerArtifactPath("convention-table.tsv")
+        conventionExportPath = compileTempDir + "/convention-table.tsv"
         g_conventionTableExportPath = conventionExportPath
-        if conventionExportPath != "" {
-            let _ = writeText(conventionExportPath, "")
-        }
         let semanticCoordinatorPid = processFork()
         if semanticCoordinatorPid < 0 {
+            g_conventionTableExportPath = ""
             println("    Error: semantic coordinator fork failed")
             return 1
         }
         if semanticCoordinatorPid == 0 {
             let isolatedSemanticStatus = validateIsolatedLexicalSemanticGraph(
                 modulePaths, resolvedInput, language, isDeterministicProfile,
-                1)
+                1, compileTempDir)
             processExit(isolatedSemanticStatus)
         }
         semanticValidationStatus = waitPid(semanticCoordinatorPid)
         g_conventionTableExportPath = ""
         conventionTableClear()
-        if semanticValidationStatus == 0 and conventionExportPath != "" {
-            conventionTableLoad(loadFileContent(conventionExportPath))
+        if semanticValidationStatus == 0 {
+            let table = readTextChecked(conventionExportPath)
+            let written = readTextChecked(conventionExportPath + ".written")
+            let graphKey = conventionGraphKey(resolvedInput, modulePaths, language)
+            defer { unsafe { seen_string_release_owned(graphKey) } }
+            let writtenBytes = replace(written.content, "")
+            if table.success and written.success and loadWrittenConventionTransfer(
+                writtenBytes, graphKey, modulePaths.length()) {
+                conventionTableLoad(table.content)
+            } else {
+                println("    Error: could not read the semantic coordinator's convention results")
+                semanticValidationStatus = 1
+            }
+            if writtenBytes != "" { unsafe { seen_string_release_owned(writtenBytes) } }
         }
+        deleteFile(conventionExportPath)
+        deleteFile(conventionExportPath + ".written")
     } else {
         semanticValidationStatus = inferConventionsForGraph(resolvedInput,
-            modulePaths, language, semanticRegistry, false)
+            modulePaths, language, semanticRegistry, false, compileTempDir)
         if semanticValidationStatus == 0 {
             semanticValidationStatus = validateLexicalSemanticModulePaths(
                 modulePaths, language, semanticRegistry, 1, false)
@@ -15556,6 +15810,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         checkConventionDrift(resolvedInput, modulePaths)
     }
     if semanticValidationStatus != 0 {
+        removePathIfExists(compileTempDir + "/convention-summaries")
         return semanticValidationStatus
     }
     println("  [Pass 1b] Complete - lexical semantics validated")
@@ -15577,7 +15832,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     }
     let genericAggregateStart = getTraceTimeSeconds()
     if not prepareGenericAggregateClasses(resolvedInput, modulePaths, language,
-        generator) { return 1 }
+        generator, compileTempDir) {
+        removePathIfExists(compileTempDir + "/convention-summaries")
+        return 1
+    }
     buildTraceFinish("generic aggregate preparation", genericAggregateStart,
         "ok", "modules=" + modulePaths.length().toString())
 
@@ -17935,6 +18193,7 @@ pipeline (lex -> parse -> typecheck) and optionally the determinism checker.
 Returns 0 if all checks pass, 1 on any error.
 ///
 fun checkCommandWithProfile(inputFile: String, profile: String, language: String) r: Int {
+    defer { clearWrittenConventionGraph() }
     resetRealInputPathCache()
     var resolvedInput = resolveRealInputPath(inputFile)
     if resolvedInput == "" {
@@ -18046,7 +18305,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         checkSemanticIndex = checkSemanticIndex + 1
     }
     if inferConventionsForGraph(resolvedInput, checkModulePaths, language,
-        checkSemanticRegistry, false) != 0 {
+        checkSemanticRegistry, false, "") != 0 {
         return 1
     }
     let checkSemanticStatus = validateLexicalSemanticModulePaths(
@@ -18056,7 +18315,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     }
     if conventionRequiresConcreteBoundBodies(checkSemanticRegistry) {
         if not prepareGenericAggregateDemands(resolvedInput, checkModulePaths, language) { return 1 }
-        if not validatePreparedBoundGenericGraph(resolvedInput, checkModulePaths, language) { return 1 }
+        if not validatePreparedBoundGenericGraph(resolvedInput, checkModulePaths, language, "") { return 1 }
     }
     if g_explainConventions != 0 or g_writeConventions != 0 {
         var reportRegistry = checkSemanticRegistry
@@ -18258,6 +18517,7 @@ available or if JIT runtime build fails.
 ///
 fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     useCache: Bool) r: Int {
+    defer { clearWrittenConventionGraph() }
     resetRealInputPathCache()
     let jitInput = resolveRealInputPath(inputFile)
     if not configureCompilerArtifactRoot(jitInput) {
@@ -18345,7 +18605,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     // JIT, AOT compile, and `seen check` must accept and reject the same
     // Send/Share declarations, retained bounds, and parallel captures.
     let jitSemanticStatus = validateIsolatedLexicalSemanticGraph(modulePaths,
-        jitInput, language, true, 0)
+        jitInput, language, true, 0, "")
     if jitSemanticStatus != 0 { return jitSemanticStatus }
     resetGenericAggregateSpecializationImpl()
     registerLexicalSemanticAggregateDomains(jitInput, modulePaths,
@@ -18380,7 +18640,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         passIdx = passIdx + 1
     }
     if not prepareGenericAggregateClasses(jitInput, modulePaths, language,
-        generator) { return 1 }
+        generator, "") { return 1 }
     if verbose {
         println("  [Pass 1] Complete")
     }
