@@ -93,18 +93,20 @@ the nondeterministic usage where allowed.
 - Closure literals currently lower only when they do not capture enclosing
   locals. A closure environment and its ownership/lifetime rules are not yet a
   shipped feature.
-- Sequential and structured branch use-after-move checks are enforced for
-  explicit `@move` and `@c_resource` bindings. Ownership transfer through
-  closure environments and task captures remains unsupported rather than
-  implicitly copied.
+- In the 0.23.0 development compiler, user modules receive ownership and
+  reference checks for ordinary owned types as well as resource types.
+  If the compiled program includes a module on the internal migration list,
+  automatic drop is disabled throughout the program. Code that relies on
+  scope exit alone can leak in that configuration.
+  [Memory model](memory-model.md#automatic-drop)
 - `parallel_for` supports compiler-generated immutable `Share` capture
   environments, with parent ownership retained until workers join. Arbitrary
   mutable outer-local captures and owned closure environments are unsupported;
   use checked synchronization or explicit `Send` task state. See
   [Concurrency](concurrency.md).
-- `T?` is represented as an Option box (one allocation per non-null value);
-  Rust's `Option<&T>` costs nothing extra. A pointer-sized nullable handle is
-  not implemented yet.
+- Nullable values generally use an Option box. `Link<T>?` uses a 64-bit
+  link with zero representing null.
+  [Nullable link example](../tests/memory/test_link_nullable.seen)
 - Smart casts cover `T?` locals and parameters whose `T` is a class or a
   `Link<U>`, inside
   `if`/`while` regions and after an early exit. Checks inside a condition do

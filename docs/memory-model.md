@@ -1,26 +1,29 @@
 # Memory Model
 
-Seen has no garbage collector and no lifetime annotations. Every value has one
-owner, and the compiler frees it when the owner goes away. A compile-time
-**reference check** makes sure no reference outlives what it points at and no
-value is changed while something else reads it. For data that really is a
-graph, Seen has checked links (`Link<T>`) and regions.
+Seen uses ownership and a compile-time **reference check** for ordinary
+references. It also provides checked links (`Link<T>`) and regions for
+graphs. These mechanisms require neither a garbage collector nor lifetime
+annotations.
 
-There is one set of rules for all code: your program, the standard library
-and the compiler itself. There are no safety levels, modes or flags. Code that
-must break a rule says so with `unsafe`.
+The 0.23.0 development compiler checks ownership, references, regions and
+unsafe operations in user modules and migrated library modules. Some
+standard-library and compiler modules still have migration exemptions.
+Automatic drop is decided once for the whole program. Importing even one
+exempt module, directly or indirectly, disables automatic drop in user code
+too. The compiler still checks the migrated modules in that program.
+[Migration list](../compiler_seen/src/typechecker/safety_mode.seen) ·
+[Safety-mode contract](../tests/misc_root_tests/seen_safety_mode_contract.sh)
 
-The design is in [docs/design/memory-safety-model.md](design/memory-safety-model.md)
-and [docs/design/safety-ergonomics.md](design/safety-ergonomics.md). This page
-describes what the 0.23.0 development compiler implements. Parts that are
-designed but not finished are marked **Planned** or **In progress**.
+The design documents describe the intended model and its inference rules.
+[Memory-safety design](design/memory-safety-model.md) ·
+[Ownership inference](design/safety-ergonomics.md)
 
 ## The four ways to hold a value
 
 | How you hold it | Written as | Who frees it | Aliases | Checked |
 |---|---|---|---|---|
-| Owned | `let`/`var`, a field or an element of type `T` | the owner, automatically | none: it moves | compile time |
-| Borrowed | a parameter (the default), `let x = place`, `ref x = place` | nobody: the owner outlives it | shared XOR exclusive, cannot be kept | compile time |
+| Owned | `let`/`var`, a field or an element of type `T` | the owner, automatically when drop is enabled | none: it moves | compile time |
+| Borrowed | a borrowing parameter, `let x = obj.field`, `ref x = place` | nobody: the owner outlives it | shared XOR exclusive, cannot be kept | compile time |
 | Linked | `Link<T>` | its owner | any number, copyable, storable | one generation compare per use |
 | Region-bound | anything created inside `region { }` | the region, all at once | unrestricted | compile time (escape only) |
 
@@ -60,8 +63,18 @@ If only some paths moved the value, a later use is
 `when` arms are all followed. Assigning a new value to a moved name makes it
 usable again.
 
-A value can leave a field or element only through an operation that leaves
-the container valid:
+A partial move transfers an owned field from a local owner, an owned
+parameter or an owned receiver. For example, passing `pair.left` to an
+`own` parameter leaves `pair.right` usable. Reading the moved field or
+passing `pair` as a whole is an error until the field is refilled.
+Automatic drop releases the remaining fields when enabled.
+[Partial-move examples](../tests/memory/test_partial_move_paths.seen) ·
+[Use after a field move](../tests/fixtures/safety-own/invalid/partial_move_whole_used.seen)
+
+A class with a user-written `drop()` must reach its destructor with its
+fields intact. The destructor can dismantle its own receiver. Elsewhere,
+use an operation that leaves a valid field or removes a collection element.
+[Destructor restriction](../tests/fixtures/safety-own/invalid/partial_move_user_destructor.seen)
 
 | Operation | Effect |
 |---|---|
@@ -70,16 +83,19 @@ the container valid:
 | `swap(a, b)` | exchanges two places |
 | `arr.pop()`, `arr.remove(i)` | move an element out of an array |
 
-`var x = obj.field` on an owned type is `E_OWNERSHIP_MOVE_FROM_PLACE`. Use
-`let x = obj.field` to borrow it, `ref x = obj.field` to change it in place,
-`.clone()` for a copy, or one of the operations above.
+For an owned field, `let x = obj.field` borrows it and `ref x = obj.field`
+borrows it exclusively. `var x = obj.field` takes the field when the path
+permits a partial move. If `obj` is borrowed, `var x` can instead borrow
+the field. Assigning an unrelated fresh owner to that binding is rejected.
+[Field bindings](../tests/fixtures/safety-own/happy/borrow_bindings.seen) ·
+[Invalid rebinding](../tests/fixtures/safety-own/invalid/var_borrow_new_owner.seen)
 
 When the compiler cannot work out the type of a binding, it reports
 `E_OWNERSHIP_TYPE_UNRESOLVED` and asks for a type annotation. It never guesses.
 
 ## Automatic drop
 
-An owner is dropped when its scope ends, when it is overwritten, and when the
+With automatic drop enabled, an owner is dropped when its scope ends, when it is overwritten, and when the
 value that contains it is dropped. Every way out of a scope runs the drops:
 falling through, `break`, `continue`, `return`, `?` and `throw`. `defer` and
 `errdefer` blocks run first. Locals drop in reverse order of declaration.
@@ -99,17 +115,17 @@ class Connection {
 ```
 
 `.free()` on an owner is an early drop. It moves the owner, so nothing is
-dropped twice. `.free()` on something that is not an owner (a borrowed
-parameter, a field path, a link) is `E_DROP_NOT_OWNER`.
+dropped twice. A legal partial move can also free an owned field early.
+In safe code, freeing a borrowed owner is `E_DROP_NOT_OWNER`. A link
+does not own its target.
 
 Drops are not run when the program stops on a panic (index out of bounds,
 stale link, allocation failure).
 
-**In progress:** automatic drop is implemented, but until the standard
-library migration is finished it is switched on only for programs whose
-modules have all been migrated. Other programs still compile and run with the
-old behaviour: values without an explicit `.free()` leak instead of being
-freed. This is safe, and it goes away before 0.23.0 ships.
+When a dependency disables automatic drop, scope exit alone does not
+release ordinary owners. Follow the resource's explicit cleanup contract in
+that build. The release gate checks for outstanding migration exemptions.
+[Migration release gate](../tests/misc_root_tests/seen_safety_migration_release_gate.sh)
 
 ## Parameters, receivers and results
 
@@ -185,10 +201,11 @@ build prints `W_CONVENTION_CHANGED`.
 
 A borrow is second-class: it can be passed down and bound to a local, but it
 cannot be stored in a field, element, global or collection, captured by a
-closure that outlives the call, or returned unless it points into the
-receiver or a parameter. So a borrow never outlives the owner it came from,
-and there is nothing to annotate. Storing one is `E_BORROW_ESCAPES`;
-returning a borrow of a local is `E_BORROW_RETURN_ROOT`.
+closure that outlives the call, or returned with the lifetime of a local
+owner. A returned borrow must have a surviving owner the compiler can
+identify, such as a borrowed parameter, the receiver or a tracked global.
+Storing a borrow can produce `E_BORROW_ESCAPES`. Returning a borrow of
+a local owner produces `E_BORROW_RETURN_ROOT`.
 
 While a borrow is live (until its last use), the rules are shared XOR
 exclusive:
@@ -276,15 +293,15 @@ fun main() r: Int {
 `Pool<T>` (`collections.pool`) is the usual owner for many linked objects:
 `add(item)` returns a link, `destroy(l)` frees the object, `remove(l)` hands it
 back to the caller, and `contains`, `links`, `length` and `dispose` do what
-their names say. All operations are O(1).
+their names say. Enumerating or disposing of the pool visits its live entries.
 
 Only linkable classes carry the 8-byte link header. Mark the class
 `@linkable`. **In progress:** the compiler also infers linkability for a class
 used as a link target, so the annotation can be left out; until that is
 finished in every context, write `@linkable`.
 
-**Planned:** `?.` on links, implicit `link()` where a `Link<T>` is expected,
-and closures that capture a link automatically.
+`Link<T>?` stores null as zero in the 64-bit link. `if let`, `?.` and
+`??` can test a nullable link. [Nullable link example](../tests/memory/test_link_nullable.seen)
 
 ## Regions
 
@@ -351,8 +368,9 @@ There is no separate `arena { }` block: `region { }` is the arena.
 Some operations cannot be checked. Outside an `unsafe { }` block or an
 `unsafe fun` they are `E_UNSAFE_REQUIRED`: dereferencing or doing arithmetic
 on raw pointers, taking an address, calling an `extern` or `unsafe` function,
-`transmute`, the raw memory intrinsics, and reading or writing a mutable
-global that is not synchronised.
+`transmute` and raw memory intrinsics. Ordinary mutable globals have a
+separate copy per thread. Replacing a shared mutable global requires
+`unsafe`. [Global storage rules](migration/unsafe-enforcement.md#mutable-globals-are-thread-local)
 
 Write `unsafe` once, where you bind a foreign function. A foreign function
 without pointers that cannot misbehave for any argument can be marked `@safe`
@@ -369,19 +387,20 @@ fun main() r: Int {
 ```
 
 A `@safe` declaration that takes or returns a raw pointer is
-`E_UNSAFE_SAFE_DECLARATION`. `unsafe` turns off no other rule. See
-[Unsafe enforcement](migration/unsafe-enforcement.md) and [FFI](ffi.md).
+`E_UNSAFE_SAFE_DECLARATION`. The reference check still tracks Seen
+references inside an `unsafe` block. For example, writing to a value while
+a reference returned by a foreign call is live can produce
+`E_BORROW_CONFLICT`. The caller is responsible for the lifetime, aliasing
+and ownership of raw addresses it passes across that boundary.
+[Foreign reference conflict](../tests/fixtures/safety-borrow/invalid/ref_result_binding_overlap.seen) ·
+[FFI](ffi.md)
 
 ## Closures and threads
 
-A closure passed to a function that only calls it during the call borrows
-what it uses: shared if it only reads, exclusive if it writes. These borrows
-take part in the reference check. A closure that is stored or returned cannot
-capture a borrow (`E_BORROW_ESCAPES`).
-
-**Planned:** closures that capture enclosing locals do not lower yet (see
-[Known Limitations](known-limitations.md)); the capture rules for escaping
-closures and tasks follow when they do.
+Ordinary closure literals that capture enclosing locals still have
+incomplete compiler support in this development version. For
+`parallel_for`, the compiler supports immutable `Share` captures held
+until the workers join. [Known limitations](known-limitations.md#language-and-code-generation)
 
 Values cross threads only when the compiler proves it is safe. `Send` permits
 ownership transfer to another task; `Share` permits concurrent read-only
@@ -499,14 +518,14 @@ fun allocateResources() r: Result<Handle, String> {
 |---|---|
 | `E_OWNERSHIP_USE_AFTER_MOVE` | a moved value is used |
 | `E_OWNERSHIP_POSSIBLY_MOVED` | a value moved on some paths is used |
-| `E_OWNERSHIP_MOVE_FROM_PLACE` | an owned value is moved out of a field or element |
+| `E_OWNERSHIP_MOVE_FROM_PLACE` | an attempted field or element move lacks ownership or would leave an invalid container |
 | `E_OWNERSHIP_TYPE_UNRESOLVED` | the type of a binding is unknown; add an annotation |
 | `E_DROP_NOT_OWNER` | `.free()` on something that is not an owner |
 | `E_BORROW_CONFLICT` | a value is changed, moved or freed while borrowed, or read while exclusively borrowed |
 | `E_BORROW_EXCLUSIVE_OVERLAP` | two `ref` arguments of one call overlap |
 | `E_BORROW_IMMUTABLE` | a write through a shared borrow |
 | `E_BORROW_ESCAPES` | a borrow is stored, captured or returned |
-| `E_BORROW_RETURN_ROOT` | a returned borrow does not point into the receiver or a parameter |
+| `E_BORROW_RETURN_ROOT` | a returned borrow lacks a surviving owner the compiler can identify |
 | `E_BORROW_MIXED_INIT` | the branches of an `if`/`when` initializer disagree on borrow versus owner |
 | `E_LINK_TARGET` | the target of a `Link` cannot be linked |
 | `E_LINK_SEND` | a link or linkable object crosses threads |
