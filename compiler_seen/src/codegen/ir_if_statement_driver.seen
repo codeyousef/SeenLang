@@ -396,7 +396,23 @@ fun bindNarrowedPathsState(ctx: CodegenLoweringContext, output: StringBuilder,
                     }
                     c = c - 1
                 }
-                let boxReg = lowerExpression(ctx, narrowPathExprImpl(path))
+                // A deeper place can project through a nullable prefix proven
+                // on this same edge. Read the nearest earlier prefix's payload.
+                var place = path
+                var prefixLength = 0
+                var earlier = 0
+                while earlier < i {
+                    let prefix = names[earlier]
+                    if prefix.length() > prefixLength and path.startsWith(prefix + ".") and
+                        findActiveVariableIndexImpl(varNames,
+                            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+                            narrowReceiverNameImpl(prefix)) >= 0 {
+                        prefixLength = prefix.length()
+                        place = narrowReceiverNameImpl(prefix) + path.substring(prefixLength, path.length())
+                    }
+                    earlier = earlier + 1
+                }
+                let boxReg = lowerExpression(ctx, narrowPathExprImpl(place))
                 let valueReg = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + valueReg +
                     " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")

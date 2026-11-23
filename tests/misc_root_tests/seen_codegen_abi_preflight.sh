@@ -1571,7 +1571,7 @@ rm -f "$TMP_DIR/compiler_seen/src/codegen/ir_binary_short_circuit.seen"
 
 write_owner_modules
 cat > "$TMP_DIR/compiler_seen/src/codegen/ir_binary_short_circuit_driver.seen" <<'SEEN'
-fun generateShortCircuitAndState(ctx: CodegenLoweringContext,
+fun generateShortCircuitState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode) r: String {
 
     let labels = allocateShortCircuitBinaryLabelsImpl(getFeatureRegBoxImpl())

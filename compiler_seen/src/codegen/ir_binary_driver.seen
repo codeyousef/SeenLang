@@ -8,7 +8,7 @@ import codegen.ir_binary_fold_plan.{planBinaryOperandLiteralFactsImpl, isBinaryI
 import codegen.ir_binary_membership.{inferDeclaredMembershipElementTypeImpl, shouldInferMembershipArrayLiteralElementImpl, membershipPendingArrayLiteralTypeImpl, membershipNeedleWarningImpl, membershipUnsupportedSetWarningImpl, emitPreparedMembershipContainsImpl}
 import codegen.ir_binary_operand_driver.{lowerBinaryOperandState, generateFlattenedStringConcatState}
 import codegen.ir_binary_plan.{shouldTryPointerArithmeticBinaryImpl, shouldTrySimdBinaryGateImpl, shouldUseIntPeepholeGateImpl, shouldUseFloatPeepholeGateImpl, shortCircuitBinaryActionImpl}
-import codegen.ir_binary_short_circuit_driver.{generateShortCircuitAndState, generateShortCircuitOrState}
+import codegen.ir_binary_short_circuit_driver.{generateShortCircuitState}
 import codegen.ir_binary_tail_driver.{emitPreparedBinaryTailState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
@@ -113,6 +113,11 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
     varRegs: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: BinaryDriverResult {
 
+    let shortCircuit = shortCircuitBinaryActionImpl(expr.operator)
+    if shortCircuit != 0 and expr.callee.startsWith("rhs") {
+        return BinaryDriverResult.new(generateShortCircuitState(ctx, output, expr,
+            shortCircuit == 1, varNames, varRegs, varTypes), boundsCheckLabelCount, 0, 0)
+    }
     let leftExpr = expr.operands[0]
     let rightExpr = expr.operands[1]
     let leftType = inferLoweredExpressionType(ctx, leftExpr)
@@ -403,16 +408,10 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
         }
     }
 
-    let shortCircuitAction = shortCircuitBinaryActionImpl(expr.operator)
-    if shortCircuitAction == 1 {
-        return BinaryDriverResult.new(generateShortCircuitAndState(ctx,
-            output, expr), boundsCheckLabelCount, constantsDelta,
-            branchesDelta)
-    }
-    if shortCircuitAction == 2 {
-        return BinaryDriverResult.new(generateShortCircuitOrState(ctx,
-            output, expr), boundsCheckLabelCount, constantsDelta,
-            branchesDelta)
+    if shortCircuit != 0 {
+        return BinaryDriverResult.new(generateShortCircuitState(ctx, output, expr,
+            shortCircuit == 1, varNames, varRegs, varTypes), boundsCheckLabelCount,
+            constantsDelta, branchesDelta)
     }
 
     let leftReg = lowerBinaryOperandState(ctx, output, leftExpr, varNames,

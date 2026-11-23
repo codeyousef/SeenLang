@@ -3626,6 +3626,7 @@ def short_circuit_label_namespace_findings(root: Path) -> list[Finding]:
     if driver_path.exists():
         text = "\n".join(source_lines(driver_path))
         for function_name in (
+            "generateShortCircuitState",
             "generateShortCircuitAndState",
             "generateShortCircuitOrState",
         ):

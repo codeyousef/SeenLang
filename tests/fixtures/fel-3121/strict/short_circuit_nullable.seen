@@ -1,0 +1,57 @@
+class GuardCell { var value: Int }
+class GuardHolder { var cell: GuardCell? }
+class GuardBranch { var holder: GuardHolder? }
+class CountHolder { var count: Int? }
+var visits: Int = 0
+
+fun observe(value: Int) r: Bool {
+    visits = visits + 1
+    return value != 0
+}
+
+fun presentAndNonzero(x: GuardCell?) r: Bool {
+    return x != null and observe(x.value)
+}
+
+fun absentOrNonzero(x: GuardCell?) r: Bool {
+    return null == x or observe(x.value)
+}
+
+fun fieldIsNonzero(holder: GuardHolder) r: Bool {
+    return holder.cell != null and (holder.cell.value != 0 and holder.cell.isSome())
+}
+
+fun runIndependent(test: (Int) -> Bool) r: Bool { return test(1) }
+
+fun unrelatedCallback(holder: GuardHolder) r: Bool {
+    return holder.cell != null and runIndependent(|n| n != 0) and holder.cell.value != 0
+}
+
+fun nestedIsNonzero(branch: GuardBranch) r: Bool {
+    return branch.holder != null and branch.holder.cell != null and branch.holder.cell.value != 0
+}
+
+fun stillPresent(holder: CountHolder) r: Bool {
+    return holder.count != null and null != holder.count
+}
+
+fun main() r: Int {
+    if presentAndNonzero(null) { return 1 }
+    if not absentOrNonzero(null) { return 2 }
+    if visits != 0 { return 3 }
+    if not presentAndNonzero(GuardCell{value: 7}) or not absentOrNonzero(GuardCell{value: 7}) { return 4 }
+    if visits != 2 { return 5 }
+    if presentAndNonzero(GuardCell{value: 0}) { return 6 }
+    if fieldIsNonzero(GuardHolder{cell: null}) or
+        not fieldIsNonzero(GuardHolder{cell: GuardCell{value: 7}}) { return 7 }
+    let filled = GuardHolder{cell: GuardCell{value: 7}}
+    var i = 0
+    while filled.cell != null and filled.cell.value == 7 and i < 10000 { i = i + 1 }
+    if i != 10000 { return 8 }
+    if not stillPresent(CountHolder{count: 0}) or stillPresent(CountHolder{count: null}) { return 9 }
+    if nestedIsNonzero(GuardBranch{holder: GuardHolder{cell: null}}) or
+        not nestedIsNonzero(GuardBranch{holder: GuardHolder{cell: GuardCell{value: 7}}}) { return 10 }
+    if not unrelatedCallback(GuardHolder{cell: GuardCell{value: 7}}) { return 11 }
+    println("PASS: nullable short-circuit operands")
+    return 0
+}

@@ -1,0 +1,40 @@
+class GuardCell { var score: Int }
+class GuardHolder { var cell: GuardCell? }
+
+fun clearGuardedSlot(ref holder: GuardHolder) r: Bool {
+    holder.cell = null
+    return true
+}
+
+fun wrongAnd(x: GuardCell?) r: Bool {
+    return x == null and x.score != 0 // BAD: the RHS runs when x is null
+}
+fun wrongOr(x: GuardCell?) r: Bool {
+    return x != null or x.score != 0 // BAD: the RHS runs when x is null
+}
+fun afterReset(holder: GuardHolder) r: Bool {
+    return holder.cell != null and clearGuardedSlot(holder) and holder.cell.score != 0 // BAD: the call can replace cell
+}
+fun afterExpression(x: GuardCell?) r: Bool {
+    let present = x != null and x.score != 0
+    return x.score != 0 // BAD: both paths have rejoined
+}
+fun runCheck(test: (Int) -> Bool) r: Bool { return test(0) }
+fun deferredUse(x: GuardCell?) r: Bool {
+    return x != null and runCheck(|ignored| x.score != 0) // BAD: a closure has its own entry
+}
+fun inlineMutation(holder: GuardHolder) r: Bool {
+    return holder.cell != null and runCheck(|n| clearGuardedSlot(holder)) and holder.cell.score != 0 // BAD: callback ran
+}
+fun blockMutation(holder: GuardHolder) r: Bool {
+    return holder.cell != null and runCheck(|n| { holder.cell = null; true }) and holder.cell.score != 0 // BAD: block callback ran
+}
+fun storedMutation(holder: GuardHolder) r: Bool {
+    let action: (Int) -> Bool = |n| clearGuardedSlot(holder)
+    return holder.cell != null and action(0) and holder.cell.score != 0 // BAD: stored callback ran directly
+}
+fun forwardedMutation(holder: GuardHolder) r: Bool {
+    let action: (Int) -> Bool = |n| clearGuardedSlot(holder)
+    return holder.cell != null and runCheck(action) and holder.cell.score != 0 // BAD: stored callback was forwarded
+}
+fun main() r: Int { return 0 }

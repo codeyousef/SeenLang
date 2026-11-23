@@ -1,4 +1,5 @@
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl}
+import typechecker.ownership_rules.{nullableGuardCallables, nullableGuardDeclare}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, g_moduleFunctionBindingRegistry}
 import typechecker.type_ref.{parseTypeRef}
@@ -11,7 +12,7 @@ import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropBeginFunctionB
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_codegen_global_state.{getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl}
-import codegen.ir_stmt_var_collect_driver.{reserveInlineOwnedExprTempsState}
+import codegen.ir_stmt_var_collect_driver.{reserveInlineOwnedExprTempsState, reserveShortCircuitNarrowingState, narrowScanTypeOfState}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCoverageFunction}
@@ -239,6 +240,22 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
     // The value has its own AST owner outside the registered block, whose
     // trailing statement now retains only its source position.
+    let callables = nullableGuardCallables(nestedState.varNames, nestedState.varTypes,
+        getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames))
+    if closureHasBlock(expr) {
+        // Register only the closure block's own declarations in its tail scope.
+        let body = getClosureBlock(expr)
+        var i = 0
+        while i < body.statements.length() {
+            let declaration = body.statements[i]
+            if declaration.kind == "Let" or declaration.kind == "Var" {
+                nullableGuardDeclare(callables, declaration.variableName, narrowScanTypeOfState(
+                    declaration.variableName, nestedState.varNames, nestedState.varTypes))
+            }
+            i = i + 1
+        }
+    }
+    reserveShortCircuitNarrowingState(expr.operands[0], nestedState.varNames, nestedState.varTypes, callables)
     reserveInlineOwnedExprTempsState(expr.operands[0], nestedState.varNames,
         nestedState.varTypes, nestedState.stringConstants)
     emitClosureOwnershipEntryState(entryOutput)

@@ -3,6 +3,8 @@
 // this leaf so every lowering module can reach it without a new import edge.
 
 import parser.real_parser.{parserGlobalType, parserGlobalLiteral}
+import typechecker.ownership_rules.{nullableGuardNames, nullableGuardPath, nullableGuardNullLiteral}
+
 import parser.real_parser.{ParserExpressionNode, BlockNode, StatementNode}
 import str.string.{StringBuilder}
 
@@ -122,12 +124,7 @@ fun paramSeenTypeImpl(funcName: String, index: Int) r: String {
 }
 
 fun narrowIsNullLiteralImpl(expr: ParserExpressionNode) r: Bool {
-    if expr.kind == "Literal" and expr.literalValue == "null" { return true }
-    if expr.kind == "VarExpr" or expr.kind == "Variable" {
-        if expr.variableName == "null" { return true }
-        if expr.variableName == "" and expr.literalValue == "null" { return true }
-    }
-    return false
+    return nullableGuardNullLiteral(expr)
 }
 
 fun narrowSimpleNameImpl(expr: ParserExpressionNode) r: String {
@@ -138,22 +135,7 @@ fun narrowSimpleNameImpl(expr: ParserExpressionNode) r: String {
 
 // `x`, `this.f` or `a.b.c` for a local or a field path, else "".
 fun narrowPathOfImpl(expr: ParserExpressionNode) r: String {
-    if expr.kind == "VarExpr" or expr.kind == "Variable" {
-        var name = expr.variableName
-        if name == "" { name = expr.literalValue }
-        if name == "null" { return "" }
-        return name
-    }
-    if expr.kind == "MemberAccess" and expr.variableName != "" {
-        if expr.literalValue != "" {
-            return expr.literalValue + "." + expr.variableName
-        }
-        if expr.operands.length() > 0 {
-            let inner = narrowPathOfImpl(expr.operands[0])
-            if inner != "" { return inner + "." + expr.variableName }
-        }
-    }
-    return ""
+    return nullableGuardPath(expr)
 }
 
 fun narrowRootOfImpl(path: String) r: String {
@@ -207,56 +189,14 @@ fun narrowPathExprImpl(path: String) r: ParserExpressionNode {
     return current
 }
 
-// Collect `x OP null` (or `null OP x`) tests joined by `joiner`. With
-// operator "!=" and joiner "and" the result holds in the true branch; with
-// "==" and "or" it holds in the false branch. Other conjuncts are ignored
-// only for the `and` form, where they cannot weaken the guarantee.
-fun narrowCollectImpl(expr: ParserExpressionNode, op: String, joiner: String,
-    names: Array<String>) r: Bool {
-
-    if expr.kind == "Binary" and expr.operator == joiner and
-        expr.operands.length() == 2 {
-        let leftOk = narrowCollectImpl(expr.operands[0], op, joiner, names)
-        let rightOk = narrowCollectImpl(expr.operands[1], op, joiner, names)
-        if joiner == "and" { return true }
-        return leftOk and rightOk
-    }
-    if expr.kind == "Binary" and expr.operator == op and
-        expr.operands.length() == 2 {
-        var name = ""
-        if narrowIsNullLiteralImpl(expr.operands[1]) {
-            name = narrowSimpleNameImpl(expr.operands[0])
-        } else if narrowIsNullLiteralImpl(expr.operands[0]) {
-            name = narrowSimpleNameImpl(expr.operands[1])
-        }
-        if name != "" {
-            var seen = false
-            var i = 0
-            while i < names.length() {
-                if names[i] == name { seen = true }
-                i = i + 1
-            }
-            if not seen { names.push(name) }
-            return true
-        }
-    }
-    return joiner == "and"
-}
-
-// Names known non-null when `cond` is true.
+// Lowering asks for candidate names. Only slots the lexical pre-scan
+// actually reserved at this site can bind.
 fun narrowNamesWhenTrueImpl(cond: ParserExpressionNode) r: Array<String> {
-    let names = Array<String>()
-    let _ = narrowCollectImpl(cond, "!=", "and", names)
-    return names
+    return nullableGuardNames(cond, true, Array<String>())
 }
 
-// Names known non-null when `cond` is false.
 fun narrowNamesWhenFalseImpl(cond: ParserExpressionNode) r: Array<String> {
-    let names = Array<String>()
-    if not narrowCollectImpl(cond, "==", "or", names) {
-        return Array<String>()
-    }
-    return names
+    return nullableGuardNames(cond, false, Array<String>())
 }
 
 // Functions declared `r: Never` (registered with their declarations).
@@ -444,13 +384,18 @@ fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
             keepFirstOperand = true
         }
     }
+    // A repeated null test reads the Option tag, even for Some(0).
+    let nullComparison = expr.kind == "Binary" and
+        (expr.operator == "==" or expr.operator == "!=") and
+        expr.operands.length() == 2 and (narrowIsNullLiteralImpl(expr.operands[0]) or
+            narrowIsNullLiteralImpl(expr.operands[1]))
     // `x.f = v` writes the place itself.
     if expr.kind == "MemberAssignment" { keepFirstOperand = true }
     var i = 0
     while i < expr.operands.length() {
         let operand = expr.operands[i]
         if narrowPathOfImpl(operand) == name {
-            if not (i == 0 and keepFirstOperand) {
+            if not nullComparison and not (i == 0 and keepFirstOperand) {
                 narrowPathNodeToSlotImpl(operand, newName)
             }
         } else {
