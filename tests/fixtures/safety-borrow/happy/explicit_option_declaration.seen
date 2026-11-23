@@ -1,5 +1,14 @@
 // EXPECT-OUTPUT: explicit wrapper=42 nullable=7
 // An ordinary declared class with this name must retain its own methods.
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun usedBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+var optionChildDrops: Int = 0
+
+class OptionChild {
+    value: Int
+    fun drop() r: Void { optionChildDrops = optionChildDrops + 1 }
+}
+
 class Option<T> {
     value: T
     fun inspectValue() r: T { return this.value }
@@ -14,12 +23,21 @@ fun inspectNullable(value: Int?) r: Int {
     return 0
 }
 
-fun main() r: Int {
+fun exerciseDeclaredOption() r: Void {
     let wrapper = Option<Int>{value: 42}
     let result = inspectDeclared(wrapper)
     if result != 42 { abort("explicit wrapper resolved as payload") }
+    let owned = Option<OptionChild>{value: OptionChild{value: 17}}
+    if owned.value.value != 17 { abort("nominal Option lost its owned field") }
     let nullable = inspectNullable(7)
     if nullable != 7 { abort("nullable sugar lost payload behavior") }
+}
+
+fun main() r: Int {
+    let baseline = usedBytes()
+    exerciseDeclaredOption()
+    if optionChildDrops != 1 { abort("nominal Option must drop its owned field once") }
+    if usedBytes() != baseline { abort("nominal Option or raw nullable leaked memory") }
     println("explicit wrapper=42 nullable=7")
     return 0
 }

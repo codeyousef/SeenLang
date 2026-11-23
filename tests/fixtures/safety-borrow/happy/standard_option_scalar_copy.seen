@@ -1,10 +1,12 @@
 // EXPECT-OUTPUT: PASS: standard Option scalar copies keep independent wrappers
 import core.option.{Option, Some, None}
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun usedBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
 fun duplicate(code: Option<Int64>) r: Option<Int64> {
     if code.isSome() { return Some<Int64>(code.unwrap()) }
     return None<Int64>()
 }
-fun main() r: Int {
+fun exerciseStandardOption() r: Void {
     let original = Some<Int64>(42 as Int64)
     let copied = duplicate(original)
     if copied.unwrap() != (42 as Int64) { abort("scalar payload copy changed") }
@@ -13,6 +15,11 @@ fun main() r: Int {
     let empty = None<Int64>()
     let emptyCopy = duplicate(empty)
     if not emptyCopy.isNone() or not empty.isNone() { abort("empty wrapper copy changed") }
+}
+fun main() r: Int {
+    let baseline = usedBytes()
+    exerciseStandardOption()
+    if usedBytes() != baseline { abort("standard Option wrappers leaked memory") }
     println("PASS: standard Option scalar copies keep independent wrappers")
     return 0
 }
