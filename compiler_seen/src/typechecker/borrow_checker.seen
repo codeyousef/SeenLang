@@ -3715,7 +3715,7 @@ fun bcCheckEscape(bc: BorrowCheck, value: ParserExpressionNode,
     home: String, help: String) r: Void {
 
     if value.kind == "Closure" {
-        bcCheckEscapingClosure(bc, value, home)
+        bcCheckEscapingClosure(bc, value, home, bc.expectedFunctionType)
         return
     }
     let source = bcBorrowSource(bc, value)
@@ -3749,48 +3749,32 @@ fun bcEscapeHelp(bc: BorrowCheck, value: ParserExpressionNode) r: String {
         "instead"
 }
 
-// Rule B2 for closures that outlive the call: they may capture only owned
-// or Copy values.
+// The current closure environment stores the address of each captured local
+// in the enclosing stack frame, even for an owner or a Copy value. Only a
+// direct borrowing Seen call may use that environment.
 fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
-    home: String) r: Void {
+    home: String, expectedType: String) r: Void {
 
     let names = Array<String>()
+    defer { names.free() }
     bcClosureCaptures(bc, closure, names)
-    bcCheckClosureBody(bc, closure, names, bc.expectedFunctionType, false)
+    bcCheckClosureBody(bc, closure, names, expectedType, false)
     var i = 0
     while i < names.length() {
-        var isParameter = false
-        var p = 0
-        while p < closure.arguments.length() {
-            if closure.arguments[p].literalValue == names[i] {
-                isParameter = true
-            }
-            p = p + 1
-        }
-        var binding = bcLookup(bc, names[i])
-        if binding < 0 and bc.hasReceiver and
-            bc.registry.hasVisibleInstanceField(bc.ownerCanonical,
-                names[i]) {
-
-            // An implicit field access captures the receiver.
-            binding = bcLookup(bc, "this")
-        }
-        if not isParameter and binding >= 0 and
-            (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) and
-            not bcFlagSet(bc.bFlags[binding], bcFlagRegion()) {
-
-            let message = "closure that is " + home + " captures borrow " +
-                bcQuote(names[i]) + ": a borrow must not outlive the " +
-                "block that created it" +
-                bcNote(bcBindingDescription(bc, binding)) +
-                bcNote("capture, " + bcPosition(bc.currentLine,
-                    bc.currentColumn)) +
-                bcHelp("capture an owned value (`" + names[i] +
-                    ".clone()` bound to a local first) or a `Link<T>`; " +
-                    "only a closure passed directly to a `borrow` " +
-                    "parameter may capture borrows")
+        // Capture discovery already excludes closure parameters and locals
+        // and adds the receiver for an implicit instance field.
+        let binding = bcLookup(bc, names[i])
+        if binding >= 0 {
+            let message = "closure that is " + home + " borrows the storage of " +
+                bcQuote(names[i]) + " in the enclosing frame" +
+                bcNote("binding, " + bcPosition(bc.bLines[binding], bc.bColumns[binding]) +
+                    ": " + bc.bWhat[binding]) +
+                bcNote("capture, " + bcPosition(bc.currentLine, bc.currentColumn)) +
+                bcHelp("pass this closure directly to a borrowing Seen callback parameter, " +
+                    "or use a function that needs no enclosing local")
             bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine,
                 bc.currentColumn)
+            return
         }
         i = i + 1
     }
@@ -5109,7 +5093,7 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
             bcEvalInlineClosure(bc, argument, serial, calleeDisplay, bc.expectedFunctionType)
         } else {
             bcCheckEscapingClosure(bc, argument, "passed to a parameter " +
-                "that keeps it (" + calleeDisplay + ")")
+                "that keeps it (" + calleeDisplay + ")", bc.expectedFunctionType)
             bcConsumeAllUses(bc, argument)
         }
         return
@@ -7143,13 +7127,29 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             }
             h = h + 1
         }
+        // A C function pointer cannot represent the tagged Seen environment,
+        // even when the extern's callback parameter is explicitly borrowed.
+        var foreign = false
+        if callee.canonical != "" {
+            let declaration = bc.registry.findCanonical(callee.canonical)
+            if declaration >= 0 {
+                let detail = bc.registry.declarationDetails[declaration]
+                foreign = detail == "#extern" or detail == "#safe_extern"
+            }
+        }
         i = 0
         while i < expression.arguments.length() {
             if expression.arguments[i].kind == "Closure" and
                 callee.conventionAt(i) == "borrow" {
 
-                bcEvalInlineClosure(bc, expression.arguments[i], serial,
-                    callee.display, callee.parameterTypeAt(i))
+                if foreign {
+                    bcCheckEscapingClosure(bc, expression.arguments[i],
+                        "passed to extern " + bcQuote(callee.display), callee.parameterTypeAt(i))
+                    bcConsumeAllUses(bc, expression.arguments[i])
+                } else {
+                    bcEvalInlineClosure(bc, expression.arguments[i], serial,
+                        callee.display, callee.parameterTypeAt(i))
+                }
             }
             i = i + 1
         }
@@ -7573,7 +7573,7 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
     if kind == "Closure" {
         // A closure that is not passed directly to a `borrow` parameter
         // outlives the expression that creates it.
-        bcCheckEscapingClosure(bc, expression, "stored or returned")
+        bcCheckEscapingClosure(bc, expression, "stored or returned", bc.expectedFunctionType)
         bcConsumeAllUses(bc, expression)
         return
     }
@@ -7770,7 +7770,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     }
     // Owned or Copy result: a borrow may not leave as if it were owned.
     if value.kind == "Closure" {
-        bcCheckEscapingClosure(bc, value, "returned")
+        bcCheckEscapingClosure(bc, value, "returned", bc.expectedFunctionType)
         bcConsumeAllUses(bc, value)
         return
     }
@@ -8125,7 +8125,7 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     let exclusives = Array<Int>()
 
     if initializer.kind == "Closure" {
-        bcCheckEscapingClosure(bc, initializer, "bound to " + bcQuote(name))
+        bcCheckEscapingClosure(bc, initializer, "bound to " + bcQuote(name), bc.expectedFunctionType)
         bcConsumeAllUses(bc, initializer)
         if name != "_" and name != "" {
             bcDeclare(bc, name, 4, isVar, typeName, -1, flags, what)
