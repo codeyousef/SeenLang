@@ -1,0 +1,23 @@
+// A native factory owns its Result payload even when a same-named source
+// class exposes an ordinary method with a borrowed result.
+class Payload { var value: Int }
+class Result {
+    var payload: Payload
+
+    fun intoOk(borrow this) r: borrow Payload { return this.payload }
+}
+
+fun main() r: Int {
+    let custom = Result{payload: Payload{value: 31}}
+    let borrowed = custom.intoOk()
+    let created = HashMap<Int,Int>.tryWithCapacity(16)
+    if created.isErr() { abort("native factory failed") }
+    let map = created.intoOk()
+    map.insert(1, 11)
+    if borrowed.value + map.getUnchecked(1) != 42 {
+        abort("wrong Result declaration selected")
+    }
+    map.free()
+    println("PASS: native and nominal Result ownership")
+    return 0
+}

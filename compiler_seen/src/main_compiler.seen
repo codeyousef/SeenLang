@@ -48,7 +48,7 @@ import env.env.{args, getOrDefault, set, removeEnv, has}
 import codegen.llvm_ir_gen.{LLVMIRGenerator, newLLVMIRGenerator, overrideTargetTriple}
 import parser.real_parser.{ProgramNode, ItemNode, ImportSymbolNode, ClassNode, FunctionNode, ParamNode, TypeNode, AnnotationNode, StatementNode, ParserExpressionNode, BlockNode, EnumNode, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{closureHasBlock, getClosureBlock}
-import lexer.language_pack.{resolveLanguagesRoot, isLanguagePackCode}
+import lexer.language_pack.{resolveLanguagesRoot, isLanguagePackCode, __CurrentExecutablePath}
 ///
 Frozen bootstrap compilers only discover imports directly reachable from this
 entry module. Keep these bridge imports here until every supported bootstrap
@@ -235,7 +235,7 @@ import typechecker.convention_inference.{solveConventions,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
-import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
+import typechecker.local_types.{localModuleNeedsNativeMapAllocation, LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
 import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
@@ -5774,7 +5774,10 @@ fun collectPackageInterfaceModules(manifestPath: String,
         declaredIndex = declaredIndex + 1
     }
 
-    let discoveredModules = collectModulePaths(entryPath, true, language)
+    let nativeAllocationUsers = Array<String>()
+    defer { nativeAllocationUsers.free() }
+    let discoveredModules = collectModulePaths(entryPath, true, language, nativeAllocationUsers)
+    if discoveredModules.length() == 0 { return Array<String>() }
     var discoveredIndex = 0
     while discoveredIndex < discoveredModules.length() {
         let moduleReal = resolveRealInputPath(
@@ -7239,8 +7242,9 @@ fun resolveAstImportItemPath(importItem: ItemNode, sourceDir: String) r: String 
     return resolveImportPath(importItem.importPath, sourceDir)
 }
 
-fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String) r: Void {
-    discoverImportsFromSourceText(paths, processedPaths, inputFile, currentPath, isBootstrap, language)
+fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String,
+    nativeAllocationCandidates: Array<String>) r: Void {
+    discoverImportsFromSourceText(paths, processedPaths, inputFile, currentPath, isBootstrap, language, nativeAllocationCandidates)
     return
 }
 
@@ -7254,12 +7258,12 @@ fun discoverImportsFromModule(paths: Array<String>, processedPaths: Array<String
 ///
 fun discoverModuleClosureStep(paths: Array<String>,
     processedPaths: Array<String>, inputFile: String, currentPath: String,
-    isBootstrap: Bool, language: String) r: Int {
+    isBootstrap: Bool, language: String, nativeAllocationCandidates: Array<String>) r: Int {
 
     appendManifestCompanionModulesForPath(paths, processedPaths,
         currentPath)
     discoverImportsFromModule(paths, processedPaths, inputFile, currentPath,
-        isBootstrap, language)
+        isBootstrap, language, nativeAllocationCandidates)
     return paths.length()
 }
 
@@ -7698,7 +7702,8 @@ fun appendCompilerImportScanGraphEdge(modulePaths: Array<String>,
 }
 
 fun appendSourceTextImportEdges(modulePaths: Array<String>,
-    graph: CompilerImportScanGraph, sourceIdx: Int, modulePath: String) r: Void {
+    graph: CompilerImportScanGraph, sourceIdx: Int, modulePath: String,
+    nativeAllocationUsers: Array<String>) r: Void {
 
     let rawContent = readText(modulePath)
     if rawContent == "" {
@@ -7706,6 +7711,10 @@ fun appendSourceTextImportEdges(modulePaths: Array<String>,
     }
     let content = stripTripleSlashBlockBodiesForRawScan(rawContent)
     let sourceDir = getSourceDir(modulePath)
+    if modulePathIndex(nativeAllocationUsers, modulePath) >= 0 {
+        appendCompilerImportScanGraphEdge(modulePaths, graph, sourceIdx,
+            resolveStdlibRootImportPath(["memory", "allocation"]))
+    }
     var lineStart = 0
     var pos = 0
     while pos <= content.length() {
@@ -7735,7 +7744,8 @@ fun appendSourceTextImportEdges(modulePaths: Array<String>,
     return
 }
 
-fun buildCompilerImportScanGraph(modulePaths: Array<String>, language: String)
+fun buildCompilerImportScanGraph(modulePaths: Array<String>, language: String,
+    nativeAllocationUsers: Array<String>)
     r: CompilerImportScanGraph {
 
     // Module discovery already uses the canonical lightweight source scanner.
@@ -7747,7 +7757,7 @@ fun buildCompilerImportScanGraph(modulePaths: Array<String>, language: String)
     while depIdx < modulePaths.length() {
         let depPath = modulePaths[depIdx]
         compilerImportScanGraphBeginModule(graph, depIdx)
-        appendSourceTextImportEdges(modulePaths, graph, depIdx, depPath)
+        appendSourceTextImportEdges(modulePaths, graph, depIdx, depPath, nativeAllocationUsers)
         depIdx = depIdx + 1
     }
     return graph
@@ -9592,10 +9602,20 @@ fun storeGeneratedTestObjectSetCache(inputFile: String, modulePaths: Array<Strin
     return
 }
 
-fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String) r: Void {
+fun discoverImportsFromSourceText(paths: Array<String>, processedPaths: Array<String>, inputFile: String, currentPath: String, isBootstrap: Bool, language: String,
+    nativeAllocationCandidates: Array<String>) r: Void {
     let rawContent = readText(currentPath)
     if rawContent == "" {
         return
+    }
+    // Only a typed call can add an implicit edge. Reuse the source already
+    // read for import discovery to rule out modules with no candidate name.
+    if not isBootstrap and (rawContent.contains("tryWithCapacity") or rawContent.contains("tryInsert") or
+        rawContent.contains("tryReserve") or rawContent.contains("tryPut") or
+        rawContent.contains("tryResize") or rawContent.contains("tryEnsureCapacityFor")) and
+        modulePathIndex(paths, currentPath) >= 0 and modulePathIndex(nativeAllocationCandidates, currentPath) < 0 and
+        not isPrebuiltPackageModulePathForInput(inputFile, currentPath) {
+        nativeAllocationCandidates.push(currentPath)
     }
     let content = stripTripleSlashBlockBodiesForRawScan(rawContent)
     let sourceDir = getSourceDir(currentPath)
@@ -10192,6 +10212,121 @@ fun orderIntValuesByResolution(values: Array<Int>,
     return ordered
 }
 
+// Graph discovery precedes semantic validation. Keep its temporary parser,
+// ownership tables and declaration-indexed nullability signatures inside a
+// worker. Each worker sees the complete immutable path list and visits at
+// most four full module ASTs.
+fun nativeMapAllocationBatch(paths: Array<String>, candidates: Array<String>,
+    start: Int, end: Int, inputFile: String, language: String) r: Int {
+    let registry = SemanticDeclarationRegistry.new()
+    registerLexicalSemanticAggregateDomains(inputFile, paths, registry)
+    var i = 0
+    while i < paths.length() {
+        let declaration = parseModuleDeclarations(paths[i], language)
+        if not declaration.success { printFrontendDiagnostics(declaration); return 1 }
+        let collected = collectResolvedLexicalSemanticModule(declaration, paths[i], registry)
+        if not collected.success { printLexicalSemanticDiagnostics(collected); return 1 }
+        i += 1
+    }
+    // Status 64..79 carries four yes/no answers. Parser failures, signals
+    // and process-launch errors are outside that interval.
+    var status = 64
+    var weight = 1
+    i = start
+    while i < end {
+        let path = candidates[i]
+        let frontend = parseModule(path, language)
+        if not frontend.success { printFrontendDiagnostics(frontend); return 1 }
+        if localModuleNeedsNativeMapAllocation(frontend.program,
+            lexicalSemanticModuleIdentity(path), path, registry) { status += weight }
+        weight = weight * 2
+        i += 1
+    }
+    return status
+}
+
+// The portable exact-request bridge passes a private file to the same
+// compiler executable. NUL separates fields because it cannot occur in a
+// filesystem path. The worker only reads source and returns the small mask.
+fun nativeMapAllocationRequest(requestPath: String) r: Int {
+    let request = readText(requestPath)
+    let separator = String.fromCharCode(0)
+    let parts = request.split(separator)
+    if parts.length() < 9 or parts[0] != "seen.native-map-allocation.v1" { return 1 }
+    let count = parts[6].toInt()
+    if count < 1 or count > 4 or parts.length() <= 7 + count { return 1 }
+    let inputFile = parts[1]
+    let language = parts[2]
+    g_packageFrozenCli = parts[3].toInt()
+    g_packageLockedCli = parts[4].toInt()
+    g_packageOfflineCli = parts[5].toInt()
+    let candidates = Array<String>()
+    var i = 7
+    while i < 7 + count { candidates.push(parts[i]); i += 1 }
+    let paths = Array<String>()
+    while i < parts.length() { paths.push(parts[i]); i += 1 }
+    return nativeMapAllocationBatch(paths, candidates, 0, count, inputFile, language)
+}
+
+fun runNativeMapAllocationBatch(paths: Array<String>, candidates: Array<String>,
+    start: Int, end: Int, inputFile: String, language: String) r: Int {
+    if processForkAvailable() {
+        let pid = processFork()
+        if pid < 0 { return 1 }
+        if pid == 0 { processExit(nativeMapAllocationBatch(paths, candidates, start, end, inputFile, language)) }
+        return waitPid(pid)
+    }
+    let executable = __CurrentExecutablePath()
+    if executable == "" { return 1 }
+    let parts = ["seen.native-map-allocation.v1", inputFile, language,
+        g_packageFrozenCli.toString(), g_packageLockedCli.toString(), g_packageOfflineCli.toString(),
+        (end - start).toString()]
+    var i = start
+    while i < end { parts.push(candidates[i]); i += 1 }
+    i = 0
+    while i < paths.length() { parts.push(paths[i]); i += 1 }
+    defer { parts.free() }
+    let request = StringBuilder.new()
+    let separator = String.fromCharCode(0)
+    i = 0
+    while i < parts.length() {
+        if i > 0 { request.append(separator) }
+        request.append(parts[i])
+        i += 1
+    }
+    let status = runProgramRequest(executable, request.view())
+    unsafe { seen_sb_free_owned(request) }
+    return status
+}
+
+fun collectNativeMapAllocationUsers(paths: Array<String>, candidates: Array<String>, users: Array<String>,
+    inputFile: String, language: String) r: Bool {
+    if candidates.length() == 0 { return true }
+    let allocation = resolveStdlibRootImportPath(["memory", "allocation"])
+    if allocation != "" and modulePathIndex(paths, resolveRealInputPath(allocation)) >= 0 { return true }
+    var i = 0
+    while i < candidates.length() {
+        var end = i + 4
+        if end > candidates.length() { end = candidates.length() }
+        let status = runNativeMapAllocationBatch(paths, candidates, i, end, inputFile, language)
+        if status < 64 or status > 79 {
+            println("Error: failed to discover native map allocation dependencies in " + candidates[i])
+            return false
+        }
+        var mask = status - 64
+        while i < end {
+            if mask % 2 == 1 { users.push(candidates[i]) }
+            mask = mask / 2
+            i += 1
+        }
+    }
+    if users.length() > 0 and allocation == "" {
+        println("Error: native map allocation requires standard module memory.allocation")
+        return false
+    }
+    return true
+}
+
 ///
 Collect all module paths needed for compilation (without storing ASTs).
 For regular compilations this walks imports recursively so standalone builds
@@ -10200,7 +10335,10 @@ behavior of parsing only the main file, then appending the curated compiler
 module list below. Returns paths in discovery order with duplicates removed.
 The AST from import discovery is released before returning to bound memory.
 ///
-fun collectModulePaths(inputFile: String, quiet: Bool, language: String) r: Array<String> {
+fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
+    nativeAllocationUsers: Array<String>) r: Array<String> {
+    let nativeAllocationCandidates = Array<String>()
+    defer { nativeAllocationCandidates.free() }
     var paths = Array<String>()
     var processedPaths = Array<String>()
 
@@ -10249,7 +10387,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String) r: Arra
                     if not quiet {
                         println("    Seeding imports from Seen.toml build entry: " + buildEntry)
                     }
-                    discoverImportsFromModule(paths, processedPaths, inputFile, resolvedBuildEntry, isBootstrap, language)
+                    discoverImportsFromModule(paths, processedPaths, inputFile, resolvedBuildEntry, isBootstrap, language, nativeAllocationCandidates)
                 }
             }
             ///
@@ -10279,7 +10417,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String) r: Arra
 
         let currentPath = paths[discoverIdx]
         discoveredPathCount = discoverModuleClosureStep(paths,
-            processedPaths, inputFile, currentPath, isBootstrap, language)
+            processedPaths, inputFile, currentPath, isBootstrap, language, nativeAllocationCandidates)
         if discoveredPathCount < discoverIdx + 1 {
             // A shrinking or stale worklist is compiler corruption. Stop
             // discovery here; the graph resolver will issue a stable source
@@ -10287,6 +10425,19 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String) r: Arra
             return Array<String>()
         }
         discoverIdx = discoverIdx + 1
+    }
+
+    if not isBootstrap {
+        if not collectNativeMapAllocationUsers(paths, nativeAllocationCandidates, nativeAllocationUsers, inputFile, language) { return Array<String>() }
+        if nativeAllocationUsers.length() > 0 {
+            pushUniquePath(paths, processedPaths, resolveStdlibRootImportPath(["memory", "allocation"]))
+        }
+        discoveredPathCount = paths.length()
+        while discoverIdx < discoveredPathCount {
+            discoveredPathCount = discoverModuleClosureStep(paths, processedPaths,
+                inputFile, paths[discoverIdx], false, language, nativeAllocationCandidates)
+            discoverIdx += 1
+        }
     }
 
     if not isBootstrap and moduleGraphContainsCompilerSources(paths) {
@@ -15326,7 +15477,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     ///
     println("  [Pass 0] Discovering module graph...")
     let pass0Start = getTraceTimeSeconds()
-    var modulePaths = collectModulePaths(resolvedInput, false, language)
+    let nativeAllocationUsers = Array<String>()
+    defer { nativeAllocationUsers.free() }
+    var modulePaths = collectModulePaths(resolvedInput, false, language, nativeAllocationUsers)
+    if modulePaths.length() == 0 { return 1 }
     cacheSignature = cacheSignature +
         applyDefaultSafetyPolicy(generator, modulePaths)
     if boundsChecksEnabledForGraph(modulePaths) {
@@ -15334,7 +15488,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         // Checked and unchecked objects of one module must never share a key.
         cacheSignature = cacheSignature + "|indexChecks=1"
     }
-    let importGraph = buildCompilerImportScanGraph(modulePaths, language)
+    let importGraph = buildCompilerImportScanGraph(modulePaths, language, nativeAllocationUsers)
     let importGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let graphOrder = Array<Int>()
     let globalInitializationOrder = Array<Int>()
@@ -17955,8 +18109,11 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     }
     let sourceCode = sourceResult.content
 
-    var checkModulePaths = collectModulePaths(resolvedInput, true, language)
-    let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language)
+    let nativeAllocationUsers = Array<String>()
+    defer { nativeAllocationUsers.free() }
+    var checkModulePaths = collectModulePaths(resolvedInput, true, language, nativeAllocationUsers)
+    if checkModulePaths.length() == 0 { return 1 }
+    let checkGraph = buildCompilerImportScanGraph(checkModulePaths, language, nativeAllocationUsers)
     let checkGraphIdentities = compilerImportGraphIdentities(checkModulePaths)
     let checkOrder = Array<Int>()
     let checkGlobalInitializationOrder = Array<Int>()
@@ -18292,7 +18449,10 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if verbose {
         println("  [Pass 1] Scanning declarations...")
     }
-    var modulePaths = collectModulePaths(jitInput, not verbose, language)
+    let nativeAllocationUsers = Array<String>()
+    defer { nativeAllocationUsers.free() }
+    var modulePaths = collectModulePaths(jitInput, not verbose, language, nativeAllocationUsers)
+    if modulePaths.length() == 0 { return 1 }
     let _ = applyDefaultSafetyPolicy(generator, modulePaths)
     if boundsChecksEnabledForGraph(modulePaths) {
         generator.setBoundsCheckEnabled(1)
@@ -18302,7 +18462,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if verbose {
         println("    Found " + modulePaths.length().toString() + " modules")
     }
-    let jitGraph = buildCompilerImportScanGraph(modulePaths, language)
+    let jitGraph = buildCompilerImportScanGraph(modulePaths, language, nativeAllocationUsers)
     let jitGraphIdentities = compilerImportGraphIdentities(modulePaths)
     let jitOrder = Array<Int>()
     let jitGlobalInitializationOrder = Array<Int>()
@@ -18803,6 +18963,7 @@ fun deterministicCliInputFailure(code: String, message: String) r: Bool {
 }
 
 @safe
+extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 extern "C" fun seen_reexec_current_process() r: Int32
 
 /// Capture and validate process-controlled reproducibility inputs once. The
@@ -19467,6 +19628,7 @@ fun main() r: Int {
     }
 
     let command = argv[1]
+    if command == "--request" and argv.length() == 3 { return nativeMapAllocationRequest(argv[2]) }
     if command == "gpu" {
         if argv.length() < 3 or (argv[2] != "reflect" and argv[2] != "emit") {
             println("Usage: seen gpu reflect|emit <source.seen> --output <artifact>"); return 1

@@ -53,7 +53,7 @@ import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -1536,6 +1536,12 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             }
         }
     }
+    // The standard consuming extractor releases its wrapper and transfers the
+    // selected payload to the caller, including an erased native-map result.
+    if (methodName == "intoOk" or methodName == "intoErr") and
+        genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) {
+        return true
+    }
     if methodName == "intoSome" and
         genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) != "" {
         return true
@@ -1561,7 +1567,8 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         if collectionBase != "Array" and methodName.startsWith("try") {
             let fallibleType = inferLoweredExpressionType(ctx, expr)
             if dropGenericBase(fallibleType) == "Result" or
-                fallibleType.contains("core.result::Result<") { return true }
+                fallibleType.contains("core.result::Result<") or
+                genericAggregateIsTrustedResultImpl(fallibleType, g_moduleFunctionOwner) { return true }
         }
         if not builtinMethodYieldsOwner(methodName) { return false }
         let resultType = inferLoweredExpressionType(ctx, expr)

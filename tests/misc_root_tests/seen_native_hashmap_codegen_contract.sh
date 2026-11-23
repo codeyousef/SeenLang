@@ -45,7 +45,14 @@ for profile in fast release undefined address; do
     rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
     grep -Fxq 'PASS: native HashMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
+    compile_case "$profile" result-shadow "$ROOT/tests/fixtures/native-hashmap-ownership/result_shadow.seen"
+    grep -Fxq 'PASS: native and nominal Result ownership' "$TMP_DIR/result-shadow-$profile.log"
 done
+compile_case fast split "$ROOT/tests/fixtures/native-hashmap-ownership/split/main.seen"
+grep -Fxq 'PASS: split-module native map reserve' "$TMP_DIR/split-fast.log"
+compile_case fast nominal-reserve "$ROOT/tests/fixtures/native-hashmap-ownership/nominal_reserve.seen"
+grep -Fxq 'PASS: nominal reserve keeps its declaration' "$TMP_DIR/nominal-reserve-fast.log"
+grep -Fq 'Found 1 modules' "$TMP_DIR/nominal-reserve-fast.compile.log"
 status=0
 run_compiler compile "$ROOT/tests/fixtures/native-hashmap-ownership/forged_header.seen" \
     "$TMP_DIR/forged-header" --fast --no-cache --frozen \
