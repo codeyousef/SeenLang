@@ -1,0 +1,52 @@
+// OUTPUT: result=12 error=7 option=13 sibling=4 drops=3
+var drops: Int = 0
+class Payload {
+    var number: Int
+    fun drop() r: Void { drops += 1 }
+}
+class Inner {
+    var result: Result<Payload, Payload>
+}
+class Holder {
+    var inner: Inner
+    var option: Option<Payload>
+    var sibling: Int
+}
+class CopyKeeper {
+    var slot: Result<Int, Int>
+    fun drop() r: Void {
+        if not this.slot.isOk() { abort("Copy read consumed the wrapper") }
+    }
+}
+fun readCopy(own keeper: CopyKeeper) r: Int { return keeper.slot.unwrap() }
+fun consume(own payload: Payload) r: Int {
+    let value = payload.number
+    payload.free()
+    return value
+}
+// The result and option slots move independently. Their enclosing owner
+// can still read the untouched sibling and drop all its remaining fields.
+fun inspect(own holder: Holder, error: Int) r: Int {
+    let success = holder.inner.result.expect("expected ok")
+    let some = holder.option.unwrap()
+    let sibling = holder.sibling
+    let result = consume(success)
+    let option = consume(some)
+    println("result={result} error={error} option={option} sibling={sibling} drops={drops}")
+    return result + option + sibling
+}
+fun takeError() r: Payload {
+    let inner = Inner{result: Err<Payload, Payload>(Payload{number: 7})}
+    return inner.result.unwrapErr()
+}
+fun main() r: Int {
+    if readCopy(CopyKeeper{slot: Ok<Int, Int>(3)}) != 3 { abort("wrong copied payload") }
+    let error = consume(takeError())
+    if error != 7 { abort("wrong error payload") }
+    let holder = Holder{
+        inner: Inner{result: Ok<Payload, Payload>(Payload{number: 12})},
+        option: Some<Payload>(Payload{number: 13}), sibling: 4
+    }
+    if inspect(holder, error) != 29 or drops != 3 { abort("wrong field drop count") }
+    return 0
+}
