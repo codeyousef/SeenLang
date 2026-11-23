@@ -1350,13 +1350,17 @@ fun bcResolveDeclaredIdentity(bc: BorrowCheck, reference: TypeRef,
     if reference.base.startsWith("generic:") or reference.kind == "constant" {
         return true
     }
-    if reference.kind == "named" {
+    // Substitution copies an actual argument's identity from its caller.
+    // The declaring module only supplies names written in the return type.
+    if reference.kind == "named" and reference.identityBase == "" {
         var index = bc.registry.findCanonical(reference.base)
         if index < 0 { index = bc.registry.lookupIndex(moduleName, reference.base) }
         if index == -2 { return false }
         if index >= 0 { reference.identityBase = bc.registry.canonicalNames[index] }
-        else if not semanticIsBuiltinType(reference.base) and
-            semanticBuiltinGenericArity(reference.base) < 0 { return false }
+        else if semanticIsBuiltinType(reference.base) or
+            semanticBuiltinGenericArity(reference.base) >= 0 {
+            reference.identityBase = reference.base
+        } else { return false }
     }
     var i = 0
     while i < reference.arguments.length() {
