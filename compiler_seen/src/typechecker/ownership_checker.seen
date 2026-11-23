@@ -41,7 +41,8 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.ownership_rules.{conventionTransfersOwnership}
-import typechecker.safety_mode.{moduleOnUnmigratedList}
+import typechecker.safety_mode.{dropModeEnabled, moduleOnUnmigratedList}
+import typechecker.ownership_rules.{ownershipScalarNullableReturn}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionTableReason}
 import typechecker.ownership_rules.{conventionTableWord}
@@ -146,6 +147,7 @@ class OwnChecker {
     var loopScopeDepths: Array<Int>
     var tryDepth: Int
     var tryMoved: Array<Int>
+    var copiesScalarNullableReturns: Bool
     var returnsBorrow: Int
     // Return edges end one invocation, not the enclosing function.
     var closureDepth: Int
@@ -200,6 +202,7 @@ class OwnChecker {
             loopScopeDepths: Array<Int>(),
             tryDepth: 0,
             tryMoved: Array<Int>(),
+            copiesScalarNullableReturns: false,
             returnsBorrow: 0,
             closureDepth: 0,
             closureBindingFloor: 0,
@@ -2398,11 +2401,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     }
     if kind == "ReturnExpr" {
         if expression.operands.length() > 0 {
-            if c.returnsBorrow != 0 {
-                ownRead(c, expression.operands[0])
-            } else {
-                ownConsume(c, expression.operands[0], "returned")
-            }
+            ownReturnValue(c, expression.operands[0])
         }
         ownRunDefers(c, 0)
         if c.closureDepth > 0 and c.dead == 0 {
@@ -2872,6 +2871,22 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     c.pendingSource = ""
 }
 
+fun ownReturnValue(c: OwnChecker, value: ParserExpressionNode) r: Void {
+    if c.returnsBorrow != 0 { ownRead(c, value); return }
+    if c.copiesScalarNullableReturns and c.closureDepth == 0 {
+        let name = ownExpressionName(value)
+        if name != "" {
+            let binding = c.env.lookupIndex(name)
+            if binding >= 0 and ownershipScalarNullableReturn(c.env.registry,
+                c.functionOwner, c.env.types[binding]) {
+                ownRead(c, value)
+                return
+            }
+        }
+    }
+    ownConsume(c, value, "returned")
+}
+
 fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
     let kind = statement.kind
     c.line = statement.line
@@ -2883,11 +2898,7 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         return
     }
     if kind == "Return" {
-        if c.returnsBorrow != 0 {
-            ownRead(c, statement.returnValue)
-        } else {
-            ownConsume(c, statement.returnValue, "returned")
-        }
+        ownReturnValue(c, statement.returnValue)
         ownRunDefers(c, 0)
         if c.closureDepth > 0 and c.dead == 0 {
             c.closureReturns.push(ownSnapshot(c))
@@ -3118,6 +3129,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     c.column = function.column
 
     let registry = env.registry
+    c.copiesScalarNullableReturns = not function.isAsync and dropModeEnabled()
     c.returnsBorrow = 0
     let returnName = function.returnType.typeName
     let resultConvention = conventionForResult(c.functionOwner,

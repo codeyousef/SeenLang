@@ -1,6 +1,7 @@
 import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import env.env.{has}
-import typechecker.borrow_checker.{bcDeclaredExpressionIdentity}
+import typechecker.safety_mode.{dropModeEnabled}
+import typechecker.borrow_checker.{bcDeclaredExpressionIdentity, bcCopiesScalarNullableReturn}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames}
 import typechecker.liveness.{computeClosureLiveness}
 // convention_inference.seen - inferred parameter, receiver and result
@@ -1593,7 +1594,7 @@ fun functionResultDeclared(w: ConventionWalk) r: String {
     return w.bc.returnConvention
 }
 
-fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
+fun cwReturn(w: ConventionWalk, value: ParserExpressionNode, direct: Bool = true) r: Void {
     if value.kind == "None" { return }
     if w.closureResult != "" {
         // Closure returns are callback effects, never an R proof about the
@@ -1605,12 +1606,19 @@ fun cwReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     }
     if value.kind == "IfExpression" and value.operands.length() > 2 {
         cwEval(w, value.operands[0])
-        cwReturn(w, value.operands[1])
-        cwReturn(w, value.operands[2])
+        cwReturn(w, value.operands[1], false)
+        cwReturn(w, value.operands[2], false)
+        return
+    }
+    let declared = functionResultDeclared(w)
+    if direct and declared != "borrow" and declared != "ref" and
+        bcCopiesScalarNullableReturn(w.bc, value) {
+        w.returnCount = w.returnCount + 1
+        w.returnsProjection = 0
+        cwEval(w, value)
         return
     }
     cwNoteReturn(w, value)
-    let declared = functionResultDeclared(w)
     if declared != "" {
         // A written borrowed result: returning a place moves nothing.
         cwEval(w, value)
@@ -2084,6 +2092,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         }
     }
     bc.hasReceiver = className != "" and not function.isStatic
+    bc.copiesScalarNullableReturns = not function.isAsync and dropModeEnabled()
     bc.returnConvention = functionReturnConvention(function)
     // The coroutine promise owns the returned payload. A source result
     // projection must not publish a borrowed future or suppress its move.

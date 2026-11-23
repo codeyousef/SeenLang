@@ -166,6 +166,12 @@ for pair in "$BORROW_DRIVER_SOURCE:$BORROW_DRIVER" \
     fi
 done
 
+# The driver binaries import legacy compiler code. Their input fixtures run
+# with the same strict graph policy as run_compiler above.
+run_fixture_driver() {
+    timeout 60 env -u SEEN_INTERNAL_UNMIGRATED_TESTS "$@"
+}
+
 header() { sed -n "s|^// $1: ||p" "$2" | head -n 1; }
 
 # Rejections, through the checker the fixture names.
@@ -174,12 +180,12 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
     code="$(header EXPECT "$fixture")"
     log="$WORK_DIR/$name.log"
     if [ "$(header DRIVER "$fixture")" = own ]; then
-        timeout 60 "$OWN_DRIVER" "$fixture" >"$log" 2>&1 || true
+        run_fixture_driver "$OWN_DRIVER" "$fixture" >"$log" 2>&1 || true
         grep -q "^DIAG $code " "$log" || {
             sed -n '1,20p' "$log" >&2; fail "$name: expected $code"; }
     else
         status=0
-        timeout 60 "$BORROW_DRIVER" "$fixture" >"$log" 2>&1 || status=$?
+        run_fixture_driver "$BORROW_DRIVER" "$fixture" >"$log" 2>&1 || status=$?
         [ "$status" -eq 1 ] || { sed -n '1,20p' "$log" >&2
             fail "$name: driver exit $status, expected a rejection"; }
         grep -Fq "error[$code]" "$log" || {
@@ -194,7 +200,7 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     lang="$(header LANG "$fixture")"
     [ -n "$lang" ] || lang=en
     log="$WORK_DIR/$name.explain"
-    timeout 60 "$BORROW_DRIVER" --lang "$lang" --explain "$fixture" \
+    run_fixture_driver "$BORROW_DRIVER" --lang "$lang" --explain "$fixture" \
         >"$log" 2>&1 || { sed -n '1,30p' "$log" >&2
         fail "$name: rejected by the borrow checker"; }
     grep -q '^ok: ' "$log" || fail "$name: borrow driver did not accept"
@@ -208,7 +214,7 @@ for fixture in "$FIXTURES"/happy/*.seen; do
         fi
     done < <(sed -n 's|^// EXPLAIN-NOT: ||p' "$fixture")
     if [ "$lang" = en ]; then
-        timeout 60 "$OWN_DRIVER" "$fixture" >"$WORK_DIR/$name.own" 2>&1 ||
+        run_fixture_driver "$OWN_DRIVER" "$fixture" >"$WORK_DIR/$name.own" 2>&1 ||
             true
         grep -q '^DONE 0$' "$WORK_DIR/$name.own" || {
             cat "$WORK_DIR/$name.own" >&2
@@ -260,7 +266,7 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 # and a generic value stored by an inferred-own parameter is freed once:
 # no double free or use after free under AddressSanitizer. Leak detection is
 # off: without automatic drop (safety/drop) owned values are not freed yet.
-for asan_name in accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
+for asan_name in explicit_option_store accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
         "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
         >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
@@ -277,7 +283,7 @@ for asan_name in accessor_results generic_stores copy_function_items_typed ordin
 done
 
 # The inferred linkable set (E7).
-timeout 60 "$BORROW_DRIVER" --summary "$FIXTURES/linkable/link_targets.seen" \
+run_fixture_driver "$BORROW_DRIVER" --summary "$FIXTURES/linkable/link_targets.seen" \
     >"$WORK_DIR/linkable.log" 2>&1 || true
 grep -q "^L	m::Node$" "$WORK_DIR/linkable.log" ||
     fail "Link<Node> did not make Node linkable"

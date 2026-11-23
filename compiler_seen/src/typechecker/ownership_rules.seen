@@ -27,6 +27,7 @@ import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.type_ref.{parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{semanticClosedTypeIdentity}
+import types.send_share.{sendShareBuiltinScalar}
 
 // Only this builtin suspends the current coroutine. Await synchronously
 // polls a child; calls inside a closure body run in that closure instead.
@@ -364,6 +365,28 @@ fun ownershipTypeIsCopy(registry: SemanticDeclarationRegistry,
     if state == 1 { return 1 }
     if state == 0 { return 0 }
     return -1
+}
+
+// A raw scalar nullable owns a 24-byte header. Its scalar payload has no
+// references to acquire. Nominal Options and raw Link words have distinct
+// layouts. This proof covers a copy at a specific sink, not the type's
+// general Copy property.
+fun ownershipScalarNullableType(registry: SemanticDeclarationRegistry,
+    moduleName: String, spelling: String) r: Bool {
+    if not spelling.endsWith("?") { return false }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "named" and reference.nullable and
+        reference.arguments.length() == 0 and sendShareBuiltinScalar(reference.base) and
+        registry.lookupIndex(moduleName, reference.base) == -1
+}
+
+fun ownershipScalarNullableReturn(registry: SemanticDeclarationRegistry,
+    functionOwner: String, sourceType: String) r: Bool {
+    if not sourceType.endsWith("?") { return false }
+    let declaration = registry.findCanonical(functionOwner)
+    return declaration >= 0 and sourceType == registry.callableReturnTypeName(declaration) and
+        ownershipScalarNullableType(registry, registry.modules[declaration], sourceType)
 }
 
 // ---- Compiler-known ownership operations (design O6) ----

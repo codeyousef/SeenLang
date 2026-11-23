@@ -2,6 +2,7 @@
 // EXPLAIN: fun store(code: Option<Int64>)
 // EXPLAIN: code     own
 // EXPLAIN: fun transfer(code: Option<Int64>)
+// EXPLAIN: number   borrow
 // Explicit nominal Option is owned even with a Copy payload. Nullable
 // sugar Int? still copies its payload and can be reused after a call.
 class Option<T> { var value: T }
@@ -9,13 +10,43 @@ class Holder { var code: Option<Int64> }
 fun store(code: Option<Int64>) r: Holder { return Holder{code: code} }
 fun transfer(code: Option<Int64>) r: Option<Int64> { return code }
 fun copyNullable(number: Int?) r: Int? { return number }
+fun beforeCleanup() r: Int? {
+    let stored: Int? = 11
+    defer { stored.free() }
+    return stored
+}
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun usedBytes() r: Int64 {
+    var bytes = 0 as Int64
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun nullableRound() r: Void {
+    let number: Int? = 7
+    let copied = copyNullable(number)
+    if copied.unwrap() != 7 { abort("nullable copy lost its payload") }
+    copied.free()
+    if number.unwrap() != 7 { abort("nullable source lost its payload") }
+    let missing: Int? = null
+    let missingCopy = copyNullable(missing)
+    if missingCopy != null { abort("absent nullable copy is present") }
+    missingCopy.free()
+    if missing != null { abort("absent nullable source changed") }
+    let deferred = beforeCleanup()
+    if deferred.unwrap() != 11 { abort("defer invalidated the returned header") }
+}
 fun main() r: Int {
     let code = Option<Int64>{value: (42 as Int64)}
     let holder = store(transfer(code))
-    let number: Int? = 7
-    let copied = copyNullable(number)
     if holder.code.value != (42 as Int64) { abort("nominal wrapper payload") }
-    if number.unwrap() != copied.unwrap() { abort("nullable copy") }
+    nullableRound()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 100 {
+        nullableRound()
+        if usedBytes() != baseline { abort("nullable header leak") }
+        i = i + 1
+    }
     println("stored=42 nullable=7")
     return 0
 }
