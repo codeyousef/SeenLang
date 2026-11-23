@@ -54,8 +54,19 @@ native runs on a compiler that includes both.
 
 The r1 compiler compiled and ran the same block-local closure fixture and
 the by-reference capture fixture. Both executables printed their expected
-output and exited zero. The combined candidate at `0f962b8b7` is building
-with the global initializer, closure and nominal cleanup changes.
+output and exited zero. The first combined candidate, `0f962b8b7`,
+discovered 529 modules and exited 1 before linking. Its new direct import
+of `str.string` exposed two unresolved `AllocError` return types to the
+frozen builder. The correction at `8a1a575b4` uses the same consuming
+builder destructor through the existing JSON builder import. The corrected
+combined build started at `be19fd4dc` with the pinned seed. It includes the
+global, closure, nominal cleanup, collection alias and task-group changes.
+
+The native determinism metadata test passed on source `ba17f12ab` with the
+retained r6 compiler, including the foreign alias and provenance controls.
+On that compiler the registered regression suite stopped at FEL-67 after
+passing FEL-66. The checker could not resolve the public `HotModule` class
+through the fixture's bare import of `framework::hotreload`.
 
 The original Vulkan graph contract reproduced on Mesa's software driver.
 At its assertion, the two live file strings accounted for 7,565 bytes,
