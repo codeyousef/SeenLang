@@ -58,9 +58,23 @@ fun main() r: Int {
         "fun hardLast<T>(value: T, items: Array<T>) r: T { return value }"
     let lexer = newSeenLexerCompat(source, 1, "en")
     let parser = newRealParserCompat(lexer.tokenize()); let program = parser.parse()
-    requireGenericCall(program.items.length() == 11)
-    resetGenericCallTypesImpl(); var i = 0
-    while i < program.items.length() { registerGenericCallTypeImpl(program.items[i].function, program.items[i].function.name); i = i + 1 }
+    resetGenericCallTypesImpl()
+    var functions = 0
+    var resultImports = 0
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            registerGenericCallTypeImpl(item.function, item.function.name)
+            functions = functions + 1
+        } else {
+            requireGenericCall(item.itemType == "Import" and item.visibility == "prelude" and
+                item.name == "core.result")
+            resultImports = resultImports + 1
+        }
+        i = i + 1
+    }
+    requireGenericCall(functions == 11 and resultImports == 1)
     requireGenericCall(findGenericCallTypeImpl("extract") == 0)
     nullableConstraintPermutations()
     let nullableSignature = genericCallDeclarationImpl(findGenericCallTypeImpl("nullable"))
