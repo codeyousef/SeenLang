@@ -94,15 +94,19 @@ fun main() r: Int { unsafe {
     while i < pending.length() { must(pending[i].cancel()); i = i + 1 }
     i = 0
     while i < blocked.length() { must(blocked[i].cancel()); i = i + 1 }
+    pending.reverse()
     i = 0
-    while i < pending.length() {
-        if not errorIs(pending[i].join(ctx), "async.cancelled") or atomicValue(pendingUnique[i]) != (0 as Int64) { return 8 }
-        pending[i].free(); closeCounter(pendingUnique[i]); i = i + 1
+    while pending.length() > 0 {
+        let handle = pending.pop()
+        if not errorIs(handle.join(ctx), "async.cancelled") or atomicValue(pendingUnique[i]) != (0 as Int64) { return 8 }
+        handle.free(); closeCounter(pendingUnique[i]); i = i + 1
     }
+    blocked.reverse()
     i = 0
-    while i < blocked.length() {
-        if not errorIs(blocked[i].join(ctx), "async.cancelled") or atomicValue(blockedUnique[i]) != (1 as Int64) { return 9 }
-        blocked[i].free(); closeCounter(blockedUnique[i]); i = i + 1
+    while blocked.length() > 0 {
+        let handle = blocked.pop()
+        if not errorIs(handle.join(ctx), "async.cancelled") or atomicValue(blockedUnique[i]) != (1 as Int64) { return 9 }
+        handle.free(); closeCounter(blockedUnique[i]); i = i + 1
     }
     pending.free(); pendingUnique.free(); blocked.free(); blockedUnique.free()
     println("PASS: ASYNC-002G_cancel")

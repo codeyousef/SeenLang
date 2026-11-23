@@ -55,7 +55,9 @@ compile_case() {
 }
 
 for profile in fast release undefined address thread; do
-    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002g.seen"
+    # The executor closure has migrated. Its drop glue releases the emptied
+    # Option fields in joined tickets and task owners.
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002g.seen"
     compile_case "$profile" io "$ROOT_DIR/seen_std/tests/async/io_completion_stress_fixture.seen" \
         "$TMP_DIR/completion-$profile.bin"
     rg '^BENCH: async-002g ' "$TMP_DIR/lifecycle-$profile.log"
