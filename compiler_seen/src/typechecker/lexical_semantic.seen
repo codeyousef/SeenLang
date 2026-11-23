@@ -698,6 +698,7 @@ fun registerSemanticImports(registry: SemanticDeclarationRegistry,
                 }
                 let moduleAlias = logicalTargetModule.substring(aliasStart,
                     logicalTargetModule.length())
+                registry.wholeModuleImportRows.push(registry.importOwners.length())
                 registry.registerImport(moduleName, moduleAlias, targetModule,
                     "*")
             }
@@ -789,13 +790,14 @@ fun registerSemanticFunction(result: LexicalSemanticResult,
 
 fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     diagnostics: Array<SemanticDiagnostic>, moduleName: String, file: String,
-    ownerPrefix: String, function: FunctionNode, kind: String) r: Void {
+    ownerPrefix: String, function: FunctionNode, kind: String,
+    isPublic: Bool = false) r: Void {
 
     var localName = function.name
     if ownerPrefix != "" { localName = ownerPrefix + "." + function.name }
     let canonical = semanticCanonicalDeclaration(moduleName, localName)
     if not registry.registerDeclaration(moduleName, localName, kind,
-        canonical + "#fn", file, function.line, function.column) {
+        canonical + "#fn", file, function.line, function.column, isPublic) {
 
         semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
             canonical + "'", file, function.line, function.column)
@@ -1129,7 +1131,7 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
         let item = program.items[i]
         if item.itemType == "Function" {
             registerSemanticFunctionInto(registry, diagnostics, moduleName, file, "",
-                item.function, "Function")
+                item.function, "Function", item.visibility == "public")
         } else if item.itemType == "Class" {
             let canonical = semanticCanonicalDeclaration(moduleName,
                 item.classNode.name)
@@ -1138,7 +1140,7 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
             let declarationRegistered = registry.registerDeclaration(
                 moduleName,
                 item.classNode.name, declarationKind, canonical, file, item.line,
-                item.column)
+                item.column, item.visibility == "public")
             if not declarationRegistered {
                 semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
                     canonical + "'", file, item.line, item.column)
@@ -1176,7 +1178,7 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
                 item.enumNode.name)
             if not registry.registerDeclaration(moduleName,
                 item.enumNode.name, "Enum", canonical, file, item.line,
-                item.column) {
+                item.column, item.visibility == "public") {
                 semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
                     canonical + "'", file, item.line, item.column)
             }
@@ -3604,7 +3606,12 @@ fun semanticCheckChainRootKnown(result: LexicalSemanticResult, name: String,
         return
     }
     let declarationIndex = result.registry.lookupIndex(moduleName, name)
-    if declarationIndex >= 0 or declarationIndex == -2 { return }
+    if declarationIndex >= 0 { return }
+    if declarationIndex == -2 {
+        result.addError("E_BINDING_AMBIGUOUS", "binding '" + name +
+            "' is declared by more than one module", file, line, column)
+        return
+    }
     // A whole-module import (`import math` then `math.sqrt(x)`).
     var i = 0
     while i < result.registry.importOwners.length() {

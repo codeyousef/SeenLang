@@ -5,6 +5,7 @@ import parser.real_parser.{parserGlobalType}
 import parser.real_parser.{ProgramNode, FunctionNode, StatementNode, ParserExpressionNode, BlockNode, ClassNode}
 import parser.real_parser.{conventionDecoratorValue, genericParameterCount, genericParameterNameAt}
 import parser.real_parser.{functionImplMethodName, functionDecoratorArgument}
+import typechecker.semantic_registry.{semanticWholeModuleImportIndex}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefEraseCallArguments, typeRefSubstitute}
 
 // Known nondeterministic types from stdlib require annotation in
@@ -361,6 +362,8 @@ class DeterminismEffectGraph {
     var registryCanonicalNames: Array<String>
     var registryKinds: Array<String>
     var registryTypeIdentities: Array<String>
+    var registryWholeModuleImportRows: Array<Int>
+    var registryPublicDeclarations: Array<Int>
     var registryImportOwners: Array<String>
     var registryImportAliases: Array<String>
     var registryImportTargetModules: Array<String>
@@ -417,7 +420,10 @@ class DeterminismEffectGraph {
     var limitReported: Int
 
     static fun new() r: DeterminismEffectGraph {
+        return DeterminismEffectGraph.withWholeModuleImports(Array<Int>(), Array<Int>())
+    }
 
+    static fun withWholeModuleImports(rows: Array<Int>, exports: Array<Int>) r: DeterminismEffectGraph {
         return DeterminismEffectGraph{
             result: DeterminismCheckResult.new(),
             registryModules: Array<String>(),
@@ -425,6 +431,8 @@ class DeterminismEffectGraph {
             registryCanonicalNames: Array<String>(),
             registryKinds: Array<String>(),
             registryTypeIdentities: Array<String>(),
+            registryWholeModuleImportRows: rows,
+            registryPublicDeclarations: exports,
             registryImportOwners: Array<String>(),
             registryImportAliases: Array<String>(),
             registryImportTargetModules: Array<String>(),
@@ -700,6 +708,11 @@ class DeterminismEffectGraph {
             if importedMatch >= 0 { return importedMatch }
         }
 
+        let whole = semanticWholeModuleImportIndex(moduleName, name,
+            this.registryWholeModuleImportRows, this.registryImportOwners,
+            this.registryImportTargetModules, this.registryPublicDeclarations,
+            this.registryNames, this.registryModules)
+        if whole != -1 { return whole }
         let ownerDomain = this.registryAggregateDomain(moduleName)
         if ownerDomain == "" { return -1 }
         var aggregateMatch = -1

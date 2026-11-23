@@ -572,6 +572,43 @@ fun testImportBoundariesAndAmbiguity() r: Void {
         "E_TYPE_AMBIGUOUS", "ambiguous import diagnostic code")
 }
 
+fun testWholeModuleImportVisibility() r: Void {
+    let registry = SemanticDeclarationRegistry.new()
+    let consumer = ProgramNode.new()
+    consumer.items.push(semanticImport("lib", "", ""))
+    consumer.items.push(semanticImport("lib", "", ""))
+    registry.registerResolvedImportModule("consumer", "lib", "pkg.lib")
+    collectLexicalSemanticModule(consumer, "consumer", "main.seen", registry)
+    let source = run_frontend_declarations(
+        "class HotModule {}\nclass hidden {}\npub fun openPlugin() r: Int { return 0 }\n",
+        "lib.seen", "en")
+    semanticExpect(source.success, "parse public and private provider")
+    collectLexicalSemanticModule(source.program, "pkg.lib", "lib.seen", registry)
+    let original = registry.findCanonical("pkg.lib::HotModule")
+    semanticExpect(original >= 0 and registry.lookupIndex("consumer", "HotModule") == original,
+        "bare import resolves the physical module's public class")
+    semanticExpect(registry.lookupIndex("consumer", "openPlugin") >= 0 and
+        registry.lookupIndex("consumer", "hidden") == -1,
+        "bare import respects declared visibility")
+    let qualified = ProgramNode.new()
+    qualified.items.push(semanticImport("pkg.lib", "*", "ns"))
+    collectLexicalSemanticModule(qualified, "qualified", "qualified.seen", registry)
+    semanticExpect(registry.lookupIndex("qualified", "HotModule") == -1 and
+        registry.lookupIndex("qualified", "ns.HotModule") == original,
+        "namespace alias exposes only the qualified name")
+    collectLexicalSemanticModule(source.program, "other", "other.seen", registry)
+    let second = ProgramNode.new()
+    second.items.push(semanticImport("other", "", ""))
+    collectLexicalSemanticModule(second, "consumer", "main.seen", registry)
+    semanticExpect(registry.lookupIndex("consumer", "HotModule") == -2,
+        "two distinct whole-module declarations are ambiguous")
+    let selected = ProgramNode.new()
+    selected.items.push(semanticImport("lib", "HotModule", ""))
+    collectLexicalSemanticModule(selected, "consumer", "main.seen", registry)
+    semanticExpect(registry.lookupIndex("consumer", "HotModule") == original,
+        "explicitly selected declaration resolves ambiguity")
+}
+
 fun testImportQualifiedIdentities() r: Void {
     let registry = SemanticDeclarationRegistry.new()
     let alpha = semanticClassProgram("User", "id", "Int", "")
@@ -1889,6 +1926,7 @@ fun main() r: Int {
     testGenericDefinitionsRemainSymbolic()
     testUserDefinedGenericTypeArity()
     testImportBoundariesAndAmbiguity()
+    testWholeModuleImportVisibility()
     testImportQualifiedIdentities()
     testEncodedDeclarationKinds()
     testPackageAwareModuleIdentities()
