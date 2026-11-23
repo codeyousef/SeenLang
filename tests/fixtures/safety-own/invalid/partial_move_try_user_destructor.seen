@@ -1,0 +1,25 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: a field of a value whose class declares its own drop
+// EXPECT-TEXT: take(
+// `?` on a field of a value whose class declares drop() would leave that
+// destructor running on a missing field; the help suggests take().
+class Payload { var value: Int }
+class Holder {
+    var result: Result<Payload, Int>
+    fun drop() r: Void { }
+}
+fun consume(own payload: Payload) r: Int {
+    let value = payload.value
+    payload.free()
+    return value
+}
+fun moveOut() r: Result<Int, Int> {
+    let holder = Holder{result: Ok(Payload{value: 3})}
+    let payload = holder.result?
+    return Ok(consume(payload))
+}
+fun main() r: Int {
+    let outcome = moveOut()
+    if outcome.isErr() { return 1 }
+    return 0
+}

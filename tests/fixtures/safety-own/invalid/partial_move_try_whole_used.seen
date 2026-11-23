@@ -1,0 +1,28 @@
+// EXPECT: E_OWNERSHIP_USE_AFTER_MOVE
+// EXPECT-TEXT: after its field 'result' was moved
+// `?` moved the field out of `pair`; using `pair` as a whole afterwards
+// names the moved field.
+class Payload { var value: Int }
+class Other { var tag: Int }
+class Pair {
+    var result: Result<Payload, Int>
+    var other: Other
+}
+fun consume(own payload: Payload) r: Int {
+    let value = payload.value
+    payload.free()
+    return value
+}
+fun keep(own pair: Pair) r: Int {
+    return pair.other.tag
+}
+fun moveOut() r: Result<Int, Int> {
+    let pair = Pair{result: Ok(Payload{value: 3}), other: Other{tag: 4}}
+    let payload = pair.result?
+    return Ok(consume(payload) + keep(pair))
+}
+fun main() r: Int {
+    let outcome = moveOut()
+    if outcome.isErr() { return 1 }
+    return 0
+}

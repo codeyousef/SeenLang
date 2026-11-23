@@ -3498,14 +3498,16 @@ class RealParser {
             gvType = gvTypeNode.typeName
         }
 
-        var gvHasInitializer = false
+        var initializerStart = -1
+        let priorErrors = getParserRecoveryErrorCount()
         var gvInitExpr = ParserExpressionNode.new()
         if matchTokenStr(SeenTokenType.Equal) {
+            initializerStart = this.current
             gvInitExpr = parseExpression()
-            gvHasInitializer = true
         }
+        let initializerEnd = this.current
 
-        if gvType == "" and gvHasInitializer {
+        if gvType == "" and initializerStart >= 0 {
             gvType = inferTopLevelGlobalType(gvInitExpr)
         }
         if gvType == "" {
@@ -3524,12 +3526,19 @@ class RealParser {
         gvItem.column = gvNameToken.getColumn()
         this.currentProgram.items.push(gvItem)
 
-        if gvHasInitializer {
+        if initializerStart >= 0 {
             appendTopLevelGlobalInitializer(gvName, gvInitExpr,
                 gvNameToken.getLine(), gvNameToken.getColumn())
-            // Every thread starts its own copy by running the initializer.
-            if seenGlobalIsThreadLocal(isMutable, gvType) {
-                appendThreadGlobalInitializer(gvName, gvInitExpr,
+            // Each synthetic function specializes its own tree. Parsing the
+            // tokens again also gives nested closures and UI slots fresh bodies.
+            if seenGlobalIsThreadLocal(isMutable, gvType) and
+                getParserRecoveryErrorCount() == priorErrors {
+                let declarationEnd = this.current
+                this.current = initializerStart
+                let threadInitializer = parseExpression()
+                if this.current != initializerEnd { recordParserRecoveryError() }
+                this.current = declarationEnd
+                appendThreadGlobalInitializer(gvName, threadInitializer,
                     gvNameToken.getLine(), gvNameToken.getColumn())
             }
         }

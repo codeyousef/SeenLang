@@ -56,6 +56,7 @@ import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{functionTypeParameterAt}
 import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv, localTypeIsResult}
+import typechecker.local_types.{localPropagatedType}
 import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.local_types.{localTypeOfExpression, localReceiverType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
@@ -1016,6 +1017,18 @@ fun ownInsideDestructorOf(c: OwnChecker, identity: String) r: Bool {
 }
 
 // True when a place expression is rooted in a region-bound binding: its
+// A region-allocated value is released with its region, never one by one
+// (design R2): any binding aliases it freely, so an explicit free() or
+// drop() through any of them would release storage the others still use.
+fun ownReportRegionExplicitFree(c: OwnChecker, text: String, operation: String)
+    r: Void {
+    ownReport(c, "E_REGION_EXPLICIT_FREE", "region-free", text,
+        "'" + text + "' holds a region-allocated value, which cannot be " +
+        "released one by one with " + operation + "(): its region releases " +
+        "it at teardown, and other bindings may still alias it; remove the " +
+        operation + "(), or allocate the value outside the region")
+}
+
 // value and everything reachable from it alias freely inside the region.
 fun ownIsRegionRooted(c: OwnChecker, expression: ParserExpressionNode)
     r: Bool {
@@ -1202,7 +1215,7 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
 
     let kind = expression.kind
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeIsResult(localTypeOfExpression(c.env, expression.operands[0])) {
+        localTypeIsResult(localPropagatedType(c.env, expression.operands[0])) {
         return false
     }
     if kind == "VarExpr" or kind == "Variable" {
@@ -1675,6 +1688,10 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         call.arguments.length() == 1 {
 
         let argument = call.arguments[0]
+        if name == "drop" and ownIsRegionRooted(c, argument) {
+            ownReportRegionExplicitFree(c, ownPlaceText(argument), "drop")
+            return
+        }
         let argumentName = ownExpressionName(argument)
         if argumentName != "" and c.env.lookupIndex(argumentName) >= 0 {
             ownFreeBinding(c, argumentName,
@@ -1875,6 +1892,21 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     var receiverIndex = -1
     if simple { receiverIndex = env.lookupIndex(call.literalValue) }
 
+    if (methodName == "free" or methodName == "drop") and
+        call.arguments.length() == 0 {
+        var regionReceiver = false
+        var receiverText = call.literalValue
+        if simple and receiverIndex >= 0 {
+            regionReceiver = c.origins[receiverIndex] == 5
+        } else if not simple and call.operands.length() > 0 {
+            regionReceiver = ownIsRegionRooted(c, call.operands[0])
+            receiverText = ownPlaceText(call.operands[0])
+        }
+        if regionReceiver {
+            ownReportRegionExplicitFree(c, receiverText, methodName)
+            return
+        }
+    }
     if methodName == "free" and call.arguments.length() == 0 {
         if simple and receiverIndex >= 0 {
             ownFreeBinding(c, call.literalValue, receiverIndex)
@@ -2227,7 +2259,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         return
     }
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeIsResult(localTypeOfExpression(c.env, expression.operands[0])) {
+        localTypeIsResult(localPropagatedType(c.env, expression.operands[0])) {
         // Either edge consumes the wrapper: Err transfers it to the caller,
         // while Ok moves its payload out and releases the container.
         ownConsume(c, expression.operands[0], "propagated with '?'")
@@ -2541,7 +2573,7 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
         return 1
     }
     if kind == "TryPropagate" and initializer.operands.length() > 0 and
-        localTypeIsResult(localTypeOfExpression(c.env, initializer.operands[0])) {
+        localTypeIsResult(localPropagatedType(c.env, initializer.operands[0])) {
         ownConsume(c, initializer.operands[0], "propagated with '?'")
         return 1
     }

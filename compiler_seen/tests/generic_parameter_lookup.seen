@@ -55,8 +55,10 @@ fun aggregateDemandOwnerTransfers() r: Bool {
     let parsed = run_frontend_declarations(sourceText, "compiler_seen/src/class_owner.seen")
     if not parsed.success or parsed.program.items.length() != 1 { return false }
     registerGenericAggregateDeclarationImpl(parsed.program, "class_owner", "class_owner.seen")
-    let generated = rewriteGenericAggregateSpellingImpl("Box<Array<Int>>", "class_owner", true)
-    if genericAggregateDemandsImpl().length() != 1 or generated == "Box<Array<Int>>" { return false }
+    let spelling = "Box<Array<Int>>"
+    if rewriteGenericAggregateSpellingImpl(spelling, "class_owner", true) != spelling { return false }
+    let generated = rewriteGenericAggregateSpellingImpl(spelling, "class_owner", false)
+    if genericAggregateDemandsImpl().length() != 1 or generated == spelling { return false }
     let selected = parsed.program.items.pop()
     parsed.free()
     instantiateGenericAggregateClassImpl(selected, 0)
@@ -96,32 +98,39 @@ fun aggregateDemandOwnerTransfers() r: Bool {
 // the validated source use and never retains the AST in its result table.
 fun callbackVisitReplay() r: Bool {
     resetGenericAggregateSpecializationImpl()
-    let parsed = run_frontend("fun copied<T: Copy>(value: T) r: T { return value }\nfun concrete(value: Int) r: Int { return value }\nfun uses() r: Void { let a: (Int) -> Int = copied; let b: (Int) -> Int = copied }", "compiler_seen/src/replay.seen")
+    let source = "fun copied<T: Copy>(value: T) r: T { return value }\n" +
+        "fun concrete(value: Int) r: Int { return value }\n" +
+        "fun uses() r: Void { let a: (Int) -> Int = copied; let b: (Int) -> Int = copied }\n" +
+        "var direct: (Int) -> Int = copied\n" +
+        "var nested: (Int) -> Int = |x| { let f: (Int) -> Int = copied; f(x) }"
+    let parsed = run_frontend(source, "compiler_seen/src/replay.seen")
     if not parsed.success { return false }
     registerGenericAggregateDeclarationImpl(parsed.program, "replay", "replay.seen")
     let table = resolveLocalTypes(parsed.program, "replay", "replay.seen",
         genericAggregateRegistryImpl())
-    if table.functionItems.length() != 2 { return false }
-    let first = table.functionItems[0].expressionOrdinal
-    let second = table.functionItems[1].expressionOrdinal
-    if first == second or first < 0 or second >= table.expressionCount { return false }
+    // Two locals plus two uses in each of the module and thread initializers.
+    if table.functionItems.length() != 6 { return false }
     let badSymbols = Array<String>()
     let badCanonicals = Array<String>()
     let symbols = Array<String>()
     let canonicals = Array<String>()
     var n = 0
     while n < table.expressionCount {
-        if n == first or n == second {
-            badSymbols.push("concrete")
-            badCanonicals.push("different")
-            symbols.push("concrete")
-            canonicals.push("V:copied")
-        } else {
-            badSymbols.push("")
-            badCanonicals.push("")
-            symbols.push("")
-            canonicals.push("")
-        }
+        badSymbols.push("")
+        badCanonicals.push("")
+        symbols.push("")
+        canonicals.push("")
+        n = n + 1
+    }
+    n = 0
+    while n < table.functionItems.length() {
+        let ordinal = table.functionItems[n].expressionOrdinal
+        if ordinal < 0 or ordinal >= symbols.length() or symbols[ordinal] != "" or
+            table.functionItems[n].sourceSpelling != "V:copied" { return false }
+        badSymbols[ordinal] = "concrete"
+        badCanonicals[ordinal] = "different"
+        symbols[ordinal] = "concrete"
+        canonicals[ordinal] = "V:copied"
         n = n + 1
     }
     let rejected = rewriteLocalFunctionItems(parsed.program, "replay",
@@ -132,6 +141,8 @@ fun callbackVisitReplay() r: Bool {
     if rewritten.diagnostics.length() != 0 or
         rewritten.expressionCount != table.expressionCount { return false }
     var found = false
+    var initFunctions = 0
+    var firstBlock = -1
     n = 0
     while n < parsed.program.items.length() {
         let item = parsed.program.items[n]
@@ -139,9 +150,24 @@ fun callbackVisitReplay() r: Bool {
             found = item.function.body.statements[0].initializer.variableName == "concrete" and
                 item.function.body.statements[1].initializer.variableName == "concrete"
         }
+        if item.itemType == "Function" and
+            (item.function.name == "__seen_internal_module_init__" or
+                item.function.name == "__seen_internal_thread_init__") {
+            let statements = item.function.body.statements
+            if statements.length() != 2 or statements[0].initializer.variableName != "concrete" {
+                return false
+            }
+            let blockId = parserClosureBlockId(statements[1].initializer)
+            if blockId < 0 or blockId == firstBlock or
+                parserClosureBlockAt(blockId).statements[0].initializer.variableName != "concrete" {
+                return false
+            }
+            firstBlock = blockId
+            initFunctions = initFunctions + 1
+        }
         n = n + 1
     }
-    return found
+    return found and initFunctions == 2
 }
 
 fun typedResultDemandIdentity() r: Bool {
@@ -731,8 +757,10 @@ fun concreteOwnClassFactoryReplay() r: Bool {
     registerGenericAggregateDeclarationImpl(parsed.program, "factory", "factory-replay.seen")
     registerGenericAggregateDeclarationImpl(foreign.program, "foreign", "foreign-replay.seen")
     markGenericHierarchyClassBodyImpl("factory::Replay")
-    let name = rewriteGenericAggregateSpellingImpl("Replay<UInt8>", "factory", true)
-    if name == "Replay<UInt8>" or genericAggregateDemandsImpl().length() != 1 { return false }
+    let spelling = "Replay<UInt8>"
+    if rewriteGenericAggregateSpellingImpl(spelling, "factory", true) != spelling { return false }
+    let name = rewriteGenericAggregateSpellingImpl(spelling, "factory", false)
+    if name == spelling or genericAggregateDemandsImpl().length() != 1 { return false }
     var pass = 0
     while pass < 2 {
         let fresh = run_frontend(source, "factory-replay.seen", "en")
@@ -773,13 +801,26 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
     collectGenericFunctionItemsImpl(parsed.program, "seen_std.src.core.option", true)
     if not genericHierarchyClassBodyRequiredImpl("seen_std.src.core.option::Option") or
         not genericHierarchyBodyRequiredImpl("seen_std.src.core.option::wrap") { return false }
-    let flags = rewriteGenericAggregateSpellingImpl("Option<Bool>", "seen_std.src.core.option", true)
-    let small = rewriteGenericAggregateSpellingImpl("Option<UInt8>", "seen_std.src.core.option", true)
-    let text = rewriteGenericAggregateSpellingImpl("Option<String>", "seen_std.src.core.option", true)
-    let absent = rewriteGenericAggregateSpellingImpl("Option<Int?>", "seen_std.src.core.option", true)
+    // Discovery (discover = true) records the demand and returns the source
+    // spelling unchanged, as rewriteGenericAggregateSpellingImpl has since
+    // 8192fa292; the concrete class name is read back without discovering,
+    // which must not record a second demand.
+    let option = "seen_std.src.core.option"
+    let spellings = ["Option<Bool>", "Option<UInt8>", "Option<String>", "Option<Int?>"]
+    var s = 0
+    while s < spellings.length() {
+        if rewriteGenericAggregateSpellingImpl(spellings[s], option, true) != spellings[s] { return false }
+        s = s + 1
+    }
+    let flags = rewriteGenericAggregateSpellingImpl("Option<Bool>", option, false)
+    let small = rewriteGenericAggregateSpellingImpl("Option<UInt8>", option, false)
+    let text = rewriteGenericAggregateSpellingImpl("Option<String>", option, false)
+    let absent = rewriteGenericAggregateSpellingImpl("Option<Int?>", option, false)
     if flags == "Option<Bool>" or small == "Option<UInt8>" or text == "Option<String>" or
         absent == "Option<Int?>" or flags == small or flags == text or text == absent { return false }
-    let record = rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", "seen_std.src.core.option", true)
+    if genericAggregateDemandsImpl().length() != 4 { return false }
+    rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", option, true)
+    let record = rewriteGenericAggregateSpellingImpl("Option<QueryRecord>", option, false)
     let concreteNames = [flags, small, text, absent, record]
     let actualNames = ["Bool", "UInt8", "String", "Int?", "seen_std.src.core.option::QueryRecord"]
     if genericAggregateDemandsImpl().length() != 5 { return false }
@@ -805,8 +846,12 @@ fun sourceOptionConcreteQueryBodies() r: Bool {
         let statement = parserClosureBlockAt(callbackBlock).statements[0]
         // The literal binder and subsequent type visitor must both reach the
         // registered preceding statement, not only the synthetic tail operand.
+        // The visitor substitutes T in the annotation; like every discovered
+        // spelling it keeps the source form, which names the concrete class.
         if statement.initializer.literalType != concreteNames[i] or
-            statement.variableType.typeName != concreteNames[i] { return false }
+            statement.variableType.typeName.contains("<T>") or
+            rewriteGenericAggregateSpellingImpl(statement.variableType.typeName,
+                option, false) != concreteNames[i] { return false }
         fresh.free()
         i = i + 1
     }

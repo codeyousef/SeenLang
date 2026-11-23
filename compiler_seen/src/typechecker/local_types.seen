@@ -1456,8 +1456,27 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     let remaining = [1048576]
     let semanticParameter = localCallUnificationType(env, parameterCopy, 0, remaining)
     let semanticActual = localCallUnificationType(env, actualCopy, 0, remaining)
-    return localUnifyGenericArgument(semanticParameter, semanticActual,
-        genericNames, foundNames, foundValues, depth)
+    // Bindings already taken from a receiver or explicit type arguments keep
+    // their spelling, which in a prepared concrete copy can name a physical
+    // class (Vec<Option<X>> becomes Vec<physical Option<X>>). Compare them in
+    // the same source identity space as this argument; stored bindings stay
+    // as they were and new bindings are recorded as before.
+    let known = foundValues.length()
+    let semanticFound = Array<TypeRef>()
+    var i = 0
+    while i < known {
+        semanticFound.push(localCallUnificationType(env,
+            typeRefSubstitute(foundValues[i], emptyNames, emptyValues), 0, remaining))
+        i = i + 1
+    }
+    let unified = localUnifyGenericArgument(semanticParameter, semanticActual,
+        genericNames, foundNames, semanticFound, depth)
+    i = known
+    while i < semanticFound.length() {
+        foundValues.push(semanticFound[i])
+        i = i + 1
+    }
+    return unified
 }
 
 fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
@@ -1739,6 +1758,45 @@ fun localBuiltinMethodType(env: LocalTypeEnv, receiverIdentity: String,
     return identity
 }
 
+// Instance methods code generation lowers natively on a builtin String
+// (ir_receiver_method_emit, the length/conversion fast paths and the
+// String_* bridges of str.string), with their result types. "" means String
+// has no such builtin method; extensions (fun String.m) are looked up
+// separately. The checker's unknown-method error uses the same table, so
+// the two cannot drift apart.
+fun localBuiltinStringMethodType(methodName: String) r: String {
+    // The native bridge returns an address in the existing i64 pointer
+    // expression ABI. It is not the unrelated source CString class.
+    if methodName == "toCString" { return "Int" }
+    // The frozen scalar readText ABI returns String; its historical
+    // unwrap() is an identity that code generation lowers as such
+    // (0.22.3), so it has the receiver's String type.
+    if methodName == "unwrap" { return "String" }
+    if methodName == "length" or methodName == "size" or
+        methodName == "len" or methodName == "count" or
+        methodName == "indexOf" or methodName == "lastIndexOf" or
+        methodName == "byteAt" or methodName == "charCodeAt" or
+        methodName == "toInt" or methodName == "lengthCodepoints" {
+        return "Int"
+    }
+    if methodName == "toFloat" { return "Float" }
+    if methodName == "charAt" { return "Char" }
+    if methodName == "substring" or methodName == "trim" or
+        methodName == "replace" or methodName == "toLowerCase" or
+        methodName == "toUpperCase" or methodName == "repeat" or
+        methodName == "reverse" or methodName == "toString" { return "String" }
+    if methodName == "startsWith" or methodName == "endsWith" or
+        methodName == "contains" or methodName == "isEmpty" {
+        return "Bool"
+    }
+    if methodName == "split" { return "Array<String>" }
+    return ""
+}
+
+fun localBuiltinStringMethodKnown(methodName: String) r: Bool {
+    return localBuiltinStringMethodType(methodName) != ""
+}
+
 fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
     receiverIdentity: String, methodName: String) r: String {
 
@@ -1771,36 +1829,14 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         return ""
     }
     if base == "String" {
-        // The native bridge returns an address in the existing i64 pointer
-        // expression ABI. It is not the unrelated source CString class.
-        // Nominal user String classes must keep declaration-based lookup.
-        // The frozen scalar readText ABI returns String; its historical
-        // unwrap() is an identity that code generation lowers as such
-        // (0.22.3), so it has the receiver's String type.
-        if receiverIdentity == "String" and methodName == "unwrap" {
-            return "String"
+        // Nominal user String classes must keep declaration-based lookup;
+        // unwrap and toCString belong to the builtin String only.
+        if receiverIdentity == "String" and (methodName == "unwrap" or
+            methodName == "toCString") {
+            return localBuiltinStringMethodType(methodName)
         }
-        if receiverIdentity == "String" and methodName == "toCString" {
-            return "Int"
-        }
-        if methodName == "length" or methodName == "size" or
-            methodName == "indexOf" or methodName == "lastIndexOf" or
-            methodName == "byteAt" or methodName == "charCodeAt" or
-            methodName == "toInt" or methodName == "lengthCodepoints" {
-            return "Int"
-        }
-        if methodName == "toFloat" { return "Float" }
-        if methodName == "charAt" { return "Char" }
-        if methodName == "substring" or methodName == "trim" or
-            methodName == "replace" or methodName == "toLowerCase" or
-            methodName == "toUpperCase" or methodName == "repeat" or
-            methodName == "reverse" { return "String" }
-        if methodName == "startsWith" or methodName == "endsWith" or
-            methodName == "contains" or methodName == "isEmpty" {
-            return "Bool"
-        }
-        if methodName == "split" { return "Array<String>" }
-        return ""
+        if methodName == "unwrap" or methodName == "toCString" { return "" }
+        return localBuiltinStringMethodType(methodName)
     }
     if base == "StringBuilder" {
         if methodName == "length" or methodName == "capacity" {
@@ -1875,6 +1911,17 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
             (methodName == "tryInsert" or methodName == "tryReserve" or
             methodName == "tryResize")) {
             return "Result<Unit,AllocError>"
+        }
+        // The native table helpers code generation lowers for HashMap
+        // (nativeHashMapHelperMethodNameImpl), typed as collections.hash_map
+        // declares them; a program need not import that module to call them.
+        if base == "HashMap" {
+            if methodName == "hashKey" or methodName == "bucketIndex" or
+                methodName == "findEntryIndex" { return "Int" }
+            if methodName == "keysEqual" { return "Bool" }
+            if methodName == "initializeBuckets" or methodName == "writeEntry" or
+                methodName == "insertWithHash" or methodName == "markRemoved" or
+                methodName == "resize" or methodName == "reserve" { return "Void" }
         }
         if (base == "Map" or base == "HashMap") and
             methodName == "tryWithCapacity" {
@@ -2217,6 +2264,12 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             if staticBase == "Array" and methodName == "withLength" {
                 return receiverIdentity
             }
+            // The fallible factory of a native map is typed like the
+            // instance table types it: Result<the map, AllocError>.
+            if (staticBase == "Map" or staticBase == "HashMap") and
+                methodName == "tryWithCapacity" {
+                return localBuiltinMethodType(env, receiverIdentity, methodName)
+            }
             if semanticBuiltinGenericArity(staticBase) >= 0 and
                 (methodName == "new" or methodName == "withCapacity") {
                 return receiverIdentity
@@ -2347,6 +2400,25 @@ fun localBinaryIsBoolean(operator: String) r: Bool {
         operator == ">" or operator == "<=" or operator == ">=" or
         operator == "in" or operator == "and" or operator == "or" or
         operator == "is" or operator == "&&" or operator == "||"
+}
+
+// Type of the operand of `?`. A Result<T, E> value may have the
+// materialized concrete class as its type (a declared local, or a cast whose
+// spelling lowering replaced with the physical class name when it replays a
+// body); `?` reads that class's registered source identity.
+fun localPropagatedType(env: LocalTypeEnv, operand: ParserExpressionNode)
+    r: String {
+
+    let inner = localTypeOfExpression(env, operand)
+    if inner == "" or inner == "Null" { return inner }
+    if localTypeIsResult(inner) or localTypeIsNullable(inner) { return inner }
+    let concrete = env.findCanonical(inner)
+    if concrete >= 0 {
+        let source = env.registry.concreteTypeSourceIdentity(
+            env.registry.canonicalNames[concrete])
+        if source != "" { return source }
+    }
+    return inner
 }
 
 // Type identity of an expression, or "" when it cannot be resolved. The
@@ -2512,10 +2584,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     if kind == "WhenExpression" {
         var subjectIdentity = ""
         if expression.operands.length() > 0 {
-            if not resolver.replaying {
-                subjectIdentity = localTypeOfExpression(env,
-                    expression.operands[0])
-            }
+            subjectIdentity = localTypeOfExpression(env,
+                expression.operands[0])
         }
         var armIndex = 0
         while armIndex < expression.arguments.length() {
@@ -2553,18 +2623,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "TryPropagate" {
         if expression.operands.length() == 0 { return "" }
-        var inner = localTypeOfExpression(env, expression.operands[0])
+        let inner = localPropagatedType(env, expression.operands[0])
         if inner == "" or inner == "Null" { return "" }
-        if not localTypeIsResult(inner) and not localTypeIsNullable(inner) {
-            // A declared Result<T, E> local may hold the materialized
-            // concrete class; `?` reads its registered source identity.
-            let concrete = env.findCanonical(inner)
-            if concrete >= 0 {
-                let source = env.registry.concreteTypeSourceIdentity(
-                    env.registry.canonicalNames[concrete])
-                if source != "" { inner = source }
-            }
-        }
         if localTypeIsResult(inner) {
             let resultRef = parseTypeRef(inner, 0, 0, "")
             if resultRef.valid and resultRef.arguments.length() == 2 {
@@ -3407,6 +3467,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var i = 0
     if names.length() == 0 { return }
     var bindingsValid = true
+    var disagreement = ""
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
     var classOwner: String = ""
@@ -3436,6 +3497,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
         if localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
             if not localUnifyCallArgument(env, formal, receiverRef, names, boundNames, boundValues, 0) {
+                if bindingsValid { disagreement = "receiver " + receiverRef.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3451,6 +3513,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
                     let formal = parseTypeRef(names[i], 0, 0, "")
                     if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
+                        if bindingsValid { disagreement = "type argument " + actual.canonicalIdentity() + " for " + names[i] }
                         bindingsValid = false
                     }
                 }
@@ -3468,6 +3531,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             let actualResult = localCallResultExpectation(formalResult,
                 resolver.expectedType, names, boundNames, boundValues)
             if not localUnifyCallArgument(env, formalResult, actualResult, names, boundNames, boundValues, 0) {
+                if bindingsValid { disagreement = "expected result " + actualResult.canonicalIdentity() + " for " + formalResult.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3477,8 +3541,20 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
         if formal.valid and formal.isOpen(names) and
             localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            let actual = parseTypeRef(localTypeOfExpression(env, expression.arguments[i]), 0, 0, "")
+            var actualSpelling = localTypeOfExpression(env, expression.arguments[i])
+            // A generic call whose result is fixed only by its context
+            // (`vec.push(None())`) has no type of its own; the walk checked it
+            // against this argument's expected type (localWalkExpected), so
+            // that expectation is its type here.
+            let argumentKind = expression.arguments[i].kind
+            if (actualSpelling == "" or actualSpelling == "Unknown") and
+                (argumentKind == "Call" or argumentKind == "MethodCall") {
+                actualSpelling = localExpectedArgumentTypeInContext(env,
+                    expression, i, resolver.expectedType)
+            }
+            let actual = parseTypeRef(actualSpelling, 0, 0, "")
             if not localUnifyCallValueArgument(env, formal, actual, names, boundNames, boundValues) {
+                if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + actual.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
         }
@@ -3486,7 +3562,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-            "type arguments disagree with the generic call '" + canonical + "'",
+            "type arguments disagree with the generic call '" + canonical + "': " + disagreement,
             env.file, line, column))
         return
     }
@@ -3988,6 +4064,13 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
             }
             localBind(resolver, statement.variableName, identity, annotated,
                 "add a type annotation", line, column)
+        } else if kind == "Assignment" {
+            // Module and thread initializers store the global's RHS here.
+            var expected = ""
+            if not resolver.replaying {
+                expected = localGlobalType(env, env.lookupName(statement.variableName))
+            }
+            localWalkExpected(resolver, statement.initializer, expected, line, column)
         } else if kind == "Return" {
             let declaration = env.registry.findCanonical(env.functionOwner)
             var expected = returnType

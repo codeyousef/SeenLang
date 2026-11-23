@@ -1444,7 +1444,15 @@ fun bcDeclaredMethodReceiverIdentity(bc: BorrowCheck,
 fun bcNameIsType(bc: BorrowCheck, name: String) r: Bool {
     if name == "" { return false }
     if bcLookup(bc, name) >= 0 { return false }
-    if name.contains("<") { return true }
+    if name.contains("<") {
+        // Explicit type arguments select an instantiation of whatever the
+        // base names: `Some<Int>` is still the function Some, not a type.
+        let base = bcTypeBase(name)
+        if bcFindFunction(bc, base) >= 0 { return false }
+        let index = bc.registry.lookupIndex(bc.moduleName, base)
+        if index >= 0 and bc.registry.kinds[index] == "Function" { return false }
+        return true
+    }
     if semanticIsBuiltinType(name) or semanticBuiltinGenericArity(name) >= 0 {
         return true
     }
@@ -2677,6 +2685,16 @@ fun bcResolveMethod(bc: BorrowCheck, receiverType: String, method: String,
         resolved.viewResult = true
         if resolved.receiver == "" { resolved.receiver = "borrow" }
     }
+    if bcTypeIsLink(receiverType) and not receiverType.endsWith("?") and
+        method != "isAlive" and method != "free" and resolved.receiver != "" {
+        // The call reads the link handle even when the target method mutates
+        // its own receiver. Fix the handle's convention at the call site so
+        // the inference solver cannot propagate the target's receiver slot
+        // back to the owner of the link. Argument and result slots still
+        // belong to the target method.
+        resolved.receiver = "borrow"
+        resolved.declaredReceiver = "borrow"
+    }
     return resolved
 }
 
@@ -2702,6 +2720,16 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
         }
         methodType = target + methodType.substring(bcTypeBase(methodType).length(),
             methodType.length())
+    }
+    // A link auto-dereferences (design 3.6 L3): every method except its own
+    // isAlive() is its target's, with the target's declared conventions.
+    // Unresolved, `link.first()` fell to the builtin collection queries and
+    // was treated as a borrow of the Link itself, so even a Copy result
+    // could not be returned. A nullable link keeps its wrapper methods.
+    if bcTypeIsLink(methodType) and not methodType.endsWith("?") and
+        method != "isAlive" and method != "free" {
+        let target = bcTypeArgument(methodType, 0)
+        if target != "" { methodType = target }
     }
     let base = bcTypeBase(methodType)
     if method == "free" and base != "" and bcFindMethod(bc, base, method) < 0 {
@@ -3667,6 +3695,10 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
     }
     if kind == "Call" or kind == "MethodCall" {
         let callee = bcResolveCall(bc, expression)
+        // A value of a Copy type never carries a borrow, whatever path
+        // produced it (only a declared view result stays a view).
+        if not callee.viewResult and
+            bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
         if (callee.result == "borrow" or callee.result == "ref") and
             not bcCallResultIsCopy(bc, expression, callee) {
 
@@ -5647,8 +5679,13 @@ fun bcListUnion(left: String, right: String) r: String {
 fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
     insideClass: String) r: String {
 
-    let name = call.callee
+    var name = call.callee
     if call.kind == "Call" {
+        // Explicit type arguments (Some<Int>(n), None<Int>()) select an
+        // instantiation of the same declaration: its footprint is the
+        // declaration's, plus the instantiation's drops counted at the call.
+        let typeArguments = name.indexOf("<", 0)
+        if typeArguments > 0 { name = name.substring(0, typeArguments) }
         if bcFindFunction(bc, name) >= 0 { return "f:" + name }
         if insideClass != "" and bcFindMethod(bc, insideClass, name) >= 0 {
             return bcMethodKeys(bc, name)
@@ -6027,7 +6064,13 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         write or assigned or receiverWrites)
     if (kind == "Call" or kind == "MethodCall") and
         not bcCallNeverReturns(bc, expression) {
-        if kind == "Call" { acc[2] = bcListAdd(acc[2], expression.callee) }
+        if kind == "Call" {
+            // The declaration, without explicit type arguments (Some<Int>).
+            var calleeName = expression.callee
+            let typeArguments = calleeName.indexOf("<", 0)
+            if typeArguments > 0 { calleeName = calleeName.substring(0, typeArguments) }
+            acc[2] = bcListAdd(acc[2], calleeName)
+        }
         acc[1] = bcListUnion(acc[1], bcCallInstantiationDrops(bc, expression))
         let keys = bcCallFootprintKeys(bc, expression, insideClass)
         if keys.startsWith("builtin-or-value:") {
@@ -6203,9 +6246,14 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
     bc.ownerClass = insideClass
     bc.ownerCanonical = ""
     bc.hasReceiver = insideClass != "" and not function.isStatic
+    // A static method of a generic class (Option.WithValue) sees the class's
+    // type parameters too: dropping a T parameter is the instantiation's
+    // effect (bcCallInstantiationDrops), not an opaque one.
+    if insideClass != "" {
+        bc.ownerCanonical = bcTypeDeclarationCanonical(bc, insideClass)
+    }
     bcBeginScope(bc)
     if bc.hasReceiver {
-        bc.ownerCanonical = bcTypeDeclarationCanonical(bc, insideClass)
         bcDeclare(bc, "this", 2, false, insideClass, -1,
             bcFlagParameter() + bcFlagReceiver(), "effect receiver")
     }
@@ -7909,6 +7957,10 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
     if kind == "Cast" and bcTypeCopy(bc, expression.literalValue) == 1 {
         return 1
     }
+    if kind == "TryPropagate" and expression.operands.length() > 0 and
+        bcPropagatesOwnedPlace(bc, expression.operands[0], 0) {
+        return 1
+    }
     if kind == "Cast" or kind == "TryPropagate" {
         var i = 0
         while i < expression.operands.length() {
@@ -7919,6 +7971,56 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         }
     }
     return 1
+}
+
+// `?` consumes the Result it propagates. On a field path rooted at an owned
+// local (directly, or selected by if/when, through a cast) that consumption
+// is a partial move the ownership check records against the root (design
+// O7: a later use of the root names the moved field, and a class on the
+// path that declares drop() is rejected with a take() suggestion). The
+// payload is then an owner, not a view of the root.
+fun bcPropagatesOwnedPlace(bc: BorrowCheck, expression: ParserExpressionNode,
+    depth: Int) r: Bool {
+    if depth > 64 { return false }
+    let kind = expression.kind
+    if kind == "Cast" and expression.operands.length() > 0 {
+        return bcPropagatesOwnedPlace(bc, expression.operands[0], depth + 1)
+    }
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        let armCount = initializerArmCount(expression)
+        if armCount == 0 { return false }
+        var selected = 0
+        var arm = 0
+        while arm < armCount {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) {
+                if not bcPropagatesOwnedPlace(bc, value, depth + 1) { return false }
+                selected = selected + 1
+            }
+            arm = arm + 1
+        }
+        return selected > 0
+    }
+    if kind != "MemberAccess" { return false }
+    // Only a field chain: an element of a container is never moved out.
+    var node = expression
+    var steps = 0
+    while node.kind == "MemberAccess" and node.literalValue == "" and
+        node.operands.length() > 0 and steps < 64 {
+        node = node.operands[0]
+        steps = steps + 1
+    }
+    if node.kind != "MemberAccess" and node.kind != "VarExpr" and
+        node.kind != "Variable" { return false }
+    let place = bcPlace(bc, expression)
+    if place == "" or place.contains("[") or bcPlaceExempt(bc, place) { return false }
+    let binding = bcPlaceBinding(bc, place)
+    if binding < 0 or bc.bKinds[binding] != 1 { return false }
+    if bcRootOf(place) == "this" { return false }
+    let flags = bc.bFlags[binding]
+    if bcFlagSet(flags, bcFlagClosureCapture()) or
+        bcFlagSet(flags, bcFlagLoopVariable()) { return false }
+    return true
 }
 
 fun bcMergeKinds(left: Int, right: Int) r: Int {

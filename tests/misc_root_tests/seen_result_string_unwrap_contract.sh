@@ -37,6 +37,29 @@ run_compiler() {
     bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
+# A method the receiver's type does not have is a check error naming the
+# type and the method, with and without the unmigrated-test switch (FEL-3164).
+for switch in unset 1; do
+    log="$WORK_DIR/unknown-method-$switch.log"
+    status=0
+    if [ "$switch" = unset ]; then
+        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" \
+            check "$FIXTURES/unknown_method.seen" >"$log" 2>&1 || status=$?
+    else
+        SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \
+            check "$FIXTURES/unknown_method.seen" >"$log" 2>&1 || status=$?
+    fi
+    if [ "$status" -eq 0 ]; then
+        echo "FAIL: check accepted String.isErr() (switch=$switch)" >&2
+        exit 1
+    fi
+    grep -Fq "error[E_UNKNOWN_METHOD]: 'String' has no method 'isErr'" "$log" || {
+        echo "FAIL: String.isErr() was not reported as an unknown method (switch=$switch)" >&2
+        cat "$log" >&2
+        exit 1
+    }
+done
+
 for profile in fast release; do
     flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
     if [ "$profile" = fast ]; then

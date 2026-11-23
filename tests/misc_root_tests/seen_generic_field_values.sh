@@ -14,6 +14,8 @@ run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$C
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-field-values.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=generic-field-values
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+compile_case fast oop-generic-classes "$ROOT_DIR/tests/oop/test_generic_classes.seen"
+grep -Fxq 'OOP Generic Classes Results: 10/10' "$TMP_DIR/oop-generic-classes-fast.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/physical_layout_refresh_identity.seen" \
     "$TMP_DIR/physical-layout-refresh" --fast --no-cache --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/physical-layout-refresh.compile.log" 2>&1
@@ -50,6 +52,8 @@ grep -Fxq 'PASS: nullable header ownership metadata preserves payload convention
     "$TMP_DIR/nullable-header-contract.run.log"
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
+run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen" \
+    > "$TMP_DIR/context-argument-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" scalar-field-arguments "$ROOT_DIR/tests/fixtures/scalar-field-arguments/main.seen"
     grep -Fxq 'PASS: physical scalar field arguments match declared ABI' "$TMP_DIR/scalar-field-arguments-$profile.log"
@@ -59,5 +63,7 @@ for profile in fast release undefined address; do
     compile_case "$profile" owner-cleanup "$ROOT_DIR/tests/fixtures/generic-owner-cleanup/main.seen"
     compile_case "$profile" values "$source"
     compile_case "$profile" transitive "$ROOT_DIR/tests/fixtures/generic-field-values/transitive/main.seen"
+    compile_case "$profile" context-argument "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen"
+    grep -Fxq 'PASS: context-typed generic arguments check across modules' "$TMP_DIR/context-argument-$profile.log"
 done
 echo 'PASS: declared generic parameter field and method values'

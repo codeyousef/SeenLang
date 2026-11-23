@@ -8801,7 +8801,11 @@ static int64_t seen_result_ok_i64(int64_t value) {
     SeenArray* ok = seen_arr_new_ptr_ptr();
     seen_arr_push_ptr(ok, (void*)value);
     SeenArray* err = seen_arr_new_ptr_ptr();
-    SeenResult* result = (SeenResult*)seen_try_malloc((int64_t)sizeof(SeenResult));
+    /* A runtime-built Result is a value of its caller: inside a region it
+     * comes from the region like the storage arrays above and the Results
+     * compiled code builds, since region values are never released one by
+     * one (a heap header there leaked on every fallible call). */
+    SeenResult* result = (SeenResult*)seen_value_try_malloc((int64_t)sizeof(SeenResult));
     if (!result) seen_oom_abort("Result Ok header", sizeof(SeenResult));
     result->isOk = true;
     result->okStorage = ok;
@@ -8816,7 +8820,7 @@ static int64_t seen_result_ok_unit(void) {
 
 static int64_t seen_result_err_alloc(int64_t requested_bytes) {
     SeenAllocError* error =
-        (SeenAllocError*)seen_try_malloc((int64_t)sizeof(SeenAllocError));
+        (SeenAllocError*)seen_value_try_malloc((int64_t)sizeof(SeenAllocError));
     if (!error) seen_oom_abort("AllocError header", sizeof(SeenAllocError));
     error->requestedBytes = requested_bytes;
     error->limitBytes = seen_memory_limit_bytes();
@@ -8829,7 +8833,7 @@ static int64_t seen_result_err_alloc(int64_t requested_bytes) {
     SeenArray* ok = seen_arr_new_ptr_ptr();
     SeenArray* err = seen_arr_new_ptr_ptr();
     seen_arr_push_ptr(err, error);
-    SeenResult* result = (SeenResult*)seen_try_malloc((int64_t)sizeof(SeenResult));
+    SeenResult* result = (SeenResult*)seen_value_try_malloc((int64_t)sizeof(SeenResult));
     if (!result) seen_oom_abort("Result Err header", sizeof(SeenResult));
     result->isOk = false;
     result->okStorage = ok;

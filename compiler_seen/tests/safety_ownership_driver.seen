@@ -70,6 +70,29 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
         optionModule)
     registry.registerResolvedImportModule(moduleName, "core.result",
         resultModule)
+    // A fixture's other standard-library imports (compute.vulkan_graph)
+    // contribute their declarations, as the compiler loads them, so an
+    // imported owner type keeps its declared ownership. Their own imports
+    // are not followed: the passes below check only the fixture.
+    var importIndex = 0
+    while importIndex < frontend.program.items.length() {
+        let item = frontend.program.items[importIndex]
+        importIndex = importIndex + 1
+        if item.itemType != "Import" or item.name == "core.option" or
+            item.name == "core.result" { continue }
+        let importPath = root + "/seen_std/src/" + item.name.replace(".", "/") + ".seen"
+        if not exists(importPath) { continue }
+        let imported = run_frontend(readText(importPath), importPath, "en")
+        if imported.hasErrors() {
+            println("PARSE-ERROR " + importPath)
+            return 1
+        }
+        let importedModule = "seen_std.src." + item.name
+        let _ = collectLexicalSemanticModule(imported.program, importedModule,
+            importPath, registry)
+        registry.registerResolvedImportModule(moduleName, item.name,
+            importedModule)
+    }
     // Declarations and the older checks, without the safety gate: the two
     // passes below are then called directly, whatever the module's level.
     let checked = runLexicalSemanticPass(frontend.program, moduleName, path,

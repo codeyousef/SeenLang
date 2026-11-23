@@ -44,7 +44,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, u
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -2000,6 +2000,126 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult,
     }
 }
 
+// Calling a method the receiver's type does not have is an error in every
+// mode, like reading an unknown field (FEL-3164). Before this check `check`
+// accepted `readText(path).isErr()` and code generation either lowered a
+// default result or stopped with an internal error. Receivers whose type is
+// not known here are left to later passes.
+fun semanticCheckMethodExists(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    let method = expression.callee
+    if method == "" { return }
+    var receiver = ""
+    if expression.operands.length() > 0 {
+        receiver = semanticExpressionBindingIdentity(result,
+            expression.operands[0], bindings, moduleName)
+    } else if expression.literalValue != "" {
+        receiver = bindings.lookup(expression.literalValue)
+    }
+    if receiver == "" or receiver == "Unknown" { return }
+    if receiver == "String" {
+        if localBuiltinStringMethodKnown(method) { return }
+        if semanticMethodProvidedOutside(result, moduleName, "String", "String",
+            method) { return }
+        semanticReportUnknownMethod(result, "String", method, file, line, column)
+        return
+    }
+    // Wrapper, view and pointer receivers have their own method sets.
+    if receiver.endsWith("?") or receiver.startsWith("dyn ") or
+        receiver.startsWith("*") or receiver.startsWith("(") { return }
+    // Ownership intrinsics every value has.
+    if method == "free" or method == "drop" or method == "clone" or
+        method == "toString" or method == "equals" { return }
+    if receiver.startsWith("generic:") {
+        // A type parameter has a method only through its bounds.
+        let bound = semanticBoundMethodIndex(result.registry, receiver,
+            g_semanticCurrentFunction, method)
+        if bound != -1 { return }
+        var shown = receiver
+        let qualifier = shown.lastIndexOf("::")
+        if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+        result.addError("E_UNKNOWN_METHOD", "type parameter '" + shown +
+            "' has no method '" + method +
+            "': none of its bounds declares it; add a bound whose trait declares it",
+            file, line, column)
+        return
+    }
+    var target = receiver
+    // A link auto-dereferences (design 3.6 L3): isAlive() is its own.
+    if semNullIsLinkBase(semNullBase(target)) {
+        if method == "isAlive" { return }
+        let open = target.indexOf("<", 0)
+        if open < 0 or not target.endsWith(">") { return }
+        target = target.substring(open + 1, target.length() - 1)
+    }
+    let base = semNullBase(target)
+    if base == "" { return }
+    var index = result.registry.findCanonical(base)
+    if index < 0 { index = result.registry.lookupIndex(moduleName, base) }
+    if index < 0 { return }
+    let kind = result.registry.kinds[index]
+    if kind != "Class" and kind != "Struct" and kind != "Enum" { return }
+    let owner = result.registry.canonicalNames[index]
+    if kind == "Class" {
+        // Declared fields (callable values) and methods, superclasses included;
+        // -1 when the hierarchy is not fully known here.
+        if semanticClassMemberKnown(result, owner, method) != 0 { return }
+    } else if result.registry.findCanonical(owner + "." + method) >= 0 or
+        result.registry.hasDeclaredField(owner, method) {
+        return
+    }
+    var leaf = owner
+    let ownerQualifier = leaf.lastIndexOf("::")
+    if ownerQualifier >= 0 { leaf = leaf.substring(ownerQualifier + 2, leaf.length()) }
+    if semanticMethodProvidedOutside(result, moduleName, target, leaf, method) { return }
+    if semanticSynthesizedMethod(result, owner, method) { return }
+    semanticReportUnknownMethod(result, leaf, method, file, line, column)
+}
+
+// A trait implementation (`impl Trait for T`) or an extension
+// (`fun T.m(...)`, declared as the free function T_m) provides the method.
+// Code generation binds extensions program-wide, so any declaration counts.
+fun semanticMethodProvidedOutside(result: LexicalSemanticResult,
+    moduleName: String, receiver: String, leaf: String, method: String) r: Bool {
+    if result.registry.implMethodIndex(moduleName, receiver, method,
+        g_semanticCurrentFunction) != -1 { return true }
+    let extension = leaf + "_" + method
+    let qualified = leaf + "." + method
+    var i = 0
+    while i < result.registry.names.length() {
+        let name = result.registry.names[i]
+        if name == extension or name == qualified { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Methods code generation synthesizes for a decorated class
+// (ir_decl_features: @derive, @reflect, hot reload).
+fun semanticSynthesizedMethod(result: LexicalSemanticResult, owner: String,
+    method: String) r: Bool {
+    let decorated = result.registry.hasDecorator(owner, "derive") or
+        result.registry.hasDecorator(owner, "reflect") or
+        result.registry.hasDecorator(owner, "hot_reload") or
+        result.registry.hasDecorator(owner, "hotreload")
+    if not decorated { return method.startsWith("__seen_") }
+    return method == "debug" or method == "eq" or method == "hash" or
+        method == "toBytes" or method == "fromBytes" or
+        method == "getFieldCount" or method == "getFieldNames" or
+        method == "getFieldValue" or method == "setFieldValue" or
+        method == "getTypeName" or method == "toJson" or
+        method == "fromJson" or method.startsWith("__seen_")
+}
+
+fun semanticReportUnknownMethod(result: LexicalSemanticResult, typeName: String,
+    method: String, file: String, line: Int, column: Int) r: Void {
+    result.addError("E_UNKNOWN_METHOD", "'" + typeName + "' has no method '" +
+        method + "'; check the spelling, or declare it (in the type, a " +
+        "superclass, a trait implementation, or an extension fun " + typeName +
+        "." + method + "(...))", file, line, column)
+}
+
 // Node-local checks; the caller's walker visits the children.
 fun semNullCheckExpression(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
@@ -3489,6 +3609,45 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
     }
 }
 
+// A simple identifier spelling (letters, digits, underscores, not starting
+// with a digit); type applications, paths and literals are not.
+fun semanticPlainIdentifier(name: String) r: Bool {
+    if name == "" { return false }
+    var i = 0
+    while i < name.length() {
+        let ch = name.byteAt(i)
+        let letter = (ch >= 97 and ch <= 122) or (ch >= 65 and ch <= 90) or ch == 95
+        let digit = ch >= 48 and ch <= 57
+        if not letter and not (digit and i > 0) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun semanticCheckChainRootKnown(result: LexicalSemanticResult, name: String,
+    bindings: ScopedBindings, moduleName: String, ownerType: String,
+    file: String, line: Int, column: Int) r: Void {
+    if name == "this" or name == "super" or name == "Self" or
+        semanticIsReservedValueLiteral(name) { return }
+    if bindings.lookup(name) != "" { return }
+    if result.registry.hasVisibleInstanceField(ownerType, name) { return }
+    if semanticIsBuiltinType(name) or semanticBuiltinGenericArity(name) >= 0 {
+        return
+    }
+    let declarationIndex = result.registry.lookupIndex(moduleName, name)
+    if declarationIndex >= 0 or declarationIndex == -2 { return }
+    // A whole-module import (`import math` then `math.sqrt(x)`).
+    var i = 0
+    while i < result.registry.importOwners.length() {
+        if result.registry.importOwners[i] == moduleName and
+            result.registry.importAliases[i] == name { return }
+        i = i + 1
+    }
+    result.addError("E_BINDING_UNKNOWN", "unknown binding '" + name +
+        "': no local, parameter, field, declaration or import has this name",
+        file, line, column)
+}
+
 fun semanticCheckExpression(result: LexicalSemanticResult,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String, file: String, line: Int, column: Int,
@@ -3520,6 +3679,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
     }
     if expression.kind == "MemberAccess" {
         semanticCheckFieldExists(result, expression, bindings, moduleName,
+            file, line, column)
+    }
+    if expression.kind == "MethodCall" {
+        semanticCheckMethodExists(result, expression, bindings, moduleName,
             file, line, column)
     }
     if expression.kind == "Call" or expression.kind == "StructLiteral" {
@@ -3759,6 +3922,18 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
 
         semanticCheckMovedBindingRead(result, bindings,
             expression.literalValue, file, line, column)
+    }
+    // The root of a member, method or index chain (`info.core.lease`) must
+    // name a binding, a field of this class, a declaration, an import or a
+    // builtin type in every mode, like a bare name. A removed local once
+    // compiled as an Int here (GpuVulkanPipeline.prepare, a160ef1d3).
+    if (expression.kind == "MemberAccess" or
+        expression.kind == "MethodCall" or
+        expression.kind == "IndexAccess") and
+        expression.operands.length() == 0 and
+        semanticPlainIdentifier(expression.literalValue) {
+        semanticCheckChainRootKnown(result, expression.literalValue, bindings,
+            moduleName, ownerType, file, line, column)
     }
     if expression.kind == "Assignment" and expression.variableName != "" and
         bindings.lookup(expression.variableName) != "" and
