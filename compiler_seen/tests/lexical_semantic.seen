@@ -1,4 +1,7 @@
 import bootstrap.frontend.{run_frontend_declarations}
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat, getParserRecoveryErrorCount}
+import typechecker.determinism.{DeterminismEffectGraph}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode}
 import parser.real_parser.{ParamNode, TypeNode, AnnotationNode, ImportSymbolNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode}
@@ -617,6 +620,68 @@ fun testWholeModuleImportVisibility() r: Void {
     collectLexicalSemanticModule(selected, "consumer", "main.seen", registry)
     semanticExpect(registry.lookupIndex("consumer", "HotModule") == original,
         "explicitly selected declaration resolves ambiguity")
+}
+
+fun parseImportVisibilityProgram(text: String, full: Bool) r: ProgramNode {
+    let lexer = newSeenLexerCompat(text, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = if full { parser.parse() } else { parser.parseDeclarationsOnly() }
+    semanticExpect(getParserRecoveryErrorCount() == 0, "parse import visibility source")
+    return program
+}
+
+fun testParsedGlobalImportVisibility(full: Bool) r: Void {
+    let text = "pub let exported: Int = 7\nfun hidden() r: Int { return 0 }\n" +
+        "pub var writable: Int = 3\nclass concealed {}\n" +
+        "let Capitalized: Int = 9\nlet internalValue: Int = 1\n" +
+        "pub fun readValue() r: Int { return 7 }\n"
+    let source = parseImportVisibilityProgram(text, full)
+    let consumer = parseImportVisibilityProgram(
+        "import provider\nfun caller() r: Int { return readValue() }\n", true)
+    let ambiguous = parseImportVisibilityProgram("import provider\nimport other\n", false)
+    let second = parseImportVisibilityProgram("pub let exported: Int = 8\n", false)
+
+    let registry = SemanticDeclarationRegistry.new()
+    collectLexicalSemanticModule(source, "provider", "provider.seen", registry)
+    collectLexicalSemanticModule(second, "other", "other.seen", registry)
+    collectLexicalSemanticModule(consumer, "consumer", "consumer.seen", registry)
+    collectLexicalSemanticModule(ambiguous, "both", "both.seen", registry)
+    let graph = DeterminismEffectGraph.withWholeModuleImports(registry.wholeModuleImportRows,
+        registry.publicDeclarations)
+    graph.setResolvedRegistry(registry.modules, registry.names, registry.canonicalNames,
+        registry.kinds, registry.typeIdentities, registry.importOwners, registry.importAliases,
+        registry.importTargetModules, registry.importTargetNames, registry.aggregateModules,
+        registry.aggregateDomains)
+    for name in ["exported", "writable", "Capitalized", "readValue", "internalValue", "hidden", "concealed"] {
+        let known = registry.findCanonical("provider::" + name)
+        semanticExpect(known >= 0, "provider declares " + name)
+        var expected = known
+        if name == "internalValue" or name == "hidden" or name == "concealed" { expected = -1 }
+        semanticExpect(registry.lookupIndex("consumer", name) == expected and
+            graph.registryLookupIndex("consumer", name) == expected,
+            "parsing and both import lookups agree for " + name)
+    }
+    semanticExpect(registry.lookupIndex("both", "exported") == -2 and
+        graph.registryLookupIndex("both", "exported") == -2,
+        "two distinct exported globals are ambiguous")
+    let mutable = registry.findCanonical("provider::writable")
+    let constant = registry.findCanonical("provider::exported")
+    semanticExpect(registry.declarationDetails[mutable] == "VInt:3" and
+        registry.declarationDetails[constant] == "LInt:7", "exports retain global initializer details")
+
+    graph.collectModuleDeclarations(source, "provider", "provider.seen")
+    graph.collectModuleDeclarations(consumer, "consumer", "consumer.seen")
+    graph.scanModule(consumer, "consumer", "consumer.seen")
+    graph.resolvePendingCalls()
+    let caller = graph.findDeclaration("consumer::caller")
+    let callee = graph.findDeclaration("provider::readValue")
+    semanticExpect(caller >= 0 and callee >= 0, "effect graph owns both declarations")
+    var edge = 0
+    while edge < graph.edgeCallers.length() {
+        if graph.edgeCallers[edge] == caller and graph.edgeCallees[edge] == callee { return }
+        edge = edge + 1
+    }
+    abort("effect graph lost the bare-import call edge")
 }
 
 fun testImportQualifiedIdentities() r: Void {
@@ -1937,6 +2002,8 @@ fun main() r: Int {
     testUserDefinedGenericTypeArity()
     testImportBoundariesAndAmbiguity()
     testWholeModuleImportVisibility()
+    testParsedGlobalImportVisibility(false)
+    testParsedGlobalImportVisibility(true)
     testImportQualifiedIdentities()
     testEncodedDeclarationKinds()
     testPackageAwareModuleIdentities()

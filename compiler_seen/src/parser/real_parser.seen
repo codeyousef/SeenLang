@@ -206,6 +206,14 @@ class ItemNode {
     var enumNode: EnumNode
     var line: Int
     var column: Int
+    // For globals, visibility stores the layout and initializer metadata.
+    var globalIsPublic: Bool
+
+    fun declarationVisibility() r: String {
+        if this.itemType != "GlobalVar" { return this.visibility }
+        if this.globalIsPublic { return "public" }
+        return "private"
+    }
 
     static fun new() r: ItemNode {
         return ItemNode{
@@ -217,6 +225,7 @@ class ItemNode {
             function: FunctionNode.new(),
             classNode: ClassNode.new(),
             enumNode: EnumNode.new(),
+            globalIsPublic: false,
             line: 0,
             column: 0
         }
@@ -3534,6 +3543,7 @@ class RealParser {
         rejectReservedBindingName()
         let gvNameToken = consumeNameLike("Expected variable name")
         let gvName = gvNameToken.getValue()
+        let isPublic = inferVisibility(gvName) == "public"
         var gvType = ""
         if matchTokenStr(SeenTokenType.Colon) {
             let gvTypeNode = parseTypeNode()
@@ -3561,6 +3571,7 @@ class RealParser {
         let gvItem = ItemNode.new()
         gvItem.itemType = "GlobalVar"
         gvItem.name = gvName
+        gvItem.globalIsPublic = isPublic
         var gvPrefix = "L"
         if isMutable { gvPrefix = "V" }
         gvItem.visibility = gvPrefix + gvType + ":" + extractTopLevelStaticInitializer(gvInitExpr, gvType)
@@ -3590,6 +3601,7 @@ class RealParser {
         rejectReservedBindingName()
         let gvNameToken = consumeNameLike("Expected variable name")
         let gvName = gvNameToken.getValue()
+        let isPublic = inferVisibility(gvName) == "public"
         var gvType = ""
         if matchTokenStr(SeenTokenType.Colon) {
             let gvTypeNode = parseTypeNode()
@@ -3613,6 +3625,7 @@ class RealParser {
         let gvItem = ItemNode.new()
         gvItem.itemType = "GlobalVar"
         gvItem.name = gvName
+        gvItem.globalIsPublic = isPublic
         var gvPrefix = "L"
         if isMutable { gvPrefix = "V" }
         gvItem.visibility = gvPrefix + gvType + ":" + gvStaticValue
@@ -4866,6 +4879,7 @@ class RealParser {
             function: FunctionNode.new(),
             classNode: classNode,
             enumNode: EnumNode.new(),
+            globalIsPublic: false,
             line: nameToken.getLine(),
             column: nameToken.getColumn()
         })
@@ -5724,6 +5738,7 @@ class RealParser {
             function: FunctionNode.new(),
             classNode: ClassNode.new(),
             enumNode: enumNode,
+            globalIsPublic: false,
             line: nameToken.getLine(),
             column: nameToken.getColumn()
         })
