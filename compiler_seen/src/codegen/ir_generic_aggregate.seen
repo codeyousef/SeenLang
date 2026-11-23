@@ -428,6 +428,8 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
     if index >= 0 {
         let kind = g_genericAggregateRegistry.kinds[index]
         if kind == "Alias" or kind == "TypeAlias" {
+            if g_genericAggregateRegistry.decoratorFirstArgument(
+                g_genericAggregateRegistry.canonicalNames[index], "distinct") != "" { return "" }
             // Keep the two String values, not a registry-row borrow, while
             // recursive alias resolution may access the registry again.
             let aliasTarget: String = g_genericAggregateRegistry.declarationDetails[index]
@@ -443,7 +445,19 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
         else if name == "BTreeMap" { fileName = "btree_map" }
         else if name == "StringHashMap" { fileName = "string_hash_map" }
         else if name == "LinkedList" { fileName = "linked_list" }
-        if fileName == "" or g_genericAggregateTrustedStdlibRoot == "" { return "" }
+        if fileName == "" {
+            if g_genericAggregateRegistry.declarationDetails[index].contains("#concrete-source:") {
+                let source = g_genericAggregateRegistry.concreteTypeSourceIdentity(
+                    g_genericAggregateRegistry.canonicalNames[index])
+                if source != "" {
+                    let closedFamily = genericAggregateNativeCollectionBaseAtImpl(source,
+                        g_genericAggregateRegistry.modules[index], depth + 1)
+                    if closedFamily == "Vec" or closedFamily == "BTreeMap" { return closedFamily }
+                }
+            }
+            return ""
+        }
+        if g_genericAggregateTrustedStdlibRoot == "" { return "" }
         if g_genericAggregateRegistry.canonicalNames[index] ==
             "seen_std.src.collections." + fileName + "::" + name and
             g_genericAggregateRegistry.files[index] ==
@@ -464,26 +478,54 @@ fun genericAggregateNativeCollectionBaseImpl(spelling: String,
     return genericAggregateNativeCollectionBaseAtImpl(spelling, moduleName, 0)
 }
 
-// The native helper constructs this standard declaration. Its type arguments
-// retain their caller identity even when another BTreeEntry is in scope.
+// A layout consumes the target declaration's actuals. The alias's own
+// parameter list can reorder them, fix them, or be empty altogether.
+fun genericAggregateNativeReturnShapeImpl(receiver: String, moduleName: String,
+    family: String) r: String {
+    if family != "BTreeMap" and family != "Vec" { return "" }
+    let shape = parseTypeRef(receiver, 0, 0, "")
+    defer { shape.free() }
+    if not shape.valid or shape.nullable or shape.kind != "named" { return "" }
+    genericAggregateResolveTypeImpl(shape, moduleName, 0)
+    if shape.arguments.length() == 0 {
+        let registry = genericAggregateRegistryImpl()
+        let source = registry.concreteTypeSourceIdentity(shape.identityBase)
+        if source == "" { return "" }
+        // Only a registered concrete source can restore the target's actuals.
+        let original = parseTypeRef(source, 0, 0, "")
+        defer { original.free() }
+        if not original.valid or original.arguments.length() == 0 { return "" }
+        genericAggregateResolveTypeImpl(original, moduleName, 0)
+        return genericAggregateClosedNativeShapeImpl(original, family)
+    }
+    return genericAggregateClosedNativeShapeImpl(shape, family)
+}
+
+fun genericAggregateClosedNativeShapeImpl(shape: TypeRef, family: String) r: String {
+    if shape.base != family or shape.nullable { return "" }
+    if family == "Vec" and shape.arguments.length() != 1 { return "" }
+    if family == "BTreeMap" and shape.arguments.length() != 2 { return "" }
+    if not genericAggregateClosedTypeImpl(shape, 0) { return "" }
+    shape.base = family
+    shape.identityBase = ""
+    return shape.canonicalIdentity()
+}
+
 fun genericAggregateNativeBTreeEntryImpl(receiver: String,
     moduleName: String, discover: Bool) r: String {
-    let opening = receiver.indexOf("<")
-    if opening < 0 or not receiver.endsWith(">") { return "" }
-    let entry = "seen_std.src.collections.btree_map::BTreeEntry" +
-        receiver.substring(opening, receiver.length())
+    let shape = genericAggregateNativeReturnShapeImpl(receiver, moduleName, "BTreeMap")
+    if shape == "" or g_genericAggregateRegistry.findCanonical(
+        "seen_std.src.collections.btree_map::BTreeEntry") < 0 { return "" }
+    let entry = "seen_std.src.collections.btree_map::BTreeEntry" + shape.substring(8, shape.length())
     return rewriteGenericAggregateSpellingImpl(entry, moduleName, discover)
 }
 
 fun genericAggregateNativeVecSnapshotImpl(receiver: String,
     moduleName: String, discover: Bool) r: String {
-    let vector = parseTypeRef(receiver, 0, 0, "")
-    defer { vector.free() }
-    if not vector.valid { return "" }
-    genericAggregateResolveTypeImpl(vector, moduleName, 0)
-    if vector.arguments.length() != 1 or not genericAggregateClosedTypeImpl(vector, 0) { return "" }
-    let payload = "Array<" + vector.arguments[0].canonicalIdentity() + ">"
-    return genericAggregateConcreteAllocationResultImpl(payload, moduleName, discover)
+    let shape = genericAggregateNativeReturnShapeImpl(receiver, moduleName, "Vec")
+    if shape == "" { return "" }
+    return genericAggregateConcreteAllocationResultImpl(
+        "Array" + shape.substring(3, shape.length()), moduleName, discover)
 }
 
 fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
@@ -2165,17 +2207,6 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             table.diagnostics[0].message)
     }
     if discover {
-        var native = 0
-        while native < table.nativeReturnReceivers.length() {
-            let receiver = table.nativeReturnReceivers[native]
-            let family = genericAggregateNativeCollectionBaseImpl(receiver, moduleName)
-            if family == "BTreeMap" {
-                genericAggregateNativeBTreeEntryImpl(receiver, moduleName, true)
-            } else if family == "Vec" {
-                genericAggregateNativeVecSnapshotImpl(receiver, moduleName, true)
-            }
-            native = native + 1
-        }
         let option = registry.findCanonical("seen_std.src.core.option::Option")
         if genericAggregateTrustedOptionDeclarationImpl(option) {
             g_genericBoundMethodBodies = true
@@ -2184,7 +2215,17 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         var obligation = 0
         while obligation < table.constraintSummary.length() {
             let row = table.constraintSummary[obligation]
-            if row.startsWith("B\t") {
+            if (row == "@vec-snapshot" or row == "@ordered-entry") and
+                obligation + 1 < table.constraintSummary.length() {
+                obligation = obligation + 1
+                let receiver = table.constraintSummary[obligation]
+                let family = genericAggregateNativeCollectionBaseImpl(receiver, moduleName)
+                if row == "@ordered-entry" and family == "BTreeMap" {
+                    genericAggregateNativeBTreeEntryImpl(receiver, moduleName, true)
+                } else if row == "@vec-snapshot" and family == "Vec" {
+                    genericAggregateNativeVecSnapshotImpl(receiver, moduleName, true)
+                }
+            } else if row.startsWith("B\t") {
                 g_genericBoundMethodBodies = true
                 markGenericHierarchyCallerImpl(row.substring(2, row.length()))
             } else if row.startsWith("C\t") {
@@ -2196,6 +2237,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             }
             obligation = obligation + 1
         }
+        table.constraintSummary.free()
         solveGenericHierarchyBodyCallsImpl()
         discoverTypedResultPropagationImpl(table.propagationSources,
             table.propagationTargets, moduleName)
