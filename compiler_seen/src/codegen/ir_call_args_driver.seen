@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
@@ -336,7 +337,15 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             if dropCalleeOwnsArgumentState(funcName, argIdx) or
                 dropCalleeIsConstructorState(funcName) or implicitOwningBox {
                 argReg = lowerOwningExpression(ctx, argExpr)
-            } else { argReg = lowerExpression(ctx, argExpr) }
+            } else {
+                // A closure literal handed to a borrowing parameter of a Seen
+                // function is the one place a capturing closure may appear.
+                let closureArgument = argExpr.kind == "Closure" and
+                    not callArgumentCalleeIsExternImpl(funcName)
+                let previousAllowed = allowCapturingClosureArgumentImpl(closureArgument)
+                argReg = lowerExpression(ctx, argExpr)
+                allowCapturingClosureArgumentImpl(previousAllowed)
+            }
         }
         var adaptedLinkBorrow = false
         // Evaluate the handle once, then pin its checked target until the
@@ -608,4 +617,13 @@ fun prepareCallArgumentsWithDefaultsState(
         varRegs, varTypes)
     fillDefaultParamsLocalState(output, funcName, preparedArgRegs,
         preparedArgTypeStrs, stringConstants)
+}
+
+// An extern (C ABI) callee: its function-pointer parameters cannot carry a
+// capturing closure's tagged environment record.
+fun callArgumentCalleeIsExternImpl(funcName: String) r: Bool {
+    let index = g_moduleFunctionBindingRegistry.lookupCallableIndex(g_moduleFunctionOwner, funcName)
+    if index < 0 { return false }
+    let detail = g_moduleFunctionBindingRegistry.declarationDetails[index]
+    return detail == "#extern" or detail == "#safe_extern"
 }

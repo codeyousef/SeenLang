@@ -5,7 +5,7 @@ import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
 import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropStringNoteMainState, dropAsyncPromiseCleanupSymbolState}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl, setFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{emitMainFunctionEntryWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, prepareFunctionPreludeAnalysisWithMetricsStateImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -52,6 +52,9 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     let mainReturnType = emitMainFunctionEntryWithGlobalStateImpl(entryOutput,
         getFeatureRegBoxImpl(), returnTypeBox[0])
     dropStringNoteMainState()
+    // A function starts without an errdefer result slot: the previous
+    // function's slot register means nothing here.
+    setFeatureErrdeferTempAllocaImpl("")
     let output = dropBeginFunctionBodyState(ctx)
     beginSourceCoverageFunction(output, implFuncName, fn.line, fn.column)
     lowerBlock(ctx, fn.body)
@@ -127,6 +130,9 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
         applyFunctionUnusedParamMlLogsImpl(entrySetup.unusedParams, fnName)
     }
 
+    // A function starts without an errdefer result slot: the previous
+    // function's slot register means nothing here.
+    setFeatureErrdeferTempAllocaImpl("")
     let output = dropBeginFunctionBodyState(ctx)
     dropRegisterOwnParamsState(output, fn, fnName, state.varNames, state.varRegs,
         state.varTypes)

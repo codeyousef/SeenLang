@@ -1,5 +1,5 @@
 import parser.real_parser.{ParserExpressionNode}
-import typechecker.lexical_semantic.{LexicalSemanticResult, semanticCallArgumentTransfersOwnership}
+import typechecker.lexical_semantic.{LexicalSemanticResult, semanticCallArgumentTransfersOwnership, semanticExpressionBindingIdentity}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, ScopedBindings}
 import typechecker.safety_mode.{setModuleUnmigrated}
 
@@ -33,6 +33,8 @@ fun main() r: Int {
     bindings.define("link", "(own:m::Entry)->Int", false, "probe.seen", 2, 1)
     requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
         moduleName, call, bindings, 0), "local function-value shadow keeps ownership")
+    requireLinkArgument(semanticExpressionBindingIdentity(result, call,
+        bindings, moduleName) == "Int", "local function-value shadow keeps its result type")
     bindings.endScope()
 
     registry.registerDeclaration(moduleName, "link", "Function",
@@ -40,6 +42,12 @@ fun main() r: Int {
     registry.registerParameterOwnership(moduleName + "::link", 0, "own")
     requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
         moduleName, call, bindings, 0), "declared same-name function keeps ownership")
+
+    bindings.beginScope()
+    bindings.define("link", "(m::Entry)->Bool", false, "probe.seen", 4, 1)
+    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result,
+        moduleName, call, bindings, 0), "local borrowing signature shadows a declared owning function")
+    bindings.endScope()
 
     let importedRegistry = SemanticDeclarationRegistry.new()
     importedRegistry.registerDeclaration("other", "consume", "Function",

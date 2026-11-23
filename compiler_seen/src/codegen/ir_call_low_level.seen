@@ -154,12 +154,51 @@ fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
         arguments = arguments + types[i] + " " + argument
         i = i + 1
     }
+    // A capturing closure is its environment record tagged with bit 0
+    // (ir_closure_driver): its function is the record's first word and takes
+    // the record first. Function addresses are never odd.
+    let word = getNextRegFn(regBox)
+    output.append("  " + word + " = ptrtoint ptr " + target + " to i64\n")
+    let tag = getNextRegFn(regBox)
+    output.append("  " + tag + " = and i64 " + word + ", 1\n")
+    let isClosure = getNextRegFn(regBox)
+    output.append("  " + isClosure + " = icmp ne i64 " + tag + ", 0\n")
+    let site = word.substring(1, word.length())
+    let closureLabel = "fnvalue.closure." + site
+    let directLabel = "fnvalue.direct." + site
+    let joinLabel = "fnvalue.join." + site
+    output.append("  br i1 " + isClosure + ", label %" + closureLabel + ", label %" + directLabel + "\n")
+    output.append(closureLabel + ":\n")
+    let recordWord = getNextRegFn(regBox)
+    output.append("  " + recordWord + " = and i64 " + word + ", -2\n")
+    let record = getNextRegFn(regBox)
+    output.append("  " + record + " = inttoptr i64 " + recordWord + " to ptr\n")
+    let closureFunction = getNextRegFn(regBox)
+    output.append("  " + closureFunction + " = load ptr, ptr " + record + "\n")
+    var closureArguments = "ptr " + record
+    if arguments != "" { closureArguments = closureArguments + ", " + arguments }
+    var closureResult: String = "0"
+    if returnType == "void" {
+        output.append("  call void " + closureFunction + "(" + closureArguments + ")\n")
+    } else {
+        closureResult = getNextRegFn(regBox)
+        output.append("  " + closureResult + " = call " + returnType + " " + closureFunction + "(" + closureArguments + ")\n")
+    }
+    output.append("  br label %" + joinLabel + "\n")
+    output.append(directLabel + ":\n")
+    var directResult: String = "0"
     if returnType == "void" {
         output.append("  call void " + target + "(" + arguments + ")\n")
-        return "0"
+    } else {
+        directResult = getNextRegFn(regBox)
+        output.append("  " + directResult + " = call " + returnType + " " + target + "(" + arguments + ")\n")
     }
+    output.append("  br label %" + joinLabel + "\n")
+    output.append(joinLabel + ":\n")
+    if returnType == "void" { return "0" }
     let result = getNextRegFn(regBox)
-    output.append("  " + result + " = call " + returnType + " " + target + "(" + arguments + ")\n")
+    output.append("  " + result + " = phi " + returnType + " [ " + closureResult + ", %" + closureLabel +
+        " ], [ " + directResult + ", %" + directLabel + " ]\n")
     return result
 }
 

@@ -161,6 +161,7 @@ BOTH_MODES=(
     "cast-views|$ACCEPT/cast_views.seen|PASS: casts to class handles are views and let fields borrow"
     "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
     "dyn-return|$ACCEPT/dyn_return.seen|PASS: dyn Trait returns box their concrete class"
+    "closure-capture|$ACCEPT/closure_capture.seen|PASS: closures capture enclosing locals by reference"
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 # Also run under AddressSanitizer with leak detection.
@@ -204,6 +205,28 @@ for entry in "${BOTH_MODES_ASAN[@]}"; do
         fail "$name failed under AddressSanitizer (see $log)"
     grep -Fq "$expected" "$log" ||
         fail "$name printed no PASS line under AddressSanitizer"
+done
+
+# A capturing closure keeps its environment in the enclosing frame: it may
+# only be passed directly to a borrowing parameter of a Seen function. Return,
+# field or collection store, a nested escaping closure, a C callback and a raw
+# pointer cast are each rejected by the reference check. Old-style code
+# still reaches the lowering guard when its reference check is disabled.
+for fixture in closure_capture_return closure_capture_nested_return \
+    closure_capture_field closure_capture_collection closure_capture_extern \
+    closure_capture_cast; do
+    log="$WORK_DIR/invalid-$fixture.check.log"
+    if run_compiler check "$ACCEPT/invalid/$fixture.seen" >"$log" 2>&1; then
+        fail "$fixture was accepted by the reference check"
+    fi
+    grep -Fq 'E_BORROW_ESCAPES' "$log" || fail "$fixture missed its capture loan (see $log)"
+    log="$WORK_DIR/invalid-$fixture.old-style.log"
+    if SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \
+        compile "$ACCEPT/invalid/$fixture.seen" "$WORK_DIR/invalid-$fixture" \
+        --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
+        fail "$fixture was accepted by old-style lowering"
+    fi
+    grep -Fq 'E_FUNCTION_VALUE_ABI' "$log" || fail "$fixture missed its ABI diagnostic (see $log)"
 done
 
 # Reading or writing a field the class does not declare is E_UNKNOWN_FIELD in
