@@ -1508,11 +1508,7 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
     }
     if kind == "Call" {
         let resolved = bcResolveCall(bc, expression)
-        defer {
-            resolved.parameters.free(); resolved.parameterTypes.free()
-            resolved.declaredParameters.free(); resolved.declaredRef.free()
-            resolved.free()
-        }
+        defer { bcReleaseResolvedCallee(resolved) }
         if resolved.returnType != "" { return bcTypeCore(resolved.returnType) }
         let callee = expression.callee
         let functionIndex = bcFindFunction(bc, callee)
@@ -1529,11 +1525,7 @@ fun bcTypeOf(bc: BorrowCheck, expression: ParserExpressionNode) r: String {
         // back into this same call. Imported generic queries therefore keep
         // their actual payload type for a following receiver call.
         let resolved = bcResolveCall(bc, expression)
-        defer {
-            resolved.parameters.free(); resolved.parameterTypes.free()
-            resolved.declaredParameters.free(); resolved.declaredRef.free()
-            resolved.free()
-        }
+        defer { bcReleaseResolvedCallee(resolved) }
         if resolved.returnType != "" { return bcTypeCore(resolved.returnType) }
         var receiverType = ""
         if expression.literalValue != "" {
@@ -2314,6 +2306,14 @@ fun bcLastSegment(qualified: String) r: String {
     }
     if dot < 0 { return qualified }
     return qualified.substring(dot + 1, qualified.length())
+}
+
+fun bcReleaseResolvedCallee(callee: BorrowCallee) r: Void {
+    callee.parameters.free()
+    callee.parameterTypes.free()
+    callee.declaredParameters.free()
+    callee.declaredRef.free()
+    callee.free()
 }
 
 // Callee declared in another module, known only through the registry.
@@ -5678,7 +5678,7 @@ fun bcListUnion(left: String, right: String) r: String {
 // local method of that name, "*" when it may run unknown code, "" for a
 // builtin or runtime function (which cannot touch a Seen global).
 fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
-    insideClass: String) r: String {
+    insideClass: String, resolved: BorrowCallee) r: String {
 
     var name = call.callee
     if call.kind == "Call" {
@@ -5705,7 +5705,6 @@ fun bcCallFootprintKeys(bc: BorrowCheck, call: ParserExpressionNode,
         // A function value, or a runtime builtin such as println.
         return "builtin-or-value:" + name
     }
-    let resolved = bcResolveCall(bc, call)
     if resolved.known == 1 and resolved.canonical != "" {
         return "c:" + resolved.canonical
     }
@@ -5745,6 +5744,18 @@ fun bcFootprintIndex(bc: BorrowCheck, key: String) r: Int {
     return -1
 }
 
+// A named method receiver has no child expressions.
+fun bcFootprintReceiverRoots(bc: BorrowCheck, name: String,
+    names: Array<String>, roots: Array<String>) r: String {
+    var i = names.length() - 1
+    while i >= 0 {
+        if names[i] == name { return roots[i] }
+        i -= 1
+    }
+    if bcGlobalIsTracked(bc, name) { return bcGlobalCanonical(bc, name) }
+    return ""
+}
+
 // Effect entries distinguish shared reads from writes. Alias roots are a
 // conservative union across branches: rebinding never forgets a possible
 // global alias. The scratch arrays belong to one summary, not checker state.
@@ -5754,10 +5765,11 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
     if expression.kind == "MethodCall" {
         var possible = ""
         let callee = bcResolveCall(bc, expression)
+        defer { bcReleaseResolvedCallee(callee) }
         if callee.canonical != "" { possible = "c:" + callee.canonical }
         if expression.literalValue != "" {
-            possible = bcListUnion(possible, bcFootprintRoots(bc,
-                bcNameExpression(expression.literalValue), names, roots))
+            possible = bcListUnion(possible, bcFootprintReceiverRoots(bc,
+                expression.literalValue, names, roots))
         }
         var input = 0
         while input < expression.operands.length() {
@@ -5797,6 +5809,7 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
     var result = ""
     if expression.kind == "Call" {
         let callee = bcResolveCall(bc, expression)
+        defer { bcReleaseResolvedCallee(callee) }
         if callee.canonical != "" { result = "c:" + callee.canonical }
     }
     var child = 0
@@ -5811,6 +5824,118 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
             bcFootprintRoots(bc, expression.arguments[child], names, roots))
         child = child + 1
     }
+    return result
+}
+
+// bcFootprintRoots for every node of one expression tree in a single
+// bottom-up walk. Slots are in scan pre-order (node, operands, arguments):
+// values[s] holds node s's roots, sizes[s] its subtree's slot count and
+// callees[s] its resolved callee (the shared `none` for non-calls). The
+// footprint scan reads these instead of re-walking each subtree from every
+// ancestor, which was quadratic in expression depth and re-resolved every
+// call once per enclosing node. Roots are a pure function of the alias
+// arrays, which only change with `generation`; a value made stale by an
+// alias added later in the same scan forces another fixed-point pass.
+fun bcFootprintRootsTree(bc: BorrowCheck, expression: ParserExpressionNode,
+    names: Array<String>, roots: Array<String>, values: Array<String>,
+    sizes: Array<Int>, callees: Array<BorrowCallee>, none: BorrowCallee)
+    r: Void {
+
+    let slot = values.length()
+    values.push("")
+    sizes.push(0)
+    let kind = expression.kind
+    var callee = none
+    if kind == "Call" or kind == "MethodCall" {
+        callee = bcResolveCall(bc, expression)
+    }
+    callees.push(callee)
+    var child = 0
+    while child < expression.operands.length() {
+        bcFootprintRootsTree(bc, expression.operands[child], names, roots,
+            values, sizes, callees, none)
+        child = child + 1
+    }
+    child = 0
+    while child < expression.arguments.length() {
+        bcFootprintRootsTree(bc, expression.arguments[child], names, roots,
+            values, sizes, callees, none)
+        child = child + 1
+    }
+    let end = values.length()
+    sizes[slot] = end - slot
+    var result = ""
+    var done = false
+    if kind == "MethodCall" {
+        if callee.canonical != "" { result = "c:" + callee.canonical }
+        if expression.literalValue != "" {
+            result = bcListUnion(result, bcFootprintReceiverRoots(bc,
+                expression.literalValue, names, roots))
+        }
+        done = true
+    }
+    if not done {
+        var named = ""
+        if kind == "VarExpr" or kind == "Variable" or kind == "Assignment" {
+            named = expression.variableName
+        }
+        if kind == "MemberAccess" or kind == "IndexAccess" {
+            named = expression.literalValue
+        }
+        if named != "" {
+            var i = names.length() - 1
+            while i >= 0 and not done {
+                if names[i] == named {
+                    result = roots[i]
+                    done = true
+                }
+                i = i - 1
+            }
+            if not done and bcGlobalIsTracked(bc, named) {
+                result = bcGlobalCanonical(bc, named)
+                done = true
+            }
+        }
+    }
+    if not done and expression.operands.length() > 0 and
+        (kind == "MemberAccess" or kind == "IndexAccess") {
+        result = values[slot + 1]
+        done = true
+    }
+    if not done and kind == "Call" and callee.canonical != "" {
+        result = "c:" + callee.canonical
+    }
+    if kind == "MethodCall" or not done {
+        // Every operand, then every argument, in source order.
+        var at = slot + 1
+        while at < end {
+            result = bcListUnion(result, values[at])
+            at = at + sizes[at]
+        }
+    }
+    values[slot] = result
+}
+
+// Scan one top-level expression of a statement; returns its roots.
+fun bcScanFootprintRoot(bc: BorrowCheck, expression: ParserExpressionNode,
+    insideClass: String, acc: Array<String>, names: Array<String>,
+    roots: Array<String>, generation: Array<Int>) r: String {
+
+    if expression.kind == "None" { return "" }
+    let values = Array<String>()
+    let sizes = Array<Int>()
+    let callees = Array<BorrowCallee>()
+    let none = BorrowCallee.new("")
+    bcFootprintRootsTree(bc, expression, names, roots, values, sizes, callees, none)
+    let result = values[0]
+    bcScanFootprintExpression(bc, expression, insideClass, acc, names, roots,
+        false, generation, values, sizes, callees, 0)
+    // Call nodes released their own resolved callee during the scan. Every
+    // other slot refers to this one placeholder.
+    bcReleaseResolvedCallee(none)
+    callees.free()
+    sizes.free()
+    values.free()
     return result
 }
 
@@ -6020,15 +6145,18 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, call: ParserExpressionNode,
 fun bcScanFootprintExpression(bc: BorrowCheck,
     expression: ParserExpressionNode, insideClass: String,
     acc: Array<String>, names: Array<String>, roots: Array<String>,
-    write: Bool, generation: Array<Int>) r: Void {
+    write: Bool, generation: Array<Int>, values: Array<String>,
+    sizes: Array<Int>, callees: Array<BorrowCallee>, slot: Int) r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" { return }
     let assigned = kind == "Assignment" or kind == "MemberAssignment" or
         kind == "IndexAssignment"
+    // Precomputed by bcFootprintRootsTree for this scan pass.
+    let ownRoots = values[slot]
+    let callee = callees[slot]
     var receiverWrites = false
     if kind == "MethodCall" {
-        let callee = bcResolveCall(bc, expression)
         receiverWrites = bcLocalMethodNameMayMutate(bc, expression.callee) or
             bcBuiltinMethodMutates(expression.callee) or
             not bcMethodNameReadsOnly(expression.callee)
@@ -6038,17 +6166,17 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             if callee.declaredReceiver == "" {
                 var receiverRoots = ""
                 if expression.literalValue != "" {
-                    receiverRoots = bcFootprintRoots(bc,
-                        bcNameExpression(expression.literalValue), names, roots)
+                    receiverRoots = bcFootprintReceiverRoots(bc,
+                        expression.literalValue, names, roots)
                 } else if expression.operands.length() > 0 {
-                    receiverRoots = bcFootprintRoots(bc, expression.operands[0], names, roots)
+                    receiverRoots = values[slot + 1]
                 }
                 bcFootprintDeferredEffects(acc, callee.canonical, -1, receiverRoots)
             }
         }
     }
     if kind == "Assignment" and expression.operands.length() > 0 {
-        let incoming = bcFootprintRoots(bc, expression.operands[0], names, roots)
+        let incoming = values[slot + 1]
         var alias = 0
         while alias < names.length() {
             if names[alias] == expression.variableName {
@@ -6061,10 +6189,9 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             alias = alias + 1
         }
     }
-    bcFootprintAddEffects(acc, bcFootprintRoots(bc, expression, names, roots),
-        write or assigned or receiverWrites)
+    bcFootprintAddEffects(acc, ownRoots, write or assigned or receiverWrites)
     if (kind == "Call" or kind == "MethodCall") and
-        not bcCallNeverReturns(bc, expression) {
+        not bcCalleeNeverReturns(bc, callee) {
         if kind == "Call" {
             // The declaration, without explicit type arguments (Some<Int>).
             var calleeName = expression.callee
@@ -6072,8 +6199,9 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             if typeArguments > 0 { calleeName = calleeName.substring(0, typeArguments) }
             acc[2] = bcListAdd(acc[2], calleeName)
         }
-        acc[1] = bcListUnion(acc[1], bcCallInstantiationDrops(bc, expression))
-        let keys = bcCallFootprintKeys(bc, expression, insideClass)
+        acc[1] = bcListUnion(acc[1], bcCallInstantiationDrops(bc,
+            expression, callee))
+        let keys = bcCallFootprintKeys(bc, expression, insideClass, callee)
         if keys.startsWith("builtin-or-value:") {
             acc[2] = bcListAdd(acc[2], keys.substring(17, keys.length()))
         } else if keys == "*" {
@@ -6083,7 +6211,6 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         }
     }
     if kind == "Call" {
-        let callee = bcResolveCall(bc, expression)
         var operation = ownershipDeclarationOperation(bc.registry, callee.canonical)
         if operation == "" and callee.known == 0 and
             bc.registry.lookupIndex(bc.moduleName, expression.callee) < 0 {
@@ -6095,13 +6222,13 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         }
     }
     if kind == "Call" or kind == "MethodCall" {
-        let callee = bcResolveCall(bc, expression)
         if callee.known == 2 and callee.result != "borrow" and callee.result != "ref" {
             let produced = bcTypeOf(bc, expression)
             if bcTypeCopy(bc, produced) == 0 {
                 acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc, produced, bc.moduleName))
             }
         }
+        bcReleaseResolvedCallee(callee)
     }
     if assigned {
         var replaced = ""
@@ -6121,15 +6248,17 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     if kind == "Closure" { acc[1] = "*" }
     // Pattern-bound aliases need their own provenance walk. Until that
     // exists, a match involving a global cannot prove read-only effects.
-    if kind == "WhenExpression" and
-        bcFootprintRoots(bc, expression, names, roots) != "" {
+    if kind == "WhenExpression" and ownRoots != "" {
         acc[1] = "*"
     }
+    var childSlot = slot + 1
     var i = 0
     while i < expression.operands.length() {
         bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc,
             names, roots, (assigned and i == 0) or
-                (kind == "MethodCall" and i == 0 and receiverWrites), generation)
+                (kind == "MethodCall" and i == 0 and receiverWrites), generation,
+            values, sizes, callees, childSlot)
+        childSlot = childSlot + sizes[childSlot]
         i = i + 1
     }
     i = 0
@@ -6140,14 +6269,16 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
                 let function = bc.functionNodes[functionIndex]
                 if i < function.params.length() and
                     parameterConvention(function.params[i]) == "" {
-                    let inputs = bcFootprintRoots(bc, expression.arguments[i], names, roots)
+                    let inputs = values[childSlot]
                     bcFootprintDeferredEffects(acc,
                         bcLocalCanonical(bc, "", function.name), i, inputs)
                 }
             }
         }
         bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
-            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i), generation)
+            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i), generation,
+            values, sizes, callees, childSlot)
+        childSlot = childSlot + sizes[childSlot]
         i = i + 1
     }
 }
@@ -6160,9 +6291,10 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
-        bcScanFootprintExpression(bc, statement.initializer, insideClass, acc,
-            declared, roots, false, generation)
-        var aliasRoots = bcFootprintRoots(bc, statement.initializer, declared, roots)
+        // The initializer's roots as of this pass; one an alias added
+        // while scanning it made stale also bumped `generation`.
+        var aliasRoots = bcScanFootprintRoot(bc, statement.initializer,
+            insideClass, acc, declared, roots, generation)
         if statement.kind == "ForIn" {
             aliasRoots = bcFootprintRoots(bc, statement.expression, declared, roots)
         }
@@ -6210,14 +6342,14 @@ fun bcScanFootprintBlock(bc: BorrowCheck, block: BlockNode,
             bcDeclare(bc, statement.variableName, 2, statement.kind == "Var",
                 identity, -1, 0, "effect binding")
         }
-        bcScanFootprintExpression(bc, statement.returnValue, insideClass, acc,
-            declared, roots, false, generation)
-        bcScanFootprintExpression(bc, statement.expression, insideClass, acc,
-            declared, roots, false, generation)
-        bcScanFootprintExpression(bc, statement.condition, insideClass, acc,
-            declared, roots, false, generation)
-        bcScanFootprintExpression(bc, statement.loopCondition, insideClass,
-            acc, declared, roots, false, generation)
+        bcScanFootprintRoot(bc, statement.returnValue, insideClass, acc,
+            declared, roots, generation)
+        bcScanFootprintRoot(bc, statement.expression, insideClass, acc,
+            declared, roots, generation)
+        bcScanFootprintRoot(bc, statement.condition, insideClass, acc,
+            declared, roots, generation)
+        bcScanFootprintRoot(bc, statement.loopCondition, insideClass,
+            acc, declared, roots, generation)
         bcScanFootprintBlock(bc, statement.thenBranch, insideClass, acc,
             declared, roots, generation)
         bcScanFootprintBlock(bc, statement.elseBranch, insideClass, acc,
@@ -6488,10 +6620,9 @@ fun bcCalleeIsGeneric(bc: BorrowCheck, canonical: String) r: Bool {
 // Destructors a call of a generic callee may run for its instantiation: the
 // concrete argument, receiver, result and written type-argument types. The
 // generic body summarises its type parameters as dropping nothing.
-fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
-    r: String {
+fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode,
+    callee: BorrowCallee) r: String {
 
-    let callee = bcResolveCall(bc, call)
     if callee.known != 1 or callee.canonical == "" { return "" }
     if not bcCalleeIsGeneric(bc, callee.canonical) { return "" }
     var result = ""
@@ -6511,7 +6642,7 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
     if call.kind == "MethodCall" {
         var receiverType = ""
         if call.literalValue != "" {
-            receiverType = bcTypeOf(bc, bcNameExpression(call.literalValue))
+            receiverType = bcNameType(bc, call.literalValue)
         } else if call.operands.length() > 0 {
             receiverType = bcTypeOf(bc, call.operands[0])
         }
@@ -6520,6 +6651,7 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
                 receiverType, bc.moduleName))
         } else if receiverType != "" {
             let receiverRef = parseTypeRef(receiverType, 0, 0, "")
+            defer { receiverRef.free() }
             if receiverRef.valid {
                 var r = 0
                 while r < receiverRef.arguments.length() {
@@ -6536,6 +6668,7 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
             bc.moduleName))
     }
     let written = parseTypeRef(call.callee, 0, 0, "")
+    defer { written.free() }
     if written.valid {
         var a = 0
         while a < written.arguments.length() {
@@ -6549,8 +6682,7 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode)
 
 // A call that never returns cannot be followed by the use it would
 // conflict with, so its effects never matter at the call site.
-fun bcCallNeverReturns(bc: BorrowCheck, call: ParserExpressionNode) r: Bool {
-    let callee = bcResolveCall(bc, call)
+fun bcCalleeNeverReturns(bc: BorrowCheck, callee: BorrowCallee) r: Bool {
     if callee.known != 1 or callee.canonical == "" { return false }
     if functionNeverReturns(bc.registry, callee.canonical) { return true }
     let index = bc.registry.findCanonical(callee.canonical)
@@ -6582,8 +6714,10 @@ fun bcFootprintKeyMayTouchGlobal(bc: BorrowCheck, key: String, name: String,
 fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
     name: String, exclusive: Bool) r: Bool {
 
-    if bcCallNeverReturns(bc, call) { return false }
-    let drops = bcCallInstantiationDrops(bc, call)
+    let callee = bcResolveCall(bc, call)
+    defer { bcReleaseResolvedCallee(callee) }
+    if bcCalleeNeverReturns(bc, callee) { return false }
+    let drops = bcCallInstantiationDrops(bc, call, callee)
     var dropStart = 0
     var dropIndex = 0
     while dropIndex <= drops.length() {
@@ -6596,7 +6730,7 @@ fun bcCallMayTouchGlobal(bc: BorrowCheck, call: ParserExpressionNode,
         }
         dropIndex = dropIndex + 1
     }
-    let keys = bcCallFootprintKeys(bc, call, bc.ownerClass)
+    let keys = bcCallFootprintKeys(bc, call, bc.ownerClass, callee)
     if has("SEEN_TRACE_GLOBAL_EFFECTS") {
         var solved = ""
         if keys.startsWith("c:") { solved = conventionGlobalEffects(keys.substring(2, keys.length())) }

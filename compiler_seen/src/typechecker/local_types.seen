@@ -1,4 +1,4 @@
-import typechecker.semantic_registry.{semanticBoundMethodIndex, semanticBoundGenericOwner}
+import typechecker.semantic_registry.{semanticNativeMapAllocationResult, semanticNativeMapAllocationPayload, semanticBoundMethodIndex, semanticBoundGenericOwner}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // local_types.seen - local type resolution for migrated modules.
@@ -1897,6 +1897,9 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         }
         return ""
     }
+    let allocationPayload = semanticNativeMapAllocationPayload(typeRef.base,
+        receiverIdentity, methodName)
+    if allocationPayload != "" { return semanticNativeMapAllocationResult(allocationPayload) }
     if localIsMapBase(base) and typeRef.arguments.length() == 2 {
         if methodName == "size" or methodName == "len" or
             methodName == "length" { return "Int" }
@@ -1909,12 +1912,6 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
             methodName == "removeOrDefault" or methodName == "removeUnchecked" {
             return typeRef.arguments[1].canonical()
         }
-        if (base == "Map" and (methodName == "tryPut" or
-            methodName == "tryReserve")) or (base == "HashMap" and
-            (methodName == "tryInsert" or methodName == "tryReserve" or
-            methodName == "tryResize")) {
-            return "Result<Unit,AllocError>"
-        }
         // The native table helpers code generation lowers for HashMap
         // (nativeHashMapHelperMethodNameImpl), typed as collections.hash_map
         // declares them; a program need not import that module to call them.
@@ -1925,10 +1922,6 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
             if methodName == "initializeBuckets" or methodName == "writeEntry" or
                 methodName == "insertWithHash" or methodName == "markRemoved" or
                 methodName == "resize" or methodName == "reserve" { return "Void" }
-        }
-        if (base == "Map" or base == "HashMap") and
-            methodName == "tryWithCapacity" {
-            return "Result<" + receiverIdentity + ",AllocError>"
         }
         if methodName == "get" or methodName == "remove" {
             return "Option<" + typeRef.arguments[1].canonical() + ">"
@@ -2818,13 +2811,16 @@ class LocalTypeResolver {
     var rewriteSymbols: Array<String>
     var rewriteSources: Array<String>
     var replaying: Bool
+    var findingNativeAllocation: Bool
+    var needsNativeAllocation: Bool
 
     static fun new(env: LocalTypeEnv, table: LocalTypeTable)
         r: LocalTypeResolver {
 
         return LocalTypeResolver{ env: env, table: table, expectedType: "",
             expressionOrdinal: -1, rewriteSymbols: Array<String>(),
-            rewriteSources: Array<String>(), replaying: false }
+            rewriteSources: Array<String>(), replaying: false,
+            findingNativeAllocation: false, needsNativeAllocation: false }
     }
 }
 
@@ -3836,6 +3832,18 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
 
     let kind = expression.kind
     let env = resolver.env
+    if resolver.findingNativeAllocation and not resolver.needsNativeAllocation and
+        kind == "MethodCall" and expression.callee.startsWith("try") {
+        let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
+        let family = localTypeBaseName(receiver)
+        // Only the builtin fallback lacks its source import. Declared native
+        // classes already import allocation themselves. Nominal and extension
+        // method declarations keep their own dependencies.
+        if semanticNativeMapAllocationPayload(family, receiver, expression.callee) != "" and
+            localCalleeIndex(env, expression) == -1 {
+            resolver.needsNativeAllocation = true
+        }
+    }
     let projectionBase = g_localProjectionBase
     g_localProjectionBase = 0
     if not resolver.replaying and (kind == "VarExpr" or kind == "Variable") {
@@ -5154,6 +5162,16 @@ fun resolveLocalTypesWithConsumingExtractions(program: ProgramNode,
     g_localConsumingExtractions = saved
     localResetLastUses()
     return table
+}
+
+fun localModuleNeedsNativeMapAllocation(program: ProgramNode, moduleName: String,
+    file: String, registry: SemanticDeclarationRegistry) r: Bool {
+    let table = LocalTypeTable.new()
+    let env = LocalTypeEnv.new(registry, moduleName, file)
+    let resolver = LocalTypeResolver.new(env, table)
+    resolver.findingNativeAllocation = true
+    localWalkModule(resolver, program, moduleName)
+    return resolver.needsNativeAllocation
 }
 
 // Resolve the local types of one module.

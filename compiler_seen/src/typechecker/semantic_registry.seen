@@ -21,6 +21,26 @@ fun semanticIsNativeMapOwner(canonical: String) r: Bool {
         canonical == "seen_std.src.collections.btree_map::BTreeMap"
 }
 
+// The native allocation ABI owns these declarations independently of the
+// calling module's bindings, including during declaration-graph discovery.
+fun semanticNativeMapAllocationResult(payload: String) r: String {
+    return "seen_std.src.core.result::Result<" + payload +
+        ",seen_std.src.memory.allocation::AllocError>"
+}
+
+fun semanticNativeMapAllocationPayload(family: String, receiver: String,
+    method: String) r: String {
+    if family != "HashMap" and family != "Map" and family != "StringHashMap" { return "" }
+    if method == "tryWithCapacity" { return receiver }
+    if method == "tryReserve" or (family == "Map" and method == "tryPut") or
+        (family != "Map" and method == "tryInsert") or
+        (family != "Map" and method == "tryResize") or
+        (family == "StringHashMap" and method == "tryEnsureCapacityFor") {
+        return "seen_std.src.core.unit::Unit"
+    }
+    return ""
+}
+
 fun semanticClassInheritanceParent(registry: SemanticDeclarationRegistry,
     ownerCanonical: String) r: String {
     var i = 0

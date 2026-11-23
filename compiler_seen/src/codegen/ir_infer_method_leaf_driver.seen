@@ -1,5 +1,5 @@
-import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, rewriteGenericAggregateSpellingImpl}
-import typechecker.semantic_registry.{semanticFuturePayload}
+import codegen.ir_generic_aggregate.{genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, rewriteGenericAggregateSpellingImpl}
+import typechecker.semantic_registry.{semanticFuturePayload, semanticNativeMapAllocationPayload}
 // ir_infer_method_leaf_driver.seen - method/call inference leaves.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -55,6 +55,12 @@ fun tryInferImplicitOrFreeMethodCallType(expr: ParserExpressionNode) r: String {
 }
 
 fun tryInferStaticFactoryMethodType(expr: ParserExpressionNode) r: String {
+    if expr.callee == "tryWithCapacity" and expr.literalValue.contains("<") {
+        let family = genericAggregateNativeCollectionBaseImpl(expr.literalValue, g_moduleFunctionOwner)
+        let payload = semanticNativeMapAllocationPayload(family, expr.literalValue, expr.callee)
+        if payload != "" { return genericAggregateNativeMapResultImpl(payload, g_moduleFunctionOwner, false) }
+        return ""
+    }
     return inferStaticFactoryMethodTypeImpl(expr.callee,
         expr.literalValue, getBaseTypeNameImpl(expr.literalValue))
 }
@@ -162,6 +168,11 @@ fun tryInferBuiltinReceiverMethodCallType(expr: ParserExpressionNode, receiverTy
 }
 
 fun tryInferReceiverRegistryMethodCallType(expr: ParserExpressionNode, receiverType: String) r: String {
+    if expr.callee.startsWith("try") {
+        let family = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
+        let payload = semanticNativeMapAllocationPayload(family, receiverType, expr.callee)
+        if payload != "" { return genericAggregateNativeMapResultImpl(payload, g_moduleFunctionOwner, false) }
+    }
     var simdFlag = 0
     if isSimdVectorTypeImpl(receiverType) == 1 {
         simdFlag = 1

@@ -6,7 +6,7 @@ import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryIm
 /// constructors, fields, methods and cleanup then use the existing class path.
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
+import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
@@ -919,6 +919,38 @@ fun genericAggregateIsTrustedResultImpl(spelling: String,
     let registry = genericAggregateRegistryImpl()
     let index = registry.findCanonical(reference.identityBase)
     return genericAggregateTrustedResultDeclarationImpl(index)
+}
+
+// A caller can bind Result to a different declaration. Give the native
+// factory a concrete standard wrapper in that case, so its methods and
+// drops resolve to the producer's class even under that lexical shadow.
+fun genericAggregateNativeMapResultImpl(payload: String,
+    moduleName: String, discover: Bool) r: String {
+    let registry = genericAggregateRegistryImpl()
+    let standard = registry.findCanonical("seen_std.src.core.result::Result")
+    let visible = registry.lookupIndex(moduleName, "Result")
+    if visible == -1 or visible == standard {
+        // Existing erased standard methods use Result<...> for dispatch. The
+        // payload types still belong to the native producer's declaration.
+        return "Result<" + payload + ",seen_std.src.memory.allocation::AllocError>"
+    }
+    if not genericAggregateTrustedResultDeclarationImpl(standard) {
+        if discover { return "" }
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map requires the standard Result declaration")
+    }
+    let result = parseTypeRef(semanticNativeMapAllocationResult(payload), 0, 0, "")
+    defer { result.free() }
+    genericAggregateResolveTypeImpl(result, moduleName, 0)
+    if not genericAggregateClosedTypeImpl(result, 0) {
+        if discover { return "" }
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map Result payload is unresolved: " + payload)
+    }
+    let key = genericAggregateSourceKeyImpl(result, moduleName)
+    let index = genericAggregateRecordClassDemandImpl(result, standard, key, discover)
+    if not discover and not bindGenericAggregateClassUseImpl(index, moduleName) {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map Result demand conflicts with its declaration: " + key)
+    }
+    return g_genericAggregateDemands[index].name
 }
 
 // Consuming extraction is intrinsic for actual nullable syntax and the

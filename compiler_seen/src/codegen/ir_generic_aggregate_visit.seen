@@ -2,9 +2,9 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
+import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
-import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
+import typechecker.semantic_registry.{semanticNativeMapAllocationPayload, SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
@@ -180,6 +180,15 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
             expression.callee = spelling
         }
     }
+    if discover and expression.kind == "MethodCall" and expression.callee != "tryWithCapacity" and
+        (semanticNativeMapAllocationPayload("HashMap", "", expression.callee) != "" or
+            semanticNativeMapAllocationPayload("Map", "", expression.callee) != "" or
+            semanticNativeMapAllocationPayload("StringHashMap", "", expression.callee) != "") {
+        // Receiver variables are typed later; every native fallible mutation
+        // uses the same closed Unit/AllocError word layout. Dispatch still
+        // requires a resolved native receiver in the lowering pass.
+        genericAggregateNativeMapResultImpl("seen_std.src.core.unit::Unit", moduleName, true)
+    }
     if expression.kind == "StructLiteral" {
         var spelling = expression.literalType
         if substitute {
@@ -200,6 +209,11 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
         if substitute {
             receiver = substituteGenericAggregateSpellingImpl(receiver,
                 parameters, arguments, moduleName, discover)
+        }
+        if discover and expression.callee == "tryWithCapacity" and receiver.contains("<") {
+            let family = genericAggregateNativeCollectionBaseImpl(receiver, moduleName)
+            let payload = semanticNativeMapAllocationPayload(family, receiver, expression.callee)
+            if payload != "" { genericAggregateNativeMapResultImpl(payload, moduleName, true) }
         }
         requireGenericBoundRuntimeTypeImpl(receiver, moduleName, discover)
     }

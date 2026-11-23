@@ -1541,6 +1541,12 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             }
         }
     }
+    // The standard consuming extractor releases its wrapper and transfers the
+    // selected payload to the caller, including an erased native-map result.
+    if (methodName == "intoOk" or methodName == "intoErr") and
+        genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) {
+        return true
+    }
     if methodName == "intoSome" and
         genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) != "" {
         return true
@@ -1566,7 +1572,8 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         if collectionBase != "Array" and methodName.startsWith("try") {
             let fallibleType = inferLoweredExpressionType(ctx, expr)
             if dropGenericBase(fallibleType) == "Result" or
-                fallibleType.contains("core.result::Result<") { return true }
+                fallibleType.contains("core.result::Result<") or
+                genericAggregateIsTrustedResultImpl(fallibleType, g_moduleFunctionOwner) { return true }
         }
         // A native map's keys()/values() hand back a fresh snapshot Array
         // (mapSnapshotArrayImpl) whose elements were copied or retained for
