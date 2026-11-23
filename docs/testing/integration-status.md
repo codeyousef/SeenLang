@@ -17,6 +17,11 @@ compiler modules and three library modules). The three library modules are
 `async.event_loop`, `async.task_group` and `framework.vdom`. The November
 17 handoff overcounted the compiler entries by one.
 
+The migration release gate rejected the current tree with six findings,
+including all 264 exempt modules. Isolated controls verified that a clean
+tracked source tree passes, a remaining switch is reported with its path
+and line, and a missing index or failed Git scan stops the gate.
+
 The quick build of checker branch `cbf21b598` linked all 528 modules and
 passed hello-world, the allocator OOM test and the English/Spanish
 unsupported-throw test. The memory guard stopped Stage-1 during the lexer
@@ -31,15 +36,62 @@ accepted program exposed a constructor layout mismatch. The synthesized
 global initializer allocated a 24-byte nullable header for `None<Int>()`,
 which the field destructor later released as a 16-byte `Option<Int>`.
 Both global `None` and `Some` initializers aborted, while the local
-control printed `mounted=2`. The candidate at `86a52ed39` includes the
-initializer specialization fix and awaits a fresh build and native run.
+control printed `mounted=2`. The follow-up at `86a52ed39` rebuilt all 528
+modules and passed native hello-world. Its compiler SHA-256 is
+`df1a21eb23fa9140ef00123eb6928b975d569722cee731d0ab0277d00cd915e9`.
+On this binary the global receiver fixture printed `mounted=2`, a real
+conflicting global write produced `E_BORROW_CONFLICT`, and all ten generic
+class tests passed. The focused run exited zero under a 3 GiB cap.
+Quick Stage-1 passed the 7 GiB release/ThinLTO workload, packaged
+`readText`, and four-profile argument ownership. It stopped at
+`block_closure_local_frame` with `E_FUNCTION_VALUE_ABI` after 1,307 seconds.
 
 The closure branch at `2fc44674c` also rebuilt all 528 modules and passed
 hello-world. Its Linux compiler SHA-256 is
 `d05f7672479ef88ef31d80928b6a089e56108b7ad90a97f4bab2341bb42bcb5f`.
 Quick Stage-1 passed the packaged `readText` regression in fast and release
 modes, and the argument-ownership contract in fast, release, UBSan and ASan.
-The later closure-escape diagnostics at `d3db20cd3` still need their own run.
+Stage-1 then stopped at `explicit_option_declaration` with exit 134.
+A user-defined `Option<Int>` allocated eight bytes and its cleanup tried to
+free 24. The same program's `Int?` allocated and freed 24 bytes. The nominal
+cleanup repair at `84eb920f5` and closure-escape checks at `d3db20cd3` await
+native runs on a compiler that includes both.
+
+The r1 compiler compiled and ran the same block-local closure fixture and
+the by-reference capture fixture. Both executables printed their expected
+output and exited zero. The first combined candidate, `0f962b8b7`,
+discovered 529 modules and exited 1 before linking. Its new direct import
+of `str.string` exposed two unresolved `AllocError` return types to the
+frozen builder. The correction at `8a1a575b4` uses the same consuming
+builder destructor through the existing JSON builder import. At `be19fd4dc`
+the pinned seed discovered 528 modules and passed those imports. It then
+rejected a mutable global read in BTree dispatch. The retry at `21b9ba838`
+passes the caller's module owner to the dispatch helper. It completed lexical
+semantic validation of all 528 modules and entered LLVM IR generation.
+
+The native determinism metadata test passed on source `ba17f12ab` with the
+retained r6 compiler, including the foreign alias and provenance controls.
+On that compiler the registered regression suite stopped at FEL-67 after
+passing FEL-66. The checker could not resolve the public `HotModule` class
+through the fixture's bare import of `framework::hotreload`. A 77-module
+native unit at `524462509` verified public and private names, duplicate
+providers, namespace aliases, and ambiguous imports. The full FEL-67
+program awaits a compiler containing the change. The isolated FEL-646
+array-payload regression passed with the r6 binary, including LLVM
+verification and the native 17/42 payload checks.
+
+The strict worker error-disposal controls at `7df255f4` passed on r6.
+Freeing a borrowed `unwrapErr()` payload produced `E_DROP_NOT_OWNER` at
+line 11, column 5. The transferred `intoErr()` payload was released and
+the executable exited zero. The complete worker lifecycle is still pending.
+
+The parser unit read a diagnostic line from the wrong field. The retained
+unit's checker reported the expected unknown name at line 4, column 1.
+The corrected test reads the diagnostic's source location. A separate
+zero-argument closure test exposed a parser error. The lexer produces one
+`||` token and the old parser expected two pipes, so it visited the
+closure body as ordinary statements. The parser correction at `ef693cda9`
+and its registered test are awaiting native verification.
 
 The original Vulkan graph contract reproduced on Mesa's software driver.
 At its assertion, the two live file strings accounted for 7,565 bytes,
@@ -53,6 +105,25 @@ The retained async stress executable grew by 6,400 bytes per batch of
 replacements per task. The lifecycle fixture also retained a 96-byte reactor
 wrapper after releasing its native reactor. The strict-mode stress and
 reactor cleanup candidates await native reruns.
+
+Two more archived stdlib contracts have allocation-level diagnoses.
+The safetensors reader went from 794 to 818 live bytes after one open/close.
+The sole surviving allocation was the nullable header returned by
+`SafeTensorMetadata.tensor`. Compiler change `1aa121b1b` addresses this
+case, but the archived cg2 run with the legacy script still grew by 24
+bytes (789 to 813). The strict reader run is pending. Worker I/O
+went from 272 to 320 bytes in a round with two jobs. Both survivors were
+24-byte headers from `None<PoolJoinHandle<WorkerMockJob>>()` in reap.
+In the retained IR, queue cleanup popped each outer option and freed 16
+bytes of storage. Full temporary drop in `74d12bb2c` covers this path.
+The pending four-profile contracts keep the original byte assertions.
+
+The archived synchronization fixture returned to zero live links but grew
+from 1,288 to 1,408 bytes on the first repeated task-group lifecycle.
+The surviving allocations were three 16-byte wrappers and three 24-byte
+headers created by `cleanupStorage` as it cleared the owner, cleanup
+context and core fields. The strict synchronization run on the migrated
+`async.task_group` source keeps the 50-round byte and link checks.
 
 ## Stopping point (2026-11-17)
 

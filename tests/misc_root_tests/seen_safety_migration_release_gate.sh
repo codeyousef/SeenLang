@@ -26,7 +26,21 @@ report() {
     echo "RELEASE GATE: $*" >&2
 }
 
+# git grep returns 1 for an empty result and a higher status for a failed scan.
+matching_files() {
+    local status=0
+    git -c grep.threads=1 grep -l "$@" || status=$?
+    if (( status > 1 )); then
+        echo "FAIL: could not scan tracked sources (git grep exited $status)" >&2
+        return "$status"
+    fi
+}
+
 cd "$ROOT_DIR"
+if ! git ls-files --error-unmatch -- "$SELF" >/dev/null; then
+    echo "FAIL: the source index must contain the migration release gate" >&2
+    exit 2
+fi
 
 # 1. Unmigrated-module list.
 if [ -f "$SAFETY_MODE" ]; then
@@ -48,15 +62,15 @@ if [ -f "$SAFETY_MODE" ] &&
         -e 'SEEN_INTERNAL_MIGRATION_CHECK' "$SAFETY_MODE"; then
     report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override still exists in safety_mode.seen"
 fi
-override_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
-    ':!docs' ':!compiler_seen/src/typechecker/safety_mode.seen' || true)
+override_files=$(matching_files -F SEEN_INTERNAL_MIGRATION_CHECK -- . ":!$SELF" \
+    ':!docs' ':!compiler_seen/src/typechecker/safety_mode.seen')
 if [ -n "$override_files" ]; then
     report "the development-only SEEN_INTERNAL_MIGRATION_CHECK override is still referenced by:"
     printf '%s\n' "$override_files" | sed 's/^/    /' >&2
 fi
 
 # 2. Internal switches: the test switch and any switch that turns a check off.
-switch_files=$(git -c grep.threads=1 grep -l -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' || true)
+switch_files=$(matching_files -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs')
 if [ -n "$switch_files" ]; then
     report "internal switches ($SWITCH_PATTERN) are still referenced by:"
     git -c grep.threads=1 grep -n -o -E "$SWITCH_PATTERN" -- . ":!$SELF" ':!docs' |
@@ -64,7 +78,7 @@ if [ -n "$switch_files" ]; then
 fi
 
 # 2b. Internal unsafe migration audit (FEL-3116), deleted with the list.
-audit_files=$(git -c grep.threads=1 grep -l -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs' || true)
+audit_files=$(matching_files -F SEEN_INTERNAL_UNSAFE_AUDIT -- . ":!$SELF" ':!docs')
 if [ -n "$audit_files" ]; then
     report "the internal unsafe audit device is still referenced by:"
     printf '%s\n' "$audit_files" | sed 's/^/    /' >&2
@@ -73,12 +87,12 @@ fi
 # 2c. Safety levels and modes. There is one rule set; the only migration
 # device is the unmigrated list above. The removed level API must not come
 # back in code or tests.
-level_files=$(git -c grep.threads=1 grep -l -E \
+level_files=$(matching_files -E \
     -e '\bsafetyLevel(Legacy|Strict|Trusted|Name)\b' \
     -e '\b(moduleSafetyLevel|moduleSafetyIsStrict|setModuleSafetyLevel)\b' \
     -e '\b(classifyModuleSafety|registerModuleSafety|recordedModuleSafety)\b' \
     -e '\b(callerLevel|calleeLevel)\b' \
-    -- compiler_seen seen_std tests scripts ":!$SELF" || true)
+    -- compiler_seen seen_std tests scripts ":!$SELF")
 if [ -n "$level_files" ]; then
     report "a removed safety-level API is referenced by:"
     printf '%s\n' "$level_files" | sed 's/^/    /' >&2
@@ -86,23 +100,23 @@ fi
 
 # 2d. Interim convention decorators (safety-ergonomics 10.4, F11a) must not
 # reach the seed refresh (moved here from seen_safety_syntax_contract.sh).
-interim_files=$(git -c grep.threads=1 grep -l -E '@(receiver|return)_convention' \
-    -- compiler_seen/src seen_std/src || true)
+interim_files=$(matching_files -E '@(receiver|return)_convention' \
+    -- compiler_seen/src seen_std/src)
 if [ -n "$interim_files" ]; then
     report "interim convention decorators remain in:"
     printf '%s\n' "$interim_files" | sed 's/^/    /' >&2
 fi
 
 # 3. Removed user-facing knobs.
-knob_files=$(git -c grep.threads=1 grep -l -E -e '--safety[= ]' -e '//! *safety:' \
+knob_files=$(matching_files -E -e '--safety[= ]' -e '//! *safety:' \
     -e 'E_SAFETY_PRAGMA' -e 'E_SAFETY_MIXED_DROP_MODE' \
-    -e 'W_SAFETY_LEGACY_IMPORT' -- compiler_seen/src seen_std/src || true)
+    -e 'W_SAFETY_LEGACY_IMPORT' -- compiler_seen/src seen_std/src)
 if [ -n "$knob_files" ]; then
     report "a removed user-facing safety knob exists in:"
     printf '%s\n' "$knob_files" | sed 's/^/    /' >&2
 fi
-manifest_key_files=$(git -c grep.threads=1 grep -l -E '^[[:space:]]*safety[[:space:]]*=' \
-    -- '*Seen.toml' || true)
+manifest_key_files=$(matching_files -E '^[[:space:]]*safety[[:space:]]*=' \
+    -- '*Seen.toml')
 if [ -n "$manifest_key_files" ]; then
     report "a manifest declares a safety key:"
     printf '%s\n' "$manifest_key_files" | sed 's/^/    /' >&2
