@@ -46,7 +46,7 @@ run_compiler check "$source" > "$TMP_DIR/detach-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" detach "$source"
     for selected in ok err; do
-        rg -q -F "moved Result payload: $selected" "$TMP_DIR/detach-$profile-ir" || {
+        rg -q -F "moved Result payload: $selected" "$TMP_DIR/detach-$profile-ir"/seen_module_*.ll || {
             echo "FAIL: $profile does not detach the selected $selected payload" >&2
             exit 1
         }
@@ -57,7 +57,7 @@ run_compiler check "$source" > "$TMP_DIR/array-detach-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" array-detach "$source"
     for selected in ok err; do
-        rg -q -F "moved Result payload: $selected" "$TMP_DIR/array-detach-$profile-ir" || {
+        rg -q -F "moved Result payload: $selected" "$TMP_DIR/array-detach-$profile-ir"/seen_module_*.ll || {
             echo "FAIL: $profile does not detach the selected $selected array payload" >&2
             exit 1
         }
@@ -78,11 +78,11 @@ source="$ROOT_DIR/tests/fixtures/inline-storage-alignment/main.seen"
 run_compiler check "$source" > "$TMP_DIR/inline-alignment-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" inline-alignment "$source"
-    rg -q -F '@seen_arr_new_typed_ptr' "$TMP_DIR/inline-alignment-$profile-ir" || {
+    rg -q -F '@seen_arr_new_typed_ptr' "$TMP_DIR/inline-alignment-$profile-ir"/seen_module_*.ll || {
         echo "FAIL: $profile omitted typed Array layout allocation" >&2
         exit 1
     }
-    rg -q -F 'getelementptr { i8, %WideValue }' "$TMP_DIR/inline-alignment-$profile-ir" || {
+    rg -q -F 'getelementptr { i8, %WideValue }' "$TMP_DIR/inline-alignment-$profile-ir"/seen_module_*.ll || {
         echo "FAIL: $profile did not derive wide inline alignment from LLVM" >&2
         exit 1
     }
@@ -130,7 +130,7 @@ source="$ROOT_DIR/tests/fixtures/async-value-lifetimes/main.seen"
 run_compiler check "$source" > "$TMP_DIR/async-values-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" async-values "$source"
-    rg -q -F '@seen_async_context_suspend' "$TMP_DIR/async-values-$profile-ir" || {
+    rg -q -F '@seen_async_context_suspend' "$TMP_DIR/async-values-$profile-ir"/seen_module_*.ll || {
         echo "FAIL: $profile omitted coroutine allocator context switching" >&2
         exit 1
     }
@@ -259,8 +259,8 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closures "$source"
     grep -Fxq 'PASS: typed closure signatures and owned String results' "$TMP_DIR/typed-closures-$profile.log"
-    rg -q 'define (internal )?%SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"
-    rg -q 'define (internal )?float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"
+    rg -q 'define (internal )?%SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"/seen_module_*.ll
+    rg -q 'define (internal )?float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"/seen_module_*.ll
 done
 
 # A direct Fn pointer has no hidden captured-environment ownership.
@@ -424,8 +424,8 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-owners "$source"
     grep -Fxq 'PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains' "$TMP_DIR/inherited-owners-$profile.log"
-    rg -q -F 'immutable concrete class descriptor' "$TMP_DIR/inherited-owners-$profile-ir"
-    rg -q -F 'call void @seen_drop_frames_push' "$TMP_DIR/inherited-owners-$profile-ir"
+    rg -q -F 'immutable concrete class descriptor' "$TMP_DIR/inherited-owners-$profile-ir"/seen_module_*.ll
+    rg -q -F 'call void @seen_drop_frames_push' "$TMP_DIR/inherited-owners-$profile-ir"/seen_module_*.ll
 done
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/reuse-invalid.seen"
 rejection_status=0
@@ -455,7 +455,7 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-scoped "$source"
     grep -Fxq 'PASS: inherited scoped schemas preserve partial inline ownership' "$TMP_DIR/inherited-scoped-$profile.log"
-    rg -q -F '.__scoped_drop' "$TMP_DIR/inherited-scoped-$profile-ir"
+    rg -q -F '.__scoped_drop' "$TMP_DIR/inherited-scoped-$profile-ir"/seen_module_*.ll
 done
 
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/chain-order.seen"

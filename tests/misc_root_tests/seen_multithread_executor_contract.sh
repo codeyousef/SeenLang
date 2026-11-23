@@ -42,7 +42,7 @@ compile_case() {
         "${flags[@]}" "${EXECUTOR_COMPILE_FLAGS[@]}" >"$log" 2>&1
     timeout --foreground --kill-after=5s 120s "$TMP_DIR/$name-$profile" >>"$log" 2>&1
     local dispatch_status=0
-    rg -n '@"?T_(run|release|onEvent)"?\(' "$TMP_DIR/$name-$profile-ir" >>"$log" || dispatch_status=$?
+    rg -n '@"?T_(run|release|onEvent)"?\(' "$TMP_DIR/$name-$profile-ir"/seen_module_*.ll >>"$log" || dispatch_status=$?
     if [ "$dispatch_status" -ne 1 ]; then
         echo 'FAIL: unresolved generic callback dispatch or unreadable emitted LLVM' >&2
         exit 1

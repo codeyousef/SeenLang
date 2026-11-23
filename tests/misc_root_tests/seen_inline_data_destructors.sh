@@ -77,8 +77,8 @@ for profile in fast release undefined address; do
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
         if [ "$fixture" = positional ]; then
-            rg -q 'insertvalue %"?Color"? ' "$TMP_DIR/$fixture-$profile-ir"
-            if rg -n '(call|declare)[^\n]*@"?Color"?\(' "$TMP_DIR/$fixture-$profile-ir"; then
+            rg -q 'insertvalue %"?Color"? ' "$TMP_DIR/$fixture-$profile-ir"/seen_module_*.ll
+            if rg -n '(call|declare)[^\n]*@"?Color"?\(' "$TMP_DIR/$fixture-$profile-ir"/seen_module_*.ll; then
                 echo 'FAIL: Data constructor escaped to an undefined external Color function' >&2
                 exit 1
             fi

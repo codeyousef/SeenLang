@@ -102,8 +102,8 @@ grep -Fxq 'PASS: native CString and pointer casts preserve authoritative express
 for profile in fast release undefined address; do
     compile_case "$profile" native-pointer-loads "$ROOT/tests/fixtures/native-pointer-expression-types/main.seen"
     grep -Fxq 'PASS: native pointer loads use actual UInt8 UInt32 and Int32 widths' "$TMP_DIR/native-pointer-loads-$profile.log"
-    rg -q 'load i8, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
-    rg -q 'load i32, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"
+    rg -q 'load i8, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"/seen_module_*.ll
+    rg -q 'load i32, ptr .*; \*ptr dereference' "$TMP_DIR/native-pointer-loads-$profile-ir"/seen_module_*.ll
 done
 compile_case fast nested-generic-context "$ROOT/compiler_seen/tests/nested_generic_argument_context.seen"
 grep -Fxq 'PASS: nested generic argument contexts preserve declared canonical instantiations' "$TMP_DIR/nested-generic-context-fast.log"

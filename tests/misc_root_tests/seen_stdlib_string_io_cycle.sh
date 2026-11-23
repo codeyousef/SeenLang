@@ -158,10 +158,13 @@ cp "$ROOT_DIR/tests/fixtures/string-builder-ownership/generic-array-release.seen
         timeout --foreground --kill-after=5s 30s ./target/generic-array
 )
 grep -Fxq 'PASS: generic native Array and Result container release preserve ownership' "$TMP_DIR/generic-array-run.log"
-if rg -q 'call void @"?Array_free"?\(' "$TMP_DIR/generic-array-ir"; then
-    echo 'FAIL: native generic Array descriptor fell through to a nominal free method' >&2
-    exit 1
-fi
+generic_ir_status=0
+rg -n 'call void @"?Array_free"?\(' "$TMP_DIR/generic-array-ir"/seen_module_*.ll || generic_ir_status=$?
+case "$generic_ir_status" in
+    0) echo 'FAIL: native generic Array descriptor fell through to a nominal free method' >&2; exit 1 ;;
+    1) ;;
+    *) exit "$generic_ir_status" ;;
+esac
 
 # Keep this consumer on the same imported development closure as the actual
 # StringBuilder witness. Its same-name Array is user code, not native storage.
