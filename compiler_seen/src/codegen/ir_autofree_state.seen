@@ -1,5 +1,5 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl}
-import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
@@ -15,7 +15,8 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressi
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
-import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView}
+import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView, dropSetCurrentResultCopiesScalarNullable}
+import typechecker.ownership_rules.{ownershipScalarNullableType}
 import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths, dropClassDestructorFlagPaths}
@@ -2295,6 +2296,14 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     dropSetCurrentResultHeaderView(not fn.isAsync and
         hasConventionMarkImpl("rh!" + implFuncName))
     if not dropGlueActive() { return }
+    let declaredResult = fn.returnType
+    if not fn.isAsync and (declaredResult.isNullable or declaredResult.typeName.endsWith("?")) {
+        let resultType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
+        if normalizeDeclaredTypeNodeImpl(declaredResult) == resultType and
+            ownershipScalarNullableType(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, resultType) {
+            dropSetCurrentResultCopiesScalarNullable()
+        }
+    }
     // A canonical destructor body is entered by complete drop glue. Its
     // caller owns the header and ordinary field teardown; inline user bodies
     // already installed their separate field-only receiver owner above.

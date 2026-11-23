@@ -1,8 +1,8 @@
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleNameShadowsPreludeConstructorImpl}
-import codegen.ir_drop_glue.{dropCurrentResultHeaderView}
-import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor}
+import codegen.ir_drop_glue.{dropCurrentResultHeaderView, dropCurrentResultCopiesScalarNullable}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipExpressionName}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
@@ -224,8 +224,8 @@ fun commitFrozenReturnValueState(output: StringBuilder, typeName: String,
 }
 
 // A returned view receives an independent header before any defer runs.
-// Its payload remains rooted in the caller's receiver/arguments; the
-// reference checker freezes those roots across deferred mutation.
+// A view's payload remains rooted in the caller's receiver/arguments.
+// A primitive scalar payload needs no root or reference count.
 fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     output: StringBuilder, returnValue: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
@@ -287,7 +287,16 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     errdeferTempAlloca: String) r: String {
 
     prepareModuleFunctionValueExpressionImpl(returnValue, getCurrentFunctionReturnTypeWithGlobalStateImpl())
-    if dropCurrentResultHeaderView() and returnValue.kind != "None" {
+    var copyScalarHeader = false
+    if dropCurrentResultCopiesScalarNullable() {
+        let name = ownershipExpressionName(returnValue)
+        if name != "" and findActiveVariableIndexImpl(varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(varNames), name) >= 0 {
+            copyScalarHeader = inferLoweredExpressionType(ctx, returnValue) ==
+                getCurrentFunctionReturnTypeWithGlobalStateImpl()
+        }
+    }
+    if (dropCurrentResultHeaderView() or copyScalarHeader) and returnValue.kind != "None" {
         return emitNullablePayloadViewReturnState(ctx, output, returnValue,
             varNames, varRegs, stringConstants, deferCount, deferExprs, errdeferTempAlloca)
     }
