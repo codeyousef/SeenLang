@@ -34,7 +34,12 @@ Both global `None` and `Some` initializers aborted, while the local
 control printed `mounted=2`. The follow-up at `86a52ed39` rebuilt all 528
 modules and passed native hello-world. Its compiler SHA-256 is
 `df1a21eb23fa9140ef00123eb6928b975d569722cee731d0ab0277d00cd915e9`.
-The global receiver and generic class fixtures are queued on this binary.
+On this binary the global receiver fixture printed `mounted=2`, a real
+conflicting global write produced `E_BORROW_CONFLICT`, and all ten generic
+class tests passed. The focused run exited zero under a 3 GiB cap.
+Quick Stage-1 passed the 7 GiB release/ThinLTO workload, packaged
+`readText`, and four-profile argument ownership. It stopped at
+`block_closure_local_frame` with `E_FUNCTION_VALUE_ABI` after 1,307 seconds.
 
 The closure branch at `2fc44674c` also rebuilt all 528 modules and passed
 hello-world. Its Linux compiler SHA-256 is
@@ -46,6 +51,11 @@ A user-defined `Option<Int>` allocated eight bytes and its cleanup tried to
 free 24. The same program's `Int?` allocated and freed 24 bytes. The nominal
 cleanup repair at `84eb920f5` and closure-escape checks at `d3db20cd3` await
 native runs on a compiler that includes both.
+
+The r1 compiler compiled and ran the same block-local closure fixture and
+the by-reference capture fixture. Both executables printed their expected
+output and exited zero. The combined candidate at `0f962b8b7` is building
+with the global initializer, closure and nominal cleanup changes.
 
 The original Vulkan graph contract reproduced on Mesa's software driver.
 At its assertion, the two live file strings accounted for 7,565 bytes,
