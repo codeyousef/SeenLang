@@ -26,23 +26,23 @@ for profile in fast release undefined address; do
     compile_case "$profile" helpers "$ROOT/tests/fixtures/native-btreemap-ownership/helpers.seen"
     for suffix in '' _str _str_str _int_str; do
         for method in findIndex compareKeys; do
-            rg -q "call i64 @seen_btree_native_${method}${suffix}\\(" "$TMP_DIR/helpers-$profile-ir"
+            rg -q "call i64 @seen_btree_native_${method}${suffix}\\(" "$TMP_DIR/helpers-$profile-ir"/seen_module_*.ll
         done
         for method in insertEntryAt removeEntryAt; do
-            rg -q "call void @seen_btree_native_${method}${suffix}\\(" "$TMP_DIR/helpers-$profile-ir"
+            rg -q "call void @seen_btree_native_${method}${suffix}\\(" "$TMP_DIR/helpers-$profile-ir"/seen_module_*.ll
         done
     done
-    rg -q 'call i64 @seen_btree_native_insertionIndex' "$TMP_DIR/helpers-$profile-ir"
+    rg -q 'call i64 @seen_btree_native_insertionIndex' "$TMP_DIR/helpers-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native ordered helpers preserve typed entry ownership' "$TMP_DIR/helpers-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-btreemap-ownership/main.seen"
     for suffix in '' _str _str_str _int_str; do
-        rg -q "call i1 @BTreeMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i1 @BTreeMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     done
-    rg -q 'call void @BTreeMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"
-    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
-    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
+    rg -q 'call void @BTreeMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native BTreeMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
 done

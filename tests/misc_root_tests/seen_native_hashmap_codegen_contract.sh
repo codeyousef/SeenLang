@@ -23,26 +23,26 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-hashmap-ownership/main.seen"
     for suffix in '' _str _str_str _int_str; do
-        rg -q "call i1 @HashMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"
-        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"
-        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"
-        rg -q "call i64 @HashMap_tryWithCapacity${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i1 @HashMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+        rg -q "call i64 @HashMap_tryWithCapacity${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
         for method in hashKey bucketIndex findEntryIndex tryResize; do
-            rg -q "call i64 @seen_hashmap_native_${method}${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+            rg -q "call i64 @seen_hashmap_native_${method}${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
         done
-        rg -q "call i1 @seen_hashmap_native_keysEqual${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i1 @seen_hashmap_native_keysEqual${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
         for method in initializeBuckets writeEntry markRemoved resize reserve insertWithHash; do
-            rg -q "call void @seen_hashmap_native_${method}${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+            rg -q "call void @seen_hashmap_native_${method}${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
         done
     done
-    rg -q 'call void @HashMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"
-    rg -q 'bitcast float' "$TMP_DIR/map-$profile-ir"
-    rg -q 'bitcast i32' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call ptr @seen_arr_repack_words\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
-    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
+    rg -q 'call void @HashMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'bitcast float' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'bitcast i32' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call ptr @seen_arr_repack_words\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native HashMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
     compile_case "$profile" result-shadow "$ROOT/tests/fixtures/native-hashmap-ownership/result_shadow.seen"

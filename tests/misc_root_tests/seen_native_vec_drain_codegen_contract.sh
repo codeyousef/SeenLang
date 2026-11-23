@@ -22,18 +22,18 @@ for profile in fast release undefined address; do
     compile_case "$profile" fallible "$ROOT/tests/fixtures/native-vec-drain/fallible_snapshot.seen"
     grep -Fxq 'PASS: fallible native Vec snapshot preserves typed success and error owners' "$TMP_DIR/fallible-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-vec-drain/main.seen"
-    if rg -q '^[[:space:]]*define[^@]*@"?Vec_drain"?\(' "$TMP_DIR/map-$profile-ir"; then
+    if rg -q '^[[:space:]]*define[^@]*@"?Vec_drain"?\(' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll; then
         echo "FAIL: $profile emitted the source Vec.drain body over its runtime declaration" >&2
         exit 1
     fi
-    rg -q 'call ptr @Vec_drain_str' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 8, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 1, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 2, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call ptr @Vec_toArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'call i64 @Vec_tryToArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"
+    rg -q 'call ptr @Vec_drain_str' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 8, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 1, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 2, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call ptr @Vec_toArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'call i64 @Vec_tryToArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
+    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native Vec drain transfers owners and preserves typed snapshots' \
         "$TMP_DIR/map-$profile.log"
 done
