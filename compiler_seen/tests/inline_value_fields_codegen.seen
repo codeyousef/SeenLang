@@ -3,7 +3,8 @@ import codegen.ir_struct_layout_build.{prepareStructLayoutRegistrationSnapshotIm
 import parser.real_parser.{ClassNode}
 import codegen.ir_drop_glue.{dropLogicalFieldLayoutMatches}
 import codegen.ir_autofree_state.{dropRegionalPlaceOwnerState, dropVariableExprNamed}
-import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl,
+    ensureStructEntryWithGlobalStateImpl, applyStructLayoutRegistrationWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterOwner}
 import codegen.ir_call_low_level.{emitIndirectWordValueCallImpl, emitIndirectTypedValueCallImpl}
 import codegen.ir_win64_abi.{lowerWin64AggregateAbi, lowerSysVStringAbi, lowerAArch64StringAbi}
@@ -872,6 +873,12 @@ fun main() r: Int {
         not frameBinding.toString().contains("alloca") and
         not frameBinding.toString().contains("store i1"),
         "private body attaches caller flag addresses without resetting their values")
+    // The state-aware owner query reads the module's registered class layout.
+    let frameHolderIndex = 2
+    let frameRow = ensureStructEntryWithGlobalStateImpl(partialNames[frameHolderIndex])
+    applyStructLayoutRegistrationWithGlobalStateImpl(frameRow, partialNames[frameHolderIndex],
+        partialLayouts[frameHolderIndex], "pair,next", partialFields[frameHolderIndex],
+        partialSizes[frameHolderIndex], partialMethods[frameHolderIndex], partialReturns[frameHolderIndex])
     let previousActive = getActiveVarCountWithGlobalStateImpl()
     setActiveVarCountWithGlobalStateImpl(1)
     dropRegisterOwner("this", "%frame.this", "FrameHolder", 0)
@@ -882,6 +889,9 @@ fun main() r: Int {
         "private destructor roots are actual addresses, never loaded as owner slots")
     rootExpression.free()
     setActiveVarCountWithGlobalStateImpl(previousActive)
+    // Resume the leaf glue checks with all seven synthetic layouts.
+    dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
+        partialMethods, partialReturns, "UserMark|UserPair")
     dropEnterNestedFunction()
     expectValueFields(not dropExternalDestructorReceiver("%frame.this"),
         "nested body must not borrow its enclosing destructor flag frame")
