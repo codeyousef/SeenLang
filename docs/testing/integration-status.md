@@ -12,6 +12,18 @@ compiler sources at `4011bc669`. The guide links to the contracts for
 program-wide automatic drop, reference checks, links and regions. All 25
 local links in the two documents resolve. Verify55 remains the latest integration run.
 
+The release gate counts 264 distinct exempt modules at `12c88e911` (261
+compiler modules and three library modules). The three library modules are
+`async.event_loop`, `async.task_group` and `framework.vdom`. The November
+17 handoff overcounted the compiler entries by one.
+
+The quick build of checker branch `cbf21b598` linked all 528 modules and
+passed hello-world, the allocator OOM test and the English/Spanish
+unsupported-throw test. The memory guard stopped Stage-1 during the lexer
+contract with exit 137 (`reserve_limit`). The aggregate cgroup peak was
+7,333,933,056 bytes with zero OOM events. The retained compiler SHA-256 is
+`9162ab1824b0a9a4595894e05ca4cd71cbd6183fe37f58000362506baa76e6ea`.
+
 ## Stopping point (2026-11-17)
 
 Work stopped at the owner's request. Integration head: `b1d6e26a7`. No build,
