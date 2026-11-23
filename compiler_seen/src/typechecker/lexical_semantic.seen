@@ -45,7 +45,7 @@ import env.env.{getOrDefault}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
-import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
 import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localTypeIsRawNullable}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
@@ -2083,7 +2083,7 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult,
     let ownerQualifier = leaf.lastIndexOf("::")
     if ownerQualifier >= 0 { leaf = leaf.substring(ownerQualifier + 2, leaf.length()) }
     if semanticMethodProvidedOutside(result, moduleName, target, leaf, method) { return }
-    if semanticSynthesizedMethod(result, owner, method) { return }
+    if result.registry.hasSynthesizedMethod(owner, method) { return }
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
 }
 
@@ -2103,23 +2103,6 @@ fun semanticMethodProvidedOutside(result: LexicalSemanticResult,
         i = i + 1
     }
     return false
-}
-
-// Methods code generation synthesizes for a decorated class
-// (ir_decl_features: @derive, @reflect, hot reload).
-fun semanticSynthesizedMethod(result: LexicalSemanticResult, owner: String,
-    method: String) r: Bool {
-    let decorated = result.registry.hasDecorator(owner, "derive") or
-        result.registry.hasDecorator(owner, "reflect") or
-        result.registry.hasDecorator(owner, "hot_reload") or
-        result.registry.hasDecorator(owner, "hotreload")
-    if not decorated { return method.startsWith("__seen_") }
-    return method == "debug" or method == "eq" or method == "hash" or
-        method == "toBytes" or method == "fromBytes" or
-        method == "getFieldCount" or method == "getFieldNames" or
-        method == "getFieldValue" or method == "setFieldValue" or
-        method == "getTypeName" or method == "toJson" or
-        method == "fromJson" or method.startsWith("__seen_")
 }
 
 fun semanticReportUnknownMethod(result: LexicalSemanticResult, typeName: String,
@@ -5082,6 +5065,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     file: String, registry: SemanticDeclarationRegistry)
     r: LexicalSemanticResult {
 
+    normalizeImportedReceiverCalls(program, moduleName, file, registry)
     let result = LexicalSemanticResult.new(registry)
     // Classes inferred linkable (E7) count as linkable for every rule.
     var inferredLinkable = 0

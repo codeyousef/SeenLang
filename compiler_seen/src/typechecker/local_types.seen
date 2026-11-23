@@ -27,7 +27,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
-import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock}
+import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -238,6 +238,9 @@ class LocalTypeEnv {
     var names: Array<String>
     var types: Array<String>
     var scopeStarts: Array<Int>
+    var importedReceiverNames: Array<String>
+    var importedReceiverTargets: Array<Int>
+    var keepImportSpelling: Bool
     // Result of the last localReceiverType call: 0 value, 1 type name
     // (static member or enum variant), 2 module alias or unknown name.
     var receiverKind: Int
@@ -268,6 +271,9 @@ class LocalTypeEnv {
             names: Array<String>(),
             types: Array<String>(),
             scopeStarts: Array<Int>(),
+            importedReceiverNames: Array<String>(),
+            importedReceiverTargets: Array<Int>(),
+            keepImportSpelling: false,
             receiverKind: 0,
             canonicalCache: LocalCache.new(),
             nameCache: LocalCache.new(),
@@ -2432,12 +2438,62 @@ fun localPropagatedType(env: LocalTypeEnv, operand: ParserExpressionNode)
     return inner
 }
 
+// Bind receiver syntax only to explicitly imported functions whose first
+// parameter matches this value. A real method, field, trait implementation
+// or native operation keeps precedence. Moving the receiver into argument
+// zero lets normal calls own evaluation order, defaults and conventions.
+fun localNormalizeImportedReceiver(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Void {
+    let name = expression.callee
+    var i = 0
+    while i < env.importedReceiverNames.length() {
+        if env.importedReceiverNames[i] == name { break }
+        i = i + 1
+    }
+    if i == env.importedReceiverNames.length() { return }
+    if name == "free" or name == "drop" or name == "clone" or
+        name == "toString" or name == "equals" { return }
+    let receiverType = localReceiverType(env, expression)
+    if env.receiverKind != 0 or receiverType == "" { return }
+    if localCalleeIndex(env, expression) != -1 or
+        localTypeOfCall(env, expression) != "" { return }
+    let registry = env.registry
+    let receiverBase = localTypeBaseName(localMethodReceiverIdentity(env, receiverType))
+    if registry.hasVisibleInstanceField(receiverBase, name) or
+        registry.implMethodIndex(env.moduleName, receiverBase, name,
+            env.functionOwner) != -1 or registry.hasSynthesizedMethod(receiverBase, name) { return }
+    let declaration = env.importedReceiverTargets[i]
+    let owner = registry.canonicalNames[declaration]
+    let formal = parseTypeRef(localParameterSpelling(
+        registry.callableParameterTypeList(declaration), 0), 0, 0, "")
+    if not localResolveTypeRef(env, formal, registry.modules[declaration],
+        owner, "") { return }
+    let actual = parseTypeRef(receiverType, 0, 0, "")
+    if not localUnifyCallArgument(env, formal, actual, localGenericNames(env, owner),
+        Array<String>(), Array<TypeRef>(), 0) { return }
+    if expression.operands.length() == 1 {
+        prependCallArgument(expression, expression.operands.pop())
+    } else if expression.operands.length() == 0 and expression.literalValue != "" {
+        let receiver = ParserExpressionNode.new()
+        receiver.kind = "VarExpr"
+        receiver.variableName = expression.literalValue
+        prependCallArgument(expression, receiver)
+    } else { return }
+    expression.kind = "Call"
+    if not env.keepImportSpelling { expression.callee = owner }
+    expression.variableName = ""
+    expression.literalValue = ""
+}
+
 // Type identity of an expression, or "" when it cannot be resolved. The
 // pseudo identities "Null" (the null literal) and "Range" are returned for
 // those two forms only.
 fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     r: String {
 
+    if expression.kind == "MethodCall" and env.importedReceiverNames.length() > 0 {
+        localNormalizeImportedReceiver(env, expression)
+    }
     let kind = expression.kind
     if kind == "Literal" {
         let literalType = expression.literalType
@@ -3845,6 +3901,9 @@ fun localWalkExpression(resolver: LocalTypeResolver,
 fun localWalkExpressionBody(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
 
+    if expression.kind == "MethodCall" and resolver.env.importedReceiverNames.length() > 0 {
+        localNormalizeImportedReceiver(resolver.env, expression)
+    }
     let kind = expression.kind
     let env = resolver.env
     if resolver.findingNativeAllocation and not resolver.needsNativeAllocation and
@@ -4018,6 +4077,18 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             localWalkExpected(resolver, argument, expected, line, column)
         }
         i = i + 1
+    }
+    if env.importedReceiverNames.length() > 0 {
+        i = 0
+        while i < getUiSlotCount(expression) {
+            env.beginScope()
+            if kind == "ArrayBuilder" and expression.variableName != "" {
+                env.define(expression.variableName, "Int")
+            }
+            localWalkBlockStatements(resolver, getUiSlotBlock(expression, i), "")
+            env.endScope()
+            i = i + 1
+        }
     }
     if not resolver.replaying and kind == "TryPropagate" and expression.operands.length() > 0 {
         let declaration = env.registry.findCanonical(env.functionOwner)
@@ -4559,7 +4630,7 @@ fun localExtractionReceiverPlace(expression: ParserExpressionNode) r: String {
 // Names an expression mentions, over-approximated: any variable, receiver
 // root or callee spelling, including closure bodies and UI slots.
 fun localCollectMentionedNames(expression: ParserExpressionNode,
-    names: Array<String>, paths: Bool = false) r: Void {
+    names: Array<String>, paths: Bool = false, receiverCallsOnly: Bool = false) r: Void {
     let kind = expression.kind
     if kind == "None" or kind == "" { return }
     var place = ""
@@ -4567,7 +4638,9 @@ fun localCollectMentionedNames(expression: ParserExpressionNode,
         if kind == "MethodCall" { place = localExtractionReceiverPlace(expression) }
         else { place = ownershipPlacePath(expression, true) }
     }
-    if place != "" { names.push(place) }
+    if receiverCallsOnly {
+        if kind == "MethodCall" { names.push(expression.callee) }
+    } else if place != "" { names.push(place) }
     else if kind != "Literal" {
         if expression.variableName != "" { names.push(expression.variableName) }
         let text = expression.literalValue
@@ -4582,41 +4655,41 @@ fun localCollectMentionedNames(expression: ParserExpressionNode,
     }
     var i = 0
     while place == "" and i < expression.operands.length() {
-        localCollectMentionedNames(expression.operands[i], names, paths)
+        localCollectMentionedNames(expression.operands[i], names, paths, receiverCallsOnly)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        localCollectMentionedNames(expression.arguments[i], names, paths)
+        localCollectMentionedNames(expression.arguments[i], names, paths, receiverCallsOnly)
         i = i + 1
     }
     if kind == "Closure" and closureHasBlock(expression) {
-        localCollectBlockNames(getClosureBlock(expression), names, paths)
+        localCollectBlockNames(getClosureBlock(expression), names, paths, receiverCallsOnly)
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        localCollectBlockNames(getUiSlotBlock(expression, i), names, paths)
+        localCollectBlockNames(getUiSlotBlock(expression, i), names, paths, receiverCallsOnly)
         i = i + 1
     }
 }
 
 fun localCollectStatementNames(statement: StatementNode,
-    names: Array<String>, paths: Bool = false) r: Void {
-    if statement.variableName != "" { names.push(statement.variableName) }
-    localCollectMentionedNames(statement.initializer, names, paths)
-    localCollectMentionedNames(statement.returnValue, names, paths)
-    localCollectMentionedNames(statement.expression, names, paths)
-    localCollectMentionedNames(statement.condition, names, paths)
-    localCollectMentionedNames(statement.loopCondition, names, paths)
-    localCollectBlockNames(statement.thenBranch, names, paths)
-    localCollectBlockNames(statement.elseBranch, names, paths)
-    localCollectBlockNames(statement.loopBody, names, paths)
+    names: Array<String>, paths: Bool = false, receiverCallsOnly: Bool = false) r: Void {
+    if not receiverCallsOnly and statement.variableName != "" { names.push(statement.variableName) }
+    localCollectMentionedNames(statement.initializer, names, paths, receiverCallsOnly)
+    localCollectMentionedNames(statement.returnValue, names, paths, receiverCallsOnly)
+    localCollectMentionedNames(statement.expression, names, paths, receiverCallsOnly)
+    localCollectMentionedNames(statement.condition, names, paths, receiverCallsOnly)
+    localCollectMentionedNames(statement.loopCondition, names, paths, receiverCallsOnly)
+    localCollectBlockNames(statement.thenBranch, names, paths, receiverCallsOnly)
+    localCollectBlockNames(statement.elseBranch, names, paths, receiverCallsOnly)
+    localCollectBlockNames(statement.loopBody, names, paths, receiverCallsOnly)
 }
 
-fun localCollectBlockNames(block: BlockNode, names: Array<String>, paths: Bool = false) r: Void {
+fun localCollectBlockNames(block: BlockNode, names: Array<String>, paths: Bool = false, receiverCallsOnly: Bool = false) r: Void {
     var i = 0
     while i < block.statements.length() {
-        localCollectStatementNames(block.statements[i], names, paths)
+        localCollectStatementNames(block.statements[i], names, paths, receiverCallsOnly)
         i = i + 1
     }
 }
@@ -4641,7 +4714,7 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return }
     if kind == "Closure" or getUiSlotCount(expression) > 0 {
-        localCollectMentionedNames(expression, excluded)
+        localCollectMentionedNames(expression, excluded, false)
         return
     }
     if kind == "Assignment" and expression.variableName != "" {
@@ -4652,14 +4725,14 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
         localRecordAliasReads(expression, line, column)
     }
     if kind == "Unary" and expression.operator == "&" {
-        localCollectMentionedNames(expression, excluded)
+        localCollectMentionedNames(expression, excluded, false)
     }
     if kind == "WhenExpression" {
         var arm = 0
         while arm < expression.arguments.length() {
             let pattern = expression.arguments[arm]
             if pattern.operands.length() > 0 {
-                localCollectMentionedNames(pattern.operands[0], excluded)
+                localCollectMentionedNames(pattern.operands[0], excluded, false)
             }
             arm = arm + 1
         }
@@ -4685,7 +4758,7 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
         let statement = block.statements[i]
         let kind = statement.kind
         if kind == "Defer" or kind == "Errdefer" or kind.startsWith("Ui") {
-            localCollectStatementNames(statement, excluded)
+            localCollectStatementNames(statement, excluded, false)
         } else {
             let line = statement.line
             let column = statement.column
@@ -5187,6 +5260,99 @@ fun localModuleNeedsNativeMapAllocation(program: ProgramNode, moduleName: String
     resolver.findingNativeAllocation = true
     localWalkModule(resolver, program, moduleName)
     return resolver.needsNativeAllocation
+}
+
+// Module initializers are functions and each field default is a generated
+// class method. Scan their real bodies, including closures and UI slots,
+// with the same statement/operand traversal as the ownership name analysis.
+fun importedReceiverCandidates(program: ProgramNode) r: Array<String> {
+    let imports = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Import" {
+            var j = 0
+            while j < item.importSymbols.length() {
+                let symbol = item.importSymbols[j]
+                if symbol.name != "*" {
+                    var alias = symbol.alias
+                    if alias == "" { alias = symbol.name }
+                    imports.push(alias)
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    if imports.length() == 0 { return imports }
+    let calls = Array<String>()
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            localCollectBlockNames(item.function.body, calls, false, true)
+        } else if item.itemType == "Class" {
+            var method = 0
+            while method < item.classNode.methods.length() {
+                localCollectBlockNames(item.classNode.methods[method].body, calls, false, true)
+                method = method + 1
+            }
+        }
+        i = i + 1
+    }
+    if calls.length() == 0 { imports.free(); return calls }
+    let index = LocalCache.new()
+    i = 0
+    while i < calls.length() {
+        let name = calls[i]
+        if index.find(name) < 0 { index.add(name, 0, "") }
+        i = i + 1
+    }
+    let candidates = Array<String>()
+    i = 0
+    while i < imports.length() {
+        if index.find(imports[i]) >= 0 { candidates.push(imports[i]) }
+        i = i + 1
+    }
+    index.keys.free()
+    index.numbers.free()
+    index.texts.free()
+    index.slots.free()
+    index.free()
+    calls.free()
+    imports.free()
+    return candidates
+}
+
+// Preflight still resolves source names against parsed FunctionNodes. The
+// typed and lowering passes use the canonical target, so a lexical callable
+// or builtin with the same name cannot intercept the resolved declaration.
+fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
+    file: String, registry: SemanticDeclarationRegistry, keepImportSpelling: Bool = false) r: Void {
+    let candidates = importedReceiverCandidates(program)
+    if candidates.length() == 0 { candidates.free(); return }
+    let names = Array<String>()
+    let targets = Array<Int>()
+    var i = 0
+    while i < candidates.length() {
+        let alias = candidates[i]
+        let index = registry.namedImportIndex(moduleName, alias)
+        if index >= 0 and registry.kinds[index] == "Function" and
+            registry.callableParameterTypeList(index) != "" and
+            registry.callableReceiverOffset(index) == 0 {
+            names.push(alias)
+            targets.push(index)
+        }
+        i = i + 1
+    }
+    candidates.free()
+    if names.length() == 0 { names.free(); targets.free(); return }
+    let env = LocalTypeEnv.new(registry, moduleName, file)
+    env.importedReceiverNames = names
+    env.importedReceiverTargets = targets
+    env.keepImportSpelling = keepImportSpelling
+    let resolver = LocalTypeResolver.new(env, LocalTypeTable.new())
+    localWalkModule(resolver, program, moduleName)
 }
 
 // Resolve the local types of one module.
