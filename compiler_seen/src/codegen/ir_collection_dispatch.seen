@@ -3,7 +3,7 @@ import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValu
 
 import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateNativeReturnShapeImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl}
@@ -18,7 +18,7 @@ import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl}
 fun nativeCollectionStoresArgumentImpl(receiverType: String,
     methodName: String, argument: Int) r: Bool {
     if not builtinMethodStoresArguments(methodName) { return false }
-    let family = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
+    let family = genericAggregateNativeCollectionBaseImpl(receiverType, moduleFunctionOwnerImpl())
     if family == "Vec" {
         if methodName == "push" or methodName == "tryPush" { return argument == 0 }
         return (methodName == "set" or methodName == "insert") and argument == 1
@@ -49,13 +49,13 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     arg0: String, arg1: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
 
-    let family = genericAggregateNativeCollectionBaseImpl(sourceReceiver, g_moduleFunctionOwner)
+    let family = genericAggregateNativeCollectionBaseImpl(sourceReceiver, moduleFunctionOwnerImpl())
     if not nativeCollectionMethodNameImpl(family, methodName) { return "" }
     var receiverType = sourceReceiver
     if (family == "Vec" or family == "BTreeMap") and
         (methodName == "tryToArray" or
             (not sourceReceiver.startsWith("Vec<") and not sourceReceiver.startsWith("BTreeMap<"))) {
-        let shape = genericAggregateNativeReturnShapeImpl(sourceReceiver, g_moduleFunctionOwner, family)
+        let shape = genericAggregateNativeReturnShapeImpl(sourceReceiver, moduleFunctionOwnerImpl(), family)
         if shape != "" { receiverType = shape }
     }
     let nativeArguments = dropGenericArguments(receiverType)
