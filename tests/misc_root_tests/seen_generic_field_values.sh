@@ -14,6 +14,8 @@ run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$C
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-field-values.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=generic-field-values
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+compile_case fast oop-generic-classes "$ROOT_DIR/tests/oop/test_generic_classes.seen"
+grep -Fxq 'OOP Generic Classes Results: 10/10' "$TMP_DIR/oop-generic-classes-fast.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/physical_layout_refresh_identity.seen" \
     "$TMP_DIR/physical-layout-refresh" --fast --no-cache --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/physical-layout-refresh.compile.log" 2>&1
