@@ -31,15 +31,21 @@ accepted program exposed a constructor layout mismatch. The synthesized
 global initializer allocated a 24-byte nullable header for `None<Int>()`,
 which the field destructor later released as a 16-byte `Option<Int>`.
 Both global `None` and `Some` initializers aborted, while the local
-control printed `mounted=2`. The candidate at `86a52ed39` includes the
-initializer specialization fix and awaits a fresh build and native run.
+control printed `mounted=2`. The follow-up at `86a52ed39` rebuilt all 528
+modules and passed native hello-world. Its compiler SHA-256 is
+`df1a21eb23fa9140ef00123eb6928b975d569722cee731d0ab0277d00cd915e9`.
+The global receiver and generic class fixtures are queued on this binary.
 
 The closure branch at `2fc44674c` also rebuilt all 528 modules and passed
 hello-world. Its Linux compiler SHA-256 is
 `d05f7672479ef88ef31d80928b6a089e56108b7ad90a97f4bab2341bb42bcb5f`.
 Quick Stage-1 passed the packaged `readText` regression in fast and release
 modes, and the argument-ownership contract in fast, release, UBSan and ASan.
-The later closure-escape diagnostics at `d3db20cd3` still need their own run.
+Stage-1 then stopped at `explicit_option_declaration` with exit 134.
+A user-defined `Option<Int>` allocated eight bytes and its cleanup tried to
+free 24. The same program's `Int?` allocated and freed 24 bytes. The nominal
+cleanup repair at `84eb920f5` and closure-escape checks at `d3db20cd3` await
+native runs on a compiler that includes both.
 
 The original Vulkan graph contract reproduced on Mesa's software driver.
 At its assertion, the two live file strings accounted for 7,565 bytes,
@@ -53,6 +59,16 @@ The retained async stress executable grew by 6,400 bytes per batch of
 replacements per task. The lifecycle fixture also retained a 96-byte reactor
 wrapper after releasing its native reactor. The strict-mode stress and
 reactor cleanup candidates await native reruns.
+
+Two more archived stdlib contracts have allocation-level diagnoses.
+The safetensors reader went from 794 to 818 live bytes after one open/close.
+The sole surviving allocation was the nullable header returned by
+`SafeTensorMetadata.tensor`, the case fixed by `1aa121b1b`. Worker I/O
+went from 272 to 320 bytes in a round with two jobs. Both survivors were
+24-byte headers from `None<PoolJoinHandle<WorkerMockJob>>()` in reap.
+In the retained IR, queue cleanup popped each outer option and freed 16
+bytes of storage. Full temporary drop in `74d12bb2c` covers this path.
+The pending four-profile contracts keep the original byte assertions.
 
 ## Stopping point (2026-11-17)
 
