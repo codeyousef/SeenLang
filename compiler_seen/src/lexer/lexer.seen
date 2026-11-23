@@ -810,45 +810,83 @@ class SeenLexer {
         }
     }
 
+    // Return the width of one well-formed UTF-8 scalar, or zero on invalid input.
+    fun charLiteralScalarWidth() r: Int {
+        let first = getCurrentChar().toInt()
+        if first < 128 { return 1 }
+        if first < 194 or first > 244 { return 0 }
+        let width = utf8ByteLen(this.position)
+        if this.position + width > this.source.length() { return 0 }
+        var offset = 1
+        while offset < width {
+            let byte = peekChar(offset).toInt()
+            if byte < 128 or byte > 191 { return 0 }
+            offset = offset + 1
+        }
+        let scalar = decodeUtf8At(this.position)
+        if (width == 3 and scalar < 2048) or (width == 4 and scalar < 65536) or
+            (scalar >= 55296 and scalar <= 57343) or scalar > 1114111 {
+            return 0
+        }
+        return width
+    }
+
     fun handleCharLiteral() r: Void {
         let startPos = this.position
+        let startLine = this.line
+        let startColumn = this.column
         let literalTokenBase = this.tokens.length()
-        let traceVerbose = isLexerTraceVerboseEnabled()
-        if traceVerbose {
-            traceLexVerbose("handleCharLiteral enter pos=" + startPos.toString() + " line=" + this.line.toString() + " col=" + this.column.toString())
-        }
-        advance() // Skip opening single quote
+        advance() // Opening quote
 
         var value = ""
-        if this.position < this.source.length() {
-            let ch = getCurrentChar()
-            if ch.toInt() == 92 {
-                // Handle escape sequences
-                value = readEscapeSequence(false, "Unterminated character literal")
+        var problem = ""
+        let ch = getCurrentChar().toInt()
+        if ch == 92 {
+            value = readEscapeSequence(false, "Unterminated character literal")
+            // A four-hex-digit escape may name a UTF-16 surrogate.
+            if value.length() > 0 {
+                let scalar = value.charAt(0).toInt()
+                if scalar >= 55296 and scalar <= 57343 {
+                    problem = "Character literal must contain a Unicode scalar"
+                }
+            }
+        } else if ch == 39 {
+            problem = "Character literal must contain exactly one Unicode scalar"
+        } else if this.position < this.source.length() and
+            ((ch != 10 and ch != 13) or peekChar(1).toInt() == 39) {
+            let width = charLiteralScalarWidth()
+            if width == 0 {
+                problem = "Invalid UTF-8 in character literal"
             } else {
-                value = ch.toString()
+                value = this.source.substring(this.position, this.position + width)
+                advanceUtf8()
+            }
+        }
+
+        // Consume extra content as part of the same invalid token. Leave a
+        // line break for the next token if the closing quote is missing.
+        while this.position < this.source.length() {
+            let next = getCurrentChar().toInt()
+            if next == 39 or next == 10 or next == 13 { break }
+            if problem == "" { problem = "Character literal must contain exactly one Unicode scalar" }
+            if next == 92 and peekChar(1).toInt() != 10 and peekChar(1).toInt() != 13 {
                 advance()
             }
+            advance()
         }
-
-        // Consume closing single quote
-        let closingChar = getCurrentChar()
-        if closingChar.toInt() == 39 {
+        if getCurrentChar().toInt() == 39 {
             advance()
         } else {
-            if this.tokens.length() == literalTokenBase {
-                emitToken(SeenTokenType.Error, "Unterminated character literal", this.position - startPos)
-            }
-            return
+            problem = "Unterminated character literal"
         }
-
+        if this.tokens.length() != literalTokenBase { return }
         let length = this.position - startPos
-        // Emit as a character literal
-        if this.tokens.length() == literalTokenBase {
-            emitToken(SeenTokenType.CharLiteral, value, length)
-        }
-        if traceVerbose {
-            traceLexVerbose("handleCharLiteral exit pos=" + this.position.toString() + " len=" + length.toString())
+        if problem != "" {
+            this.tokens.push(seenMakeToken(SeenTokenType.Error, problem,
+                startLine, startColumn, length, this.fileId))
+        } else {
+            this.tokens.push(seenMakeToken(SeenTokenType.CharLiteral, value,
+                startLine, startColumn, length, this.fileId))
         }
     }
 

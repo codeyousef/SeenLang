@@ -21,6 +21,25 @@ fun malformedLiteral(source: String, expected: String, recover: Bool) r: Void {
         abort("malformed literal must report once and make cursor progress")
     }
 }
+
+fun checkScalarTokens(language: String) r: Void {
+    let lexer = newSeenLexerCompat("'ا' '中' 'Ж' '🚀'", 2, language)
+    let tokens = lexer.tokenize()
+    let expected = ["ا", "中", "Ж", "🚀"]
+    if tokens.length() != 5 or tokens[4].tokenType != SeenTokenType.EndOfFile {
+        abort("character literal token boundaries changed")
+    }
+    var index = 0
+    while index < expected.length() {
+        let token = tokens[index]
+        if token.tokenType != SeenTokenType.CharLiteral or token.value != expected[index] or
+            token.column != 1 + 4 * index or token.length != expected[index].length() + 2 {
+            abort("character token payload, character column or byte length changed")
+        }
+        index = index + 1
+    }
+}
+
 fun main() r: Int {
     let quote = String.fromCharCode(34)
     let single = String.fromCharCode(39)
@@ -29,10 +48,21 @@ fun main() r: Int {
     while mode < 2 {
         malformedLiteral(quote + "abc", "Unterminated string literal", mode == 1)
         malformedLiteral(single + "a", "Unterminated character literal", mode == 1)
+        malformedLiteral(single + single, "exactly one Unicode scalar", mode == 1)
+        malformedLiteral(single + "ا中" + single, "exactly one Unicode scalar", mode == 1)
+        malformedLiteral(single + slash + "uD800" + single, "Unicode scalar", mode == 1)
+        malformedLiteral(single + "🚀".substring(0, 2) + single, "Invalid UTF-8", mode == 1)
+        malformedLiteral(single + "中".substring(1, 2) + single, "Invalid UTF-8", mode == 1)
         malformedLiteral(quote + slash, "Unterminated string literal", mode == 1)
         malformedLiteral(quote + slash + "u12", "Incomplete unicode escape", mode == 1)
         malformedLiteral(quote + slash + "u12zz" + quote, "Invalid unicode escape", mode == 1)
         mode = mode + 1
+    }
+    let languages = ["en", "ar", "es", "ja", "ru", "zh", "fil"]
+    var index = 0
+    while index < languages.length() {
+        checkScalarTokens(languages[index])
+        index = index + 1
     }
     let valid = newSeenLexerCompat(quote + slash + "u0061" + slash + "n" + quote, 2, "en")
     let tokens = valid.tokenize()
