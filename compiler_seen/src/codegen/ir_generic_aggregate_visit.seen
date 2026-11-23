@@ -2,7 +2,7 @@
 /// so substituting one shape never mutates another shape or its erased template.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
+import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -152,7 +152,10 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
             }
         }
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling, moduleName, discover)
-        if not discover or substitute { expression.callee = rewritten }
+        if (not discover or substitute) and expression.callee != rewritten {
+            noteGenericAggregateRewriteImpl()
+            expression.callee = rewritten
+        }
     }
     // Only type-bearing slots are rewritten. Literal bytes, field/member
     // names, operators and lexical variable bindings are never substitutions.
@@ -172,7 +175,10 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
             spelling = rewriteGenericAggregateSpellingImpl(spelling,
                 moduleName, discover)
         }
-        if not discover or substitute { expression.callee = spelling }
+        if (not discover or substitute) and expression.callee != spelling {
+            noteGenericAggregateRewriteImpl()
+            expression.callee = spelling
+        }
     }
     if expression.kind == "StructLiteral" {
         var spelling = expression.literalType
@@ -183,7 +189,10 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
         requireGenericBoundRuntimeTypeImpl(spelling, moduleName, discover)
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling,
             moduleName, discover)
-        if not discover or substitute { expression.literalType = rewritten }
+        if (not discover or substitute) and expression.literalType != rewritten {
+            noteGenericAggregateRewriteImpl()
+            expression.literalType = rewritten
+        }
     }
     if expression.kind == "MethodCall" and expression.literalValue != "" and
         not genericAggregateValueCalleeImpl(expression.literalValue) {
@@ -203,7 +212,10 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
         }
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling,
             moduleName, discover)
-        if not discover or substitute { expression.literalValue = rewritten }
+        if (not discover or substitute) and expression.literalValue != rewritten {
+            noteGenericAggregateRewriteImpl()
+            expression.literalValue = rewritten
+        }
     }
     let valueScopeStart = g_genericAggregateValueNames.length()
     if expression.kind == "Closure" {
@@ -269,7 +281,10 @@ fun visitGenericAggregateBlockImpl(block: BlockNode, moduleName: String,
         }
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling,
             moduleName, discover)
-        if not discover or substitute { statement.variableType.typeName = rewritten }
+        if (not discover or substitute) and statement.variableType.typeName != rewritten {
+            noteGenericAggregateRewriteImpl()
+            statement.variableType.typeName = rewritten
+        }
         visitGenericAggregateExpressionImpl(statement.initializer, moduleName, parameters, arguments, discover, substitute, depth + 1)
         visitGenericAggregateExpressionImpl(statement.returnValue, moduleName, parameters, arguments, discover, substitute, depth + 1)
         visitGenericAggregateExpressionImpl(statement.expression, moduleName, parameters, arguments, discover, substitute, depth + 1)
@@ -341,7 +356,10 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
             parameters, arguments, moduleName, discover)
     }
     let rewritten = rewriteGenericAggregateSpellingImpl(spelling, moduleName, discover)
-    if not discover or substitute { function.returnType.typeName = rewritten }
+    if (not discover or substitute) and function.returnType.typeName != rewritten {
+        noteGenericAggregateRewriteImpl()
+        function.returnType.typeName = rewritten
+    }
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
@@ -353,7 +371,10 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
         }
         let rewrittenParameter = rewriteGenericAggregateSpellingImpl(spelling,
             moduleName, discover)
-        if not discover or substitute { parameter.paramType.typeName = rewrittenParameter }
+        if (not discover or substitute) and parameter.paramType.typeName != rewrittenParameter {
+            noteGenericAggregateRewriteImpl()
+            parameter.paramType.typeName = rewrittenParameter
+        }
         i = i + 1
     }
     visitGenericAggregateBlockImpl(function.body, moduleName, parameters,
@@ -375,7 +396,10 @@ fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
         parent = substituteGenericAggregateSpellingImpl(parent, parameters, arguments, moduleName, discover)
     }
     let rewrittenParent = rewriteGenericAggregateSpellingImpl(parent, moduleName, discover)
-    if not discover or substitute { classNode.parentName = rewrittenParent }
+    if (not discover or substitute) and classNode.parentName != rewrittenParent {
+        noteGenericAggregateRewriteImpl()
+        classNode.parentName = rewrittenParent
+    }
     var i = 0
     while i < classNode.fields.length() {
         let field = classNode.fields[i]
@@ -385,7 +409,10 @@ fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
                 parameters, arguments, moduleName, discover)
         }
         let rewritten = rewriteGenericAggregateSpellingImpl(spelling, moduleName, discover)
-        if not discover or substitute { field.paramType.typeName = rewritten }
+        if (not discover or substitute) and field.paramType.typeName != rewritten {
+            noteGenericAggregateRewriteImpl()
+            field.paramType.typeName = rewritten
+        }
         i = i + 1
     }
     i = 0
@@ -582,6 +609,7 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
             let spelling = semanticGlobalEncodedType(item.visibility)
             let rewritten = rewriteGenericAggregateSpellingImpl(spelling, moduleName, discover)
             if not discover and rewritten != spelling {
+                noteGenericAggregateRewriteImpl()
                 item.visibility = item.visibility.substring(0, 1) + rewritten +
                     item.visibility.substring(1 + spelling.length(), item.visibility.length())
             }
@@ -867,6 +895,7 @@ fun appendGenericAggregateClassesImpl(program: ProgramNode,
     var i = 0
     while i < g_genericAggregateDemands.length() {
         if genericAggregateDemandAtImpl(i).owner == moduleName {
+            noteGenericAggregateRewriteImpl()
             program.items.push(takeGenericAggregateItemImpl(i))
         }
         i = i + 1

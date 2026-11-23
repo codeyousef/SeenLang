@@ -65,6 +65,7 @@ class LocalTypeTable {
     var diagnostics: Array<SemanticDiagnostic>
     var cursor: Int
     var constraintSummary: Array<String>
+    var rewroteConsumingExtraction: Bool
     var functionItems: Array<LocalFunctionItem>
     var expressionCount: Int
     var propagationSources: Array<String>
@@ -80,6 +81,7 @@ class LocalTypeTable {
             diagnostics: Array<SemanticDiagnostic>(),
             cursor: 0,
             constraintSummary: Array<String>(),
+            rewroteConsumingExtraction: false,
             functionItems: Array<LocalFunctionItem>(),
             expressionCount: 0,
             propagationSources: Array<String>(),
@@ -4917,7 +4919,10 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
     let arity = localExtractionArity(method)
     if arity < 0 or expression.arguments.length() != arity { return }
     let env = resolver.env
-    if localRewriteOwnedNullableFieldMove(env, expression) { return }
+    if localRewriteOwnedNullableFieldMove(env, expression) {
+        resolver.table.rewroteConsumingExtraction = true
+        return
+    }
     var receiver = ""
     if expression.literalValue == "" {
         if expression.operands.length() == 0 { return }
@@ -4934,6 +4939,7 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
     }
     let consuming = localConsumingExtractionName(receiver, method)
     if consuming == "" { return }
+    resolver.table.rewroteConsumingExtraction = true
     expression.callee = consuming
     expression.variableName = consuming
 }
