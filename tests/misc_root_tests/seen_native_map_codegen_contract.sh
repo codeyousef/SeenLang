@@ -33,4 +33,6 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: ordinary native Map failure, nested owners and String Vec values' \
         "$TMP_DIR/map-$profile.log"
 done
+compile_case fast factory "$ROOT/tests/fixtures/native-map-fallibility/factory.seen"
+grep -Fxq 'PASS: native Map factory returns its closed Result without an import' "$TMP_DIR/factory-fast.log"
 echo 'PASS: normal native Map fallibility and ownership in fast/release/UBSan/ASan'
