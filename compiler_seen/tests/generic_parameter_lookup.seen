@@ -1,3 +1,5 @@
+import parser.real_parser.{parserGlobalType, parserGlobalLiteral, seenGlobalIsThreadLocal}
+import codegen.ir_module_emit.{mapGlobalVarLlvmTypeImpl, computeGlobalVarInitializerImpl}
 import typechecker.lexical_semantic.{checkLexicalSemanticModule, resolveSemanticType, LexicalSemanticResult}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
@@ -92,6 +94,40 @@ fun aggregateDemandOwnerTransfers() r: Bool {
     annotation.free()
     return copied.name == "custom" and copied.arguments.length() == 1 and
         copied.arguments[0] == "payload"
+}
+
+fun nullableGlobalDeclarations(parsed: FrontendResult) r: Bool {
+    if not parsed.success { return false }
+    var matches = 0
+    var i = 0
+    while i < parsed.program.items.length() {
+        let item = parsed.program.items[i]
+        if item.itemType == "GlobalVar" {
+            if item.name == "fraction" and item.visibility == "VFloat?:" { matches = matches + 1 }
+            if item.name == "values" and item.visibility == "VArray<Int>?:" { matches = matches + 1 }
+            if item.name == "inferred" and item.visibility == "LFloat?:" { matches = matches + 1 }
+            if item.name == "callback" and parserGlobalType(item.visibility) == "(ref:Int) -> Float?" {
+                matches = matches + 1
+            }
+        }
+        i = i + 1
+    }
+    return matches == 4
+}
+
+fun nullableGlobalMetadata() r: Bool {
+    let source = "fun maybe() r: Float? { return 2.5 }\nvar fraction: Float? = 1.5\n" +
+        "var values: Array<Int>? = null\nlet inferred = maybe()\nlet callback: (ref Int) -> Float?\n"
+    let declaration = run_frontend_declarations(source, "compiler_seen/src/global-metadata.seen")
+    let full = run_frontend(source, "compiler_seen/src/global-metadata.seen")
+    let spelling = "(ref:pkg::Task,Array<other::Job>) -> borrow:pkg::Task?"
+    let metadata = "L" + spelling + ":stored:detail"
+    return nullableGlobalDeclarations(declaration) and nullableGlobalDeclarations(full) and
+        parserGlobalType(metadata) == spelling and parserGlobalLiteral(metadata) == "stored:detail" and
+        parserGlobalType("pkg::Cell?:") == "pkg::Cell?" and parserGlobalLiteral("VInt:12") == "12" and
+        mapGlobalVarLlvmTypeImpl("Array<Int>?") == "i64" and
+        computeGlobalVarInitializerImpl("Float?", "1.5") == "0" and
+        seenGlobalIsThreadLocal(true, "Mutex<Int>?") and not seenGlobalIsThreadLocal(true, "Mutex<Int>")
 }
 
 // Two uses on one line must retain distinct identities. Replay validates
@@ -1065,6 +1101,7 @@ fun main() r: Int {
     if not callbackDemandSchema() { return 15 }
     if not aggregateDemandOwnerTransfers() { return 22 }
     if not callbackVisitReplay() { return 17 }
+    if not nullableGlobalMetadata() { abort("nullable global declaration and startup metadata differ") }
     if not hierarchyBodyDemandClosure() { return 23 }
     if not hierarchyClassBodyDemand() { return 29 }
     if not typedResultDemandIdentity() { return 18 }

@@ -48,6 +48,25 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/nullable-header-contract" \
     >"$TMP_DIR/nullable-header-contract.run.log" 2>&1
 grep -Fxq 'PASS: nullable header ownership metadata preserves payload convention and provenance' \
     "$TMP_DIR/nullable-header-contract.run.log"
+global_fixture="$ROOT_DIR/tests/fixtures/generic-field-values/nullable-globals.seen"
+run_compiler check "$global_fixture" > "$TMP_DIR/nullable-globals-check.log" 2>&1
+if run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/nullable-global-invalid.seen" \
+    > "$TMP_DIR/nullable-global-invalid.log" 2>&1; then
+    echo 'FAIL: unchecked nullable global receiver passed check' >&2
+    exit 1
+fi
+grep -Fq 'E_NULLABLE_UNCHECKED' "$TMP_DIR/nullable-global-invalid.log"
+if run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/nullable-global-owner-invalid.seen" \
+    > "$TMP_DIR/nullable-global-owner-invalid.log" 2>&1; then
+    echo 'FAIL: startup transferred a nullable header owned by another global' >&2
+    exit 1
+fi
+grep -Fq 'E_OWNERSHIP_MOVE_FROM_PLACE' "$TMP_DIR/nullable-global-owner-invalid.log"
+compile_case fast nullable-globals "$global_fixture"
+grep -Fxq 'PASS: nullable globals preserve boxed values and per-thread initialization' "$TMP_DIR/nullable-globals-fast.log"
+for name in optionalFraction optionalNumbers; do
+    grep -REq "^@${name} = thread_local global i64 0([,[:space:]]|$)" "$TMP_DIR/nullable-globals-fast-ir"
+done
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen" \
