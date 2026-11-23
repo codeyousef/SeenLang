@@ -1868,7 +1868,10 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
     if base == "Vec" and typeRef.arguments.length() == 1 {
         let arrayType = "Array<" + typeRef.arguments[0].canonical() + ">"
         if methodName == "toArray" or methodName == "drain" { return arrayType }
-        if methodName == "tryToArray" { return "Result<" + arrayType + ",AllocError>" }
+        if methodName == "tryToArray" and
+            (typeRef.base == "Vec" or typeRef.base == "seen_std.src.collections.vec::Vec") {
+            return semanticNativeMapAllocationResult(arrayType)
+        }
         if methodName == "tryPush" or methodName == "tryReserve" or
             methodName == "tryEnsureCapacity" { return "Result<Unit,AllocError>" }
         if methodName == "capacity" { return "Int" }
@@ -3913,8 +3916,11 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         localNativeReturnMethod(expression.callee) {
         let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
         let base = localTypeBaseName(receiver)
-        if (base == "BTreeMap" or base == "seen_std.src.collections.btree_map::BTreeMap") and
-            not receiver.contains("generic:") and
+        let ordered = expression.callee != "tryToArray" and
+            (base == "BTreeMap" or base == "seen_std.src.collections.btree_map::BTreeMap")
+        let snapshot = expression.callee == "tryToArray" and
+            (base == "Vec" or base == "seen_std.src.collections.vec::Vec")
+        if (ordered or snapshot) and not receiver.contains("generic:") and
             not parserStringArrayContains(resolver.table.nativeReturnReceivers, receiver) {
             resolver.table.nativeReturnReceivers.push(receiver)
         }
@@ -3926,7 +3932,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         // Only the builtin fallback lacks its source import. Declared native
         // classes already import allocation themselves. Nominal and extension
         // method declarations keep their own dependencies.
-        if semanticNativeMapAllocationPayload(family, receiver, expression.callee) != "" and
+        if ((family == "Vec" and expression.callee == "tryToArray") or
+            semanticNativeMapAllocationPayload(family, receiver, expression.callee) != "") and
             localCalleeIndex(env, expression) == -1 {
             resolver.needsNativeAllocation = true
         }
@@ -5368,10 +5375,10 @@ fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
     localWalkModule(resolver, program, moduleName)
 }
 
-// These runtime helpers return or consume the ordered map's declared entry,
-// including uses where that entry type is never named in the caller.
+// These native operations require concrete storage even if the entry or
+// snapshot Result type is never named in the caller.
 fun localNativeReturnMethod(method: String) r: Bool {
-    return method == "removeEntryAt" or method == "insertEntryAt"
+    return method == "removeEntryAt" or method == "insertEntryAt" or method == "tryToArray"
 }
 
 // Resolve the local types of one module.

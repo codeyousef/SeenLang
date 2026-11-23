@@ -1,0 +1,50 @@
+// The snapshot owns the standard wrappers even though these names are local.
+class Result { let marker: Int }
+class AllocError { let marker: Int }
+
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_memory_reserved_bytes() r: Int
+extern "C" fun seen_memory_limit_bytes() r: Int
+extern "C" fun seen_memory_set_limit_bytes(limit: Int) r: Void
+fun used() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun reserved() r: Int { unsafe { return seen_memory_reserved_bytes() } }
+fun limit() r: Int { unsafe { return seen_memory_limit_bytes() } }
+fun setLimit(bytes: Int) r: Void { unsafe { seen_memory_set_limit_bytes(bytes) } }
+
+fun snapshots() r: Void {
+    let values = Vec<Int>()
+    var i = 0
+    while i < 4096 {
+        values.push(i)
+        i += 1
+    }
+    let previous = limit()
+    setLimit(used() + reserved() + 8192)
+    let failure = values.tryToArray()
+    setLimit(previous)
+    if not failure.isErr() { abort("over-budget snapshot fabricated success") }
+    let error = failure.intoErr()
+    if error.requestedBytes != 4096 * 8 { abort("wrong allocation error payload") }
+    let snapshot = values.tryToArray().intoOk()
+    let unconsumed = values.tryToArray()
+    if unconsumed.isErr() { abort("retry failed") }
+    values.free()
+    if snapshot[4095] != 4095 { abort("snapshot did not outlive the vector") }
+}
+
+fun main() r: Int {
+    let localResult = Result{marker: 3}
+    let localError = AllocError{marker: 5}
+    snapshots()
+    let baseline = used()
+    var i = 0
+    while i < 8 {
+        snapshots()
+        i += 1
+    }
+    if used() != baseline or localResult.marker + localError.marker != 8 {
+        abort("implicit native snapshot cleanup or local declaration identity")
+    }
+    println("PASS: fallible native Vec snapshot preserves typed success and error owners")
+    return 0
+}

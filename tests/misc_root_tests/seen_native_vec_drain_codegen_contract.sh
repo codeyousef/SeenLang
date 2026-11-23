@@ -19,6 +19,8 @@ export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
+    compile_case "$profile" fallible "$ROOT/tests/fixtures/native-vec-drain/fallible_snapshot.seen"
+    grep -Fxq 'PASS: fallible native Vec snapshot preserves typed success and error owners' "$TMP_DIR/fallible-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-vec-drain/main.seen"
     if rg -q '^[[:space:]]*define[^@]*@"?Vec_drain"?\(' "$TMP_DIR/map-$profile-ir"; then
         echo "FAIL: $profile emitted the source Vec.drain body over its runtime declaration" >&2
