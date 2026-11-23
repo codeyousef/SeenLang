@@ -401,6 +401,17 @@ fun dropCanonicalType(typeName: String) r: String {
     // drop, never the erased template's (which is not emitted).
     let userDropConcrete = moduleUserDropSpecializationImpl(trimmed, g_moduleFunctionOwner)
     if userDropConcrete != "" { return userDropConcrete }
+    if trimmed.startsWith("Option<") {
+        // A visible class owns its declared layout, even when the emitter
+        // supplied its local spelling. An unrelated module's row is insufficient.
+        let owner = moduleSourceDeclarationOwnerImpl("Option")
+        if owner != "" and modulePhysicalClassRowImpl(owner, g_dropStructNames) >= 0 {
+            let closed = moduleClosedTypeIdentityImpl(trimmed, g_moduleFunctionOwner)
+            if closed != "" { return closed }
+            // Open arguments are substituted when the containing glue is specialized.
+            return owner + trimmed.substring(6, trimmed.length())
+        }
+    }
     // Leaf metadata and callbacks describe the registered physical owner.
     // Resolve only an exact canonical declaration binding; stripping a leaf
     // name would confuse unrelated modules and bypass allocator exclusions.
