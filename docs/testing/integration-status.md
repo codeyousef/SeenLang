@@ -58,15 +58,35 @@ output and exited zero. The first combined candidate, `0f962b8b7`,
 discovered 529 modules and exited 1 before linking. Its new direct import
 of `str.string` exposed two unresolved `AllocError` return types to the
 frozen builder. The correction at `8a1a575b4` uses the same consuming
-builder destructor through the existing JSON builder import. The corrected
-combined build started at `be19fd4dc` with the pinned seed. It includes the
-global, closure, nominal cleanup, collection alias and task-group changes.
+builder destructor through the existing JSON builder import. At `be19fd4dc`
+the pinned seed discovered 528 modules and passed those imports. It then
+rejected a mutable global read in BTree dispatch. The retry at `21b9ba838`
+passes the caller's module owner to the dispatch helper. It completed lexical
+semantic validation of all 528 modules and entered LLVM IR generation.
 
 The native determinism metadata test passed on source `ba17f12ab` with the
 retained r6 compiler, including the foreign alias and provenance controls.
 On that compiler the registered regression suite stopped at FEL-67 after
 passing FEL-66. The checker could not resolve the public `HotModule` class
-through the fixture's bare import of `framework::hotreload`.
+through the fixture's bare import of `framework::hotreload`. A 77-module
+native unit at `524462509` verified public and private names, duplicate
+providers, namespace aliases, and ambiguous imports. The full FEL-67
+program awaits a compiler containing the change. The isolated FEL-646
+array-payload regression passed with the r6 binary, including LLVM
+verification and the native 17/42 payload checks.
+
+The strict worker error-disposal controls at `7df255f4` passed on r6.
+Freeing a borrowed `unwrapErr()` payload produced `E_DROP_NOT_OWNER` at
+line 11, column 5. The transferred `intoErr()` payload was released and
+the executable exited zero. The complete worker lifecycle is still pending.
+
+The parser unit read a diagnostic line from the wrong field. The retained
+unit's checker reported the expected unknown name at line 4, column 1.
+The corrected test reads the diagnostic's source location. A separate
+zero-argument closure test exposed a parser error. The lexer produces one
+`||` token and the old parser expected two pipes, so it visited the
+closure body as ordinary statements. The parser correction at `ef693cda9`
+and its registered test are awaiting native verification.
 
 The original Vulkan graph contract reproduced on Mesa's software driver.
 At its assertion, the two live file strings accounted for 7,565 bytes,
