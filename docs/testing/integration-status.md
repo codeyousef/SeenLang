@@ -63,12 +63,21 @@ reactor cleanup candidates await native reruns.
 Two more archived stdlib contracts have allocation-level diagnoses.
 The safetensors reader went from 794 to 818 live bytes after one open/close.
 The sole surviving allocation was the nullable header returned by
-`SafeTensorMetadata.tensor`, the case fixed by `1aa121b1b`. Worker I/O
+`SafeTensorMetadata.tensor`. Compiler change `1aa121b1b` addresses this
+case, but the archived cg2 run with the legacy script still grew by 24
+bytes (789 to 813). The strict reader run is pending. Worker I/O
 went from 272 to 320 bytes in a round with two jobs. Both survivors were
 24-byte headers from `None<PoolJoinHandle<WorkerMockJob>>()` in reap.
 In the retained IR, queue cleanup popped each outer option and freed 16
 bytes of storage. Full temporary drop in `74d12bb2c` covers this path.
 The pending four-profile contracts keep the original byte assertions.
+
+The archived synchronization fixture returned to zero live links but grew
+from 1,288 to 1,408 bytes on the first repeated task-group lifecycle.
+The surviving allocations were three 16-byte wrappers and three 24-byte
+headers created by `cleanupStorage` as it cleared the owner, cleanup
+context and core fields. The strict synchronization run on the migrated
+`async.task_group` source keeps the 50-round byte and link checks.
 
 ## Stopping point (2026-11-17)
 
