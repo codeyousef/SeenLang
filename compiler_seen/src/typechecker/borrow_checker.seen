@@ -3099,7 +3099,14 @@ fun bcApplyOptionReceiverRule(bc: BorrowCheck,
     let ownerLocal = place != "" and binding >= 0 and
         place == bc.bTokens[binding] and bc.bKinds[binding] == 1
     callee.known = 2
-    if ownerLocal and not payloadIsCopy {
+    var ownedField = false
+    if receiverExpression.kind == "MemberAccess" {
+        let base = bcTypeBase(bcDeclaredExpressionIdentity(bc, receiverExpression, 0))
+        if bcTypeDeclarationCanonical(bc, base) == "seen_std.src.core.result::Result" {
+            ownedField = bcPropagatesOwnedPlace(bc, receiverExpression, 0, true)
+        }
+    }
+    if (ownerLocal or ownedField) and not payloadIsCopy {
         callee.receiver = "own"
         callee.result = ""
         return
@@ -7987,7 +7994,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
 // path that declares drop() is rejected with a take() suggestion). The
 // payload is then an owner, not a view of the root.
 fun bcPropagatesOwnedPlace(bc: BorrowCheck, expression: ParserExpressionNode,
-    depth: Int) r: Bool {
+    depth: Int, allowOwnedReceiver: Bool = false) r: Bool {
     if depth > 64 { return false }
     let kind = expression.kind
     if kind == "Cast" and expression.operands.length() > 0 {
@@ -8012,10 +8019,15 @@ fun bcPropagatesOwnedPlace(bc: BorrowCheck, expression: ParserExpressionNode,
     // Only a field chain: an element of a container is never moved out.
     var node = expression
     var steps = 0
-    while node.kind == "MemberAccess" and node.literalValue == "" and
-        node.operands.length() > 0 and steps < 64 {
+    while node.kind == "MemberAccess" and steps < 64 {
+        if allowOwnedReceiver {
+            let parentType = bcDeclaredMethodReceiverIdentity(bc, node)
+            if parentType == "" or parentType == "Unknown" or parentType.endsWith("?") or
+                bcTypeIsLink(parentType) { return false }
+        }
+        if node.literalValue != "" or node.operands.length() == 0 { break }
         node = node.operands[0]
-        steps = steps + 1
+        steps += 1
     }
     if node.kind != "MemberAccess" and node.kind != "VarExpr" and
         node.kind != "Variable" { return false }
@@ -8023,7 +8035,7 @@ fun bcPropagatesOwnedPlace(bc: BorrowCheck, expression: ParserExpressionNode,
     if place == "" or place.contains("[") or bcPlaceExempt(bc, place) { return false }
     let binding = bcPlaceBinding(bc, place)
     if binding < 0 or bc.bKinds[binding] != 1 { return false }
-    if bcRootOf(place) == "this" { return false }
+    if bcRootOf(place) == "this" and not allowOwnedReceiver { return false }
     let flags = bc.bFlags[binding]
     if bcFlagSet(flags, bcFlagClosureCapture()) or
         bcFlagSet(flags, bcFlagLoopVariable()) { return false }

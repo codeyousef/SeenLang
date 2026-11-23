@@ -90,24 +90,29 @@ fun ownershipExpressionName(expression: ParserExpressionNode) r: String {
 
 // Place path of an expression, or "" when it is not a place.
 fun placePathOf(expression: ParserExpressionNode) r: String {
+    return ownershipPlacePath(expression, false)
+}
+
+// A field-only path excludes element access and safe navigation at every step.
+fun ownershipPlacePath(expression: ParserExpressionNode, fieldsOnly: Bool) r: String {
     let name = ownershipExpressionName(expression)
     if name != "" { return name }
     if expression.kind == "MemberAccess" or
-        expression.kind == "SafeNavigation" {
+        (not fieldsOnly and expression.kind == "SafeNavigation") {
 
         if expression.variableName == "" { return "" }
         var base = ""
         if expression.operands.length() > 0 {
-            base = placePathOf(expression.operands[0])
+            base = ownershipPlacePath(expression.operands[0], fieldsOnly)
         } else {
             base = expression.literalValue
         }
         if base == "" { return "" }
         return base + "." + expression.variableName
     }
-    if expression.kind == "IndexAccess" {
+    if not fieldsOnly and expression.kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
-        let base = placePathOf(expression.operands[0])
+        let base = ownershipPlacePath(expression.operands[0], fieldsOnly)
         if base == "" { return "" }
         return base + "[]"
     }

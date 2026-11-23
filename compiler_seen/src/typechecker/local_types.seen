@@ -37,7 +37,8 @@ import typechecker.semantic_registry.{semanticIsBuiltinType}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
-import typechecker.ownership_rules.{conventionTransfersOwnership}
+import typechecker.ownership_rules.{conventionTransfersOwnership, ownershipPlacePath, placeRoot, placesOverlap}
+import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges, ownershipCastIsHandleView, ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind, ownershipImplicitMethodCaptures}
 import typechecker.ownership_rules.{conventionForParameter, auditedPayloadQueryContract, nativeMapMethodContract}
@@ -4062,6 +4063,10 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
                 g_localBorrowedInitKeys.push(line.toString() + "|" +
                     column.toString() + "|" + statement.variableName)
             }
+            if g_localHasFieldExtraction and not resolver.replaying and statement.bindingKind == "" and
+                localFieldRootInitializerOwns(env, statement.initializer) {
+                g_localFieldOwnerRoots.push(statement.variableName)
+            }
             localBind(resolver, statement.variableName, identity, annotated,
                 "add a type annotation", line, column)
         } else if kind == "Assignment" {
@@ -4369,7 +4374,7 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
         function.returnType.isNullable)
     localNoteBoundClassDependency(resolver, returnIdentity, localGenericBodyOwner(env), 0)
     if g_localConsumingExtractions == 1 and hasBody {
-        localAnalyzeLastUses(function, functionOwner)
+        localAnalyzeLastUses(env, function, functionOwner)
     } else {
         localResetLastUses()
     }
@@ -4383,10 +4388,10 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
 // unwrapErr) on a core Result or Option that nothing else can observe is
 // lowered as its consuming form (intoOk, intoErr, intoSome): when the
 // receiver is an owned call result (a temporary), or a local initialised
-// from a call at its last use. A field, a parameter, a captured or
-// loop-carried local, or a local read again later keeps the borrowed
-// getter. Every phase runs resolveLocalTypesWithConsumingExtractions on
-// the module it parsed, so all of them see the same rewritten callee.
+// from a call at its last use, or a field at its last overlapping use
+// rooted in a known owner. Captures, borrowed roots and loop-carried
+// places keep the borrowed getter. Every phase runs
+// resolveLocalTypesWithConsumingExtractions on the module it parsed, so all of them see the same rewritten callee.
 
 var g_localConsumingExtractions: Int = 0
 // Set while the walker visits the receiver of a field, method or index
@@ -4401,6 +4406,11 @@ var g_localLastUseDecls: Array<String> = Array<String>()
 // Declarations of the function being walked whose initializer call
 // returns a borrowed result: such a local never owns its wrapper.
 var g_localBorrowedInitKeys: Array<String> = Array<String>()
+// Roots proven to own their fields in this function. The syntax pass
+// excludes shadowing declarations and records the candidate paths; the
+// forward typed walk distinguishes owning initializers from borrowed views.
+var g_localFieldOwnerRoots: Array<String> = Array<String>()
+var g_localHasFieldExtraction: Bool = false
 // Names read by an initializer or assignment of the function being walked,
 // with the position of that statement: a value bound from a local may
 // borrow it, so the local cannot be consumed while such a binding lives.
@@ -4469,6 +4479,8 @@ fun localStringListHas(values: Array<String>, value: String) r: Bool {
 }
 
 fun localResetLastUses() r: Void {
+    while g_localFieldOwnerRoots.length() > 0 { g_localFieldOwnerRoots.pop() }
+    g_localHasFieldExtraction = false
     while g_localLastUseKeys.length() > 0 { g_localLastUseKeys.pop() }
     while g_localLastUseDecls.length() > 0 { g_localLastUseDecls.pop() }
     while g_localBorrowedInitKeys.length() > 0 { g_localBorrowedInitKeys.pop() }
@@ -4511,13 +4523,27 @@ fun localLastUseConsumes(line: Int, column: Int, name: String,
     return false
 }
 
+fun localExtractionReceiverPlace(expression: ParserExpressionNode) r: String {
+    if expression.operands.length() == 0 { return expression.literalValue }
+    if expression.literalValue == "" and expression.operands.length() == 1 {
+        return ownershipPlacePath(expression.operands[0], true)
+    }
+    return ""
+}
+
 // Names an expression mentions, over-approximated: any variable, receiver
 // root or callee spelling, including closure bodies and UI slots.
 fun localCollectMentionedNames(expression: ParserExpressionNode,
-    names: Array<String>) r: Void {
+    names: Array<String>, paths: Bool = false) r: Void {
     let kind = expression.kind
     if kind == "None" or kind == "" { return }
-    if kind != "Literal" {
+    var place = ""
+    if paths {
+        if kind == "MethodCall" { place = localExtractionReceiverPlace(expression) }
+        else { place = ownershipPlacePath(expression, true) }
+    }
+    if place != "" { names.push(place) }
+    else if kind != "Literal" {
         if expression.variableName != "" { names.push(expression.variableName) }
         let text = expression.literalValue
         if text != "" {
@@ -4530,53 +4556,53 @@ fun localCollectMentionedNames(expression: ParserExpressionNode,
         }
     }
     var i = 0
-    while i < expression.operands.length() {
-        localCollectMentionedNames(expression.operands[i], names)
+    while place == "" and i < expression.operands.length() {
+        localCollectMentionedNames(expression.operands[i], names, paths)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        localCollectMentionedNames(expression.arguments[i], names)
+        localCollectMentionedNames(expression.arguments[i], names, paths)
         i = i + 1
     }
     if kind == "Closure" and closureHasBlock(expression) {
-        localCollectBlockNames(getClosureBlock(expression), names)
+        localCollectBlockNames(getClosureBlock(expression), names, paths)
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        localCollectBlockNames(getUiSlotBlock(expression, i), names)
+        localCollectBlockNames(getUiSlotBlock(expression, i), names, paths)
         i = i + 1
     }
 }
 
 fun localCollectStatementNames(statement: StatementNode,
-    names: Array<String>) r: Void {
+    names: Array<String>, paths: Bool = false) r: Void {
     if statement.variableName != "" { names.push(statement.variableName) }
-    localCollectMentionedNames(statement.initializer, names)
-    localCollectMentionedNames(statement.returnValue, names)
-    localCollectMentionedNames(statement.expression, names)
-    localCollectMentionedNames(statement.condition, names)
-    localCollectMentionedNames(statement.loopCondition, names)
-    localCollectBlockNames(statement.thenBranch, names)
-    localCollectBlockNames(statement.elseBranch, names)
-    localCollectBlockNames(statement.loopBody, names)
+    localCollectMentionedNames(statement.initializer, names, paths)
+    localCollectMentionedNames(statement.returnValue, names, paths)
+    localCollectMentionedNames(statement.expression, names, paths)
+    localCollectMentionedNames(statement.condition, names, paths)
+    localCollectMentionedNames(statement.loopCondition, names, paths)
+    localCollectBlockNames(statement.thenBranch, names, paths)
+    localCollectBlockNames(statement.elseBranch, names, paths)
+    localCollectBlockNames(statement.loopBody, names, paths)
 }
 
-fun localCollectBlockNames(block: BlockNode, names: Array<String>) r: Void {
+fun localCollectBlockNames(block: BlockNode, names: Array<String>, paths: Bool = false) r: Void {
     var i = 0
     while i < block.statements.length() {
-        localCollectStatementNames(block.statements[i], names)
+        localCollectStatementNames(block.statements[i], names, paths)
         i = i + 1
     }
 }
 
 fun localStatementMentions(statement: StatementNode, name: String) r: Int {
     let names = Array<String>()
-    localCollectStatementNames(statement, names)
+    localCollectStatementNames(statement, names, name.contains("."))
     var count = 0
     var i = 0
     while i < names.length() {
-        if names[i] == name { count = count + 1 }
+        if placesOverlap(names[i], name) { count = count + 1 }
         i = i + 1
     }
     return count
@@ -4670,7 +4696,7 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
 fun localRecordAliasReads(expression: ParserExpressionNode,
     line: Int, column: Int) r: Void {
     let names = Array<String>()
-    localCollectMentionedNames(expression, names)
+    localCollectMentionedNames(expression, names, true)
     var i = 0
     while i < names.length() {
         g_localAliasNames.push(names[i])
@@ -4691,7 +4717,7 @@ fun localAliasReadElsewhere(name: String, line: Int, column: Int,
     while i < g_localAliasNames.length() {
         let readLine = g_localAliasLines[i]
         let readColumn = g_localAliasColumns[i]
-        if g_localAliasNames[i] == name and
+        if placesOverlap(g_localAliasNames[i], name) and
             not (readLine == declarationLine and
                 readColumn == declarationColumn) and
             (readLine < line or (readLine == line and readColumn < column)) {
@@ -4742,6 +4768,7 @@ fun localBlockAtLevel(block: BlockNode, indices: Array<Int>,
 fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
     roles: Array<Int>, name: String, declaration: Array<Int>) r: String {
     let top = indices.length() - 1
+    let root = placeRoot(name)
     var declaringLevel = -1
     var declaringIndex = -1
     var level = top
@@ -4751,7 +4778,7 @@ fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
         while j >= 0 and declaringLevel < 0 {
             let candidate = block.statements[j]
             if (candidate.kind == "Let" or candidate.kind == "Var") and
-                candidate.variableName == name {
+                candidate.variableName == root {
                 declaringLevel = level
                 declaringIndex = j
             }
@@ -4759,16 +4786,36 @@ fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
         }
         level = level - 1
     }
-    if declaringLevel < 0 { return "-" }
-    let declaringBlock = localBlockAtLevel(body, indices, roles, 0,
-        declaringLevel)
-    let declared = declaringBlock.statements[declaringIndex]
-    let initializerKind = declared.initializer.kind
-    if initializerKind != "Call" and initializerKind != "MethodCall" {
-        return "-"
+    if declaringLevel < 0 {
+        // A parameter may supply the owning root for a field. Its own
+        // wrapper still follows the named-local extraction rule.
+        if root == name { return "-" }
+        declaringLevel = 0
+    } else {
+        let declaringBlock = localBlockAtLevel(body, indices, roles, 0, declaringLevel)
+        let declared = declaringBlock.statements[declaringIndex]
+        let initializerKind = declared.initializer.kind
+        if root == name and initializerKind != "Call" and initializerKind != "MethodCall" {
+            return "-"
+        }
+        declaration[0] = declared.line
+        declaration[1] = declared.column
     }
-    declaration[0] = declared.line
-    declaration[1] = declared.column
+    if root != name {
+        var regionDepth = 0
+        level = 0
+        while level < top {
+            let scope = localBlockAtLevel(body, indices, roles, 0, level)
+            let frame = scope.statements[indices[level]]
+            if frame.kind == "Region" { regionDepth += 1 }
+            if frame.kind == "Outside" and regionDepth > 0 { regionDepth -= 1 }
+            if level + 1 == declaringLevel and regionDepth > 0 { return "-" }
+            if level >= declaringLevel and roles[level + 1] == 2 { return "-" }
+            level += 1
+        }
+        // Region allocations alias freely; outer heap places stay read-only.
+        if regionDepth > 0 { return "-" }
+    }
     let innermostBlock = localBlockAtLevel(body, indices, roles, 0, top)
     let innermost = innermostBlock.statements[indices[top]]
     if innermost.kind == "Return" or innermost.kind == "Throw" { return "" }
@@ -4799,14 +4846,14 @@ fun localCollectExtractionCandidates(expression: ParserExpressionNode,
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" or
         kind == "Closure" { return }
-    if kind == "MethodCall" and expression.operands.length() == 0 and
-        expression.literalValue != "" and
-        not expression.literalValue.contains(".") and
-        localExtractionArity(expression.callee) >= 0 and
-        expression.arguments.length() ==
-            localExtractionArity(expression.callee) {
-        names.push(expression.literalValue)
-        methods.push(expression.callee)
+    if kind == "MethodCall" and localExtractionArity(expression.callee) >= 0 and
+        expression.arguments.length() == localExtractionArity(expression.callee) {
+        let place = localExtractionReceiverPlace(expression)
+        if place != "" {
+            if place.contains(".") { g_localHasFieldExtraction = true }
+            names.push(place)
+            methods.push(expression.callee)
+        }
     }
     var i = 0
     while i < expression.operands.length() {
@@ -4836,7 +4883,7 @@ fun localLastUseVisitStatement(body: BlockNode, statement: StatementNode,
     var c = 0
     while c < names.length() {
         let name = names[c]
-        if not localStringListHas(excluded, name) and
+        if not localStringListHas(excluded, placeRoot(name)) and
             localStatementMentions(statement, name) == 1 {
             let declaration = [0, 0]
             let after = localLastUseAfter(body, indices, roles, name,
@@ -4851,7 +4898,7 @@ fun localLastUseVisitStatement(body: BlockNode, statement: StatementNode,
             if after == "" and not aliased {
                 g_localLastUseKeys.push(site)
                 g_localLastUseDecls.push(declaration[0].toString() + "|" +
-                    declaration[1].toString() + "|" + name)
+                    declaration[1].toString() + "|" + placeRoot(name))
             } else if after != "-" and after != "" {
                 g_localLaterUseKeys.push(owner + "|" + site)
                 g_localLaterUseTexts.push(after)
@@ -4890,20 +4937,28 @@ fun localLastUseVisitBlock(body: BlockNode, block: BlockNode,
 }
 
 // Compute the last-use extraction sites of one function body.
-fun localAnalyzeLastUses(function: FunctionNode, owner: String) r: Void {
+fun localAnalyzeLastUses(env: LocalTypeEnv, function: FunctionNode, owner: String) r: Void {
     localResetLastUses()
     let excluded = Array<String>()
     let declared = Array<String>()
     var p = 0
     while p < function.params.length() {
         declared.push(function.params[p].name)
-        p = p + 1
+        p += 1
     }
     localCollectExcludedInBlock(function.body, excluded, declared)
     let indices = Array<Int>()
     let roles = Array<Int>()
     localLastUseVisitBlock(function.body, function.body, indices, roles, -1,
         excluded, owner)
+    if not g_localHasFieldExtraction { return }
+    if localReceiverIsOwn(env) { g_localFieldOwnerRoots.push("this") }
+    let declaration = env.findCanonical(owner)
+    p = 0
+    while declaration >= 0 and p < function.params.length() {
+        if localArgumentTransfers(env, declaration, p) { g_localFieldOwnerRoots.push(function.params[p].name) }
+        p += 1
+    }
 }
 
 // The receiver of the function being walked is already own: written
@@ -4992,6 +5047,57 @@ fun localRewriteOwnedNullableFieldMove(env: LocalTypeEnv,
     return true
 }
 
+// Resolve each projection against its owning object. In particular an
+// automatically dereferenced Link or nullable receiver only grants a view.
+fun localOwnedFieldExtractionType(env: LocalTypeEnv, path: String) r: String {
+    let parts = path.split(".")
+    defer { parts.free() }
+    if parts.length() < 2 or not localStringListHas(g_localFieldOwnerRoots, parts[0]) { return "" }
+    var identity = env.thisType
+    if parts[0] != "this" {
+        let index = env.lookupIndex(parts[0])
+        if index < 0 { return "" }
+        identity = env.types[index]
+    }
+    var i = 1
+    while i < parts.length() {
+        identity = localAliasReceiverIdentity(env, identity, 0)
+        if identity == "" or localTypeIsNullable(identity) or localLinkDeref(identity) != identity {
+            return ""
+        }
+        identity = localFieldType(env, identity, parts[i])
+        i += 1
+    }
+    return localAliasReceiverIdentity(env, identity, 0)
+}
+
+fun localFieldRootInitializerOwns(env: LocalTypeEnv, expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "StructLiteral" { return true }
+    if kind == "Call" or kind == "MethodCall" { return localCallResultIsOwned(env, expression) }
+    if kind == "Variable" or kind == "VarExpr" {
+        return localStringListHas(g_localFieldOwnerRoots, ownershipPlacePath(expression, true))
+    }
+    if kind == "Cast" and expression.operands.length() == 1 {
+        let source = expression.operands[0]
+        return not ownershipCastProducesRawAddress(expression) and
+            not ownershipCastIsHandleView(expression, localTypeOfExpression(env, source)) and
+            localFieldRootInitializerOwns(env, source)
+    }
+    let arms = initializerArmCount(expression)
+    var owners = 0
+    var i = 0
+    while i < arms {
+        let value = initializerArmAt(expression, i)
+        if not initializerArmDiverges(value) {
+            if not localFieldRootInitializerOwns(env, value) { return false }
+            owners += 1
+        }
+        i += 1
+    }
+    return owners > 0
+}
+
 // Rename a payload extraction to its consuming form when the shared
 // decision above allows it. Runs before the call's own operands are walked.
 fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
@@ -5002,7 +5108,15 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
     let env = resolver.env
     if localRewriteOwnedNullableFieldMove(env, expression) { return }
     var receiver = ""
-    if expression.literalValue == "" {
+    let place = localExtractionReceiverPlace(expression)
+    if place.contains(".") {
+        if not localLastUseConsumes(line, column, place, method) { return }
+        receiver = localOwnedFieldExtractionType(env, place)
+        // Reading a Copy payload needs no partial move, even when the
+        // object's destructor subsequently uses the complete wrapper.
+        if receiver == "" or ownershipTypeIsCopy(env.registry, env.functionOwner,
+            localTypeOfExpression(env, expression)) != 0 { return }
+    } else if expression.literalValue == "" {
         if expression.operands.length() == 0 { return }
         let source = expression.operands[0]
         if not localCallResultIsOwned(env, source) { return }

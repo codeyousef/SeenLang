@@ -53,7 +53,7 @@ import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -3368,8 +3368,16 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     }
     let genericStart = owner.indexOf("<")
     if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    // A specialised standard Result extraction releases its wrapper in
+    // the lowering itself. The owning field must be empty before the
+    // enclosing object drops, including when the concrete class has no
+    // method convention mark under its source spelling.
+    let resultFieldMove = receiverExpr.kind == "MemberAccess" and
+        (methodName == "intoOk" or methodName == "intoErr") and
+        dropExprIsOwnerFieldPathState(receiverExpr, varNames) and
+        genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner)
     if owner != "" and receiverExpr.kind != "None" and
-        hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) {
+        (resultFieldMove or hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName)) {
         // The method consumes its receiver: the caller gives it up.
         if not receiverIsNarrowedPayload or
             not dropMoveNarrowedPayloadState(output, receiverExpr, varNames) {
