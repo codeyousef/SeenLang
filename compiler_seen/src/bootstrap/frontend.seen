@@ -7,7 +7,8 @@
 // Used by both the user-facing CLI and the bootstrap driver.
 
 import lexer.lexer.{SeenLexer, newSeenLexerCompat}
-import lexer.interfaces.{LexerError}
+import lexer.interfaces.{Token}
+import lexer.token_type.{SeenTokenType}
 import parser.real_parser.{setParserPreludeForFile}
 import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, getUiSlotCount, getUiSlotName, getUiSlotBlock}
 import typechecker.interfaces.{TypeChecker, newTypeCheckerCompat}
@@ -135,6 +136,22 @@ class FrontendResult {
     }
 }
 
+// Error tokens are diagnostics. They cannot stand in for expressions or names.
+fun frontendAddLexerDiagnostics(result: FrontendResult, fileLabel: String,
+    tokens: Array<Token>) r: Void {
+
+    var index = 0
+    while index < tokens.length() {
+        let token = tokens[index]
+        if token.tokenType == SeenTokenType.Error {
+            result.addDiagnostic(frontendDiagnostic(fileLabel, token.line,
+                token.column, "error", encodeDiagMessage(token.value,
+                    "E_LEXER", "", "", 0)))
+        }
+        index = index + 1
+    }
+}
+
 // Main frontend entry point.
 // Runs lexer, parser, type checker, and macro expansion.
 fun run_frontend(source: String, fileLabel: String, language: String = "en") r: FrontendResult {
@@ -144,6 +161,8 @@ fun run_frontend(source: String, fileLabel: String, language: String = "en") r: 
     // Error handling is done via result types from the lexer/parser/checker.
     let lexer: SeenLexer = newSeenLexerCompat(source, 1, language)
     let tokens = lexer.tokenize()
+    frontendAddLexerDiagnostics(result, fileLabel, tokens)
+    if result.hasErrors() { return result }
 
     let parser: RealParser = newRealParserCompat(tokens)
     let ast = parser.parse()
@@ -238,6 +257,8 @@ fun run_frontend_declarations(source: String, fileLabel: String, language: Strin
 
     let lexer: SeenLexer = newSeenLexerCompat(source, 1, language)
     let tokens = lexer.tokenize()
+    frontendAddLexerDiagnostics(result, fileLabel, tokens)
+    if result.hasErrors() { return result }
 
     let parser: RealParser = newRealParserCompat(tokens)
     result.program = parser.parseDeclarationsOnly()
