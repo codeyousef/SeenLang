@@ -24,6 +24,16 @@ contract with exit 137 (`reserve_limit`). The aggregate cgroup peak was
 7,333,933,056 bytes with zero OOM events. The retained compiler SHA-256 is
 `9162ab1824b0a9a4595894e05ca4cd71cbd6183fe37f58000362506baa76e6ea`.
 
+That compiler passed all 77 multilingual end-to-end cases across the seven
+language packs. The strict global receiver fixture passed the reference
+check, and the matching global reassignment was rejected. Running the
+accepted program exposed a constructor layout mismatch. The synthesized
+global initializer allocated a 24-byte nullable header for `None<Int>()`,
+which the field destructor later released as a 16-byte `Option<Int>`.
+Both global `None` and `Some` initializers aborted, while the local
+control printed `mounted=2`. The candidate at `86a52ed39` includes the
+initializer specialization fix and awaits a fresh build and native run.
+
 ## Stopping point (2026-11-17)
 
 Work stopped at the owner's request. Integration head: `b1d6e26a7`. No build,
