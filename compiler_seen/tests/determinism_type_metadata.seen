@@ -2,17 +2,27 @@ import typechecker.determinism.{DeterminismEffectGraph, determinismGraphMaxEdges
 
 fun checkAliasReceiverProvenance() r: Void {
     let graph = DeterminismEffectGraph.new()
-    let modules = ["types", "types", "app", "app", "types", "types", "types"]
-    let names = ["Text", "Alias", "String", "Shadow", "CycleA", "CycleB", "Missing"]
+    let modules = ["types", "types", "app", "app", "types", "types", "types", "types"]
+    let names = ["Text", "Alias", "String", "Shadow", "CycleA", "CycleB", "Missing", "Words"]
     let canonical = ["types::Text", "types::Alias", "app::String",
-        "app::Shadow", "types::CycleA", "types::CycleB", "types::Missing"]
+        "app::Shadow", "types::CycleA", "types::CycleB", "types::Missing", "types::Words"]
     let kinds = ["TypeAlias", "TypeAlias", "Class", "TypeAlias",
-        "TypeAlias", "TypeAlias", "TypeAlias"]
+        "TypeAlias", "TypeAlias", "TypeAlias", "TypeAlias"]
     let targets = ["String", "types::Text", "app::String", "app::String",
-        "types::CycleB", "types::CycleA", ""]
+        "types::CycleB", "types::CycleA", "", "Array<String>"]
     let empty = Array<String>()
-    graph.setResolvedRegistry(modules, names, canonical, kinds, targets,
+    graph.setResolvedRegistry(modules, names, canonical, kinds, canonical,
         empty, empty, empty, empty, empty, empty)
+    // Forked lexical validators leave the parent registry aliases at their
+    // original identities. The effect graph collects targets from each AST.
+    var i = 0
+    while i < names.length() {
+        if kinds[i] == "TypeAlias" {
+            graph.addDeclaration(canonical[i], modules[i], names[i], names[i],
+                "TypeAlias", canonical[i], targets[i], "", 0, 0, false, false)
+        }
+        i = i + 1
+    }
     // The target's defining scope wins over the consumer's class named String.
     if graph.builtinMethodReturnType("app", "types::Alias", "startsWith") != "Bool" {
         abort("verified String alias lost its pure builtin receiver")
@@ -20,6 +30,9 @@ fun checkAliasReceiverProvenance() r: Void {
     if graph.builtinMethodReturnType("types", "String", "split") != "Array<String>" or
         graph.builtinMethodReturnType("app", "types::Alias", "split") != "Array<String>" {
         abort("verified String split lost its Array<String> result identity")
+    }
+    if graph.builtinMethodReturnType("app", "types::Words", "get") != "builtin::type::String" {
+        abort("aliased Array element rebound to the caller's String")
     }
     if graph.builtinMethodReturnType("app", "app::Shadow", "split") != "" or
         graph.builtinMethodReturnType("app", "String", "split") != "" or
@@ -42,14 +55,23 @@ fun checkAliasReceiverProvenance() r: Void {
 
 fun checkBuiltinArrayReadProvenance() r: Void {
     let graph = DeterminismEffectGraph.new()
-    let modules = ["shadow", "shadow"]
-    let names = ["Array", "Alias"]
-    let canonical = ["shadow::Array", "shadow::Alias"]
-    let kinds = ["Class", "TypeAlias"]
-    let targets = ["", "shadow::Array"]
+    let modules = ["shadow", "shadow", "plain"]
+    let names = ["Array", "Alias", "Distinct"]
+    let canonical = ["shadow::Array", "shadow::Alias", "plain::Distinct"]
+    let kinds = ["Class", "TypeAlias", "TypeAlias"]
+    let targets = ["", "shadow::Array", "Array<String>"]
     let empty = Array<String>()
     graph.setResolvedRegistry(modules, names, canonical, kinds, targets,
         empty, empty, empty, empty, empty, empty)
+    // A distinct type is represented as a nominal graph declaration even when
+    // its parser metadata carries an underlying builtin type.
+    graph.addDeclaration(canonical[1], modules[1], names[1], names[1],
+        "TypeAlias", canonical[1], targets[1], "", 0, 0, false, false)
+    graph.addDeclaration(canonical[2], modules[2], names[2], names[2],
+        "Type", canonical[2], targets[2], "", 0, 0, false, false)
+    if graph.builtinMethodReturnType("plain", "Distinct", "length") != "" {
+        abort("distinct Array receiver acquired a builtin method")
+    }
     if graph.builtinMethodReturnType("plain", "Array<String>", "get") != "String" or
         graph.builtinMethodReturnType("plain", "Array<Int>", "get") != "Int" or
         graph.builtinMethodReturnType("plain", "Array<T>", "get") != "T" {
