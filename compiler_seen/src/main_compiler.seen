@@ -235,7 +235,7 @@ import typechecker.convention_inference.{solveConventions,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
-import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions}
+import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
 import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
@@ -1397,7 +1397,7 @@ fun printCompileProgress(phase: String, action: String, count: Int,
 }
 
 fun mainCompilerEmptyProgramNode() r: ProgramNode {
-    return ProgramNode{ items: Array<ItemNode>() }
+    return ProgramNode{ items: Array<ItemNode>(), receiverCallNames: Array<String>() }
 }
 
 fun mainCompilerUnknownTypeNode() r: TypeNode {
@@ -8233,7 +8233,12 @@ fun genericAggregateDiscoveryModules(inputFile: String,
 // adapter on the exact driver parser, including language and alias handling.
 fun parseGenericAggregateBodyInto(path: String, language: String,
     results: Array<FrontendResult>) r: Void {
-    results.push(parseModule(path, language))
+    let frontend = parseModule(path, language)
+    if frontend.success {
+        normalizeImportedReceiverCalls(frontend.program, lexicalSemanticModuleIdentity(path), path,
+            genericAggregateRegistryImpl())
+    }
+    results.push(frontend)
 }
 
 fun prepareGenericAggregateDemands(inputFile: String,
@@ -8282,6 +8287,7 @@ fun prepareGenericAggregateDemands(inputFile: String,
             }
             let source = parseModule(callback.file, language)
             if not source.success { printFrontendDiagnostics(source); return false }
+            normalizeImportedReceiverCalls(source.program, callback.owner, callback.file, genericAggregateRegistryImpl())
             var foundCallback = false
             var c = 0
             let callbackDot = callback.declaration.indexOf(".", 0)
@@ -8321,6 +8327,8 @@ fun prepareGenericAggregateDemands(inputFile: String,
         }
         let frontend = parseModule(file, language)
         if not frontend.success { printFrontendDiagnostics(frontend); return false }
+        normalizeImportedReceiverCalls(frontend.program, genericAggregateDemandAtImpl(i).owner, file,
+            genericAggregateRegistryImpl())
         var found = false
         var itemIndex = 0
         while itemIndex < frontend.program.items.length() {
@@ -8537,6 +8545,7 @@ fun materializeGenericAggregateClassesForModule(moduleName: String,
             let declaration = genericAggregateDemandAtImpl(i).declaration
             let source = parseModule(file, language)
             if not source.success { printFrontendDiagnostics(source); return false }
+            normalizeImportedReceiverCalls(source.program, moduleName, "", genericAggregateRegistryImpl())
             var found = false
             var c = 0
             while c < source.program.items.length() {
@@ -8570,6 +8579,7 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
         if demand.owner == moduleName and not demand.itemReady {
             let source = parseModule(demand.file, language)
             if not source.success { printFrontendDiagnostics(source); return false }
+            normalizeImportedReceiverCalls(source.program, moduleName, "", genericAggregateRegistryImpl())
             var found = false
             var c = 0
             let demandDot = demand.declaration.indexOf(".", 0)
@@ -8605,9 +8615,10 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
 
 fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
     modulePath: String, language: String) r: Void {
+    let moduleName = lexicalSemanticModuleIdentity(modulePath)
+    normalizeImportedReceiverCalls(program, moduleName, modulePath, genericAggregateRegistryImpl())
     if genericAggregateDemandsImpl().length() == 0 and
         genericFunctionItemDemandsImpl().length() == 0 { return }
-    let moduleName = lexicalSemanticModuleIdentity(modulePath)
     removeGenericBoundTemplateBodiesImpl(program, moduleName)
     visitGenericAggregateProgramImpl(program, moduleName, false)
     if not materializeGenericAggregateClassesForModule(moduleName, language) {
@@ -8716,6 +8727,7 @@ fun conventionModuleSummary(program: ProgramNode, modulePath: String,
 fun conventionModuleLocalTypes(program: ProgramNode, identity: String,
     modulePath: String, registry: SemanticDeclarationRegistry,
     consuming: Bool) r: LocalTypeTable {
+    normalizeImportedReceiverCalls(program, identity, modulePath, registry)
     if consuming {
         return resolveLocalTypesWithConsumingExtractions(program, identity,
             modulePath, registry)
@@ -9133,6 +9145,7 @@ fun validateIsolatedLexicalSemanticGraph(modulePaths: Array<String>,
         }
         moduleIndex = moduleIndex + 1
     }
+    if checkWholeProjectPreflight(modulePaths, language, registry) != 0 { return 1 }
     if inferConventionsForGraph(inputFile, modulePaths, language,
         registry, false) != 0 {
         return 1
@@ -9200,6 +9213,8 @@ fun validateDeterministicSemanticGraph(modulePaths: Array<String>,
             println("    Error: Failed to parse " + modulePath)
             return 1
         }
+        normalizeImportedReceiverCalls(frontend.program, lexicalSemanticModuleIdentity(modulePath),
+            modulePath, registry)
         graph.scanModule(frontend.program,
             lexicalSemanticModuleIdentity(modulePath), modulePath)
         moduleIndex = moduleIndex + 1
@@ -13600,7 +13615,19 @@ fun checkImportedLocalFunctionCollisionsForModule(result: FrontendResult,
     }
 }
 
-fun validateSealedModules(modulePaths: Array<String>, language: String) r: FrontendResult {
+// The small-graph validation also checks ordinary imported argument types.
+// Run it once the same declaration registry as the streaming gates is ready.
+fun checkWholeProjectPreflight(modulePaths: Array<String>, language: String,
+    registry: SemanticDeclarationRegistry) r: Int {
+    if not shouldRunWholeProjectPreflight(modulePaths) { return 0 }
+    let result = validateSealedModules(modulePaths, language, registry)
+    if result.success { return 0 }
+    printFrontendDiagnostics(result)
+    return 1
+}
+
+fun validateSealedModules(modulePaths: Array<String>, language: String,
+    registry: SemanticDeclarationRegistry) r: FrontendResult {
     clearValidationModuleCache()
     let result = mainCompilerFrontendResult()
     let frontends = Array<FrontendResult>()
@@ -13624,6 +13651,10 @@ fun validateSealedModules(modulePaths: Array<String>, language: String) r: Front
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
         let program = frontends[i].program
+        // Preflight resolves ordinary calls from their source import spelling
+        // and checks their explicit argument types against the FunctionNode.
+        normalizeImportedReceiverCalls(program, lexicalSemanticModuleIdentity(modulePath),
+            modulePath, registry, true)
         checkPackagePrivateImportsForModule(result, modulePath, program,
             modulePaths, frontends, language)
         checkImportedLocalFunctionCollisionsForModule(result, modulePath,
@@ -15413,17 +15444,12 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         storeGeneratedTestObjectSetCache(resolvedInput, modulePaths, cacheSignature, normalizedCrossTarget)
         return 0
     }
-    if shouldRunWholeProjectPreflight(modulePaths) {
-        let sealedValidation = validateSealedModules(modulePaths, language)
-        if not sealedValidation.success {
-            printFrontendDiagnostics(sealedValidation)
-            return 1
+    if not shouldRunWholeProjectPreflight(modulePaths) {
+        if modulePaths.length() > 16 and not moduleGraphContainsCompilerSources(modulePaths) {
+            println("  [Pass 0] Large module graph: deferring whole-project validation to streaming passes")
+        } else {
+            println("  [Pass 0] Compiler-internal module graph: deferring whole-project validation to streaming passes")
         }
-    } else if modulePaths.length() > 16 and
-        not moduleGraphContainsCompilerSources(modulePaths) {
-        println("  [Pass 0] Large module graph: deferring whole-project validation to streaming passes")
-    } else {
-        println("  [Pass 0] Compiler-internal module graph: deferring whole-project validation to streaming passes")
     }
 
     ///
@@ -15515,6 +15541,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     declaration registry. This foundation gate reports only semantics it can
     prove; later inference still refines Unknown locals and resolves calls.
     ///
+    if checkWholeProjectPreflight(modulePaths, language, semanticRegistry) != 0 { return 1 }
     println("  [Pass 1b] Checking lexical semantics...")
     let semanticCheckStart = getTraceTimeSeconds()
     var semanticValidationStatus = 0
@@ -18002,14 +18029,6 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         printFrontendDiagnostics(frontend)
     }
 
-    if shouldRunWholeProjectPreflight(checkModulePaths) {
-        let checkSealedValidation = validateSealedModules(checkModulePaths, language)
-        if not checkSealedValidation.success {
-            printFrontendDiagnostics(checkSealedValidation)
-            return 1
-        }
-    }
-
     ///
     The check command uses the same two-phase lexical semantic gate as compile, but
     stops before creating an LLVM generator. Collect every imported module
@@ -18045,6 +18064,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         }
         checkSemanticIndex = checkSemanticIndex + 1
     }
+    if checkWholeProjectPreflight(checkModulePaths, language, checkSemanticRegistry) != 0 { return 1 }
     if inferConventionsForGraph(resolvedInput, checkModulePaths, language,
         checkSemanticRegistry, false) != 0 {
         return 1
@@ -18331,13 +18351,6 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
             jitGlobalInitializationRanks, jitOrder)
         if jitGlobalInitializationRanks.length() != modulePaths.length() {
             println("error: core.003b.invalid: global initialization ranks are invalid")
-            return 1
-        }
-    }
-    if shouldRunWholeProjectPreflight(modulePaths) {
-        let jitSealedValidation = validateSealedModules(modulePaths, language)
-        if not jitSealedValidation.success {
-            printFrontendDiagnostics(jitSealedValidation)
             return 1
         }
     }

@@ -27,7 +27,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
-import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock}
+import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -234,6 +234,9 @@ class LocalTypeEnv {
     var names: Array<String>
     var types: Array<String>
     var scopeStarts: Array<Int>
+    var importedReceiverNames: Array<String>
+    var importedReceiverTargets: Array<Int>
+    var keepImportSpelling: Bool
     // Result of the last localReceiverType call: 0 value, 1 type name
     // (static member or enum variant), 2 module alias or unknown name.
     var receiverKind: Int
@@ -264,6 +267,9 @@ class LocalTypeEnv {
             names: Array<String>(),
             types: Array<String>(),
             scopeStarts: Array<Int>(),
+            importedReceiverNames: Array<String>(),
+            importedReceiverTargets: Array<Int>(),
+            keepImportSpelling: false,
             receiverKind: 0,
             canonicalCache: LocalCache.new(),
             nameCache: LocalCache.new(),
@@ -2421,12 +2427,62 @@ fun localPropagatedType(env: LocalTypeEnv, operand: ParserExpressionNode)
     return inner
 }
 
+// Bind receiver syntax only to explicitly imported functions whose first
+// parameter matches this value. A real method, field, trait implementation
+// or native operation keeps precedence. Moving the receiver into argument
+// zero lets normal calls own evaluation order, defaults and conventions.
+fun localNormalizeImportedReceiver(env: LocalTypeEnv,
+    expression: ParserExpressionNode) r: Void {
+    let name = expression.callee
+    var i = 0
+    while i < env.importedReceiverNames.length() {
+        if env.importedReceiverNames[i] == name { break }
+        i = i + 1
+    }
+    if i == env.importedReceiverNames.length() { return }
+    if name == "free" or name == "drop" or name == "clone" or
+        name == "toString" or name == "equals" { return }
+    let receiverType = localReceiverType(env, expression)
+    if env.receiverKind != 0 or receiverType == "" { return }
+    if localCalleeIndex(env, expression) != -1 or
+        localTypeOfCall(env, expression) != "" { return }
+    let registry = env.registry
+    let receiverBase = localTypeBaseName(localMethodReceiverIdentity(env, receiverType))
+    if registry.hasVisibleInstanceField(receiverBase, name) or
+        registry.implMethodIndex(env.moduleName, receiverBase, name,
+            env.functionOwner) != -1 or registry.hasSynthesizedMethod(receiverBase, name) { return }
+    let declaration = env.importedReceiverTargets[i]
+    let owner = registry.canonicalNames[declaration]
+    let formal = parseTypeRef(localParameterSpelling(
+        registry.callableParameterTypeList(declaration), 0), 0, 0, "")
+    if not localResolveTypeRef(env, formal, registry.modules[declaration],
+        owner, "") { return }
+    let actual = parseTypeRef(receiverType, 0, 0, "")
+    if not localUnifyCallArgument(env, formal, actual, localGenericNames(env, owner),
+        Array<String>(), Array<TypeRef>(), 0) { return }
+    if expression.operands.length() == 1 {
+        prependCallArgument(expression, expression.operands.pop())
+    } else if expression.operands.length() == 0 and expression.literalValue != "" {
+        let receiver = ParserExpressionNode.new()
+        receiver.kind = "VarExpr"
+        receiver.variableName = expression.literalValue
+        prependCallArgument(expression, receiver)
+    } else { return }
+    expression.kind = "Call"
+    if not env.keepImportSpelling { expression.callee = owner }
+    expression.variableName = ""
+    expression.literalValue = ""
+}
+
 // Type identity of an expression, or "" when it cannot be resolved. The
 // pseudo identities "Null" (the null literal) and "Range" are returned for
 // those two forms only.
 fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     r: String {
 
+    if expression.kind == "MethodCall" and env.importedReceiverNames.length() > 0 {
+        localNormalizeImportedReceiver(env, expression)
+    }
     let kind = expression.kind
     if kind == "Literal" {
         let literalType = expression.literalType
@@ -3831,6 +3887,9 @@ fun localWalkExpression(resolver: LocalTypeResolver,
 fun localWalkExpressionBody(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
 
+    if expression.kind == "MethodCall" and resolver.env.importedReceiverNames.length() > 0 {
+        localNormalizeImportedReceiver(resolver.env, expression)
+    }
     let kind = expression.kind
     let env = resolver.env
     let projectionBase = g_localProjectionBase
@@ -5034,6 +5093,77 @@ fun resolveLocalTypesWithConsumingExtractions(program: ProgramNode,
     g_localConsumingExtractions = saved
     localResetLastUses()
     return table
+}
+
+// Index receiver-call spellings once, so the common negative case costs
+// linear time in the parsed calls and imports. A macro-generated program
+// may have synthesized new calls, for which the filter stays conservative.
+fun importedReceiverCandidates(program: ProgramNode) r: Array<String> {
+    let candidates = Array<String>()
+    if program.receiverCallNames.length() == 0 { return candidates }
+    let calls = LocalCache.new()
+    var i = 0
+    while i < program.receiverCallNames.length() {
+        let name = program.receiverCallNames[i]
+        if calls.find(name) < 0 { calls.add(name, 0, "") }
+        i = i + 1
+    }
+    let generated = calls.find("*") >= 0
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Import" {
+            var j = 0
+            while j < item.importSymbols.length() {
+                let symbol = item.importSymbols[j]
+                var alias = symbol.alias
+                if alias == "" { alias = symbol.name }
+                if symbol.name != "*" and (generated or calls.find(alias) >= 0) {
+                    candidates.push(alias)
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    calls.keys.free()
+    calls.numbers.free()
+    calls.texts.free()
+    calls.slots.free()
+    calls.free()
+    return candidates
+}
+
+// Preflight still resolves source names against parsed FunctionNodes. The
+// typed and lowering passes use the canonical target, so a lexical callable
+// or builtin with the same name cannot intercept the resolved declaration.
+fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
+    file: String, registry: SemanticDeclarationRegistry, keepImportSpelling: Bool = false) r: Void {
+    if program.receiverCallNames.length() == 0 { return }
+    let candidates = importedReceiverCandidates(program)
+    program.receiverCallNames.clear()
+    let names = Array<String>()
+    let targets = Array<Int>()
+    var i = 0
+    while i < candidates.length() {
+        let alias = candidates[i]
+        let index = registry.namedImportIndex(moduleName, alias)
+        if index >= 0 and registry.kinds[index] == "Function" and
+            registry.callableParameterTypeList(index) != "" and
+            registry.callableReceiverOffset(index) == 0 {
+            names.push(alias)
+            targets.push(index)
+        }
+        i = i + 1
+    }
+    candidates.free()
+    if names.length() == 0 { names.free(); targets.free(); return }
+    let env = LocalTypeEnv.new(registry, moduleName, file)
+    env.importedReceiverNames = names
+    env.importedReceiverTargets = targets
+    env.keepImportSpelling = keepImportSpelling
+    let resolver = LocalTypeResolver.new(env, LocalTypeTable.new())
+    localWalkModule(resolver, program, moduleName)
 }
 
 // Resolve the local types of one module.

@@ -47,8 +47,11 @@ fun seenThreadInitFunctionName() r: String {
 
 class ProgramNode {
     var items: Array<ItemNode>
+    // Receiver-call spellings let later typed passes skip modules that never
+    // call one of their named imports with receiver syntax.
+    var receiverCallNames: Array<String>
     static fun new() r: ProgramNode {
-        return ProgramNode{ items: Array<ItemNode>() }
+        return ProgramNode{ items: Array<ItemNode>(), receiverCallNames: Array<String>() }
     }
 }
 
@@ -639,6 +642,21 @@ fun registerUiCallArgName(expr: ParserExpressionNode, index: Int,
     g_uiArgListIds.push(id)
     g_uiArgIndexes.push(index)
     g_uiArgNames.push(name)
+}
+
+// A method normalized to a free call gains argument zero. Keep named
+// argument metadata indexed against the same argument expression.
+fun prependCallArgument(call: ParserExpressionNode, argument: ParserExpressionNode) r: Void {
+    if call.operator.startsWith("__ui_args:") {
+        var i = 0
+        while i < g_uiArgListIds.length() {
+            if g_uiArgListIds[i] == call.operator {
+                g_uiArgIndexes[i] = g_uiArgIndexes[i] + 1
+            }
+            i = i + 1
+        }
+    }
+    call.arguments.insert(0, argument)
 }
 
 fun getUiCallArgName(expr: ParserExpressionNode, index: Int) r: String {
@@ -8728,6 +8746,7 @@ class RealParser {
                     literalValue already has the receiver name from MemberAccess
                     ///
                     expr.callee = expr.variableName  // method name
+                    this.currentProgram.receiverCallNames.push(expr.callee)
                     ///
                     trace
                     arguments array already exists from MemberAccess creation

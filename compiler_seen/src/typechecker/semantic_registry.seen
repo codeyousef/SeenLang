@@ -934,11 +934,9 @@ class SemanticDeclarationRegistry {
         return true
     }
 
-    fun lookupIndex(moduleName: String, name: String) r: Int {
-        let local = this.findCanonical(
-            semanticCanonicalDeclaration(moduleName, name))
-        if local >= 0 { return local }
-
+    // Symbol imports only. A sibling declaration from the aggregate domain
+    // is never an import, even when its spelling is unique in that domain.
+    fun namedImportIndex(moduleName: String, name: String) r: Int {
         var importedMatch = -1
         var ii = 0
         while ii < this.importOwners.length() {
@@ -957,7 +955,17 @@ class SemanticDeclarationRegistry {
             }
             ii = ii + 1
         }
-        if importedMatch >= 0 { return importedMatch }
+        return importedMatch
+    }
+
+    fun lookupIndex(moduleName: String, name: String) r: Int {
+        let local = this.findCanonical(
+            semanticCanonicalDeclaration(moduleName, name))
+        if local >= 0 { return local }
+
+        var importedMatch = this.namedImportIndex(moduleName, name)
+        if importedMatch != -1 { return importedMatch }
+        var ii = 0
 
         var dot = -1
         var di = 0
@@ -1438,6 +1446,23 @@ class SemanticDeclarationRegistry {
     /// Lexical name resolution uses this only after local bindings so method
     /// parameters and block locals retain normal shadowing precedence.
     ///
+    // Methods code generation synthesizes for a decorated class
+    // (ir_decl_features: @derive, @reflect, hot reload).
+    fun hasSynthesizedMethod(owner: String,
+        method: String) r: Bool {
+        let decorated = this.hasDecorator(owner, "derive") or
+            this.hasDecorator(owner, "reflect") or
+            this.hasDecorator(owner, "hot_reload") or
+            this.hasDecorator(owner, "hotreload")
+        if not decorated { return method.startsWith("__seen_") }
+        return method == "debug" or method == "eq" or method == "hash" or
+            method == "toBytes" or method == "fromBytes" or
+            method == "getFieldCount" or method == "getFieldNames" or
+            method == "getFieldValue" or method == "setFieldValue" or
+            method == "getTypeName" or method == "toJson" or
+            method == "fromJson" or method.startsWith("__seen_")
+    }
+
     fun hasDeclaredField(ownerCanonical: String, fieldName: String) r: Bool {
         if ownerCanonical == "" or fieldName == "" { return false }
         var i = 0
