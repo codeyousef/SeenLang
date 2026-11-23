@@ -203,6 +203,32 @@ for negative in unresolved spoof split_unresolved split_spoof; do
         "$code" "typed-$negative/main.seen"
 done
 
+# The alias target owns the called method and its effects, even when the
+# caller declares a class with the same name and a pure method.
+for project in alias_method alias_result; do
+    alias_root="$WORK_DIR/$project"
+    mkdir -p "$alias_root"
+    cp "$FIXTURES/CORE-004D_$project/"{main,support}.seen "$alias_root/"
+    modules='"main.seen", "support.seen"'
+    if [ "$project" = alias_method ]; then
+        # Import enough real modules to exercise forked lexical validation.
+        for ((i=0; i<49; i++)); do
+            printf 'fun marker_%d() r: Int { return %d }\n' "$i" "$i" >"$alias_root/leaf_$i.seen"
+            printf 'import leaf_%d.{marker_%d}\n' "$i" "$i" >>"$alias_root/imports"
+            modules+=", \"leaf_$i.seen\""
+        done
+        cat "$alias_root/imports" "$FIXTURES/CORE-004D_alias_method/main.seen" >"$alias_root/main.seen"
+        path='alias_method.main::main -> alias_method.support::Counter.length -> builtin::io::println'
+    else
+        path='alias_result.main::measure -> alias_result.support::Score.amount -> builtin::io::println'
+    fi
+    printf 'manifest-version = 1\n[project]\nname = "%s"\nversion = "0.1.0"\nlanguage = "en"\nmodules = [%s]\n' \
+        "$project" "$modules" >"$alias_root/Seen.toml"
+    expect_check_failure "CORE-004D_$project" "$alias_root/main.seen" \
+        core.004d.nondeterministic-effect "$project/support.seen"
+    grep -Fq "= effect path: $path" "$WORK_DIR/CORE-004D_$project.log"
+done
+
 # Generic arguments belong to the caller even when the declaring module has a
 # different type with the same spelling. Exercise both fields and method returns.
 for order in main-first support-first; do

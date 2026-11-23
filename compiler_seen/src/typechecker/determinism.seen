@@ -3,7 +3,7 @@
 
 import parser.real_parser.{parserGlobalType}
 import parser.real_parser.{ProgramNode, FunctionNode, StatementNode, ParserExpressionNode, BlockNode, ClassNode}
-import parser.real_parser.{genericParameterCount, genericParameterNameAt}
+import parser.real_parser.{conventionDecoratorValue, genericParameterCount, genericParameterNameAt}
 import parser.real_parser.{functionImplMethodName, functionDecoratorArgument}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefEraseCallArguments, typeRefSubstitute}
 
@@ -519,9 +519,10 @@ class DeterminismEffectGraph {
     }
 
     fun qualifyTypeRef(moduleName: String, typeRef: TypeRef,
-        genericNames: Array<String>, depth: Int) r: Void {
+        genericNames: Array<String>, depth: Int, bindAliasScope: Bool = false) r: Void {
 
         if depth > 32 {
+            if bindAliasScope { typeRef.valid = false }
             this.reportLimit(typeRef.file, typeRef.line, typeRef.column)
             return
         }
@@ -534,11 +535,20 @@ class DeterminismEffectGraph {
         if not isGeneric and typeRef.identityBase == "" {
             var index = this.registryFindCanonical(typeRef.base)
             if index < 0 { index = this.registryLookupIndex(moduleName, typeRef.base) }
-            if index >= 0 { typeRef.identityBase = this.registryCanonicalNames[index] }
+            if index >= 0 {
+                typeRef.identityBase = this.registryCanonicalNames[index]
+            } else if bindAliasScope and typeRef.kind == "named" {
+                // Even builtin arguments must keep their identity if an alias
+                // is later used in a module that shadows their spelling.
+                if index == -2 { typeRef.valid = false; return }
+                typeRef.identityBase = this.resolvedTypeIdentity(moduleName, typeRef.base)
+                if typeRef.identityBase == "" { typeRef.valid = false; return }
+            }
         }
         var i = 0
         while i < typeRef.arguments.length() {
-            this.qualifyTypeRef(moduleName, typeRef.arguments[i], genericNames, depth + 1)
+            this.qualifyTypeRef(moduleName, typeRef.arguments[i], genericNames, depth + 1, bindAliasScope)
+            if bindAliasScope and not typeRef.arguments[i].valid { typeRef.valid = false; return }
             i = i + 1
         }
     }
@@ -576,13 +586,15 @@ class DeterminismEffectGraph {
     fun fieldType(moduleName: String, receiverType: String,
         fieldName: String) r: String {
 
-        let owner = this.resolvedTypeIdentity(moduleName, receiverType)
+        let actual = this.transparentAliasReceiver(moduleName, receiverType)
+        if actual == "" { return "" }
+        let owner = this.resolvedTypeIdentity(moduleName, actual)
         var i = 0
         while i < this.registryFieldOwners.length() {
             if this.registryFieldOwners[i] == owner and
                 this.registryFieldNames[i] == fieldName {
                 return this.instantiatedType(this.registryFieldModules[i],
-                    this.registryFieldTypes[i], owner, moduleName, receiverType)
+                    this.registryFieldTypes[i], owner, moduleName, actual)
             }
             i = i + 1
         }
@@ -859,6 +871,7 @@ class DeterminismEffectGraph {
         var index = this.registryFindCanonical(base)
         if index < 0 { index = this.registryLookupIndex(moduleName, base) }
         if index >= 0 { return this.registryCanonicalNames[index] }
+        if index == -2 { return "" }
         if base.startsWith("builtin::type::") { return base }
         if base == "Int" or base == "UInt" or base == "Bool" or
             base == "Int8" or base == "Int16" or base == "Int32" or
@@ -976,7 +989,13 @@ class DeterminismEffectGraph {
         }
         if declarationIndex >= 0 {
             if this.registryKinds[declarationIndex] == "TypeAlias" {
-                let target = this.registryTypeIdentities[declarationIndex]
+                let declaration = this.findDeclaration(this.registryCanonicalNames[declarationIndex])
+                var target = ""
+                if declaration >= 0 {
+                    target = this.declarationReturnTypes[declaration]
+                } else if declarationIndex < this.registryTypeIdentities.length() {
+                    target = this.registryTypeIdentities[declarationIndex]
+                }
                 if target != "" and
                     target != this.registryCanonicalNames[declarationIndex] {
 
@@ -1156,12 +1175,21 @@ class DeterminismEffectGraph {
             let methodName = determinismStripCallGenericArguments(expr.callee)
             let methodIndex = this.resolvedMethodDeclaration(moduleName,
                 receiverType, methodName)
+            if methodIndex == -2 { return "" }
             if methodIndex >= 0 {
                 let returnType = this.declarationReturnTypes[methodIndex]
                 if returnType != "" and returnType != "Unknown" {
+                    let methodOwner = this.declarationReceiverTypes[methodIndex]
+                    var actual = receiverType
+                    if methodOwner != this.resolvedTypeIdentity(moduleName, receiverType) {
+                        // A method reached through an alias binds its owner's
+                        // parameters to the target's qualified arguments.
+                        actual = this.transparentAliasReceiver(moduleName, receiverType)
+                        if actual == "" { return "" }
+                    }
                     return this.instantiatedType(
                         this.declarationModules[methodIndex], returnType,
-                        this.declarationReceiverTypes[methodIndex], moduleName, receiverType)
+                        methodOwner, moduleName, actual)
                 }
             }
             let builtinType = this.builtinMethodReturnType(moduleName,
@@ -1185,7 +1213,8 @@ class DeterminismEffectGraph {
         if expr.kind == "IndexAccess" and expr.operands.length() > 0 {
             let receiverType = this.inferExpressionType(moduleName,
                 expr.operands[0], bindingNames, bindingTypes, ownerType)
-            let parsed = parseTypeRef(receiverType, 0, 0, "")
+            let actual = this.transparentAliasReceiver(moduleName, receiverType)
+            let parsed = parseTypeRef(actual, 0, 0, "")
             if parsed.valid and parsed.arguments.length() == 1 and
                 this.builtinReceiverIdentity(moduleName, receiverType) ==
                     "builtin::type::Array" {
@@ -1422,8 +1451,13 @@ class DeterminismEffectGraph {
                 let cls = item.classNode
                 let classIdentity = determinismCanonicalDeclaration(moduleName,
                     cls.name)
+                var kind = "Type"
+                let aliasTarget = conventionDecoratorValue(cls.decorators, "type_alias")
+                if aliasTarget != "" and not cls.hasDecorator("distinct") and
+                    genericParameterCount(cls.decorators) == 0 { kind = "TypeAlias" }
                 this.addDeclaration(classIdentity, moduleName, cls.name,
-                    cls.name, "Type", classIdentity, classIdentity, file,
+                    cls.name, kind, classIdentity,
+                    if aliasTarget != "" { aliasTarget } else { classIdentity }, file,
                     item.line, item.column,
                     determinismClassBoundaryIsValid(cls), false, "")
                 var methodIndex = 0
@@ -1536,7 +1570,14 @@ class DeterminismEffectGraph {
     fun resolvedMethodDeclaration(moduleName: String, receiverType: String,
         methodName: String) r: Int {
 
+        return this.resolvedMethodDeclarationAt(moduleName, receiverType, methodName, 0)
+    }
+
+    fun resolvedMethodDeclarationAt(moduleName: String, receiverType: String,
+        methodName: String, depth: Int) r: Int {
+
         let typeIndex = this.resolveTypeBaseIndex(moduleName, receiverType)
+        if typeIndex == -2 { return -2 }
         var receiverIdentity = this.resolvedTypeIdentity(moduleName,
             receiverType)
         if typeIndex >= 0 {
@@ -1560,7 +1601,16 @@ class DeterminismEffectGraph {
             }
             i = i + 1
         }
-        return exact
+        if exact >= 0 or typeIndex < 0 or this.registryKinds[typeIndex] != "TypeAlias" {
+            return exact
+        }
+        // A transparent alias dispatches to the target's actual method.
+        // Keep distinct types nominal and resolve each hop where it was declared.
+        if depth >= 32 { return -1 }
+        let target = this.transparentAliasTarget(typeIndex)
+        if target == "" { return -1 }
+        return this.resolvedMethodDeclarationAt(this.registryModules[typeIndex], target,
+            methodName, depth + 1)
     }
 
     fun addTraitDispatchEdges(traitMethod: Int, methodName: String) r: Void {
@@ -1596,24 +1646,47 @@ class DeterminismEffectGraph {
         }
     }
 
+    fun transparentAliasTarget(index: Int) r: String {
+        let declaration = this.findDeclaration(this.registryCanonicalNames[index])
+        if declaration < 0 or this.declarationKinds[declaration] != "TypeAlias" {
+            return ""
+        }
+        return this.declarationReturnTypes[declaration]
+    }
+
+    fun transparentAliasReceiver(moduleName: String, receiverType: String) r: String {
+        var scope = moduleName
+        var spelling = receiverType
+        var depth = 0
+        while depth <= 32 {
+            let index = this.resolveTypeBaseIndex(scope, spelling)
+            if index == -2 { return "" }
+            var target = ""
+            if index >= 0 and this.registryKinds[index] == "TypeAlias" {
+                target = this.transparentAliasTarget(index)
+            }
+            if target == "" {
+                if depth == 0 { return receiverType }
+                let parsed = parseTypeRef(spelling, 0, 0, "")
+                if not parsed.valid { return "" }
+                // A plain alias has no parameters from the calling function.
+                this.qualifyTypeRef(scope, parsed, Array<String>(), 0, true)
+                if not parsed.valid { return "" }
+                return parsed.canonicalIdentity()
+            }
+            scope = this.registryModules[index]
+            spelling = target
+            depth = depth + 1
+        }
+        return ""
+    }
+
     fun builtinReceiverIdentity(moduleName: String, receiverType: String)
         r: String {
-
-        var resolved = this.resolvedTypeIdentity(moduleName, receiverType)
-        var aliasDepth = 0
-        while resolved != "" and aliasDepth <= 32 {
-            if resolved.startsWith("builtin::type::") { return resolved }
-            let aliasIndex = this.registryFindCanonical(resolved)
-            if aliasIndex < 0 or
-                this.registryKinds[aliasIndex] != "TypeAlias" { return "" }
-            let target = this.registryTypeIdentities[aliasIndex]
-            if target == "" or target == resolved { return "" }
-            // Follow the resolved declaration's target in its defining scope,
-            // never a receiver's spelling or an unrelated same-named type.
-            resolved = this.resolvedTypeIdentity(
-                this.registryModules[aliasIndex], target)
-            aliasDepth = aliasDepth + 1
-        }
+        let target = this.transparentAliasReceiver(moduleName, receiverType)
+        if target == "" { return "" }
+        let identity = this.resolvedTypeIdentity(moduleName, target)
+        if identity.startsWith("builtin::type::") { return identity }
         return ""
     }
 
@@ -1657,7 +1730,8 @@ class DeterminismEffectGraph {
         if identity == "builtin::type::Array" {
             if methodName == "length" { return "Int" }
             if methodName == "get" {
-                let parsed = parseTypeRef(receiverType, 0, 0, "")
+                let actual = this.transparentAliasReceiver(moduleName, receiverType)
+                let parsed = parseTypeRef(actual, 0, 0, "")
                 if parsed.valid and parsed.arguments.length() == 1 {
                     return parsed.arguments[0].canonicalIdentity()
                 }
