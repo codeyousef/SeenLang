@@ -1,3 +1,5 @@
+import codegen.ir_generic_aggregate.{genericAggregateNativeBTreeEntryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateNativeVecSnapshotImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl}
@@ -209,9 +211,19 @@ fun getMethodReturnTypeState(structName: String, methodName: String)
         let declared = getFunctionReturnTypeWithGlobalStateImpl(symbol)
         if semanticFuturePayload(declared) != "" { return declared }
     }
+    if methodName == "tryToArray" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "Vec" {
+        let snapshot = genericAggregateNativeVecSnapshotImpl(receiverType, g_moduleFunctionOwner, false)
+        if snapshot != "" { return snapshot }
+    }
     let receiverDeclared = getReceiverMethodReturnTypeImpl(receiverType, methodName,
         getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
         getGlobalStructMethodRetTypesImpl())
+    if methodName == "removeEntryAt" and receiverDeclared != "" and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "BTreeMap" {
+        let entry = genericAggregateNativeBTreeEntryImpl(receiverType, g_moduleFunctionOwner, false)
+        if entry != "" { return entry }
+    }
     if receiverDeclared != "" { return receiverDeclared }
     // A trait implementation method, keyed by (target, trait, name).
     let keyed = implMethodSymbolBoundImpl(receiverType, methodName)

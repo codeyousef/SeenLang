@@ -8,7 +8,7 @@ import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryIm
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
+import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
@@ -462,6 +462,28 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
 fun genericAggregateNativeCollectionBaseImpl(spelling: String,
     moduleName: String) r: String {
     return genericAggregateNativeCollectionBaseAtImpl(spelling, moduleName, 0)
+}
+
+// The native helper constructs this standard declaration. Its type arguments
+// retain their caller identity even when another BTreeEntry is in scope.
+fun genericAggregateNativeBTreeEntryImpl(receiver: String,
+    moduleName: String, discover: Bool) r: String {
+    let opening = receiver.indexOf("<")
+    if opening < 0 or not receiver.endsWith(">") { return "" }
+    let entry = "seen_std.src.collections.btree_map::BTreeEntry" +
+        receiver.substring(opening, receiver.length())
+    return rewriteGenericAggregateSpellingImpl(entry, moduleName, discover)
+}
+
+fun genericAggregateNativeVecSnapshotImpl(receiver: String,
+    moduleName: String, discover: Bool) r: String {
+    let vector = parseTypeRef(receiver, 0, 0, "")
+    defer { vector.free() }
+    if not vector.valid { return "" }
+    genericAggregateResolveTypeImpl(vector, moduleName, 0)
+    if vector.arguments.length() != 1 or not genericAggregateClosedTypeImpl(vector, 0) { return "" }
+    let payload = "Array<" + vector.arguments[0].canonicalIdentity() + ">"
+    return genericAggregateConcreteAllocationResultImpl(payload, moduleName, discover)
 }
 
 fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
@@ -934,21 +956,30 @@ fun genericAggregateNativeMapResultImpl(payload: String,
         // payload types still belong to the native producer's declaration.
         return "Result<" + payload + ",seen_std.src.memory.allocation::AllocError>"
     }
+    return genericAggregateConcreteAllocationResultImpl(payload, moduleName, discover)
+}
+
+// The runtime allocated the standard Result's Bool and two Array descriptors.
+// Select that declaration and its closed payload for dispatch and scope drops.
+fun genericAggregateConcreteAllocationResultImpl(payload: String,
+    moduleName: String, discover: Bool) r: String {
+    let registry = genericAggregateRegistryImpl()
+    let standard = registry.findCanonical("seen_std.src.core.result::Result")
     if not genericAggregateTrustedResultDeclarationImpl(standard) {
         if discover { return "" }
-        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map requires the standard Result declaration")
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native collection requires the standard Result declaration")
     }
     let result = parseTypeRef(semanticNativeMapAllocationResult(payload), 0, 0, "")
     defer { result.free() }
     genericAggregateResolveTypeImpl(result, moduleName, 0)
     if not genericAggregateClosedTypeImpl(result, 0) {
         if discover { return "" }
-        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map Result payload is unresolved: " + payload)
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native collection Result payload is unresolved: " + payload)
     }
     let key = genericAggregateSourceKeyImpl(result, moduleName)
     let index = genericAggregateRecordClassDemandImpl(result, standard, key, discover)
     if not discover and not bindGenericAggregateClassUseImpl(index, moduleName) {
-        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native map Result demand conflicts with its declaration: " + key)
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] native collection Result demand conflicts with its declaration: " + key)
     }
     return g_genericAggregateDemands[index].name
 }
@@ -1936,7 +1967,8 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
     if depth > 256 or budget[0] > 262144 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback discovery work limit exceeded")
     }
-    if expression.kind == "TryPropagate" { return true }
+    if expression.kind == "TryPropagate" or
+        (expression.kind == "MethodCall" and localNativeReturnMethod(expression.callee)) { return true }
     if expression.kind == "VarExpr" or expression.kind == "Variable" or
         (includeCalls and expression.kind == "Call") {
         var name = expression.variableName
@@ -2125,7 +2157,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         g_genericAggregateVisitContext = moduleName + " local types during " + phase
     }
     let registry = genericAggregateRegistryImpl()
-    let table = resolveLocalTypes(program, moduleName, "", registry)
+    let table = resolveLocalTypes(program, moduleName, "", registry, discover)
     if table.diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback source types in " +
             moduleName + ":" + table.diagnostics[0].location.line.toString() + ":" +
@@ -2133,6 +2165,17 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             table.diagnostics[0].message)
     }
     if discover {
+        var native = 0
+        while native < table.nativeReturnReceivers.length() {
+            let receiver = table.nativeReturnReceivers[native]
+            let family = genericAggregateNativeCollectionBaseImpl(receiver, moduleName)
+            if family == "BTreeMap" {
+                genericAggregateNativeBTreeEntryImpl(receiver, moduleName, true)
+            } else if family == "Vec" {
+                genericAggregateNativeVecSnapshotImpl(receiver, moduleName, true)
+            }
+            native = native + 1
+        }
         let option = registry.findCanonical("seen_std.src.core.option::Option")
         if genericAggregateTrustedOptionDeclarationImpl(option) {
             g_genericBoundMethodBodies = true
