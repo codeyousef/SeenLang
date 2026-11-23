@@ -142,7 +142,19 @@ fun closureCaptureScopes() r: Bool {
         assigned.length() == 1 and assigned[0] == "outer"
 }
 fun closureLocalTypes() r: Bool {
-    let parsed = run_frontend("fun execute(action: (Int) -> Int, input: Int) r: Int { return action(input) }\n// Early return ends one invocation, so a captured owner's move must still
+    let parsed = run_frontend("fun execute(action: (Int) -> Int, input: Int) r: Int { return action(input) }\nfun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled + 1\n}, 20)\n}\n", "closure-local-types.seen", "en")
+    if not parsed.success { return false }
+    let registry = SemanticDeclarationRegistry.new()
+    let collected = collectLexicalSemanticModule(parsed.program,
+        "closure_types", "closure-local-types.seen", registry)
+    if not collected.success { return false }
+    let types = resolveLocalTypes(parsed.program, "closure_types",
+        "closure-local-types.seen", registry)
+    return types.diagnostics.length() == 0 and
+        types.lookup("closure_types::main", "value", 3, 1) == "Int" and
+        types.lookup("closure_types::main", "doubled", 4, 1) == "Int"
+}
+// Early return ends one invocation, so a captured owner's move must still
 // be visible at the next invocation. Parameters owned by the callback are
 // fresh for each call, and block-local reads must remain ordinary reads.
 fun closureOwnershipFrames() r: Bool {
@@ -176,18 +188,7 @@ fun closureOwnershipFrames() r: Bool {
         "closure-owned-parameter.seen", goodRegistry, goodTypes)
     return moved and accepted.length() == 0
 }
-fun main() r: Int {\nreturn execute(|value| {\nlet doubled = value * 2\ndoubled + 1\n}, 20)\n}\n", "closure-local-types.seen", "en")
-    if not parsed.success { return false }
-    let registry = SemanticDeclarationRegistry.new()
-    let collected = collectLexicalSemanticModule(parsed.program,
-        "closure_types", "closure-local-types.seen", registry)
-    if not collected.success { return false }
-    let types = resolveLocalTypes(parsed.program, "closure_types",
-        "closure-local-types.seen", registry)
-    return types.diagnostics.length() == 0 and
-        types.lookup("closure_types::main", "value", 3, 1) == "Int" and
-        types.lookup("closure_types::main", "doubled", 4, 1) == "Int"
-}
+
 // Exercise executor-ticket fields in both parsers, retaining structural
 // prefixes without splitting nominal identifiers that merely start with dyn.
 fun genericDynamicFields(program: ProgramNode) r: Bool {
