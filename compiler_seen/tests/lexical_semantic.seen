@@ -133,13 +133,15 @@ fun semanticOwnedProgram(decoratorName: String) r: ProgramNode {
     program.items.push(resource.items[0])
     let entry = semanticFunctionProgram("exercise", "OwnedHandle", "Int")
     program.items.push(entry.items[0])
-    // The callee of semanticConsumeStatement takes its argument: since
-    // 5007def76 an unannotated or unknown callee borrows, so the transfer
-    // these checks exercise is written on the parameter.
-    let consumer = semanticFunctionProgram("consumeOwned", "own:OwnedHandle",
-        "Void")
-    program.items.push(consumer.items[0])
+    semanticDeclareConsumingCallee(program, "OwnedHandle")
     return program
+}
+
+// Since 5007def76 an unknown callee cannot imply a transfer. Each program
+// that uses semanticConsumeStatement declares the actual consuming parameter.
+fun semanticDeclareConsumingCallee(program: ProgramNode, typeName: String) r: Void {
+    let consumer = semanticFunctionProgram("consumeOwned", "own:" + typeName, "Void")
+    program.items.push(consumer.items[0])
 }
 
 fun semanticConsumeStatement(name: String) r: StatementNode {
@@ -151,12 +153,12 @@ fun semanticConsumeStatement(name: String) r: StatementNode {
     return statement
 }
 
-fun semanticOwnedMemberReturn(name: String) r: StatementNode {
+fun semanticOwnedMemberReturn(name: String, member: String = "handle") r: StatementNode {
     let statement = StatementNode.new()
     statement.kind = "Return"
     statement.returnValue.kind = "MemberAccess"
     statement.returnValue.literalValue = name
-    statement.returnValue.variableName = "handle"
+    statement.returnValue.variableName = member
     return statement
 }
 
@@ -259,16 +261,23 @@ fun testMoveOnlyOwnedBindings() r: Void {
         "seen_std.src.io.direct", "GatherCompletion", "Class",
         completionCanonical, "seen_std/src/io/direct.seen", 1, 1),
         "register canonical gather completion")
+    completionRegistry.registerLifecycleField(completionCanonical,
+        "seen_std.src.io.direct", "segmentsCompleted", "Int",
+        "seen_std/src/io/direct.seen", 26, 5)
+    semanticExpect(semanticFoundationThreadProperty(completionCanonical, "Send") == 1 and
+        semanticFoundationThreadProperty(completionCanonical, "Share") == 0,
+        "GatherCompletion transfers between threads through its owner")
     completionRegistry.registerResolvedImportModule("completion_owner",
         "io.direct", "seen_std.src.io.direct")
     let completion = semanticFunctionProgram("consumeCompletion",
         "CompletionSnapshot", "Int")
     completion.items.push(semanticImport("io.direct",
         "GatherCompletion", "CompletionSnapshot"))
+    semanticDeclareConsumingCallee(completion, "CompletionSnapshot")
     completion.items[0].function.body.statements.push(
         semanticConsumeStatement("value"))
     completion.items[0].function.body.statements.push(
-        semanticOwnedMemberReturn("value"))
+        semanticOwnedMemberReturn("value", "segmentsCompleted"))
     let completionChecked = runLexicalSemanticPass(completion,
         "completion_owner", "completion-owner.seen", completionRegistry)
     semanticExpect(not completionChecked.success and
@@ -292,8 +301,9 @@ fun testMoveOnlyOwnedBindings() r: Void {
     genericFunction.items[0].function.body.statements.push(
         semanticConsumeStatement("value"))
     genericFunction.items[0].function.body.statements.push(
-        semanticOwnedMemberReturn("value"))
+        semanticOwnedMemberReturn("value", "payload"))
     genericProgram.items.push(genericFunction.items[0])
+    semanticDeclareConsumingCallee(genericProgram, "GenericOwner<Int>")
     let genericChecked = runLexicalSemanticPass(genericProgram,
         "generic_owner", "generic-owner.seen", genericRegistry)
     semanticExpect(not genericChecked.success and
