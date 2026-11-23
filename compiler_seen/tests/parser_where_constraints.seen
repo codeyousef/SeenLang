@@ -163,6 +163,9 @@ fun closureOwnershipFrames() r: Bool {
     let prefix = "class Box { var value: Int }\nfun consume(own box: Box) r: Int { return box.value }\n"
     let bad = run_frontend(prefix + "fun sample() {\nlet box = Box{{value: 7}\nlet action: () -> Int = || {\nlet answer = consume(box)\nreturn answer\n}\n}\n", "closure-owned-return.seen", "en")
     if not bad.success { return false }
+    let action = bad.program.items[2].function.body.statements[1].initializer
+    if action.kind != "Closure" or action.arguments.length() != 0 or
+        not closureHasBlock(action) { return false }
     let registry = SemanticDeclarationRegistry.new()
     let collected = collectLexicalSemanticModule(bad.program,
         "closure_bad", "closure-owned-return.seen", registry)
@@ -189,6 +192,22 @@ fun closureOwnershipFrames() r: Bool {
     let accepted = checkOwnershipModule(good.program, "closure_good",
         "closure-owned-parameter.seen", goodRegistry, goodTypes)
     return moved and accepted.length() == 0
+}
+
+fun emptyClosureSyntax() r: Bool {
+    let parsed = run_frontend("fun choices(left: Bool, right: Bool) {\nlet symbolic = left || right\nlet keyword = left or right\nlet joint = || 7\nlet spaced = | | 8\n}\n", "empty-closure.seen", "en")
+    if not parsed.success or parsed.program.items.length() != 1 { return false }
+    let statements = parsed.program.items[0].function.body.statements
+    if statements.length() != 4 { return false }
+    let symbolic = statements[0].initializer
+    let keyword = statements[1].initializer
+    let joint = statements[2].initializer
+    let spaced = statements[3].initializer
+    return symbolic.kind == "Binary" and symbolic.operator == "or" and
+        keyword.kind == "Binary" and keyword.operator == "or" and
+        joint.kind == "Closure" and joint.arguments.length() == 0 and
+        joint.operands[0].literalValue == "7" and spaced.kind == "Closure" and
+        spaced.arguments.length() == 0 and spaced.operands[0].literalValue == "8"
 }
 
 // Exercise executor-ticket fields in both parsers, retaining structural
@@ -293,6 +312,7 @@ fun main() r: Int {
     if not closureOwnershipFrames() { return 10 }
     if not genericDynamicParsing() { return 11 }
     if not nullableAliasParsing() { return 12 }
+    if not emptyClosureSyntax() { return 13 }
     println("PASS: where constraints stay on functions and methods in full and declaration parsing")
     return 0
 }

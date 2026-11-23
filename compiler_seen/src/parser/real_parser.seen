@@ -9132,18 +9132,18 @@ class RealParser {
         }
 
         // Closure literal: |params| body_expr
-        if checkToken(SeenTokenType.BitwiseOr) {
+        // In expression-prefix position the joint token || opens an empty
+        // parameter list. Infix || and the keyword or belong to parseOr.
+        let emptyClosure = checkToken(SeenTokenType.LogicalOr) and peek().getValue() == "||"
+        if emptyClosure or checkToken(SeenTokenType.BitwiseOr) {
             let closureSaved = this.current
-            advance() // consume opening |
+            advance()
             var closureParams = Array<ParserExpressionNode>()
             var closureValid = true
             // Closure parsing is speculative, so a reserved parameter name is
             // only reported once the closure is confirmed.
             var reservedParamAt = -1
-            // Empty params: || expr
-            if checkToken(SeenTokenType.BitwiseOr) {
-                advance()  // consume closing |
-            } else {
+            if not emptyClosure and not matchTokenStr(SeenTokenType.BitwiseOr) {
                 // Parse comma-separated param names
                 while not isAtEnd() {
                     if not checkToken(SeenTokenType.Identifier) {
