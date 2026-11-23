@@ -82,6 +82,15 @@ if run_seen check "$ROOT_DIR/tests/fixtures/fel-1535/wrong_argument.seen" \
 fi
 grep -Fq 'E015' "$WORK_DIR/check-wrong-argument.log"
 
+# Function parameter defaults are restricted to constant values. A call is
+# equally invalid in either spelling; the two source lines must each fail.
+if run_seen check "$ROOT_DIR/tests/fixtures/fel-1535/parameter_call_defaults.seen" \
+    >"$WORK_DIR/check-parameter-defaults.log" 2>&1; then
+    echo "FAIL: nonconstant parameter defaults were accepted" >&2
+    exit 1
+fi
+test "$(grep -c 'E_DEFAULT_NOT_CONSTANT' "$WORK_DIR/check-parameter-defaults.log")" -ge 2
+
 SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_seen check "$VALID" >"$WORK_DIR/check-valid.log" 2>&1
 env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-fast" --fast --no-cache --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" \

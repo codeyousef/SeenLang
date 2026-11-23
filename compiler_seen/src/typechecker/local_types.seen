@@ -4052,6 +4052,18 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         }
         i = i + 1
     }
+    if env.importedReceiverNames.length() > 0 {
+        i = 0
+        while i < getUiSlotCount(expression) {
+            env.beginScope()
+            if kind == "ArrayBuilder" and expression.variableName != "" {
+                env.define(expression.variableName, "Int")
+            }
+            localWalkBlockStatements(resolver, getUiSlotBlock(expression, i), "")
+            env.endScope()
+            i = i + 1
+        }
+    }
     if not resolver.replaying and kind == "TryPropagate" and expression.operands.length() > 0 {
         let declaration = env.registry.findCanonical(env.functionOwner)
         if declaration >= 0 {
@@ -4573,10 +4585,12 @@ fun localLastUseConsumes(line: Int, column: Int, name: String,
 // Names an expression mentions, over-approximated: any variable, receiver
 // root or callee spelling, including closure bodies and UI slots.
 fun localCollectMentionedNames(expression: ParserExpressionNode,
-    names: Array<String>) r: Void {
+    names: Array<String>, receiverCallsOnly: Bool) r: Void {
     let kind = expression.kind
     if kind == "None" or kind == "" { return }
-    if kind != "Literal" {
+    if receiverCallsOnly {
+        if kind == "MethodCall" { names.push(expression.callee) }
+    } else if kind != "Literal" {
         if expression.variableName != "" { names.push(expression.variableName) }
         let text = expression.literalValue
         if text != "" {
@@ -4590,48 +4604,48 @@ fun localCollectMentionedNames(expression: ParserExpressionNode,
     }
     var i = 0
     while i < expression.operands.length() {
-        localCollectMentionedNames(expression.operands[i], names)
+        localCollectMentionedNames(expression.operands[i], names, receiverCallsOnly)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        localCollectMentionedNames(expression.arguments[i], names)
+        localCollectMentionedNames(expression.arguments[i], names, receiverCallsOnly)
         i = i + 1
     }
     if kind == "Closure" and closureHasBlock(expression) {
-        localCollectBlockNames(getClosureBlock(expression), names)
+        localCollectBlockNames(getClosureBlock(expression), names, receiverCallsOnly)
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        localCollectBlockNames(getUiSlotBlock(expression, i), names)
+        localCollectBlockNames(getUiSlotBlock(expression, i), names, receiverCallsOnly)
         i = i + 1
     }
 }
 
 fun localCollectStatementNames(statement: StatementNode,
-    names: Array<String>) r: Void {
-    if statement.variableName != "" { names.push(statement.variableName) }
-    localCollectMentionedNames(statement.initializer, names)
-    localCollectMentionedNames(statement.returnValue, names)
-    localCollectMentionedNames(statement.expression, names)
-    localCollectMentionedNames(statement.condition, names)
-    localCollectMentionedNames(statement.loopCondition, names)
-    localCollectBlockNames(statement.thenBranch, names)
-    localCollectBlockNames(statement.elseBranch, names)
-    localCollectBlockNames(statement.loopBody, names)
+    names: Array<String>, receiverCallsOnly: Bool) r: Void {
+    if not receiverCallsOnly and statement.variableName != "" { names.push(statement.variableName) }
+    localCollectMentionedNames(statement.initializer, names, receiverCallsOnly)
+    localCollectMentionedNames(statement.returnValue, names, receiverCallsOnly)
+    localCollectMentionedNames(statement.expression, names, receiverCallsOnly)
+    localCollectMentionedNames(statement.condition, names, receiverCallsOnly)
+    localCollectMentionedNames(statement.loopCondition, names, receiverCallsOnly)
+    localCollectBlockNames(statement.thenBranch, names, receiverCallsOnly)
+    localCollectBlockNames(statement.elseBranch, names, receiverCallsOnly)
+    localCollectBlockNames(statement.loopBody, names, receiverCallsOnly)
 }
 
-fun localCollectBlockNames(block: BlockNode, names: Array<String>) r: Void {
+fun localCollectBlockNames(block: BlockNode, names: Array<String>, receiverCallsOnly: Bool) r: Void {
     var i = 0
     while i < block.statements.length() {
-        localCollectStatementNames(block.statements[i], names)
+        localCollectStatementNames(block.statements[i], names, receiverCallsOnly)
         i = i + 1
     }
 }
 
 fun localStatementMentions(statement: StatementNode, name: String) r: Int {
     let names = Array<String>()
-    localCollectStatementNames(statement, names)
+    localCollectStatementNames(statement, names, false)
     var count = 0
     var i = 0
     while i < names.length() {
@@ -4649,7 +4663,7 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return }
     if kind == "Closure" or getUiSlotCount(expression) > 0 {
-        localCollectMentionedNames(expression, excluded)
+        localCollectMentionedNames(expression, excluded, false)
         return
     }
     if kind == "Assignment" and expression.variableName != "" {
@@ -4660,14 +4674,14 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
         localRecordAliasReads(expression, line, column)
     }
     if kind == "Unary" and expression.operator == "&" {
-        localCollectMentionedNames(expression, excluded)
+        localCollectMentionedNames(expression, excluded, false)
     }
     if kind == "WhenExpression" {
         var arm = 0
         while arm < expression.arguments.length() {
             let pattern = expression.arguments[arm]
             if pattern.operands.length() > 0 {
-                localCollectMentionedNames(pattern.operands[0], excluded)
+                localCollectMentionedNames(pattern.operands[0], excluded, false)
             }
             arm = arm + 1
         }
@@ -4693,7 +4707,7 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
         let statement = block.statements[i]
         let kind = statement.kind
         if kind == "Defer" or kind == "Errdefer" or kind.startsWith("Ui") {
-            localCollectStatementNames(statement, excluded)
+            localCollectStatementNames(statement, excluded, false)
         } else {
             let line = statement.line
             let column = statement.column
@@ -4729,7 +4743,7 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
 fun localRecordAliasReads(expression: ParserExpressionNode,
     line: Int, column: Int) r: Void {
     let names = Array<String>()
-    localCollectMentionedNames(expression, names)
+    localCollectMentionedNames(expression, names, false)
     var i = 0
     while i < names.length() {
         g_localAliasNames.push(names[i])
@@ -5095,42 +5109,65 @@ fun resolveLocalTypesWithConsumingExtractions(program: ProgramNode,
     return table
 }
 
-// Index receiver-call spellings once, so the common negative case costs
-// linear time in the parsed calls and imports. A macro-generated program
-// may have synthesized new calls, for which the filter stays conservative.
+// Module initializers are functions and each field default is a generated
+// class method. Scan their real bodies, including closures and UI slots,
+// with the same statement/operand traversal as the ownership name analysis.
 fun importedReceiverCandidates(program: ProgramNode) r: Array<String> {
-    let candidates = Array<String>()
-    if program.receiverCallNames.length() == 0 { return candidates }
-    let calls = LocalCache.new()
+    let imports = Array<String>()
     var i = 0
-    while i < program.receiverCallNames.length() {
-        let name = program.receiverCallNames[i]
-        if calls.find(name) < 0 { calls.add(name, 0, "") }
-        i = i + 1
-    }
-    let generated = calls.find("*") >= 0
-    i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Import" {
             var j = 0
             while j < item.importSymbols.length() {
                 let symbol = item.importSymbols[j]
-                var alias = symbol.alias
-                if alias == "" { alias = symbol.name }
-                if symbol.name != "*" and (generated or calls.find(alias) >= 0) {
-                    candidates.push(alias)
+                if symbol.name != "*" {
+                    var alias = symbol.alias
+                    if alias == "" { alias = symbol.name }
+                    imports.push(alias)
                 }
                 j = j + 1
             }
         }
         i = i + 1
     }
-    calls.keys.free()
-    calls.numbers.free()
-    calls.texts.free()
-    calls.slots.free()
+    if imports.length() == 0 { return imports }
+    let calls = Array<String>()
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            localCollectBlockNames(item.function.body, calls, true)
+        } else if item.itemType == "Class" {
+            var method = 0
+            while method < item.classNode.methods.length() {
+                localCollectBlockNames(item.classNode.methods[method].body, calls, true)
+                method = method + 1
+            }
+        }
+        i = i + 1
+    }
+    if calls.length() == 0 { imports.free(); return calls }
+    let index = LocalCache.new()
+    i = 0
+    while i < calls.length() {
+        let name = calls[i]
+        if index.find(name) < 0 { index.add(name, 0, "") }
+        i = i + 1
+    }
+    let candidates = Array<String>()
+    i = 0
+    while i < imports.length() {
+        if index.find(imports[i]) >= 0 { candidates.push(imports[i]) }
+        i = i + 1
+    }
+    index.keys.free()
+    index.numbers.free()
+    index.texts.free()
+    index.slots.free()
+    index.free()
     calls.free()
+    imports.free()
     return candidates
 }
 
@@ -5139,9 +5176,8 @@ fun importedReceiverCandidates(program: ProgramNode) r: Array<String> {
 // or builtin with the same name cannot intercept the resolved declaration.
 fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
     file: String, registry: SemanticDeclarationRegistry, keepImportSpelling: Bool = false) r: Void {
-    if program.receiverCallNames.length() == 0 { return }
     let candidates = importedReceiverCandidates(program)
-    program.receiverCallNames.clear()
+    if candidates.length() == 0 { candidates.free(); return }
     let names = Array<String>()
     let targets = Array<Int>()
     var i = 0
