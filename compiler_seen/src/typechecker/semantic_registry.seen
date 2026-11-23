@@ -455,6 +455,33 @@ fun semanticBuiltinLifecycleProperty(name: String, propertyName: String)
     return 1
 }
 
+// Bare module imports expose the public declarations of the selected source
+// module. An alias names a namespace only. Indices refer to the same registry
+// arrays for the syntax checker and the determinism graph.
+fun semanticWholeModuleImportIndex(owner: String, name: String,
+    wholeImports: Array<Int>, importOwners: Array<String>,
+    targetModules: Array<String>, exports: Array<Int>, names: Array<String>,
+    modules: Array<String>) r: Int {
+    var found = -1
+    var i = 0
+    while i < wholeImports.length() {
+        let row = wholeImports[i]
+        if importOwners[row] == owner {
+            var j = 0
+            while j < exports.length() {
+                let symbol = exports[j]
+                if names[symbol] == name and modules[symbol] == targetModules[row] {
+                    if found >= 0 and found != symbol { return -2 }
+                    found = symbol
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return found
+}
+
 class SemanticDeclarationRegistry {
     var modules: Array<String>
     var names: Array<String>
@@ -472,6 +499,8 @@ class SemanticDeclarationRegistry {
     var decoratorArgumentStarts: Array<Int>
     var decoratorArgumentCounts: Array<Int>
     var decoratorArguments: Array<String>
+    var wholeModuleImportRows: Array<Int>
+    var publicDeclarations: Array<Int>
     var importOwners: Array<String>
     var importAliases: Array<String>
     var importTargetModules: Array<String>
@@ -524,6 +553,8 @@ class SemanticDeclarationRegistry {
             decoratorArgumentStarts: Array<Int>(),
             decoratorArgumentCounts: Array<Int>(),
             decoratorArguments: Array<String>(),
+            wholeModuleImportRows: Array<Int>(),
+            publicDeclarations: Array<Int>(),
             importOwners: Array<String>(),
             importAliases: Array<String>(),
             importTargetModules: Array<String>(),
@@ -942,11 +973,13 @@ class SemanticDeclarationRegistry {
     }
 
     fun registerDeclaration(moduleName: String, name: String, kind: String,
-        typeIdentity: String, file: String, line: Int, column: Int) r: Bool {
+        typeIdentity: String, file: String, line: Int, column: Int,
+        isPublic: Bool = false) r: Bool {
 
         let canonicalName = semanticCanonicalDeclaration(moduleName, name)
         if this.findCanonical(canonicalName) >= 0 { return false }
         this.invalidateLifecycleProperties()
+        if isPublic { this.publicDeclarations.push(this.names.length()) }
         this.modules.push(moduleName)
         this.names.push(name)
         this.canonicalNames.push(canonicalName)
@@ -1039,6 +1072,10 @@ class SemanticDeclarationRegistry {
                 hosted = hosted + 1
             }
         }
+        let whole = semanticWholeModuleImportIndex(moduleName, name,
+            this.wholeModuleImportRows, this.importOwners, this.importTargetModules,
+            this.publicDeclarations, this.names, this.modules)
+        if whole != -1 { return whole }
         return this.lookupAggregateIndex(moduleName, name)
     }
 
