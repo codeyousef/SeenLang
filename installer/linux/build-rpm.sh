@@ -335,7 +335,7 @@ high-performance language while providing intuitive developer
 experience. Key features include:
 
 * Dual execution: JIT (<50ms) + AOT (beats C/Rust)
-* Vale-style memory model: Zero overhead safety without borrow checker
+* Compile-time reference checks, generational links and regions
 * Universal deployment: Same codebase for backend, web, mobile, desktop
 * Zig-style C interop: Import C headers directly, no bindings needed
 * Multi-target: Native, WASM, mobile from single source

@@ -196,8 +196,8 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     log="$WORK_DIR/$name.explain"
     timeout 60 "$BORROW_DRIVER" --lang "$lang" --explain "$fixture" \
         >"$log" 2>&1 || { sed -n '1,30p' "$log" >&2
-        fail "$name: rejected by the borrow checker"; }
-    grep -q '^ok: ' "$log" || fail "$name: borrow driver did not accept"
+        fail "$name: rejected by the reference check"; }
+    grep -q '^ok: ' "$log" || fail "$name: reference check driver did not accept"
     while IFS= read -r text; do
         grep -Fq -- "$text" "$log" || { cat "$log" >&2
             fail "$name: explanation lacks '$text'"; }
