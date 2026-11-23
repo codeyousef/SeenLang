@@ -25,7 +25,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // helpers below) is shared with the ownership checker, which needs the type
 // of places and call results. It reads the registry and never mutates it.
 
-import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
+import parser.real_parser.{parserStringArrayContains, ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
@@ -70,6 +70,7 @@ class LocalTypeTable {
     var rewroteConsumingExtraction: Bool
     var functionItems: Array<LocalFunctionItem>
     var expressionCount: Int
+    var nativeReturnReceivers: Array<String>
     var propagationSources: Array<String>
     var propagationTargets: Array<String>
 
@@ -86,6 +87,7 @@ class LocalTypeTable {
             rewroteConsumingExtraction: false,
             functionItems: Array<LocalFunctionItem>(),
             expressionCount: 0,
+            nativeReturnReceivers: Array<String>(),
             propagationSources: Array<String>(),
             propagationTargets: Array<String>()
         }
@@ -2882,6 +2884,7 @@ class LocalTypeResolver {
     var rewriteSymbols: Array<String>
     var rewriteSources: Array<String>
     var replaying: Bool
+    var collectingNativeReturns: Bool
     var findingNativeAllocation: Bool
     var needsNativeAllocation: Bool
 
@@ -2891,7 +2894,7 @@ class LocalTypeResolver {
         return LocalTypeResolver{ env: env, table: table, expectedType: "",
             expressionOrdinal: -1, rewriteSymbols: Array<String>(),
             rewriteSources: Array<String>(), replaying: false,
-            findingNativeAllocation: false, needsNativeAllocation: false }
+            collectingNativeReturns: false, findingNativeAllocation: false, needsNativeAllocation: false }
     }
 }
 
@@ -3906,6 +3909,16 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     }
     let kind = expression.kind
     let env = resolver.env
+    if resolver.collectingNativeReturns and kind == "MethodCall" and
+        localNativeReturnMethod(expression.callee) {
+        let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
+        let base = localTypeBaseName(receiver)
+        if (base == "BTreeMap" or base == "seen_std.src.collections.btree_map::BTreeMap") and
+            not receiver.contains("generic:") and
+            not parserStringArrayContains(resolver.table.nativeReturnReceivers, receiver) {
+            resolver.table.nativeReturnReceivers.push(receiver)
+        }
+    }
     if resolver.findingNativeAllocation and not resolver.needsNativeAllocation and
         kind == "MethodCall" and expression.callee.startsWith("try") {
         let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
@@ -5355,13 +5368,20 @@ fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
     localWalkModule(resolver, program, moduleName)
 }
 
+// These runtime helpers return or consume the ordered map's declared entry,
+// including uses where that entry type is never named in the caller.
+fun localNativeReturnMethod(method: String) r: Bool {
+    return method == "removeEntryAt" or method == "insertEntryAt"
+}
+
 // Resolve the local types of one module.
 fun resolveLocalTypes(program: ProgramNode, moduleName: String, file: String,
-    registry: SemanticDeclarationRegistry) r: LocalTypeTable {
+    registry: SemanticDeclarationRegistry, collectNativeReturns: Bool = false) r: LocalTypeTable {
 
     let table = LocalTypeTable.new()
     let env = LocalTypeEnv.new(registry, moduleName, file)
     let resolver = LocalTypeResolver.new(env, table)
+    resolver.collectingNativeReturns = collectNativeReturns
     localWalkModule(resolver, program, moduleName)
     return table
 }

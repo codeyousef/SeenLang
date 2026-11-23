@@ -21,6 +21,8 @@ source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" nominal "$ROOT/tests/fixtures/native-btreemap-ownership/nominal.seen"
     grep -Fxq 'PASS: nominal ordered name preserves source layout' "$TMP_DIR/nominal-$profile.log"
+    compile_case "$profile" implicit-entry "$ROOT/tests/fixtures/native-btreemap-ownership/implicit_entry.seen"
+    grep -Fxq 'PASS: implicit removed entry preserves the standard declaration' "$TMP_DIR/implicit-entry-$profile.log"
     compile_case "$profile" helpers "$ROOT/tests/fixtures/native-btreemap-ownership/helpers.seen"
     for suffix in '' _str _str_str _int_str; do
         for method in findIndex compareKeys; do

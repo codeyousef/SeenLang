@@ -8,7 +8,7 @@ import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryIm
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
+import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
@@ -462,6 +462,17 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
 fun genericAggregateNativeCollectionBaseImpl(spelling: String,
     moduleName: String) r: String {
     return genericAggregateNativeCollectionBaseAtImpl(spelling, moduleName, 0)
+}
+
+// The native helper constructs this standard declaration. Its type arguments
+// retain their caller identity even when another BTreeEntry is in scope.
+fun genericAggregateNativeBTreeEntryImpl(receiver: String,
+    moduleName: String, discover: Bool) r: String {
+    let opening = receiver.indexOf("<")
+    if opening < 0 or not receiver.endsWith(">") { return "" }
+    let entry = "seen_std.src.collections.btree_map::BTreeEntry" +
+        receiver.substring(opening, receiver.length())
+    return rewriteGenericAggregateSpellingImpl(entry, moduleName, discover)
 }
 
 fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
@@ -1936,7 +1947,8 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
     if depth > 256 or budget[0] > 262144 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback discovery work limit exceeded")
     }
-    if expression.kind == "TryPropagate" { return true }
+    if expression.kind == "TryPropagate" or
+        (expression.kind == "MethodCall" and localNativeReturnMethod(expression.callee)) { return true }
     if expression.kind == "VarExpr" or expression.kind == "Variable" or
         (includeCalls and expression.kind == "Call") {
         var name = expression.variableName
@@ -2125,7 +2137,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         g_genericAggregateVisitContext = moduleName + " local types during " + phase
     }
     let registry = genericAggregateRegistryImpl()
-    let table = resolveLocalTypes(program, moduleName, "", registry)
+    let table = resolveLocalTypes(program, moduleName, "", registry, discover)
     if table.diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback source types in " +
             moduleName + ":" + table.diagnostics[0].location.line.toString() + ":" +
@@ -2133,6 +2145,14 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             table.diagnostics[0].message)
     }
     if discover {
+        var native = 0
+        while native < table.nativeReturnReceivers.length() {
+            let receiver = table.nativeReturnReceivers[native]
+            if genericAggregateNativeCollectionBaseImpl(receiver, moduleName) == "BTreeMap" {
+                genericAggregateNativeBTreeEntryImpl(receiver, moduleName, true)
+            }
+            native = native + 1
+        }
         let option = registry.findCanonical("seen_std.src.core.option::Option")
         if genericAggregateTrustedOptionDeclarationImpl(option) {
             g_genericBoundMethodBodies = true
