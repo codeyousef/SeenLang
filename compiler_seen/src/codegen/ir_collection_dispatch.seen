@@ -2,9 +2,9 @@ import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValu
 // ir_collection_dispatch.seen - Top-level collection method dispatch.
 
 import str.string.{StringBuilder}
-import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateNativeReturnShapeImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
-import codegen.ir_method_receiver_predicates.{nativeCollectionMethodImpl}
+import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
@@ -18,7 +18,8 @@ import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl}
 fun nativeCollectionStoresArgumentImpl(receiverType: String,
     methodName: String, argument: Int) r: Bool {
     if not builtinMethodStoresArguments(methodName) { return false }
-    if receiverType == "Vec" or receiverType.startsWith("Vec<") {
+    let family = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
+    if family == "Vec" {
         if methodName == "push" or methodName == "tryPush" { return argument == 0 }
         return (methodName == "set" or methodName == "insert") and argument == 1
     }
@@ -30,7 +31,7 @@ fun nativeCollectionStoresArgumentImpl(receiverType: String,
         return (methodName == "insert" or methodName == "tryInsert") and
             (argument == 0 or argument == 1)
     }
-    if receiverType == "BTreeMap" or receiverType.startsWith("BTreeMap<") {
+    if family == "BTreeMap" {
         return methodName == "insert" and (argument == 0 or argument == 1)
     }
     if receiverType == "LinkedList" or receiverType.startsWith("LinkedList<") {
@@ -44,11 +45,19 @@ Collection method dispatch: Vec, BTreeMap, HashMap, StringHashMap, LinkedList
 Consolidates duplicated dispatch logic from complex and simple receiver paths
 ///
 fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
-    methodName: String, receiverReg: String, receiverType: String,
+    methodName: String, receiverReg: String, sourceReceiver: String,
     arg0: String, arg1: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
 
-    if not nativeCollectionMethodImpl(receiverType, methodName) { return "" }
+    let family = genericAggregateNativeCollectionBaseImpl(sourceReceiver, g_moduleFunctionOwner)
+    if not nativeCollectionMethodNameImpl(family, methodName) { return "" }
+    var receiverType = sourceReceiver
+    if (family == "Vec" or family == "BTreeMap") and
+        (methodName == "tryToArray" or
+            (not sourceReceiver.startsWith("Vec<") and not sourceReceiver.startsWith("BTreeMap<"))) {
+        let shape = genericAggregateNativeReturnShapeImpl(sourceReceiver, g_moduleFunctionOwner, family)
+        if shape != "" { receiverType = shape }
+    }
     let nativeArguments = dropGenericArguments(receiverType)
     var nativeIndex = 0
     while nativeIndex < nativeArguments.length() {
@@ -62,8 +71,8 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if isVecType {
         let vecPtrReg = getNextRegFn(regBox)
         output.append("  " + vecPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
-        let hasStringElement = receiverType.contains("<String>")
-        let hasFloatElement = receiverType.contains("<Float>")
+        let hasStringElement = nativeArguments.length() == 1 and nativeArguments[0] == "String"
+        let hasFloatElement = nativeArguments.length() == 1 and nativeArguments[0] == "Float"
         let vecResult = emitVecMethodImpl(output, regBox, methodName, vecPtrReg, arg0, arg1, hasStringElement, hasFloatElement, receiverType, arg0LlvmType, arg1LlvmType)
         if vecResult != "" {
             return vecResult
