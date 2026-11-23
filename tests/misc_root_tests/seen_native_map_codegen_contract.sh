@@ -20,15 +20,16 @@ export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" map "$ROOT/tests/fixtures/native-map-fallibility/main.seen"
+    ir_modules=("$TMP_DIR/map-$profile-ir"/*.ll)
     for suffix in '' _str _str_str _int_str; do
-        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "$TMP_DIR/map-$profile-ir"
-        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "$TMP_DIR/map-$profile-ir"
+        rg -q "call i64 @HashMap_tryPut${suffix}\\(" "${ir_modules[@]}"
+        rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "${ir_modules[@]}"
     done
-    rg -q 'call i64 @Vec_tryPushOwned' "$TMP_DIR/map-$profile-ir"
-    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"
-    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"
-    rg -q 'Array<Float>.__drop' "$TMP_DIR/map-$profile-ir"
+    rg -q 'call i64 @Vec_tryPushOwned' "${ir_modules[@]}"
+    rg -q 'ptrtoint ptr' "${ir_modules[@]}"
+    rg -q 'inttoptr i64' "${ir_modules[@]}"
+    rg -q 'Array<String>.__drop' "${ir_modules[@]}"
+    rg -q 'Array<Float>.__drop' "${ir_modules[@]}"
     grep -Fxq 'PASS: ordinary native Map failure, nested owners and String Vec values' \
         "$TMP_DIR/map-$profile.log"
 done
