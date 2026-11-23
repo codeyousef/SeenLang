@@ -163,10 +163,7 @@ run_result_pointer_payload_regression_case() {
     local output_file="$TMP_ROOT/fel646_result_pointer_payload"
     local log_file="$TMP_ROOT/fel646_result_pointer_payload.log"
     local ir_dir="$TMP_ROOT/fel646_ir"
-    local result_ir
-    local result_body
-    local consumer_ir
-    local consumer_reification
+    local module_ir
     local real_opt
 
     verify_case_workspace
@@ -180,41 +177,42 @@ run_result_pointer_payload_regression_case() {
         exit 1
     fi
 
-    result_ir="$(grep -El 'define .*@Result_unwrap\(' "$ir_dir"/*.ll \
-        2>/dev/null | head -n 1 || true)"
-    if [[ -z "$result_ir" ]]; then
-        echo "FAIL: FEL-646 Result module IR was not emitted"
-        cat "$log_file"
-        exit 1
-    fi
+    # b651cbd58 specializes body-required Result types. Verify the callee
+    # and caller agree on the array pointer, then verify their LLVM modules.
+    python3 - "$ir_dir" <<'PY_IR'
+from pathlib import Path
+import re
+import sys
 
-    result_body="$(sed -n '/define .*@Result_unwrap(/,/^}/p' "$result_ir")"
-    if ! grep -Eq '= call ptr @seen_arr_get_element_ptr\(' \
-        <<<"$result_body" ||
-        ! grep -Eq '= load i64, ptr ' <<<"$result_body"; then
-        echo "FAIL: FEL-646 Result.unwrap did not load its erased payload"
-        printf '%s\n' "$result_body"
-        exit 1
-    fi
+identity = "hosted/aggregate/seen_std.src.core.result::Result<Array<Int>,Int>"
+symbol = "__seen_module_" + identity.encode().hex() + "__unwrap"
+modules = [path.read_text() for path in Path(sys.argv[1]).glob("*.ll")]
 
-    consumer_ir="$(grep -El '= call i64 @Result_unwrap\(' "$ir_dir"/*.ll \
-        2>/dev/null | head -n 1 || true)"
-    consumer_reification="$(grep -A 1 -m 1 \
-        -E '= call i64 @Result_unwrap\(' "$consumer_ir" 2>/dev/null || true)"
-    if [[ -z "$consumer_ir" ]] ||
-        ! grep -Eq '= inttoptr i64 .* to ptr' \
-            <<<"$consumer_reification"; then
-        echo "FAIL: FEL-646 Result.unwrap payload handle was not reified"
-        printf '%s\n' "$consumer_reification"
-        exit 1
-    fi
+def body_of(signature):
+    pattern = rf"^define [^\n]*?{signature}\([^\n]*\) [^\n]*\{{\n(.*?)^\}}"
+    bodies = [body for module in modules for body in re.findall(pattern, module, re.M | re.S)]
+    if len(bodies) != 1:
+        raise SystemExit(f"FAIL: FEL-646 expected one definition of {signature}, found {len(bodies)}")
+    return bodies[0]
 
-    real_opt="$(command -v opt || true)"
-    if [[ -z "$real_opt" ]] ||
-        ! timeout --foreground --kill-after=5s 60s "$real_opt" -passes=verify -disable-output "$result_ir"; then
-        echo "FAIL: FEL-646 Result module IR failed LLVM verification"
-        exit 1
-    fi
+unwrap = body_of(r"\bptr @" + symbol)
+payload = re.search(r"(%[\w.-]+) = call ptr @seen_arr_get_ptr_ptr\(ptr [^,]+, i64 0\)", unwrap)
+if not payload or not re.search(rf"^\s*ret ptr {re.escape(payload[1])}$", unwrap, re.M):
+    raise SystemExit("FAIL: FEL-646 Result.unwrap did not return the pointer loaded from its payload")
+
+main = body_of(r"@main")
+call = re.search(rf"(%[\w.-]+) = call ptr @{symbol}\(ptr [^)]+\)", main)
+if not call or not re.search(rf"\bptr {re.escape(call[1])}(?=[,)\s])", main[call.end():]):
+    raise SystemExit("FAIL: FEL-646 caller did not use the typed Result.unwrap pointer")
+PY_IR
+
+    real_opt="$(command -v opt)" || { echo "FAIL: FEL-646 LLVM verifier is unavailable"; exit 1; }
+    for module_ir in "$ir_dir"/*.ll; do
+        if ! timeout --foreground --kill-after=5s 60s "$real_opt" -passes=verify -disable-output "$module_ir"; then
+            echo "FAIL: FEL-646 LLVM verification failed for $module_ir"
+            exit 1
+        fi
+    done
 
     if ! timeout --foreground --kill-after=5s 30s "$output_file" >/dev/null 2>&1; then
         echo "FAIL: FEL-646 Result pointer payload binary exited non-zero"
