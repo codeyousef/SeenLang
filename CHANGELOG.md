@@ -24,8 +24,10 @@ memory-safety work is complete.
   CLI accept any complete `languages/<code>/` pack whose code is 2 to 8
   lowercase ASCII letters, so adding a language needs no compiler change.
 - **Memory safety without a garbage collector or lifetimes** (FEL-3117 to
-  FEL-3120, FEL-3126, FEL-3127). One rule set applies to all code; there are
-  no safety levels, modes or flags. See `docs/memory-model.md`.
+  FEL-3120, FEL-3126, FEL-3127). The development compiler applies the rules
+  to user code and migrated modules. The [memory model](docs/memory-model.md)
+  describes the current migration exemptions, runtime checks and cleanup
+  obligations when a dependency disables automatic drop.
   - Ownership: every class instance, array and container has one owner and
     moves on assignment, return, storage or an `own` argument. Using a moved
     value is `E_OWNERSHIP_USE_AFTER_MOVE` or `E_OWNERSHIP_POSSIBLY_MOVED`;

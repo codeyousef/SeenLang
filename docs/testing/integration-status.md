@@ -5,6 +5,13 @@ every memory-safety work branch into one tree so integration problems
 surface early. It is updated each integration round. Nothing here is
 user-facing.
 
+## Resumed integration (2026-11-23)
+
+FEL-3124 updated the memory model and known limitations against the
+compiler sources at `4011bc669`. The guide links to the contracts for
+program-wide automatic drop, reference checks, links and regions. All 25
+local links in the two documents resolve. Verify55 remains the latest integration run.
+
 ## Stopping point (2026-11-17)
 
 Work stopped at the owner's request. Integration head: `b1d6e26a7`. No build,
