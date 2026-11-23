@@ -907,6 +907,8 @@ memory-safety work is complete.
 
 ### Fixed
 
+- The memory-safety release gate reports a failure when it cannot read the
+  tracked source inventory or complete a source scan.
 - A method that owns its receiver can move a nullable field's payload out
   with `this.slot.unwrap()`; it lowers to taking the field, so the payload is
   moved once instead of read through a dangling slot.

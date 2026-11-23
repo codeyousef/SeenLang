@@ -17,6 +17,11 @@ compiler modules and three library modules). The three library modules are
 `async.event_loop`, `async.task_group` and `framework.vdom`. The November
 17 handoff overcounted the compiler entries by one.
 
+The migration release gate rejected the current tree with six findings,
+including all 264 exempt modules. Isolated controls verified that a clean
+tracked source tree passes, a remaining switch is reported with its path
+and line, and a missing index or failed Git scan stops the gate.
+
 The quick build of checker branch `cbf21b598` linked all 528 modules and
 passed hello-world, the allocator OOM test and the English/Spanish
 unsupported-throw test. The memory guard stopped Stage-1 during the lexer
