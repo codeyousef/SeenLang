@@ -53,18 +53,25 @@ fun specializeGenericTypeImpl(receiverType: String,
     if not declared.valid { return declaredReturnType }
     let names = Array<String>()
     let values = Array<TypeRef>()
+    let count = receiver.arguments.length()
+    let kept = Array<Bool>()
     var i = 0
-    while i < receiver.arguments.length() {
+    while i < count {
         // Resolve the original receiver spelling in its lexical scope; an
         // alias or qualified declaration must keep the right parameter names.
-        let name = genericParameterNameImpl(receiver.base, i,
-            receiver.arguments.length())
-        if name != "" {
-            names.push(name)
-            values.push(receiver.arguments[i])
-        }
+        let name = genericParameterNameImpl(receiver.base, i, count)
+        if name != "" { names.push(name) }
+        kept.push(name != "")
         i = i + 1
     }
+    // Move the kept arguments out of the parsed receiver, in source order.
+    let reversed = Array<TypeRef>()
+    while receiver.arguments.length() > 0 {
+        let argument = receiver.arguments.pop()
+        if kept[receiver.arguments.length()] { reversed.push(argument) }
+    }
+    while reversed.length() > 0 { values.push(reversed.pop()) }
+    kept.free(); reversed.free()
     // Substitute the original tree once. Qualified nominal names are whole
     // bases, and inserted arguments are never revisited as parameter names.
     return typeRefSubstitute(declared, names, values).canonicalIdentity()
