@@ -3477,6 +3477,31 @@ fun semanticNameListContains(names: Array<String>, name: String) r: Bool {
     return false
 }
 
+// A call of a trusted standard collection that codegen lowers to its native
+// runtime factory (see isCollectionConstructorNameImpl): no arguments, or
+// for the hash maps one positional capacity.
+fun semanticNativeCollectionFactory(classCanonical: String, file: String,
+    expression: ParserExpressionNode) r: Bool {
+    if g_semanticTrustedStdlibRoot == "" { return false }
+    let count = expression.arguments.length()
+    var source = ""
+    var capacity = false
+    if classCanonical == "seen_std.src.collections.vec::Vec" {
+        source = "/collections/vec.seen"
+    } else if classCanonical == "seen_std.src.collections.hash_map::HashMap" {
+        source = "/collections/hash_map.seen"
+        capacity = true
+    } else if classCanonical == "seen_std.src.collections.map::Map" {
+        source = "/collections/map.seen"
+        capacity = true
+    } else if classCanonical == "seen_std.src.collections.btree_map::BTreeMap" {
+        source = "/collections/btree_map.seen"
+    }
+    if source == "" or file != g_semanticTrustedStdlibRoot + source { return false }
+    if count == 0 { return true }
+    return capacity and count == 1 and getUiCallArgName(expression, 0) == ""
+}
+
 // Construction of a class or struct, `Point{x: 1.0}` or `Point(1.0, y: 2.0)`:
 // named arguments must name fields, positional ones come first and fit, and
 // every field that is neither nullable nor defaulted must be given. The
@@ -3502,15 +3527,14 @@ fun semanticCheckConstruction(result: LexicalSemanticResult,
     if classKind != "Class" and classKind != "Struct" { return }
     let classCanonical = result.registry.canonicalNames[classIndex]
 
-    // The standard Vec call constructs native storage through Vec_new; its
-    // source fields describe the library API, not constructor arguments.
-    // A struct literal or a same-named user class still initializes fields.
-    if not isLiteral and expression.arguments.length() == 0 and
-        classCanonical == "seen_std.src.collections.vec::Vec" and
-        g_semanticTrustedStdlibRoot != "" and
-        classIndex < result.registry.files.length() and
-        result.registry.files[classIndex] ==
-            g_semanticTrustedStdlibRoot + "/collections/vec.seen" { return }
+    // The standard collection calls (Vec, HashMap, Map, BTreeMap) construct
+    // native storage through their runtime factories (Vec_new, HashMap_new,
+    // ...); their source fields describe the library API, not constructor
+    // arguments. A struct literal or a same-named user class still
+    // initializes fields.
+    if not isLiteral and classIndex < result.registry.files.length() and
+        semanticNativeCollectionFactory(classCanonical,
+            result.registry.files[classIndex], expression) { return }
 
     let fieldNames = Array<String>()
     let fieldTypes = Array<String>()
