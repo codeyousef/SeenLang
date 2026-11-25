@@ -15902,6 +15902,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     // defining module is scanned and permanently collapse that field to i64.
     // Keep the declaration ASTs bounded by doing a lightweight pre-scan rather
     // than retaining every program until registration completes.
+    // The pre-scan only reads its declaration ASTs, and the runtime frees no
+    // AST, so a second parse of each module for the scan below only added a
+    // second copy (plus all of its lexer garbage) to this process (FEL-3112).
+    // The scan takes over each pre-scan AST, exactly as parsed, instead.
+    let declarationFrontends = Array<FrontendResult>()
     while passIdx < modulePaths.length() {
         let abiPath = modulePaths[passIdx]
         let abiFrontend = parseModuleDeclarations(abiPath, language)
@@ -15912,6 +15917,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             return 1
         }
         preRegisterProgramAbiDecoratorsState(abiFrontend.program)
+        declarationFrontends.push(abiFrontend)
         passIdx = passIdx + 1
     }
     passIdx = 0
@@ -15921,7 +15927,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             printCompileProgress("Pass 1", "scanning declarations",
                 passIdx + 1, modulePaths.length(), path)
         }
-        let frontend = parseModuleDeclarations(path, language)
+        let frontend: FrontendResult = declarationFrontends[passIdx]
         if frontend.success {
             registerResolvedSemanticImports(frontend.program, path,
                 lexicalSemanticModuleIdentity(path), genericAggregateRegistryImpl())
@@ -15943,7 +15949,6 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             println("    Error: Failed to parse " + path)
             return 1
         }
-        // AST goes out of scope here - memory released
         passIdx = passIdx + 1
     }
     println("  [Pass 1] Complete - declarations registered")
