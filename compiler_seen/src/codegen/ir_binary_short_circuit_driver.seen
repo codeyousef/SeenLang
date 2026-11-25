@@ -15,14 +15,13 @@ fun generateShortCircuitState(ctx: CodegenLoweringContext, output: StringBuilder
     varRegs: Array<String>, varTypes: Array<String>) r: String {
     let left = expr.operands[0]
     let right = expr.operands[1]
-    let registers = getFeatureRegBoxImpl()
     let leftType = inferLoweredExpressionType(ctx, left)
     let leftReg = lowerExpression(ctx, left)
-    let labels = allocateShortCircuitBinaryLabelsImpl(registers)
+    let labels = allocateShortCircuitBinaryLabelsImpl(getFeatureRegBoxImpl())
     emitShortCircuitCheckBridgeImpl(output, labels.checkLabel)
     cseClear()
 
-    let leftBool = emitBoolCoercionImpl(output, registers, leftReg, leftType, left.operator)
+    let leftBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(), leftReg, leftType, left.operator)
     var shortValue: String = "false"
     if conjunction {
         emitShortCircuitAndDecisionImpl(output, leftBool, labels.rightLabel, labels.mergeLabel)
@@ -44,7 +43,7 @@ fun generateShortCircuitState(ctx: CodegenLoweringContext, output: StringBuilder
             names.push(sites[i])
             i = i + 1
         }
-        let _ = bindNarrowedNamesWithGlobalStateImpl(output, registers, varNames,
+        let _ = bindNarrowedNamesWithGlobalStateImpl(output, getFeatureRegBoxImpl(), varNames,
             varRegs, varTypes, names, 0, 0, sites[0])
         bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes, names, 0, 0, sites[0])
     }
@@ -53,10 +52,10 @@ fun generateShortCircuitState(ctx: CodegenLoweringContext, output: StringBuilder
     if hasNarrowing { setActiveVarCountWithGlobalStateImpl(before) }
     emitShortCircuitDoneBridgeImpl(output, labels.doneLabel)
     cseClear()
-    let rightBool = emitBoolCoercionImpl(output, registers, rightReg, rightType, right.operator)
+    let rightBool = emitBoolCoercionImpl(output, getFeatureRegBoxImpl(), rightReg, rightType, right.operator)
     emitShortCircuitMergeJumpImpl(output, labels.mergeLabel)
 
     cseClear()
-    return emitShortCircuitPhiImpl(output, registers, labels.mergeLabel, shortValue,
+    return emitShortCircuitPhiImpl(output, getFeatureRegBoxImpl(), labels.mergeLabel, shortValue,
         labels.checkLabel, rightBool, labels.doneLabel)
 }

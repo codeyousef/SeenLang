@@ -28,11 +28,13 @@ fun coverageRegionBefore(a: SourceCoverageRegion, b: SourceCoverageRegion) r: Bo
 }
 
 fun coverageFunctionMapping(function: SourceCoverageFunction) r: Array<Int> {
-    // Iterative merge sort keeps adversarial source ordering O(n log n).
+    // Iterative merge sort keeps adversarial source ordering O(n log n). It
+    // sorts region positions; the regions stay where the function holds them.
     let regions = function.regions
-    let scratch = Array<SourceCoverageRegion>()
+    let order = Array<Int>()
+    let scratch = Array<Int>()
     var index = 0
-    while index < regions.length() { scratch.push(regions[index]); index = index + 1 }
+    while index < regions.length() { order.push(index); scratch.push(index); index = index + 1 }
     var width = 1
     while width < regions.length() {
         var start = 0
@@ -46,11 +48,11 @@ fun coverageFunctionMapping(function: SourceCoverageFunction) r: Array<Int> {
             index = start
             while index < end {
                 if right >= end or (left < middle and
-                    not coverageRegionBefore(regions[right], regions[left])) {
-                    scratch[index] = regions[left]
+                    not coverageRegionBefore(regions[order[right]], regions[order[left]])) {
+                    scratch[index] = order[left]
                     left = left + 1
                 } else {
-                    scratch[index] = regions[right]
+                    scratch[index] = order[right]
                     right = right + 1
                 }
                 index = index + 1
@@ -58,7 +60,7 @@ fun coverageFunctionMapping(function: SourceCoverageFunction) r: Array<Int> {
             start = end
         }
         index = 0
-        while index < regions.length() { regions[index] = scratch[index]; index = index + 1 }
+        while index < regions.length() { order[index] = scratch[index]; index = index + 1 }
         width = width * 2
     }
     let bytes = Array<Int>()
@@ -69,7 +71,7 @@ fun coverageFunctionMapping(function: SourceCoverageFunction) r: Array<Int> {
     var previousLine = 0
     index = 0
     while index < regions.length() {
-        let region = regions[index]
+        let region = regions[order[index]]
         if region.branch {
             coverageAppendUleb(bytes, 32) // LLVM branch region
             coverageAppendUleb(bytes, region.counter * 4 + 1)
@@ -82,6 +84,7 @@ fun coverageFunctionMapping(function: SourceCoverageFunction) r: Array<Int> {
         previousLine = region.line
         index = index + 1
     }
+    order.free(); scratch.free()
     return bytes
 }
 
