@@ -1029,8 +1029,10 @@ fun semanticGlobalEncodedType(encoded: String) r: String {
     return parserGlobalType(encoded)
 }
 
-fun semanticFindGlobalInitializer(program: ProgramNode, globalName: String)
-    r: ParserExpressionNode {
+// The inferred identity of the first initializer of `globalName` in the
+// module init function (that of an empty expression when it has none).
+fun semanticInferGlobalIdentityFromProgram(result: LexicalSemanticResult,
+    program: ProgramNode, globalName: String, moduleName: String) r: String {
 
     var i = 0
     while i < program.items.length() {
@@ -1044,14 +1046,16 @@ fun semanticFindGlobalInitializer(program: ProgramNode, globalName: String)
                 if statement.kind == "Assignment" and
                     statement.variableName == globalName {
 
-                    return statement.initializer
+                    return semanticInferGlobalInitializerIdentity(result,
+                        statement.initializer, moduleName)
                 }
                 statementIndex = statementIndex + 1
             }
         }
         i = i + 1
     }
-    return ParserExpressionNode.new()
+    return semanticInferGlobalInitializerIdentity(result,
+        ParserExpressionNode.new(), moduleName)
 }
 
 fun semanticInferGlobalInitializerIdentity(result: LexicalSemanticResult,
@@ -1365,8 +1369,9 @@ fun semNullRecordSignature(registry: SemanticDeclarationRegistry,
     g_semSigNames.push(canonical)
     g_semSigModules.push(moduleName)
     g_semSigParams.push(params)
-    g_semSigReturns.push(semNullDeclaredWrapperSpelling(registry, moduleName,
-        semanticLifecycleTypeNodeSpelling(function.returnType)))
+    let returnSpelling = semNullDeclaredWrapperSpelling(registry, moduleName,
+        semanticLifecycleTypeNodeSpelling(function.returnType))
+    g_semSigReturns.push(returnSpelling)
     if declarationIndex >= 0 {
         while g_semSigByDeclaration.length() <= declarationIndex {
             g_semSigByDeclaration.push(-1)
@@ -2158,10 +2163,10 @@ fun semNullCheckExpression(result: LexicalSemanticResult,
         while i < expression.arguments.length() {
             let field = expression.arguments[i]
             if field.kind == "StructField" and field.operands.length() > 0 {
-                semNullCheckValueInto(result, semNullFieldSpelled(result,
-                    moduleName, expression.literalType, field.variableName),
-                    field.operands[0], bindings, moduleName, file, line,
-                    column, false)
+                let fieldType = semNullFieldSpelled(result, moduleName,
+                    expression.literalType, field.variableName)
+                semNullCheckValueInto(result, fieldType, field.operands[0],
+                    bindings, moduleName, file, line, column, false)
             }
             i = i + 1
         }
@@ -2179,8 +2184,9 @@ fun semNullCheckExpression(result: LexicalSemanticResult,
         let owner = semNullReceiverSpelled(result, target, bindings,
             moduleName)
         if owner != "" {
-            semNullCheckValueInto(result, semNullFieldChainSpelled(result,
-                moduleName, owner, target.variableName), expression.operands[1],
+            let fieldType = semNullFieldChainSpelled(result, moduleName,
+                owner, target.variableName)
+            semNullCheckValueInto(result, fieldType, expression.operands[1],
                 bindings, moduleName, file, line, column, false)
         }
     }
@@ -2439,7 +2445,7 @@ fun semNullExprAssigns(result: LexicalSemanticResult, moduleName: String,
 
 fun semNullAfterCondition(result: LexicalSemanticResult, moduleName: String,
     bindings: ScopedBindings, condition: ParserExpressionNode, before: Array<String>) r: Array<String> {
-    if before.length() == 0 { return before }
+    if before.length() == 0 { return Array<String>() }
     let kept = Array<String>()
     var i = 0
     while i < before.length() {
@@ -3822,8 +3828,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
 
     if expression.kind == "Closure" {
         // The closure runs in its own function and may outlive this edge.
-        let enclosingNarrowed = g_semNarrowed
-        g_semNarrowed = Array<String>()
+        let enclosingNarrowed = replace(g_semNarrowed, Array<String>())
         bindings.beginScope()
         var parameterIndex = 0
         while parameterIndex < expression.arguments.length() {
@@ -3954,7 +3959,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult,
         expression.operands.length() == 2 {
         let left = expression.operands[0]
         let right = expression.operands[1]
-        let before = g_semNarrowed
+        let before = semNullCopy(g_semNarrowed)
         semanticCheckExpression(result, left, bindings, moduleName, file, line,
             column, ownerType, genericOwner, genericNames)
         let callables = semNullCallables(bindings)
@@ -4273,8 +4278,9 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
         } else if statement.kind == "Assignment" {
             // A global initializer, parsed into the module init function.
             if g_semanticSafetyChecks == 1 {
-                semNullCheckValueInto(result, semNullGlobalSpelled(result, moduleName, statement.variableName),
-                    statement.initializer, bindings, moduleName, file, statement.line, statement.column, false)
+                let globalType = semNullGlobalSpelled(result, moduleName, statement.variableName)
+                semNullCheckValueInto(result, globalType, statement.initializer,
+                    bindings, moduleName, file, statement.line, statement.column, false)
             }
             if g_semanticUnsafePolicy != 1 {
                 g_semanticGlobalInitializer = 1
@@ -4300,7 +4306,7 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
                 moduleName, file, ownerType, genericOwner, genericNames)
             let thenMoves = bindings.copyMoveStates()
             bindings.restoreMoveStates(beforeMoves)
-            g_semNarrowed = narrowBefore
+            g_semNarrowed = semNullCopy(narrowBefore)
             if statement.elseBranch.statements.length() > 0 {
                 g_semNarrowed = semNullUnion(stable, semNullNarrowable(
                     result, bindings, moduleName,
@@ -4308,7 +4314,7 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
             }
             semanticCheckBlock(result, statement.elseBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
-            g_semNarrowed = narrowBefore
+            g_semNarrowed = semNullCopy(narrowBefore)
             let elseMoves = bindings.copyMoveStates()
             let thenTerminates = semanticBlockDefinitelyTerminates(
                 statement.thenBranch)
@@ -4329,7 +4335,7 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, block: BlockNode
             // the next iteration would see the new value.
             let loopNarrow = semNullWithoutAssigned(result, moduleName,
                 bindings, narrowBefore, statement)
-            g_semNarrowed = loopNarrow
+            g_semNarrowed = semNullCopy(loopNarrow)
             semanticCheckExpression(result, statement.loopCondition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             let beforeMoves = bindings.copyMoveStates()
@@ -4933,11 +4939,7 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult,
     genericNames: Array<String>) r: Void {
 
     let gpuDiagnostics = gpuCheckModule(program, file)
-    var gpuDiagnosticIndex = 0
-    while gpuDiagnosticIndex < gpuDiagnostics.length() {
-        result.diagnostics.push(gpuDiagnostics[gpuDiagnosticIndex]); result.success = false
-        gpuDiagnosticIndex = gpuDiagnosticIndex + 1
-    }
+    semanticAppendSafetyDiagnostics(result, gpuDiagnostics)
     gpuDiagnostics.free()
     g_semanticUnsafeDepth = 0
     var i = 0
@@ -5009,23 +5011,24 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult,
                 mi = mi + 1
             }
         } else if item.itemType == "GlobalVar" {
+            let globalName = item.name
+            let globalLine = item.line
+            let globalColumn = item.column
             var globalType = semanticGlobalEncodedType(item.visibility)
             if globalType == "" or globalType == "Unknown" {
-                let initializer = semanticFindGlobalInitializer(program,
-                    item.name)
-                globalType = semanticInferGlobalInitializerIdentity(result,
-                    initializer, moduleName)
+                globalType = semanticInferGlobalIdentityFromProgram(result,
+                    program, globalName, moduleName)
             }
             if globalType == "" or globalType == "Unknown" {
                 result.addError("E_GLOBAL_TYPE_INFERENCE",
-                    "global '" + item.name +
+                    "global '" + globalName +
                     "' type could not be inferred; add an explicit type annotation",
-                    file, item.line, item.column)
+                    file, globalLine, globalColumn)
             } else {
                 let owner = semanticCanonicalDeclaration(moduleName,
-                    item.name)
+                    globalName)
                 let identity = resolveSemanticTypeForOwner(result,
-                    globalType, file, item.line, item.column, moduleName,
+                    globalType, file, globalLine, globalColumn, moduleName,
                     owner, Array<String>(), false)
                 let declarationIndex = result.registry.findCanonical(owner)
                 if identity != "" and declarationIndex >= 0 {
@@ -5056,12 +5059,14 @@ fun collectLexicalSemanticModule(program: ProgramNode, moduleName: String,
 fun semanticAppendSafetyDiagnostics(result: LexicalSemanticResult,
     diagnostics: Array<SemanticDiagnostic>) r: Void {
 
-    var i = 0
-    while i < diagnostics.length() {
-        let diagnostic = diagnostics[i]
-        result.diagnostics.push(diagnostic)
+    // Moves the diagnostics over in order; the source is left empty.
+    let reversed = Array<SemanticDiagnostic>()
+    while diagnostics.length() > 0 {
+        reversed.push(diagnostics.pop())
+    }
+    while reversed.length() > 0 {
+        result.diagnostics.push(reversed.pop())
         result.success = false
-        i = i + 1
     }
 }
 
