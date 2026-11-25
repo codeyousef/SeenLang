@@ -1710,6 +1710,16 @@ class SemanticDeclarationRegistry {
         return false
     }
 
+    // A declaration that requests Send or Share, directly or through the
+    // generic class it was made from: its function-typed fields hold only
+    // closures whose captures were checked where they were stored.
+    fun functionFieldOwnerIsThreadDeclared(ownerCanonical: String) r: Bool {
+        var owner = ownerCanonical
+        let source = this.concreteTypeSourceIdentity(ownerCanonical)
+        if source != "" { owner = source }
+        return this.hasDecorator(owner, "send") or this.hasDecorator(owner, "share")
+    }
+
     fun lifecyclePropertyStateSlot(declarationIndex: Int,
         propertyName: String) r: Int {
 
@@ -1863,8 +1873,17 @@ class SemanticDeclarationRegistry {
         }
         if typeRef.kind == "dynamic" { return -3 }
         if typeRef.kind == "function" {
-            if propertyName == "Copy" or propertyName == "Send" or
-                propertyName == "Share" { return 1 }
+            if propertyName == "Copy" { return 1 }
+            // A function value may own a closure environment whose captures
+            // are not Send (FEL-3165, rule C3). It is Send or Share only as
+            // a field of a declaration that requests that property: every
+            // closure stored there is checked to capture only such values
+            // (the ownership check's E_CAPTURE_SEND / E_CAPTURE_SHARE).
+            if propertyName == "Send" or propertyName == "Share" {
+                if this.functionFieldOwnerIsThreadDeclared(this.canonicalNames[ownerIndex]) {
+                    return 1
+                }
+            }
             return 0
         }
         if typeRef.kind == "fixed_array" {

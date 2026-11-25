@@ -2146,6 +2146,109 @@ fun ownEscapingClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
 // A closure body may run any number of times, so it is checked like a loop
 // body: a move of an outer owner inside it is a use after move on the
 // second call.
+// ---- Task captures (design 3.8, rule C3) ----
+// A function value is Send or Share only as a field of a declaration that
+// requests that property (semantic_registry). Every function value stored
+// into such a field must therefore capture only Send (and, for `@share`,
+// Share) values: a closure written there is checked capture by capture, a
+// named function or a `let` bound to a capture-free closure needs nothing,
+// and any other function value is rejected because its captures are not
+// visible here.
+
+// The declaration whose function fields carry Send/Share, or "".
+fun ownThreadDeclaredOwner(c: OwnChecker, identity: String) r: String {
+    if identity == "" { return "" }
+    var owner = identity
+    if owner.endsWith("?") { owner = owner.substring(0, owner.length() - 1) }
+    if c.env.registry.functionFieldOwnerIsThreadDeclared(owner) { return owner }
+    let genericStart = owner.indexOf("<", 0)
+    if genericStart > 0 {
+        let base = owner.substring(0, genericStart)
+        if c.env.registry.functionFieldOwnerIsThreadDeclared(base) { return base }
+    }
+    return ""
+}
+
+fun ownReportThreadCapture(c: OwnChecker, owner: String, fieldText: String,
+    name: String, identity: String, property: String) r: Void {
+    var code = "E_CAPTURE_SEND"
+    if property == "Share" { code = "E_CAPTURE_SHARE" }
+    if identity.startsWith("Link<") or c.env.registry.isLinkableDeclaration(identity) {
+        code = "E_LINK_SEND"
+    }
+    ownReport(c, code, "thread-capture", name,
+        "closure stored in '" + fieldText + "' of '" + owner + "', which is " +
+        property + ", captures '" + name + "' of type '" + identity +
+        "', which does not satisfy " + property + "; a task may run the " +
+        "closure on another thread. Capture a " + property + " value " +
+        "(copy the data it needs into a `@send` class first)")
+}
+
+fun ownCheckThreadFunctionValue(c: OwnChecker, value: ParserExpressionNode,
+    ownerIdentity: String, fieldText: String) r: Void {
+    let owner = ownThreadDeclaredOwner(c, ownerIdentity)
+    if owner == "" { return }
+    var needsShare = c.env.registry.hasDecorator(owner, "share")
+    let source = c.env.registry.concreteTypeSourceIdentity(owner)
+    if source != "" and c.env.registry.hasDecorator(source, "share") { needsShare = true }
+    if value.kind == "Closure" {
+        let names = Array<String>()
+        defer { names.free() }
+        ownClosureCapturedBindings(c, value, names)
+        let found = Array<String>()
+        defer { found.free() }
+        parserClosureCaptureNames(value, found)
+        var receiverCaptured = false
+        var f = 0
+        while f < found.length() {
+            if found[f] == "this" { receiverCaptured = true }
+            if c.env.lookupIndex(found[f]) < 0 and c.env.hasInstanceField(found[f]) {
+                // An implicit instance field captures the receiver.
+                receiverCaptured = true
+            }
+            f = f + 1
+        }
+        if receiverCaptured and c.env.lookupIndex("this") >= 0 {
+            var listed = false
+            var n = 0
+            while n < names.length() {
+                if names[n] == "this" { listed = true }
+                n = n + 1
+            }
+            if not listed { names.push("this") }
+        }
+        var i = 0
+        while i < names.length() {
+            let index = c.env.lookupIndex(names[i])
+            if index >= 0 {
+                let identity = c.env.types[index]
+                if c.env.registry.lifecycleIdentityPropertyState(c.functionOwner,
+                    identity, "Send") != 1 {
+                    ownReportThreadCapture(c, owner, fieldText, names[i], identity, "Send")
+                } else if needsShare and c.env.registry.lifecycleIdentityPropertyState(
+                    c.functionOwner, identity, "Share") != 1 {
+                    ownReportThreadCapture(c, owner, fieldText, names[i], identity, "Share")
+                }
+            }
+            i = i + 1
+        }
+        return
+    }
+    if not ownFunctionValueType(localTypeOfExpression(c.env, value)) { return }
+    if ownIsPlainFunctionValue(c, value) { return }
+    let name = ownExpressionName(value)
+    if name != "" {
+        let index = c.env.lookupIndex(name)
+        // A `let` bound to a capture-free function is a plain code pointer.
+        if index >= 0 and c.kinds[index] == 0 and c.origins[index] == 0 { return }
+    }
+    ownReport(c, "E_CAPTURE_SEND", "thread-capture", fieldText,
+        "function value stored in '" + fieldText + "' of '" + owner +
+        "', which is Send, may own a closure environment whose captures " +
+        "cannot be checked here; write the closure in this field " +
+        "initializer, or pass a named function")
+}
+
 fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
     // Move control-flow containers into a bounded nested frame. A return or
     // defer inside the callback must never leave or run the caller's frame.
@@ -2438,10 +2541,13 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "StructLiteral" {
         if expression.arguments.length() == 0 { return }
         let context = "stored in a field of a new " + expression.literalType
+        let literalIdentity = localTypeOfExpression(c.env, expression)
         var fieldIndex = 0
         while fieldIndex < expression.arguments.length() {
             let field = expression.arguments[fieldIndex]
             if field.operands.length() > 0 {
+                ownCheckThreadFunctionValue(c, field.operands[0], literalIdentity,
+                    expression.literalType + "." + field.variableName)
                 ownConsume(c, field.operands[0], context)
             }
             fieldIndex = fieldIndex + 1
@@ -2486,6 +2592,11 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             }
             return
         }
+        if expression.operands.length() > 0 and targetIndex < 0 and
+            c.env.hasInstanceField(target) {
+            ownCheckThreadFunctionValue(c, expression.operands[0], c.env.classOwner,
+                "this." + target)
+        }
         if expression.operands.length() > 0 {
             if targetIndex >= 0 and c.kinds[targetIndex] != 1 {
                 // Rebinding a borrow or writing a Copy value moves nothing.
@@ -2515,6 +2626,17 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
                 targetOperand = targetOperand + 1
             }
             return
+        }
+        if target.kind == "MemberAccess" {
+            var receiverIdentity = ""
+            if target.literalValue != "" {
+                let receiverIndex = c.env.lookupIndex(target.literalValue)
+                if receiverIndex >= 0 { receiverIdentity = c.env.types[receiverIndex] }
+            } else if target.operands.length() > 0 {
+                receiverIdentity = localTypeOfExpression(c.env, target.operands[0])
+            }
+            ownCheckThreadFunctionValue(c, expression.operands[1], receiverIdentity,
+                ownPlaceText(target))
         }
         ownConsume(c, expression.operands[1], "stored in '" +
             ownPlaceText(target) + "'")

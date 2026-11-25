@@ -48,6 +48,9 @@ expect_rejection foundation-name-spoof-invalid E_PROPERTY_FIELD
 expect_rejection parallel-capture-bare-field E_CAPTURE_FIELD
 expect_rejection parallel-capture-mutable-global E_CAPTURE_MUTABLE
 expect_rejection parallel-capture-call-unshareable E_CAPTURE_SHARE
+# FEL-3165 rule C3: a closure stored in a Send job captures only Send values.
+expect_rejection closure-task-capture-not-send E_CAPTURE_SEND
+expect_rejection closure-task-function-value E_CAPTURE_SEND
 grep -Fq "capture 'tally' of type '" "$TMP_DIR/parallel-capture-call-unshareable.log" &&
     ! grep -Fq "of type 'Unknown'" "$TMP_DIR/parallel-capture-call-unshareable.log" || {
     echo "FAIL: a call-initialised capture was not typed from its callee" >&2
@@ -76,4 +79,14 @@ printf '1111\n1112\n1113\n1114\n' | cmp -s - "$TMP_DIR/call-results.out" || {
     echo "FAIL: call-initialised captures printed the wrong values" >&2
     exit 1
 }
-echo "PASS: Share and parallel_for capture rules reject five programs by code and accept three controls"
+run_compiler compile "$FIXTURES/closure-task-capture-send.seen" \
+    "$TMP_DIR/closure-task-send" --fast --no-cache >"$TMP_DIR/closure-task-send.log" 2>&1 || {
+    cat "$TMP_DIR/closure-task-send.log" >&2
+    echo "FAIL: a Send job closure capturing Send values was rejected" >&2
+    exit 1
+}
+[ "$("$TMP_DIR/closure-task-send")" = 42 ] || {
+    echo "FAIL: a Send job closure printed the wrong value" >&2
+    exit 1
+}
+echo "PASS: Share, Send and parallel_for capture rules reject seven programs by code and accept four controls"
