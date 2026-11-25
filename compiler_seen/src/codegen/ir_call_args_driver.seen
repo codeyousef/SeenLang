@@ -1,4 +1,6 @@
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry}
+import codegen.ir_drop_glue.{dropValueAliasGroupTemp}
+import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
@@ -473,6 +475,18 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     (actualArgumentOwns or
                         implicitOption or
                         dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1) {
+                    if argExpr.kind == "StructLiteral" and isInlineDataStructState(argType) {
+                        // A fresh data-struct literal is built in inline
+                        // storage: park its value, not the storage address.
+                        let literalType = mapTypeState(argType)
+                        let aggregate = getNextRegFn(getFeatureRegBoxImpl())
+                        output.append("  " + aggregate + " = load " + literalType + ", ptr " + argReg + "\n")
+                        dropValueAliasGroupTemp(argReg, aggregate, argType)
+                        releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), argReg,
+                            getDataTypeSizeState(argType), literalType)
+                        argReg = aggregate
+                        preparedKind = "ValueMaterialized"
+                    }
                     let pendingOwner = parkOrdinaryCallArgumentCoreImpl(output, argType, argReg)
                     if actualArgumentOwns {
                         // Empty the old source now. A defer or later
