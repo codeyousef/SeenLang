@@ -37,18 +37,18 @@ fun metalScalarBinary(function: GpuMetalFunction, operation: Int, left: Int, rig
 }
 fun metalScalarUnary(function: GpuMetalFunction, operation: Int, source: Int) r: Int {
     if operation == SCALAR_BITCAST { return source }
-    let result = function.allocate(1); let text = function.body
+    let result = function.allocate(1)
     if operation == SCALAR_FLOAT_TO_UINT {
-        text.literal("if ("); metalFloatIntegerCondition(text, source, 3); text.literal(") {\n")
-        metalAssignment(text, result); text.literal("uint("); metalTypedWord(text, source, 4); text.literal(");\n} else {\n")
-        function.set(result, 0); text.literal("}\n")
+        function.body.literal("if ("); metalFloatIntegerCondition(function.body, source, 3); function.body.literal(") {\n")
+        metalAssignment(function.body, result); function.body.literal("uint("); metalTypedWord(function.body, source, 4); function.body.literal(");\n} else {\n")
+        function.set(result, 0); function.body.literal("}\n")
     } else if operation == SCALAR_UINT_TO_FLOAT {
-        metalAssignment(text, result); text.literal("as_type<uint>(float("); metalWord(text, source); text.literal("));\n")
+        metalAssignment(function.body, result); function.body.literal("as_type<uint>(float("); metalWord(function.body, source); function.body.literal("));\n")
     } else { function.error("E_GPU_METAL_PRECISION", "Metal scalar conversion is unsupported") }
     return result
 }
 fun emitMetalScalarPlan(function: GpuMetalFunction, plan: GpuScalarPlan) r: GpuScalarValues {
-    let output = GpuScalarValues{value: 0, laneValid: 0, scaleValid: 0}; let text = function.body
+    let output = GpuScalarValues{value: 0, laneValid: 0, scaleValid: 0}
     if not plan.validate() { function.error("E_GPU_METAL_PRECISION", plan.message); plan.release(); return output }
     let values = Array<Int>.withLength(plan.codes.length() + 1); var index = 0
     while index < plan.codes.length() and function.validation.valid {
@@ -56,11 +56,11 @@ fun emitMetalScalarPlan(function: GpuMetalFunction, plan: GpuScalarPlan) r: GpuS
         if code == 0 { value = first }
         else if code == 1 { value = function.word(first) }
         else if code == 2 {
-            value = function.allocate(1); metalAssignment(text, value); metalWord(text, values[first]); text.literal(" != 0u ? ")
-            metalWord(text, values[plan.second[index]]); text.literal(" : "); metalWord(text, values[plan.third[index]]); text.literal(";\n")
+            value = function.allocate(1); metalAssignment(function.body, value); metalWord(function.body, values[first]); function.body.literal(" != 0u ? ")
+            metalWord(function.body, values[plan.second[index]]); function.body.literal(" : "); metalWord(function.body, values[plan.third[index]]); function.body.literal(";\n")
         } else if code == 3 {
-            value = function.allocate(1); metalAssignment(text, value); text.literal("as_type<uint>(rint(")
-            metalTypedWord(text, values[first], 4); text.literal("));\n")
+            value = function.allocate(1); metalAssignment(function.body, value); function.body.literal("as_type<uint>(rint(")
+            metalTypedWord(function.body, values[first], 4); function.body.literal("));\n")
         } else if code == 4 or code == 5 {
             value = metalScalarField(function, values[first], 0, values[plan.second[index]], values[plan.third[index]], code == 5, false)
         } else if code == 6 {
