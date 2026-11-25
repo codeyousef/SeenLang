@@ -99,13 +99,21 @@ fun llvmAbiAlignmentImpl(llvmType: String, depth: Int) r: Int {
     }
     if t.startsWith("%") {
         let name = t.substring(1, t.length())
+        // Finish reading the registered layouts before the recursive call,
+        // which reads the same global tables.
         let names = getGlobalStructNamesImpl()
         let layouts = getGlobalStructLayoutsImpl()
+        var layout: String = ""
+        var found = false
         var i = 0
-        while i < names.length() and i < layouts.length() {
-            if names[i] == name { return llvmAbiAlignmentImpl(layouts[i], depth + 1) }
+        while not found and i < names.length() and i < layouts.length() {
+            if names[i] == name {
+                layout = layouts[i]
+                found = true
+            }
             i = i + 1
         }
+        if found { return llvmAbiAlignmentImpl(layout, depth + 1) }
         abort("error[E_TYPE_LAYOUT]: promise type " + t + " has no registered layout")
     }
     if t.startsWith("{") {
