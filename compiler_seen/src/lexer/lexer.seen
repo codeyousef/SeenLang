@@ -30,6 +30,32 @@ import lexer.keyword_manager.{KeywordManager}
 import str.string.{StringBuilder}
 import trace.{traceLex, traceLexVerbose, isLexerTracingEnabled, isLexerTraceVerboseEnabled}
 
+///
+One keyword table per language for the whole process. Building one reads
+the language pack's TOML files (and checks the pack's completeness, which
+reads more), then fills its maps: work that every lexer, so every parse of
+every module, used to repeat, leaving its file buffers and strings behind
+because the compiler frees none of them (FEL-3112). The lexer only reads
+its table, so lexers share it. (Should these modules ever be built with
+automatic drop, SeenLexer must not own the shared table.)
+///
+var g_lexerKeywordLanguages: Array<String> = Array<String>()
+var g_lexerKeywordManagers: Array<KeywordManager> = Array<KeywordManager>()
+
+fun sharedLexerKeywordManager(language: String) r: KeywordManager {
+    var i = 0
+    while i < g_lexerKeywordLanguages.length() {
+        if g_lexerKeywordLanguages[i] == language {
+            return g_lexerKeywordManagers[i]
+        }
+        i = i + 1
+    }
+    let manager = KeywordManager.new(language)
+    g_lexerKeywordLanguages.push(language)
+    g_lexerKeywordManagers.push(manager)
+    return manager
+}
+
 fun seenIsUnicodeAlpha(char: Char) r: Bool {
     return seenIsUnicodeAlphaCodePoint(char.toInt())
 }
@@ -92,7 +118,7 @@ class SeenLexer {
             fileId: fileId,
             language: language,
             errorRecoveryMode: false,
-            keywordManager: KeywordManager.new(language),
+            keywordManager: sharedLexerKeywordManager(language),
             position: 0,
             line: 1,
             column: 1,
