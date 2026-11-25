@@ -2008,6 +2008,12 @@ fun bcAccessVerb(mode: Int, action: String) r: String {
 
 fun bcLoanDescription(bc: BorrowCheck, loan: Int) r: String {
     var text = bc.lWhat[loan]
+    if bc.lKind[loan] == 2 and bc.lCall[loan] < 0 {
+        // A two-phase `ref` argument whose call has not started yet.
+        return text + " (exclusive borrow reserved while the later " +
+            "arguments are evaluated, which may only read it; held until " +
+            "the call returns)"
+    }
     if bc.lExclusive[loan] == 1 {
         text = text + " (exclusive borrow"
     } else {
@@ -5627,10 +5633,102 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
     bcReportHere(bc, "E_BORROW_EXCLUSIVE_OVERLAP", message)
 }
 
+// Two-phase `ref` arguments (rule B5 extended to arguments, finding B2).
+// In `report(c, c.line)` the exclusive loan of `ref c` is only reserved
+// while the later argument is evaluated: it acts as a shared loan, so a
+// read of `c` is accepted and a write, move or exclusive borrow of it is
+// still `E_BORROW_CONFLICT`. Only an argument that yields an independent
+// value is evaluated this way: a Copy value, or a `String` passed to an
+// `own` parameter (an implicit copy). Such a value holds no loan into `c`,
+// so nothing the callee does through `c` can invalidate it. Rust accepts
+// the same calls through two-phase borrows of autoref receivers.
+//
+// The argument must also be built only from reads: field and element
+// reads, operators and calls whose own arguments are again such values.
+// The checker treats moving a field into an `own` parameter as a read of
+// the field (rule O6 belongs to the ownership checker), so a nested
+// `consume(c.items)` must keep the loan exclusive; closures, conditionals
+// and blocks are excluded for the same reason.
+fun bcTwoPhaseArgument(bc: BorrowCheck, argument: ParserExpressionNode,
+    convention: String) r: Bool {
+
+    if convention == "ref" or argument.kind == "Closure" { return false }
+    let declared = bcDeclaredExpressionIdentity(bc, argument, 0)
+    // An owning nullable header is not Copy even when its payload is.
+    if declared.endsWith("?") or declared.startsWith("Option<") {
+        return false
+    }
+    if bcExpressionTypeCopy(bc, argument) != 1 {
+        if convention != "own" or bcTypeOf(bc, argument) != "String" {
+            return false
+        }
+    }
+    return bcTwoPhaseReadOnly(bc, argument, 0)
+}
+
+fun bcTwoPhaseReadOnly(bc: BorrowCheck, expression: ParserExpressionNode,
+    depth: Int) r: Bool {
+
+    if depth > 64 { return false }
+    let kind = expression.kind
+    if kind == "Literal" or kind == "None" or kind == "VarExpr" or
+        kind == "Variable" {
+        return true
+    }
+    if kind == "Unary" and expression.operator == "&" { return false }
+    let projection = kind == "MemberAccess" or kind == "IndexAccess" or
+        kind == "SafeNavigation" or kind == "Binary" or kind == "Unary"
+    let call = kind == "Call" or kind == "MethodCall"
+    if not projection and not call { return false }
+    var i = 0
+    while i < expression.operands.length() {
+        if not bcTwoPhaseReadOnly(bc, expression.operands[i], depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    if not call { return true }
+    i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        if argument.kind == "Closure" { return false }
+        if bcExpressionTypeCopy(bc, argument) != 1 and
+            bcTypeOf(bc, argument) != "String" {
+            return false
+        }
+        if not bcTwoPhaseReadOnly(bc, argument, depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// Reserve (reserve = true) or activate the exclusive argument loans of the
+// call `serial`. A reserved loan is shared and carries the call serial
+// negated, so the call's own argument checks do not skip it and the
+// activation finds it again after nested calls have compacted the loans.
+fun bcReserveCallLoans(bc: BorrowCheck, serial: Int, reserve: Bool) r: Void {
+    var loan = 0
+    while loan < bc.lPaths.length() {
+        if bc.lKind[loan] == 2 {
+            if reserve and bc.lCall[loan] == serial and
+                bc.lExclusive[loan] == 1 {
+                bc.lExclusive[loan] = 0
+                bc.lCall[loan] = 0 - serial
+            } else if not reserve and bc.lCall[loan] == 0 - serial {
+                bc.lExclusive[loan] = 1
+                bc.lCall[loan] = serial
+            }
+        }
+        loan = loan + 1
+    }
+}
+
 // Calls. Arguments are evaluated left to right; each `borrow`/`ref`
 // argument stays borrowed while the later ones are evaluated and until the
 // call returns. The receiver's own borrow starts only after all arguments
-// (rule B5), so `v.push(v.length())` is accepted.
+// (rule B5), so `v.push(v.length())` is accepted; an exclusive argument
+// loan is only reserved while a later argument that is an independent
+// value is evaluated (bcTwoPhaseArgument), so `report(c, c.line)` is too.
 // ---------------------------------------------------------------------------
 // Thread-local mutable globals (FEL-3116 with safety/unsafe): a `var` global
 // of an unsynchronised type has one copy per thread and needs no `unsafe`.
@@ -7347,9 +7445,13 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 bcReportHere(bc, "E_LINK_BORROW_EXTENT", "this call may return a borrow of the linked target; " +
                     "keep the result inside a method on the target or pass its owner")
             }
+            let twoPhase = i > 0 and bcTwoPhaseArgument(bc,
+                expression.arguments[i], callee.conventionAt(i))
+            if twoPhase { bcReserveCallLoans(bc, serial, true) }
             bcEvalArgument(bc, expression.arguments[i],
                 callee.conventionAt(i), serial, callee.display,
                 callee.parameterTypeAt(i))
+            if twoPhase { bcReserveCallLoans(bc, serial, false) }
         }
         i = i + 1
     }

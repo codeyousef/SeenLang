@@ -245,8 +245,14 @@ uses its direct generational word and retains its Copy behavior.
   exclusivity. This is Rust's elision rule made the only rule; where Rust
   would need two named lifetimes Seen conservatively ties the result to all
   inputs.
-- **B5. Two-phase receivers.** Arguments are evaluated before the receiver's
-  `ref` borrow starts, so `v.push(v.length())` is accepted.
+- **B5. Two-phase receivers and arguments.** Arguments are evaluated before
+  the receiver's `ref` borrow starts, so `v.push(v.length())` is accepted.
+  A `ref` argument's borrow is likewise only reserved (a shared loan) while
+  a later argument that yields an independent value is evaluated: a Copy
+  value, or a `String` passed to an `own` parameter, built only from reads
+  and calls whose arguments are such values. So `report(c, c.line)` is
+  accepted, while `report(c, c.bump())`, `take(c, c.items)` and
+  `report(c, consume(c.items))` stay `E_BORROW_CONFLICT`.
 
 ### 3.4 Aliasing: shared XOR exclusive
 
