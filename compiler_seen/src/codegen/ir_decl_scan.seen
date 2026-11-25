@@ -36,6 +36,32 @@ fun appendPipeValue(box: Array<String>, value: String) r: Void {
     }
 }
 
+// appendPipeValue for each of values[start..], building the result once.
+// Appending one value at a time copied the whole pipe string twice per
+// value, and the compiler frees none of those copies: HeartOn's ~3,200
+// cross-module constants left about 300 MB in the coordinator (FEL-3112).
+fun appendPipeValuesFrom(box: Array<String>, values: Array<String>,
+    start: Int) r: Void {
+    ensureStringBoxValue(box)
+    if start >= values.length() {
+        return
+    }
+    let builder = StringBuilder.new()
+    builder.append(box[0])
+    var builtLength = box[0].length()
+    var i = start
+    while i < values.length() {
+        if builtLength > 0 {
+            builder.append("|")
+            builtLength = builtLength + 1
+        }
+        builder.append(values[i])
+        builtLength = builtLength + values[i].length()
+        i = i + 1
+    }
+    box[0] = builder.toString()
+}
+
 fun pipeNameContainsImpl(values: String, count: Int, target: String) r: Bool {
     var i = 0
     while i < count {
@@ -488,6 +514,10 @@ fun registerCrossModuleConstantsIndexedImpl(program: ProgramNode,
     let existingNames = newSymbolIdSet(xmConstNamesArr.length() +
         program.items.length() + 16)
     addStringArraySymbolsToSet(xmConstNamesArr, existingNames)
+    let firstNewName = xmConstNamesArr.length()
+    let firstNewType = xmConstTypesArr.length()
+    let firstNewMutable = xmConstMutableArr.length()
+    let firstNewSeenType = xmConstSeenTypesArr.length()
 
     var itemIdx = 0
     while itemIdx < program.items.length() {
@@ -503,10 +533,6 @@ fun registerCrossModuleConstantsIndexedImpl(program: ProgramNode,
                 if parseGlobalVarMutable(encoded) {
                     mutFlag = "1"
                 }
-                appendPipeValue(xmConstNamesBox, item.name)
-                appendPipeValue(xmConstTypesBox, llvmType)
-                appendPipeValue(xmConstMutableBox, mutFlag)
-                appendPipeValue(xmConstSeenTypesBox, seenType)
                 xmConstNamesArr.push(item.name)
                 xmConstTypesArr.push(llvmType)
                 xmConstMutableArr.push(mutFlag)
@@ -517,4 +543,10 @@ fun registerCrossModuleConstantsIndexedImpl(program: ProgramNode,
         }
         itemIdx = itemIdx + 1
     }
+    // The pipe strings hold the same values as the arrays, in order.
+    appendPipeValuesFrom(xmConstNamesBox, xmConstNamesArr, firstNewName)
+    appendPipeValuesFrom(xmConstTypesBox, xmConstTypesArr, firstNewType)
+    appendPipeValuesFrom(xmConstMutableBox, xmConstMutableArr, firstNewMutable)
+    appendPipeValuesFrom(xmConstSeenTypesBox, xmConstSeenTypesArr,
+        firstNewSeenType)
 }
