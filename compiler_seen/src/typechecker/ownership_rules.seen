@@ -269,7 +269,9 @@ fun nullableGuardMayChange(expression: ParserExpressionNode, path: String,
     if expression.kind == "MethodCall" {
         var receiver = expression.literalValue
         if receiver == "" and expression.operands.length() > 0 { receiver = placePathOf(expression.operands[0]) }
-        if placeIsPrefix(receiver, path) { return true }
+        // A method receives the checked payload, not the slot holding it:
+        // it can clear a field below its receiver, never the receiver.
+        if receiver != path and placeIsPrefix(receiver, path) { return true }
     }
     var i = 0
     while i < expression.arguments.length() {
@@ -287,6 +289,43 @@ fun nullableGuardMayChange(expression: ParserExpressionNode, path: String,
     return false
 }
 
+// True when an expression may read `path` or a place overlapping it. A
+// closure is opaque here, as it is to nullableGuardMayChange's callers.
+fun nullableGuardMentions(expression: ParserExpressionNode, path: String) r: Bool {
+    if expression.kind == "Closure" or expression.kind == "UiCallback" { return true }
+    let place = placePathOf(expression)
+    if place != "" and placesOverlap(place, path) { return true }
+    if (expression.kind == "MethodCall" or expression.kind == "MemberAccess") and
+        placesOverlap(expression.literalValue, path) { return true }
+    var i = 0
+    while i < expression.operands.length() {
+        if nullableGuardMentions(expression.operands[i], path) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if nullableGuardMentions(expression.arguments[i], path) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Operands from `operandStart` and arguments from `argumentStart` on.
+fun nullableGuardLaterMentions(expression: ParserExpressionNode, path: String,
+    operandStart: Int, argumentStart: Int) r: Bool {
+    var i = operandStart
+    while i < expression.operands.length() {
+        if nullableGuardMentions(expression.operands[i], path) { return true }
+        i = i + 1
+    }
+    i = argumentStart
+    while i < expression.arguments.length() {
+        if nullableGuardMentions(expression.arguments[i], path) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 // Uses in an expression's final call precede that call's own mutation. An
 // earlier operand or argument, however, can invalidate a later use.
 fun nullableGuardInterrupted(expression: ParserExpressionNode, path: String,
@@ -296,7 +335,7 @@ fun nullableGuardInterrupted(expression: ParserExpressionNode, path: String,
     while i < expression.operands.length() {
         let operand = expression.operands[i]
         if nullableGuardInterrupted(operand, path, callables) { return true }
-        if (i + 1 < expression.operands.length() or expression.arguments.length() > 0) and
+        if nullableGuardLaterMentions(expression, path, i + 1, 0) and
             nullableGuardMayChange(operand, path, callables) { return true }
         i = i + 1
     }
@@ -304,7 +343,8 @@ fun nullableGuardInterrupted(expression: ParserExpressionNode, path: String,
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
         if nullableGuardInterrupted(argument, path, callables) { return true }
-        if i + 1 < expression.arguments.length() and nullableGuardMayChange(argument, path, callables) { return true }
+        if nullableGuardLaterMentions(expression, path, expression.operands.length(), i + 1) and
+            nullableGuardMayChange(argument, path, callables) { return true }
         i = i + 1
     }
     return false
