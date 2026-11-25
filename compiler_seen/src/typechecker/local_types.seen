@@ -4089,7 +4089,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         } else if kind == "Await" and i == 0 and resolver.expectedType != "" {
             expected = semanticFutureType(resolver.expectedType)
         } else if (kind == "IfExpression" and i > 0) or kind == "ReturnExpr" or
-            kind == "Elvis" or kind == "NullCoalesce" {
+            kind == "Elvis" or kind == "NullCoalesce" or
+            (kind == "StructField" and i == 0) {
+            // A struct literal field value is checked against the field's
+            // declared type (set by the literal for each StructField).
             expected = resolver.expectedType
         }
         if i == 0 and (kind == "MemberAccess" or kind == "MethodCall" or
@@ -4113,6 +4116,12 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
                 expected = localExpectedArgumentTypeInContext(env, expression, i,
                     resolver.expectedType)
+            } else if not resolver.replaying and kind == "StructLiteral" and
+                argument.kind == "StructField" {
+                // `Pair{result: Err(17)}`: a context-typed constructor in a
+                // field takes its type arguments from the declared field.
+                expected = localFieldType(env, localTypeOfExpression(env, expression),
+                    argument.variableName)
             }
             localWalkExpected(resolver, argument, expected, line, column)
         }
