@@ -28,6 +28,8 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.ir_module_function_identity.{moduleOwnedGeneratedFunctionSymbolImpl}
+import codegen.ir_drop_glue.{dropGlueActive, dropTypeKind, dropGlueSymbol, dropInlineReceiverSlot, emitDropStringTake}
+import codegen.ir_autofree_state.{dropEnsureGlueState, dropStringEnsureHelpersState, dropMoveOutOfExprState, dropOwnerEntryOfExprState, dropVariableExprNamed, dropUsesMemberwiseCopyState}
 
 
 // Nested functions need the same entry-owned spills and temporary ledger as
@@ -44,19 +46,89 @@ fun emitClosureOwnershipEntryState(output: StringBuilder) r: Void {
         getFeatureRegBoxImpl(), llvmTypes))
 }
 
+// How an owned environment holds one capture: 0 a bitwise copy of a Copy
+// value, 1 a String with its own count, 2 an owner moved out of its local.
+fun closureOwnedCaptureMode(name: String, typeName: String,
+    varNames: Array<String>) r: Int {
+    if not dropGlueActive() { return 0 }
+    if typeName == "String" { return 1 }
+    let kind = dropTypeKind(typeName)
+    if kind == 0 { return 0 }
+    if kind == 9 or dropUsesMemberwiseCopyState(typeName) {
+        abort("error[E_FUNCTION_VALUE_ABI]: a closure that outlives its frame cannot " +
+            "capture the inline value '" + name + "' yet; capture a class or Copy value")
+    }
+    if dropOwnerEntryOfExprState(dropVariableExprNamed(name), varNames) < 0 {
+        abort("error[E_CLOSURE_ESCAPING_BORROW]: a closure that outlives its frame " +
+            "captures '" + name + "', which this frame does not own; capture an owned " +
+            "value (`" + name + ".clone()` bound to a local first) or a `Link<T>`")
+    }
+    return 2
+}
+
+// The drop function of an owned environment: it drops each captured owner
+// and String with the ordinary glue, then releases the record.
+fun closureEnvironmentDropDefinition(dropName: String, envRecordType: String,
+    captureNames: Array<String>, captureTypes: Array<String>,
+    captureLlvmTypes: Array<String>, captureModes: Array<Int>) r: String {
+    var text = "define internal void @" + quoteIdentIfNeededImpl(dropName) +
+        "(ptr %env) nounwind {\nentry:\n"
+    var i = 0
+    while i < captureNames.length() {
+        let tag = "%c" + i.toString()
+        let fieldIndex = i + 2
+        if captureModes[i] != 0 {
+            text = text + "  " + tag + ".a = getelementptr inbounds " + envRecordType +
+                ", ptr %env, i32 0, i32 " + fieldIndex.toString() + "\n"
+        }
+        if captureModes[i] == 1 {
+            text = text + "  " + tag + ".v = load %SeenString, ptr " + tag + ".a\n"
+            text = text + "  call void @__seen_str_release(%SeenString " + tag + ".v)\n"
+        }
+        if captureModes[i] == 2 {
+            let glue = dropGlueSymbol(captureTypes[i])
+            if glue == "" { abort("error[E_FUNCTION_VALUE_ABI]: captured owner '" + captureNames[i] + "' has no drop glue") }
+            if captureLlvmTypes[i] == "ptr" {
+                text = text + "  " + tag + ".p = load ptr, ptr " + tag + ".a\n"
+                text = text + "  " + tag + ".v = ptrtoint ptr " + tag + ".p to i64\n"
+            } else if captureLlvmTypes[i] == "i64" {
+                text = text + "  " + tag + ".v = load i64, ptr " + tag + ".a\n"
+            } else {
+                abort("error[E_FUNCTION_VALUE_ABI]: captured owner '" + captureNames[i] +
+                    "' has no handle layout")
+            }
+            text = text + "  call void " + glue + "(i64 " + tag + ".v)\n"
+        }
+        i = i + 1
+    }
+    text = text + "  %size.end = getelementptr " + envRecordType + ", ptr null, i32 1\n"
+    text = text + "  %size = ptrtoint ptr %size.end to i64\n"
+    text = text + "  call void @seen_checked_free(ptr %env, i64 %size)\n"
+    text = text + "  ret void\n}\n\n"
+    return text
+}
+
 fun generateClosureState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    varTypes: Array<String>, owningResult: Bool) r: String {
 
-    // A closure that names enclosing locals captures them by reference: its
-    // environment record holds each captured local's storage address, and
-    // the closure function takes the record as a hidden first parameter.
-    // The value is the record address tagged with bit 0; indirect calls test
-    // the bit (emitIndirectTypedValueCallImpl). A capture-free closure stays
-    // a direct function pointer. The reference check proves the captured
-    // locals outlive every call (a capturing closure does not escape them).
-    // Globals and functions keep their normal independent authority.
+    // A closure that names enclosing locals has an environment record
+    // { function, drop function, captures... }, and the closure function
+    // takes the record as a hidden first parameter. The value is the record
+    // address tagged with bit 0; indirect calls test the bit
+    // (emitIndirectTypedValueCallImpl) and drop glue for function values
+    // calls the drop function when it is not null. A capture-free closure
+    // stays a direct function pointer. Globals and functions keep their
+    // normal independent authority.
+    //
+    // Passed directly to a borrowing parameter of a Seen function, the
+    // closure captures by reference: the record lives in the enclosing frame
+    // and holds each captured local's address (no drop function); the
+    // reference check proves the locals outlive the call. Where ownership is
+    // required (bound, stored, returned, passed to `own`) it owns a heap
+    // record holding the captured values themselves: owners move in, Copy
+    // values and Strings are copied, and dropping the value drops them once.
     let captures = Array<String>()
     parserClosureCaptureNames(expr, captures)
     let outerCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
@@ -94,13 +166,37 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
     captures.free()
     let capturePositionAllowed = allowCapturingClosureArgumentImpl(false)
-    if captureNames.length() > 0 and not capturePositionAllowed {
+    if captureNames.length() > 0 and not capturePositionAllowed and not owningResult {
         abort("error[E_FUNCTION_VALUE_ABI]: a closure that captures '" + captureNames[0] +
-            "' may only be passed directly to a borrowing parameter of a Seen function; " +
-            "it cannot be returned, stored, bound to a name, cast, or passed to C code")
+            "' may only be passed directly to a borrowing parameter of a Seen function, " +
+            "bound, stored, returned or passed to an `own` parameter; it cannot be cast " +
+            "or passed to C code")
     }
     if captureNames.length() > 64 {
         abort("error[E_FUNCTION_VALUE_ABI]: closure captures more than 64 bindings")
+    }
+    let ownedEnvironment = captureNames.length() > 0 and not capturePositionAllowed
+    // An owned record stores each capture in its local's own storage type.
+    let captureLlvmTypes = Array<String>()
+    var captureTypeIndex = 0
+    while captureTypeIndex < captureNames.length() {
+        let captureType = captureTypes[captureTypeIndex]
+        if ownedEnvironment {
+            if captureType == "" or captureType.startsWith("comptime:") or
+                (dropInlineReceiverSlot() != "" and captureSlots[captureTypeIndex] == dropInlineReceiverSlot()) {
+                abort("error[E_FUNCTION_VALUE_ABI]: a closure that outlives its frame cannot " +
+                    "capture '" + captureNames[captureTypeIndex] + "'")
+            }
+            let captureLlvm = mapTypeState(captureType)
+            if captureLlvm == "" or captureLlvm == "void" {
+                abort("error[E_FUNCTION_VALUE_ABI]: captured binding '" +
+                    captureNames[captureTypeIndex] + "' has no value ABI")
+            }
+            captureLlvmTypes.push(captureLlvm)
+        } else {
+            captureLlvmTypes.push("ptr")
+        }
+        captureTypeIndex = captureTypeIndex + 1
     }
 
     let closureId = reserveFeatureClosureIdImpl()
@@ -200,12 +296,13 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         paramIdx = paramIdx + 1
     }
 
-    // Captured locals bind to their enclosing storage, read from the
-    // environment record; a parameter of the same name shadows a capture.
-    var envRecordType: String = "{ ptr"
+    // Captured locals bind to their enclosing storage (by reference) or to
+    // their slot in the owned record; a parameter of the same name shadows
+    // a capture.
+    var envRecordType: String = "{ ptr, ptr"
     var envField = 0
     while envField < captureNames.length() {
-        envRecordType = envRecordType + ", ptr"
+        envRecordType = envRecordType + ", " + captureLlvmTypes[envField]
         envField = envField + 1
     }
     envRecordType = envRecordType + " }"
@@ -219,11 +316,14 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         }
         if not shadowed {
             let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
-            let envFieldIndex = envField + 1
+            let envFieldIndex = envField + 2
             entryOutput.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
                 ", ptr %__seen_env, i32 0, i32 " + envFieldIndex.toString() + "\n")
-            let slot = getNextRegFn(getFeatureRegBoxImpl())
-            entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
+            var slot = fieldAddress
+            if not ownedEnvironment {
+                slot = getNextRegFn(getFeatureRegBoxImpl())
+                entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
+            }
             let captureCount = storeActiveVariableBindingImpl(nestedState.varNames,
                 nestedState.varRegs, nestedState.varTypes,
                 getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
@@ -315,15 +415,23 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     if captureNames.length() == 0 {
         return "@" + quoteIdentIfNeededImpl(closureName)
     }
+    if ownedEnvironment {
+        return generateOwnedClosureEnvironment(output, closureName, envRecordType,
+            captureNames, captureSlots, captureTypes, captureLlvmTypes, varNames)
+    }
     // The environment lives in the enclosing frame, beside the captured
-    // locals it points to.
+    // locals it points to. It owns nothing, so it has no drop function.
     let record = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + record + " = alloca " + envRecordType + ", align 8\n")
     output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
+    let dropAddress = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + dropAddress + " = getelementptr inbounds " + envRecordType +
+        ", ptr " + record + ", i32 0, i32 1\n")
+    output.append("  store ptr null, ptr " + dropAddress + "\n")
     var recordField = 0
     while recordField < captureNames.length() {
         let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
-        let recordFieldIndex = recordField + 1
+        let recordFieldIndex = recordField + 2
         output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
             ", ptr " + record + ", i32 0, i32 " + recordFieldIndex.toString() + "\n")
         output.append("  store ptr " + captureSlots[recordField] + ", ptr " + fieldAddress + "\n")
@@ -334,6 +442,66 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     let taggedWord = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
     let closureValue = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
+    return closureValue
+}
+
+// Build an owned environment on the heap in the enclosing function, move or
+// copy each capture into it, and return the tagged record.
+fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
+    envRecordType: String, captureNames: Array<String>, captureSlots: Array<String>,
+    captureTypes: Array<String>, captureLlvmTypes: Array<String>,
+    varNames: Array<String>) r: String {
+    let captureModes = Array<Int>()
+    var modeIndex = 0
+    while modeIndex < captureNames.length() {
+        let mode = closureOwnedCaptureMode(captureNames[modeIndex], captureTypes[modeIndex], varNames)
+        if mode == 1 { dropStringEnsureHelpersState() }
+        if mode == 2 { dropEnsureGlueState(captureTypes[modeIndex]) }
+        captureModes.push(mode)
+        modeIndex = modeIndex + 1
+    }
+    let dropName = closureName + ".env_drop"
+    appendFeatureGeneratedDefinitionImpl(closureEnvironmentDropDefinition(dropName,
+        envRecordType, captureNames, captureTypes, captureLlvmTypes, captureModes))
+    let regBox = getFeatureRegBoxImpl()
+    let sizeEnd = getNextRegFn(regBox)
+    output.append("  " + sizeEnd + " = getelementptr " + envRecordType + ", ptr null, i32 1\n")
+    let size = getNextRegFn(regBox)
+    output.append("  " + size + " = ptrtoint ptr " + sizeEnd + " to i64\n")
+    let record = getNextRegFn(regBox)
+    output.append("  " + record + " = call ptr @seen_checked_malloc(i64 " + size + ")\n")
+    output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
+    let dropAddress = getNextRegFn(regBox)
+    output.append("  " + dropAddress + " = getelementptr inbounds " + envRecordType +
+        ", ptr " + record + ", i32 0, i32 1\n")
+    output.append("  store ptr @" + quoteIdentIfNeededImpl(dropName) + ", ptr " + dropAddress + "\n")
+    var field = 0
+    while field < captureNames.length() {
+        let llvmType = captureLlvmTypes[field]
+        var value = getNextRegFn(regBox)
+        output.append("  " + value + " = load " + llvmType + ", ptr " + captureSlots[field] + "\n")
+        if captureModes[field] == 1 {
+            // The record keeps its own count (a view becomes an owned copy).
+            value = emitDropStringTake(output, regBox, value)
+        }
+        let fieldAddress = getNextRegFn(regBox)
+        let fieldIndex = field + 2
+        output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+            ", ptr " + record + ", i32 0, i32 " + fieldIndex.toString() + "\n")
+        output.append("  store " + llvmType + " " + value + ", ptr " + fieldAddress + "\n")
+        if captureModes[field] == 2 {
+            // O2: capture by an escaping closure moves the owner.
+            dropMoveOutOfExprState(output, dropVariableExprNamed(captureNames[field]), varNames)
+        }
+        field = field + 1
+    }
+    captureModes.free()
+    let recordWord = getNextRegFn(regBox)
+    output.append("  " + recordWord + " = ptrtoint ptr " + record + " to i64\n")
+    let taggedWord = getNextRegFn(regBox)
+    output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
+    let closureValue = getNextRegFn(regBox)
     output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
     return closureValue
 }

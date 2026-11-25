@@ -372,10 +372,24 @@ fun dropPhysicalType(typeName: String) r: String {
     return g_dropStructNames[row] + trimmed.substring(base.length(), trimmed.length())
 }
 
+// Every function type shares one drop identity: a function value is a
+// plain code pointer or a tagged closure environment record (FEL-3165).
+fun dropFunctionValueIdentity() r: String { return "__seen_fn_value" }
+
+fun dropFunctionValueType(typeName: String) r: Bool {
+    if typeName == dropFunctionValueIdentity() { return true }
+    if typeName.length() > 4096 { return false }
+    if not typeName.startsWith("(") and not typeName.startsWith("fn(") { return false }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "function" and not reference.nullable
+}
+
 // Raw nullable identity stays distinct from the declared Source Option class.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
     if dropRawNullableLinkType(trimmed) { return trimmed }
+    if dropFunctionValueType(trimmed) { return dropFunctionValueIdentity() }
     if trimmed.endsWith("?") {
         let reference = parseTypeRef(trimmed, 0, 0, "")
         defer { reference.free() }
@@ -776,6 +790,8 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
 fun dropTypeKind(typeName: String) r: Int {
     if not dropGlueActive() { return 0 }
     if dropRawNullableLinkType(typeName) { return 0 }
+    // A function value owns the environment of an escaping closure.
+    if dropFunctionValueType(dropTrim(typeName)) { return 12 }
     if dropNativeStringBuilderType(typeName) { return 11 }
     if semanticFuturePayload(dropCanonicalType(typeName)) != "" { return 10 }
     // Public spelling is intrinsic only after nominal resolution: a user
@@ -806,7 +822,7 @@ fun dropTypeKind(typeName: String) r: Int {
 // LLVM type of an owner slot of the given kind.
 fun dropSlotLlvmType(kind: Int, typeName: String) r: String {
     if kind == 9 { return "%" + dropPhysicalType(typeName) }
-    if kind == 2 or kind == 10 { return "ptr" }
+    if kind == 2 or kind == 10 or kind == 12 { return "ptr" }
     return "i64"
 }
 
@@ -1634,7 +1650,7 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
 fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
     if kind == 0 { return false }
     if kind == 9 { return layoutType.startsWith("%") }
-    if kind == 2 or kind == 10 or kind == 11 { return layoutType == "ptr" or layoutType == "i64" }
+    if kind == 2 or kind == 10 or kind == 11 or kind == 12 { return layoutType == "ptr" or layoutType == "i64" }
     return layoutType == "i64"
 }
 
@@ -3236,6 +3252,26 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
                 output.append("  call void @seen_sb_free(ptr %builder)\n")
                 output.append("  ret void\n}\n\n")
             }
+            if kind == 12 {
+                // A function value: a plain code pointer owns nothing; an
+                // environment record (bit 0 set) whose second word is a drop
+                // function is an owned escaping closure (ir_closure_driver).
+                // A frame-backed record has no drop function.
+                dropGlueMarkEmitted(current)
+                output.append("define linkonce_odr " + dropGlueDefinitionMarker(current) +
+                    " nounwind {\nentry:\n")
+                output.append("  %tag = and i64 %h, 1\n")
+                output.append("  %closure = icmp ne i64 %tag, 0\n")
+                output.append("  br i1 %closure, label %record, label %done\nrecord:\n")
+                output.append("  %base = and i64 %h, -2\n")
+                output.append("  %env = inttoptr i64 %base to ptr\n")
+                output.append("  %dropslot = getelementptr inbounds ptr, ptr %env, i64 1\n")
+                output.append("  %dropfn = load ptr, ptr %dropslot\n")
+                output.append("  %owned = icmp ne ptr %dropfn, null\n")
+                output.append("  br i1 %owned, label %release, label %done\nrelease:\n")
+                output.append("  call void %dropfn(ptr %env)\n")
+                output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+            }
             if kind == 10 {
                 // A Future owns one execution, including its unread promise.
                 // It is not a freely aliased regional graph node.
@@ -3290,7 +3326,7 @@ fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String,
             " zeroinitializer, ptr " + slotReg + " ; moved\n")
         return
     }
-    if kind == 2 or kind == 10 {
+    if kind == 2 or kind == 10 or kind == 12 {
         output.append("  store ptr null, ptr " + slotReg + " ; moved\n")
         return
     }
@@ -3327,7 +3363,7 @@ fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
         output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
         return
     }
-    if kind == 2 or kind == 10 {
+    if kind == 2 or kind == 10 or kind == 12 {
         let handleReg = getNextRegFn(regBox)
         output.append("  " + handleReg + " = ptrtoint ptr " + valueReg +
             " to i64\n")
