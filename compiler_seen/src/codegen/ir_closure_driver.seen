@@ -321,10 +321,10 @@ fun generateClosureState(ctx: CodegenLoweringContext,
                 getFeatureRegBoxImpl(), isDataTypeImpl(parameterType) == 1,
                 mapStorageTypeForParameterState(parameterType), "__cp" + paramIdx.toString())
         }
+        let cpBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
         let cpCount = storeActiveVariableBindingImpl(nestedState.varNames,
             nestedState.varRegs, nestedState.varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
-            cpName, cpLocal, parameterType)
+            cpBoundedCount, cpName, cpLocal, parameterType)
         setActiveVarCountWithGlobalStateImpl(cpCount)
         nestedState.activeVarCount = cpCount
         paramIdx = paramIdx + 1
@@ -358,10 +358,10 @@ fun generateClosureState(ctx: CodegenLoweringContext,
                 slot = getNextRegFn(getFeatureRegBoxImpl())
                 entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
             }
+            let captureBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
             let captureCount = storeActiveVariableBindingImpl(nestedState.varNames,
                 nestedState.varRegs, nestedState.varTypes,
-                getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
-                captureNames[envField], slot, captureTypes[envField])
+                captureBoundedCount, captureNames[envField], slot, captureTypes[envField])
             setActiveVarCountWithGlobalStateImpl(captureCount)
             nestedState.activeVarCount = captureCount
         }
@@ -428,7 +428,7 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
     let definition = entryOutput.toString()
 
-    restoreLoweringNestedScratch(ctx, clSavedState)
+    unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     var restoreBindingIdx = 0
     while restoreBindingIdx < savedBindingNames.length() {
         if restoreBindingIdx < varNames.length() {
@@ -499,28 +499,27 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
     let dropName = closureName + ".env_drop"
     appendFeatureGeneratedDefinitionImpl(closureEnvironmentDropDefinition(dropName,
         envRecordType, captureNames, captureTypes, captureLlvmTypes, captureModes))
-    let regBox = getFeatureRegBoxImpl()
-    let sizeEnd = getNextRegFn(regBox)
+    let sizeEnd = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + sizeEnd + " = getelementptr " + envRecordType + ", ptr null, i32 1\n")
-    let size = getNextRegFn(regBox)
+    let size = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + size + " = ptrtoint ptr " + sizeEnd + " to i64\n")
-    let record = getNextRegFn(regBox)
+    let record = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + record + " = call ptr @seen_checked_malloc(i64 " + size + ")\n")
     output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
-    let dropAddress = getNextRegFn(regBox)
+    let dropAddress = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + dropAddress + " = getelementptr inbounds " + envRecordType +
         ", ptr " + record + ", i32 0, i32 1\n")
     output.append("  store ptr @" + quoteIdentIfNeededImpl(dropName) + ", ptr " + dropAddress + "\n")
     var field = 0
     while field < captureNames.length() {
         let llvmType = captureLlvmTypes[field]
-        var value = getNextRegFn(regBox)
+        var value = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + value + " = load " + llvmType + ", ptr " + captureSlots[field] + "\n")
         if captureModes[field] == 1 {
             // The record keeps its own count (a view becomes an owned copy).
-            value = emitDropStringTake(output, regBox, value)
+            value = emitDropStringTake(output, getFeatureRegBoxImpl(), value)
         }
-        let fieldAddress = getNextRegFn(regBox)
+        let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
         let fieldIndex = field + 2
         output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
             ", ptr " + record + ", i32 0, i32 " + fieldIndex.toString() + "\n")
@@ -529,7 +528,7 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
             // The record keeps its own count of the shared Value object.
             var handle = value
             if llvmType == "ptr" {
-                handle = getNextRegFn(regBox)
+                handle = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + handle + " = ptrtoint ptr " + value + " to i64\n")
             }
             let _ = dropEmitValueReferenceState(output, captureTypes[field], handle, true, false)
@@ -545,11 +544,11 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
         field = field + 1
     }
     captureModes.free()
-    let recordWord = getNextRegFn(regBox)
+    let recordWord = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + recordWord + " = ptrtoint ptr " + record + " to i64\n")
-    let taggedWord = getNextRegFn(regBox)
+    let taggedWord = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
-    let closureValue = getNextRegFn(regBox)
+    let closureValue = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
     return closureValue
 }
@@ -585,7 +584,7 @@ fun generateUiCallbackState(ctx: CodegenLoweringContext,
     dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
     let definition = entryOutput.toString()
 
-    restoreLoweringNestedScratch(ctx, clSavedState)
+    unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
 
     let clResultReg = getNextRegFn(getFeatureRegBoxImpl())
