@@ -1,0 +1,33 @@
+// EXPECT-OUTPUT: total=3 items=0 runs=2
+// A binding of a global may sit next to calls that assign the global when
+// the call runs before the binding, or after the binding's last use; a call
+// that only reads the global may run while the binding is live.
+class State {
+    var count: Int
+    var items: Array<Int>
+}
+var g_state: State = State{ count: 0, items: Array<Int>() }
+var g_runs: Int = 0
+fun gen(s: State, n: Int) r: Int { s.items.push(n); return s.count }
+fun reset() r: Void {
+    g_runs = g_runs + 1
+    g_state = State{ count: 1, items: Array<Int>() }
+}
+fun readCount() r: Int { return g_state.count }
+fun callFirst() r: Int {
+    reset()
+    let st = g_state
+    return gen(st, 1)
+}
+fun lastUseFirst() r: Int {
+    let st = g_state
+    let seen = st.count + readCount()
+    reset()
+    return seen
+}
+fun main() r: Int {
+    let first = callFirst()
+    let second = lastUseFirst()
+    println("total={first + second} items={g_state.items.length()} runs={g_runs}")
+    return 0
+}

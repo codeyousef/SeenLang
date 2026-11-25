@@ -8423,6 +8423,15 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
             bcFlagSet(bc.bFlags[binding], bcFlagClosureCapture()) {
             sourceKind = 2
         }
+        // Naming a mutable global binds a borrow of it, as the ownership
+        // checker decides (the global keeps owning the value). The binding
+        // must hold a loan of the global for its live range: a call that
+        // may assign the global frees the value it still refers to.
+        if binding < 0 and place.startsWith("@") and
+            bcGlobalIsTracked(bc, bcRootOf(place).substring(1,
+                bcRootOf(place).length())) {
+            sourceKind = 2
+        }
         let tableKind = bindingKindForInitializer(shape, false, sourceKind,
             false)
         if tableKind == 2 or tableKind == 3 { return 2 }
