@@ -7991,13 +7991,26 @@ fun registerLexicalSemanticAggregateDomains(inputFile: String,
     let entryRoot = getSourceDir(entryManifest)
     let entryModules = extractTomlProjectModules(entryContent)
     let entryBuild = extractTomlBuildEntry(entryContent)
+    // inputBelongsToProject resolves every listed module for each module it
+    // is asked about: 605 x 588 path joins on HeartOn, none of them freed,
+    // and this runs once per registry (FEL-3112). Resolve the members once.
+    let entryMembers = Array<String>()
+    if entryBuild != "" {
+        entryMembers.push(resolveProjectPath(entryRoot, entryBuild))
+    }
+    var entryModuleIndex = 0
+    while entryModuleIndex < entryModules.length() {
+        entryMembers.push(resolveProjectPath(entryRoot,
+            entryModules[entryModuleIndex]))
+        entryModuleIndex = entryModuleIndex + 1
+    }
     var unmigratedModuleCount = 0
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
         let modulePath = modulePaths[moduleIndex]
         var ownerManifest = findNearestSeenTomlForInput(modulePath)
-        if entryManifest != "" and inputBelongsToProject(entryRoot,
-            modulePath, entryModules, entryBuild) {
+        if entryManifest != "" and
+            modulePathIndex(entryMembers, modulePath) >= 0 {
 
             ownerManifest = entryManifest
         }
