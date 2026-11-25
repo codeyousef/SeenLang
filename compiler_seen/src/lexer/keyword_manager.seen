@@ -331,17 +331,63 @@ class KeywordManager {
         addBuiltinKeyword("not", "KeywordNot")
     }
 
+    ///
+    Where the value starts when `entry` is `tag + text + "="`-prefixed, or -1.
+    The lexer asks this for every identifier in every parse; comparing bytes
+    in place keeps those lookups from building a prefix string each time,
+    which the compiler never frees (FEL-3112).
+    ///
+    fun sourceEntryValueStart(entry: String, tag: String, text: String) r: Int {
+        let tagLength = tag.length()
+        let textLength = text.length()
+        if entry.length() < tagLength + textLength + 1 {
+            return -1
+        }
+        var i = 0
+        while i < tagLength {
+            if entry.byteAt(i) != tag.byteAt(i) {
+                return -1
+            }
+            i = i + 1
+        }
+        var j = 0
+        while j < textLength {
+            if entry.byteAt(tagLength + j) != text.byteAt(j) {
+                return -1
+            }
+            j = j + 1
+        }
+        if entry.byteAt(tagLength + textLength) != '=' {
+            return -1
+        }
+        return tagLength + textLength + 1
+    }
+
     fun findKeywordSourceEntry(text: String) r: String {
-        let prefix = "KW:" + text + "="
         var idx = 0
         while idx < this.sources.length() {
             let entry = this.sources[idx]
-            if entry.startsWith(prefix) {
-                return entry.substring(prefix.length(), entry.length())
+            let valueStart = sourceEntryValueStart(entry, "KW:", text)
+            if valueStart >= 0 {
+                return entry.substring(valueStart, entry.length())
             }
             idx = idx + 1
         }
         return ""
+    }
+
+    // findKeywordSourceEntry(text) != "", without copying the value.
+    fun hasKeywordSourceEntry(text: String) r: Bool {
+        var idx = 0
+        while idx < this.sources.length() {
+            let entry = this.sources[idx]
+            let valueStart = sourceEntryValueStart(entry, "KW:", text)
+            if valueStart >= 0 {
+                return valueStart < entry.length()
+            }
+            idx = idx + 1
+        }
+        return false
     }
 
     ///
@@ -654,12 +700,12 @@ class KeywordManager {
         Search sources array for "ALIAS:name=value" entries.
         Keep this path array-backed for bootstrap compiler compatibility.
         ///
-        let prefix = "ALIAS:" + name + "="
         var idx = 0
         while idx < this.sources.length() {
             var entry = this.sources[idx]
-            if entry.startsWith(prefix) {
-                return entry.substring(prefix.length(), entry.length())
+            let valueStart = sourceEntryValueStart(entry, "ALIAS:", name)
+            if valueStart >= 0 {
+                return entry.substring(valueStart, entry.length())
             }
             idx = idx + 1
         }
@@ -667,7 +713,7 @@ class KeywordManager {
     }
 
     fun isKeyword(text: String) r: Bool {
-        return findKeywordSourceEntry(text) != ""
+        return hasKeywordSourceEntry(text)
     }
 
     fun getKeywordType(text: String) r: SeenTokenType? {

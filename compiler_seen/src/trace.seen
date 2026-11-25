@@ -60,16 +60,42 @@ fun trace(msg: String) r: Void {
 }
 
 // Check if tracing is enabled
+// The lexer asks these for every identifier, string and number in every
+// parse. Each has() copies its name for getenv and the compiler never
+// frees the copy, so answer from the first lookup (FEL-3112). The compiler
+// never changes these variables while it runs.
+var g_traceLexerState: Int = -1
+var g_traceLexerVerboseState: Int = -1
+var g_traceParserState: Int = -1
+
 fun isLexerTracingEnabled() r: Bool {
-    return has("SEEN_TRACE_ALL") or has("SEEN_TRACE_LEXER")
+    if g_traceLexerState < 0 {
+        g_traceLexerState = 0
+        if has("SEEN_TRACE_ALL") or has("SEEN_TRACE_LEXER") {
+            g_traceLexerState = 1
+        }
+    }
+    return g_traceLexerState == 1
 }
 
 fun isLexerTraceVerboseEnabled() r: Bool {
-    return (has("SEEN_TRACE_ALL") or has("SEEN_TRACE_LEXER")) and has("SEEN_TRACE_VERBOSE")
+    if g_traceLexerVerboseState < 0 {
+        g_traceLexerVerboseState = 0
+        if isLexerTracingEnabled() and has("SEEN_TRACE_VERBOSE") {
+            g_traceLexerVerboseState = 1
+        }
+    }
+    return g_traceLexerVerboseState == 1
 }
 
 fun isParserTracingEnabled() r: Bool {
-    return has("SEEN_TRACE_ALL") or has("SEEN_TRACE_PARSER")
+    if g_traceParserState < 0 {
+        g_traceParserState = 0
+        if has("SEEN_TRACE_ALL") or has("SEEN_TRACE_PARSER") {
+            g_traceParserState = 1
+        }
+    }
+    return g_traceParserState == 1
 }
 
 fun isCodegenTracingEnabled() r: Bool {

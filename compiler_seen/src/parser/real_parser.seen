@@ -1082,6 +1082,49 @@ fun rewriteEffectTokens(rawTokens: Array<Token>) r: Array<Token> {
     return rewritten
 }
 
+// Token-type spellings the parser compares against on every checkToken.
+// An enum's toString() builds a new string each time, and the compiler
+// frees none, so checkToken alone left several strings per call in every
+// parse (FEL-3112). Build these constant spellings once.
+var g_parserIdentifierTypeStr: String = ""
+var g_parserContextualIdentifierTypeStrs: Array<String> = Array<String>()
+
+fun parserIdentifierTypeStr() r: String {
+    if g_parserIdentifierTypeStr == "" {
+        g_parserIdentifierTypeStr = SeenTokenType.Identifier.toString()
+    }
+    return g_parserIdentifierTypeStr
+}
+
+// In the order isContextualIdentifierTokenType tested them.
+fun parserContextualIdentifierTypeStrs() r: Array<String> {
+    if g_parserContextualIdentifierTypeStrs.length() == 0 {
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordData.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordType.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordModule.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordOperator.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordInline.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordGpu.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordRegion.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordBorrow.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordMove.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordRef.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordOwn.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordStruct.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordTrait.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordUnion.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordDistinct.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordImpl.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordExtension.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordSealed.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordStatic.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordOverride.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordPub.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordComptime.toString())
+    }
+    return g_parserContextualIdentifierTypeStrs
+}
+
 ///
 `fun Type.m()` and `fun Type<A>.m()` declare the free function `Type_m`.
 When its body uses `this` and it declares no typed receiver, give it the
@@ -1372,28 +1415,12 @@ class RealParser {
     where an identifier is expected.
     ///
     fun isContextualIdentifierTokenType(tokenTypeStr: String) r: Bool {
-        if tokenTypeStr == SeenTokenType.KeywordData.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordType.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordModule.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordOperator.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordInline.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordGpu.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordRegion.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordBorrow.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordMove.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordRef.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordOwn.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordStruct.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordTrait.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordUnion.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordDistinct.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordImpl.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordExtension.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordSealed.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordStatic.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordOverride.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordPub.toString() { return true }
-        if tokenTypeStr == SeenTokenType.KeywordComptime.toString() { return true }
+        let contextual = parserContextualIdentifierTypeStrs()
+        var i = 0
+        while i < contextual.length() {
+            if tokenTypeStr == contextual[i] { return true }
+            i = i + 1
+        }
         return false
     }
 
@@ -1835,7 +1862,7 @@ class RealParser {
         }
         let tokTypeStr = peekTokenTypeStr()
         let expectedStr = tokenType.toString()
-        if expectedStr == SeenTokenType.Identifier.toString() {
+        if expectedStr == parserIdentifierTypeStr() {
             if tokTypeStr == expectedStr {
                 return true
             }
