@@ -28,21 +28,21 @@ fun ptxEntryParameters(text: GpuPtxText, borrow source: GpuIrFunction, fault: Bo
     if fault { if index > 0 { text.literal(",\n") }; text.literal(".param .u64 $seen_fault") }
 }
 fun ptxLoadEntryResource(function: GpuPtxFunction, typeCode: Int, index: Int) r: Int {
-    let text = function.initializers; var address = 0; var length = 0; var uniform = 0
+    var address = 0; var length = 0; var uniform = 0
     if gpuTypeResource(typeCode) == 4 {
         let lanes = gpuTypeLanes(typeCode); uniform = function.allocate(0, lanes); var lane = 0
         while lane < lanes {
-            text.literal("ld.param.u32 "); text.reg("r", uniform + lane); text.literal(", [")
-            ptxParameterName(text, index, "_value"); text.literal("+"); text.number(lane * 4); text.literal("];\n"); lane = lane + 1
+            function.initializers.literal("ld.param.u32 "); function.initializers.reg("r", uniform + lane); function.initializers.literal(", [")
+            ptxParameterName(function.initializers, index, "_value"); function.initializers.literal("+"); function.initializers.number(lane * 4); function.initializers.literal("];\n"); lane = lane + 1
         }
         if gpuTypeValue(typeCode) == 1 {
             let predicate = function.allocate(2, 1); let zero = function.word(0); let one = function.word(1)
-            text.predicate("setp.ne.u32", predicate, uniform, zero); text.select(uniform, one, zero, predicate)
+            function.initializers.predicate("setp.ne.u32", predicate, uniform, zero); function.initializers.select(uniform, one, zero, predicate)
         }
     } else {
         address = function.allocate(1, 1); length = function.allocate(0, 1)
-        text.literal("ld.param.u64 "); text.reg("a", address); text.literal(", ["); ptxParameterName(text, index, "_address"); text.literal("];\n")
-        text.literal("ld.param.u32 "); text.reg("r", length); text.literal(", ["); ptxParameterName(text, index, "_length"); text.literal("];\n")
+        function.initializers.literal("ld.param.u64 "); function.initializers.reg("a", address); function.initializers.literal(", ["); ptxParameterName(function.initializers, index, "_address"); function.initializers.literal("];\n")
+        function.initializers.literal("ld.param.u32 "); function.initializers.reg("r", length); function.initializers.literal(", ["); ptxParameterName(function.initializers, index, "_length"); function.initializers.literal("];\n")
     }
     return function.addResource(GpuPtxResource{typeCode: typeCode, address: address, length: length, uniformBase: uniform, shared: false})
 }

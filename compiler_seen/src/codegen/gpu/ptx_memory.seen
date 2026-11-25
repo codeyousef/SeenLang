@@ -10,8 +10,13 @@ fun ptxResourceIndex(function: GpuPtxFunction, frame: GpuEmissionFrame, operand:
     if index < 0 or index >= function.resources.length() { function.error("E_GPU_PTX_LAYOUT", "PTX resource identity is unavailable"); return -1 }; return index
 }
 fun ptxInvalidMemoryIndex(function: GpuPtxFunction, resource: GpuPtxResource, index: Int, indexType: Int) r: Int {
+    return ptxInvalidMemoryIndexWithin(function, resource.length, index, indexType)
+}
+// The resource scalars are passed by value so callers need not keep a
+// borrow of function.resources while the function emits code.
+fun ptxInvalidMemoryIndexWithin(function: GpuPtxFunction, resourceLength: Int, index: Int, indexType: Int) r: Int {
     let predicate = function.allocate(2, 1)
-    function.body.predicate("setp.ge.u32", predicate, index, resource.length)
+    function.body.predicate("setp.ge.u32", predicate, index, resourceLength)
     if indexType == 2 {
         let negative = function.allocate(2, 1); function.body.predicate("setp.lt.s32", negative, index, function.word(0))
         function.body.logical("or.pred", predicate, predicate, negative)
@@ -19,28 +24,33 @@ fun ptxInvalidMemoryIndex(function: GpuPtxFunction, resource: GpuPtxResource, in
     return predicate
 }
 fun ptxMemoryAddress(function: GpuPtxFunction, resource: GpuPtxResource, index: Int) r: Int {
+    return ptxMemoryAddressWithin(function, resource.typeCode, resource.address, index)
+}
+fun ptxMemoryAddressWithin(function: GpuPtxFunction, resourceType: Int, resourceAddress: Int, index: Int) r: Int {
     let offset = function.allocate(1, 1); let address = function.allocate(1, 1)
     function.body.literal("mul.wide.u32 "); function.body.reg("a", offset); function.body.literal(", ")
-    function.body.reg("r", index); function.body.literal(", "); function.body.number(gpuIrElementStride(resource.typeCode)); function.body.literal(";\n")
+    function.body.reg("r", index); function.body.literal(", "); function.body.number(gpuIrElementStride(resourceType)); function.body.literal(";\n")
     function.body.literal("add.u64 "); function.body.reg("a", address); function.body.literal(", ")
-    function.body.reg("a", resource.address); function.body.literal(", "); function.body.reg("a", offset); function.body.literal(";\n"); return address
+    function.body.reg("a", resourceAddress); function.body.literal(", "); function.body.reg("a", offset); function.body.literal(";\n"); return address
 }
 fun ptxCheckedMemory(function: GpuPtxFunction, resourceIndex: Int, index: Int, indexType: Int, value: Int, store: Bool) r: Int {
     if resourceIndex < 0 or resourceIndex >= function.resources.length() {
         function.error("E_GPU_PTX_LAYOUT", "PTX access lacks a resource binding"); return 0
     }
-    let resource = function.resources[resourceIndex]; let lanes = gpuTypeLanes(resource.typeCode); var result = value
+    let resourceType = function.resources[resourceIndex].typeCode; let resourceLength = function.resources[resourceIndex].length
+    let resourceAddress = function.resources[resourceIndex].address; let resourceShared = function.resources[resourceIndex].shared
+    let lanes = gpuTypeLanes(resourceType); var result = value
     if not store {
         result = function.allocate(0, lanes); var lane = 0
         while lane < lanes { function.body.unary("mov.b32", result + lane, function.word(0)); lane = lane + 1 }
     }
     let bad = function.allocate(3, 1); let merge = function.allocate(3, 1)
-    let predicate = ptxInvalidMemoryIndex(function, resource, index, indexType)
-    function.body.conditional(predicate, bad); let address = ptxMemoryAddress(function, resource, index); var lane = 0
+    let predicate = ptxInvalidMemoryIndexWithin(function, resourceLength, index, indexType)
+    function.body.conditional(predicate, bad); let address = ptxMemoryAddressWithin(function, resourceType, resourceAddress, index); var lane = 0
     while lane < lanes {
-        if store { if resource.shared { function.body.literal("st.shared.u32 [") } else { function.body.literal("st.global.u32 [") } }
+        if store { if resourceShared { function.body.literal("st.shared.u32 [") } else { function.body.literal("st.global.u32 [") } }
         else {
-            if resource.shared { function.body.literal("ld.shared.u32 ") } else { function.body.literal("ld.global.u32 ") }
+            if resourceShared { function.body.literal("ld.shared.u32 ") } else { function.body.literal("ld.global.u32 ") }
             function.body.reg("r", result + lane); function.body.literal(", [")
         }
         function.body.reg("a", address); function.body.literal("+"); function.body.number(lane * 4); function.body.literal("]")
@@ -67,7 +77,7 @@ fun ptxSharedResource(function: GpuPtxFunction, typeCode: Int, count: Int) r: In
     let predicate = function.allocate(2, 1); let step = function.word(function.workgroupX * function.workgroupY * function.workgroupZ)
     function.body.unary("mov.b32", cursor, ptxBuiltin(function, 5)); function.body.defineLabel(header)
     function.body.predicate("setp.ge.u32", predicate, cursor, length); function.body.conditional(predicate, merge)
-    let element = ptxMemoryAddress(function, resource, cursor); var lane = 0
+    let element = ptxMemoryAddressWithin(function, typeCode, address, cursor); var lane = 0
     while lane < gpuTypeLanes(typeCode) {
         function.body.literal("st.shared.u32 ["); function.body.reg("a", element); function.body.literal("+")
         function.body.number(lane * 4); function.body.literal("], 0;\n"); lane = lane + 1
