@@ -156,7 +156,9 @@ fun testDiscoveryCandidateMatchesPath(candidate: TestDiscoveryCandidate)
             testDiscoveryExpectedPlatform(candidate.path)
 }
 
-fun discoverTestsChecked(candidates: Array<TestDiscoveryCandidate>,
+// The checks of discoverTestsChecked without building the manifest: a
+// failure outcome, or a success outcome with no values.
+fun discoverTestsPrecheck(candidates: Array<TestDiscoveryCandidate>,
     context: OperationContext) r: TestDiscoveryOutcome {
 
     if context.cancellation or context.monotonicDeadline < 0 {
@@ -199,6 +201,17 @@ fun discoverTestsChecked(candidates: Array<TestDiscoveryCandidate>,
         previous = candidate.path
         index = index + 1
     }
+    return TestDiscoveryOutcome{
+        success: true, values: Array<TestDiscoveryManifest>(),
+        errors: Array<SeenError>()
+    }
+}
+
+fun discoverTestsChecked(candidates: Array<TestDiscoveryCandidate>,
+    context: OperationContext) r: TestDiscoveryOutcome {
+
+    let precheck = discoverTestsPrecheck(candidates, context)
+    if not precheck.success { return precheck }
     return testDiscoverySuccess(TestDiscoveryManifest{
         schema: TEST_DISCOVERY_SCHEMA, tests: candidates
     })

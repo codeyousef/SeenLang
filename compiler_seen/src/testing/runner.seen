@@ -5,7 +5,8 @@ import core.result.{Result, Ok, Err}
 import collections.vec.{Vec}
 import core.error.{AsciiString, SeenError, RetryClass, RedactionClass}
 import core.operation_context.{OperationContext}
-import testing.categories.{testPlatformCategoryName}
+import testing.categories.{testPlatformCategoryName, TestPrimaryCategory,
+    TestPlatformCategory}
 import testing.discovery.{TestDiscoveryCandidate, TestDiscoveryManifest}
 
 let TEST_RUN_SCHEMA: String = "seen-test-run-v1"
@@ -211,7 +212,12 @@ fun buildTestRunPlanChecked(manifest: TestDiscoveryManifest,
         }
         if selected { selectedCount = selectedCount + 1 }
         entries.push(TestRunPlanEntry{
-            test: test, selected: selected, skipReason: reason
+            test: TestDiscoveryCandidate{
+                path: test.path, category: test.category,
+                ignored: test.ignored, slow: test.slow,
+                platform: test.platform, privileged: test.privileged
+            },
+            selected: selected, skipReason: reason
         })
         index = index + 1
     }
@@ -229,11 +235,11 @@ fun buildTestRunPlan(manifest: TestDiscoveryManifest,
     options: TestRunnerOptions, context: OperationContext)
     r: Result<TestRunPlan, SeenError> {
 
-    let checked = buildTestRunPlanChecked(manifest, options, context)
+    var checked = buildTestRunPlanChecked(manifest, options, context)
     if not checked.success {
-        return Err<TestRunPlan, SeenError>(checked.errors[0])
+        return Err<TestRunPlan, SeenError>(checked.errors.pop())
     }
-    return Ok<TestRunPlan, SeenError>(checked.values[0])
+    return Ok<TestRunPlan, SeenError>(checked.values.pop())
 }
 
 fun finalizeTestRunChecked(plan: TestRunPlan, exitCodes: Array<Int>,
@@ -291,9 +297,9 @@ fun finalizeTestRunChecked(plan: TestRunPlan, exitCodes: Array<Int>,
 fun finalizeTestRun(plan: TestRunPlan, exitCodes: Array<Int>,
     context: OperationContext) r: Result<TestRunReport, SeenError> {
 
-    let checked = finalizeTestRunChecked(plan, exitCodes, context)
+    var checked = finalizeTestRunChecked(plan, exitCodes, context)
     if not checked.success {
-        return Err<TestRunReport, SeenError>(checked.errors[0])
+        return Err<TestRunReport, SeenError>(checked.errors.pop())
     }
-    return Ok<TestRunReport, SeenError>(checked.values[0])
+    return Ok<TestRunReport, SeenError>(checked.values.pop())
 }
