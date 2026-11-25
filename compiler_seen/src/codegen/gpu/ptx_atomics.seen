@@ -3,14 +3,13 @@
 import codegen.gpu_ir_model.{GpuIrInstruction}
 import codegen.gpu_ir_ops.{GPU_IR_ATOMIC_LOAD, GPU_IR_ATOMIC_STORE, GPU_IR_ATOMIC_COMPARE}
 import codegen.gpu_emission_frame.{GpuEmissionFrame}
-import codegen.gpu.ptx_context.{GpuPtxFunction}
+import codegen.gpu.ptx_context.{GpuPtxFunction, GpuPtxResource}
 import codegen.gpu.ptx_memory.{ptxResourceIndex, ptxInvalidMemoryIndex, ptxMemoryAddress}
 import codegen.gpu.ptx_memory_plan.{ptxMemoryOrder, ptxMemoryScope, ptxMemoryFence, ptxAtomicOperation}
 import typechecker.gpu_types.{gpuTypeValue}
 
 fun ptxAtomic(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction) r: Int {
     let resourceIndex = ptxResourceIndex(function, frame, op.operands[0]); if resourceIndex < 0 { return 0 }
-    let resource = function.resources[resourceIndex]
     let scope = ptxMemoryScope(op.memoryScope); var order = ptxMemoryOrder(op.memoryOrder)
     if scope == "" or order == "" { function.error("E_GPU_PTX_MEMORY", "PTX atomic scope or order is unsupported"); return 0 }
     if op.memoryOrder == 5 {
@@ -23,8 +22,13 @@ fun ptxAtomic(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op: GpuI
         operation = ptxAtomicOperation(op.immediate)
         if operation == "" { function.error("E_GPU_PTX_MEMORY", "PTX atomic operation is unsupported"); return 0 }
         if op.immediate == 1 or op.immediate >= 6 { representation = "b32" }
-        else if (op.immediate == 4 or op.immediate == 5) and gpuTypeValue(resource.typeCode) == 2 { representation = "s32" }
+        else if (op.immediate == 4 or op.immediate == 5) and gpuTypeValue(function.resources[resourceIndex].typeCode) == 2 { representation = "s32" }
     }
+    // A detached copy of the stored resource's fields: the helpers below
+    // extend `function`, which owns `function.resources`.
+    let stored = function.resources[resourceIndex]
+    let resource = GpuPtxResource{typeCode: stored.typeCode, address: stored.address, length: stored.length,
+        uniformBase: stored.uniformBase, shared: stored.shared}
     var result = 0
     if op.opcode != GPU_IR_ATOMIC_STORE {
         result = function.allocate(0, 1); function.body.unary("mov.b32", result, function.word(0))
@@ -55,6 +59,7 @@ fun ptxAtomic(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op: GpuI
     }
     function.body.literal(";\n")
     if op.memoryOrder == 5 { ptxMemoryFence(function, op.memoryScope, true) }
+    resource.free()
     function.body.branch(merge); function.body.defineLabel(bad); function.fault(1); function.body.defineLabel(merge)
     return result
 }

@@ -11,7 +11,7 @@ fun amdSubgroupReduce(function: GpuAmdFunction, typeCode: Int, value: Int, count
     while lane < amdWavefrontSize(function.target) {
         let active = function.compare("ult", function.word(lane), count, false); component = 0
         while component < lanes {
-            let source = amdShuffleWord(function, value + component, function.word(lane))
+            let laneWord = function.word(lane); let source = amdShuffleWord(function, value + component, laneWord)
             let sum = function.allocate(1); let candidate = function.allocate(1)
             if gpuTypeScalar(typeCode) == 4 { function.floatBinary("fadd", sum, result + component, source) }
             else { function.binary("add", sum, result + component, source) }
@@ -24,7 +24,7 @@ fun amdSubgroupVote(function: GpuAmdFunction, value: Int, count: Int, all: Bool)
     let result = function.allocate(1); var initial = 0; if all { initial = 1 }; function.copy(result, function.word(initial), 1)
     var lane = 0
     while lane < amdWavefrontSize(function.target) {
-        let source = amdShuffleWord(function, value, function.word(lane)); let normalized = function.allocate(1)
+        let laneWord = function.word(lane); let source = amdShuffleWord(function, value, laneWord); let normalized = function.allocate(1)
         function.boolean(normalized, function.compare("ne", source, function.word(0), false))
         let combined = function.allocate(1); var operation = "or"; if all { operation = "and" }
         function.binary(operation, combined, result, normalized)
