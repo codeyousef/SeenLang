@@ -1025,6 +1025,12 @@ for regression in \
         bash "$M/$regression"
 done
 SEEN_BIN="$REAL_COMPILER" bash "$REPO_ROOT/scripts/validate_determinism.sh"
+# FEL-3140: two independent builders produce byte-identical native programs,
+# and the certifier rejects every tampered artifact, signature and root.
+if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+    COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
+        bash "$M/seen_program_reproducibility_runtime.sh"
+fi
 SEEN_OWNERSHIP_COMPILER="$REAL_COMPILER" COMPILER="$REAL_COMPILER" \
     bash "$M/seen_owned_resource_contract.sh"
 
