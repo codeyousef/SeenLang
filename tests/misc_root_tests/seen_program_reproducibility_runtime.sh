@@ -23,6 +23,13 @@ bash -n "$CAPPED" || fail capped-entry-syntax
     echo 'RESOURCE STOP: reproducibility evidence requires serial hard-scope settings' >&2
     exit 126
 }
+# Stage-1 acceptance exports SEEN_HARD_MEMORY_SCOPE_ACTIVE; a focused runner
+# enters through the memory guard and exports SEEN_MEMORY_GUARD_IN_SCOPE only.
+# Either way, the verifier below still reads back every kernel limit.
+if [ "${SEEN_MEMORY_GUARD_IN_SCOPE:-0}" = 1 ]; then
+    SEEN_HARD_MEMORY_SCOPE_ACTIVE=1
+    export SEEN_HARD_MEMORY_SCOPE_ACTIVE
+fi
 bash "$ROOT/scripts/run_in_hard_memory_scope.sh" --verify-only || exit 126
 python3 -m py_compile "$PRODUCER" "$ARTIFACT_CHECKER" \
     "$REPRO_CHECKER" "$CERTIFIER" || fail syntax
@@ -191,8 +198,12 @@ if python3 "$CERTIFIER" "${root_args[@]}" \
     >"$SESSION/core-004g-root.out" 2>"$SESSION/core-004g-root.err"; then
     fail core-004g-root-mutation-accepted
 fi
-grep -Fq core.004g.root_identity "$SESSION/core-004g-root.err" || \
+grep -Fq core.004g.root_identity "$SESSION/core-004g-root.err" || {
+    cat "$SESSION/core-004g-root.err" >&2
     fail core-004g-root-mutation-code
+}
+test ! -e "$SESSION/mutated-root.certified.json" || \
+    fail core-004g-root-mutation-published
 
 cancel_status=0
 python3 "$CERTIFIER" "${certifier_args[@]}" \
