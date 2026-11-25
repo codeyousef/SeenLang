@@ -239,14 +239,26 @@ fun seenFailure<T>(kind: SeenErrorKind, move operation: String,
             "err.001b.invalid", "policy errors cannot be retryable")
         return Err<T, SeenError>(failure)
     }
+    let failure: SeenError = seenFailureError(kind, operation, message,
+        nativeCode, retry, redaction)
+    return Err<T, SeenError>(failure)
+}
+
+// The caller keeps its native code: snapshot the scalar payload into the new
+// error, as typedSeenError does. Kept out of the generic seenFailure so every
+// instantiation shares one non-generic construction.
+fun seenFailureError(kind: SeenErrorKind, move operation: String,
+    move message: String, nativeCode: Option<Int64>, retry: RetryClass,
+    redaction: RedactionClass) r: SeenError {
+
     let category = seenErrorKindName(kind)
-    return Err<T, SeenError>(SeenError{
+    return SeenError{
         code: AsciiString{ value: "err.001b." + category },
         subsystem: AsciiString{ value: category },
         operation: AsciiString{ value: operation }, message: message,
-        causes: Vec<SeenError>.new(), nativeCode: nativeCode,
+        causes: Vec<SeenError>.new(), nativeCode: errorNativeCodeCopy(nativeCode),
         retry: retry, redaction: redaction
-    })
+    }
 }
 
 fun seenErrorValidity(value: SeenError, depth: Int) r: Int {
