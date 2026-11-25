@@ -597,11 +597,16 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
 }
 
 
-// Index expressions inside a place are read.
+// Index expressions inside a place are read. A base that is not a place
+// (`resolve(c).result`, `make(c)[0]`) is evaluated like any expression, so
+// a `ref` or `own` argument of a call whose result is projected still
+// raises its slot (finding B3), as bcEvalPlaceParts evaluates it.
 fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
     r: Void {
 
-    if expression.kind == "IndexAccess" {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" { return }
+    if kind == "IndexAccess" {
         if expression.operands.length() > 0 {
             cwEvalPlaceParts(w, expression.operands[0])
         }
@@ -610,12 +615,13 @@ fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
         }
         return
     }
-    if (expression.kind == "MemberAccess" or
-        expression.kind == "SafeNavigation") and
-        expression.operands.length() > 0 {
-
-        cwEvalPlaceParts(w, expression.operands[0])
+    if kind == "MemberAccess" or kind == "SafeNavigation" {
+        if expression.operands.length() > 0 {
+            cwEvalPlaceParts(w, expression.operands[0])
+        }
+        return
     }
+    cwEval(w, expression)
 }
 
 // An escaping closure captures by move: every slot value it names is
@@ -1193,7 +1199,8 @@ fun cwStore(w: ConventionWalk, target: ParserExpressionNode,
     if place != "" {
         let writeReason = cwAt(w, "writes " + bcDisplay(place))
         cwWritePlace(w, place, writeReason)
-    } else {
+    } else if not bcExpressionIsPlaceKind(target) {
+        // A place-shaped target's computed base was walked just above.
         cwEval(w, target)
     }
     let storeReason = cwAt(w, "stored in " + home)
