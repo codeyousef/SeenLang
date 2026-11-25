@@ -594,8 +594,6 @@ fun mainCompilerShellQuote(value: String) r: String {
     return quoted + "'"
 }
 
-var g_validationModulePaths: Array<String> = Array<String>()
-var g_validationFrontends: Array<FrontendResult> = Array<FrontendResult>()
 var g_manifestCompanionCacheTomlPath: String = ""
 var g_manifestCompanionCacheProjectRoot: String = ""
 var g_manifestCompanionCacheModules: Array<String> = Array<String>()
@@ -616,11 +614,6 @@ var g_deterministicHashSeed: String = ""
 var g_deterministicLang: String = ""
 var g_deterministicLcAll: String = ""
 var g_deterministicTimezone: String = ""
-
-fun clearValidationModuleCache() r: Void {
-    g_validationModulePaths = Array<String>()
-    g_validationFrontends = Array<FrontendResult>()
-}
 
 ///
 DJB2 hash of a string, returned as 8-char hex
@@ -7013,6 +7006,8 @@ fun appendManifestCompanionModulesFromToml(paths: Array<String>,
 
     moduleIdx = 0
     var matchedCompanionCandidate = false
+    // Queued after the scan, which reads the cached manifest module list.
+    let candidatePaths = Array<String>()
     while moduleIdx < projectModules.length() {
         let moduleRel = projectModules[moduleIdx]
         if moduleRel != currentRel {
@@ -7027,14 +7022,18 @@ fun appendManifestCompanionModulesFromToml(paths: Array<String>,
                 }
                 if shouldAddCandidate {
                     matchedCompanionCandidate = true
-                    let candidatePath = resolveProjectPath(projectRootReal,
-                        moduleRel)
-                    pushUniqueCompanionPath(paths, processedPaths,
-                        candidatePath)
+                    candidatePaths.push(resolveProjectPath(projectRootReal,
+                        moduleRel))
                 }
             }
         }
         moduleIdx = moduleIdx + 1
+    }
+    var candidateIdx = 0
+    while candidateIdx < candidatePaths.length() {
+        let candidatePath = candidatePaths[candidateIdx]
+        pushUniqueCompanionPath(paths, processedPaths, candidatePath)
+        candidateIdx = candidateIdx + 1
     }
     if currentModuleIndex >= 0 {
         return matchedCompanionCandidate
@@ -8817,8 +8816,7 @@ fun releaseWrittenConventionRecords(records: Array<String>) r: Void {
 
 fun clearWrittenConventionGraph() r: Void {
     if g_writtenConventionGraph == "" { return }
-    releaseWrittenConventionRecords(g_writtenConventionRecords)
-    g_writtenConventionRecords = Array<String>()
+    releaseWrittenConventionRecords(replace(g_writtenConventionRecords, Array<String>()))
     unsafe { seen_string_release_owned(g_writtenConventionGraph) }
     g_writtenConventionGraph = ""
 }
@@ -8842,7 +8840,8 @@ fun writeWrittenConventionTransfer(path: String) r: Bool {
     text.append(g_writtenConventionGraph)
     var i = 0
     while i < g_writtenConventionRecords.length() {
-        appendConventionFrame(text, g_writtenConventionRecords[i])
+        let record = g_writtenConventionRecords[i]
+        appendConventionFrame(text, record)
         i = i + 1
     }
     return text.writeToFile(path)
@@ -8880,8 +8879,8 @@ fun loadWrittenConventionTransfer(text: String, graph: String, count: Int) r: Bo
     }
     if pos != text.length() { releaseWrittenConventionRecords(records); return false }
     resetWrittenConventionGraph(graph, 0)
-    g_writtenConventionRecords.free()
-    g_writtenConventionRecords = records
+    let previous = replace(g_writtenConventionRecords, records)
+    previous.free()
     return true
 }
 
@@ -10706,8 +10705,9 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         }
         discoveredPathCount = paths.length()
         while discoverIdx < discoveredPathCount {
+            let currentPath = paths[discoverIdx]
             discoveredPathCount = discoverModuleClosureStep(paths, processedPaths,
-                inputFile, paths[discoverIdx], false, language, nativeAllocationCandidates)
+                inputFile, currentPath, false, language, nativeAllocationCandidates)
             discoverIdx += 1
         }
     }
@@ -12826,10 +12826,11 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
     return false
 }
 
-fun moduleSetHasEnumVariant(variantName: String) r: Bool {
+fun moduleSetHasEnumVariant(variantName: String,
+    validationFrontends: Array<FrontendResult>) r: Bool {
     var moduleIdx = 0
-    while moduleIdx < g_validationFrontends.length() {
-        let program = g_validationFrontends[moduleIdx].program
+    while moduleIdx < validationFrontends.length() {
+        let program = validationFrontends[moduleIdx].program
         var itemIdx = 0
         while itemIdx < program.items.length() {
             let item = program.items[itemIdx]
@@ -12848,7 +12849,8 @@ fun moduleSetHasEnumVariant(variantName: String) r: Bool {
 fun isResolvableFreeFunctionCall(modulePath: String,
     moduleProgram: ProgramNode, callName: String, argumentCount: Int,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String) r: Bool {
+    ownerClassName: String,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Bool {
 
     if callName == "" {
         return true
@@ -12867,29 +12869,29 @@ fun isResolvableFreeFunctionCall(modulePath: String,
         return true
     }
     let referencedFunc = findReferencedFunctionInModules(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         resolvedCallName)
     if referencedFunc.name != "" {
         return true
     }
     let referencedClass = findReferencedClassInModules(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         resolvedCallName)
     if referencedClass.name != "" {
         return true
     }
-    if moduleSetHasEnumVariant(resolvedCallName) {
+    if moduleSetHasEnumVariant(resolvedCallName, validationFrontends) {
         return true
     }
     if ownerClassName != "" {
         let methodRet = findReferencedClassMethodReturnTypeInModules(modulePath,
-            moduleProgram, g_validationModulePaths, g_validationFrontends,
+            moduleProgram, validationPaths, validationFrontends,
             ownerClassName, resolvedCallName)
         if methodRet != "" {
             // take(place) and the other operations are never captured by
             // a same-named method that cannot take the call's arguments.
             let ownerClass = findReferencedClassInModules(modulePath,
-                moduleProgram, g_validationModulePaths, g_validationFrontends,
+                moduleProgram, validationPaths, validationFrontends,
                 ownerClassName)
             let arity = findClassMethodArgumentCount(ownerClass,
                 resolvedCallName)
@@ -12969,18 +12971,19 @@ fun addUnresolvedFreeCallDiagnostic(result: FrontendResult,
 fun shouldDiagnoseUnimportedExtensionMethod(modulePath: String,
     moduleProgram: ProgramNode, expr: ParserExpressionNode,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String) r: Bool {
+    ownerClassName: String,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Bool {
 
     let methodName = stripCallGenericArguments(expr.callee)
     if methodName == "" { return false }
-    let discovered = findFunctionInAnyParsedModule(g_validationModulePaths,
-        g_validationFrontends, methodName)
+    let discovered = findFunctionInAnyParsedModule(validationPaths,
+        validationFrontends, methodName)
     if discovered.name == "" { return false }
     if findProgramFunction(moduleProgram, methodName).name != "" {
         return false
     }
     if findImportedFunctionInModules(modulePath, moduleProgram,
-        g_validationModulePaths, g_validationFrontends,
+        validationPaths, validationFrontends,
         methodName).name != "" {
         return false
     }
@@ -12988,7 +12991,7 @@ fun shouldDiagnoseUnimportedExtensionMethod(modulePath: String,
     var receiverType = ""
     if expr.operands.length() > 0 {
         receiverType = inferExpressionTypeNameInModules(modulePath,
-            moduleProgram, g_validationModulePaths, g_validationFrontends,
+            moduleProgram, validationPaths, validationFrontends,
             expr.operands[0], boundNames, boundTypes, ownerClassName)
     }
     if receiverType == "" and expr.literalValue != "" {
@@ -12999,7 +13002,7 @@ fun shouldDiagnoseUnimportedExtensionMethod(modulePath: String,
     // This query checks method presence, not instantiated return inference.
     let declarationReceiver = stripCallGenericArguments(receiverType)
     if findReferencedClassMethodReturnTypeInModules(modulePath, moduleProgram,
-        g_validationModulePaths, g_validationFrontends, declarationReceiver,
+        validationPaths, validationFrontends, declarationReceiver,
         methodName) != "" {
         return false
     }
@@ -13055,7 +13058,8 @@ fun addStringEqualityTypeMismatchDiagnostic(result: FrontendResult,
 }
 
 fun isKnownStructLiteralTypeInModules(modulePath: String,
-    moduleProgram: ProgramNode, typeName: String) r: Bool {
+    moduleProgram: ProgramNode, typeName: String,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Bool {
 
     let baseTypeName = stripCallGenericArguments(typeName)
     if baseTypeName == "" or baseTypeName == "Unit" {
@@ -13063,15 +13067,15 @@ fun isKnownStructLiteralTypeInModules(modulePath: String,
     }
 
     let referencedClass = findReferencedClassInModules(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         baseTypeName)
     if referencedClass.name != "" {
         return true
     }
 
     var moduleIdx = 0
-    while moduleIdx < g_validationFrontends.length() {
-        let program = g_validationFrontends[moduleIdx].program
+    while moduleIdx < validationFrontends.length() {
+        let program = validationFrontends[moduleIdx].program
         var itemIdx = 0
         while itemIdx < program.items.length() {
             let item = program.items[itemIdx]
@@ -13087,7 +13091,7 @@ fun isKnownStructLiteralTypeInModules(modulePath: String,
     }
 
     let referencedEnum = findReferencedEnumInModules(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         baseTypeName)
     return referencedEnum.name != ""
 }
@@ -13421,7 +13425,8 @@ fun addImportedFunctionArgumentTypeDiagnostic(result: FrontendResult,
 fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, expr: ParserExpressionNode,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String, funcLine: Int) r: Void {
+    ownerClassName: String, funcLine: Int,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Void {
 
     let callName = stripCallGenericArguments(expr.callee)
     if callName == "" or isKnownCompilerBuiltinCallName(callName) or
@@ -13434,11 +13439,11 @@ fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
     if findProgramFunction(moduleProgram, callName).name != "" { return }
 
     let importedFunc = findImportedFunctionInModules(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         callName)
     if importedFunc.name == "" { return }
     let importedModulePath = findImportedFunctionModulePath(modulePath,
-        moduleProgram, g_validationModulePaths, g_validationFrontends,
+        moduleProgram, validationPaths, validationFrontends,
         callName)
     if importedModulePath == "" { return }
 
@@ -13451,15 +13456,15 @@ fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
             parameter.paramType.typeName) {
 
             let actualType = inferExpressionTypeNameInModules(modulePath,
-                moduleProgram, g_validationModulePaths,
-                g_validationFrontends, expr.arguments[argumentIndex],
+                moduleProgram, validationPaths,
+                validationFrontends, expr.arguments[argumentIndex],
                 boundNames, boundTypes, ownerClassName)
             let expectedResolved = resolveCheckedCallAliasInModule(
-                importedModulePath, g_validationModulePaths,
-                g_validationFrontends, parameter.paramType.typeName)
+                importedModulePath, validationPaths,
+                validationFrontends, parameter.paramType.typeName)
             let actualResolved = resolveCheckedCallAliasAtCallSite(modulePath,
-                moduleProgram, g_validationModulePaths,
-                g_validationFrontends, actualType)
+                moduleProgram, validationPaths,
+                validationFrontends, actualType)
             var definitelyConflicts =
                 checkedCallArgumentTypesDefinitelyConflict(
                     expectedResolved, actualResolved)
@@ -13470,14 +13475,14 @@ fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
                     checkedCallTypeHasKnownConcreteLowering(actualResolved)
                 if expectedIsConcrete and not actualIsConcrete {
                     let actualClass = checkedCallClassAtCallSite(modulePath,
-                        moduleProgram, g_validationModulePaths,
-                        g_validationFrontends, actualResolved)
+                        moduleProgram, validationPaths,
+                        validationFrontends, actualResolved)
                     definitelyConflicts =
                         checkedCallCandidateIsConcreteClass(actualClass)
                 } else if not expectedIsConcrete and actualIsConcrete {
                     let expectedClass = checkedCallClassInModule(
-                        importedModulePath, g_validationModulePaths,
-                        g_validationFrontends, expectedResolved)
+                        importedModulePath, validationPaths,
+                        validationFrontends, expectedResolved)
                     definitelyConflicts =
                         checkedCallCandidateIsConcreteClass(expectedClass)
                 }
@@ -13496,7 +13501,8 @@ fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
 fun checkUnresolvedFreeCallExpression(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, expr: ParserExpressionNode,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String, funcLine: Int) r: Void {
+    ownerClassName: String, funcLine: Int,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Void {
 
     if expr.kind == "None" or expr.kind == "" {
         return
@@ -13505,11 +13511,11 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
     if expr.kind == "Call" {
         checkImportedFreeFunctionArgumentTypes(result, modulePath,
             moduleProgram, expr, boundNames, boundTypes, ownerClassName,
-            funcLine)
+            funcLine, validationPaths, validationFrontends)
         var callResolvable = isResolvableFreeFunctionCall(modulePath,
             moduleProgram, expr.callee, expr.arguments.length(),
             boundNames, boundTypes,
-            ownerClassName)
+            ownerClassName, validationPaths, validationFrontends)
         let declaredResolvable = callResolvable
         var operation = expr.callee
         if callResolvable and lookupBoundType(boundNames, boundTypes,
@@ -13517,8 +13523,8 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             // A declaration marked @ownership_operation("<operation>") is
             // the fallback body of that operation, not a user callee.
             let declared = findReferencedFunctionInModules(modulePath,
-                moduleProgram, g_validationModulePaths,
-                g_validationFrontends, stripCallGenericArguments(expr.callee))
+                moduleProgram, validationPaths,
+                validationFrontends, stripCallGenericArguments(expr.callee))
             operation = ""
             if declared.name != "" {
                 operation = functionOwnershipOperation(declared)
@@ -13549,7 +13555,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         while callArgIdx < expr.arguments.length() {
             checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
                 expr.arguments[callArgIdx], boundNames, boundTypes,
-                ownerClassName, funcLine)
+                ownerClassName, funcLine, validationPaths, validationFrontends)
             callArgIdx = callArgIdx + 1
         }
         return
@@ -13557,7 +13563,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
 
     if expr.kind == "MethodCall" {
         if shouldDiagnoseUnimportedExtensionMethod(modulePath, moduleProgram,
-            expr, boundNames, boundTypes, ownerClassName) {
+            expr, boundNames, boundTypes, ownerClassName, validationPaths, validationFrontends) {
             addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
                 expr.callee)
         }
@@ -13565,14 +13571,14 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         while methodArgIdx < expr.arguments.length() {
             checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
                 expr.arguments[methodArgIdx], boundNames, boundTypes,
-                ownerClassName, funcLine)
+                ownerClassName, funcLine, validationPaths, validationFrontends)
             methodArgIdx = methodArgIdx + 1
         }
         var methodOperandIdx = 0
         while methodOperandIdx < expr.operands.length() {
             checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
                 expr.operands[methodOperandIdx], boundNames, boundTypes,
-                ownerClassName, funcLine)
+                ownerClassName, funcLine, validationPaths, validationFrontends)
             methodOperandIdx = methodOperandIdx + 1
         }
         return
@@ -13580,7 +13586,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
 
     if expr.kind == "StructLiteral" {
         if not isKnownStructLiteralTypeInModules(modulePath, moduleProgram,
-            expr.literalType) {
+            expr.literalType, validationPaths, validationFrontends) {
             addUnresolvedStructLiteralDiagnostic(result, modulePath, funcLine,
                 expr.literalType)
         }
@@ -13590,7 +13596,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             if fieldExpr.operands.length() > 0 {
                 checkUnresolvedFreeCallExpression(result, modulePath,
                     moduleProgram, fieldExpr.operands[0], boundNames,
-                    boundTypes, ownerClassName, funcLine)
+                    boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
             }
             fieldIdx = fieldIdx + 1
         }
@@ -13602,7 +13608,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         while argIdx < expr.arguments.length() {
             checkUnresolvedFreeCallExpression(result, modulePath,
                 moduleProgram, expr.arguments[argIdx], boundNames, boundTypes,
-                ownerClassName, funcLine)
+                ownerClassName, funcLine, validationPaths, validationFrontends)
             argIdx = argIdx + 1
         }
         return
@@ -13613,7 +13619,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         while subjectIdx < expr.operands.length() {
             checkUnresolvedFreeCallExpression(result, modulePath,
                 moduleProgram, expr.operands[subjectIdx], boundNames,
-                boundTypes, ownerClassName, funcLine)
+                boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
             subjectIdx = subjectIdx + 1
         }
         var armIdx = 0
@@ -13623,7 +13629,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             while armOperandIdx < armExpr.operands.length() {
                 checkUnresolvedFreeCallExpression(result, modulePath,
                     moduleProgram, armExpr.operands[armOperandIdx],
-                    boundNames, boundTypes, ownerClassName, funcLine)
+                    boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
                 armOperandIdx = armOperandIdx + 1
             }
             armIdx = armIdx + 1
@@ -13635,10 +13641,10 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         expr.operands.length() >= 2 {
 
         let leftType = inferExpressionTypeNameInModules(modulePath,
-            moduleProgram, g_validationModulePaths, g_validationFrontends,
+            moduleProgram, validationPaths, validationFrontends,
             expr.operands[0], boundNames, boundTypes, ownerClassName)
         let rightType = inferExpressionTypeNameInModules(modulePath,
-            moduleProgram, g_validationModulePaths, g_validationFrontends,
+            moduleProgram, validationPaths, validationFrontends,
             expr.operands[1], boundNames, boundTypes, ownerClassName)
         if shouldDiagnoseStringEqualityTypeMismatch(leftType, rightType) {
             addStringEqualityTypeMismatchDiagnostic(result, modulePath,
@@ -13660,7 +13666,7 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         while operandIdx < expr.operands.length() {
             checkUnresolvedFreeCallExpression(result, modulePath,
                 moduleProgram, expr.operands[operandIdx], boundNames,
-                boundTypes, ownerClassName, funcLine)
+                boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
             operandIdx = operandIdx + 1
         }
     }
@@ -13669,13 +13675,14 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
 fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, stmt: StatementNode,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String, funcLine: Int) r: Void {
+    ownerClassName: String, funcLine: Int,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Void {
 
     if stmt.kind == "Let" or stmt.kind == "Var" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.initializer, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.initializer, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         var boundType = inferStatementBindingTypeInModules(modulePath,
-            moduleProgram, g_validationModulePaths, g_validationFrontends,
+            moduleProgram, validationPaths, validationFrontends,
             stmt, boundNames, boundTypes, ownerClassName)
         // A lambda binding is callable (a function pointer, as in codegen).
         if boundType == "" and stmt.initializer.kind == "Closure" {
@@ -13690,12 +13697,12 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
         // but their arguments must not bypass frontend IR-safety validation.
         checkImportedFreeFunctionArgumentTypes(result, modulePath,
             moduleProgram, stmt.expression, boundNames, boundTypes,
-            ownerClassName, funcLine)
+            ownerClassName, funcLine, validationPaths, validationFrontends)
         var directArgIdx = 0
         while directArgIdx < stmt.expression.arguments.length() {
             checkUnresolvedFreeCallExpression(result, modulePath,
                 moduleProgram, stmt.expression.arguments[directArgIdx],
-                boundNames, boundTypes, ownerClassName, funcLine)
+                boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
             directArgIdx = directArgIdx + 1
         }
         return
@@ -13705,73 +13712,73 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
         stmt.kind == "MemberAssignment" or stmt.kind == "IndexAssignment" or
         stmt.kind == "Throw" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "Return" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.returnValue, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.returnValue, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "If" or stmt.kind == "IfLet" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.condition, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.condition, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "While" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
             stmt.loopCondition, boundNames, boundTypes, ownerClassName,
-            funcLine)
+            funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.loopBody, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.loopBody, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "ForIn" or stmt.kind == "ParallelFor" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.loopBody, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.loopBody, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "TryCatch" {
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "Unsafe" or stmt.kind == "Region" or
         stmt.kind == "Outside" or stmt.kind == "ComptimeBlock" {
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "ComptimeIf" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
-            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.elseBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
     if stmt.kind == "ComptimeAssert" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.expression, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
-            stmt.condition, boundNames, boundTypes, ownerClassName, funcLine)
+            stmt.condition, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
     }
 
@@ -13779,11 +13786,11 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
         if stmt.expression.kind != "None" and stmt.expression.kind != "" {
             checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
                 stmt.expression, boundNames, boundTypes, ownerClassName,
-                funcLine)
+                funcLine, validationPaths, validationFrontends)
         } else {
             checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
                 stmt.thenBranch, boundNames, boundTypes, ownerClassName,
-                funcLine)
+                funcLine, validationPaths, validationFrontends)
         }
         return
     }
@@ -13792,7 +13799,8 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
 fun checkUnresolvedFreeCallBlock(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, block: BlockNode,
     boundNames: Array<String>, boundTypes: Array<String>,
-    ownerClassName: String, funcLine: Int) r: Void {
+    ownerClassName: String, funcLine: Int,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Void {
 
     let localNames = copyStringArray(boundNames)
     let localTypes = copyStringArray(boundTypes)
@@ -13800,14 +13808,15 @@ fun checkUnresolvedFreeCallBlock(result: FrontendResult,
     while i < block.statements.length() {
         checkUnresolvedFreeCallStatement(result, modulePath, moduleProgram,
             block.statements[i], localNames, localTypes, ownerClassName,
-            funcLine)
+            funcLine, validationPaths, validationFrontends)
         i = i + 1
     }
 }
 
 fun checkUnresolvedFreeCallsInFunction(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, func: FunctionNode,
-    ownerClassName: String) r: Void {
+    ownerClassName: String,
+    validationPaths: Array<String>, validationFrontends: Array<FrontendResult>) r: Void {
 
     // Shared GPU lowering validates annotated bodies and their intrinsic/helper
     // calls in the lexical semantic gate.
@@ -13827,7 +13836,7 @@ fun checkUnresolvedFreeCallsInFunction(result: FrontendResult,
     }
 
     checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram, func.body,
-        boundNames, boundTypes, ownerClassName, func.line)
+        boundNames, boundTypes, ownerClassName, func.line, validationPaths, validationFrontends)
 }
 
 fun modulesBelongToSamePackage(leftPath: String, rightPath: String) r: Bool {
@@ -13893,41 +13902,47 @@ fun checkPackagePrivateImportsForModule(result: FrontendResult,
                 not isStdlibSourceDir(getSourceDir(importedPath)) and
                 not modulesBelongToSamePackage(modulePath, importedPath) {
 
-                var importedFrontend = mainCompilerFrontendResult()
-                var foundFrontend = false
+                var foundIndex = 0 - 1
                 var moduleIdx = 0
                 while moduleIdx < modulePaths.length() {
                     if resolveRealInputPath(modulePaths[moduleIdx]) ==
                         resolveRealInputPath(importedPath) {
 
-                        importedFrontend = frontends[moduleIdx]
-                        foundFrontend = true
+                        foundIndex = moduleIdx
                     }
                     moduleIdx = moduleIdx + 1
                 }
-                if not foundFrontend and exists(importedPath) {
-                    importedFrontend = parseModule(importedPath, language)
-                    foundFrontend = importedFrontend.success
-                }
-                if foundFrontend {
-                    var symIdx = 0
-                    while symIdx < item.importSymbols.length() {
-                        let symbol = item.importSymbols[symIdx]
-                        if not importSymbolIsModuleAlias(symbol) {
-                            let symbolName = symbol.name
-                            let visibility = findProgramItemVisibility(
-                                importedFrontend.program, symbolName)
-                            if visibility != "" and visibility != "public" {
-                                addPackagePrivateImportDiagnostic(result,
-                                    modulePath, symbolName, importedPath)
-                            }
-                        }
-                        symIdx = symIdx + 1
+                if foundIndex >= 0 {
+                    checkPackagePrivateImportSymbols(result, modulePath, item,
+                        importedPath, frontends[foundIndex].program)
+                } else if exists(importedPath) {
+                    let importedFrontend = parseModule(importedPath, language)
+                    if importedFrontend.success {
+                        checkPackagePrivateImportSymbols(result, modulePath, item,
+                            importedPath, importedFrontend.program)
                     }
                 }
             }
         }
         itemIdx = itemIdx + 1
+    }
+}
+
+fun checkPackagePrivateImportSymbols(result: FrontendResult, modulePath: String,
+    item: ItemNode, importedPath: String, importedProgram: ProgramNode) r: Void {
+
+    var symIdx = 0
+    while symIdx < item.importSymbols.length() {
+        let symbol = item.importSymbols[symIdx]
+        if not importSymbolIsModuleAlias(symbol) {
+            let symbolName = symbol.name
+            let visibility = findProgramItemVisibility(importedProgram, symbolName)
+            if visibility != "" and visibility != "public" {
+                addPackagePrivateImportDiagnostic(result,
+                    modulePath, symbolName, importedPath)
+            }
+        }
+        symIdx = symIdx + 1
     }
 }
 
@@ -14039,7 +14054,6 @@ fun checkWholeProjectPreflight(modulePaths: Array<String>, language: String,
 
 fun validateSealedModules(modulePaths: Array<String>, language: String,
     registry: SemanticDeclarationRegistry) r: FrontendResult {
-    clearValidationModuleCache()
     let result = mainCompilerFrontendResult()
     let frontends = Array<FrontendResult>()
 
@@ -14047,25 +14061,22 @@ fun validateSealedModules(modulePaths: Array<String>, language: String,
     while i < modulePaths.length() {
         let frontend = parseModule(modulePaths[i], language)
         if not frontend.success {
-            clearValidationModuleCache()
             return frontend
         }
         frontends.push(frontend)
         i = i + 1
     }
 
-    g_validationModulePaths = modulePaths
-    g_validationFrontends = frontends
     let hasAnyEnum = moduleSetHasAnyEnum(frontends)
 
     i = 0
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
-        let program = frontends[i].program
         // Preflight resolves ordinary calls from their source import spelling
         // and checks their explicit argument types against the FunctionNode.
-        normalizeImportedReceiverCalls(program, lexicalSemanticModuleIdentity(modulePath),
-            modulePath, registry, true)
+        normalizeImportedReceiverCalls(frontends[i].program,
+            lexicalSemanticModuleIdentity(modulePath), modulePath, registry, true)
+        let program = frontends[i].program
         checkPackagePrivateImportsForModule(result, modulePath, program,
             modulePaths, frontends, language)
         checkImportedLocalFunctionCollisionsForModule(result, modulePath,
@@ -14100,7 +14111,7 @@ fun validateSealedModules(modulePaths: Array<String>, language: String,
                             program, modulePaths, frontends, method, cls.name)
                     }
                     checkUnresolvedFreeCallsInFunction(result, modulePath,
-                        program, method, cls.name)
+                        program, method, cls.name, modulePaths, frontends)
                     methodIdx = methodIdx + 1
                 }
             }
@@ -14113,7 +14124,7 @@ fun validateSealedModules(modulePaths: Array<String>, language: String,
                         program, modulePaths, frontends, func, "")
                 }
                 checkUnresolvedFreeCallsInFunction(result, modulePath, program,
-                    func, "")
+                    func, "", modulePaths, frontends)
             }
             itemIdx = itemIdx + 1
         }
@@ -14124,7 +14135,6 @@ fun validateSealedModules(modulePaths: Array<String>, language: String,
     if not result.hasErrors() {
         result.success = true
     }
-    clearValidationModuleCache()
     return result
 }
 
@@ -19256,6 +19266,8 @@ fun deterministicCliInputFailure(code: String, message: String) r: Bool {
 
 @safe
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
+// Pointer-free: replaces the process image or returns a failure status.
+@safe
 extern "C" fun seen_reexec_current_process() r: Int32
 
 /// Capture and validate process-controlled reproducibility inputs once. The
