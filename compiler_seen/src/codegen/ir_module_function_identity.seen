@@ -21,14 +21,14 @@ var g_modulePhysicalClassOwners: Array<String> = Array<String>()
 var g_modulePhysicalClassNames: Array<String> = Array<String>()
 
 fun resetModulePhysicalClassIdentitiesImpl() r: Void {
-    var i = 0
-    while i < g_modulePhysicalClassOwners.length() {
-        seen_string_release_owned(g_modulePhysicalClassOwners[i])
-        seen_string_release_owned(g_modulePhysicalClassNames[i])
-        i = i + 1
+    // Owners and names are pushed in pairs; take each pair out of the tables
+    // before releasing it.
+    while g_modulePhysicalClassOwners.length() > 0 {
+        let owner = g_modulePhysicalClassOwners.pop()
+        let name = g_modulePhysicalClassNames.pop()
+        unsafe { seen_string_release_owned(owner); seen_string_release_owned(name) }
     }
-    g_modulePhysicalClassOwners.free()
-    g_modulePhysicalClassNames.free()
+    unsafe { g_modulePhysicalClassOwners.free(); g_modulePhysicalClassNames.free() }
     g_modulePhysicalClassOwners = Array<String>()
     g_modulePhysicalClassNames = Array<String>()
 }
@@ -40,24 +40,28 @@ var g_moduleFunctionBindingsActive = 0
 var g_moduleSafetyLabel: String = ""
 var g_moduleFunctionBindingRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
 
+// The binding registry, read through one accessor so that a call given a
+// path into it does not hold a borrow of the global.
+fun moduleFunctionBindingRegistryImpl() r: SemanticDeclarationRegistry {
+    return g_moduleFunctionBindingRegistry
+}
+
 fun resetModuleFunctionIdentitiesImpl() r: Void {
     resetModulePhysicalClassIdentitiesImpl()
-    var i = 0
-    while i < g_moduleFunctionCanonicalNames.length() {
-        seen_string_release_owned(g_moduleFunctionCanonicalNames[i])
-        seen_string_release_owned(g_moduleFunctionNativeNames[i])
-        i = i + 1
+    while g_moduleFunctionCanonicalNames.length() > 0 {
+        let canonical = g_moduleFunctionCanonicalNames.pop()
+        let native = g_moduleFunctionNativeNames.pop()
+        unsafe { seen_string_release_owned(canonical); seen_string_release_owned(native) }
     }
-    g_moduleFunctionCanonicalNames.free()
-    g_moduleFunctionNativeNames.free()
+    unsafe { g_moduleFunctionCanonicalNames.free(); g_moduleFunctionNativeNames.free() }
     g_moduleFunctionCanonicalNames = Array<String>()
     g_moduleFunctionNativeNames = Array<String>()
     // Empty state borrows a literal; only nonempty values own pool storage.
     if g_moduleFunctionNamespace != "" {
-        seen_string_release_owned(g_moduleFunctionNamespace)
+        unsafe { seen_string_release_owned(g_moduleFunctionNamespace) }
     }
     if g_moduleFunctionOwner != "" {
-        seen_string_release_owned(g_moduleFunctionOwner)
+        unsafe { seen_string_release_owned(g_moduleFunctionOwner) }
     }
     g_moduleFunctionNamespace = ""
     g_moduleFunctionOwner = ""
@@ -84,7 +88,7 @@ fun setModuleSafetyLabelImpl(label: String) r: Void {
         i = i + 1
     }
     if g_moduleSafetyLabel != "" {
-        seen_string_release_owned(g_moduleSafetyLabel)
+        unsafe { seen_string_release_owned(g_moduleSafetyLabel) }
     }
     g_moduleSafetyLabel = ""
     let sanitized = builder.toString()
@@ -164,10 +168,10 @@ fun prepareModuleFunctionIdentityImpl(ownerModule: String,
     // Class layouts and their source identities span the declaration graph.
     // Switching the module being emitted must preserve imported class rows.
     if g_moduleFunctionNamespace != "" {
-        seen_string_release_owned(g_moduleFunctionNamespace)
+        unsafe { seen_string_release_owned(g_moduleFunctionNamespace) }
     }
     if g_moduleFunctionOwner != "" {
-        seen_string_release_owned(g_moduleFunctionOwner)
+        unsafe { seen_string_release_owned(g_moduleFunctionOwner) }
     }
     g_moduleFunctionNamespace = moduleFunctionNamespaceImpl(nativeModuleIdentity)
     g_moduleFunctionOwner = ""
@@ -195,8 +199,10 @@ fun recordModuleFreeFunctionNativeSymbolImpl(sourceName: String,
     while i < g_moduleFunctionCanonicalNames.length() {
         if g_moduleFunctionCanonicalNames[i] == canonical {
             if g_moduleFunctionNativeNames[i] != nativeName {
-                seen_string_release_owned(g_moduleFunctionNativeNames[i])
-                g_moduleFunctionNativeNames[i] = seen_string_clone_owned(nativeName)
+                let replacement = seen_string_clone_owned(nativeName)
+                let previous = g_moduleFunctionNativeNames.remove(i)
+                g_moduleFunctionNativeNames.insert(i, replacement)
+                unsafe { seen_string_release_owned(previous) }
             }
             return
         }
@@ -287,7 +293,7 @@ fun moduleWrittenParameterConventionImpl(callee: String, slot: Int) r: String {
         i = i + 1
     }
     var index = g_moduleFunctionBindingRegistry.findCanonical(canonical)
-    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupCallableIndex(g_moduleFunctionOwner, callee) }
+    if index < 0 { index = moduleFunctionBindingRegistryImpl().lookupCallableIndex(g_moduleFunctionOwner, callee) }
     if index < 0 { return "" }
     canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
     let declaredSlot = slot + g_moduleFunctionBindingRegistry.callableReceiverOffset(index)
@@ -309,7 +315,7 @@ fun moduleCopyParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return false }
     reference.ownership = ""
-    let identity = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    let identity = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         g_moduleFunctionOwner, reference.canonicalIdentity())
     if identity != "" {
         let state = ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity)
@@ -354,7 +360,7 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
 // The visible free function of this name is not an ownership operation and
 // cannot take a call of this arity, so it does not capture the call.
 fun moduleSourceFunctionArityMismatchImpl(name: String, argumentCount: Int) r: Bool {
-    let index = g_moduleFunctionBindingRegistry.lookupCallableIndex(
+    let index = moduleFunctionBindingRegistryImpl().lookupCallableIndex(
         g_moduleFunctionOwner, name)
     if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" { return false }
     if ownershipDeclarationOperation(g_moduleFunctionBindingRegistry,
@@ -411,8 +417,10 @@ fun recordModulePhysicalClassIdentityImpl(canonical: String,
     if g_modulePhysicalClassOwners.length() >= 4096 {
         abort("error[E_TYPE_LAYOUT_IDENTITY]: physical class binding limit exceeded")
     }
-    g_modulePhysicalClassOwners.push(seen_string_clone_owned(canonical))
-    g_modulePhysicalClassNames.push(seen_string_clone_owned(physicalName))
+    let ownedCanonical = seen_string_clone_owned(canonical)
+    g_modulePhysicalClassOwners.push(ownedCanonical)
+    let ownedName = seen_string_clone_owned(physicalName)
+    g_modulePhysicalClassNames.push(ownedName)
 }
 
 fun registerModulePhysicalClassImpl(className: String) r: Void {
@@ -513,7 +521,7 @@ fun moduleClassInheritanceOwnerImpl(className: String) r: String {
 // above deliberately resolves the declaration graph without its actual args.
 fun moduleClassInheritanceDescriptorIdentityImpl(className: String) r: String {
     if moduleClassInheritanceOwnerImpl(className) == "" { return "" }
-    return semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    return semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         g_moduleFunctionOwner, moduleClassInheritanceSourceSpellingImpl(className))
 }
 fun moduleClassInheritanceDeclarationCountImpl() r: Int {
@@ -669,8 +677,8 @@ fun moduleStaticMethodReturnTypeImpl(className: String, method: String)
     let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(
         methodIndex)
     if spelling == "" { return "" }
-    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
-        g_moduleFunctionBindingRegistry.modules[methodIndex], spelling)
+    let closed = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
+        moduleFunctionBindingRegistryImpl().modules[methodIndex], spelling)
     if closed != "" { return closed }
     return spelling
 }
@@ -703,7 +711,7 @@ fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
     let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(methodIndex)
     if spelling == "" { return "" }
     let declaringModule = g_moduleFunctionBindingRegistry.modules[methodIndex]
-    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    let closed = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         declaringModule, spelling)
     if closed.startsWith("seen_std.src.core.option::Option<") or
         closed.startsWith("seen_std.src.core.result::Result<") {
@@ -727,7 +735,7 @@ fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
     var i = 0
     while i < reference.arguments.length() {
         let argument = reference.arguments[i].canonical()
-        var closedArgument = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+        var closedArgument = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
             declaringModule, argument)
         if closedArgument == "" {
             if semanticIsBuiltinType(argument) { closedArgument = argument } else { return "" }
@@ -806,7 +814,7 @@ fun moduleNameShadowsPreludeConstructorImpl(name: String) r: Bool {
 fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)
     r: String {
     if g_moduleFunctionBindingsActive == 0 { return "" }
-    return semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    return semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         moduleName, spelling)
 }
 
@@ -910,7 +918,7 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
         substituted.nullable = substituted.nullable or reference.nullable
         if reference.ownership != "" { substituted.ownership = reference.ownership }
         return moduleMethodReceiverAliasAtImpl(substituted.canonicalIdentity(),
-            g_moduleFunctionBindingRegistry.modules[index], depth + 1, true)
+            moduleFunctionBindingRegistryImpl().modules[index], depth + 1, true)
     }
     if aliasTarget and (kind == "Class" or kind == "Struct" or kind == "Enum" or
         kind == "Union" or kind == "Trait") {
@@ -1022,7 +1030,7 @@ fun moduleNativeArrayDescriptorAtImpl(spelling: String, moduleName: String,
         let substituted = typeRefSubstitute(target, names, reference.arguments)
         defer { substituted.free() }
         return moduleNativeArrayDescriptorAtImpl(substituted.canonicalIdentity(),
-            g_moduleFunctionBindingRegistry.modules[index], depth + 1)
+            moduleFunctionBindingRegistryImpl().modules[index], depth + 1)
     }
     // Exact declaration/ambiguity checks above excluded every nominal or
     // imported shadow. Descriptor identity needs the builtin's actual arity,
@@ -1102,7 +1110,7 @@ fun moduleSourceOptionIdentityAtImpl(spelling: String, depth: Int) r: String {
         g_moduleFunctionBindingRegistry.genericParameterCountForOwner(
             g_moduleFunctionBindingRegistry.canonicalNames[index]) != 1 { return "" }
     reference.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
-    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    let closed = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         g_moduleFunctionOwner, reference.canonicalIdentity())
     if closed != "" { return closed }
     return reference.canonicalIdentity()
@@ -1378,7 +1386,7 @@ fun moduleUserDropSpecializationImpl(spelling: String, moduleName: String) r: St
     let spelledDrop = g_moduleFunctionBindingRegistry.findCanonical(
         g_moduleFunctionBindingRegistry.canonicalNames[spelledIndex] + ".drop")
     if spelledDrop < 0 { return "" }
-    let closed = semanticClosedTypeIdentity(g_moduleFunctionBindingRegistry,
+    let closed = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
         moduleName, spelling)
     if closed == "" { return "" }
     let open = closed.indexOf("<", 0)

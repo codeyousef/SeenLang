@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry}
+import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, moduleFunctionBindingRegistryImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -75,13 +75,21 @@ fun bindingDisjointnessNameAt(block: BlockNode, line: Int, column: Int)
 
 fun addFunctionBindingDisjointnessChecks(function: FunctionNode) r: Void {
     let checks = disjointBindingChecks(function)
-    var k = 0
-    while k < checks.length() {
-        g_bindingDisjointChecks.push(checks[k])
+    // Move the checks into the table in their original order.
+    let reversed = Array<DisjointBindingCheck>()
+    while checks.length() > 0 { reversed.push(checks.pop()) }
+    while reversed.length() > 0 {
+        let check = reversed.pop()
         g_bindingDisjointNames.push(bindingDisjointnessNameAt(function.body,
-            checks[k].line, checks[k].column))
-        k = k + 1
+            check.line, check.column))
+        g_bindingDisjointChecks.push(check)
     }
+}
+
+// One registered check, read through an accessor so that lowering its
+// index expressions does not hold a borrow of the global table.
+fun bindingDisjointCheckAt(index: Int) r: DisjointBindingCheck {
+    return g_bindingDisjointChecks[index]
 }
 
 fun addProgramBindingDisjointnessChecks(program: ProgramNode) r: Void {
@@ -179,12 +187,12 @@ fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
     if statement.bindingKind != "ref" { return }
     var k = 0
     while k < g_bindingDisjointChecks.length() {
-        let check = g_bindingDisjointChecks[k]
-        if check.line == statement.line and check.column == statement.column and
+        if bindingDisjointCheckAt(k).line == statement.line and
+            bindingDisjointCheckAt(k).column == statement.column and
             g_bindingDisjointNames[k] == statement.variableName {
 
-            let firstIndex = lowerExpression(ctx, check.firstIndex)
-            let secondIndex = lowerExpression(ctx, check.secondIndex)
+            let firstIndex = lowerExpression(ctx, bindingDisjointCheckAt(k).firstIndex)
+            let secondIndex = lowerExpression(ctx, bindingDisjointCheckAt(k).secondIndex)
             emitDisjointIndexCompareState(output, firstIndex, secondIndex)
         }
         k = k + 1
@@ -249,10 +257,6 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     moveContext: String, varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>) r: Void {
 
-    let dynParamFuncs = getFeatureDynParamFuncsImpl()
-    let floatParamFuncNames = getFeatureFloatParamFuncNamesImpl()
-    let floatParamParamIdxs = getFeatureFloatParamParamIdxsImpl()
-    let moveOnlyClasses = getFeatureMoveOnlyClassesImpl()
     emitBorrowDisjointnessChecksState(ctx, output, funcName, arguments)
     dropMarkCallArgumentsPreparedState()
     // The default convention is decided only in
@@ -540,7 +544,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         if enableDynBoxing and not argType.startsWith("dyn ") {
-            let traitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)
+            let traitName = lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl())
             if traitName != "" {
                 // The box, its vtable and the trait table name the class by
                 // its physical row, whichever spelling the argument type has.
@@ -557,15 +561,15 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         appendPreparedCallArgImpl(output, getFeatureRegBoxImpl(), funcName,
             argReg, argType, argLlvmType, preparedKind,
             reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
-            dynParamFuncs, enableDynBoxing, enableFloatPromotion,
-            floatParamFuncNames, floatParamParamIdxs)
+            getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
+            getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
 
         if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow {
             dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
                 argReg, argType, varNames, varTypes)
         }
         if not argumentBorrows and not activeValue and not ordinaryPrepared and shouldNullifyMovedArgumentSourceImpl(
-            nullifyMovedSources, moveOnlyClasses, argType) {
+            nullifyMovedSources, getFeatureMoveOnlyClassesImpl(), argType) {
 
             let moveVarName = resolveMovedArgumentSourceNameImpl(
                 argExpr.kind, argExpr.variableName, argExpr.literalValue)
@@ -648,7 +652,7 @@ fun prepareCallArgumentsWithDefaultsState(
 // An extern (C ABI) callee: its function-pointer parameters cannot carry a
 // capturing closure's tagged environment record.
 fun callArgumentCalleeIsExternImpl(funcName: String) r: Bool {
-    let index = g_moduleFunctionBindingRegistry.lookupCallableIndex(g_moduleFunctionOwner, funcName)
+    let index = moduleFunctionBindingRegistryImpl().lookupCallableIndex(g_moduleFunctionOwner, funcName)
     if index < 0 { return false }
     let detail = g_moduleFunctionBindingRegistry.declarationDetails[index]
     return detail == "#extern" or detail == "#safe_extern"
