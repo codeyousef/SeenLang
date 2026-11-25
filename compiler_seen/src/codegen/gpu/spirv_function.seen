@@ -35,7 +35,7 @@ class GpuSpirvFunction {
         if this.resources.length() >= 4096 {
             resource.free(); this.context.error("E_GPU_SPIRV_LIMIT", "SPIR-V entry resource ceiling exceeded"); return -1
         }
-        let index = this.resources.length(); this.resources.push(resource); this.interfaceIds.push(resource.variable); return index
+        let index = this.resources.length(); let variable = resource.variable; this.resources.push(resource); this.interfaceIds.push(variable); return index
     }
     fun builtin(code: Int) r: Int {
         let context = this.context
@@ -63,14 +63,13 @@ class GpuSpirvFunction {
         let result = context.id(); this.emit(61, [context.valueType(typeCode), result, this.builtinIds[code]]); return result
     }
     fun faultKind(kind: Int) r: Void {
-        let context = this.context
-        if kind < 1 or kind > 4 { context.error("E_GPU_SPIRV_UNSUPPORTED", "SPIR-V fault identity is unsupported"); return }
-        if this.faultVariable == 0 { context.error("E_GPU_SPIRV_LAYOUT", "checked operation lacks its fault binding"); return }
-        let pointer = context.id(); let index = context.constant(3, 0)
-        this.emit(65, [context.pointerType(12, 3), pointer, this.faultVariable, index])
+        if kind < 1 or kind > 4 { this.context.error("E_GPU_SPIRV_UNSUPPORTED", "SPIR-V fault identity is unsupported"); return }
+        if this.faultVariable == 0 { this.context.error("E_GPU_SPIRV_LAYOUT", "checked operation lacks its fault binding"); return }
+        let pointer = this.context.id(); let index = this.context.constant(3, 0)
+        this.emit(65, [this.context.pointerType(12, 3), pointer, this.faultVariable, index])
         // Fault flags publish no other memory; relaxed atomics carry no storage semantics bits.
-        let ignored = context.id(); let scope = context.constant(3, 1); let semantics = context.constant(3, 0); let bit = context.constant(3, 1 << (kind - 1))
-        this.emit(241, [context.valueType(3), ignored, pointer, scope, semantics, bit])
+        let ignored = this.context.id(); let scope = this.context.constant(3, 1); let semantics = this.context.constant(3, 0); let bit = this.context.constant(3, 1 << (kind - 1))
+        this.emit(241, [this.context.valueType(3), ignored, pointer, scope, semantics, bit])
     }
     fun faultWhen(condition: Int, kind: Int) r: Void {
         let merge = this.context.id(); let bad = this.context.id()
@@ -78,8 +77,7 @@ class GpuSpirvFunction {
         this.label(bad); this.faultKind(kind); this.branch(merge); this.label(merge)
     }
     fun release() r: Void {
-        var i = 0
-        while i < this.resources.length() { let resource: GpuSpirvResource = this.resources[i]; resource.free(); i = i + 1 }
+        while this.resources.length() > 0 { let resource: GpuSpirvResource = this.resources.pop(); resource.free() }
         this.resources.free(); this.interfaceIds.free(); this.builtinIds.free(); this.code.release(); this.free()
     }
 }

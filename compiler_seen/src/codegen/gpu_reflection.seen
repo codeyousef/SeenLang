@@ -17,10 +17,10 @@ fun gpuReflectionHash(text: String) r: Result<String, GpuIrDiagnostic> {
     if text.length() > 33554432 { return Err<String, GpuIrDiagnostic>(gpuIrDiagnostic("E_GPU_REFLECTION_LIMIT", "GPU digest input exceeds its 32 MiB byte ceiling")) }
     let result = sha256(text)
     if result.isErr() {
-        let error = result.unwrapErr(); error.free(); result.releaseContainer()
+        let error = result.intoErr(); error.free()
         return Err<String, GpuIrDiagnostic>(gpuIrDiagnostic("E_GPU_REFLECTION_HASH", "GPU reflection digest computation failed"))
     }
-    let digest = result.unwrap(); result.releaseContainer(); return Ok<String, GpuIrDiagnostic>(digest)
+    let digest = result.intoOk(); return Ok<String, GpuIrDiagnostic>(digest)
 }
 fun gpuReflectionSelection(borrow module: GpuIrModule, borrow options: GpuOptions) r: Result<Array<Int>, GpuIrDiagnostic> {
     let selected = Array<Int>(); var i = 0
@@ -47,7 +47,7 @@ fun gpuReflectionSpecializations(builder: JsonBuilder, borrow module: GpuIrModul
     // The module is immutable and was verified immediately before this call.
     let result = collectGpuSpecializations(module)
     if result.isErr() { abort("verified GPU specialization collection changed") }
-    let records = result.unwrap(); result.releaseContainer(); builder.key("specializations"); builder.startArray(); var i = 0
+    let records = result.intoOk(); builder.key("specializations"); builder.startArray(); var i = 0
     while i < records.length() {
         let record = records[i]; builder.startObject(); builder.intProp("id", record.id); builder.intProp("type", record.typeCode)
         builder.intProp("default", record.defaultValue); builder.intProp("minimum", record.minimum); builder.intProp("maximum", record.maximum)
@@ -69,9 +69,9 @@ fun gpuWriteReflectionEntries(builder: JsonBuilder, borrow module: GpuIrModule, 
         gpuReflectionSpecializations(abi, module); abi.endObject()
         let abiText = abi.build(); destroyJsonBuilder(abi); let hashed = gpuReflectionHash(abiText); releaseJsonText(abiText)
         if hashed.isErr() {
-            let error = hashed.unwrapErr(); validation.reject(error.code, error.message, index, -1, -1); error.free(); hashed.releaseContainer(); requirements.free(); return false
+            let error = hashed.intoErr(); validation.reject(error.code, error.message, index, -1, -1); error.free(); requirements.free(); return false
         }
-        let digest = hashed.unwrap(); hashed.releaseContainer()
+        let digest = hashed.intoOk()
         builder.startObject(); builder.stringProp("name", function.name); builder.intProp("function", index)
         builder.stringProp("abi_sha256", digest); releaseJsonText(digest); gpuReflectionEntryAbi(builder, function, requirements)
         if backend == "cuda" { ptxReflectionEntryAbi(builder, function, requirements.faultBuffer) }
@@ -88,18 +88,18 @@ fun reflectGpuModule(borrow module: GpuIrModule, borrow options: GpuOptions) r: 
     }
     policy.free(); let serialized = serializeGpuIr(module)
     if serialized.isErr() {
-        let error = serialized.unwrapErr(); serialized.releaseContainer(); validation.release(); return Err<String, GpuIrValidation>(error)
+        let error = serialized.intoErr(); validation.release(); return Err<String, GpuIrValidation>(error)
     }
-    let canonical = serialized.unwrap(); serialized.releaseContainer(); let hashed = gpuReflectionHash(canonical); releaseJsonText(canonical)
+    let canonical = serialized.intoOk(); let hashed = gpuReflectionHash(canonical); releaseJsonText(canonical)
     if hashed.isErr() {
-        let error = hashed.unwrapErr(); validation.reject(error.code, error.message, -1, -1, -1); error.free(); hashed.releaseContainer(); return Err<String, GpuIrValidation>(validation)
+        let error = hashed.intoErr(); validation.reject(error.code, error.message, -1, -1, -1); error.free(); return Err<String, GpuIrValidation>(validation)
     }
-    let digest = hashed.unwrap(); hashed.releaseContainer(); let selection = gpuReflectionSelection(module, options)
+    let digest = hashed.intoOk(); let selection = gpuReflectionSelection(module, options)
     if selection.isErr() {
-        let error = selection.unwrapErr(); validation.reject(error.code, error.message, -1, -1, -1); error.free(); selection.releaseContainer(); releaseJsonText(digest)
+        let error = selection.intoErr(); validation.reject(error.code, error.message, -1, -1, -1); error.free(); releaseJsonText(digest)
         return Err<String, GpuIrValidation>(validation)
     }
-    let selected = selection.unwrap(); selection.releaseContainer(); let builder = JsonBuilder_new()
+    let selected = selection.intoOk(); let builder = JsonBuilder_new()
     builder.startObject(); builder.stringProp("schema", "seen-gpu-reflection-v1"); builder.stringProp("module", module.name)
     builder.stringProp("ir_schema", "seen-gpu-ir-v1"); builder.stringProp("ir_sha256", digest); releaseJsonText(digest)
     var target = options.target; if options.backend == "metal" { target = metalEffectiveTarget(target) }

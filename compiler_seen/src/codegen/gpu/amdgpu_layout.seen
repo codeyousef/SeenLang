@@ -20,23 +20,23 @@ fun amdEntryParameters(text: GpuTextBuffer, borrow source: GpuIrFunction, fault:
     if fault { if i > 0 { text.literal(", ") }; text.literal("ptr addrspace(1) %seen_fault") }
 }
 fun amdLoadEntryResource(function: GpuAmdFunction, typeCode: Int, index: Int) r: Int {
-    let text = function.initializers; var address = 0; var length = 0; var uniform = 0
+    var address = 0; var length = 0; var uniform = 0
     if gpuTypeResource(typeCode) == 4 {
         uniform = function.allocate(gpuTypeLanes(typeCode)); var lane = 0
         while lane < gpuTypeLanes(typeCode) {
-            var value = function.value(); amdDefinition(text, value); text.literal("extractelement <4 x i32> ")
-            amdParameterName(text, index, "_value"); text.literal(", i32 "); text.number(lane); text.literal("\n")
+            var value = function.value(); amdDefinition(function.initializers, value); function.initializers.literal("extractelement <4 x i32> ")
+            amdParameterName(function.initializers, index, "_value"); function.initializers.literal(", i32 "); function.initializers.number(lane); function.initializers.literal("\n")
             if gpuTypeScalar(typeCode) == 1 {
-                let predicate = function.value(); amdDefinition(text, predicate); text.literal("icmp ne i32 "); amdValue(text, value); text.literal(", 0\n")
-                value = function.value(); amdDefinition(text, value); text.literal("zext i1 "); amdValue(text, predicate); text.literal(" to i32\n")
+                let predicate = function.value(); amdDefinition(function.initializers, predicate); function.initializers.literal("icmp ne i32 "); amdValue(function.initializers, value); function.initializers.literal(", 0\n")
+                value = function.value(); amdDefinition(function.initializers, value); function.initializers.literal("zext i1 "); amdValue(function.initializers, predicate); function.initializers.literal(" to i32\n")
             }
-            text.literal("  store i32 "); amdValue(text, value); text.literal(", ptr addrspace(5) "); amdSlot(text, uniform + lane); text.literal(", align 4\n")
+            function.initializers.literal("  store i32 "); amdValue(function.initializers, value); function.initializers.literal(", ptr addrspace(5) "); amdSlot(function.initializers, uniform + lane); function.initializers.literal(", align 4\n")
             lane = lane + 1
         }
     } else {
-        address = function.value(); amdDefinition(text, address); text.literal("getelementptr i8, ptr addrspace(1) ")
-        amdParameterName(text, index, "_address"); text.literal(", i64 0\n"); length = function.allocate(1)
-        text.literal("  store i32 "); amdParameterName(text, index, "_length"); text.literal(", ptr addrspace(5) "); amdSlot(text, length); text.literal(", align 4\n")
+        address = function.value(); amdDefinition(function.initializers, address); function.initializers.literal("getelementptr i8, ptr addrspace(1) ")
+        amdParameterName(function.initializers, index, "_address"); function.initializers.literal(", i64 0\n"); length = function.allocate(1)
+        function.initializers.literal("  store i32 "); amdParameterName(function.initializers, index, "_length"); function.initializers.literal(", ptr addrspace(5) "); amdSlot(function.initializers, length); function.initializers.literal(", align 4\n")
     }
     return function.addResource(GpuAmdResource{typeCode: typeCode, address: address, length: length, uniformBase: uniform, shared: false})
 }
