@@ -1214,6 +1214,28 @@ class SeenLexer {
     }
     
     ///
+    The identifier text the per-character builder produced for the bytes in
+    [startPos, endPos): a multi-byte sequence is copied as is, and any other
+    byte becomes the character with that code. Only an identifier holding a
+    lone byte of 128 or more needs this; see handleIdentifierOrKeyword.
+    ///
+    fun identifierTextFromBytes(startPos: Int, endPos: Int) r: String {
+        let builder = StringBuilder.new()
+        var pos = startPos
+        while pos < endPos {
+            let blen = utf8ByteLen(pos)
+            if blen > 1 {
+                builder.append(this.source.substring(pos, pos + blen))
+            } else {
+                let ch = this.source.byteAt(pos)
+                builder.append(ch.toString())
+            }
+            pos = pos + blen
+        }
+        return builder.toString()
+    }
+
+    ///
     Scans an identifier or keyword. Supports UTF-8 multi-byte characters
     (Arabic, Chinese, etc.) in identifiers via decodeUtf8At(). After
     collecting the full identifier string, checks keywordManager to see
@@ -1221,7 +1243,13 @@ class SeenLexer {
     ///
     fun handleIdentifierOrKeyword() r: Void {
         let startPos = this.position
-        let valueBuilder = StringBuilder.new()
+        // Identifier bytes are contiguous in the source, so the value is one
+        // slice of it. Building it from one-character strings in a builder
+        // left several dead allocations per character, and the compiler never
+        // frees them: every parse of every module paid that (FEL-3112).
+        // A lone byte of 128 or more is the one case where the old per-byte
+        // text differs from the source bytes; that case keeps the old path.
+        var sourceSliceExact = true
         let traceVerbose = isLexerTraceVerboseEnabled()
 
         // First character (already validated as alpha, underscore, or UTF-8 lead byte)
@@ -1230,10 +1258,8 @@ class SeenLexer {
             traceLexVerbose("handleIdentifier enter pos=" + startPos.toString() + " line=" + this.line.toString() + " col=" + this.column.toString() + " char=" + c1.toString())
         }
         let blen1 = utf8ByteLen(this.position)
-        if blen1 > 1 {
-            valueBuilder.append(this.source.substring(this.position, this.position + blen1))
-        } else {
-            valueBuilder.append(c1.toString())
+        if blen1 == 1 and c1.toInt() >= 128 {
+            sourceSliceExact = false
         }
         if blen1 > 1 {
             this.column = this.column + 1
@@ -1256,11 +1282,12 @@ class SeenLexer {
             if isIdentChar {
                 let blen = utf8ByteLen(this.position)
                 if blen > 1 {
-                    valueBuilder.append(this.source.substring(this.position, this.position + blen))
                     this.column = this.column + 1
                     this.position = this.position + blen
                 } else {
-                    valueBuilder.append(c.toString())
+                    if cInt >= 128 {
+                        sourceSliceExact = false
+                    }
                     advance()
                 }
             } else {
@@ -1269,7 +1296,16 @@ class SeenLexer {
         }
 
         let length = this.position - startPos
-        let value = valueBuilder.toString()
+        var value = ""
+        if sourceSliceExact {
+            var endPos = this.position
+            if endPos > this.source.length() {
+                endPos = this.source.length()
+            }
+            value = this.source.substring(startPos, endPos)
+        } else {
+            value = identifierTextFromBytes(startPos, this.position)
+        }
         if traceVerbose {
             traceLexVerbose("handleIdentifier value=" + value + " len=" + length.toString())
         }
