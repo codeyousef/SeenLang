@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, CodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -43,6 +43,19 @@ fun emitWhenPatternBindingsWithState(output: StringBuilder,
         enumVariantNames, enumVariantFieldTypes, enumVariantCount)
 }
 
+// The shared state's binding and constant tables are disjoint fields of one
+// state object; pass them from one place.
+fun emitWhenArmReturnState(ctx: CodegenLoweringContext,
+    output: StringBuilder, returnValue: ParserExpressionNode,
+    state: CodegenState) r: Void {
+
+    generateReturnExpressionState(ctx, output, returnValue,
+        state.varNames, state.varRegs, state.stringConstants,
+        getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
+        getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
+        getFeatureErrdeferTempAllocaImpl())
+}
+
 fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     output: StringBuilder, arm: ParserExpressionNode,
     resultLlvm: String, owning: Bool) r: String {
@@ -51,25 +64,18 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     if resultPlanSeed.resultAction == 0 {
         return ""
     }
+    let armCount = arm.operands.length()
     let armResult = arm.operands[1]
-    let resultPlan = planWhenArmResultImpl(arm.operands.length(),
+    let resultPlan = planWhenArmResultImpl(armCount,
         armResult.kind, armResult.operands.length())
     if resultPlan.resultAction == 1 {
         if resultPlan.shouldReadReturnValue {
-            generateReturnExpressionState(ctx, output, armResult.operands[0],
-                getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
-                getSharedCodegenState().stringConstants,
-                getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
-                getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
-                getFeatureErrdeferTempAllocaImpl())
+            emitWhenArmReturnState(ctx, output, armResult.operands[0],
+                getSharedCodegenState())
         } else {
             let emptyReturn = ParserExpressionNode.new()
-            generateReturnExpressionState(ctx, output, emptyReturn,
-                getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
-                getSharedCodegenState().stringConstants,
-                getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
-                getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
-                getFeatureErrdeferTempAllocaImpl())
+            emitWhenArmReturnState(ctx, output, emptyReturn,
+                getSharedCodegenState())
         }
         setBlockTerminatedWithGlobalStateImpl(true)
         return ""
