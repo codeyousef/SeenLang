@@ -29,7 +29,10 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.ir_module_function_identity.{moduleOwnedGeneratedFunctionSymbolImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropGlueSymbol, dropInlineReceiverSlot, emitDropStringTake}
+import codegen.ir_drop_glue.{dropCanonicalType, dropValueFieldsSymbol, dropOwnedInlineType, dropInlineUserCleanupType}
 import codegen.ir_autofree_state.{dropEnsureGlueState, dropStringEnsureHelpersState, dropMoveOutOfExprState, dropOwnerEntryOfExprState, dropVariableExprNamed, dropUsesMemberwiseCopyState, dropKindOfTypeState}
+import codegen.ir_autofree_state.{dropEnsureValueLifetimeState, dropEmitValueReferenceState}
+import codegen.ir_codegen_type_state.{isImmutableValueClassState}
 
 
 // Nested functions need the same entry-owned spills and temporary ledger as
@@ -47,23 +50,40 @@ fun emitClosureOwnershipEntryState(output: StringBuilder) r: Void {
 }
 
 // How an owned environment holds one capture: 0 a bitwise copy of a Copy
-// value, 1 a String with its own count, 2 an owner moved out of its local.
+// value (or of a plain code pointer), 1 a String with its own count, 2 an
+// owner handle moved out of its local, 3 an immutable Value class handle
+// with its own count, 4 an immutable inline Value copied with its own member
+// counts, 5 an owned inline value moved out of its local.
 fun closureOwnedCaptureMode(name: String, typeName: String,
     varNames: Array<String>) r: Int {
     if not dropGlueActive() { return 0 }
     if typeName == "String" { return 1 }
     let kind = dropKindOfTypeState(typeName)
     if kind == 0 { return 0 }
-    if kind == 9 or dropUsesMemberwiseCopyState(typeName) {
-        abort("error[E_FUNCTION_VALUE_ABI]: a closure that outlives its frame cannot " +
-            "capture the inline value '" + name + "' yet; capture a class or Copy value")
+    let owned = dropOwnerEntryOfExprState(dropVariableExprNamed(name), varNames) >= 0
+    if isImmutableValueClassState(typeName) and dropUsesMemberwiseCopyState(typeName) { return 3 }
+    if kind == 9 and dropUsesMemberwiseCopyState(typeName) { return 4 }
+    if kind == 12 and not owned {
+        // The ownership check admits only a `let` bound to a capture-free
+        // function here: a plain code pointer, copied.
+        return 0
     }
-    if dropOwnerEntryOfExprState(dropVariableExprNamed(name), varNames) < 0 {
+    if not owned {
         abort("error[E_CLOSURE_ESCAPING_BORROW]: a closure that outlives its frame " +
             "captures '" + name + "', which this frame does not own; capture an owned " +
             "value (`" + name + ".clone()` bound to a local first) or a `Link<T>`")
     }
+    if kind == 9 { return 5 }
     return 2
+}
+
+// Release one inline capture stored at an address of the environment.
+fun closureInlineCaptureRelease(typeName: String, handle: String) r: String {
+    if dropOwnedInlineType(typeName) and dropInlineUserCleanupType(typeName) {
+        return "  call void @\"" + dropCanonicalType(typeName) + ".__drop\"(i64 " +
+            handle + ")\n"
+    }
+    return "  call void " + dropValueFieldsSymbol(typeName, false) + "(i64 " + handle + ")\n"
 }
 
 // The drop function of an owned environment: it drops each captured owner
@@ -84,6 +104,20 @@ fun closureEnvironmentDropDefinition(dropName: String, envRecordType: String,
         if captureModes[i] == 1 {
             text = text + "  " + tag + ".v = load %SeenString, ptr " + tag + ".a\n"
             text = text + "  call void @__seen_str_release(%SeenString " + tag + ".v)\n"
+        }
+        if captureModes[i] == 3 and captureLlvmTypes[i] == "ptr" {
+            text = text + "  " + tag + ".p = load ptr, ptr " + tag + ".a\n"
+            text = text + "  " + tag + ".v = ptrtoint ptr " + tag + ".p to i64\n"
+        } else if captureModes[i] == 3 {
+            text = text + "  " + tag + ".v = load i64, ptr " + tag + ".a\n"
+        }
+        if captureModes[i] == 3 {
+            text = text + "  call void @\"" + dropCanonicalType(captureTypes[i]) +
+                ".__value_release\"(i64 " + tag + ".v)\n"
+        }
+        if captureModes[i] == 4 or captureModes[i] == 5 {
+            text = text + "  " + tag + ".h = ptrtoint ptr " + tag + ".a to i64\n"
+            text = text + closureInlineCaptureRelease(captureTypes[i], tag + ".h")
         }
         if captureModes[i] == 2 {
             let glue = dropGlueSymbol(captureTypes[i])
@@ -457,7 +491,8 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
     while modeIndex < captureNames.length() {
         let mode = closureOwnedCaptureMode(captureNames[modeIndex], captureTypes[modeIndex], varNames)
         if mode == 1 { dropStringEnsureHelpersState() }
-        if mode == 2 { dropEnsureGlueState(captureTypes[modeIndex]) }
+        if mode == 2 or mode == 5 { dropEnsureGlueState(captureTypes[modeIndex]) }
+        if mode == 3 or mode == 4 or mode == 5 { dropEnsureValueLifetimeState(captureTypes[modeIndex]) }
         captureModes.push(mode)
         modeIndex = modeIndex + 1
     }
@@ -490,7 +525,20 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
         output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
             ", ptr " + record + ", i32 0, i32 " + fieldIndex.toString() + "\n")
         output.append("  store " + llvmType + " " + value + ", ptr " + fieldAddress + "\n")
-        if captureModes[field] == 2 {
+        if captureModes[field] == 3 {
+            // The record keeps its own count of the shared Value object.
+            var handle = value
+            if llvmType == "ptr" {
+                handle = getNextRegFn(regBox)
+                output.append("  " + handle + " = ptrtoint ptr " + value + " to i64\n")
+            }
+            let _ = dropEmitValueReferenceState(output, captureTypes[field], handle, true, false)
+        }
+        if captureModes[field] == 4 {
+            // The record's copy keeps its own count of each shared member.
+            let _ = dropEmitValueReferenceState(output, captureTypes[field], fieldAddress, true, true)
+        }
+        if captureModes[field] == 2 or captureModes[field] == 5 {
             // O2: capture by an escaping closure moves the owner.
             dropMoveOutOfExprState(output, dropVariableExprNamed(captureNames[field]), varNames)
         }

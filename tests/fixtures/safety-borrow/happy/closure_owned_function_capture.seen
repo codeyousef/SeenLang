@@ -1,0 +1,39 @@
+// EXPECT-OUTPUT: PASS: an escaping closure copies plain functions and owns captured closures
+// Rule C2: an escaping closure copies a `let` bound to a capture-free
+// function (a plain code pointer) and moves an owned function value, whose
+// own environment is then dropped exactly once, with the outer closure.
+var innerTokenDrops: Int = 0
+class InnerToken {
+    var id: Int
+    fun drop() r: Void { innerTokenDrops = innerTokenDrops + 1 }
+}
+fun double(x: Int) r: Int { return x * 2 }
+fun wrapOwned(own inner: (Int) -> Int) r: (Int) -> Int {
+    let plain: (Int) -> Int = |x| x + 1
+    return |x| plain(inner(x))
+}
+fun makeInner() r: (Int) -> Int {
+    let token = InnerToken{id: 10}
+    return |x| x + token.id
+}
+fun composedScenario() r: Int {
+    let composed = wrapOwned(makeInner())
+    let first = composed(1)
+    let second = composed(2)
+    if innerTokenDrops != 0 { return -1 }
+    return first + second
+}
+fun namedScenario() r: Int {
+    let twice: (Int) -> Int = double
+    let shifted: (Int) -> Int = |x| twice(x) + 2
+    return shifted(20)
+}
+fun main() r: Int {
+    let composed = composedScenario()
+    if composed != 12 + 13 { println("composed closure computed " + composed.toString()); return 1 }
+    if innerTokenDrops != 1 { println("captured closure dropped " + innerTokenDrops.toString()); return 2 }
+    let named = namedScenario()
+    if named != 42 { println("named function capture computed " + named.toString()); return 3 }
+    println("PASS: an escaping closure copies plain functions and owns captured closures")
+    return 0
+}

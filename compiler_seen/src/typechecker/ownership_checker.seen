@@ -2131,9 +2131,12 @@ fun ownEscapingClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
                 ownUse(c, index, name, false)
                 ownMoveBinding(c, index, 0)
             }
-        } else if index >= 0 and ownFunctionValueType(c.env.types[index]) {
-            // Codegen cannot tell a borrowed or copied function value from
-            // one that owns an environment, so it cannot store it.
+        } else if index >= 0 and ownFunctionValueType(c.env.types[index]) and
+            not (c.kinds[index] == 0 and c.origins[index] == 0) {
+            // A `let` bound to a capture-free function is a plain code
+            // pointer and is copied in. Any other function value this frame
+            // does not own (a borrowed parameter, a view of a field) may
+            // carry an environment someone else drops.
             ownReport(c, "E_CLOSURE_ESCAPING_BORROW", "capture", name,
                 "a closure that outlives its frame captures the function value '" +
                 name + "', which this frame does not own; take it as an `own` " +

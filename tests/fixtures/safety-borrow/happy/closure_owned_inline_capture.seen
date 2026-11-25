@@ -1,0 +1,36 @@
+// EXPECT-OUTPUT: PASS: an escaping closure copies inline values and moves inline owners
+// Rule C2: an escaping closure copies an immutable inline value (its String
+// member keeps its own count) and moves an owned inline value into its
+// environment; the moved value is dropped exactly once, with the closure.
+var stampDrops: Int = 0
+data struct Label(text: String, weight: Int)
+data struct Stamp(number: Int) {
+    fun drop() { stampDrops += 1 }
+}
+fun makeReader(base: Int) r: (Int) -> Int {
+    let label = Label{text: "four", weight: base}
+    let stamp = Stamp{number: 2}
+    return |x| x + label.weight + label.text.length() + stamp.number
+}
+fun readerScenario() r: Int {
+    let reader = makeReader(30)
+    let first = reader(6)
+    let second = reader(7)
+    if stampDrops != 0 { return -1 }
+    return first + second
+}
+fun copiedScenario() r: Int {
+    let label = Label{text: "kept", weight: 1}
+    let reader: (Int) -> Int = |x| x + label.weight
+    // The closure holds its own copy; the frame still reads the original.
+    return reader(1) + label.text.length()
+}
+fun main() r: Int {
+    let total = readerScenario()
+    if total != 42 + 43 { println("inline capture computed " + total.toString()); return 1 }
+    if stampDrops != 1 { println("captured inline owner dropped " + stampDrops.toString()); return 2 }
+    let copied = copiedScenario()
+    if copied != 6 { println("copied inline capture computed " + copied.toString()); return 3 }
+    println("PASS: an escaping closure copies inline values and moves inline owners")
+    return 0
+}
