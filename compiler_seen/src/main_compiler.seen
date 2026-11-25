@@ -1163,6 +1163,39 @@ fun loadFileContent(path: String) r: String {
     return readText(path)
 }
 
+// Seen.toml contents by path, read once per process. Import resolution and
+// module classification look up the nearest manifest for every import of
+// every module, and each lookup read the whole file (twice: once to find it,
+// once to use it). A large project's manifest is tens of kilobytes, so a
+// serial HeartOn build read gigabytes and kept every copy, since the
+// compiler frees none (FEL-3112). Only files that exist and are non-empty
+// are remembered; a miss is looked up again next time. The compiler never
+// writes a Seen.toml while compiling.
+var g_manifestCachePaths: Array<String> = Array<String>()
+var g_manifestCacheContents: Array<String> = Array<String>()
+
+fun loadManifestContentCached(path: String) r: String {
+    if path == "" {
+        return ""
+    }
+    if not isAbsolutePath(path) {
+        return loadFileContent(path)
+    }
+    var i = 0
+    while i < g_manifestCachePaths.length() {
+        if g_manifestCachePaths[i] == path {
+            return g_manifestCacheContents[i]
+        }
+        i = i + 1
+    }
+    let content = loadFileContent(path)
+    if content != "" {
+        g_manifestCachePaths.push(path)
+        g_manifestCacheContents.push(content)
+    }
+    return content
+}
+
 // ANSI escape code builder
 fun ansiCode(code: String) r: String {
     var esc = String.fromCharCode(27)
@@ -2496,7 +2529,7 @@ fun findNearestSeenTomlFromDir(initialDir: String) r: String {
                 candidate = searchDir + "/Seen.toml"
             }
         }
-        if loadFileContent(candidate) != "" {
+        if loadManifestContentCached(candidate) != "" {
             return candidate
         }
         if searchDir == "" or searchDir == "/" {
@@ -3302,6 +3335,35 @@ fun parsePackageDependencyEntry(depName: String, depValue: String) r: PackageDep
     dep.source = "registry"
     dep.version = simpleValue
     return dep
+}
+
+// Parsed dependencies of a cached manifest, by manifest path. Callers only
+// read them. See loadManifestContentCached.
+class ManifestDependencyCacheEntry {
+    var path: String
+    var dependencies: Array<PackageDependency>
+}
+
+var g_manifestDependencyCache: Array<ManifestDependencyCacheEntry> =
+    Array<ManifestDependencyCacheEntry>()
+
+fun manifestDependenciesCached(manifestPath: String,
+    tomlContent: String) r: Array<PackageDependency> {
+    if not isAbsolutePath(manifestPath) {
+        return extractTomlPackageDependencies(tomlContent)
+    }
+    var i = 0
+    while i < g_manifestDependencyCache.length() {
+        let entry = g_manifestDependencyCache[i]
+        if entry.path == manifestPath {
+            return entry.dependencies
+        }
+        i = i + 1
+    }
+    let dependencies = extractTomlPackageDependencies(tomlContent)
+    g_manifestDependencyCache.push(ManifestDependencyCacheEntry{
+        path: manifestPath, dependencies: dependencies})
+    return dependencies
 }
 
 fun extractTomlPackageDependencies(content: String) r: Array<PackageDependency> {
@@ -4230,12 +4292,12 @@ fun resolvePrebuiltRuntimeMemoryImportPathForManifest(
 fun isPrebuiltPackageModulePathForManifest(manifestPath: String,
     modulePath: String) r: Bool {
 
-    let tomlContent = loadFileContent(manifestPath)
+    let tomlContent = loadManifestContentCached(manifestPath)
     if tomlContent == "" {
         return false
     }
     let projectRoot = getSourceDir(manifestPath)
-    let deps = extractTomlPackageDependencies(tomlContent)
+    let deps = manifestDependenciesCached(manifestPath, tomlContent)
     var idx = 0
     while idx < deps.length() {
         let dep = deps[idx]
@@ -5096,11 +5158,11 @@ fun resolveExplicitPackageDependencyProjectRoot(sourceDir: String,
     dependencyAlias: String, allowPath: Bool) r: String {
 
     let tomlPath = findNearestSeenTomlFromDir(sourceDir)
-    let tomlContent = loadFileContent(tomlPath)
+    let tomlContent = loadManifestContentCached(tomlPath)
     if tomlContent == "" {
         return ""
     }
-    let deps = extractTomlPackageDependencies(tomlContent)
+    let deps = manifestDependenciesCached(tomlPath, tomlContent)
     let projectRoot = getSourceDir(tomlPath)
     var idx = 0
     while idx < deps.length() {
@@ -5108,7 +5170,7 @@ fun resolveExplicitPackageDependencyProjectRoot(sourceDir: String,
         if dep.alias == dependencyAlias {
             if allowPath and dep.source == "path" {
                 let resolvedPath = resolveProjectPath(projectRoot, dep.path)
-                if loadFileContent(resolvedPath + "/Seen.toml") != "" {
+                if loadManifestContentCached(resolvedPath + "/Seen.toml") != "" {
                     return resolvedPath
                 }
                 return ""
@@ -5363,7 +5425,7 @@ fun resolveProjectSelfImportPath(importPath: Array<String>, sourceDir: String) r
         return ""
     }
     let tomlPath = findNearestSeenTomlFromDir(sourceDir)
-    let tomlContent = loadFileContent(tomlPath)
+    let tomlContent = loadManifestContentCached(tomlPath)
     if tomlContent == "" {
         return ""
     }
@@ -6565,7 +6627,7 @@ fun tryExistingRelativeImportPath(importPath: Array<String>, sourceDir: String) 
             shouldTrySkip = 1
         } else {
             let tomlPath = findNearestSeenTomlFromDir(sourceDir)
-            let tomlContent = loadFileContent(tomlPath)
+            let tomlContent = loadManifestContentCached(tomlPath)
             if tomlContent != "" {
                 let projectName = extractTomlProjectName(tomlContent)
                 if projectName == importPath[0] {
