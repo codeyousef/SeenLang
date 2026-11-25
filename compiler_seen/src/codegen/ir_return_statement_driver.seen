@@ -261,14 +261,13 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header) }
     emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
     if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
-    let emission = getCurrentFunctionEmissionStateImpl()
     var profileStringIndex = -1
-    if emission.profiledFlag {
-        profileStringIndex = getStringConstantIndexImpl(stringConstants, emission.profiledName)
+    if getCurrentFunctionEmissionStateImpl().profiledFlag {
+        profileStringIndex = getStringConstantIndexImpl(stringConstants, getCurrentFunctionEmissionStateImpl().profiledName)
     }
     emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
-        emission.profiledFlag, profileStringIndex)
+        getCurrentFunctionEmissionStateImpl().profiledFlag, profileStringIndex)
     if dropGlueActive() { commitOrdinaryCallArgumentCoreImpl(output, descriptor, parked) }
     emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
     emitLinkPinReleasesForReturn(output)
@@ -382,14 +381,13 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     }
 
     var profileStringIndex = -1
-    let functionEmission = getCurrentFunctionEmissionStateImpl()
-    if functionEmission.profiledFlag {
+    if getCurrentFunctionEmissionStateImpl().profiledFlag {
         profileStringIndex = getStringConstantIndexImpl(stringConstants,
-            functionEmission.profiledName)
+            getCurrentFunctionEmissionStateImpl().profiledName)
     }
     emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
-        functionEmission.profiledFlag, profileStringIndex)
+        getCurrentFunctionEmissionStateImpl().profiledFlag, profileStringIndex)
 
     if returnValue.kind == "None" {
         emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
@@ -398,10 +396,10 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         let emptyReturnType = mapTypeState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         if isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
-            emitAsyncReturnVoidBranchImpl(output, functionEmission.asyncFinalLabel)
+            emitAsyncReturnVoidBranchImpl(output, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
         } else {
             emitDefaultEmptyReturnStatementImpl(output, emptyReturnType,
-                functionEmission.isMainFunc)
+                getCurrentFunctionEmissionStateImpl().isMainFunc)
         }
         setBlockTerminatedWithGlobalStateImpl(true)
         return newErrdeferTempAlloca
@@ -420,7 +418,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         if isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
             emitAsyncReturnValueBranchImpl(output, mapTypeState(currentReturnType),
-                charValue, functionEmission.asyncPromise, functionEmission.asyncFinalLabel)
+                charValue, getCurrentFunctionEmissionStateImpl().asyncPromise, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
         } else { emitCharLiteralReturnImpl(output, charValue) }
         setBlockTerminatedWithGlobalStateImpl(true)
         return newErrdeferTempAlloca
@@ -545,7 +543,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
             returnExprType, llvmType, returnExprLlvmType, returnValueReg, literalBytes)
         emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
         emitAsyncReturnValueBranchImpl(output, llvmType, promised,
-            functionEmission.asyncPromise, functionEmission.asyncFinalLabel)
+            getCurrentFunctionEmissionStateImpl().asyncPromise, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
     } else {
         emitFinalReturnStatementValueImpl(output, getFeatureRegBoxImpl(),
             isDataTypeState(currentReturnType), returnKind,
