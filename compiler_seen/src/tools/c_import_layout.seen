@@ -43,7 +43,7 @@ fun cImportParseClangRecordLayouts(gen: CImportGenerator, layoutDump: String, re
                     if layouts.length() > 0 {
                         let recordIdx = cImportFindImportedRecordIndex(gen, recordName)
                         if recordIdx >= 0 {
-                            cImportApplyBitfieldLayoutsToRecord(gen, gen.outputRecords[recordIdx], layouts, result)
+                            cImportApplyBitfieldLayoutsToRecord(gen, recordIdx, layouts, result)
                         }
                     }
                 }
@@ -169,7 +169,8 @@ fun cImportFindBitfieldLayoutIndex(gen: CImportGenerator, layouts: Array<CImport
     return -1
 }
 
-fun cImportApplyBitfieldLayoutsToRecord(gen: CImportGenerator, importedRecord: CImportedRecord, layouts: Array<CImportedBitfieldLayout>, result: CImportResult) r: Void {
+fun cImportApplyBitfieldLayoutsToRecord(gen: CImportGenerator, recordIdx: Int, layouts: Array<CImportedBitfieldLayout>, result: CImportResult) r: Void {
+    let importedRecord = gen.outputRecords[recordIdx]
     var physicalFields = Array<CImportedRecordField>()
     var transformedBitfields = Array<CImportedBitfield>()
     var storageCounter = 0
@@ -179,13 +180,13 @@ fun cImportApplyBitfieldLayoutsToRecord(gen: CImportGenerator, importedRecord: C
         let field = importedRecord.fields[fieldIdx]
         let layoutIdx = cImportFindBitfieldLayoutIndex(gen, layouts, field.name)
         if layoutIdx < 0 {
-            physicalFields.push(field)
+            physicalFields.push(cImportCopyRecordField(field))
             fieldIdx = fieldIdx + 1
         } else {
             let storageBits = cImportResolveBitfieldStorageBits(gen, field.cType)
             if storageBits <= 0 {
                 result.addWarning("import-c could not lower bitfield " + importedRecord.name + "." + field.name + " with type " + field.cType)
-                physicalFields.push(field)
+                physicalFields.push(cImportCopyRecordField(field))
                 fieldIdx = fieldIdx + 1
             } else {
                 let storageStartBit = (layouts[layoutIdx].absoluteBitOffset / storageBits) * storageBits
@@ -231,9 +232,15 @@ fun cImportApplyBitfieldLayoutsToRecord(gen: CImportGenerator, importedRecord: C
     }
 
     if transformedBitfields.length() > 0 {
-        importedRecord.fields = physicalFields
-        importedRecord.bitfields = transformedBitfields
+        gen.outputRecords[recordIdx].fields = physicalFields
+        gen.outputRecords[recordIdx].bitfields = transformedBitfields
     }
+}
+
+// A field kept as is moves to the record's new field list as a copy.
+fun cImportCopyRecordField(field: CImportedRecordField) r: CImportedRecordField {
+    return CImportedRecordField{ name: field.name, cType: field.cType,
+        seenTypeOverride: field.seenTypeOverride }
 }
 
 fun cImportResolveBitfieldStorageBits(gen: CImportGenerator, cType: String) r: Int {
