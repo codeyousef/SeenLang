@@ -1,0 +1,36 @@
+// EXPECT-OUTPUT: stored=4 fallback=5 picked=3 kept=6
+// EXPLAIN: result   borrow (returns this.value, line
+// EXPLAIN: defaultValueborrow
+// EXPLAIN: fallback borrow
+// A scalar nullable returned whole is copied, never moved. A getter that
+// returns its field or a fallback parameter (Option<Int?>.UnwrapOr after
+// specialization) keeps a borrowed result rooted in both, instead of an owned
+// result that would move the field out of its container. A local copied on
+// one path keeps the result owned and still leaves the parameter borrowed.
+class Holder {
+    var hasValue: Bool
+    var value: Int?
+    fun UnwrapOr(defaultValue: Int?) r: Int? {
+        if this.hasValue { return this.value }
+        return defaultValue
+    }
+}
+fun pick(flag: Bool, fallback: Int?) r: Int? {
+    let local: Int? = 3
+    if flag { return local }
+    return fallback
+}
+fun main() r: Int {
+    let full = Holder{hasValue: true, value: 4}
+    let empty = Holder{hasValue: false, value: null}
+    let fallback: Int? = 5
+    let stored = full.UnwrapOr(fallback)
+    let chosen = empty.UnwrapOr(fallback)
+    let kept: Int? = 6
+    let picked = pick(true, kept)
+    if stored == null or chosen == null or picked == null or kept == null { return 1 }
+    println("stored=" + stored.unwrap().toString() + " fallback=" +
+        chosen.unwrap().toString() + " picked=" + picked.unwrap().toString() +
+        " kept=" + kept.unwrap().toString())
+    return 0
+}
