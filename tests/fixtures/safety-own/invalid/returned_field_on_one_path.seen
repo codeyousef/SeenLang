@@ -1,0 +1,27 @@
+// EXPECT: E_OWNERSHIP_USE_AFTER_MOVE
+// EXPECT-TEXT: 'names' keeps its argument (returns env.empty
+// One path returns a new array, so the result is owned (ergonomics 10.1,
+// F6b) and the other path moves `env.empty` out: `names` keeps `env`, and
+// every caller hands its `env` over. Reading `env` afterwards is a use after
+// move; returning `env.empty.clone()` (or a new array) keeps `env` borrowed.
+class Env {
+    var empty: Array<String>
+    var count: Int
+}
+
+fun names(env: Env, owner: String) r: Array<String> {
+    if owner == "" { return env.empty }
+    let fresh = Array<String>()
+    fresh.push(owner)
+    return fresh
+}
+
+fun use(env: Env) r: Int {
+    let found = names(env, "x")
+    return found.length() + env.count
+}
+
+fun main() r: Int {
+    let env = Env{ empty: Array<String>(), count: 1 }
+    return use(env)
+}
