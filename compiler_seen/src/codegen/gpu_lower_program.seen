@@ -39,10 +39,10 @@ fun gpuLowerSignature(source: FunctionNode, validation: GpuIrValidation, index: 
     }
     let created = GpuIrFunction.create(source.name, stage == 1, returnType)
     if created.isErr() {
-        let error: GpuIrDiagnostic = created.unwrapErr(); validation.reject(error.code, error.message, index, -1, -1)
-        error.free(); created.releaseContainer(); return Err<GpuIrFunction, GpuIrValidation>(validation)
+        let error: GpuIrDiagnostic = created.intoErr(); validation.reject(error.code, error.message, index, -1, -1)
+        error.free(); return Err<GpuIrFunction, GpuIrValidation>(validation)
     }
-    let function: GpuIrFunction = created.unwrap(); created.releaseContainer(); function.line = source.line
+    let function: GpuIrFunction = created.intoOk(); function.line = source.line
     var annotations = 0; var i = 0
     while i < source.decorators.length() {
         let annotation = source.decorators[i]
@@ -109,14 +109,14 @@ fun gpuPopulateLowering(borrow module: GpuIrModule, sources: Array<FunctionNode>
 fun lowerGpuFunctions(sources: Array<FunctionNode>, path: String) r: Result<GpuIrModule, GpuIrValidation> {
     let validation = GpuIrValidation.create(); let created = GpuIrModule.create(path)
     if created.isErr() {
-        let error: GpuIrDiagnostic = created.unwrapErr(); validation.reject(error.code, error.message, -1, -1, -1)
-        error.free(); created.releaseContainer(); return Err<GpuIrModule, GpuIrValidation>(validation)
+        let error: GpuIrDiagnostic = created.intoErr(); validation.reject(error.code, error.message, -1, -1, -1)
+        error.free(); return Err<GpuIrModule, GpuIrValidation>(validation)
     }
-    let module = created.unwrap(); created.releaseContainer(); var i = 0
+    let module: GpuIrModule = created.intoOk(); var i = 0
     if sources.length() > 256 { validation.reject("E_GPU_LIMIT", "GPU function ceiling exceeded", -1, -1, -1) }
     while i < sources.length() and validation.valid {
         let signature = gpuLowerSignature(sources[i], validation, i)
-        if signature.isOkay() { module.functions.push(signature.unwrap()) }; signature.releaseContainer(); i = i + 1
+        if signature.isOkay() { module.functions.push(signature.intoOk()) } else { signature.releaseContainer() }; i = i + 1
     }
     gpuPopulateLowering(module, sources, validation)
     if not validation.valid { gpuIrAttachLocations(module, validation); module.release(); return Err<GpuIrModule, GpuIrValidation>(validation) }
