@@ -9,7 +9,7 @@ import codegen.gpu.spirv_math.{spirvBinaryValue}
 
 fun spirvLowerConditional(borrow module: GpuIrModule, function: GpuSpirvFunction,
     frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
-    let context = function.context; let yes = context.id(); let no = context.id(); let merge = context.id()
+    let yes = function.context.id(); let no = function.context.id(); let merge = function.context.id()
     function.emit(247, [merge, 0]); function.conditional(frame.registers[op.operands[0]], yes, no)
     function.label(yes); spirvLowerRegion(module, function, frame, op.leftBlock, depth + 1)
     let leftSignal = frame.signal; let leftValue = frame.yielded; let leftLabel = function.currentLabel
@@ -19,8 +19,8 @@ fun spirvLowerConditional(borrow module: GpuIrModule, function: GpuSpirvFunction
     let rightSignal = frame.signal; let rightValue = frame.yielded; let rightLabel = function.currentLabel
     function.branch(merge); frame.signal = 0; function.label(merge)
     if op.opcode == GPU_IR_IF_VALUE {
-        if leftSignal != 5 or rightSignal != 5 { context.error("E_GPU_SPIRV_CONTROL", "SPIR-V value selection lacks both yields"); return }
-        let result = context.id(); function.emit(245, [context.valueType(op.typeCode), result, leftValue, leftLabel, rightValue, rightLabel])
+        if leftSignal != 5 or rightSignal != 5 { function.context.error("E_GPU_SPIRV_CONTROL", "SPIR-V value selection lacks both yields"); return }
+        let result = function.context.id(); function.emit(245, [function.context.valueType(op.typeCode), result, leftValue, leftLabel, rightValue, rightLabel])
         frame.registers[op.result] = result
     } else if leftSignal != 0 and rightSignal != 0 {
         if frame.returnFlag != 0 and (leftSignal == 1 or rightSignal == 1) {
@@ -32,10 +32,10 @@ fun spirvLowerConditional(borrow module: GpuIrModule, function: GpuSpirvFunction
 }
 fun spirvLowerLoop(borrow module: GpuIrModule, function: GpuSpirvFunction,
     frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
-    let context = function.context; let header = context.id(); let conditionBlock = context.id()
-    let budgetBlock = context.id(); let body = context.id(); let exhausted = context.id()
-    let continued = context.id(); let merge = context.id()
-    let counter = function.variable(3); function.emit(62, [counter, context.constant(3, 0)])
+    let header = function.context.id(); let conditionBlock = function.context.id()
+    let budgetBlock = function.context.id(); let body = function.context.id(); let exhausted = function.context.id()
+    let continued = function.context.id(); let merge = function.context.id()
+    let counter = function.variable(3); function.emit(62, [counter, function.context.constant(3, 0)])
     var induction = 0; var inductionType = 0
     if op.opcode == GPU_IR_FOR {
         inductionType = frame.registerTypes[op.operands[0]]; induction = function.variable(inductionType)
@@ -45,16 +45,17 @@ fun spirvLowerLoop(borrow module: GpuIrModule, function: GpuSpirvFunction,
     function.label(conditionBlock); var condition = 0
     if op.opcode == GPU_IR_WHILE {
         spirvLowerRegion(module, function, frame, op.leftBlock, depth + 1)
-        if frame.signal != 4 { context.error("E_GPU_SPIRV_CONTROL", "SPIR-V loop condition did not yield Bool"); return }
+        if frame.signal != 4 { function.context.error("E_GPU_SPIRV_CONTROL", "SPIR-V loop condition did not yield Bool"); return }
         condition = frame.condition; frame.signal = 0
     } else {
-        let value = context.id(); function.emit(61, [context.valueType(inductionType), value, induction])
+        let value = function.context.id(); function.emit(61, [function.context.valueType(inductionType), value, induction])
         var compare = 176; if inductionType == 2 { compare = 177 }
         condition = spirvBinaryValue(function, compare, 1, value, frame.registers[op.operands[1]])
     }
     function.conditional(condition, budgetBlock, merge); function.label(budgetBlock)
-    let count = context.id(); function.emit(61, [context.valueType(3), count, counter])
-    let over = spirvBinaryValue(function, 174, 1, count, context.constant(3, 1000000))
+    let count = function.context.id(); function.emit(61, [function.context.valueType(3), count, counter])
+    let budget = function.context.constant(3, 1000000)
+    let over = spirvBinaryValue(function, 174, 1, count, budget)
     function.emit(247, [body, 0]); function.conditional(over, exhausted, body)
     function.label(exhausted); function.faultKind(3); function.branch(merge)
     function.label(body); frame.loopMerges.push(merge); frame.loopContinues.push(continued); frame.inductionPointers.push(induction)
@@ -64,37 +65,39 @@ fun spirvLowerLoop(borrow module: GpuIrModule, function: GpuSpirvFunction,
     if not function.terminated and frame.returnFlag != 0 and frame.returnSites > returnsBefore {
         // A helper return exits each loop in turn, without running its continue
         // block or evaluating another source condition.
-        let returned = context.id(); function.emit(61, [context.valueType(1), returned, frame.returnFlag])
-        let leave = context.id(); let next = context.id()
+        let returned = function.context.id(); function.emit(61, [function.context.valueType(1), returned, frame.returnFlag])
+        let leave = function.context.id(); let next = function.context.id()
         function.emit(247, [next, 0]); function.conditional(returned, leave, next)
         function.label(leave); function.branch(merge); function.label(next)
     }
     function.branch(continued)
     frame.loopMerges.pop(); frame.loopContinues.pop(); frame.inductionPointers.pop(); frame.signal = 0
     function.label(continued)
-    let previous = context.id(); function.emit(61, [context.valueType(3), previous, counter])
-    let next = spirvBinaryValue(function, 128, 3, previous, context.constant(3, 1)); function.emit(62, [counter, next])
+    let previous = function.context.id(); function.emit(61, [function.context.valueType(3), previous, counter])
+    let one = function.context.constant(3, 1)
+    let next = spirvBinaryValue(function, 128, 3, previous, one); function.emit(62, [counter, next])
     if induction != 0 {
-        let old = context.id(); function.emit(61, [context.valueType(inductionType), old, induction])
-        let incremented = spirvBinaryValue(function, 128, inductionType, old, context.constant(inductionType, 1))
+        let old = function.context.id(); function.emit(61, [function.context.valueType(inductionType), old, induction])
+        let step = function.context.constant(inductionType, 1)
+        let incremented = spirvBinaryValue(function, 128, inductionType, old, step)
         function.emit(62, [induction, incremented])
     }
     function.branch(header); function.label(merge)
 }
 fun spirvLowerCall(borrow module: GpuIrModule, function: GpuSpirvFunction,
     frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
-    let context = function.context; let arguments = Array<Int>(); let resources = Array<Int>(); var i = 0
+    let arguments = Array<Int>(); let resources = Array<Int>(); var i = 0
     while i < op.operands.length() {
         arguments.push(frame.registers[op.operands[i]]); resources.push(frame.resourceIndices[op.operands[i]]); i = i + 1
     }
     let child = createGpuEmissionFrame(module, op.immediate, arguments, resources); arguments.free(); resources.free()
-    let body = context.id(); let merge = context.id(); child.returnMerge = merge
-    child.returnFlag = function.variable(1); function.emit(62, [child.returnFlag, context.constant(1, 0)])
-    if op.typeCode != 0 { child.returnSlot = function.variable(op.typeCode); function.emit(62, [child.returnSlot, context.zero(op.typeCode)]) }
-    function.emit(247, [merge, 0]); function.conditional(context.constant(1, 1), body, merge); function.label(body)
+    let body = function.context.id(); let merge = function.context.id(); child.returnMerge = merge
+    child.returnFlag = function.variable(1); function.emit(62, [child.returnFlag, function.context.constant(1, 0)])
+    if op.typeCode != 0 { child.returnSlot = function.variable(op.typeCode); function.emit(62, [child.returnSlot, function.context.zero(op.typeCode)]) }
+    function.emit(247, [merge, 0]); function.conditional(function.context.constant(1, 1), body, merge); function.label(body)
     spirvLowerRegion(module, function, child, 0, depth + 1); function.branch(merge); function.label(merge)
     if op.typeCode != 0 {
-        let result = context.id(); function.emit(61, [context.valueType(op.typeCode), result, child.returnSlot]); frame.registers[op.result] = result
+        let result = function.context.id(); function.emit(61, [function.context.valueType(op.typeCode), result, child.returnSlot]); frame.registers[op.result] = result
     }
     child.release()
 }
@@ -104,21 +107,20 @@ fun spirvLowerRegion(borrow module: GpuIrModule, function: GpuSpirvFunction,
 }
 fun spirvLowerRegionTail(borrow module: GpuIrModule, function: GpuSpirvFunction,
     frame: GpuEmissionFrame, blockIndex: Int, first: Int, depth: Int) r: Void {
-    let context = function.context
-    if not context.validation.valid { return }
-    if depth > 128 { context.error("E_GPU_SPIRV_LIMIT", "SPIR-V expanded region depth ceiling exceeded"); return }
+    if not function.context.validation.valid { return }
+    if depth > 128 { function.context.error("E_GPU_SPIRV_LIMIT", "SPIR-V expanded region depth ceiling exceeded"); return }
     let source: GpuIrFunction = module.functions[frame.functionIndex]; let block = source.blocks[blockIndex]; var i = first
-    while i < block.instructions.length() and context.validation.valid and frame.signal == 0 {
+    while i < block.instructions.length() and function.context.validation.valid and frame.signal == 0 {
         let op: GpuIrInstruction = block.instructions[i]
         let returnsBefore = frame.returnSites
-        context.functionIndex = frame.functionIndex; context.blockIndex = blockIndex; context.instructionIndex = i
+        function.context.functionIndex = frame.functionIndex; function.context.blockIndex = blockIndex; function.context.instructionIndex = i
         if op.opcode == GPU_IR_IF or op.opcode == GPU_IR_IF_VALUE { spirvLowerConditional(module, function, frame, op, depth) }
         else if op.opcode == GPU_IR_WHILE or op.opcode == GPU_IR_FOR { spirvLowerLoop(module, function, frame, op, depth) }
         else if op.opcode == GPU_IR_CALL { spirvLowerCall(module, function, frame, op, depth) }
         else if op.opcode == GPU_IR_CONDITION { frame.condition = frame.registers[op.operands[0]]; frame.signal = 4 }
         else if op.opcode == GPU_IR_YIELD_VALUE { frame.yielded = frame.registers[op.operands[0]]; frame.signal = 5 }
         else if op.opcode == GPU_IR_BREAK or op.opcode == GPU_IR_CONTINUE {
-            if frame.loopMerges.length() == 0 { context.error("E_GPU_SPIRV_CONTROL", "SPIR-V loop exit lacks its enclosing loop"); return }
+            if frame.loopMerges.length() == 0 { function.context.error("E_GPU_SPIRV_CONTROL", "SPIR-V loop exit lacks its enclosing loop"); return }
             let index = frame.loopMerges.length() - 1
             if op.opcode == GPU_IR_BREAK { function.branch(frame.loopMerges[index]); frame.signal = 2 }
             else { function.branch(frame.loopContinues[index]); frame.signal = 3 }
@@ -128,14 +130,14 @@ fun spirvLowerRegionTail(borrow module: GpuIrModule, function: GpuSpirvFunction,
                 if frame.returnSlot != 0 { function.emit(62, [frame.returnSlot, frame.registers[op.operands[0]]]) }
                 // Branching straight to the call's merge would illegally leave
                 // nested SPIR-V selections. Carry the return through their joins.
-                function.emit(62, [frame.returnFlag, context.constant(1, 1)])
+                function.emit(62, [frame.returnFlag, function.context.constant(1, 1)])
                 frame.returnSites = frame.returnSites + 1
             }; frame.signal = 1
         } else { spirvLowerValue(function, frame, op) }
         i = i + 1
         if frame.returnFlag != 0 and frame.returnSites > returnsBefore and frame.signal == 0 and i < block.instructions.length() {
-            let returned = context.id(); function.emit(61, [context.valueType(1), returned, frame.returnFlag])
-            let rest = context.id(); let merge = context.id()
+            let returned = function.context.id(); function.emit(61, [function.context.valueType(1), returned, frame.returnFlag])
+            let rest = function.context.id(); let merge = function.context.id()
             function.emit(247, [merge, 0]); function.conditional(returned, merge, rest); function.label(rest)
             spirvLowerRegionTail(module, function, frame, blockIndex, i, depth + 1)
             let restSignal = frame.signal; function.branch(merge); function.label(merge)
