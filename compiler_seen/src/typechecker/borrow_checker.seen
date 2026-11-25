@@ -4356,8 +4356,13 @@ fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
     while i < expression.arguments.length() {
         let word = callee.conventionAt(i)
         if word == "borrow" or word == "ref" {
+            // Compare the argument's declared identity: a named `T?` or
+            // Option<T> local is already the box, though its place type is
+            // the projected payload T.
+            let argumentIdentity = bcDeclaredExpressionIdentity(bc,
+                expression.arguments[i], 0)
             if localImplicitNullableConstruction(callee.parameterTypeAt(i),
-                bcTypeOf(bc, expression.arguments[i])) or
+                argumentIdentity) or
                 bcBorrowCallHasImplicitBoxSource(bc, expression.arguments[i]) {
                 return true
             }
@@ -8572,11 +8577,14 @@ fun bcReportMixedInit(bc: BorrowCheck, statement: StatementNode) r: Void {
 fun bcBindingType(bc: BorrowCheck, statement: StatementNode,
     initializer: ParserExpressionNode) r: String {
 
+    // Query the binding's row even when it is annotated: bcDeclare keeps
+    // that exact identity (`m::Payload?`), where the annotation alone gives
+    // only the projected place type (`Payload`).
+    let resolved = bc.localTypes.lookup(bc.functionCanonical,
+        statement.variableName, statement.line, statement.column)
     let declared = bcDeclaredValueType(bc, statement.variableType.typeName,
         statement.variableType.isNullable)
     if declared != "" { return declared }
-    let resolved = bc.localTypes.lookup(bc.functionCanonical,
-        statement.variableName, statement.line, statement.column)
     if resolved != "" { return bcTypeCore(resolved) }
     return bcTypeOf(bc, initializer)
 }
