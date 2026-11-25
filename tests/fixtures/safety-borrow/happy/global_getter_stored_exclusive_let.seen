@@ -1,0 +1,29 @@
+// EXPECT-OUTPUT: count=0 items=3 counts=2
+// A fresh inferred getter of a mutable global lends it exclusively when its
+// result is changed through, whether the call is written at each use or its
+// result is bound once with `let` (E5, as `let st = g_state` itself, E2).
+// The binding holds an exclusive loan of the global for its live range.
+class State {
+    var count: Int
+    var items: Array<Int>
+}
+var g_state: State = State{ count: 0, items: Array<Int>() }
+var g_counts: Array<Int> = Array<Int>()
+fun getState() r: State { return g_state }
+fun counts() r: Array<Int> { return g_counts }
+fun gen(s: State, n: Int) r: Int { s.items.push(n); return s.count }
+fun append(ref values: Array<Int>) r: Void { values.push(1) }
+fun bound() r: Int {
+    let st = getState()
+    let first = gen(st, 1)
+    return first + gen(st, 2)
+}
+fun inline() r: Int { return gen(getState(), 3) }
+fun main() r: Int {
+    let total = bound() + inline()
+    let shared = counts()
+    append(shared)
+    append(shared)
+    println("count={total} items={g_state.items.length()} counts={g_counts.length()}")
+    return 0
+}

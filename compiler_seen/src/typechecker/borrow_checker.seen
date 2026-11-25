@@ -1149,7 +1149,11 @@ fun bcTypeCopy(bc: BorrowCheck, typeName: String) r: Int {
 
         return 0
     }
-    let index = bc.registry.lookupIndex(bc.moduleName, base)
+    // A canonical identity (a field type read from another module) names
+    // its declaration directly.
+    var index = -1
+    if base.contains("::") { index = bc.registry.findCanonical(base) }
+    if index < 0 { index = bc.registry.lookupIndex(bc.moduleName, base) }
     if index < 0 { return -1 }
     let kind = bc.registry.kinds[index]
     if kind == "Enum" { return 1 }
@@ -1207,6 +1211,47 @@ fun bcShadowedTypeCore(bc: BorrowCheck, moduleName: String, core: String)
         core.length())
 }
 
+// A field's declared type is spelled in its declaring module. Read from
+// another module, a name the reader does not import (or imports as a
+// different declaration) must keep the declaring module's meaning, so such
+// names are rewritten to their canonical identity: `e.code.value` with
+// `code: AsciiString` resolves without the reader importing AsciiString.
+fun bcQualifyForeignFieldType(bc: BorrowCheck, ownerCanonical: String,
+    ownerModule: String, declared: String) r: String {
+    if ownerModule == bc.moduleName or declared == "" { return declared }
+    let reference = parseTypeRef(declared, 0, 0, "")
+    if not reference.valid { return declared }
+    let changed = Array<Int>()
+    bcQualifyForeignTypeRef(bc, ownerCanonical, ownerModule, reference,
+        changed, 0)
+    if changed.length() == 0 { return declared }
+    return reference.canonicalIdentity()
+}
+
+fun bcQualifyForeignTypeRef(bc: BorrowCheck, ownerCanonical: String,
+    ownerModule: String, reference: TypeRef, changed: Array<Int>,
+    depth: Int) r: Void {
+    if depth > 32 { return }
+    let base = reference.base
+    if reference.kind == "named" and base != "" and not base.contains("::") and
+        not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 and
+        not bc.registry.isGenericParameter(ownerCanonical, base) {
+
+        let ownerIndex = bc.registry.lookupIndex(ownerModule, base)
+        if ownerIndex >= 0 and
+            bc.registry.lookupIndex(bc.moduleName, base) != ownerIndex {
+            reference.identityBase = bc.registry.canonicalNames[ownerIndex]
+            changed.push(1)
+        }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        bcQualifyForeignTypeRef(bc, ownerCanonical, ownerModule,
+            reference.arguments[i], changed, depth + 1)
+        i = i + 1
+    }
+}
+
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     r: String {
 
@@ -1229,6 +1274,8 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
                     let ownerIndex = bc.registry.findCanonical(canonical)
                     if ownerIndex >= 0 {
                         declared = bcShadowedTypeCore(bc,
+                            bc.registry.modules[ownerIndex], declared)
+                        declared = bcQualifyForeignFieldType(bc, canonical,
                             bc.registry.modules[ownerIndex], declared)
                     }
                     // A field declared with a class type parameter has the
@@ -4386,19 +4433,22 @@ fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
 // either a borrowed source call or a newly owned fallback expression.
 // Stored bindings allow receiver accessors here, while TLS getter reborrows
 // remain contextual at direct calls.
-fun bcReceiverModePolymorphicInnerCall(bc: BorrowCheck,
+// True when the innermost call under a projection is mode-polymorphic (E5):
+// a receiver accessor or a fresh inferred getter of mutable globals. Both
+// forms lend exclusively when written through, at a direct use or through a
+// `let` bound to the result.
+fun bcModePolymorphicInnerCall(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: Bool {
     if depth > 256 {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
         return false
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
-        return bcModePolymorphicCall(bc, expression) and
-            not bcGlobalModePolymorphicCall(bc, expression)
+        return bcModePolymorphicCall(bc, expression)
     }
     if bcExpressionIsPlaceKind(expression) and expression.operands.length() > 0 and
         (expression.kind != "MemberAccess" or expression.literalValue == "") {
-        return bcReceiverModePolymorphicInnerCall(bc, expression.operands[0], depth + 1)
+        return bcModePolymorphicInnerCall(bc, expression.operands[0], depth + 1)
     }
     return false
 }
@@ -4422,8 +4472,9 @@ fun bcTakeInnerReceiverExclusively(bc: BorrowCheck,
 }
 
 // A fresh inferred getter may lend canonical TLS storage exclusively in
-// the caller's context. Stored shared aliases and written borrow results do
-// not pass this path. The global-only proof excludes hidden parameter roots.
+// the caller's context: at a direct use, or through a `let` bound to the
+// result and written through (an exclusive binding, E5). The global-only
+// proof excludes hidden parameter roots.
 fun bcGlobalModePolymorphicCall(bc: BorrowCheck,
     call: ParserExpressionNode) r: Bool {
     if call.kind != "Call" and call.kind != "MethodCall" { return false }
@@ -7919,7 +7970,8 @@ fun bcNullableHeaderShapeCompatible(bc: BorrowCheck,
         while arm < initializerArmCount(expression) {
             let value = initializerArmAt(expression, arm)
             if not initializerArmDiverges(value) and
-                not (value.kind == "Literal" and value.literalValue == "null") {
+                not (value.kind == "Literal" and value.literalValue == "null" and
+                    value.literalType != "String") {
                 if not bcOwnsNullableViewHeader(bc, value) or
                     not bcNullableHeaderShapeCompatible(bc, value, depth + 1) { return false }
             }
@@ -8172,7 +8224,8 @@ fun bcCopiesScalarNullableReturn(bc: BorrowCheck, value: ParserExpressionNode) r
 
 fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     if value.kind == "None" { return }
-    if (value.kind == "Literal" and value.literalValue == "null") or
+    if (value.kind == "Literal" and value.literalValue == "null" and
+        value.literalType != "String") or
         ((value.kind == "VarExpr" or value.kind == "Variable") and
             value.variableName == "null") {
         // `null` borrows nothing and is a valid `borrow T?` result.
@@ -8749,9 +8802,13 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
     }
     if not isRef and shapeKind == 2 and name != "" and name != "_" and
-        bcReceiverModePolymorphicInnerCall(bc, initializer, 0) {
-        // E5 receiver accessors may infer an exclusive binding. TLS getter
-        // reborrows are contextual at direct uses; a stored let stays shared.
+        bcModePolymorphicInnerCall(bc, initializer, 0) {
+        // E5: an accessor's result bound and then changed through is an
+        // exclusive binding, exactly as the same call written at each use.
+        // For a TLS getter the binding holds an exclusive loan of its
+        // global roots for its live range, so any other use of those
+        // globals there (direct, through a getter, or in a call's
+        // footprint) is a conflict.
         var resultWrites = false
         if statement.kind == "IfLet" {
             resultWrites = bcBlockWritesThrough(bc, name, typeName,
