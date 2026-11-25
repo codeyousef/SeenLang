@@ -1,5 +1,5 @@
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry}
-import codegen.ir_drop_glue.{dropValueAliasGroupTemp}
+import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
@@ -423,6 +423,13 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 boxedReg = coerceOptionStoreValueCoreImpl(output,
                     getFeatureRegBoxImpl(), nullableParameterIdentity, argType, argReg,
                     argExpr.kind, getGlobalStructNamesImpl())
+                // A fresh data-struct literal moves its value, members
+                // included, into the box: the box's drop releases them, so
+                // the literal's statement temps must not release them again.
+                if dropGlueActive() and boxedReg != argReg and
+                    argExpr.kind == "StructLiteral" and isInlineDataStructState(argType) {
+                    dropValueClaimGroupTemp(output, argReg, argType)
+                }
             }
             if boxedReg != argReg {
                 implicitOption = true
