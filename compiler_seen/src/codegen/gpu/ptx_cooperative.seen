@@ -51,7 +51,12 @@ fun ptxMatrixMemory(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op
         function.error("E_GPU_PTX_CAPABILITY", "PTX WMMA inputs require row-major A and column-major B"); return 0
     }
     let resourceIndex = ptxResourceIndex(function, frame, op.operands[resourceOperand]); if resourceIndex < 0 { return 0 }
-    let resource = function.resources[resourceIndex]; let offset = frame.registers[op.operands[offsetOperand]]
+    // A detached copy of the stored resource's fields: the helpers below
+    // extend `function`, which owns `function.resources`.
+    let stored = function.resources[resourceIndex]
+    let resource = GpuPtxResource{typeCode: stored.typeCode, address: stored.address, length: stored.length,
+        uniformBase: stored.uniformBase, shared: stored.shared}
+    let offset = frame.registers[op.operands[offsetOperand]]
     let stride = frame.registers[op.operands[strideOperand]]; var bits = 16; if format == GPU_FORMAT_FP32 { bits = 32 }
     var result = 0; let count = ptxValueWords(typeCode)
     if load {
@@ -75,7 +80,7 @@ fun ptxMatrixMemory(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op
     else { function.body.literal("[") }
     function.body.reg("a", address); function.body.literal("]")
     if not load { function.body.literal(", "); ptxMatrixRegisters(function, frame.registers[op.operands[0]], count) }
-    function.body.literal(", "); function.body.reg("r", elementStride); function.body.literal(";\n")
+    function.body.literal(", "); function.body.reg("r", elementStride); function.body.literal(";\n"); resource.free()
     function.body.branch(merge); function.body.defineLabel(bad); function.fault(1); function.body.defineLabel(merge); return result
 }
 fun ptxCooperative(function: GpuPtxFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction) r: Int {

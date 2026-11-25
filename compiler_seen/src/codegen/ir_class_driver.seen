@@ -32,7 +32,6 @@ fun emitTraitDefaultMethodState(ctx: CodegenLoweringContext,
     let defaultFuncName = className + "_" + traitMethod.name + "_default"
     output.append("; trait default method: " + defaultFuncName + "\n")
     let savedNestedState = beginLoweringNestedScratch(ctx, traitRetTypeName)
-    let nestedOutput = getSharedCodegenState().output
     cseClear()
     var defaultParamStr: String = ""
     var paramIdx = 0
@@ -47,28 +46,28 @@ fun emitTraitDefaultMethodState(ctx: CodegenLoweringContext,
         let defaultParamReg = "%" + quoteIdentIfNeededImpl(defaultParam.name)
         defaultParamStr = defaultParamStr + defaultParamType + " " +
             defaultParamReg
+        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            varNames, varRegs, varTypes, boundedCount,
             defaultParam.name, defaultParamReg, defaultParamSeenType))
         paramIdx = paramIdx + 1
     }
     let defaultRetType = mapTypeState(traitRetTypeName)
-    nestedOutput.append("define " + defaultRetType + " @" +
+    getSharedCodegenState().output.append("define " + defaultRetType + " @" +
         quoteIdentIfNeededImpl(defaultFuncName) + "(" + defaultParamStr +
         ") {\n")
-    nestedOutput.append("entry:\n")
+    getSharedCodegenState().output.append("entry:\n")
     lowerBlock(ctx, traitMethod.body)
     if not isLoweringBlockTerminated(ctx) {
         if defaultRetType == "void" {
-            nestedOutput.append("  ret void\n")
+            getSharedCodegenState().output.append("  ret void\n")
         } else {
-            nestedOutput.append("  ret " + defaultRetType +
+            getSharedCodegenState().output.append("  ret " + defaultRetType +
                 " zeroinitializer\n")
         }
     }
-    nestedOutput.append("}\n\n")
-    restoreLoweringNestedScratch(ctx, savedNestedState)
+    getSharedCodegenState().output.append("}\n\n")
+    unsafe { restoreLoweringNestedScratch(ctx, savedNestedState) }
     registerFunctionStateImpl(defaultFuncName, traitRetTypeName,
         getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl())
 }

@@ -14,35 +14,35 @@ fun metalInitializeFrame(function: GpuMetalFunction, frame: GpuEmissionFrame, re
     function.set(frame.returnFlag, 0)
 }
 fun metalLowerConditional(borrow module: GpuIrModule, function: GpuMetalFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
-    let text = function.body; var result = 0
+    var result = 0
     if op.opcode == GPU_IR_IF_VALUE { result = function.allocate(gpuTypeLanes(op.typeCode)) }
-    text.literal("if ("); metalWord(text, frame.registers[op.operands[0]]); text.literal(" != 0u) {\n")
-    metalLowerRegion(module, function, frame, op.leftBlock, depth + 1); text.literal("} else {\n")
-    if op.rightBlock >= 0 { metalLowerRegion(module, function, frame, op.rightBlock, depth + 1) }; text.literal("}\n")
+    function.body.literal("if ("); metalWord(function.body, frame.registers[op.operands[0]]); function.body.literal(" != 0u) {\n")
+    metalLowerRegion(module, function, frame, op.leftBlock, depth + 1); function.body.literal("} else {\n")
+    if op.rightBlock >= 0 { metalLowerRegion(module, function, frame, op.rightBlock, depth + 1) }; function.body.literal("}\n")
     if op.opcode == GPU_IR_IF_VALUE {
         function.beginGuard(frame.returnFlag, 5); function.copy(result, frame.yielded, gpuTypeLanes(op.typeCode))
-        function.set(frame.returnFlag, 0); text.literal("}\n"); frame.registers[op.result] = result
+        function.set(frame.returnFlag, 0); function.body.literal("}\n"); frame.registers[op.result] = result
     }
 }
 fun metalLowerLoop(borrow module: GpuIrModule, function: GpuMetalFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
-    let text = function.body; let counter = function.allocate(1); function.set(counter, 0); var induction = 0
+    let counter = function.allocate(1); function.set(counter, 0); var induction = 0
     if op.opcode == GPU_IR_FOR { induction = function.allocate(1); function.copy(induction, frame.registers[op.operands[0]], 1) }
-    text.literal("while (true) {\n")
+    function.body.literal("while (true) {\n")
     if op.opcode == GPU_IR_WHILE {
         metalLowerRegion(module, function, frame, op.leftBlock, depth + 1); function.set(frame.returnFlag, 0)
-        text.literal("if ("); metalWord(text, frame.condition); text.literal(" == 0u) { break; }\n")
+        function.body.literal("if ("); metalWord(function.body, frame.condition); function.body.literal(" == 0u) { break; }\n")
     } else {
         var scalar = 3; if frame.registerTypes[op.operands[0]] == 2 { scalar = 2 }
-        text.literal("if ("); metalTypedWord(text, induction, scalar); text.literal(" >= ")
-        metalTypedWord(text, frame.registers[op.operands[1]], scalar); text.literal(") { break; }\n")
+        function.body.literal("if ("); metalTypedWord(function.body, induction, scalar); function.body.literal(" >= ")
+        metalTypedWord(function.body, frame.registers[op.operands[1]], scalar); function.body.literal(") { break; }\n")
     }
-    text.literal("if ("); metalWord(text, counter); text.literal(" >= "); text.number(GPU_IR_MAX_LOOP_ITERATIONS); text.literal("u) {\n"); function.fault(3); text.literal("break; }\n")
+    function.body.literal("if ("); metalWord(function.body, counter); function.body.literal(" >= "); function.body.number(GPU_IR_MAX_LOOP_ITERATIONS); function.body.literal("u) {\n"); function.fault(3); function.body.literal("break; }\n")
     frame.inductionPointers.push(induction); var body = op.leftBlock; if op.opcode == GPU_IR_WHILE { body = op.rightBlock }
     metalLowerRegion(module, function, frame, body, depth + 1); frame.inductionPointers.pop()
-    function.beginGuard(frame.returnFlag, 1); text.literal("break; }\n")
-    function.beginGuard(frame.returnFlag, 2); function.set(frame.returnFlag, 0); text.literal("break; }\n")
-    function.set(frame.returnFlag, 0); metalWord(text, counter); text.literal(" += 1u;\n")
-    if induction != 0 { metalWord(text, induction); text.literal(" += 1u;\n") }; text.literal("}\n")
+    function.beginGuard(frame.returnFlag, 1); function.body.literal("break; }\n")
+    function.beginGuard(frame.returnFlag, 2); function.set(frame.returnFlag, 0); function.body.literal("break; }\n")
+    function.set(frame.returnFlag, 0); metalWord(function.body, counter); function.body.literal(" += 1u;\n")
+    if induction != 0 { metalWord(function.body, induction); function.body.literal(" += 1u;\n") }; function.body.literal("}\n")
 }
 fun metalLowerCall(borrow module: GpuIrModule, function: GpuMetalFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction, depth: Int) r: Void {
     let arguments = Array<Int>(); let resources = Array<Int>(); var i = 0

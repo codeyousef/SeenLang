@@ -193,10 +193,10 @@ fun generateTryCatchStatementState(ctx: CodegenLoweringContext,
     emitTryCatchCatchHeaderImpl(output, tryCatchContext.tryCatchLabel)
     let savedCatchVarCount = getBoundedActiveVarCountWithGlobalStateImpl(
         varNames)
+    let catchBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     setActiveVarCountWithGlobalStateImpl(bindFunctionBodyCatchVariableImpl(
         output, getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames),
-        stmt.variableName))
+        catchBoundedCount, stmt.variableName))
     if stmt.elseBranch.statements.length() > 0 {
         lowerBlock(ctx, stmt.elseBranch)
     }
@@ -297,10 +297,10 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     entryOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
     let nestedOutput = dropBeginFunctionBodyState(ctx)
     let nestedState = getSharedCodegenState()
+    let inductionBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
     setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
         nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
-        stmt.variableName, inductionSlot, "Int"))
+        inductionBoundedCount, stmt.variableName, inductionSlot, "Int"))
 
     captureIndex = 0
     while captureIndex < captureNames.length() and
@@ -314,10 +314,10 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
         // Bind directly to the parent-owned environment field. Loading into a
         // worker-local alloca bitwise-duplicated move/drop values once per
         // iteration; the environment is alive until every worker is joined.
+        let captureBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
             nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames),
-            captureNames[captureIndex], fieldPointer,
+            captureBoundedCount, captureNames[captureIndex], fieldPointer,
             captureTypes[captureIndex]))
         captureIndex = captureIndex + 1
     }
@@ -330,7 +330,7 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
     let definition = entryOutput.toString()
 
-    restoreLoweringNestedScratch(ctx, savedNestedState)
+    unsafe { restoreLoweringNestedScratch(ctx, savedNestedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
     var environmentReg: String = "null"
     if captureNames.length() > 0 {

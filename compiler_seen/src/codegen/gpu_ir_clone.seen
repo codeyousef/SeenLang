@@ -15,20 +15,20 @@ fun cloneGpuIr(borrow source: GpuIrModule) r: Result<GpuIrModule, GpuIrValidatio
     if not validation.valid { return Err<GpuIrModule, GpuIrValidation>(validation) }; validation.release()
     let created = GpuIrModule.create(source.name)
     if created.isErr() {
-        let error = created.unwrapErr(); created.releaseContainer()
+        let error = created.intoErr()
         return Err<GpuIrModule, GpuIrValidation>(gpuIrCloneDiagnostic(error))
     }
-    let module = created.unwrap(); created.releaseContainer()
+    let module = created.intoOk()
     module.requiredCapabilities = source.requiredCapabilities; module.sharedBytes = source.sharedBytes
     module.requiresFaultBuffer = source.requiresFaultBuffer; var functionIndex = 0
     while functionIndex < source.functions.length() {
         let original = source.functions[functionIndex]
         let made = GpuIrFunction.create(original.name, original.kernel, original.returnType)
         if made.isErr() {
-            let error = made.unwrapErr(); made.releaseContainer(); module.release()
+            let error = made.intoErr(); module.release()
             return Err<GpuIrModule, GpuIrValidation>(gpuIrCloneDiagnostic(error))
         }
-        module.functions.push(made.unwrap()); made.releaseContainer()
+        module.functions.push(made.intoOk())
         let function = module.functions[module.functions.length() - 1]
         function.workgroupX = original.workgroupX; function.workgroupY = original.workgroupY; function.workgroupZ = original.workgroupZ
         function.registerCount = original.registerCount; function.localCount = original.localCount; function.line = original.line

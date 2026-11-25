@@ -23,8 +23,13 @@ fun amdAtomicOrdering(function: GpuAmdFunction, scope: String, order: String) r:
 }
 fun amdAtomic(function: GpuAmdFunction, frame: GpuEmissionFrame, borrow op: GpuIrInstruction) r: Int {
     let resourceIndex = amdResourceIndex(function, frame, op.operands[0]); if resourceIndex < 0 { return 0 }
-    let resource = function.resources[resourceIndex]; let scope = amdMemoryScope(op.memoryScope); let order = amdMemoryOrder(op.memoryOrder)
+    let scope = amdMemoryScope(op.memoryScope); let order = amdMemoryOrder(op.memoryOrder)
     if scope == "" or order == "" { function.error("E_GPU_AMDGPU_MEMORY", "AMDGPU atomic scope or order is unsupported"); return 0 }
+    // A detached copy of the stored resource's fields: the helpers below
+    // extend `function`, which owns `function.resources`.
+    let stored = function.resources[resourceIndex]
+    let resource = GpuAmdResource{typeCode: stored.typeCode, address: stored.address, length: stored.length,
+        uniformBase: stored.uniformBase, shared: stored.shared}
     var result = 0
     if op.opcode != GPU_IR_ATOMIC_STORE { result = function.allocate(1); function.copy(result, function.word(0), 1) }
     let index = op.operands[1]; let invalid = amdInvalidMemoryIndex(function, resource, frame.registers[index], frame.registerTypes[index])
@@ -45,7 +50,7 @@ fun amdAtomic(function: GpuAmdFunction, frame: GpuEmissionFrame, borrow op: GpuI
             function.body.literal(", i32 "); amdValue(function.body, value); function.body.literal(", i32 "); amdValue(function.body, replacement)
         } else {
             let operation = amdAtomicOperation(op.immediate, gpuTypeValue(resource.typeCode))
-            if operation == "" { function.error("E_GPU_AMDGPU_MEMORY", "AMDGPU atomic operation is unsupported"); return 0 }
+            if operation == "" { resource.free(); function.error("E_GPU_AMDGPU_MEMORY", "AMDGPU atomic operation is unsupported"); return 0 }
             function.body.literal("atomicrmw "); function.body.literal(operation); function.body.literal(" "); amdAtomicPointer(function, resource, address)
             function.body.literal(", i32 "); amdValue(function.body, value)
         }
@@ -58,5 +63,6 @@ fun amdAtomic(function: GpuAmdFunction, frame: GpuEmissionFrame, borrow op: GpuI
         amdValue(function.body, native); function.body.literal(", 0\n"); native = previous
     }
     if result != 0 { function.write(result, native) }
+    resource.free()
     function.branch(merge); function.defineLabel(bad); function.fault(1); function.branch(merge); function.defineLabel(merge); return result
 }
