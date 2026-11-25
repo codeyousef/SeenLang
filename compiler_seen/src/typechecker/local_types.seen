@@ -254,7 +254,6 @@ class LocalTypeEnv {
     // collection identity, result of a non-generic callable or builtin
     // method. Keys carry a one-letter prefix per question.
     var typeCache: LocalCache
-    var emptyNames: Array<String>
     var fieldOwners: Array<String>
     var fieldStarts: Array<Int>
 
@@ -282,7 +281,6 @@ class LocalTypeEnv {
             genericCache: LocalCache.new(),
             signatureCache: LocalCache.new(),
             typeCache: LocalCache.new(),
-            emptyNames: Array<String>(),
             fieldOwners: Array<String>(),
             fieldStarts: Array<Int>()
         }
@@ -665,9 +663,9 @@ fun localAliasReceiverIdentity(env: LocalTypeEnv, receiver: String,
     if target == "" { return receiver }
     var spelling = target
     let names = localGenericNames(env, canonical)
+    defer { names.free() }
     let genericAlias = names.length() > 0
     if genericAlias {
-        defer { names.free() }
         let actual = parseTypeRef(receiver, 0, 0, "")
         defer { actual.free() }
         if not actual.valid or actual.arguments.length() != names.length() { return receiver }
@@ -677,7 +675,8 @@ fun localAliasReceiverIdentity(env: LocalTypeEnv, receiver: String,
         spelling = substituted.canonicalIdentity()
         substituted.free()
     }
-    let resolved = localResolveSpelling(env, spelling, false, env.registry.modules[declaration], "", "")
+    let aliasModule = env.registry.modules[declaration]
+    let resolved = localResolveSpelling(env, spelling, false, aliasModule, "", "")
     if resolved == "" or resolved == receiver { return receiver }
     let result = localMethodReceiverIdentityAt(env, resolved, depth + 1)
     if genericAlias and not localNativeReceiverBase(localTypeBaseName(result)) { return receiver }
@@ -753,10 +752,10 @@ fun localParameterSpelling(list: String, index: Int) r: String {
 fun localGenericNames(env: LocalTypeEnv, ownerCanonical: String)
     r: Array<String> {
 
-    if ownerCanonical == "" { return env.emptyNames }
-    let text = env.genericNamesText(ownerCanonical)
-    if text == "" { return env.emptyNames }
     let names = Array<String>()
+    if ownerCanonical == "" { return names }
+    let text = env.genericNamesText(ownerCanonical)
+    if text == "" { return names }
     var start = 0
     var i = 0
     while i <= text.length() {
@@ -922,8 +921,11 @@ fun localResolveSpelling(env: LocalTypeEnv, spelling: String,
 fun localResolveLocalSpelling(env: LocalTypeEnv, spelling: String,
     nullable: Bool) r: String {
 
-    return localResolveSpelling(env, spelling, nullable, env.moduleName,
-        env.functionOwner, env.classOwner)
+    let currentModule = env.moduleName
+    let currentFunction = env.functionOwner
+    let currentClass = env.classOwner
+    return localResolveSpelling(env, spelling, nullable, currentModule,
+        currentFunction, currentClass)
 }
 
 // ---- Fields, elements and methods ----
@@ -993,7 +995,8 @@ fun localImmutableFieldPlace(env: LocalTypeEnv,
         var name = target.variableName
         if name == "" { name = target.literalValue }
         if env.lookupIndex(name) < 0 and env.hasInstanceField(name) {
-            return localFieldIsImmutable(env, env.thisType, name)
+            let currentThis = env.thisType
+            return localFieldIsImmutable(env, currentThis, name)
         }
     }
     return false
@@ -1009,7 +1012,8 @@ fun localCheckImmutableFieldStore(resolver: LocalTypeResolver,
     } else if expression.kind == "Assignment" and
         env.lookupIndex(expression.variableName) < 0 and
         env.hasInstanceField(expression.variableName) {
-        immutable = localFieldIsImmutable(env, env.thisType, expression.variableName)
+        let currentThis = env.thisType
+        immutable = localFieldIsImmutable(env, currentThis, expression.variableName)
     } else if expression.kind == "Call" {
         // Ownership operations write the caller's slot even though their
         // declared fallback parameters consume values. Resolve the genuine
@@ -1077,8 +1081,9 @@ fun localDeclaredFieldType(env: LocalTypeEnv, receiverRef: TypeRef,
         if row >= 0 {
             let fieldRef = parseTypeRef(
                 env.registry.lifecycleFieldTypeNames[row], 0, 0, "")
+            let fieldModule = env.registry.lifecycleFieldModules[row]
             if not localResolveTypeRef(env, fieldRef,
-                env.registry.lifecycleFieldModules[row], owner, owner) {
+                fieldModule, owner, owner) {
                 return ""
             }
             if depth == 0 and receiverRef.arguments.length() > 0 {
@@ -1173,11 +1178,15 @@ fun localElementTypeUncached(env: LocalTypeEnv, collectionIdentity: String,
         return typeRef.arguments[0].canonical()
     }
     if typeRef.kind != "named" { return "" }
-    var target = typeRef
     if (typeRef.base == "Option" or typeRef.base == "Optional") and
         typeRef.arguments.length() == 1 {
-        target = typeRef.arguments[0]
+        return localNamedElementType(typeRef.arguments[0], forIteration)
     }
+    return localNamedElementType(typeRef, forIteration)
+}
+
+// Element of a named collection type (the target of localElementType).
+fun localNamedElementType(target: TypeRef, forIteration: Bool) r: String {
     if target.kind != "named" { return "" }
     if target.base == "String" { return "Char" }
     let leaf = localLeafName(target.base)
@@ -1283,20 +1292,19 @@ fun localExtensionReceiverSpelling(registry: SemanticDeclarationRegistry,
 fun localGlobalType(env: LocalTypeEnv, declarationIndex: Int) r: String {
     if declarationIndex < 0 or
         declarationIndex >= env.registry.typeIdentities.length() { return "" }
-    return localResolveSpelling(env,
-        env.registry.typeIdentities[declarationIndex], false,
-        env.registry.modules[declarationIndex], "", "")
+    let globalSpelling = env.registry.typeIdentities[declarationIndex]
+    let globalModule = env.registry.modules[declarationIndex]
+    return localResolveSpelling(env, globalSpelling, false, globalModule, "", "")
 }
 
 // Function type identity of a named function used as a value.
 fun localFunctionValueType(env: LocalTypeEnv, declarationIndex: Int)
     r: String {
 
-    let registry = env.registry
-    let canonical = registry.canonicalNames[declarationIndex]
-    let declModule = registry.modules[declarationIndex]
+    let canonical = env.registry.canonicalNames[declarationIndex]
+    let declModule = env.registry.modules[declarationIndex]
     let classOwner = localMethodOwner(canonical)
-    let list = registry.callableParameterTypeList(declarationIndex)
+    let list = env.registry.callableParameterTypeList(declarationIndex)
     var text = "("
     var index = 0
     var done = list == ""
@@ -1313,10 +1321,10 @@ fun localFunctionValueType(env: LocalTypeEnv, declarationIndex: Int)
             index = index + 1
         }
     }
-    var result = localResolveSpelling(env,
-        registry.callableReturnTypeName(declarationIndex), false, declModule,
+    let returnSpelling = env.registry.callableReturnTypeName(declarationIndex)
+    var result = localResolveSpelling(env, returnSpelling, false, declModule,
         canonical, classOwner)
-    if result != "" and registry.hasDecorator(canonical, "async") {
+    if result != "" and env.registry.hasDecorator(canonical, "async") {
         result = semanticFutureType(result)
     }
     if result == "" { result = "Unknown" }
@@ -1446,14 +1454,13 @@ fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
 // Lowering can revisit a body after replacing closed aggregate spellings
 // with physical class names. Unify against the registered source identity,
 // while leaving the expression and its physical result type unchanged.
-fun localCallUnificationType(env: LocalTypeEnv, reference: TypeRef,
+fun localCallUnificationType(env: LocalTypeEnv, move reference: TypeRef,
     depth: Int, remaining: Array<Int>) r: TypeRef {
     if depth > 128 or remaining[0] <= 0 { return parseTypeRef("") }
     remaining[0] = remaining[0] - 1
-    let result = reference
-    if result.kind == "named" and result.arguments.length() == 0 {
-        var canonical = result.identityBase
-        if canonical == "" { canonical = result.base }
+    if reference.kind == "named" and reference.arguments.length() == 0 {
+        var canonical = reference.identityBase
+        if canonical == "" { canonical = reference.base }
         var index = env.findCanonical(canonical)
         if index < 0 { index = env.lookupName(canonical) }
         if index >= 0 {
@@ -1462,19 +1469,23 @@ fun localCallUnificationType(env: LocalTypeEnv, reference: TypeRef,
             if source != "" {
                 let expanded = parseTypeRef(source, 0, 0, "")
                 if not expanded.valid { return parseTypeRef("") }
-                expanded.nullable = result.nullable
-                expanded.ownership = result.ownership
+                expanded.nullable = reference.nullable
+                expanded.ownership = reference.ownership
                 return localCallUnificationType(env, expanded, depth + 1, remaining)
             }
         }
     }
-    var i = 0
-    while i < result.arguments.length() {
-        result.arguments[i] = localCallUnificationType(env,
-            result.arguments[i], depth + 1, remaining)
-        i = i + 1
+    // Replace each argument in order: take them all out, then put back
+    // the unified value of each.
+    let pending = Array<TypeRef>()
+    while reference.arguments.length() > 0 {
+        pending.push(reference.arguments.pop())
     }
-    return result
+    while pending.length() > 0 {
+        reference.arguments.push(localCallUnificationType(env,
+            pending.pop(), depth + 1, remaining))
+    }
+    return reference
 }
 
 fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
@@ -1502,10 +1513,12 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     }
     let unified = localUnifyGenericArgument(semanticParameter, semanticActual,
         genericNames, foundNames, semanticFound, depth)
-    i = known
-    while i < semanticFound.length() {
-        foundValues.push(semanticFound[i])
-        i = i + 1
+    let added = Array<TypeRef>()
+    while semanticFound.length() > known {
+        added.push(semanticFound.pop())
+    }
+    while added.length() > 0 {
+        foundValues.push(added.pop())
     }
     return unified
 }
@@ -1652,19 +1665,19 @@ fun localCallableReturnType(env: LocalTypeEnv, declarationIndex: Int,
 fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
     receiverIdentity: String, expression: ParserExpressionNode) r: String {
 
-    let registry = env.registry
-    let spelling = registry.callableReturnTypeName(declarationIndex)
+    let spelling = env.registry.callableReturnTypeName(declarationIndex)
     if spelling == "" or spelling == "Unknown" { return "" }
-    let canonical = registry.canonicalNames[declarationIndex]
+    let canonical = env.registry.canonicalNames[declarationIndex]
     // A result that mentions no type parameter is the same at every call.
     let cached = env.typeCache.find(canonical)
     if cached >= 0 { return env.typeCache.texts[cached] }
     var classOwner = ""
-    if registry.kinds[declarationIndex] == "Method" {
+    if env.registry.kinds[declarationIndex] == "Method" {
         classOwner = localMethodOwner(canonical)
     }
+    let declaredModule = env.registry.modules[declarationIndex]
     var result = parseTypeRef(spelling, 0, 0, "")
-    if not localResolveTypeRef(env, result, registry.modules[declarationIndex],
+    if not localResolveTypeRef(env, result, declaredModule,
         canonical, classOwner) { return "" }
     let declared = result.canonicalIdentity()
     if not declared.contains("generic:") {
@@ -1688,15 +1701,15 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
     if functionNames.length() > 0 {
         let foundNames = Array<String>()
         let foundValues = Array<TypeRef>()
-        let list = registry.callableParameterTypeList(declarationIndex)
-        var argumentOffset = registry.callableReceiverOffset(declarationIndex)
-        if registry.kinds[declarationIndex] == "Function" and
+        let list = env.registry.callableParameterTypeList(declarationIndex)
+        var argumentOffset = env.registry.callableReceiverOffset(declarationIndex)
+        if env.registry.kinds[declarationIndex] == "Function" and
             receiverIdentity != "" and expression.kind == "MethodCall" {
             // `fun Type<A>.method()` keeps its receiver out of the parameter
             // list (the parser records A as receiver_type_argument); other
             // extension declarations carry a typed first `this` parameter.
             // Either supplies type arguments before the ordinary arguments.
-            var receiverSpelling = localExtensionReceiverSpelling(registry,
+            var receiverSpelling = localExtensionReceiverSpelling(env.registry,
                 declarationIndex)
             if receiverSpelling == "" {
                 receiverSpelling = localParameterSpelling(list, 0)
@@ -1705,7 +1718,7 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
             let receiverParameter = parseTypeRef(receiverSpelling, 0, 0, "")
             let actualReceiver = parseTypeRef(receiverIdentity, 0, 0, "")
             if not localResolveTypeRef(env, receiverParameter,
-                registry.modules[declarationIndex], canonical, classOwner) {
+                declaredModule, canonical, classOwner) {
                 return ""
             }
             if not localUnifyCallArgument(env, receiverParameter, actualReceiver,
@@ -1719,8 +1732,11 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
                 var explicitIndex = 0
                 while explicitIndex < functionNames.length() {
                     let argument = explicit.arguments[explicitIndex]
-                    if localResolveTypeRef(env, argument, env.moduleName,
-                        env.functionOwner, env.classOwner) {
+                    let currentModule = env.moduleName
+                    let currentFunction = env.functionOwner
+                    let currentClass = env.classOwner
+                    if localResolveTypeRef(env, argument, currentModule,
+                        currentFunction, currentClass) {
 
                         let resolved = parseTypeRef(
                             argument.canonicalIdentity(), 0, 0, "")
@@ -1744,7 +1760,7 @@ fun localCallablePayloadType(env: LocalTypeEnv, declarationIndex: Int,
                     0, 0, "")
                 if parameterRef.valid and parameterRef.isOpen(functionNames) {
                     if not localResolveTypeRef(env, parameterRef,
-                        registry.modules[declarationIndex], canonical,
+                        declaredModule, canonical,
                         classOwner) { return "" }
                     let argumentIdentity = localTypeOfExpression(env,
                         expression.arguments[argumentIndex])
@@ -2075,7 +2091,8 @@ fun localReceiverType(env: LocalTypeEnv, expression: ParserExpressionNode)
     if localIndex >= 0 { return env.types[localIndex] }
     if name == "this" { return env.thisType }
     if env.hasInstanceField(name) {
-        return localFieldType(env, env.thisType, name)
+        let currentThis = env.thisType
+        return localFieldType(env, currentThis, name)
     }
     let declarationIndex = env.lookupName(name)
     if declarationIndex >= 0 and
@@ -2109,30 +2126,30 @@ fun localCalleeShadowsPrelude(env: LocalTypeEnv,
 fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     r: Int {
 
-    let registry = env.registry
     if expression.kind == "Call" {
         if expression.callee == "" { return -1 }
         if env.lookupIndex(expression.callee) >= 0 { return -1 }
         var index = env.lookupCallable(expression.callee)
         // Nor by a same-named free function of another arity (str.string's
         // three-argument replace is visible wherever str.string is loaded).
-        if index >= 0 and ownershipDeclarationOperation(registry,
-            registry.canonicalNames[index]) == "" and
+        if index >= 0 and ownershipDeclarationOperation(env.registry,
+            env.registry.canonicalNames[index]) == "" and
             not ownershipImplicitMethodCaptures(expression.callee,
                 expression.arguments.length(),
-                registry.callableArgumentParameterCount(index)) {
+                env.registry.callableArgumentParameterCount(index)) {
             index = -1
         }
         if index < 0 and env.classOwner != "" and
             not expression.callee.contains("<") {
 
-            index = localFindMethodIndex(env, env.classOwner,
+            let currentClass = env.classOwner
+            index = localFindMethodIndex(env, currentClass,
                 expression.callee)
             // take(place) and the other operations are never captured by
             // a same-named method that cannot take the call's arguments.
             if index >= 0 and not ownershipImplicitMethodCaptures(
                 expression.callee, expression.arguments.length(),
-                registry.callableArgumentParameterCount(index)) {
+                env.registry.callableArgumentParameterCount(index)) {
                 index = -1
             }
         }
@@ -2151,7 +2168,7 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if receiverIdentity == "" { return -1 }
     if receiverIdentity.startsWith("generic:") {
-        let bound = semanticBoundMethodIndex(registry, receiverIdentity,
+        let bound = semanticBoundMethodIndex(env.registry, receiverIdentity,
             env.functionOwner, expression.callee)
         if bound >= 0 or bound == -2 { return bound }
     }
@@ -2188,7 +2205,6 @@ fun localOuterBoxMember(name: String) r: Bool {
 fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
     r: String {
 
-    let registry = env.registry
     if expression.kind == "Call" {
         let name = expression.callee
         if name == "" { return "" }
@@ -2254,7 +2270,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         }
         let index = localCalleeIndex(env, expression)
         if index >= 0 {
-            let kind = registry.kinds[index]
+            let kind = env.registry.kinds[index]
             if kind == "Function" or kind == "Method" {
                 return localCallableReturnType(env, index, "", expression)
             }
@@ -2291,8 +2307,8 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if expression.literalValue == "" { return "" }
         let aliased = env.lookupName(expression.literalValue + "." +
             methodName)
-        if aliased >= 0 and (registry.kinds[aliased] == "Function" or
-            registry.kinds[aliased] == "Method") {
+        if aliased >= 0 and (env.registry.kinds[aliased] == "Function" or
+            env.registry.kinds[aliased] == "Method") {
 
             return localCallableReturnType(env, aliased, "", expression)
         }
@@ -2304,7 +2320,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         return ""
     }
     if receiverIdentity.startsWith("generic:") {
-        let bound = semanticBoundMethodIndex(registry, receiverIdentity,
+        let bound = semanticBoundMethodIndex(env.registry, receiverIdentity,
             env.functionOwner, methodName)
         if bound == -2 { return "" }
         if bound >= 0 {
@@ -2343,7 +2359,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
             return ""
         }
         let ownerIndex = env.findCanonical(staticBase)
-        if ownerIndex >= 0 and registry.kinds[ownerIndex] == "Enum" {
+        if ownerIndex >= 0 and env.registry.kinds[ownerIndex] == "Enum" {
             return receiverIdentity
         }
         let staticIndex = localFindMethodIndex(env, staticBase, methodName)
@@ -2356,7 +2372,7 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
 
     // Links: isAlive() is the link's own method; every other method is the
     // target's (auto-dereference, design 3.6 L3).
-    let nullablePayload = ownershipConsumingNullablePayload(registry,
+    let nullablePayload = ownershipConsumingNullablePayload(env.registry,
         env.moduleName, receiverIdentity, methodName)
     if nullablePayload != "" { return nullablePayload }
     // A nullable link's wrapper methods (unwrap, isSome, ...) belong to the
@@ -2506,22 +2522,24 @@ fun localNormalizeImportedReceiver(env: LocalTypeEnv,
     if env.receiverKind != 0 or receiverType == "" { return }
     if localCalleeIndex(env, expression) != -1 or
         localTypeOfCall(env, expression) != "" { return }
-    let registry = env.registry
     let receiverBase = localTypeBaseName(localMethodReceiverIdentity(env, receiverType))
-    if registry.hasVisibleInstanceField(receiverBase, name) or
-        registry.implMethodIndex(env.moduleName, receiverBase, name,
-            env.functionOwner) != -1 or registry.hasSynthesizedMethod(receiverBase, name) { return }
+    if env.registry.hasVisibleInstanceField(receiverBase, name) or
+        env.registry.implMethodIndex(env.moduleName, receiverBase, name,
+            env.functionOwner) != -1 or env.registry.hasSynthesizedMethod(receiverBase, name) { return }
     let declaration = env.importedReceiverTargets[i]
-    let owner = registry.canonicalNames[declaration]
+    let owner = env.registry.canonicalNames[declaration]
     let formal = parseTypeRef(localParameterSpelling(
-        registry.callableParameterTypeList(declaration), 0), 0, 0, "")
-    if not localResolveTypeRef(env, formal, registry.modules[declaration],
+        env.registry.callableParameterTypeList(declaration), 0), 0, 0, "")
+    let declaredModule = env.registry.modules[declaration]
+    if not localResolveTypeRef(env, formal, declaredModule,
         owner, "") { return }
     let actual = parseTypeRef(receiverType, 0, 0, "")
-    if not localUnifyCallArgument(env, formal, actual, localGenericNames(env, owner),
+    let ownerNames = localGenericNames(env, owner)
+    if not localUnifyCallArgument(env, formal, actual, ownerNames,
         Array<String>(), Array<TypeRef>(), 0) { return }
     if expression.operands.length() == 1 {
-        prependCallArgument(expression, expression.operands.pop())
+        let receiverArgument = expression.operands.pop()
+        prependCallArgument(expression, receiverArgument)
     } else if expression.operands.length() == 0 and expression.literalValue != "" {
         let receiver = ParserExpressionNode.new()
         receiver.kind = "VarExpr"
@@ -2561,11 +2579,13 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
         if name == "this" { return env.thisType }
         if name == "true" or name == "false" { return "Bool" }
         if env.hasInstanceField(name) {
-            return localFieldType(env, env.thisType, name)
+            let currentThis = env.thisType
+            return localFieldType(env, currentThis, name)
         }
         var declarationIndex = env.lookupName(name)
         if declarationIndex < 0 and env.classOwner != "" {
-            declarationIndex = localFindMethodIndex(env, env.classOwner, name)
+            let currentClass = env.classOwner
+            declarationIndex = localFindMethodIndex(env, currentClass, name)
         }
         if declarationIndex >= 0 {
             let declarationKind = env.registry.kinds[declarationIndex]
@@ -2676,8 +2696,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
-        return localElementType(env, localTypeOfExpression(env,
-            expression.operands[0]), false)
+        let collection = localTypeOfExpression(env, expression.operands[0])
+        return localElementType(env, collection, false)
     }
     if kind == "IfExpression" {
         if expression.operands.length() < 3 { return "" }
@@ -2780,7 +2800,6 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
     expression: ParserExpressionNode, argumentIndex: Int,
     expectedResult: String) r: String {
 
-    let registry = env.registry
     var receiverIdentity = ""
     if expression.kind == "MethodCall" {
         receiverIdentity = localReceiverType(env, expression)
@@ -2788,19 +2807,20 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
     }
     let index = localCalleeIndex(env, expression)
     if index < 0 { return "" }
-    let kind = registry.kinds[index]
+    let kind = env.registry.kinds[index]
     if kind != "Function" and kind != "Method" { return "" }
-    let canonical = registry.canonicalNames[index]
+    let canonical = env.registry.canonicalNames[index]
     var classOwner = ""
     if kind == "Method" { classOwner = localMethodOwner(canonical) }
-    let list = registry.callableParameterTypeList(index)
-    var offset = registry.callableReceiverOffset(index)
+    let list = env.registry.callableParameterTypeList(index)
+    var offset = env.registry.callableReceiverOffset(index)
     // Free extension declarations store their typed receiver as parameter 0.
     if kind == "Function" and receiverIdentity != "" { offset = 1 }
     let spelling = localParameterSpelling(list, argumentIndex + offset)
     if spelling == "" { return "" }
     let parameterRef = parseTypeRef(spelling, 0, 0, "")
-    if not localResolveTypeRef(env, parameterRef, registry.modules[index],
+    let declaredModule = env.registry.modules[index]
+    if not localResolveTypeRef(env, parameterRef, declaredModule,
         canonical, classOwner) { return "" }
     let names = localGenericNames(env, canonical)
     if names.length() == 0 and classOwner == "" { return parameterRef.canonicalIdentity() }
@@ -2813,17 +2833,21 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
     if classOwner != "" and receiverIdentity != "" {
         let receiverRef = parseTypeRef(localMethodReceiverIdentity(env, receiverIdentity), 0, 0, "")
         if receiverRef.valid and classNames.length() == receiverRef.arguments.length() {
+            let receiverValues = Array<TypeRef>()
+            while receiverRef.arguments.length() > 0 {
+                receiverValues.push(receiverRef.arguments.pop())
+            }
             var i = 0
             while i < classNames.length() {
                 foundNames.push(classNames[i])
-                foundValues.push(receiverRef.arguments[i])
+                foundValues.push(receiverValues.pop())
                 i = i + 1
             }
         }
     } else if kind == "Function" and receiverIdentity != "" and offset > 0 {
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
         let actual = parseTypeRef(receiverIdentity, 0, 0, "")
-        if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
+        if not localResolveTypeRef(env, formal, declaredModule, canonical, classOwner) or
             not localUnifyCallArgument(env, formal, actual, names, foundNames, foundValues, 0) { return "" }
     }
     if expression.callee.contains("<") {
@@ -2835,7 +2859,10 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
             if localGenericNameNotInClass(names[i], classNames) {
                 if argument >= explicit.arguments.length() { return "" }
                 let actual = explicit.arguments[argument]
-                if not localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) or
+                let currentModule = env.moduleName
+                let currentFunction = env.functionOwner
+                let currentClass = env.classOwner
+                if not localResolveTypeRef(env, actual, currentModule, currentFunction, currentClass) or
                     not localUnifyCallArgument(env, parseTypeRef(names[i], 0, 0, ""), actual,
                         names, foundNames, foundValues, 0) { return "" }
                 argument = argument + 1
@@ -2845,11 +2872,11 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
         if argument != explicit.arguments.length() { return "" }
     }
     if expectedResult != "" {
-        var resultSpelling = registry.callableReturnTypeName(index)
-        if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+        var resultSpelling = env.registry.callableReturnTypeName(index)
+        if env.registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
         let formal = parseTypeRef(resultSpelling, 0, 0, "")
         if formal.valid and formal.isOpen(names) {
-            if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) { return "" }
+            if not localResolveTypeRef(env, formal, declaredModule, canonical, classOwner) { return "" }
             let actual = localCallResultExpectation(formal, expectedResult,
                 names, foundNames, foundValues)
             if not localUnifyCallArgument(env, formal, actual, names,
@@ -2863,7 +2890,7 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
             expression.arguments[i].kind != "Closure" {
             let identity = localTypeOfExpression(env, expression.arguments[i])
             if identity != "" and identity != "Unknown" and identity != "Null" {
-                if not localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) or
+                if not localResolveTypeRef(env, formal, declaredModule, canonical, classOwner) or
                     not localUnifyCallArgument(env, formal, parseTypeRef(identity, 0, 0, ""), names,
                         foundNames, foundValues, 0) { return "" }
             }
@@ -2985,84 +3012,76 @@ fun localSetClosureCallHints(env: LocalTypeEnv, block: BlockNode,
     if name == "" { return }
     var i = letIndex + 1
     while i < block.statements.length() {
-        let call = localFindCallInStatement(block.statements[i], name, 0)
-        if call.kind == "Call" {
-            var a = 0
-            while a < call.arguments.length() {
-                var argumentType = localTypeOfExpression(env, call.arguments[a])
-                if argumentType == "Null" { argumentType = "" }
-                g_localClosureCallHints.push(argumentType)
-                a = a + 1
-            }
-            return
-        }
+        if localFindCallInStatement(env, block.statements[i], name, 0) { return }
         i = i + 1
     }
 }
 
-// First call `name(...)` in a statement (nested blocks included), or a
-// node of kind "" when there is none.
-fun localFindCallInStatement(statement: StatementNode, name: String,
-    depth: Int) r: ParserExpressionNode {
-    let none = ParserExpressionNode.new()
-    none.kind = ""
-    if depth > 64 { return none }
-    let roots = Array<ParserExpressionNode>()
-    roots.push(statement.initializer)
-    roots.push(statement.expression)
-    roots.push(statement.condition)
-    roots.push(statement.returnValue)
-    roots.push(statement.loopCondition)
-    var r = 0
-    while r < roots.length() {
-        let found = localFindCallInExpression(roots[r], name, depth + 1)
-        if found.kind == "Call" { return found }
-        r = r + 1
+// Argument types of a found call `name(...)` become the closure call hints.
+fun localRecordClosureCallHints(env: LocalTypeEnv,
+    call: ParserExpressionNode) r: Void {
+    var a = 0
+    while a < call.arguments.length() {
+        var argumentType = localTypeOfExpression(env, call.arguments[a])
+        if argumentType == "Null" { argumentType = "" }
+        g_localClosureCallHints.push(argumentType)
+        a = a + 1
     }
-    let blocks = Array<BlockNode>()
-    blocks.push(statement.thenBranch)
-    blocks.push(statement.elseBranch)
-    blocks.push(statement.loopBody)
-    var b = 0
-    while b < blocks.length() {
-        var s = 0
-        while s < blocks[b].statements.length() {
-            let found = localFindCallInStatement(blocks[b].statements[s],
-                name, depth + 1)
-            if found.kind == "Call" { return found }
-            s = s + 1
-        }
-        b = b + 1
-    }
-    return none
 }
 
-fun localFindCallInExpression(expression: ParserExpressionNode, name: String,
-    depth: Int) r: ParserExpressionNode {
-    let none = ParserExpressionNode.new()
-    none.kind = ""
+// Find the first call `name(...)` in a statement (nested blocks included)
+// and record its argument types as the closure call hints. False when
+// there is none.
+fun localFindCallInStatement(env: LocalTypeEnv, statement: StatementNode,
+    name: String, depth: Int) r: Bool {
+    if depth > 64 { return false }
+    if localFindCallInExpression(env, statement.initializer, name, depth + 1) or
+        localFindCallInExpression(env, statement.expression, name, depth + 1) or
+        localFindCallInExpression(env, statement.condition, name, depth + 1) or
+        localFindCallInExpression(env, statement.returnValue, name, depth + 1) or
+        localFindCallInExpression(env, statement.loopCondition, name, depth + 1) {
+        return true
+    }
+    return localFindCallInBlock(env, statement.thenBranch, name, depth) or
+        localFindCallInBlock(env, statement.elseBranch, name, depth) or
+        localFindCallInBlock(env, statement.loopBody, name, depth)
+}
+
+fun localFindCallInBlock(env: LocalTypeEnv, block: BlockNode, name: String,
+    depth: Int) r: Bool {
+    var s = 0
+    while s < block.statements.length() {
+        if localFindCallInStatement(env, block.statements[s], name, depth + 1) {
+            return true
+        }
+        s = s + 1
+    }
+    return false
+}
+
+fun localFindCallInExpression(env: LocalTypeEnv,
+    expression: ParserExpressionNode, name: String, depth: Int) r: Bool {
     if depth > 128 or expression.kind == "" or expression.kind == "None" {
-        return none
+        return false
     }
     if expression.kind == "Call" and expression.callee == name {
-        return expression
+        localRecordClosureCallHints(env, expression)
+        return true
     }
-    if expression.kind == "Closure" { return none }
+    if expression.kind == "Closure" { return false }
     var i = 0
     while i < expression.operands.length() {
-        let found = localFindCallInExpression(expression.operands[i], name,
-            depth + 1)
-        if found.kind == "Call" { return found }
+        if localFindCallInExpression(env, expression.operands[i], name,
+            depth + 1) { return true }
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        let found = localFindCallInExpression(expression.arguments[i], name,
-            depth + 1)
-        if found.kind == "Call" { return found }
+        if localFindCallInExpression(env, expression.arguments[i], name,
+            depth + 1) { return true }
         i = i + 1
     }
-    return none
+    return false
 }
 
 // Type of closure parameter `name` from its body's uses: an operand of a
@@ -3092,19 +3111,25 @@ fun localInferParameterInBlock(env: LocalTypeEnv, block: BlockNode,
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
-        let roots = Array<ParserExpressionNode>()
-        roots.push(statement.initializer)
-        roots.push(statement.expression)
-        roots.push(statement.condition)
-        roots.push(statement.returnValue)
-        roots.push(statement.loopCondition)
-        var r = 0
-        while r < roots.length() {
-            let found = localInferParameterInExpression(env, roots[r], name,
-                depth + 1)
-            if found != "" { return found }
-            r = r + 1
+        var rootFound = localInferParameterInExpression(env,
+            statement.initializer, name, depth + 1)
+        if rootFound == "" {
+            rootFound = localInferParameterInExpression(env,
+                statement.expression, name, depth + 1)
         }
+        if rootFound == "" {
+            rootFound = localInferParameterInExpression(env,
+                statement.condition, name, depth + 1)
+        }
+        if rootFound == "" {
+            rootFound = localInferParameterInExpression(env,
+                statement.returnValue, name, depth + 1)
+        }
+        if rootFound == "" {
+            rootFound = localInferParameterInExpression(env,
+                statement.loopCondition, name, depth + 1)
+        }
+        if rootFound != "" { return rootFound }
         if (statement.kind == "Let" or statement.kind == "Var") and
             statement.variableName != "" and statement.variableName != name {
             var localType = ""
@@ -3118,17 +3143,17 @@ fun localInferParameterInBlock(env: LocalTypeEnv, block: BlockNode,
             if localType == "Null" { localType = "" }
             env.define(statement.variableName, localType)
         }
-        let nested = Array<BlockNode>()
-        nested.push(statement.thenBranch)
-        nested.push(statement.elseBranch)
-        nested.push(statement.loopBody)
-        var b = 0
-        while b < nested.length() {
-            let found = localInferParameterInBlock(env, nested[b], name,
-                depth + 1)
-            if found != "" { return found }
-            b = b + 1
+        var nestedFound = localInferParameterInBlock(env, statement.thenBranch,
+            name, depth + 1)
+        if nestedFound == "" {
+            nestedFound = localInferParameterInBlock(env, statement.elseBranch,
+                name, depth + 1)
         }
+        if nestedFound == "" {
+            nestedFound = localInferParameterInBlock(env, statement.loopBody,
+                name, depth + 1)
+        }
+        if nestedFound != "" { return nestedFound }
         i = i + 1
     }
     return ""
@@ -3152,10 +3177,9 @@ fun localInferParameterInExpression(env: LocalTypeEnv,
     if expression.kind == "Binary" and expression.operands.length() == 2 {
         var side = 0
         while side < 2 {
-            let other = expression.operands[1 - side]
             if localExpressionNamesVariable(expression.operands[side], name) and
-                not localExpressionNamesVariable(other, name) {
-                var otherType = localTypeOfExpression(env, other)
+                not localExpressionNamesVariable(expression.operands[1 - side], name) {
+                var otherType = localTypeOfExpression(env, expression.operands[1 - side])
                 if otherType == "Null" { otherType = "" }
                 if otherType != "" and not otherType.contains("Unknown") {
                     return localStripNullable(otherType)
@@ -3181,11 +3205,38 @@ fun localInferParameterInExpression(env: LocalTypeEnv,
     return ""
 }
 
-fun localWalkClosure(resolver: LocalTypeResolver,
-    closure: ParserExpressionNode, call: ParserExpressionNode,
-    argumentIndex: Int, line: Int, column: Int) r: Void {
+// Types a closure argument of `call` takes from the call: one entry per
+// closure parameter, "" when the expected function type already supplies
+// that parameter (or nothing does). Computed before the closure itself is
+// walked, so the walk never needs the call and the closure at once.
+fun localClosureCallParameterTypes(resolver: LocalTypeResolver,
+    call: ParserExpressionNode, argumentIndex: Int, expected: String)
+    r: Array<String> {
+    let types = Array<String>()
+    if resolver.replaying { return types }
+    let signature = parseTypeRef(expected, 0, 0, "")
+    let parameterCount = call.arguments[argumentIndex].arguments.length()
+    var parameterIndex = 0
+    while parameterIndex < parameterCount {
+        var parameterType = ""
+        if not (signature.valid and signature.kind == "function" and
+            parameterIndex + 1 < signature.arguments.length()) {
+            parameterType = localClosureParameterType(resolver.env, call,
+                argumentIndex, parameterIndex)
+        }
+        types.push(parameterType)
+        parameterIndex = parameterIndex + 1
+    }
+    return types
+}
 
-    let env = resolver.env
+// Walk a closure. `expected` is its expected function type and
+// callParameterTypes what its call supplies per parameter (see
+// localClosureCallParameterTypes; empty outside a call).
+fun localWalkClosure(resolver: LocalTypeResolver,
+    closure: ParserExpressionNode, expected: String,
+    callParameterTypes: Array<String>, line: Int, column: Int) r: Void {
+
     // Call-site hints belong to this closure only, never to closures nested
     // in its body.
     let callHints = Array<String>()
@@ -3195,17 +3246,13 @@ fun localWalkClosure(resolver: LocalTypeResolver,
         hintIndex = hintIndex + 1
     }
     localClearClosureCallHints()
-    var expected = resolver.expectedType
-    if call.kind == "Call" or call.kind == "MethodCall" {
-        expected = localExpectedArgumentType(env, call, argumentIndex)
-    }
     let signature = parseTypeRef(expected, 0, 0, "")
     var returnType = "Unknown"
     if signature.valid and signature.kind == "function" and signature.arguments.length() > 0 {
         returnType = signature.arguments[signature.arguments.length() - 1].canonicalIdentity()
         if returnType.contains("generic:") and
-            not returnType.contains("generic:" + env.functionOwner + "::") and
-            (env.classOwner == "" or not returnType.contains("generic:" + env.classOwner + "::")) {
+            not returnType.contains("generic:" + resolver.env.functionOwner + "::") and
+            (resolver.env.classOwner == "" or not returnType.contains("generic:" + resolver.env.classOwner + "::")) {
             returnType = "Unknown"
         }
     }
@@ -3218,13 +3265,12 @@ fun localWalkClosure(resolver: LocalTypeResolver,
                 parameterIndex + 1 < signature.arguments.length() {
                 parameterType = signature.arguments[parameterIndex].canonicalIdentity()
                 if parameterType.contains("generic:") and
-                    not parameterType.contains("generic:" + env.functionOwner + "::") and
-                    (env.classOwner == "" or not parameterType.contains("generic:" + env.classOwner + "::")) {
+                    not parameterType.contains("generic:" + resolver.env.functionOwner + "::") and
+                    (resolver.env.classOwner == "" or not parameterType.contains("generic:" + resolver.env.classOwner + "::")) {
                     parameterType = ""
                 }
-            } else {
-                parameterType = localClosureParameterType(env, call,
-                    argumentIndex, parameterIndex)
+            } else if parameterIndex < callParameterTypes.length() {
+                parameterType = callParameterTypes[parameterIndex]
             }
             // No expected function type: infer from the closure's first
             // call, then from how its body uses the parameter.
@@ -3232,14 +3278,15 @@ fun localWalkClosure(resolver: LocalTypeResolver,
                 parameterType = callHints[parameterIndex]
             }
             if parameterType == "" {
-                parameterType = localInferClosureParameter(env, closure,
-                    closure.arguments[parameterIndex].literalValue)
+                let parameterName = closure.arguments[parameterIndex].literalValue
+                parameterType = localInferClosureParameter(resolver.env, closure,
+                    parameterName)
             }
         }
         parameterTypes.push(parameterType)
         parameterIndex = parameterIndex + 1
     }
-    env.beginScope()
+    resolver.env.beginScope()
     parameterIndex = 0
     while parameterIndex < closure.arguments.length() {
         localBind(resolver, closure.arguments[parameterIndex].literalValue,
@@ -3251,7 +3298,7 @@ fun localWalkClosure(resolver: LocalTypeResolver,
             line, column)
         parameterIndex = parameterIndex + 1
     }
-    env.beginScope()
+    resolver.env.beginScope()
     if closureHasBlock(closure) {
         localWalkBlockStatements(resolver, getClosureBlock(closure), returnType)
     }
@@ -3276,7 +3323,7 @@ fun localWalkClosure(resolver: LocalTypeResolver,
         }
         var resultType = ""
         if closure.operands.length() > 0 {
-            resultType = localTypeOfExpression(env, closure.operands[0])
+            resultType = localTypeOfExpression(resolver.env, closure.operands[0])
         }
         if resultType == "" or resultType == "Null" or
             resultType.contains("Unknown") { complete = false }
@@ -3284,8 +3331,8 @@ fun localWalkClosure(resolver: LocalTypeResolver,
             g_localLastClosureSignature = signature + ") -> " + resultType
         }
     }
-    env.endScope()
-    env.endScope()
+    resolver.env.endScope()
+    resolver.env.endScope()
 }
 
 
@@ -3293,13 +3340,15 @@ fun localWalkClosure(resolver: LocalTypeResolver,
 // Nested aggregates and unknown identities must prove their own layout.
 fun localCurrentGeneric(env: LocalTypeEnv, identity: String) r: String {
     if not identity.startsWith("generic:") { return "" }
-    let names = localGenericNames(env, env.functionOwner)
+    let currentFunction = env.functionOwner
+    let names = localGenericNames(env, currentFunction)
     var i = 0
     while i < names.length() {
         if localResolveLocalSpelling(env, names[i], false) == identity { return names[i] }
         i = i + 1
     }
-    let classNames = localGenericNames(env, env.classOwner)
+    let currentClass = env.classOwner
+    let classNames = localGenericNames(env, currentClass)
     i = 0
     while i < classNames.length() {
         if localResolveLocalSpelling(env, classNames[i], false) == identity { return classNames[i] }
@@ -3324,16 +3373,15 @@ fun localForwardSnapshotRequirement(resolver: LocalTypeResolver,
 fun localRequireThreadBounds(resolver: LocalTypeResolver, identity: String,
     callable: String, parameter: String, line: Int, column: Int) r: Void {
     if identity == "" { return }
-    let env = resolver.env
     var p = 0
     while p < 2 {
         var property = "Send"
         if p == 1 { property = "Share" }
-        if env.registry.genericParameterHasLifecycleBound(callable, parameter, property) and
-            env.registry.lifecycleIdentityPropertyState(env.functionOwner, identity, property) != 1 {
+        if resolver.env.registry.genericParameterHasLifecycleBound(callable, parameter, property) and
+            resolver.env.registry.lifecycleIdentityPropertyState(resolver.env.functionOwner, identity, property) != 1 {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
                 "type argument '" + identity + "' for '" + parameter + "' does not satisfy " +
-                    property + " to call '" + callable + "'", env.file, line, column))
+                    property + " to call '" + callable + "'", resolver.env.file, line, column))
         }
         p = p + 1
     }
@@ -3439,14 +3487,13 @@ fun localDeclarationNeedsConcreteRefAbi(registry: SemanticDeclarationRegistry,
 }
 
 fun localGenericBodyOwner(env: LocalTypeEnv) r: String {
-    let registry = env.registry
     var caller = env.functionOwner
     if env.classOwner != "" {
-        let methodNames = localGenericNames(env, env.functionOwner)
+        let methodNames = localGenericNames(env, caller)
         var ownGeneric = false
         var parameter = 0
         while parameter < methodNames.length() {
-            if not registry.isGenericParameter(env.classOwner, methodNames[parameter]) { ownGeneric = true }
+            if not env.registry.isGenericParameter(env.classOwner, methodNames[parameter]) { ownGeneric = true }
             parameter = parameter + 1
         }
         if not ownGeneric { caller = env.classOwner }
@@ -3502,36 +3549,36 @@ fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
     if rawResult.arguments.length() == 0 and registry.isGenericParameter(canonical, rawResult.base) {
         return false
     }
-    let env = LocalTypeEnv.new(registry, registry.modules[index], registry.files[index])
+    let declModule = registry.modules[index]
+    let declFile = registry.files[index]
     let parameters = registry.callableParameterTypeList(index)
+    let env = LocalTypeEnv.new(registry, declModule, declFile)
     var slot = 0
     var spelling = localParameterSpelling(parameters, slot)
     while spelling != "" {
         let reference = parseTypeRef(spelling, 0, 0, "")
         defer { reference.free() }
-        if not localResolveTypeRef(env, reference, registry.modules[index], canonical, "") or
+        if not localResolveTypeRef(env, reference, declModule, canonical, "") or
             not localForeignHandleTypeStable(env, reference) { return false }
         slot = slot + 1
         spelling = localParameterSpelling(parameters, slot)
     }
-    return localResolveTypeRef(env, rawResult, registry.modules[index], canonical, "") and
+    return localResolveTypeRef(env, rawResult, declModule, canonical, "") and
         localForeignHandleTypeStable(env, rawResult)
 }
 
 fun localCheckCallConstraints(resolver: LocalTypeResolver,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
-    let env = resolver.env
-    let registry = env.registry
-    var index = localCalleeIndex(env, expression)
+    var index = localCalleeIndex(resolver.env, expression)
     var receiver: String = ""
     if expression.kind == "MethodCall" {
-        receiver = localLinkDeref(localReceiverType(env, expression))
+        receiver = localLinkDeref(localReceiverType(resolver.env, expression))
         if index < 0 {
-            let declared = localDeclaredClassFor(env, localLeafName(localTypeBaseName(receiver)))
-            if declared != "" { index = localFindMethodIndex(env, declared, expression.callee) }
+            let declared = localDeclaredClassFor(resolver.env, localLeafName(localTypeBaseName(receiver)))
+            if declared != "" { index = localFindMethodIndex(resolver.env, declared, expression.callee) }
         }
     }
-    let caller = localGenericBodyOwner(env)
+    let caller = localGenericBodyOwner(resolver.env)
     localNoteBoundClassDependency(resolver, receiver, caller, 0)
     // These native Array operations read/write a concrete element representation.
     // The fixed descriptor ABI does not establish T's width, even for Void results.
@@ -3540,7 +3587,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         expression.callee == "remove" or expression.callee == "removeAt" or
         expression.callee == "insert" or expression.callee == "push"
     if expression.kind == "MethodCall" and arrayElementMethod {
-        let arrayType = parseTypeRef(receiver, line, column, env.file)
+        let arrayType = parseTypeRef(receiver, line, column, resolver.env.file)
         defer { arrayType.free() }
         if arrayType.valid and arrayType.kind == "named" and
             arrayType.base == "Array" and not arrayType.nullable and
@@ -3550,22 +3597,22 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
     }
     if receiver.startsWith("generic:") {
-        let boundMethod = semanticBoundMethodIndex(registry, receiver,
-            env.functionOwner, expression.callee)
+        let boundMethod = semanticBoundMethodIndex(resolver.env.registry, receiver,
+            resolver.env.functionOwner, expression.callee)
         if boundMethod == -2 {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_BOUND",
                 "multiple declared trait bounds provide method '" + expression.callee + "'",
-                env.file, line, column))
+                resolver.env.file, line, column))
             return
         }
         if boundMethod >= 0 {
-            let owner = semanticBoundGenericOwner(registry, receiver, env.functionOwner)
-            let declaration = registry.findCanonical(owner)
-            if declaration < 0 or (registry.kinds[declaration] != "Class" and
-                registry.kinds[declaration] != "Function") {
+            let owner = semanticBoundGenericOwner(resolver.env.registry, receiver, resolver.env.functionOwner)
+            let declaration = resolver.env.registry.findCanonical(owner)
+            if declaration < 0 or (resolver.env.registry.kinds[declaration] != "Class" and
+                resolver.env.registry.kinds[declaration] != "Function") {
                 resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
                     "this generic bound method body requires unsupported method/trait specialization",
-                    env.file, line, column))
+                    resolver.env.file, line, column))
                 return
             }
             resolver.table.constraintSummary.push("B\t" + owner)
@@ -3582,8 +3629,9 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             nativeArgument.toString(), true, line, column)
     }
     if index < 0 { return }
-    let canonical = registry.canonicalNames[index]
-    let names = localGenericNames(env, canonical)
+    let canonical = resolver.env.registry.canonicalNames[index]
+    let declaredModule = resolver.env.registry.modules[index]
+    let names = localGenericNames(resolver.env, canonical)
     var i = 0
     if names.length() == 0 { return }
     var bindingsValid = true
@@ -3591,8 +3639,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
     var classOwner: String = ""
-    if registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
-    let classNames = localGenericNames(env, classOwner)
+    if resolver.env.registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
+    let classNames = localGenericNames(resolver.env, classOwner)
     // A method of Option itself binds Option's T from the receiver's own
     // arguments; only a payload method sees through the nullable wrapper.
     var receiverSpelling = localStripNullable(receiver)
@@ -3604,19 +3652,23 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     let receiverRef = parseTypeRef(receiverSpelling, 0, 0, "")
     if classOwner != "" and receiverRef.valid and
         classNames.length() == receiverRef.arguments.length() {
+        let receiverValues = Array<TypeRef>()
+        while receiverRef.arguments.length() > 0 {
+            receiverValues.push(receiverRef.arguments.pop())
+        }
         i = 0
         while i < classNames.length() {
             boundNames.push(classNames[i])
-            boundValues.push(receiverRef.arguments[i])
+            boundValues.push(receiverValues.pop())
             i = i + 1
         }
     }
-    let list = registry.callableParameterTypeList(index)
+    let list = resolver.env.registry.callableParameterTypeList(index)
     var argumentOffset = 0
-    if registry.kinds[index] == "Function" and receiver != "" {
+    if resolver.env.registry.kinds[index] == "Function" and receiver != "" {
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
-        if localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            if not localUnifyCallArgument(env, formal, receiverRef, names, boundNames, boundValues, 0) {
+        if localResolveTypeRef(resolver.env, formal, declaredModule, canonical, classOwner) {
+            if not localUnifyCallArgument(resolver.env, formal, receiverRef, names, boundNames, boundValues, 0) {
                 if bindingsValid { disagreement = "receiver " + receiverRef.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
@@ -3630,9 +3682,12 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         while i < names.length() and explicit.valid and explicitIndex < explicit.arguments.length() {
             if localGenericNameNotInClass(names[i], classNames) {
                 let actual = explicit.arguments[explicitIndex]
-                if localResolveTypeRef(env, actual, env.moduleName, env.functionOwner, env.classOwner) {
+                let currentModule = resolver.env.moduleName
+                let currentFunction = resolver.env.functionOwner
+                let currentClass = resolver.env.classOwner
+                if localResolveTypeRef(resolver.env, actual, currentModule, currentFunction, currentClass) {
                     let formal = parseTypeRef(names[i], 0, 0, "")
-                    if not localUnifyCallArgument(env, formal, actual, names, boundNames, boundValues, 0) {
+                    if not localUnifyCallArgument(resolver.env, formal, actual, names, boundNames, boundValues, 0) {
                         if bindingsValid { disagreement = "type argument " + actual.canonicalIdentity() + " for " + names[i] }
                         bindingsValid = false
                     }
@@ -3643,14 +3698,14 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         }
     }
     if resolver.expectedType != "" {
-        var resultSpelling = registry.callableReturnTypeName(index)
-        if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+        var resultSpelling = resolver.env.registry.callableReturnTypeName(index)
+        if resolver.env.registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
         let formalResult = parseTypeRef(resultSpelling, 0, 0, "")
         if formalResult.valid and formalResult.isOpen(names) and
-            localResolveTypeRef(env, formalResult, registry.modules[index], canonical, classOwner) {
+            localResolveTypeRef(resolver.env, formalResult, declaredModule, canonical, classOwner) {
             let actualResult = localCallResultExpectation(formalResult,
                 resolver.expectedType, names, boundNames, boundValues)
-            if not localUnifyCallArgument(env, formalResult, actualResult, names, boundNames, boundValues, 0) {
+            if not localUnifyCallArgument(resolver.env, formalResult, actualResult, names, boundNames, boundValues, 0) {
                 if bindingsValid { disagreement = "expected result " + actualResult.canonicalIdentity() + " for " + formalResult.canonicalIdentity() }
                 bindingsValid = false
             }
@@ -3660,8 +3715,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     while i < expression.arguments.length() {
         let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
         if formal.valid and formal.isOpen(names) and
-            localResolveTypeRef(env, formal, registry.modules[index], canonical, classOwner) {
-            var actualSpelling = localTypeOfExpression(env, expression.arguments[i])
+            localResolveTypeRef(resolver.env, formal, declaredModule, canonical, classOwner) {
+            var actualSpelling = localTypeOfExpression(resolver.env, expression.arguments[i])
             // A generic call whose result is fixed only by its context
             // (`vec.push(None())`) has no type of its own; the walk checked it
             // against this argument's expected type (localWalkExpected), so
@@ -3669,11 +3724,11 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             let argumentKind = expression.arguments[i].kind
             if (actualSpelling == "" or actualSpelling == "Unknown") and
                 (argumentKind == "Call" or argumentKind == "MethodCall") {
-                actualSpelling = localExpectedArgumentTypeInContext(env,
+                actualSpelling = localExpectedArgumentTypeInContext(resolver.env,
                     expression, i, resolver.expectedType)
             }
             let actual = parseTypeRef(actualSpelling, 0, 0, "")
-            if not localUnifyCallValueArgument(env, formal, actual, names, boundNames, boundValues) {
+            if not localUnifyCallValueArgument(resolver.env, formal, actual, names, boundNames, boundValues) {
                 if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + actual.canonicalIdentity() + " for " + formal.canonicalIdentity() }
                 bindingsValid = false
             }
@@ -3683,7 +3738,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
             "type arguments disagree with the generic call '" + canonical + "': " + disagreement,
-            env.file, line, column))
+            resolver.env.file, line, column))
         return
     }
     i = 0
@@ -3695,7 +3750,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             b = b + 1
         }
         let nativeRequired = functionNativeSnapshotParameters(canonical).contains("," + names[i] + ",")
-        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
+        if resolver.env.registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
             localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             var checkedNative = false
             if nativeArgument >= 0 and nativeArgument < classNames.length() {
@@ -3708,15 +3763,16 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
         localRequireThreadBounds(resolver, actual, canonical, names[i], line, column)
         i = i + 1
     }
-    if expression.kind == "Call" and registry.kinds[index] == "Function" {
-        let declaredResult = localResolveSpelling(env,
-            registry.callableReturnTypeName(index), false,
-            registry.modules[index], canonical, classOwner)
-        let forced = localDeclarationNeedsConcreteRefAbi(registry, index) or
-            registry.hasDecorator(env.functionOwner, "seen_concrete_callback") or
-            registry.hasDecorator(canonical, "async") or
+    if expression.kind == "Call" and resolver.env.registry.kinds[index] == "Function" {
+        let returnSpelling = resolver.env.registry.callableReturnTypeName(index)
+        let declaredResult = localResolveSpelling(resolver.env,
+            returnSpelling, false,
+            declaredModule, canonical, classOwner)
+        let forced = localDeclarationNeedsConcreteRefAbi(resolver.env.registry, index) or
+            resolver.env.registry.hasDecorator(resolver.env.functionOwner, "seen_concrete_callback") or
+            resolver.env.registry.hasDecorator(canonical, "async") or
             semanticFuturePayload(declaredResult) != "" or
-            localHierarchyResultType(env, parseTypeRef(declaredResult, 0, 0, ""), 0)
+            localHierarchyResultType(resolver.env, parseTypeRef(declaredResult, 0, 0, ""), 0)
         let arguments = Array<TypeRef>()
         i = 0
         while i < names.length() {
@@ -3730,7 +3786,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
                 if forced {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
                         "cannot infer concrete generic call '" + canonical + "'",
-                        env.file, line, column))
+                        resolver.env.file, line, column))
                 }
                 return
             }
@@ -3739,14 +3795,15 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
             arguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
             i = i + 1
         }
-        if localGenericForeignHandleAbi(registry, index) { return }
+        let foreignRegistry = resolver.env.registry
+        if localGenericForeignHandleAbi(foreignRegistry, index) { return }
         resolver.table.functionItems.push(LocalFunctionItem{
             expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }
     // A generic method of a non-generic class: record its own type
     // arguments so a body that needs concrete types can be specialized per
     // receiver class and argument set (never erased once required).
-    if expression.kind == "MethodCall" and registry.kinds[index] == "Method" and
+    if expression.kind == "MethodCall" and resolver.env.registry.kinds[index] == "Method" and
         classNames.length() == 0 {
         let methodArguments = Array<TypeRef>()
         i = 0
@@ -3814,15 +3871,13 @@ fun localNoteConcreteBodyDependency(resolver: LocalTypeResolver,
 // its result. No unconstrained type variable can escape into a callback.
 fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
-    let env = resolver.env
-    let registry = env.registry
-    let canonical = registry.canonicalNames[declaration]
-    let names = localGenericNames(env, canonical)
+    let canonical = resolver.env.registry.canonicalNames[declaration]
+    let names = localGenericNames(resolver.env, canonical)
     var i = 0
     if names.length() == 0 { return }
     let expected = parseTypeRef(resolver.expectedType, 0, 0, "")
     var spelling = "("
-    let parameters = registry.callableParameterTypeList(declaration)
+    let parameters = resolver.env.registry.callableParameterTypeList(declaration)
     i = 0
     var parameter = localParameterSpelling(parameters, i)
     while parameter != "" {
@@ -3831,23 +3886,24 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         i = i + 1
         parameter = localParameterSpelling(parameters, i)
     }
-    var resultSpelling = registry.callableReturnTypeName(declaration)
-    if registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
+    var resultSpelling = resolver.env.registry.callableReturnTypeName(declaration)
+    if resolver.env.registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
     spelling = spelling + ") -> " + resultSpelling
     let formal = parseTypeRef(spelling, 0, 0, "")
     let boundNames = Array<String>()
     let boundValues = Array<TypeRef>()
+    let declaredModule = resolver.env.registry.modules[declaration]
     var valid = expected.valid and expected.kind == "function" and
-        localResolveTypeRef(env, formal, registry.modules[declaration], canonical,
+        localResolveTypeRef(resolver.env, formal, declaredModule, canonical,
             localMethodOwner(canonical))
     if valid {
-        valid = localUnifyCallArgument(env, formal, expected, names,
+        valid = localUnifyCallArgument(resolver.env, formal, expected, names,
             boundNames, boundValues, 0)
     }
     if not valid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
             "constrained function item '" + canonical +
-            "' requires a compatible concrete function signature", env.file, line, column))
+            "' requires a compatible concrete function signature", resolver.env.file, line, column))
         return
     }
     i = 0
@@ -3859,7 +3915,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
             b = b + 1
         }
         let nativeRequired = functionNativeSnapshotParameters(canonical).contains("," + names[i] + ",")
-        if registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
+        if resolver.env.registry.genericParameterHasLifecycleBound(canonical, names[i], "Copy") or nativeRequired {
             localForwardSnapshotRequirement(resolver, actual, canonical, names[i])
             localRequireCopyType(resolver, actual, canonical, names[i], nativeRequired, line, column)
         }
@@ -3878,7 +3934,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         if binding < 0 {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
                 "cannot infer type argument '" + names[i] + "' of function item '" +
-                    canonical + "' from its expected signature", env.file, line, column))
+                    canonical + "' from its expected signature", resolver.env.file, line, column))
             return
         }
         let emptyNames = Array<String>()
@@ -3891,7 +3947,8 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         localNoteConcreteBodyDependency(resolver, arguments[i], line, column, 0)
         i = i + 1
     }
-    if localGenericForeignHandleAbi(registry, declaration) { return }
+    let foreignRegistry = resolver.env.registry
+    if localGenericForeignHandleAbi(foreignRegistry, declaration) { return }
     resolver.table.functionItems.push(LocalFunctionItem{
         expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, forceSpecialization: true, canonical: canonical, arguments: arguments})
 }
@@ -3955,10 +4012,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         localNormalizeImportedReceiver(resolver.env, expression)
     }
     let kind = expression.kind
-    let env = resolver.env
     if resolver.collectingNativeReturns and kind == "MethodCall" and
         localNativeReturnMethod(expression.callee) {
-        let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
+        let receiverType = localReceiverType(resolver.env, expression)
+        let receiver = localMethodReceiverIdentity(resolver.env, receiverType)
         if receiver != "" and not receiver.contains("generic:") {
             // Paired rows reuse this pass's owned obligation storage. The tag is
             // constant and the receiver is the already-resolved lexical identity.
@@ -3969,14 +4026,15 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     }
     if resolver.findingNativeAllocation and not resolver.needsNativeAllocation and
         kind == "MethodCall" and expression.callee.startsWith("try") {
-        let receiver = localMethodReceiverIdentity(env, localReceiverType(env, expression))
+        let receiverType = localReceiverType(resolver.env, expression)
+        let receiver = localMethodReceiverIdentity(resolver.env, receiverType)
         let family = localTypeBaseName(receiver)
         // Only the builtin fallback lacks its source import. Declared native
         // classes already import allocation themselves. Nominal and extension
         // method declarations keep their own dependencies.
         if ((family == "Vec" and expression.callee == "tryToArray") or
             semanticNativeMapAllocationPayload(family, receiver, expression.callee) != "") and
-            localCalleeIndex(env, expression) == -1 {
+            localCalleeIndex(resolver.env, expression) == -1 {
             resolver.needsNativeAllocation = true
         }
     }
@@ -3985,8 +4043,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     if not resolver.replaying and (kind == "VarExpr" or kind == "Variable") {
         var name = expression.variableName
         if name == "" { name = expression.literalValue }
-        if name != "" and env.lookupIndex(name) < 0 {
-            let declaration = env.lookupCallable(name)
+        if name != "" and resolver.env.lookupIndex(name) < 0 {
+            let declaration = resolver.env.lookupCallable(name)
             if declaration >= 0 {
                 localCheckFunctionItem(resolver, declaration, expression, line, column)
             }
@@ -4002,53 +4060,55 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
         localCheckImmutableFieldStore(resolver, expression, line, column)
     }
     if not resolver.replaying and kind == "StructLiteral" {
-        localNoteBoundClassDependency(resolver, localTypeOfExpression(env, expression),
-            localGenericBodyOwner(env), 0)
+        let literalType = localTypeOfExpression(resolver.env, expression)
+        let bodyOwner = localGenericBodyOwner(resolver.env)
+        localNoteBoundClassDependency(resolver, literalType, bodyOwner, 0)
     }
     if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
         localCheckCallConstraints(resolver, expression, line, column)
     }
     if not resolver.replaying and kind == "Await" and expression.operands.length() > 0 {
-        let operand = localTypeOfExpression(env, expression.operands[0])
+        let operand = localTypeOfExpression(resolver.env, expression.operands[0])
         if operand != "" and semanticFuturePayload(operand) == "" {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_AWAIT_TYPE",
                 "await requires an intrinsic Future<T>, found '" + operand + "'",
-                env.file, line, column))
+                resolver.env.file, line, column))
         }
     }
     if not resolver.replaying and kind == "MemberAccess" {
-        let receiver = localReceiverType(env, expression)
-        if env.receiverKind == 1 and
-            localFieldType(env, receiver, expression.variableName) != "" {
+        let receiver = localReceiverType(resolver.env, expression)
+        if resolver.env.receiverKind == 1 and
+            localFieldType(resolver.env, receiver, expression.variableName) != "" {
             resolver.table.diagnostics.push(SemanticDiagnostic.new(
                 "E_STATIC_MEMBER",
                 "'" + expression.variableName +
                 "' is an instance field; read it through an instance instead of its type",
-                env.file, line, column))
+                resolver.env.file, line, column))
         }
     }
     if not resolver.replaying and kind == "MemberAssignment" and expression.operands.length() > 0 {
         let target = expression.operands[0]
         if target.kind == "MemberAccess" {
-            let receiver = localReceiverType(env, target)
-            if env.receiverKind == 1 {
-                let constant = localFindMethodIndex(env,
+            let receiver = localReceiverType(resolver.env, target)
+            if resolver.env.receiverKind == 1 {
+                let constant = localFindMethodIndex(resolver.env,
                     localTypeBaseName(receiver),
                     "__seen_static_constant_" + target.variableName)
-                if constant >= 0 and env.registry.decoratorHasArgument(
-                    env.registry.canonicalNames[constant], "static_constant",
+                if constant >= 0 and resolver.env.registry.decoratorHasArgument(
+                    resolver.env.registry.canonicalNames[constant], "static_constant",
                     target.variableName) {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new(
                         "E_STATIC_IMMUTABLE",
                         "a static let constant cannot be assigned; remove this assignment",
-                        env.file, line, column))
+                        resolver.env.file, line, column))
                 }
             }
         }
     }
     if kind == "Closure" {
-        localWalkClosure(resolver, expression, ParserExpressionNode.new(), 0,
-            line, column)
+        let closureExpected = resolver.expectedType
+        localWalkClosure(resolver, expression, closureExpected,
+            Array<String>(), line, column)
         return
     }
     if kind == "WhenExpression" {
@@ -4057,7 +4117,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
             localWalkExpression(resolver, expression.operands[0], line,
                 column)
             if not resolver.replaying {
-                subjectIdentity = localTypeOfExpression(env,
+                subjectIdentity = localTypeOfExpression(resolver.env,
                     expression.operands[0])
             }
         }
@@ -4072,13 +4132,13 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
                 while bindingIndex < bindingCount {
                     var bindingType = ""
                     if not resolver.replaying {
-                        bindingType = localPatternBindingType(env, pattern,
+                        bindingType = localPatternBindingType(resolver.env, pattern,
                             bindingIndex, subjectIdentity)
                     }
                     bindingTypes.push(bindingType)
                     bindingIndex = bindingIndex + 1
                 }
-                env.beginScope()
+                resolver.env.beginScope()
                 bindingIndex = 0
                 while bindingIndex < bindingCount {
                     localBind(resolver,
@@ -4093,7 +4153,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
                         column)
                 }
                 localWalkExpression(resolver, arm.operands[1], line, column)
-                env.endScope()
+                resolver.env.endScope()
             }
             armIndex = armIndex + 1
         }
@@ -4103,11 +4163,11 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     while i < expression.operands.length() {
         var expected = ""
         if kind == "Assignment" and i == 0 {
-            let binding = env.lookupIndex(expression.variableName)
-            if binding >= 0 { expected = env.types[binding] }
+            let binding = resolver.env.lookupIndex(expression.variableName)
+            if binding >= 0 { expected = resolver.env.types[binding] }
         } else if not resolver.replaying and
             (kind == "MemberAssignment" or kind == "IndexAssignment") and i == 1 {
-            expected = localTypeOfExpression(env, expression.operands[0])
+            expected = localTypeOfExpression(resolver.env, expression.operands[0])
         } else if kind == "Await" and i == 0 and resolver.expectedType != "" {
             expected = semanticFutureType(resolver.expectedType)
         } else if (kind == "IfExpression" and i > 0) or kind == "ReturnExpr" or
@@ -4128,45 +4188,50 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver,
     if kind == "StringInterpolation" { return }
     i = 0
     while i < expression.arguments.length() {
-        let argument = expression.arguments[i]
-        if argument.kind == "Closure" and
+        if expression.arguments[i].kind == "Closure" and
             (kind == "Call" or kind == "MethodCall") {
 
-            localWalkClosure(resolver, argument, expression, i, line, column)
+            let closureExpected = localExpectedArgumentType(resolver.env, expression, i)
+            let callParameterTypes = localClosureCallParameterTypes(resolver,
+                expression, i, closureExpected)
+            localWalkClosure(resolver, expression.arguments[i], closureExpected,
+                callParameterTypes, line, column)
         } else {
             var expected = ""
             if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
-                expected = localExpectedArgumentTypeInContext(env, expression, i,
+                expected = localExpectedArgumentTypeInContext(resolver.env, expression, i,
                     resolver.expectedType)
             } else if not resolver.replaying and kind == "StructLiteral" and
-                argument.kind == "StructField" {
+                expression.arguments[i].kind == "StructField" {
                 // `Pair{result: Err(17)}`: a context-typed constructor in a
                 // field takes its type arguments from the declared field.
-                expected = localFieldType(env, localTypeOfExpression(env, expression),
-                    argument.variableName)
+                let literalType = localTypeOfExpression(resolver.env, expression)
+                expected = localFieldType(resolver.env, literalType,
+                    expression.arguments[i].variableName)
             }
-            localWalkExpected(resolver, argument, expected, line, column)
+            localWalkExpected(resolver, expression.arguments[i], expected, line, column)
         }
         i = i + 1
     }
-    if env.importedReceiverNames.length() > 0 {
+    if resolver.env.importedReceiverNames.length() > 0 {
         i = 0
         while i < getUiSlotCount(expression) {
-            env.beginScope()
+            resolver.env.beginScope()
             if kind == "ArrayBuilder" and expression.variableName != "" {
-                env.define(expression.variableName, "Int")
+                resolver.env.define(expression.variableName, "Int")
             }
             localWalkBlockStatements(resolver, getUiSlotBlock(expression, i), "")
-            env.endScope()
+            resolver.env.endScope()
             i = i + 1
         }
     }
     if not resolver.replaying and kind == "TryPropagate" and expression.operands.length() > 0 {
-        let declaration = env.registry.findCanonical(env.functionOwner)
+        let declaration = resolver.env.registry.findCanonical(resolver.env.functionOwner)
         if declaration >= 0 {
-            resolver.table.propagationSources.push(localTypeOfExpression(env, expression.operands[0]))
-            resolver.table.propagationTargets.push(localResolveLocalSpelling(env,
-                env.registry.callableReturnTypeName(declaration), false))
+            resolver.table.propagationSources.push(localTypeOfExpression(resolver.env, expression.operands[0]))
+            let returnSpelling = resolver.env.registry.callableReturnTypeName(declaration)
+            resolver.table.propagationTargets.push(localResolveLocalSpelling(resolver.env,
+                returnSpelling, false))
         }
     }
 }
@@ -4185,11 +4250,26 @@ fun localWalkBlockResult(resolver: LocalTypeResolver, block: BlockNode,
 // The caller owns the lexical scope, so a closure can check its tail value
 // before its block locals disappear. A nonempty returnType belongs to that
 // closure, never to the enclosing named function.
+// An unannotated binding of a closure, typed from its first later call.
+fun localStatementTakesCallHints(statement: StatementNode) r: Bool {
+    let kind = statement.kind
+    if kind != "Let" and kind != "Var" and kind != "UiState" and
+        kind != "UiComputed" { return false }
+    let typeName = statement.variableType.typeName
+    if typeName != "" and typeName != "Unknown" { return false }
+    return statement.initializer.kind == "Closure"
+}
+
 fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
     returnType: String) r: Void {
-    let env = resolver.env
     var i = 0
     while i < block.statements.length() {
+        // `let f = |x| ...` with no declared type: the first call `f(...)`
+        // later in this block supplies parameter types.
+        if not resolver.replaying and localStatementTakesCallHints(block.statements[i]) {
+            let hintName = block.statements[i].variableName
+            localSetClosureCallHints(resolver.env, block, i, hintName)
+        }
         let statement = block.statements[i]
         let kind = statement.kind
         let line = statement.line
@@ -4201,22 +4281,15 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
             let annotated = typeName != "" and typeName != "Unknown"
             var identity = ""
             if annotated {
-                identity = localResolveLocalSpelling(env, typeName,
+                identity = localResolveLocalSpelling(resolver.env, typeName,
                     statement.variableType.isNullable)
                 localWalkExpected(resolver, statement.initializer, identity, line, column)
             } else {
-                // `let f = |x| ...` with no declared type: the first call
-                // `f(...)` later in this block supplies parameter types.
-                if not resolver.replaying and
-                    statement.initializer.kind == "Closure" {
-                    localSetClosureCallHints(env, block, i,
-                        statement.variableName)
-                }
                 g_localLastClosureSignature = ""
                 localWalkExpected(resolver, statement.initializer, "", line, column)
                 localClearClosureCallHints()
                 if not resolver.replaying {
-                    identity = localTypeOfExpression(env, statement.initializer)
+                    identity = localTypeOfExpression(resolver.env, statement.initializer)
                     if statement.initializer.kind == "Closure" and
                         g_localLastClosureSignature != "" {
                         identity = g_localLastClosureSignature
@@ -4226,12 +4299,12 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
             let initializerKind = statement.initializer.kind
             if g_localConsumingExtractions == 1 and not resolver.replaying and
                 (initializerKind == "Call" or initializerKind == "MethodCall") and
-                not localCallResultIsOwned(env, statement.initializer) {
+                not localCallResultIsOwned(resolver.env, statement.initializer) {
                 g_localBorrowedInitKeys.push(line.toString() + "|" +
                     column.toString() + "|" + statement.variableName)
             }
             if g_localHasFieldExtraction and not resolver.replaying and statement.bindingKind == "" and
-                localFieldRootInitializerOwns(env, statement.initializer) {
+                localFieldRootInitializerOwns(resolver.env, statement.initializer) {
                 g_localFieldOwnerRoots.push(statement.variableName)
             }
             localBind(resolver, statement.variableName, identity, annotated,
@@ -4240,16 +4313,18 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
             // Module and thread initializers store the global's RHS here.
             var expected = ""
             if not resolver.replaying {
-                expected = localGlobalType(env, env.lookupName(statement.variableName))
+                let globalIndex = resolver.env.lookupName(statement.variableName)
+                expected = localGlobalType(resolver.env, globalIndex)
             }
             localWalkExpected(resolver, statement.initializer, expected, line, column)
         } else if kind == "Return" {
-            let declaration = env.registry.findCanonical(env.functionOwner)
+            let declaration = resolver.env.registry.findCanonical(resolver.env.functionOwner)
             var expected = returnType
             if expected == "Unknown" { expected = "" }
             if returnType == "" and declaration >= 0 {
-                expected = localResolveLocalSpelling(env,
-                    env.registry.callableReturnTypeName(declaration), false)
+                let returnSpelling = resolver.env.registry.callableReturnTypeName(declaration)
+                expected = localResolveLocalSpelling(resolver.env,
+                    returnSpelling, false)
             }
             localWalkExpected(resolver, statement.returnValue, expected, line, column)
         } else if kind == "If" {
@@ -4264,36 +4339,36 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
             localWalkExpression(resolver, statement.expression, line, column)
             var elementIdentity = ""
             if not resolver.replaying {
-                elementIdentity = localElementType(env,
-                    localTypeOfExpression(env, statement.expression), true)
+                let collection = localTypeOfExpression(resolver.env, statement.expression)
+                elementIdentity = localElementType(resolver.env, collection, true)
             }
-            env.beginScope()
+            resolver.env.beginScope()
             localBind(resolver, statement.variableName, elementIdentity,
                 false, "bind the collection to an annotated local first",
                 line, column)
             localWalkBlockResult(resolver, statement.loopBody, returnType)
-            env.endScope()
+            resolver.env.endScope()
         } else if kind == "IfLet" {
             localWalkExpression(resolver, statement.condition, line, column)
             var conditionIdentity = ""
             if not resolver.replaying {
-                conditionIdentity = localTypeOfExpression(env,
+                conditionIdentity = localTypeOfExpression(resolver.env,
                     statement.condition)
             }
             var boundIdentity = ""
             if conditionIdentity != "" and conditionIdentity != "Null" {
                 boundIdentity = localStripNullable(conditionIdentity)
             }
-            env.beginScope()
+            resolver.env.beginScope()
             localBind(resolver, statement.variableName, boundIdentity, false,
                 "bind the tested value to an annotated local first", line,
                 column)
             localWalkBlockResult(resolver, statement.thenBranch, returnType)
-            env.endScope()
+            resolver.env.endScope()
             localWalkBlockResult(resolver, statement.elseBranch, returnType)
         } else if kind == "TryCatch" {
             localWalkBlockResult(resolver, statement.thenBranch, returnType)
-            env.beginScope()
+            resolver.env.beginScope()
             if statement.variableName != "" {
                 // A caught error has no static type; it is the dynamic top
                 // type, which is owned and never Copy.
@@ -4301,7 +4376,7 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, block: BlockNode,
                     line, column)
             }
             localWalkBlockResult(resolver, statement.elseBranch, returnType)
-            env.endScope()
+            resolver.env.endScope()
         } else {
             localWalkExpression(resolver, statement.expression, line, column)
             localWalkExpression(resolver, statement.condition, line, column)
@@ -4383,9 +4458,10 @@ fun localBeginFunction(env: LocalTypeEnv, function: FunctionNode,
                     arity = localGenericNames(env, receiver).length()
                 }
                 if count > 0 and count == arity {
+                    let currentModule = env.moduleName
                     let written = localResolveSpelling(env,
                         receiverName + "<" + arguments + ">", false,
-                        env.moduleName, functionOwner, "")
+                        currentModule, functionOwner, "")
                     if written != "" { thisType = written }
                 }
             }
@@ -4404,7 +4480,10 @@ fun localHierarchyBodyTypeImpl(spelling: String, env: LocalTypeEnv,
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return false }
     let dependent = reference.isOpen(parameters)
-    localResolveTypeRef(env, reference, env.moduleName, env.functionOwner, env.classOwner)
+    let currentModule = env.moduleName
+    let currentFunction = env.functionOwner
+    let currentClass = env.classOwner
+    localResolveTypeRef(env, reference, currentModule, currentFunction, currentClass)
     if dependent and localHierarchyResultType(env, reference, 0) { return true }
     var i = 0
     while i < reference.arguments.length() {
@@ -4483,12 +4562,11 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
     classCanonical: String) r: Void {
 
     if gpuFunctionStage(function) != 0 { return }
-    let env = resolver.env
-    let functionOwner = localBeginFunction(env, function, classCanonical)
-    let declaration = env.registry.findCanonical(functionOwner)
+    let functionOwner = localBeginFunction(resolver.env, function, classCanonical)
+    let declaration = resolver.env.registry.findCanonical(functionOwner)
     var hasBody = true
     if declaration >= 0 {
-        let detail = env.registry.declarationDetails[declaration]
+        let detail = resolver.env.registry.declarationDetails[declaration]
         if detail.contains("#extern") or detail.contains("#safe_extern") { hasBody = false }
     }
     if hasBody and classCanonical != "" and genericParameterCount(function.decorators) > 0 {
@@ -4499,54 +4577,57 @@ fun localWalkFunction(resolver: LocalTypeResolver, function: FunctionNode,
             p = p + 1
         }
         let budget = [0]
-        if localDeclarationNeedsConcreteRefAbi(env.registry, declaration) {
+        if localDeclarationNeedsConcreteRefAbi(resolver.env.registry, declaration) {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
                 "this method's own generic ref slots require method specialization; use a generic free function with a concrete ref slot",
-                env.file, function.line, function.column))
+                resolver.env.file, function.line, function.column))
         }
-        if localHierarchyBodyBlockImpl(function.body, env, ownNames, budget, 0) {
+        if localHierarchyBodyBlockImpl(function.body, resolver.env, ownNames, budget, 0) {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
                 "this generic method needs a concrete hierarchy body; use a generic free function until method specialization is supported",
-                env.file, function.line, function.column))
+                resolver.env.file, function.line, function.column))
         }
         ownNames.free(); budget.free()
     }
     if hasBody {
-        let genericNames = localGenericNames(env, functionOwner)
+        let genericNames = localGenericNames(resolver.env, functionOwner)
         var g = 0
         while g < genericNames.length() {
             resolver.table.constraintSummary.push("J\t" + functionOwner + "\t" + genericNames[g])
             g = g + 1
         }
-        let classNames = localGenericNames(env, env.classOwner)
+        let currentClass = resolver.env.classOwner
+        let classNames = localGenericNames(resolver.env, currentClass)
         g = 0
         while g < classNames.length() {
             resolver.table.constraintSummary.push("J\t" + functionOwner + "\t" + classNames[g])
             g = g + 1
         }
     }
-    env.beginScope()
+    resolver.env.beginScope()
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
-        let identity = localResolveLocalSpelling(env,
+        let identity = localResolveLocalSpelling(resolver.env,
             parameter.paramType.typeName, parameter.paramType.isNullable)
-        localNoteBoundClassDependency(resolver, identity, localGenericBodyOwner(env), 0)
+        let bodyOwner = localGenericBodyOwner(resolver.env)
+        localNoteBoundClassDependency(resolver, identity, bodyOwner, 0)
         // An unknown parameter type is already an E_TYPE_UNKNOWN error.
         localBind(resolver, parameter.name, identity, true, "",
             parameter.line, parameter.column)
         i = i + 1
     }
-    let returnIdentity = localResolveLocalSpelling(env, function.returnType.typeName,
+    let returnIdentity = localResolveLocalSpelling(resolver.env, function.returnType.typeName,
         function.returnType.isNullable)
-    localNoteBoundClassDependency(resolver, returnIdentity, localGenericBodyOwner(env), 0)
+    let returnOwner = localGenericBodyOwner(resolver.env)
+    localNoteBoundClassDependency(resolver, returnIdentity, returnOwner, 0)
     if g_localConsumingExtractions == 1 and hasBody {
-        localAnalyzeLastUses(env, function, functionOwner)
+        localAnalyzeLastUses(resolver.env, function, functionOwner)
     } else {
         localResetLastUses()
     }
     localWalkBlock(resolver, function.body)
-    env.endScope()
+    resolver.env.endScope()
 }
 
 // ---- Consuming extraction: temporaries and last use ----
@@ -4912,6 +4993,7 @@ fun localStatementPosition(statement: StatementNode) r: String {
 // body: indices[l] is the statement index inside the block at level l, and
 // roles[l] says which block of the statement at level l - 1 the block at
 // level l is (0 then, 1 else, 2 loop body).
+@return_convention(borrow)
 fun localBlockAtLevel(block: BlockNode, indices: Array<Int>,
     roles: Array<Int>, from: Int, level: Int) r: BlockNode {
     if from >= level { return block }
@@ -5180,14 +5262,15 @@ fun localThisFieldName(receiverText: String, source: ParserExpressionNode)
 // and a visible user `take` keeps the plain getter.
 fun localRewriteOwnedNullableFieldMove(env: LocalTypeEnv,
     expression: ParserExpressionNode) r: Bool {
-    var source = ParserExpressionNode.new()
+    var field = ""
     if expression.literalValue == "" {
         if expression.operands.length() == 0 { return false }
-        source = expression.operands[0]
+        field = localThisFieldName(expression.literalValue, expression.operands[0])
     } else if expression.operands.length() > 0 {
         return false
+    } else {
+        field = localThisFieldName(expression.literalValue, ParserExpressionNode.new())
     }
-    let field = localThisFieldName(expression.literalValue, source)
     if field == "" { return false }
     let place = ParserExpressionNode.new()
     place.kind = "MemberAccess"
@@ -5248,23 +5331,42 @@ fun localFieldRootInitializerOwns(env: LocalTypeEnv, expression: ParserExpressio
         return localStringListHas(g_localFieldOwnerRoots, ownershipPlacePath(expression, true))
     }
     if kind == "Cast" and expression.operands.length() == 1 {
-        let source = expression.operands[0]
-        return not ownershipCastProducesRawAddress(expression) and
-            not ownershipCastIsHandleView(expression, localTypeOfExpression(env, source)) and
-            localFieldRootInitializerOwns(env, source)
+        if ownershipCastProducesRawAddress(expression) { return false }
+        let sourceType = localTypeOfExpression(env, expression.operands[0])
+        if ownershipCastIsHandleView(expression, sourceType) { return false }
+        return localFieldRootInitializerOwns(env, expression.operands[0])
     }
     let arms = initializerArmCount(expression)
     var owners = 0
     var i = 0
     while i < arms {
-        let value = initializerArmAt(expression, i)
-        if not initializerArmDiverges(value) {
-            if not localFieldRootInitializerOwns(env, value) { return false }
-            owners += 1
-        }
+        let verdict = localFieldRootArmOwns(env, expression, i)
+        if verdict == 0 { return false }
+        if verdict == 1 { owners += 1 }
         i += 1
     }
     return owners > 0
+}
+
+// One arm of a shape-4 initialiser (the arm initializerArmAt names, reached
+// in place because the check may rewrite it): -1 when it diverges, 1 when
+// its value is a field-root owner, 0 otherwise.
+fun localFieldRootArmOwns(env: LocalTypeEnv, expression: ParserExpressionNode,
+    index: Int) r: Int {
+    if expression.kind == "IfExpression" {
+        return localFieldRootArmValueOwns(env, expression.operands[index + 1])
+    }
+    if expression.arguments[index].operands.length() > 1 {
+        return localFieldRootArmValueOwns(env, expression.arguments[index].operands[1])
+    }
+    return localFieldRootArmValueOwns(env, expression.arguments[index])
+}
+
+fun localFieldRootArmValueOwns(env: LocalTypeEnv, value: ParserExpressionNode)
+    r: Int {
+    if initializerArmDiverges(value) { return -1 }
+    if localFieldRootInitializerOwns(env, value) { return 1 }
+    return 0
 }
 
 // Rename a payload extraction to its consuming form when the shared
@@ -5286,8 +5388,9 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver,
         receiver = localOwnedFieldExtractionType(env, place)
         // Reading a Copy payload needs no partial move, even when the
         // object's destructor subsequently uses the complete wrapper.
-        if receiver == "" or ownershipTypeIsCopy(env.registry, env.functionOwner,
-            localTypeOfExpression(env, expression)) != 0 { return }
+        if receiver == "" { return }
+        let extractedType = localTypeOfExpression(env, expression)
+        if ownershipTypeIsCopy(env.registry, env.functionOwner, extractedType) != 0 { return }
     } else if expression.literalValue == "" {
         if expression.operands.length() == 0 { return }
         let source = expression.operands[0]
@@ -5436,12 +5539,11 @@ fun localNativeReturnMethod(method: String) r: Bool {
 fun resolveLocalTypes(program: ProgramNode, moduleName: String, file: String,
     registry: SemanticDeclarationRegistry, collectNativeReturns: Bool = false) r: LocalTypeTable {
 
-    let table = LocalTypeTable.new()
     let env = LocalTypeEnv.new(registry, moduleName, file)
-    let resolver = LocalTypeResolver.new(env, table)
+    let resolver = LocalTypeResolver.new(env, LocalTypeTable.new())
     resolver.collectingNativeReturns = collectNativeReturns
     localWalkModule(resolver, program, moduleName)
-    return table
+    return resolver.table
 }
 
 fun localWalkModule(resolver: LocalTypeResolver, program: ProgramNode,
@@ -5490,9 +5592,9 @@ fun rewriteLocalFunctionItems(program: ProgramNode, moduleName: String,
     resolver.rewriteSources = sources
     resolver.replaying = true
     localWalkModule(resolver, program, moduleName)
-    if table.expressionCount != resolver.rewriteSymbols.length() {
-        table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+    if resolver.table.expressionCount != resolver.rewriteSymbols.length() {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
             "function item replay changed its expression traversal", "", 0, 0))
     }
-    return table
+    return resolver.table
 }
