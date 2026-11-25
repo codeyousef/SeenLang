@@ -4420,19 +4420,22 @@ fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
 // either a borrowed source call or a newly owned fallback expression.
 // Stored bindings allow receiver accessors here, while TLS getter reborrows
 // remain contextual at direct calls.
-fun bcReceiverModePolymorphicInnerCall(bc: BorrowCheck,
+// True when the innermost call under a projection is mode-polymorphic (E5):
+// a receiver accessor or a fresh inferred getter of mutable globals. Both
+// forms lend exclusively when written through, at a direct use or through a
+// `let` bound to the result.
+fun bcModePolymorphicInnerCall(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: Bool {
     if depth > 256 {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
         return false
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
-        return bcModePolymorphicCall(bc, expression) and
-            not bcGlobalModePolymorphicCall(bc, expression)
+        return bcModePolymorphicCall(bc, expression)
     }
     if bcExpressionIsPlaceKind(expression) and expression.operands.length() > 0 and
         (expression.kind != "MemberAccess" or expression.literalValue == "") {
-        return bcReceiverModePolymorphicInnerCall(bc, expression.operands[0], depth + 1)
+        return bcModePolymorphicInnerCall(bc, expression.operands[0], depth + 1)
     }
     return false
 }
@@ -4456,8 +4459,9 @@ fun bcTakeInnerReceiverExclusively(bc: BorrowCheck,
 }
 
 // A fresh inferred getter may lend canonical TLS storage exclusively in
-// the caller's context. Stored shared aliases and written borrow results do
-// not pass this path. The global-only proof excludes hidden parameter roots.
+// the caller's context: at a direct use, or through a `let` bound to the
+// result and written through (an exclusive binding, E5). The global-only
+// proof excludes hidden parameter roots.
 fun bcGlobalModePolymorphicCall(bc: BorrowCheck,
     call: ParserExpressionNode) r: Bool {
     if call.kind != "Call" and call.kind != "MethodCall" { return false }
@@ -8782,9 +8786,13 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
         }
     }
     if not isRef and shapeKind == 2 and name != "" and name != "_" and
-        bcReceiverModePolymorphicInnerCall(bc, initializer, 0) {
-        // E5 receiver accessors may infer an exclusive binding. TLS getter
-        // reborrows are contextual at direct uses; a stored let stays shared.
+        bcModePolymorphicInnerCall(bc, initializer, 0) {
+        // E5: an accessor's result bound and then changed through is an
+        // exclusive binding, exactly as the same call written at each use.
+        // For a TLS getter the binding holds an exclusive loan of its
+        // global roots for its live range, so any other use of those
+        // globals there (direct, through a getter, or in a call's
+        // footprint) is a conflict.
         var resultWrites = false
         if statement.kind == "IfLet" {
             resultWrites = bcBlockWritesThrough(bc, name, typeName,
