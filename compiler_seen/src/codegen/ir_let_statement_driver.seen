@@ -166,8 +166,9 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     if stmt.bindingKind == "ref" and moduleCopyParameterUsesInoutSlotImpl("ref", varType) {
         if linkLoweringActive() { linkMarkReceiverSpine(stmt.initializer, "refpin") }
         let address = resolveMemberwiseValuePlaceState(ctx, output, stmt.initializer, varType, varNames, varRegs, varTypes)
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), stmt.variableName, address, varType))
+            activeCount, stmt.variableName, address, varType))
         dropRegisterBorrowedCountSlot(address)
         return
     }
@@ -191,9 +192,9 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
             stmt.initializer, varNames, varTypes)
     }
     if nullableHeaderDescriptor == "" {
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            varNames, varRegs, varTypes, activeCount,
             stmt.variableName, reg, varType))
     }
     dropPrepareLetSlotState(output, stmt, reg, varType, llvmType)
@@ -201,14 +202,14 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     if nullableHeaderDescriptor == "" and
         dropElvisFlaggedOwnerState(ctx, stmt.initializer, varNames, varTypes) {
         elvisOwnerSlot = dropElvisOwnerSlotRegState(letPlan.preIdx)
-        if elvisOwnerSlot != "" { dropRequestElvisOwnerState(varNames) }
+        if elvisOwnerSlot != "" { dropRequestElvisOwnerState() }
     }
     emitLetStatementInitializerState(ctx, output, stmt, reg, varType,
         llvmType, deadStoreSkipVars, varNames, varRegs, varTypes, nullableHeaderDescriptor)
     if nullableHeaderDescriptor != "" {
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            varNames, varRegs, varTypes, activeCount,
             stmt.variableName, reg, varType))
     } else if stmt.bindingKind != "ref" {
         applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,

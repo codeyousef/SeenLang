@@ -11,7 +11,7 @@ import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, g_mod
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import codegen.ir_optimization.{getNextRegFn, registerParamSeenTypeImpl, registerParamClosedTypeImpl, paramSeenTypeImpl}
 import codegen.ir_decl_registry.{addConventionMarkImpl}
-import codegen.ir_codegen_feature_state.{getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
+import codegen.ir_codegen_feature_state.{getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, setDefaultFillArgImpl}
 // ir_call_low_level_driver.seen - prepared low-level builtin call emission.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -77,32 +77,31 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     lowArg0: String, lowArg1: String, lowArg2: String,
     boundsCheckLabelCount: Int) r: LowLevelBuiltinEmitResult {
 
-    let functionEmission = getCurrentFunctionEmissionStateImpl()
     // Destruction drains cleanup synchronously; a cooperative yield cannot
     // publish another continuation after its handle is being destroyed.
-    if functionEmission.asyncCoroHdl == "" or dropInCleanupEdge() {
+    if getCurrentFunctionEmissionStateImpl().asyncCoroHdl == "" or dropInCleanupEdge() {
         return LowLevelBuiltinEmitResult.new("0", boundsCheckLabelCount)
     }
-    let count = functionEmission.yieldCounter
+    let count = getCurrentFunctionEmissionStateImpl().yieldCounter
     let cancelLabel = "yield.cancel." + count.toString()
     let afterLabel = "yield.after.cancel." + count.toString()
     var yieldCounterBox = Array<Int>()
-    yieldCounterBox.push(functionEmission.yieldCounter)
+    yieldCounterBox.push(getCurrentFunctionEmissionStateImpl().yieldCounter)
     output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     let yieldResult = emitPreparedLowLevelBuiltinActionImpl(output,
         getFeatureRegBoxImpl(), 10, funcName, insideUnsafe,
         boundsCheckEnabled, lowArg0, lowArg1, lowArg2,
-        functionEmission.asyncCoroHdl,
+        getCurrentFunctionEmissionStateImpl().asyncCoroHdl,
         cancelLabel, yieldCounterBox, Array<String>(),
         Array<String>(), Array<Int>(), "", Array<String>(), Array<Int>())
     output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
-    functionEmission.yieldCounter = yieldCounterBox[0]
+    getCurrentFunctionEmissionStateImpl().yieldCounter = yieldCounterBox[0]
     output.append("  br label %" + afterLabel + "\n")
     output.append(cancelLabel + ":\n")
     output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     let saved = dropBeginCleanupEdge()
-    let movedNames = functionEmission.movedVarNames
-    let movedCount = functionEmission.movedVarCount
+    let movedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
+    let movedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     cseClear()
     emitPendingReturnDefersState(ctx, output, getFeatureDeferCountImpl(),
         getFeatureDeferExprsImpl())
@@ -110,11 +109,11 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     emitLinkPinReleasesForReturn(output)
     emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
     output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
-    output.append("  br label %" + functionEmission.asyncCleanupLabel + "\n")
+    output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + "\n")
     dropEndCleanupEdge(saved)
     saved.free()
-    functionEmission.movedVarNames = movedNames
-    functionEmission.movedVarCount = movedCount
+    getCurrentFunctionEmissionStateImpl().movedVarNames = movedNames
+    getCurrentFunctionEmissionStateImpl().movedVarCount = movedCount
     output.append(afterLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     cseClear()
@@ -344,32 +343,31 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
             prepareCallArgumentsWithDefaultsState(ctx, output, signatureKey,
                 expr.arguments, true, false, true, "indirect call", varNames,
                 varRegs, varTypes, stringConstants)
-            let prepared = getDefaultFillArgRegsImpl()
-            let preparedTypes = getDefaultFillArgTypeStrsImpl()
-            if prepared.length() != expr.arguments.length() or prepared.length() != preparedTypes.length() {
+            if getDefaultFillArgRegsImpl().length() != expr.arguments.length() or
+                getDefaultFillArgRegsImpl().length() != getDefaultFillArgTypeStrsImpl().length() {
                 abort("error[E_FUNCTION_VALUE_ABI]: callback argument preparation lost its checked arity")
             }
             var argument = 0
-            while argument < prepared.length() {
+            while argument < getDefaultFillArgRegsImpl().length() {
                 let expected = indirectParameterLlvmTypeState(paramSeenTypeImpl(signatureKey, argument))
-                let previous = preparedTypes[argument]
+                let previous = getDefaultFillArgTypeStrsImpl()[argument]
                 if expected != previous {
-                    let original = prepared[argument]
+                    let original = getDefaultFillArgRegsImpl()[argument]
                     let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
                     let converted = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
                         expected, actual, previous, original)
                     if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
                         abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")
                     }
-                    prepared[argument] = converted
-                    preparedTypes[argument] = expected
+                    setDefaultFillArgImpl(argument, converted, expected)
                 }
                 argument = argument + 1
             }
             let resultType = normalizeSeenTypeNameImpl(
                 paramSeenTypeImpl(signatureKey, expr.arguments.length()))
             return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(output,
-                getFeatureRegBoxImpl(), target, mapTypeState(resultType), prepared, preparedTypes), boundsCheckLabelCount)
+                getFeatureRegBoxImpl(), target, mapTypeState(resultType), getDefaultFillArgRegsImpl(),
+                getDefaultFillArgTypeStrsImpl()), boundsCheckLabelCount)
         }
         abort("error[E_FUNCTION_VALUE_ABI]: indirect call has no checked function signature")
     }

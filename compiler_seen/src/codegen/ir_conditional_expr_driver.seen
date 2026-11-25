@@ -44,9 +44,9 @@ fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
     let branchReg = prepareBranchResultValueState(ctx, output, branchExpr,
         rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning,
         getSharedCodegenState().varNames)
-    let ifExprRegBox = getFeatureRegBoxImpl()
+    let nextRegister = getFeatureRegBoxImpl()[0].toString()
     return emitIfExpressionBranchValueImpl(output, branchReg,
-        branchLabelPrefix, mergeLabel, ifExprRegBox[0].toString())
+        branchLabelPrefix, mergeLabel, nextRegister)
 }
 
 fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
@@ -107,11 +107,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
 // FEL-3121: `x ?: fallback` and `x?.field` on a `T?` value test the Option
 // box (no box, or a box without a value, is null) and use its payload.
 fun emitOptionIsNoneState(output: StringBuilder, boxReg: String) r: String {
-    let regBox = getFeatureRegBoxImpl()
-    let hasReg = getNextRegFn(regBox)
+    let hasReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + hasReg + " = call i1 @__seen_opt_has(i64 " + boxReg +
         ")\n")
-    let noneReg = getNextRegFn(regBox)
+    let noneReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + noneReg + " = xor i1 " + hasReg + ", true\n")
     return noneReg
 }
@@ -135,7 +134,7 @@ fun optionHandlePayloadState(seenType: String) r: String {
 
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, leftReg: String,
-    flaggedOwner: Bool) r: String {
+    flaggedOwner: Bool, varNames: Array<String>) r: String {
 
     let noneReg = emitOptionIsNoneState(output, leftReg)
     let branchLabels = splitPipe(emitNullishBranchingImpl(output,
@@ -147,7 +146,7 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     emitNullishBranchToEndImpl(output, endLabel)
     enterNullishElseBranchImpl(output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
-    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1]) }
+    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1], varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
@@ -177,7 +176,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     // statement's temporaries, like any other call result.
     if optionHandlePayloadState(leftType) != "" {
         return generateOptionElvisState(ctx, output, expr, leftReg,
-            flaggedOwner)
+            flaggedOwner, varNames)
     }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(output,
@@ -192,7 +191,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
 
     enterNullishElseBranchImpl(output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
-    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1]) }
+    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1], varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
