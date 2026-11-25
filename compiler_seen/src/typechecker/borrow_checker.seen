@@ -731,6 +731,13 @@ fun bcReport(bc: BorrowCheck, code: String, message: String, line: Int,
         column))
 }
 
+// Report at the position of the statement being checked.
+fun bcReportHere(bc: BorrowCheck, code: String, message: String) r: Void {
+    let line = bc.currentLine
+    let column = bc.currentColumn
+    bcReport(bc, code, message, line, column)
+}
+
 fun bcNote(text: String) r: String {
     return "\n  note: " + text
 }
@@ -1108,6 +1115,14 @@ fun bcFindMethod(bc: BorrowCheck, className: String, methodName: String)
         depth = depth + 1
     }
     return -1
+}
+
+// bcTypeCopy of the type of an expression.
+fun bcExpressionTypeCopy(bc: BorrowCheck, expression: ParserExpressionNode)
+    r: Int {
+
+    let typeName = bcTypeOf(bc, expression)
+    return bcTypeCopy(bc, typeName)
 }
 
 // 1 Copy, 0 owned, -1 unresolved.
@@ -1910,7 +1925,10 @@ fun bcPoisonLoopKeys(bc: BorrowCheck, statement: StatementNode) r: Void {
     var i = 0
     while i < names.length() {
         let binding = bcLookup(bc, names[i])
-        if binding >= 0 { bcPoisonKey(bc, bc.bTokens[binding]) }
+        if binding >= 0 {
+            let token = bc.bTokens[binding]
+            bcPoisonKey(bc, token)
+        }
         i = i + 1
     }
 }
@@ -2096,8 +2114,7 @@ fun bcReportConflict(bc: BorrowCheck, place: String, mode: Int,
             bc.currentColumn) + ": " + bcQuote(useText) + "; " + second +
             shown) +
         bcHelp(bcConflictHelp(bc, loan, mode))
-    bcReport(bc, "E_BORROW_CONFLICT", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_CONFLICT", message)
 }
 
 // True when code generation checks this binding pair at run time: the
@@ -2141,8 +2158,7 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
     let binding = bcPlaceBinding(bc, place)
     if mode >= 2 and binding >= 0 and place != bc.bTokens[binding] and
         bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
-        bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or move its borrowed payload",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or move its borrowed payload")
         return
     }
     if mode == 2 and binding >= 0 and bc.bKinds[binding] == 2 {
@@ -2157,8 +2173,7 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
             bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) +
                 ": " + bcQuote(useText)) +
             bcHelp(bcImmutableHelp(bc, binding))
-        bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-            bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
         return
     }
     var loan = 0
@@ -2182,7 +2197,8 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
 
             // Rule A4 for two live `ref` bindings: the program checks
             // `i != j` here; keep looking for any other conflict.
-            bcRequestDisjointness(bc, bc.lPaths[loan], place)
+            let loanPath = bc.lPaths[loan]
+            bcRequestDisjointness(bc, loanPath, place)
             applies = false
         }
         if applies {
@@ -2723,8 +2739,9 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
         let index = semanticBoundMethodIndex(bc.registry, methodType,
             bc.functionCanonical, method)
         if index >= 0 {
-            return bcCalleeFromRegistry(bc, bc.registry.canonicalNames[index],
-                argumentCount, true, display)
+            let canonical = bc.registry.canonicalNames[index]
+            return bcCalleeFromRegistry(bc, canonical, argumentCount, true,
+                display)
         }
         if index == -2 { return BorrowCallee.new(display) }
     }
@@ -2781,8 +2798,8 @@ fun bcResolveMethodPlain(bc: BorrowCheck, receiverType: String,
         let implemented = bc.registry.implMethodIndex(bc.moduleName, base,
             method, bc.functionCanonical)
         if implemented >= 0 {
-            return bcCalleeFromRegistry(bc,
-                bc.registry.canonicalNames[implemented], argumentCount, true,
+            let canonical = bc.registry.canonicalNames[implemented]
+            return bcCalleeFromRegistry(bc, canonical, argumentCount, true,
                 display)
         }
         if bcTypeIsBuiltinContainer(receiverType) {
@@ -2863,8 +2880,7 @@ fun bcResolveFunction(bc: BorrowCheck, name: String, argumentCount: Int)
         if not signature.valid or signature.kind != "function" or signature.nullable or
             signature.arguments.length() != argumentCount + 1 {
             functionValue.fallbackParameter = "unresolved"
-            bcReport(bc, "E_BORROW_CALL_SIGNATURE", "lexical call requires its actual resolved function signature",
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_CALL_SIGNATURE", "lexical call requires its actual resolved function signature")
             return functionValue
         }
         var parameter = 0
@@ -2945,7 +2961,8 @@ fun bcFunctionItemInstance(bc: BorrowCheck, name: String, argumentCount: Int)
     // (core.raw_owner's adoptRawOwner<T> spells its type argument): its
     // declaration states the conventions.
     if bc.registry.hasDecorator(bc.registry.canonicalNames[template], ownershipOperationDecorator()) {
-        return bcCalleeFromRegistry(bc, bc.registry.canonicalNames[template], argumentCount, false, name)
+        let canonical = bc.registry.canonicalNames[template]
+        return bcCalleeFromRegistry(bc, canonical, argumentCount, false, name)
     }
     // The instance is keyed by the call's closed identity, the same key its
     // demand was recorded under: the template's canonical name and each type
@@ -3221,7 +3238,8 @@ fun bcResolveCallPlain(bc: BorrowCheck, expression: ParserExpressionNode)
     let argumentCount = expression.arguments.length()
     if expression.kind == "Call" {
         if bcCallHasImplicitReceiver(bc, expression) {
-            return bcResolveMethod(bc, bc.ownerClass, expression.callee,
+            let ownerClass = bc.ownerClass
+            return bcResolveMethod(bc, ownerClass, expression.callee,
                 argumentCount, "this." + expression.callee)
         }
         return bcResolveFunction(bc, expression.callee, argumentCount)
@@ -3379,7 +3397,7 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
         // StringBuilder.view calls do not enter this projection-only case.
         if place == "" and not exclusive and
             (kind == "IndexAccess" or kind == "MemberAccess" or kind == "SafeNavigation") and
-            bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+            bcExpressionTypeCopy(bc, expression) == 1 {
             return
         }
         if place == "" and expression.operands.length() > 0 {
@@ -3388,7 +3406,7 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
             let extractionRoot = bcExtractionReceiverPlace(bc,
                 expression.operands[0])
             if extractionRoot != "" {
-                if bcTypeCopy(bc, bcTypeOf(bc, expression)) != 1 and
+                if bcExpressionTypeCopy(bc, expression) != 1 and
                     not bcPlaceExempt(bc, extractionRoot) {
                     paths.push(extractionRoot)
                     if exclusive { flags.push(1) } else { flags.push(0) }
@@ -3414,7 +3432,7 @@ fun bcCollectHolds(bc: BorrowCheck, expression: ParserExpressionNode,
             place == bc.bTokens[holdBinding] and
             (bc.bKinds[holdBinding] == 2 or bc.bKinds[holdBinding] == 3 or
                 bcFlagSet(bc.bFlags[holdBinding], bcFlagOwnedNullableHeader()))
-        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 and
+        if not bareBorrow and bcExpressionTypeCopy(bc, expression) == 1 and
             not exclusive {
             return
         }
@@ -3524,8 +3542,7 @@ fun bcCollectNullablePayloadHolds(bc: BorrowCheck,
     if ownershipCastReadsAddress(expression) { return }
 
     if depth >= 256 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable payload roots exceed the analysis limit",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable payload roots exceed the analysis limit")
         return
     }
     let place = bcPlace(bc, expression)
@@ -3630,7 +3647,7 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: Bool {
     if ownershipCastReadsAddress(expression) { return false }
 
-    if depth >= 256 { bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable view nesting exceeds the analysis limit", bc.currentLine, bc.currentColumn); return true }
+    if depth >= 256 { bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable view nesting exceeds the analysis limit"); return true }
     let viewKind = expression.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
@@ -3670,9 +3687,13 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck,
         else if expression.operands.length() > 0 { receiver = bcTypeOf(bc, expression.operands[0]) }
         if ownershipNativeNullableLookupIn(bc.registry, bc.moduleName, receiver, expression.callee) { return true }
     }
-    return ownershipIsNullableConstructor(callee.canonical) and
-        expression.arguments.length() == 1 and
-        (bcTypeCopy(bc, bcDeclaredExpressionIdentity(bc, expression.arguments[0], 0)) != 1 or
+    if not ownershipIsNullableConstructor(callee.canonical) or
+        expression.arguments.length() != 1 {
+
+        return false
+    }
+    let identity = bcDeclaredExpressionIdentity(bc, expression.arguments[0], 0)
+    return (bcTypeCopy(bc, identity) != 1 or
             bcOwnsNullableViewHeaderImpl(bc, expression.arguments[0], depth + 1)) and
         (bcInitializerKind(bc, expression.arguments[0]) == 2 or
             bcOwnsNullableViewHeaderImpl(bc, expression.arguments[0], depth + 1))
@@ -3691,7 +3712,7 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
         let place = bcPlace(bc, expression)
         if place == "" {
             // A value-typed field or element of a temporary is copied out.
-            if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
+            if bcExpressionTypeCopy(bc, expression) == 1 { return "" }
             if expression.operands.length() > 0 {
                 return bcBorrowSource(bc, expression.operands[0])
             }
@@ -3703,7 +3724,7 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
             (bc.bKinds[viewBinding] == 2 or bc.bKinds[viewBinding] == 3)
         // A bare borrow binding of a Copy or value type exists only for a
         // non-owning view; it stays a borrow.
-        if not bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+        if not bareBorrow and bcExpressionTypeCopy(bc, expression) == 1 {
             return ""
         }
         let binding = bcPlaceBinding(bc, place)
@@ -3722,7 +3743,7 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
         // A value of a Copy type never carries a borrow, whatever path
         // produced it (only a declared view result stays a view).
         if not callee.viewResult and
-            bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return "" }
+            bcExpressionTypeCopy(bc, expression) == 1 { return "" }
         if (callee.result == "borrow" or callee.result == "ref") and
             not bcCallResultIsCopy(bc, expression, callee) {
 
@@ -3771,7 +3792,8 @@ fun bcCheckEscape(bc: BorrowCheck, value: ParserExpressionNode,
     home: String, help: String) r: Void {
 
     if value.kind == "Closure" {
-        bcCheckEscapingClosure(bc, value, home, bc.expectedFunctionType)
+        let expected = bc.expectedFunctionType
+        bcCheckEscapingClosure(bc, value, home, expected)
         return
     }
     let source = bcBorrowSource(bc, value)
@@ -3782,8 +3804,7 @@ fun bcCheckEscape(bc: BorrowCheck, value: ParserExpressionNode,
         bcNote(source) +
         bcNote("escape, " + bcPosition(bc.currentLine, bc.currentColumn)) +
         bcHelp(help)
-    bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_ESCAPES", message)
 }
 
 fun bcEscapeHelp(bc: BorrowCheck, value: ParserExpressionNode) r: String {
@@ -3832,8 +3853,7 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
                     ".clone()` bound to a local first) or a `Link<T>`; " +
                     "only a closure passed directly to a `borrow` " +
                     "parameter may capture borrows")
-            bcReport(bc, "E_CLOSURE_ESCAPING_BORROW", message, bc.currentLine,
-                bc.currentColumn)
+            bcReportHere(bc, "E_CLOSURE_ESCAPING_BORROW", message)
             return
         }
         i = i + 1
@@ -3879,7 +3899,7 @@ fun bcCheckForeignFunctionValue(bc: BorrowCheck, argument: ParserExpressionNode,
         bcNote("passed to C, " + bcPosition(bc.currentLine, bc.currentColumn)) +
         bcHelp("pass a named function or a closure that needs no enclosing " +
             "local, or bind such a closure with `let` and pass that")
-    bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine, bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_ESCAPES", message)
 }
 
 // A C function pointer or a raw cast cannot carry a Seen closure
@@ -3903,8 +3923,7 @@ fun bcCheckForeignClosure(bc: BorrowCheck, closure: ParserExpressionNode,
                 bcNote("capture, " + bcPosition(bc.currentLine, bc.currentColumn)) +
                 bcHelp("pass a function that needs no enclosing local, or keep " +
                     "the closure on the Seen side")
-            bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine,
-                bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_ESCAPES", message)
             return
         }
         i = i + 1
@@ -4064,15 +4083,15 @@ fun bcCheckTrailingBlocks(bc: BorrowCheck, expression: ParserExpressionNode)
                         bcHelp("capture an owned value or a `Link<T>`: " +
                             "bind what the block needs to a local owner " +
                             "(for example with `.clone()`) before the call")
-                    bcReport(bc, "E_BORROW_ESCAPES", message,
-                        bc.currentLine, bc.currentColumn)
+                    bcReportHere(bc, "E_BORROW_ESCAPES", message)
                 } else if not viaField {
                     var mode = 0
                     if bcNameListContains(written, name, written.length()) {
                         mode = 2
                     }
-                    bcAccess(bc, bc.bTokens[binding], mode,
-                        "use in a trailing block", text, 0)
+                    let token = bc.bTokens[binding]
+                    bcAccess(bc, token, mode, "use in a trailing block", text,
+                        0)
                 }
             }
         }
@@ -4144,8 +4163,8 @@ fun bcEvalFieldPlace(bc: BorrowCheck, base: ParserExpressionNode,
     let basePlace = bcPlace(bc, base)
     if basePlace == "" or bcTypeBase(bcTypeOf(bc, base)) == "Link" {
         if mode == 2 {
-            bcCheckTemporaryWritableText(bc, base, action, useText,
-                bcText(bc, base, 0) + "." + field)
+            let display = bcText(bc, base, 0) + "." + field
+            bcCheckTemporaryWritableText(bc, base, action, useText, display)
         }
         bcEval(bc, base, 0)
         return
@@ -4199,7 +4218,8 @@ fun bcTemporaryBorrowResult(bc: BorrowCheck,
     expression: ParserExpressionNode) r: String {
 
     if expression.kind == "Call" or expression.kind == "MethodCall" {
-        return bcResolveCall(bc, expression).result
+        let callee = bcResolveCall(bc, expression)
+        return callee.result
     }
     if bcExpressionIsPlaceKind(expression) and
         expression.operands.length() > 0 and
@@ -4271,7 +4291,7 @@ fun bcBorrowCallHasTemporarySource(bc: BorrowCheck,
         let argument = expression.arguments[i]
         if (convention == "borrow" or convention == "ref") and
             argument.kind != "Literal" and bcPlace(bc, argument) == "" and
-            bcTypeCopy(bc, bcTypeOf(bc, argument)) != 1 {
+            bcExpressionTypeCopy(bc, argument) != 1 {
 
             return true
         }
@@ -4336,8 +4356,7 @@ fun bcBorrowCallHasImplicitBoxSource(bc: BorrowCheck,
 fun bcReceiverModePolymorphicInnerCall(bc: BorrowCheck,
     expression: ParserExpressionNode, depth: Int) r: Bool {
     if depth > 256 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
         return false
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
@@ -4354,8 +4373,7 @@ fun bcReceiverModePolymorphicInnerCall(bc: BorrowCheck,
 fun bcTakeInnerReceiverExclusively(bc: BorrowCheck,
     expression: ParserExpressionNode, useText: String, depth: Int) r: Bool {
     if depth > 256 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
         return false
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
@@ -4462,8 +4480,8 @@ fun bcCheckTemporaryWritable(bc: BorrowCheck,
     expression: ParserExpressionNode, action: String, useText: String)
     r: Void {
 
-    bcCheckTemporaryWritableText(bc, expression, action, useText,
-        bcText(bc, expression, 0))
+    let display = bcText(bc, expression, 0)
+    bcCheckTemporaryWritableText(bc, expression, action, useText, display)
 }
 
 fun bcCheckTemporaryWritableText(bc: BorrowCheck,
@@ -4487,8 +4505,7 @@ fun bcCheckTemporaryWritableText(bc: BorrowCheck,
             ": " + bcQuote(useText)) +
         bcHelp("to let callers change the result, make the called " +
             "function return `ref T` from a `ref` receiver or parameter")
-    bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
 }
 
 // Exclusive access to a Copy/value field can replace its stored value. An
@@ -4523,9 +4540,8 @@ fun bcCheckImmutableFieldReference(bc: BorrowCheck,
         if owner == "" { return }
         if bc.registry.hasDeclaredField(owner, field) {
             if bc.registry.fieldIsImmutable(owner, field) {
-                bcReport(bc, "E_FIELD_IMMUTABLE",
-                    "cannot take an exclusive reference to immutable value field " + bcQuote(field),
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_FIELD_IMMUTABLE",
+                    "cannot take an exclusive reference to immutable value field " + bcQuote(field))
             }
             return
         }
@@ -4583,12 +4599,14 @@ fun bcEvalValue(bc: BorrowCheck, expression: ParserExpressionNode,
         let place = bcPlace(bc, expression)
         let binding = bcPlaceBinding(bc, place)
         if place != "" and binding >= 0 and bc.bKinds[binding] == 1 and
-            place == bc.bTokens[binding] and
-            bcTypeCopy(bc, bc.bTypes[binding]) != 1 {
+            place == bc.bTokens[binding] {
 
-            bcEvalPlace(bc, expression, 3, action, bcText(bc, expression, 0),
-                false, 0)
-            return
+            let bindingType = bc.bTypes[binding]
+            if bcTypeCopy(bc, bindingType) != 1 {
+                let text = bcText(bc, expression, 0)
+                bcEvalPlace(bc, expression, 3, action, text, false, 0)
+                return
+            }
         }
     }
     bcEval(bc, expression, 0)
@@ -4886,8 +4904,9 @@ fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
             let typeName = bc.localTypes.lookup(bc.functionCanonical, name,
                 frame.currentLine, frame.currentColumn)
             let convention = functionTypeParameterConvention(expectedType, parameter)
-            bcDeclare(bc, name, bcParameterKind(bc, convention, typeName),
-                convention == "own", typeName, livenessParameterId(bc.liveness, name),
+            let kind = bcParameterKind(bc, convention, typeName)
+            let liveId = livenessParameterId(bc.liveness, name)
+            bcDeclare(bc, name, kind, convention == "own", typeName, liveId,
                 bcFlagParameter() + bcFlagInitialised(), "closure parameter")
         }
         parameter = parameter + 1
@@ -4904,12 +4923,15 @@ fun bcCheckClosureBody(bc: BorrowCheck, closure: ParserExpressionNode,
     if not bc.flowDead {
         let tail = bc.liveness.statementLines.length() - 1
         bc.ordinal = tail
-        bcEnterHead(bc, bc.liveness.statementLines[tail], bc.liveness.statementColumns[tail], tail)
+        let tailLine = bc.liveness.statementLines[tail]
+        let tailColumn = bc.liveness.statementColumns[tail]
+        bcEnterHead(bc, tailLine, tailColumn, tail)
         if closure.operands.length() > 0 {
             bcCheckReturn(bc, closure.operands[0])
             if bc.liveness.hasDeferredBodies { bcFreezeReturnLoans(bc, closure.operands[0]) }
         }
-        bcReplayDefers(bc, 0, bc.deferOrdinals.length(), false, true)
+        let deferCount = bc.deferOrdinals.length()
+        bcReplayDefers(bc, 0, deferCount, false, true)
     }
     bcDiscardDefers(bc, 0)
     bcEndScope(bc)
@@ -5073,7 +5095,8 @@ fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
             }
             // The nested frame poisoned its own copies of element loans.
             // Publish captured index writes to the restored outer loans too.
-            if written { bcPoisonKey(bc, bc.bTokens[binding]) }
+            let token = bc.bTokens[binding]
+            if written { bcPoisonKey(bc, token) }
             var seen = false
             var h = 0
             while h < bc.hPaths.length() {
@@ -5086,9 +5109,9 @@ fun bcEvalInlineClosure(bc: BorrowCheck, closure: ParserExpressionNode,
                 h = h + 1
             }
             if not seen and (written or bc.bKinds[binding] != 4) {
-                bcPushHold(bc, bc.bTokens[binding], written,
+                bcPushHold(bc, token, written,
                     "closure capture of " + bcQuote(names[i]))
-                bcPushLoan(bc, bc.bTokens[binding], written, -1, 2, serial,
+                bcPushLoan(bc, token, written, -1, 2, serial,
                     "a closure passed to " + bcQuote(calleeDisplay) +
                         " captures " + bcQuote(names[i]))
             }
@@ -5105,16 +5128,14 @@ fun bcCheckCopyRefPlace(bc: BorrowCheck, argument: ParserExpressionNode,
     if bcTypeCopy(bc, actual) != 1 { return }
     let place = bcPlace(bc, argument)
     if not bcExpressionIsPlaceKind(argument) or place == "" {
-        bcReport(bc, "E_BORROW_REF_PLACE", "Copy `ref` requires a writable value slot for " + description,
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_REF_PLACE", "Copy `ref` requires a writable value slot for " + description)
         return
     }
     if argument.kind == "IndexAccess" and argument.operands.length() > 0 {
         let container = bcTypeOf(bc, argument.operands[0])
         let reference = parseTypeRef(container, 0, 0, "")
         if not container.startsWith("Array<") and reference.kind != "pointer" {
-            bcReport(bc, "E_BORROW_REF_PLACE", "Copy `ref` indexing requires actual mutable Array or pointer storage",
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_REF_PLACE", "Copy `ref` indexing requires actual mutable Array or pointer storage")
         }
     }
     if expected != "" and expected != "Any" {
@@ -5131,8 +5152,7 @@ fun bcCheckCopyRefPlace(bc: BorrowCheck, argument: ParserExpressionNode,
             if expectedRef.valid and expectedRef.kind != "named" { expectedIdentity = expectedRef.canonicalIdentity() }
         }
         if actualIdentity != "" and expectedIdentity != "" and actualIdentity != expectedIdentity {
-            bcReport(bc, "E_BORROW_REF_TYPE", "Copy `ref` requires the exact value-slot type of " + description,
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_REF_TYPE", "Copy `ref` requires the exact value-slot type of " + description)
         }
     }
     let binding = bcPlaceBinding(bc, place)
@@ -5140,8 +5160,9 @@ fun bcCheckCopyRefPlace(bc: BorrowCheck, argument: ParserExpressionNode,
         bc.bKinds[binding] != 3 and bc.bMutable[binding] == 0 and
         not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
         not bcFlagSet(bc.bFlags[binding], bcFlagLoopVariable()) {
-        bcReport(bc, "E_BORROW_IMMUTABLE", "cannot write an immutable Copy value through `ref` " +
-            bcQuote(bc.bNames[binding]), bc.currentLine, bc.currentColumn)
+        let message = "cannot write an immutable Copy value through `ref` " +
+            bcQuote(bc.bNames[binding])
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
     }
 }
 
@@ -5154,25 +5175,25 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
     let text = bcText(bc, argument, 0)
     let actualType = bcTypeOf(bc, argument)
     if convention != "borrow" and bcOwnsNullableViewHeader(bc, argument) {
-        bcReport(bc, "E_BORROW_ESCAPES", "a nullable payload view cannot supply a mutable or owning wrapper argument",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ESCAPES", "a nullable payload view cannot supply a mutable or owning wrapper argument")
         bcEval(bc, argument, 0)
         return
     }
-    let existingHeader = bcOwnsNullableViewHeader(bc, argument) or
-        bcDeclaredNullableHasHeader(bc,
-            bcDeclaredExpressionIdentity(bc, argument, 0), false)
+    var existingHeader = bcOwnsNullableViewHeader(bc, argument)
+    if not existingHeader {
+        let identity = bcDeclaredExpressionIdentity(bc, argument, 0)
+        existingHeader = bcDeclaredNullableHasHeader(bc, identity, false)
+    }
     if not existingHeader and localImplicitNullableConstruction(parameterType, actualType) {
         if convention == "borrow" and bcIsProjectionOfOwnedTemporary(bc, argument) {
             let at = bcPosition(bc.currentLine, bc.currentColumn)
-            bcReport(bc, "E_BORROW_ESCAPES", "nullable argument " + bcQuote(text) +
+            bcReportHere(bc, "E_BORROW_ESCAPES", "nullable argument " + bcQuote(text) +
                 " borrows a computed owner whose cleanup is not rooted" +
                 bcNote("the owner of " + bcQuote(text) + " is computed in " +
                     "the argument itself, so no local owns it, " + at) +
                 bcNote("the call borrows it as a nullable argument of " +
                     bcQuote(calleeDisplay) + ", " + at) +
-                bcHelp("bind the owner to a local first, then pass its field"),
-                bc.currentLine, bc.currentColumn)
+                bcHelp("bind the owner to a local first, then pass its field"))
         }
         var payloadConvention = "own"
         if convention == "borrow" { payloadConvention = "borrow" }
@@ -5188,13 +5209,11 @@ fun bcEvalArgument(bc: BorrowCheck, argument: ParserExpressionNode,
             let target = semanticClosedTypeIdentity(bc.registry, bc.moduleName,
                 bcTypeArgument(actualType, 0))
             if target != expected {
-                bcReport(bc, "E_LINK_ARGUMENT", "link target does not match parameter type " +
-                    bcQuote(parameterType) + " of " + bcQuote(calleeDisplay),
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_LINK_ARGUMENT", "link target does not match parameter type " +
+                    bcQuote(parameterType) + " of " + bcQuote(calleeDisplay))
             } else if convention != "borrow" and convention != "ref" {
-                bcReport(bc, "E_LINK_NOT_OWNER", "a link cannot supply ownership to " +
-                    bcQuote(calleeDisplay) + "; pass the target through its owner",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_LINK_NOT_OWNER", "a link cannot supply ownership to " +
+                    bcQuote(calleeDisplay) + "; pass the target through its owner")
             }
             // A checked runtime pin protects the target. The Copy handle
             // itself is read, even when the target is borrowed exclusively.
@@ -5220,11 +5239,12 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
     calleeDisplay: String, text: String) r: Void {
 
     if argument.kind == "Closure" {
+        let expected = bc.expectedFunctionType
         if convention == "borrow" {
-            bcEvalInlineClosure(bc, argument, serial, calleeDisplay, bc.expectedFunctionType)
+            bcEvalInlineClosure(bc, argument, serial, calleeDisplay, expected)
         } else {
             bcCheckEscapingClosure(bc, argument, "passed to a parameter " +
-                "that keeps it (" + calleeDisplay + ")", bc.expectedFunctionType)
+                "that keeps it (" + calleeDisplay + ")", expected)
             bcConsumeAllUses(bc, argument)
         }
         return
@@ -5251,14 +5271,15 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
                 "receiver's type is unknown, or the argument is passed " +
                 "by name), so the callee may keep the value"
         }
-        bcCheckEscape(bc, argument, home, bcEscapeHelp(bc, argument))
+        let help = bcEscapeHelp(bc, argument)
+        bcCheckEscape(bc, argument, home, help)
         bcEvalValue(bc, argument, "move")
         // A whole local that is moved into the callee cannot also be
         // borrowed by another argument. Moving out of a field or element is
         // the ownership checker's rule (O6), not a borrow.
         let moved = bcPlace(bc, argument)
         if moved != "" and moved == bcRootOf(moved) and
-            bcTypeCopy(bc, bcTypeOf(bc, argument)) != 1 {
+            bcExpressionTypeCopy(bc, argument) != 1 {
 
             bcPushHold(bc, moved, true, text)
         }
@@ -5504,8 +5525,9 @@ fun bcCheckArgumentOverlaps(bc: BorrowCheck, firstHold: Int,
                     if borrowDisjointnessLoweringAvailable() and
                         bcPairGuarded(guarded, bc.hTexts[i], bc.hTexts[j]) {
 
-                        bcRequestDisjointness(bc, bc.hPaths[i],
-                            bc.hPaths[j])
+                        let firstPath = bc.hPaths[i]
+                        let secondPath = bc.hPaths[j]
+                        bcRequestDisjointness(bc, firstPath, secondPath)
                         checkedAtRunTime = true
                     }
                 }
@@ -5602,8 +5624,7 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
             ": " + secondLabel + " " + secondKind +
             bcQuote(bcDisplay(bc.hPaths[second]))) +
         bcHelp(help)
-    bcReport(bc, "E_BORROW_EXCLUSIVE_OVERLAP", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_EXCLUSIVE_OVERLAP", message)
 }
 
 // Calls. Arguments are evaluated left to right; each `borrow`/`ref`
@@ -5912,7 +5933,8 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
 // bcFootprintRoots for every node of one expression tree in a single
 // bottom-up walk. Slots are in scan pre-order (node, operands, arguments):
 // values[s] holds node s's roots, sizes[s] its subtree's slot count and
-// callees[s] its resolved callee (the shared `none` for non-calls). The
+// callees[calleeSlots[s]] its resolved callee (the placeholder at index 0
+// for non-calls). The
 // footprint scan reads these instead of re-walking each subtree from every
 // ancestor, which was quadratic in expression depth and re-resolved every
 // call once per enclosing node. Roots are a pure function of the alias
@@ -5920,28 +5942,30 @@ fun bcFootprintRoots(bc: BorrowCheck, expression: ParserExpressionNode,
 // alias added later in the same scan forces another fixed-point pass.
 fun bcFootprintRootsTree(bc: BorrowCheck, expression: ParserExpressionNode,
     names: Array<String>, roots: Array<String>, values: Array<String>,
-    sizes: Array<Int>, callees: Array<BorrowCallee>, none: BorrowCallee)
+    sizes: Array<Int>, callees: Array<BorrowCallee>, calleeSlots: Array<Int>)
     r: Void {
 
     let slot = values.length()
     values.push("")
     sizes.push(0)
     let kind = expression.kind
-    var callee = none
+    var calleeIndex = 0
     if kind == "Call" or kind == "MethodCall" {
-        callee = bcResolveCall(bc, expression)
+        calleeIndex = callees.length()
+        callees.push(bcResolveCall(bc, expression))
     }
-    callees.push(callee)
+    calleeSlots.push(calleeIndex)
+    let calleeCanonical = callees[calleeIndex].canonical
     var child = 0
     while child < expression.operands.length() {
         bcFootprintRootsTree(bc, expression.operands[child], names, roots,
-            values, sizes, callees, none)
+            values, sizes, callees, calleeSlots)
         child = child + 1
     }
     child = 0
     while child < expression.arguments.length() {
         bcFootprintRootsTree(bc, expression.arguments[child], names, roots,
-            values, sizes, callees, none)
+            values, sizes, callees, calleeSlots)
         child = child + 1
     }
     let end = values.length()
@@ -5949,7 +5973,7 @@ fun bcFootprintRootsTree(bc: BorrowCheck, expression: ParserExpressionNode,
     var result = ""
     var done = false
     if kind == "MethodCall" {
-        if callee.canonical != "" { result = "c:" + callee.canonical }
+        if calleeCanonical != "" { result = "c:" + calleeCanonical }
         if expression.literalValue != "" {
             result = bcListUnion(result, bcFootprintReceiverRoots(bc,
                 expression.literalValue, names, roots))
@@ -5984,8 +6008,8 @@ fun bcFootprintRootsTree(bc: BorrowCheck, expression: ParserExpressionNode,
         result = values[slot + 1]
         done = true
     }
-    if not done and kind == "Call" and callee.canonical != "" {
-        result = "c:" + callee.canonical
+    if not done and kind == "Call" and calleeCanonical != "" {
+        result = "c:" + calleeCanonical
     }
     if kind == "MethodCall" or not done {
         // Every operand, then every argument, in source order.
@@ -6007,15 +6031,18 @@ fun bcScanFootprintRoot(bc: BorrowCheck, expression: ParserExpressionNode,
     let values = Array<String>()
     let sizes = Array<Int>()
     let callees = Array<BorrowCallee>()
-    let none = BorrowCallee.new("")
-    bcFootprintRootsTree(bc, expression, names, roots, values, sizes, callees, none)
+    let calleeSlots = Array<Int>()
+    // Index 0 is the placeholder every non-call node refers to.
+    callees.push(BorrowCallee.new(""))
+    bcFootprintRootsTree(bc, expression, names, roots, values, sizes, callees,
+        calleeSlots)
     let result = values[0]
     bcScanFootprintExpression(bc, expression, insideClass, acc, names, roots,
-        false, generation, values, sizes, callees, 0)
-    // Call nodes released their own resolved callee during the scan. Every
-    // other slot refers to this one placeholder.
-    bcReleaseResolvedCallee(none)
+        false, generation, values, sizes, callees, calleeSlots, 0)
+    // The array owns the placeholder and every call node's resolved callee.
+    while callees.length() > 0 { bcReleaseResolvedCallee(callees.pop()) }
     callees.free()
+    calleeSlots.free()
     sizes.free()
     values.free()
     return result
@@ -6043,6 +6070,12 @@ fun bcFootprintAddEffects(acc: Array<String>, roots: String, write: Bool)
 // User destructor bodies can access globals even when the enclosing
 // function only constructs or consumes a value. Include nested owners;
 // unknown generic field/drop behaviour stays opaque rather than read-only.
+// bcCachedDropEffects in the module being checked.
+fun bcModuleDropEffects(bc: BorrowCheck, typeName: String) r: String {
+    let moduleName = bc.moduleName
+    return bcCachedDropEffects(bc, typeName, moduleName)
+}
+
 fun bcCachedDropEffects(bc: BorrowCheck, typeName: String,
     moduleName: String) r: String {
     var genericScope = ""
@@ -6228,7 +6261,8 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
     expression: ParserExpressionNode, insideClass: String,
     acc: Array<String>, names: Array<String>, roots: Array<String>,
     write: Bool, generation: Array<Int>, values: Array<String>,
-    sizes: Array<Int>, callees: Array<BorrowCallee>, slot: Int) r: Void {
+    sizes: Array<Int>, callees: Array<BorrowCallee>, calleeSlots: Array<Int>,
+    slot: Int) r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" { return }
@@ -6236,7 +6270,7 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         kind == "IndexAssignment"
     // Precomputed by bcFootprintRootsTree for this scan pass.
     let ownRoots = values[slot]
-    let callee = callees[slot]
+    let callee = callees[calleeSlots[slot]]
     var receiverWrites = false
     if kind == "MethodCall" {
         receiverWrites = bcLocalMethodNameMayMutate(bc, expression.callee) or
@@ -6299,18 +6333,17 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             operation = expression.callee
         }
         if ownershipIntrinsicCandidate(operation, expression.arguments.length()) > 0 {
-            acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
-                bcTypeOf(bc, expression), bc.moduleName))
+            let effectType = bcTypeOf(bc, expression)
+            acc[1] = bcListUnion(acc[1], bcModuleDropEffects(bc, effectType))
         }
     }
     if kind == "Call" or kind == "MethodCall" {
         if callee.known == 2 and callee.result != "borrow" and callee.result != "ref" {
             let produced = bcTypeOf(bc, expression)
             if bcTypeCopy(bc, produced) == 0 {
-                acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc, produced, bc.moduleName))
+                acc[1] = bcListUnion(acc[1], bcModuleDropEffects(bc, produced))
             }
         }
-        bcReleaseResolvedCallee(callee)
     }
     if assigned {
         var replaced = ""
@@ -6319,13 +6352,13 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
             replaced = bcTypeOf(bc, expression.operands[0])
         }
         if replaced == "" { acc[1] = "*" } else {
-            acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc, replaced, bc.moduleName))
+            acc[1] = bcListUnion(acc[1], bcModuleDropEffects(bc, replaced))
         }
     }
     if kind == "StructLiteral" {
-        acc[1] = bcListUnion(acc[1], bcCachedDropEffects(bc,
-            bcDeclaredValueType(bc, expression.literalType, false),
-            bc.moduleName))
+        let literalType = bcDeclaredValueType(bc, expression.literalType,
+            false)
+        acc[1] = bcListUnion(acc[1], bcModuleDropEffects(bc, literalType))
     }
     if kind == "Closure" { acc[1] = "*" }
     // Pattern-bound aliases need their own provenance walk. Until that
@@ -6339,7 +6372,7 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
         bcScanFootprintExpression(bc, expression.operands[i], insideClass, acc,
             names, roots, (assigned and i == 0) or
                 (kind == "MethodCall" and i == 0 and receiverWrites), generation,
-            values, sizes, callees, childSlot)
+            values, sizes, callees, calleeSlots, childSlot)
         childSlot = childSlot + sizes[childSlot]
         i = i + 1
     }
@@ -6357,9 +6390,10 @@ fun bcScanFootprintExpression(bc: BorrowCheck,
                 }
             }
         }
+        let argumentWrites = bcFootprintArgumentWrites(bc, expression, i)
         bcScanFootprintExpression(bc, expression.arguments[i], insideClass,
-            acc, names, roots, bcFootprintArgumentWrites(bc, expression, i), generation,
-            values, sizes, callees, childSlot)
+            acc, names, roots, argumentWrites, generation,
+            values, sizes, callees, calleeSlots, childSlot)
         childSlot = childSlot + sizes[childSlot]
         i = i + 1
     }
@@ -6503,10 +6537,10 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
             // Resolve the declared spelling first: an explicit Option<T>
             // class keeps its nominal identity (and its destructor), while
             // nullable sugar `T?` drops only its payload.
+            let parameterType = bcDeclaredValueType(bc,
+                parameter.paramType.typeName, parameter.paramType.isNullable)
             bcFootprintDropEdges(acc, canonical, slot, written,
-                bcCachedDropEffects(bc, bcDeclaredValueType(bc,
-                    parameter.paramType.typeName,
-                    parameter.paramType.isNullable), bc.moduleName))
+                bcModuleDropEffects(bc, parameterType))
         }
         p = p + 1
     }
@@ -6514,7 +6548,7 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, key: String,
         let written = functionReceiverConvention(function)
         if written == "own" or written == "move" or written == "" {
             bcFootprintDropEdges(acc, canonical, -1, written,
-                bcCachedDropEffects(bc, insideClass, bc.moduleName))
+                bcModuleDropEffects(bc, insideClass))
         }
     }
     // Discover aliases to a fixed point before publishing effects. This
@@ -6716,8 +6750,9 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode,
     while i < call.arguments.length() {
         let word = callee.conventionAt(i)
         if word == "own" or word == "move" {
-            result = bcListUnion(result, bcCachedDropEffects(bc,
-                bcTypeOf(bc, call.arguments[i]), bc.moduleName))
+            let argumentType = bcTypeOf(bc, call.arguments[i])
+            result = bcListUnion(result, bcModuleDropEffects(bc,
+                argumentType))
         }
         i = i + 1
     }
@@ -6729,16 +6764,16 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode,
             receiverType = bcTypeOf(bc, call.operands[0])
         }
         if callee.receiver == "own" or callee.receiver == "move" {
-            result = bcListUnion(result, bcCachedDropEffects(bc,
-                receiverType, bc.moduleName))
+            result = bcListUnion(result, bcModuleDropEffects(bc,
+                receiverType))
         } else if receiverType != "" {
             let receiverRef = parseTypeRef(receiverType, 0, 0, "")
             defer { receiverRef.free() }
             if receiverRef.valid {
                 var r = 0
                 while r < receiverRef.arguments.length() {
-                    result = bcListUnion(result, bcCachedDropEffects(bc,
-                        receiverRef.arguments[r].canonical(), bc.moduleName))
+                    result = bcListUnion(result, bcModuleDropEffects(bc,
+                        receiverRef.arguments[r].canonical()))
                     r = r + 1
                 }
             }
@@ -6746,16 +6781,15 @@ fun bcCallInstantiationDrops(bc: BorrowCheck, call: ParserExpressionNode,
     }
     let produced = bcTypeOf(bc, call)
     if produced != "" and produced != "Void" and produced != "Unit" {
-        result = bcListUnion(result, bcCachedDropEffects(bc, produced,
-            bc.moduleName))
+        result = bcListUnion(result, bcModuleDropEffects(bc, produced))
     }
     let written = parseTypeRef(call.callee, 0, 0, "")
     defer { written.free() }
     if written.valid {
         var a = 0
         while a < written.arguments.length() {
-            result = bcListUnion(result, bcCachedDropEffects(bc,
-                written.arguments[a].canonical(), bc.moduleName))
+            result = bcListUnion(result, bcModuleDropEffects(bc,
+                written.arguments[a].canonical()))
             a = a + 1
         }
     }
@@ -6862,8 +6896,7 @@ fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
         bcHelp("copy what you need from " + bcQuote(name) + " into a " +
             "local before the call, or make the call before using " +
             bcQuote(name))
-    bcReport(bc, "E_BORROW_CONFLICT", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_CONFLICT", message)
 }
 
 // Inspect nested calls while the source expression owner remains in scope.
@@ -6871,8 +6904,7 @@ fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
 fun bcCheckNestedGlobalCalls(bc: BorrowCheck, expression: ParserExpressionNode,
     name: String, held: String, depth: Int) r: Bool {
     if depth > 256 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "nested call depth exceeds analysis limit",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "nested call depth exceeds analysis limit")
         return true
     }
     let kind = expression.kind
@@ -6948,10 +6980,11 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
         let argumentName = bcGlobalRootName(bc, expression.arguments[i])
         if argumentName != "" and
             bcCallMayTouchGlobal(bc, expression, argumentName, callee.conventionAt(i) != "borrow") {
-            bcReportGlobalAcrossCall(bc, argumentName, "argument, " +
+            let held = "argument, " +
                 bcPosition(bc.currentLine, bc.currentColumn) + ": " +
                 bcQuote(bcText(bc, expression.arguments[i], 0)) +
-                " passes global " + bcQuote(argumentName) + " to the call",
+                " passes global " + bcQuote(argumentName) + " to the call"
+            bcReportGlobalAcrossCall(bc, argumentName, held,
                 expression)
             return
         }
@@ -6964,11 +6997,13 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, expression: ParserExpressionNode,
         if bc.lKind[loan] == 0 and path.startsWith("@") and
             bcLoanLive(bc, loan) {
             let root = bcRootOf(path).substring(1, bcRootOf(path).length())
+            let loanExclusive = bc.lExclusive[loan] != 0
             if bcGlobalIsTracked(bc, root) and
-                bcCallMayTouchGlobal(bc, expression, root, bc.lExclusive[loan] != 0) {
-                bcReportGlobalAcrossCall(bc, root, "first borrow, " +
+                bcCallMayTouchGlobal(bc, expression, root, loanExclusive) {
+                let held = "first borrow, " +
                     bcPosition(bc.lLines[loan], bc.lColumns[loan]) + ": " +
-                    bcLoanDescription(bc, loan), expression)
+                    bcLoanDescription(bc, loan)
+                bcReportGlobalAcrossCall(bc, root, held, expression)
                 return
             }
         }
@@ -7015,8 +7050,7 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
             f = f + 1
         }
     } else if receiverPlace != "" {
-        if mode == 1 and bcTypeCopy(bc,
-            bcTypeOf(bc, receiverExpression)) == 1 {
+        if mode == 1 and bcExpressionTypeCopy(bc, receiverExpression) == 1 {
 
             bcEvalPlace(bc, receiverExpression, 0, action, text, false,
                 0)
@@ -7024,8 +7058,8 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
             bcEvalPlace(bc, receiverExpression, mode, action, text, true,
                 serial)
             if not bcPlaceExempt(bc, receiverPlace) {
-                bcPushHold(bc, receiverPlace, receiverExclusive,
-                    "receiver " + bcText(bc, receiverExpression, 0))
+                let holdText = "receiver " + bcText(bc, receiverExpression, 0)
+                bcPushHold(bc, receiverPlace, receiverExclusive, holdText)
             }
         }
     }
@@ -7037,8 +7071,7 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, receiverExpression: ParserExpressionNod
 fun bcConstructionDefaultFields(bc: BorrowCheck, canonical: String,
     names: Array<String>, owners: Array<String>, depth: Int) r: Void {
     if depth >= 64 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "constructor default inheritance exceeds the analysis limit",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "constructor default inheritance exceeds the analysis limit")
         return
     }
     var row = 0
@@ -7048,7 +7081,8 @@ fun bcConstructionDefaultFields(bc: BorrowCheck, canonical: String,
             let parent = parseTypeRef(bc.registry.lifecycleFieldTypeNames[row], 0, 0, "")
             let index = bc.registry.lookupIndex(bc.registry.lifecycleFieldModules[row], parent.base)
             if index >= 0 {
-                bcConstructionDefaultFields(bc, bc.registry.canonicalNames[index], names, owners, depth + 1)
+                let parentCanonical = bc.registry.canonicalNames[index]
+                bcConstructionDefaultFields(bc, parentCanonical, names, owners, depth + 1)
             }
         }
         row = row + 1
@@ -7137,8 +7171,9 @@ fun bcCheckConstructionDefaults(bc: BorrowCheck,
     if bc.registry.kinds[index] != "Class" and bc.registry.kinds[index] != "Struct" { return }
     let names = Array<String>()
     let owners = Array<String>()
-    bcConstructionDefaultFields(bc, bc.registry.canonicalNames[index], names, owners, 0)
-    identity = bcConstructionDefaultIdentity(bc, expression, identity, names, bc.registry.canonicalNames[index])
+    let canonical = bc.registry.canonicalNames[index]
+    bcConstructionDefaultFields(bc, canonical, names, owners, 0)
+    identity = bcConstructionDefaultIdentity(bc, expression, identity, names, canonical)
     var field = 0
     while field < names.length() {
         var given = false
@@ -7165,31 +7200,27 @@ fun bcCheckConstructionDefaults(bc: BorrowCheck,
                     let actual = bcDeclaredFieldIdentity(bc, identity, names[earlier])
                     let word = callee.conventionAt(parameter)
                     if parameter >= parameterCount {
-                        bcReport(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs",
-                            bc.currentLine, bc.currentColumn)
+                        bcReportHere(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs")
                     }
                     if bcTypeCopy(bc, actual) != 1 and
                         (word == "own" or word == "own!" or word == "move") {
-                        bcReport(bc, "E_BORROW_ESCAPES", "default for field " + bcQuote(names[field]) +
+                        bcReportHere(bc, "E_BORROW_ESCAPES", "default for field " + bcQuote(names[field]) +
                             " consumes already initialized field " + bcQuote(names[earlier]) +
-                            "; borrow it or replace its contents while preserving its initialized owner",
-                            bc.currentLine, bc.currentColumn)
+                            "; borrow it or replace its contents while preserving its initialized owner")
                     }
                     parameter = parameter + 1
                 }
                 earlier = earlier + 1
             }
             if parameter != parameterCount {
-                bcReport(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_BORROW_DEFAULT_SIGNATURE", "generated field default has inconsistent declaring-class inputs")
             }
             let actual = bcDeclaredFieldIdentity(bc, identity, names[field])
             if bcTypeCopy(bc, actual) != 1 and
                 (callee.result == "borrow" or callee.result == "ref" or
                     functionResultHasBorrowedNullablePayload(helper)) {
-                bcReport(bc, "E_BORROW_ESCAPES", "default for owning field " + bcQuote(names[field]) +
-                    " returns a borrowed value; construct an independent owner",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_BORROW_ESCAPES", "default for owning field " + bcQuote(names[field]) +
+                    " returns a borrowed value; construct an independent owner")
             }
         }
         field = field + 1
@@ -7206,8 +7237,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
         let exclusiveRoots = Array<Int>()
         bcCollectHolds(bc, expression, false, roots, exclusiveRoots)
         if roots.length() == 0 {
-            bcReport(bc, "E_BORROW_RETURN_ROOT", "borrowed function-value result has no surviving borrowed or ref argument root",
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_RETURN_ROOT", "borrowed function-value result has no surviving borrowed or ref argument root")
         }
         roots.free(); exclusiveRoots.free()
     }
@@ -7218,8 +7248,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
         if expression.arguments.length() == 1 and
             bcOwnsNullableViewHeader(bc, expression.arguments[0]) and
             bcPlace(bc, expression.arguments[0]) == "" {
-            bcReport(bc, "E_BORROW_ESCAPES", "a nested nullable view requires a named inner header root; bind that header first",
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_ESCAPES", "a nested nullable view requires a named inner header root; bind that header first")
         }
     }
     if callee.canonical == "seen_std.src.core.option::Option.intoSome" {
@@ -7231,8 +7260,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             view = bcOwnsNullableViewHeader(bc, expression.operands[0])
         }
         if view {
-            bcReport(bc, "E_BORROW_ESCAPES", "cannot consume a nullable view's payload: its header owns no payload; take the value through its original owner",
-                bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_ESCAPES", "cannot consume a nullable view's payload: its header owns no payload; take the value through its original owner")
             return
         }
     }
@@ -7278,7 +7306,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 expression.callee) != "" or expression.callee == "intoSome" {
                 // Consuming the view moves a borrowed payload into an owner:
                 // the borrow taken when the view was built would escape.
-                bcReport(bc, "E_BORROW_ESCAPES", "the payload of " +
+                let message = "the payload of " +
                     bcQuote(bc.bNames[receiverBinding]) +
                     " is borrowed from its owner and cannot be moved out by " +
                     bcQuote(expression.callee) +
@@ -7288,11 +7316,10 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                         " is a nullable view of a place it does not own") +
                     bcNote("payload moved out, " + bcPosition(bc.currentLine,
                         bc.currentColumn) + ": " + bcQuote(text)) +
-                    bcHelp("read the payload through the view, or build the Option from an owned value (for example with `.clone()`)"),
-                    bc.currentLine, bc.currentColumn)
+                    bcHelp("read the payload through the view, or build the Option from an owned value (for example with `.clone()`)")
+                bcReportHere(bc, "E_BORROW_ESCAPES", message)
             } else {
-                bcReport(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner")
             }
         }
         if receiverPlace == "" and expression.kind == "MethodCall" and
@@ -7317,9 +7344,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 semanticClosedTypeIdentity(bc.registry, bc.moduleName,
                     callee.parameterTypeAt(i)) != "" and
                 not bcTypeIsLink(callee.parameterTypeAt(i)) {
-                bcReport(bc, "E_LINK_BORROW_EXTENT", "this call may return a borrow of the linked target; " +
-                    "keep the result inside a method on the target or pass its owner",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_LINK_BORROW_EXTENT", "this call may return a borrow of the linked target; " +
+                    "keep the result inside a method on the target or pass its owner")
             }
             bcEvalArgument(bc, expression.arguments[i],
                 callee.conventionAt(i), serial, callee.display,
@@ -7400,22 +7426,24 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             while p < paths.length() {
                 bcAccess(bc, paths[p], mode, action, text, serial)
                 if not bcPlaceExempt(bc, paths[p]) {
-                    bcPushHold(bc, paths[p], flags[p] == 1,
-                        bcText(bc, expression.operands[0], 0))
+                    let holdText = bcText(bc, expression.operands[0], 0)
+                    bcPushHold(bc, paths[p], flags[p] == 1, holdText)
                 }
                 p = p + 1
             }
         }
     }
-    bcCheckArgumentOverlaps(bc, holdMark, callee.display,
-        bcGuardedElementPairs(bc, expression, callee))
+    let guardedPairs = bcGuardedElementPairs(bc, expression, callee)
+    bcCheckArgumentOverlaps(bc, holdMark, callee.display, guardedPairs)
     if inlineClosures > 0 {
         // The receiver is borrowed for the whole call; closure bodies run
         // inside it.
         var h = holdMark
         while h < bc.hPaths.length() {
             if bc.hTexts[h].startsWith("receiver ") {
-                bcPushLoan(bc, bc.hPaths[h], bc.hExclusive[h] == 1, -1, 2,
+                let heldPath = bc.hPaths[h]
+                let heldExclusive = bc.hExclusive[h] == 1
+                bcPushLoan(bc, heldPath, heldExclusive, -1, 2,
                     serial, "the receiver of " + bcQuote(callee.display))
             }
             h = h + 1
@@ -7482,14 +7510,17 @@ fun bcEvalStore(bc: BorrowCheck, target: ParserExpressionNode,
     value: ParserExpressionNode, home: String, whole: ParserExpressionNode)
     r: Void {
 
-    if bcIsWriteBack(bc, bcPlace(bc, target), value) {
+    let targetPlace = bcPlace(bc, target)
+    if bcIsWriteBack(bc, targetPlace, value) {
         bcUseName(bc, value.variableName, false)
         bcEvalPlaceParts(bc, target, false)
         return
     }
-    bcCheckEscape(bc, value, home, bcEscapeHelp(bc, value))
+    let help = bcEscapeHelp(bc, value)
+    bcCheckEscape(bc, value, home, help)
     bcEvalValue(bc, value, "move")
-    bcEvalPlace(bc, target, 2, "assign to", bcText(bc, whole, 0), false, 0)
+    let text = bcText(bc, whole, 0)
+    bcEvalPlace(bc, target, 2, "assign to", text, false, 0)
 }
 
 // `cur = place` for a borrow declared with `var`: the binding is pointed at
@@ -7517,8 +7548,7 @@ fun bcRepointBorrow(bc: BorrowCheck, binding: Int,
                 "fresh or moved value, which nothing would ever drop") +
             bcHelp("put the new value in its own `let` variable, or assign " +
                 "an existing variable, field or element instead")
-        bcReport(bc, "E_BORROW_MIXED_INIT", message, bc.currentLine,
-            bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_MIXED_INIT", message)
         bcEval(bc, value, 0)
         bcUseName(bc, name, false)
         return
@@ -7545,8 +7575,7 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
     let binding = bcLookup(bc, name)
     let text = bcText(bc, expression, 0)
     if binding >= 0 and bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
-        bcReport(bc, "E_BORROW_ESCAPES", "replacing a nullable payload-view binding requires a proved header ownership transition",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ESCAPES", "replacing a nullable payload-view binding requires a proved header ownership transition")
         return
     }
     if binding < 0 and expression.operands.length() > 0 and
@@ -7569,27 +7598,31 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
         if binding < 0 {
             let place = bcNamePlace(bc, name)
             if place.startsWith("@") {
+                let help = bcEscapeHelp(bc, value)
                 bcCheckEscape(bc, value, "stored in global " + bcQuote(name),
-                    bcEscapeHelp(bc, value))
+                    help)
             } else if place != "" {
+                let help = bcEscapeHelp(bc, value)
                 bcCheckEscape(bc, value, "stored in field " +
-                    bcQuote(bcDisplay(place)), bcEscapeHelp(bc, value))
+                    bcQuote(bcDisplay(place)), help)
             }
         } else if bc.bKinds[binding] == 3 {
             // Writing through an exclusive borrow stores into its target.
-            bcCheckEscape(bc, value, "stored through " + bcQuote(name),
-                bcEscapeHelp(bc, value))
+            let help = bcEscapeHelp(bc, value)
+            bcCheckEscape(bc, value, "stored through " + bcQuote(name), help)
         } else if bc.bKinds[binding] == 1 or bc.bKinds[binding] == 4 {
             // An owner variable owns what it holds and drops it.
+            let help = bcEscapeHelp(bc, value)
             bcCheckEscape(bc, value, "assigned to " + bcQuote(name) +
-                ", a variable that owns its value", bcEscapeHelp(bc, value))
+                ", a variable that owns its value", help)
         }
         bcEvalValue(bc, value, "move")
     }
     bcUseName(bc, name, false)
     if binding < 0 {
         // Implicit field of the receiver or a global.
-        bcAccess(bc, bcNamePlace(bc, name), 2, "assign to", text, 0)
+        let namePlace = bcNamePlace(bc, name)
+        bcAccess(bc, namePlace, 2, "assign to", text, 0)
         return
     }
     let kind = bc.bKinds[binding]
@@ -7606,8 +7639,7 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
                 bc.currentColumn) + ": " + bcQuote(text)) +
             bcHelp("declare it with `var " + name + "` to allow " +
                 "reassignment")
-        bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-            bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
         return
     }
     if kind == 2 and not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
@@ -7621,12 +7653,12 @@ fun bcEvalAssignment(bc: BorrowCheck, expression: ParserExpressionNode)
                 bc.currentColumn) + ": " + bcQuote(text)) +
             bcHelp("declare it with `var " + name + "` to point it at " +
                 "another place later")
-        bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-            bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
         return
     }
-    bcAccess(bc, bc.bTokens[binding], 2, "assign to", text, 0)
-    bcPoisonKey(bc, bc.bTokens[binding])
+    let token = bc.bTokens[binding]
+    bcAccess(bc, token, 2, "assign to", text, 0)
+    bcPoisonKey(bc, token)
 }
 
 // Report a function used as a value whose `ref` parameter the expected
@@ -7659,8 +7691,7 @@ fun bcReportFunctionValue(bc: BorrowCheck, name: String,
         bcHelp("give the function type a `ref` parameter (for example `(ref " +
             "T, Int) -> R`) so calls through it pass exclusive access, or " +
             "call the function directly")
-    bcReport(bc, "E_BORROW_IMMUTABLE", message, bc.currentLine,
-        bc.currentColumn)
+    bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
 }
 
 // A named function used as a value must fit the expected function type
@@ -7684,33 +7715,38 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
         }
         var expectedText = "a function type"
         if bc.expectedFunctionType != "" { expectedText = bcQuote(bc.expectedFunctionType) }
-        bcReport(bc, "E_BORROW_ESCAPES", "this function value type cannot preserve the nullable header's borrowed payload roots" +
+        let message = "this function value type cannot preserve the nullable header's borrowed payload roots" +
             bcNote("function, " + bcPosition(declaredLine, declaredColumn) + ": " +
                 bcQuote(name) + " returns a nullable whose payload borrows from its arguments") +
             bcNote("function value, " + bcPosition(bc.currentLine, bc.currentColumn) +
                 ": as a value of " + expectedText + " it cannot say which arguments the result borrows from") +
-            bcHelp("call " + bcQuote(name) + " directly, or make it return an owned value"),
-            bc.currentLine, bc.currentColumn)
+            bcHelp("call " + bcQuote(name) + " directly, or make it return an owned value")
+        bcReportHere(bc, "E_BORROW_ESCAPES", message)
         return
     }
     let local = bcFindFunction(bc, name)
     if local >= 0 {
-        let function = bc.functionNodes[local]
-        let functionCanonical = bcLocalCanonical(bc, "", function.name)
+        let functionName = bc.functionNodes[local].name
+        let functionCanonical = bcLocalCanonical(bc, "", functionName)
+        let parameterCount = bc.functionNodes[local].params.length()
         var i = 0
-        while i < function.params.length() {
-            let parameter = function.params[i]
+        while i < parameterCount {
+            // Copy what the report needs before bcTypeCopy takes `bc`.
+            let parameter = bc.functionNodes[local].params[i]
             let declared = conventionForParameter(functionCanonical, i,
                 parameterConvention(parameter))
-            let isCopy = bcTypeCopy(bc,
-                bcTypeCore(parameter.paramType.typeName)) == 1
+            let parameterName = parameter.name
+            let parameterLine = parameter.line
+            let parameterColumn = parameter.column
+            let parameterType = bcTypeCore(parameter.paramType.typeName)
+            let isCopy = bcTypeCopy(bc, parameterType) == 1
             let expected = functionTypeParameterConvention(
                 bc.expectedFunctionType, i)
             if declared == "ref" and
                 not functionValueConventionFits(declared, expected, isCopy) {
 
-                bcReportFunctionValue(bc, name, parameter.name, i + 1,
-                    parameter.line, parameter.column)
+                bcReportFunctionValue(bc, name, parameterName, i + 1,
+                    parameterLine, parameterColumn)
                 return
             }
             i = i + 1
@@ -7733,8 +7769,9 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
         if declared == "ref" and not functionValueConventionFits(declared,
             expected, bcTypeCopy(bc, bcTypeCore(spelling)) == 1) {
 
-            bcReportFunctionValue(bc, name, "parameter", p + 1,
-                bc.currentLine, bc.currentColumn)
+            let line = bc.currentLine
+            let column = bc.currentColumn
+            bcReportFunctionValue(bc, name, "parameter", p + 1, line, column)
             return
         }
         p = p + 1
@@ -7757,8 +7794,8 @@ fun bcNullableHeaderShapeCompatible(bc: BorrowCheck,
             arm = arm + 1
         }
     } else if kind == "Cast" or kind == "Elvis" or kind == "NullCoalesce" {
-        if not bcDeclaredNullableHasHeader(bc,
-            bcDeclaredExpressionIdentity(bc, expression, 0), false) { return false }
+        let identity = bcDeclaredExpressionIdentity(bc, expression, 0)
+        if not bcDeclaredNullableHasHeader(bc, identity, false) { return false }
         var operand = 0
         while operand < expression.operands.length() {
             if bcOwnsNullableViewHeader(bc, expression.operands[operand]) and
@@ -7779,8 +7816,7 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         kind == "Elvis" or kind == "NullCoalesce") and
         bcOwnsNullableViewHeader(bc, expression) and
         not bcNullableHeaderShapeCompatible(bc, expression, 0) {
-        bcReport(bc, "E_BORROW_MIXED_INIT", "nullable header branches require one proved payload-view ownership representation",
-            bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_MIXED_INIT", "nullable header branches require one proved payload-view ownership representation")
     }
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
@@ -7812,8 +7848,8 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         if kind == "VarExpr" or kind == "Variable" {
             bcCheckFunctionValue(bc, expression.variableName)
         }
-        bcEvalPlace(bc, expression, mode, "", bcText(bc, expression, 0),
-            false, 0)
+        let text = bcText(bc, expression, 0)
+        bcEvalPlace(bc, expression, mode, "", text, false, 0)
         return
     }
     if kind == "Call" or kind == "MethodCall" {
@@ -7825,15 +7861,17 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         return
     }
     if kind == "MemberAssignment" and expression.operands.length() > 1 {
-        bcEvalStore(bc, expression.operands[0], expression.operands[1],
-            "stored in field " + bcQuote(bcText(bc, expression.operands[0],
-                0)), expression)
+        let home = "stored in field " +
+            bcQuote(bcText(bc, expression.operands[0], 0))
+        bcEvalStore(bc, expression.operands[0], expression.operands[1], home,
+            expression)
         return
     }
     if kind == "IndexAssignment" and expression.operands.length() > 1 {
-        bcEvalStore(bc, expression.operands[0], expression.operands[1],
-            "stored in element " + bcQuote(bcText(bc, expression.operands[0],
-                0)), expression)
+        let home = "stored in element " +
+            bcQuote(bcText(bc, expression.operands[0], 0))
+        bcEvalStore(bc, expression.operands[0], expression.operands[1], home,
+            expression)
         return
     }
     if kind == "StructLiteral" {
@@ -7842,10 +7880,10 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
         while i < expression.arguments.length() {
             let field = expression.arguments[i]
             if field.operands.length() > 0 {
+                let help = bcEscapeHelp(bc, field.operands[0])
                 bcCheckEscape(bc, field.operands[0], "stored in field " +
                     bcQuote(field.variableName) + " of a new " +
-                    bcQuote(expression.literalType),
-                    bcEscapeHelp(bc, field.operands[0]))
+                    bcQuote(expression.literalType), help)
                 bcEvalValue(bc, field.operands[0], "move")
             }
             i = i + 1
@@ -7855,9 +7893,9 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
     if kind == "ArrayLiteral" {
         var i = 0
         while i < expression.arguments.length() {
+            let help = bcEscapeHelp(bc, expression.arguments[i])
             bcCheckEscape(bc, expression.arguments[i],
-                "stored in an array literal",
-                bcEscapeHelp(bc, expression.arguments[i]))
+                "stored in an array literal", help)
             bcEvalValue(bc, expression.arguments[i], "move")
             i = i + 1
         }
@@ -7865,15 +7903,17 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
     }
     if kind == "Cast" and expression.operands.length() > 0 and
         expression.operands[0].kind == "Closure" {
+        let expected = bc.expectedFunctionType
         bcCheckForeignClosure(bc, expression.operands[0], "cast to " +
-            bcQuote(expression.literalValue), bc.expectedFunctionType)
+            bcQuote(expression.literalValue), expected)
         bcConsumeAllUses(bc, expression.operands[0])
         return
     }
     if kind == "Closure" {
         // A closure that is not passed directly to a `borrow` parameter
         // outlives the expression that creates it.
-        bcCheckEscapingClosure(bc, expression, "stored or returned", bc.expectedFunctionType)
+        let expected = bc.expectedFunctionType
+        bcCheckEscapingClosure(bc, expression, "stored or returned", expected)
         bcConsumeAllUses(bc, expression)
         return
     }
@@ -8013,7 +8053,10 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
         let flags = Array<Int>()
         if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
             bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
-        } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
+        } else {
+            let exclusive = bc.returnConvention == "ref"
+            bcCollectHolds(bc, value, exclusive, paths, flags)
+        }
         // A Copy element or field holds no loan, but it is still a place:
         // `return this.values[i]` from `r: borrow Int?` is rooted in its
         // receiver, and the caller copies the result (F6 rule 4).
@@ -8039,8 +8082,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
                 bcHelp("return the value itself by declaring `r: " +
                     bc.returnType + "`, or return a field or element of " +
                     allowedRoot)
-            bcReport(bc, "E_BORROW_RETURN_ROOT", message, bc.currentLine,
-                bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_RETURN_ROOT", message)
             return
         }
         var i = 0
@@ -8057,8 +8099,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
                     bcHelp("return an owned value (`r: " + bc.returnType +
                         "`, for example with `.clone()`), or borrow from " +
                         allowedRoot)
-                bcReport(bc, "E_BORROW_RETURN_ROOT", message,
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_BORROW_RETURN_ROOT", message)
                 return
             }
             if bc.returnConvention == "ref" {
@@ -8071,8 +8112,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
                             bc.currentLine, bc.currentColumn) + ": " +
                             bcQuote(text)) +
                         bcHelp(bcImmutableHelp(bc, binding))
-                    bcReport(bc, "E_BORROW_IMMUTABLE", message,
-                        bc.currentLine, bc.currentColumn)
+                    bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
                     return
                 }
             }
@@ -8086,7 +8126,8 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     }
     // Owned or Copy result: a borrow may not leave as if it were owned.
     if value.kind == "Closure" {
-        bcCheckEscapingClosure(bc, value, "returned", bc.expectedFunctionType)
+        let expected = bc.expectedFunctionType
+        bcCheckEscapingClosure(bc, value, "returned", expected)
         bcConsumeAllUses(bc, value)
         return
     }
@@ -8113,8 +8154,7 @@ fun bcCheckReturn(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
             bcNote("returned here, " + bcPosition(bc.currentLine,
                 bc.currentColumn)) +
             bcHelp(help)
-        bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine,
-            bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ESCAPES", message)
         bcEval(bc, value, 0)
         return
     }
@@ -8162,7 +8202,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         if place == "" and expression.operands.length() > 0 and
             bcExtractionReceiverPlace(bc, expression.operands[0]) != "" {
             // `polled.unwrap()[0]`: a borrow of the receiver's payload.
-            if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+            if bcExpressionTypeCopy(bc, expression) == 1 { return 1 }
             return 2
         }
         if place == "" {
@@ -8170,7 +8210,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
             // element still borrows from the accessor's result; otherwise
             // binding items()[0] silently discards its global/receiver loan.
             if shape == 3 and expression.operands.length() > 0 and
-                bcTypeCopy(bc, bcTypeOf(bc, expression)) != 1 and
+                bcExpressionTypeCopy(bc, expression) != 1 and
                 bcInitializerKind(bc, expression.operands[0]) == 2 {
                 return 2
             }
@@ -8182,10 +8222,10 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
         // a borrow of the same owner.
         let bareBorrow = binding >= 0 and place == bc.bTokens[binding] and
             (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3)
-        if bareBorrow and bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 {
+        if bareBorrow and bcExpressionTypeCopy(bc, expression) == 1 {
             return 2
         }
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+        if bcExpressionTypeCopy(bc, expression) == 1 { return 1 }
         var sourceKind = 1
         if binding >= 0 and
             (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
@@ -8218,7 +8258,7 @@ fun bcInitializerKind(bc: BorrowCheck, expression: ParserExpressionNode)
 
         // `found ?? default` (F6): for a Copy or value type both arms are
         // copies; otherwise the two arms must agree like the arms of `if`.
-        if bcTypeCopy(bc, bcTypeOf(bc, expression)) == 1 { return 1 }
+        if bcExpressionTypeCopy(bc, expression) == 1 { return 1 }
         return bcMergeKinds(bcCoalesceFoundKind(bc, expression.operands[0]),
             bcInitializerKind(bc, expression.operands[1]))
     }
@@ -8500,7 +8540,8 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     let exclusives = Array<Int>()
 
     if initializer.kind == "Closure" {
-        bcCheckEscapingClosure(bc, initializer, "bound to " + bcQuote(name), bc.expectedFunctionType)
+        let expected = bc.expectedFunctionType
+        bcCheckEscapingClosure(bc, initializer, "bound to " + bcQuote(name), expected)
         bcConsumeAllUses(bc, initializer)
         if not isVar and not bcClosureNamesEnclosing(bc, initializer) {
             flags = flags + bcFlagPlainFunction()
@@ -8838,7 +8879,7 @@ fun bcCheckPropagatedErrorDefers(bc: BorrowCheck) r: Void {
 // remain visible. Paths and recursion are bounded by the source nesting.
 fun bcRegisterDefer(bc: BorrowCheck, errorOnly: Bool) r: Void {
     if bc.statementPath.length() > 255 or (bc.deferRootFunction < 0 and bc.deferClosureBlock < 0) {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "cannot address deferred body within its live function", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "cannot address deferred body within its live function")
         return
     }
     bc.deferPathStarts.push(bc.deferPathValues.length())
@@ -8870,7 +8911,8 @@ fun bcDiscardDefers(bc: BorrowCheck, first: Int) r: Void {
 }
 
 fun bcReplayDeferredStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
-    bcEnterStatement(bc, statement, bc.ordinal)
+    let ordinal = bc.ordinal
+    bcEnterStatement(bc, statement, ordinal)
     bcEval(bc, statement.initializer, 0)
     bcEval(bc, statement.returnValue, 0)
     bcEval(bc, statement.expression, 0)
@@ -8890,12 +8932,12 @@ fun bcReplayDeferredStatement(bc: BorrowCheck, statement: StatementNode) r: Void
 fun bcReplayDeferredPath(bc: BorrowCheck, block: BlockNode,
     start: Int, count: Int, offset: Int) r: Void {
     if offset >= count or offset >= 256 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred statement path", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred statement path")
         return
     }
     let index = bc.deferPathValues[start + offset]
     if index < 0 or index >= block.statements.length() {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred body no longer belongs to its live function", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred body no longer belongs to its live function")
         return
     }
     if offset + 1 == count {
@@ -8913,7 +8955,7 @@ fun bcReplayDeferredPath(bc: BorrowCheck, block: BlockNode,
         bcReplayDeferredPath(bc, block.statements[index].loopBody,
             start, count, offset + 2)
     } else {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred branch path", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred branch path")
     }
 }
 
@@ -8921,7 +8963,7 @@ fun bcReplayDefers(bc: BorrowCheck, first: Int, last: Int,
     errorExit: Bool, functionExit: Bool) r: Void {
     if first >= last { return }
     if bc.deferReplayDepth >= 128 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred exit nesting exceeds the analysis limit", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred exit nesting exceeds the analysis limit")
         return
     }
     let savedOrdinal = bc.ordinal
@@ -8962,7 +9004,8 @@ fun bcReplayDefers(bc: BorrowCheck, first: Int, last: Int,
             let count = bc.deferPathCounts[deferred]
             while i < count { bc.statementPath.push(bc.deferPathValues[start + i]); i = i + 1 }
             if bc.deferClosureBlock >= 0 {
-                bcReplayDeferredPath(bc, parserClosureBlockAt(bc.deferClosureBlock), start, count, 0)
+                let closureBlock = bc.deferClosureBlock
+                bcReplayDeferredPath(bc, parserClosureBlockAt(closureBlock), start, count, 0)
             } else if bc.deferRootClass < 0 {
                 bcReplayDeferredPath(bc, bc.functionNodes[bc.deferRootFunction].body,
                     start, count, 0)
@@ -9019,7 +9062,7 @@ fun bcReturnMayRunErrdefer(bc: BorrowCheck,
 fun bcFreezeReturnPath(bc: BorrowCheck, path: String,
     exclusive: Bool, depth: Int) r: Void {
     if depth >= 64 {
-        bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "returned borrow provenance exceeds the analysis limit", bc.currentLine, bc.currentColumn)
+        bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "returned borrow provenance exceeds the analysis limit")
         return
     }
     let binding = bcPlaceBinding(bc, path)
@@ -9033,8 +9076,8 @@ fun bcFreezeReturnPath(bc: BorrowCheck, path: String,
             if bc.lKind[loan] == 0 and bc.lHolder[loan] == binding and
                 bcRootOf(bc.lPaths[loan]) != root {
                 derived = true
-                bcFreezeReturnPath(bc, bc.lPaths[loan] + suffix,
-                    exclusive, depth + 1)
+                let loanPath = bc.lPaths[loan] + suffix
+                bcFreezeReturnPath(bc, loanPath, exclusive, depth + 1)
             }
             loan = loan + 1
         }
@@ -9051,7 +9094,10 @@ fun bcFreezeReturnLoans(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     let flags = Array<Int>()
     if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
         bcCollectNullablePayloadHolds(bc, value, paths, flags, 0)
-    } else { bcCollectHolds(bc, value, bc.returnConvention == "ref", paths, flags) }
+    } else {
+        let exclusive = bc.returnConvention == "ref"
+        bcCollectHolds(bc, value, exclusive, paths, flags)
+    }
     var i = 0
     while i < paths.length() {
         bcFreezeReturnPath(bc, paths[i], flags[i] == 1, 0)
@@ -9079,12 +9125,13 @@ fun bcBlock(bc: BorrowCheck, block: BlockNode) r: Void {
             bc.ordinal = bc.liveness.subtreeEnds[next]
         } else {
             bc.desync = true
-            bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "dead statement liveness path is unavailable", bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "dead statement liveness path is unavailable")
         }
         i = i + 1
     }
     if not bc.flowDead {
-        bcReplayDefers(bc, deferMark, bc.deferOrdinals.length(), false, false)
+        let deferCount = bc.deferOrdinals.length()
+        bcReplayDefers(bc, deferMark, deferCount, false, false)
     }
     bcDiscardDefers(bc, deferMark)
     bcEndScope(bc)
@@ -9251,11 +9298,13 @@ fun bcEnterForLoop(bc: BorrowCheck, statement: StatementNode) r: Void {
                 if bc.lKind[inherited] == 0 and
                     bc.lHolder[inherited] == through {
 
-                    bcPushLoan(bc, bc.lPaths[inherited],
-                        bc.lExclusive[inherited] == 1, -1, 1, 0,
-                        bcQuote(header) + " iterates " +
-                            bcQuote(bcDisplay(bc.lPaths[inherited])) +
-                            " through " + bcQuote(bc.bNames[through]))
+                    let inheritedPath = bc.lPaths[inherited]
+                    let inheritedExclusive = bc.lExclusive[inherited] == 1
+                    let reason = bcQuote(header) + " iterates " +
+                        bcQuote(bcDisplay(inheritedPath)) + " through " +
+                        bcQuote(bc.bNames[through])
+                    bcPushLoan(bc, inheritedPath, inheritedExclusive, -1, 1,
+                        0, reason)
                 }
                 inherited = inherited + 1
             }
@@ -9333,10 +9382,11 @@ fun bcCheckSuspendCaptures(bc: BorrowCheck) r: Void {
                     written = written + 1
                 }
             }
+            let bindingType = bc.bTypes[binding]
             if external and (bc.bKinds[binding] == 3 or
-                bcTypeCopy(bc, bc.bTypes[binding]) != 1 or
+                bcTypeCopy(bc, bindingType) != 1 or
                 ownershipValueNeedsCount(bc.registry, bc.functionCanonical,
-                    bc.bTypes[binding], 0)) {
+                    bindingType, 0)) {
                 var captured = bc.liveness.isLiveAfterHead(bc.currentOrdinal, id) or
                     bc.liveness.headUseCount(bc.currentOrdinal, id) > 0
                 var loan = 0
@@ -9348,7 +9398,7 @@ fun bcCheckSuspendCaptures(bc: BorrowCheck) r: Void {
                     loan = loan + 1
                 }
                 if captured {
-                    bcReport(bc, "E_BORROW_ESCAPES", "parameter " +
+                    let message = "parameter " +
                         bcQuote(bc.bNames[binding]) +
                         " is borrowed by the async frame across async_yield" +
                         bcNote("parameter, " + bcPosition(bc.bLines[binding],
@@ -9356,8 +9406,8 @@ fun bcCheckSuspendCaptures(bc: BorrowCheck) r: Void {
                             bcQuote(bc.bNames[binding]) + " is lent by its caller") +
                         bcNote("suspension, " + bcPosition(bc.currentLine,
                             bc.currentColumn) + ": the future can outlive the call that lends this parameter") +
-                        bcHelp("pass an owned value or a Link; a written borrow/ref cannot be captured"),
-                        bc.currentLine, bc.currentColumn)
+                        bcHelp("pass an owned value or a Link; a written borrow/ref cannot be captured")
+                    bcReportHere(bc, "E_BORROW_ESCAPES", message)
                 }
             }
         }
@@ -9379,7 +9429,7 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
         if ordinal < bc.liveness.subtreeEnds.length() {
             bc.ordinal = bc.liveness.subtreeEnds[ordinal]
         } else {
-            bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred liveness path is unavailable", bc.currentLine, bc.currentColumn)
+            bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "deferred liveness path is unavailable")
         }
         return
     }
@@ -9400,8 +9450,8 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
         let exitLoans = bc.lPaths.length()
         if bc.liveness.hasDeferredBodies { bcFreezeReturnLoans(bc, statement.returnValue) }
         var lastDefer = bc.deferOrdinals.length()
-        bcReplayDefers(bc, 0, lastDefer,
-            bcReturnMayRunErrdefer(bc, statement.returnValue), true)
+        let errorOnly = bcReturnMayRunErrdefer(bc, statement.returnValue)
+        bcReplayDefers(bc, 0, lastDefer, errorOnly, true)
         bcRemoveLoans(bc, exitLoans, 3, 0)
         bc.flowDead = bc.liveness.hasDeferredBodies
         bcBeginScope(bc)
@@ -9423,8 +9473,7 @@ fun bcStatement(bc: BorrowCheck, statement: StatementNode) r: Void {
             kind == "Throw" and not caughtThrow)
         if caughtThrow and bc.liveness.hasDeferredBodies {
             if bc.caughtFlows.length() >= 256 {
-                bcReport(bc, "E_BORROW_ANALYSIS_LIMIT", "too many deferred catch paths",
-                    bc.currentLine, bc.currentColumn)
+                bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "too many deferred catch paths")
             } else {
                 let bindingLimit = bc.catchBindingLimits[bc.catchBindingLimits.length() - 1]
                 bc.caughtFlows.push(bcCaptureFlowToBinding(bc, bindingLimit))
@@ -9647,9 +9696,10 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
         function.returnType.isNullable)
     if function.isAsync {
         let declaredResult = functionReturnConvention(function)
+        let returnType = bc.returnType
         if (declaredResult == "borrow" or declaredResult == "ref") and
-            (declaredResult == "ref" or bcTypeCopy(bc, bc.returnType) != 1 or
-                ownershipValueNeedsCount(bc.registry, bc.functionCanonical, bc.returnType, 0)) {
+            (declaredResult == "ref" or bcTypeCopy(bc, returnType) != 1 or
+                ownershipValueNeedsCount(bc.registry, bc.functionCanonical, returnType, 0)) {
             var resultLine = function.line
             var resultColumn = function.column
             var bodyIndex = 0
@@ -9738,9 +9788,9 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
             bc.currentLine = function.params[0].line
             bc.currentColumn = function.params[0].column
         }
-        bcDeclare(bc, "this", receiverKind, false, receiverType,
-            livenessParameterId(bc.liveness, "this"), receiverFlags,
-            "the receiver")
+        let receiverId = livenessParameterId(bc.liveness, "this")
+        bcDeclare(bc, "this", receiverKind, false, receiverType, receiverId,
+            receiverFlags, "the receiver")
     }
     var i = 0
     while i < function.params.length() {
@@ -9754,10 +9804,11 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
                 parameter.paramType.isNullable)
             bc.currentLine = parameter.line
             bc.currentColumn = parameter.column
-            let binding = bcDeclare(bc, parameter.name,
-                bcParameterKind(bc, convention, typeName),
+            let kind = bcParameterKind(bc, convention, typeName)
+            let parameterId = livenessParameterId(bc.liveness, parameter.name)
+            let binding = bcDeclare(bc, parameter.name, kind,
                 parameter.isMutable or convention == "own", typeName,
-                livenessParameterId(bc.liveness, parameter.name), bcFlagParameter() + bcFlagInitialised(),
+                parameterId, bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
             if bcDeclaredNullableHasHeader(bc, bc.bDeclaredTypes[binding],
                 parameter.paramType.isNullable) {
