@@ -171,6 +171,17 @@ fields are all `Copy`. Everything else, including class instances, `String`,
   of `this.a` stay usable, `this.a.free()` releases the rest of `a` once, and
   handing `this.a` on whole is an error. A class with its own `drop` cannot
   have fields moved out of it anywhere but in that `drop`.
+- **O7a. Take and restore.** A field path moved out by one expression
+  statement and assigned by the very next statement of the same block
+  (`this.stack.push(this.cur)` then `this.cur = next`) is
+  `replace(ref this.cur, next)` written as two statements: the field may be
+  moved out of a borrowed (`ref`) owner, an owner local is not consumed, and
+  convention inference asks only `ref` of the owner. The taking statement
+  names the path exactly once and nothing overlapping it (not the owner
+  whole, not a path inside it); neither statement contains a call without a
+  receiver, a closure, `?`, `await`, a conditional or a block
+  (`ownershipTakeRestoredPlace`, shared with codegen, which empties the
+  field's slot at the move). A live borrow of the field is still a conflict.
 - **O8. Control flow.** Loop bodies are checked to a fixed point (two passes
   suffice for a three-state lattice), `break`/`continue`/`return`/`?` edges
   carry state to their targets, and `when` arms merge like `if` branches.

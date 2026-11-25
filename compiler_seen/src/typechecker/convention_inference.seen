@@ -78,6 +78,7 @@ import typechecker.ownership_rules.{conventionTableIsLinkable}
 import typechecker.ownership_rules.{conventionTableSetLinkable}
 import typechecker.ownership_rules.{conventionTableSize, conventionTableKeyAt}
 import typechecker.ownership_rules.{conventionTableWordAt}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import typechecker.ownership_rules.{conventionTableReasonAt}
 import typechecker.ownership_rules.{conventionTableLinkableCount}
 import typechecker.ownership_rules.{conventionTableLinkableAt}
@@ -522,6 +523,12 @@ fun cwFieldMoveOfSlot(w: ConventionWalk, value: ParserExpressionNode)
 
     let valuePlace = bcPlace(w.bc, value)
     if not cwIsFieldOfSlot(w, valuePlace) { return false }
+    // Take and restore (finding D3): the next statement writes the field
+    // back, which needs `ref`, not ownership of the slot.
+    if g_cwTakeRestorePlace != "" and
+        ownershipFieldPathText(value) == g_cwTakeRestorePlace {
+        return false
+    }
     let fieldType = bcTypeOf(w.bc, value)
     if fieldType == "" { return false }
     if cwTypeIsValue(w, fieldType) == 1 { return false }
@@ -1915,11 +1922,18 @@ fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
     }
 }
 
+// The field path the statement being walked moves out and the next
+// statement of its block puts back (ownershipTakeRestoredPlace), or "".
+var g_cwTakeRestorePlace: String = ""
+
 fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
     cwBeginScope(w)
     var i = 0
     while i < block.statements.length() {
+        let savedTakeRestore = g_cwTakeRestorePlace
+        g_cwTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
         cwStatement(w, block.statements[i])
+        g_cwTakeRestorePlace = savedTakeRestore
         i = i + 1
     }
     cwEndScope(w)

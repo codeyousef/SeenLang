@@ -2,7 +2,7 @@
 
 import parser.real_parser.{BlockNode, ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropScopeExitState}
+import codegen.ir_autofree_state.{dropScopeExitState, dropBeginTakeRestoreState, dropEndTakeRestoreState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, setFeatureDeferCountImpl}
 import codegen.ir_codegen_feature_state.{getFeatureErrdeferCountImpl, setFeatureErrdeferCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
@@ -69,7 +69,9 @@ fun generateBlockState(ctx: CodegenLoweringContext,
                 deadCodeNotice.deadStatementsEliminated
             break
         }
+        let savedTakeRestore = dropBeginTakeRestoreState(block, i)
         lowerStatement(ctx, block.statements[i])
+        dropEndTakeRestoreState(savedTakeRestore)
         if block.statements[i].kind == "Return" {
             setBlockTerminatedWithGlobalStateImpl(true)
             let deadCodeNotice =

@@ -61,6 +61,7 @@ import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGloba
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord, functionNeverReturns}
 import typechecker.ownership_rules.{footprintOfMethod, footprintFields}
@@ -3800,6 +3801,17 @@ fun bcCheckEscape(bc: BorrowCheck, value: ParserExpressionNode,
     if value.kind == "Closure" {
         let expected = bc.expectedFunctionType
         bcCheckEscapingClosure(bc, value, home, expected)
+        return
+    }
+    if g_bcTakeRestorePlace != "" and value.kind == "MemberAccess" and
+        ownershipFieldPathText(value) == g_bcTakeRestorePlace {
+        // Take and restore (finding D3): the value leaves the field, which
+        // the next statement refills before anything reads it, so nothing
+        // that is still borrowed escapes. The field itself is moved: a
+        // live borrow of it (or inside it) is a conflict.
+        let movedPlace = bcPlace(bc, value)
+        let movedText = bcText(bc, value, 0)
+        bcAccess(bc, movedPlace, 3, "move", movedText, 0)
         return
     }
     let source = bcBorrowSource(bc, value)
@@ -9207,6 +9219,10 @@ fun bcFreezeReturnLoans(bc: BorrowCheck, value: ParserExpressionNode) r: Void {
     }
 }
 
+// The field path the statement being checked moves out and the next
+// statement of its block puts back (ownershipTakeRestoredPlace), or "".
+var g_bcTakeRestorePlace: String = ""
+
 fun bcBlock(bc: BorrowCheck, block: BlockNode) r: Void {
     let savedBlock = bc.curBlock
     let savedIndex = bc.curIndex
@@ -9217,7 +9233,10 @@ fun bcBlock(bc: BorrowCheck, block: BlockNode) r: Void {
         bc.curBlock = block
         bc.curIndex = i
         bc.statementPath.push(i)
+        let savedTakeRestore = g_bcTakeRestorePlace
+        g_bcTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
         bcStatement(bc, block.statements[i])
+        g_bcTakeRestorePlace = savedTakeRestore
         bc.statementPath.pop()
         i = i + 1
     }
