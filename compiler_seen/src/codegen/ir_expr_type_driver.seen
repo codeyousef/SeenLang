@@ -109,16 +109,17 @@ fun normalizeLinkReceiverState(expr: ParserExpressionNode,
         return
     }
     if expr.operands.length() > 0 {
-        let receiver = expr.operands[0]
-        if isLinkDerefNode(receiver) {
+        if isLinkDerefNode(expr.operands[0]) {
             return
         }
-        let receiverType = inferExpressionTypeState(receiver, varNames,
+        let receiverType = inferExpressionTypeState(expr.operands[0], varNames,
             varTypes, stringConstants)
         if isLinkTypeName(receiverType) and
             not linkWrapperMethodCall(expr, receiverType) {
-            expr.operands[0] = makeLinkDerefNode(receiver,
-                linkTargetTypeName(receiverType))
+            // Move the receiver into its dereference node in place.
+            let receiver = expr.operands.remove(0)
+            expr.operands.insert(0, makeLinkDerefNode(receiver,
+                linkTargetTypeName(receiverType)))
         }
         return
     }
@@ -320,9 +321,9 @@ fun inferGenericExtensionCallTypeState(expr: ParserExpressionNode,
         stripGenericCalleeNameImpl(expr.callee))
     let genericIndex = findGenericCallTypeImpl(name)
     if genericIndex < 0 { return "" }
-    let signature = genericCallDeclarationImpl(genericIndex)
-    if signature.isAsync or
-        signature.parameters.length() != expr.arguments.length() + 1 {
+    if genericCallDeclarationImpl(genericIndex).isAsync or
+        genericCallDeclarationImpl(genericIndex).parameters.length() !=
+            expr.arguments.length() + 1 {
         return ""
     }
     g_genericCallInferenceDepth = g_genericCallInferenceDepth + 1
@@ -336,8 +337,10 @@ fun inferGenericExtensionCallTypeState(expr: ParserExpressionNode,
     }
     let explicit = genericTypeArgumentsImpl(expr.callee)
     let declared = getFunctionReturnTypeWithGlobalStateImpl(name)
-    let specialized = specializeGenericCallReturnImpl(signature, actual,
-        explicit, declared)
+    // Read the signature after argument inference, which may consult the
+    // generic declarations; registration never runs during inference.
+    let specialized = specializeGenericCallReturnImpl(
+        genericCallDeclarationImpl(genericIndex), actual, explicit, declared)
     actual.free(); explicit.free()
     g_genericCallInferenceDepth = g_genericCallInferenceDepth - 1
     // As for a generic free call, a multi-field value result keeps its

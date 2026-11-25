@@ -50,11 +50,23 @@ fun assignmentReceiverAddressState(ctx: CodegenLoweringContext,
         if index >= 0 { return varRegs[index] }; return ""
     }
     if expression.kind != "MemberAccess" { return "" }
-    var owner = expression
-    if expression.operands.length() == 1 { owner = expression.operands[0] }
-    else if expression.operands.length() == 0 and expression.literalValue != "" {
-        owner = buildChainedPathExprImpl(expression.literalValue)
-    } else { return "" }
+    if expression.operands.length() == 1 {
+        return assignmentReceiverFieldAddressState(ctx, output, expression,
+            expression.operands[0], varNames, varRegs, varTypes, depth)
+    }
+    if expression.operands.length() == 0 and expression.literalValue != "" {
+        let built = buildChainedPathExprImpl(expression.literalValue)
+        return assignmentReceiverFieldAddressState(ctx, output, expression,
+            built, varNames, varRegs, varTypes, depth)
+    }
+    return ""
+}
+
+fun assignmentReceiverFieldAddressState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expression: ParserExpressionNode,
+    owner: ParserExpressionNode, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>, depth: Int) r: String {
+
     let ownerType = inferLoweredExpressionType(ctx, owner)
     if getFieldInfoState(ownerType, expression.variableName) < 0 { return "" }
     let ownerPtr = assignmentReceiverAddressState(ctx, output, owner,

@@ -245,11 +245,13 @@ fun placeNamedConstructorArgumentsState(expr: ParserExpressionNode,
         fieldList.push(fieldNamesText.substring(start, stop))
         start = stop + 1
     }
-    let slots = Array<ParserExpressionNode>()
+    // argumentForSlot[slot] is the index of the argument placed in that
+    // field slot (the last one naming it), or -1.
+    let argumentForSlot = Array<Int>()
     let filled = Array<Int>()
     var si = 0
     while si < fieldList.length() {
-        slots.push(ParserExpressionNode.new())
+        argumentForSlot.push(0 - 1)
         filled.push(0)
         si = si + 1
     }
@@ -268,8 +270,8 @@ fun placeNamedConstructorArgumentsState(expr: ParserExpressionNode,
                 fi = fi + 1
             }
         }
-        if slot >= 0 and slot < slots.length() {
-            slots[slot] = expr.arguments[ai]
+        if slot >= 0 and slot < argumentForSlot.length() {
+            argumentForSlot[slot] = ai
             filled[slot] = 1
             if slot > lastFilled {
                 lastFilled = slot
@@ -277,11 +279,24 @@ fun placeNamedConstructorArgumentsState(expr: ParserExpressionNode,
         }
         ai = ai + 1
     }
+    // Move each placed argument out of expr.arguments; remaining[k] is the
+    // original index of the argument now at position k.
+    let remaining = Array<Int>()
+    ai = 0
+    while ai < expr.arguments.length() {
+        remaining.push(ai)
+        ai = ai + 1
+    }
     let placed = Array<ParserExpressionNode>()
     si = 0
     while si <= lastFilled {
         if filled[si] == 1 {
-            placed.push(slots[si])
+            var position = 0
+            while remaining[position] != argumentForSlot[si] {
+                position = position + 1
+            }
+            let _ = remaining.remove(position)
+            placed.push(expr.arguments.remove(position))
         } else {
             let gapDefault = classFieldDefaultMethodState(className,
                 fieldList[si])
