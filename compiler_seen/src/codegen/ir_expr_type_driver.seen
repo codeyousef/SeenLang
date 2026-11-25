@@ -297,6 +297,57 @@ fun resolveMethodCallReceiverTypeState(expr: ParserExpressionNode,
     return resolveLiteralMethodReceiverTypeState(expr.literalValue, varNames,
         varTypes, stringConstants)
 }
+// `value.m(args)` that reaches a generic extension `fun <T> Type<T>.m` (the
+// free function Type_m with its typed receiver first) has the declaration's
+// result with T bound from the receiver and the arguments, exactly as a
+// generic free call does. The registry only records the open result (T),
+// which would otherwise read as an erased word.
+fun inferGenericExtensionCallTypeState(expr: ParserExpressionNode,
+    receiverType: String, varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+    if receiverType.endsWith("?") or receiverType.length() > 4096 or
+        expr.arguments.length() > 63 or expr.callee.length() > 4096 or
+        g_genericCallInferenceDepth >= 32 {
+        return ""
+    }
+    var base = receiverType
+    let argumentsAt = base.indexOf("<", 0)
+    if argumentsAt > 0 { base = base.substring(0, argumentsAt) }
+    let qualified = base.lastIndexOf("::")
+    if qualified >= 0 { base = base.substring(qualified + 2, base.length()) }
+    if base == "" { return "" }
+    let name = resolveModuleFreeFunctionSymbolImpl(base + "_" +
+        stripGenericCalleeNameImpl(expr.callee))
+    let genericIndex = findGenericCallTypeImpl(name)
+    if genericIndex < 0 { return "" }
+    let signature = genericCallDeclarationImpl(genericIndex)
+    if signature.isAsync or
+        signature.parameters.length() != expr.arguments.length() + 1 {
+        return ""
+    }
+    g_genericCallInferenceDepth = g_genericCallInferenceDepth + 1
+    let actual = Array<String>()
+    actual.push(receiverType)
+    var argument = 0
+    while argument < expr.arguments.length() {
+        actual.push(inferExpressionTypeState(expr.arguments[argument], varNames,
+            varTypes, stringConstants))
+        argument = argument + 1
+    }
+    let explicit = genericTypeArgumentsImpl(expr.callee)
+    let declared = getFunctionReturnTypeWithGlobalStateImpl(name)
+    let specialized = specializeGenericCallReturnImpl(signature, actual,
+        explicit, declared)
+    actual.free(); explicit.free()
+    g_genericCallInferenceDepth = g_genericCallInferenceDepth - 1
+    // As for a generic free call, a multi-field value result keeps its
+    // existing path rather than guessing a box ownership.
+    if specialized != declared and not mapTypeState(specialized).startsWith("%") {
+        return specialized
+    }
+    return ""
+}
+
 fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
@@ -311,6 +362,13 @@ fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
     if methodInferPlan.shouldResolveReceiverType {
         receiverType = resolveMethodCallReceiverTypeState(expr, varNames,
             varTypes, stringConstants)
+    }
+    if receiverType != "" {
+        let extensionType = inferGenericExtensionCallTypeState(expr,
+            receiverType, varNames, varTypes, stringConstants)
+        if extensionType != "" {
+            return extensionType
+        }
     }
     // A generic method registry records the declaration's return type (T/E),
     // not the concrete instantiation. Reify Result payload accessors before

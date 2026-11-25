@@ -2758,21 +2758,25 @@ class RealParser {
     resolveImplicitReceiverTypeParameters decides at the end of the parse
     which of them declare type parameters (design F10, safety-ergonomics 10.3).
     ///
-    fun recordReceiverTypeArgumentsInto(decorators: Array<AnnotationNode>) r: Void {
+    fun recordReceiverTypeArgumentsInto(decorators: Array<AnnotationNode>) r: String {
         let end = receiverArgumentsEndOffset()
         if end < 0 {
-            return
+            return ""
         }
         if peekTokenTypeStrAt(end + 1) != SeenTokenType.Dot.toString() {
-            return
+            return ""
         }
         advance()
+        // The written receiver arguments without their bounds, `<T, Array<U>>`,
+        // so an extension can declare its typed receiver parameter.
+        var spelling = "<"
         var offset = 1
         var depth = 1
         var argStart = true
         while offset < end {
             let kind = peekTokenTypeStrAt(0)
             if depth == 1 and kind == SeenTokenType.Comma.toString() {
+                spelling = spelling + ","
                 argStart = true
                 advance()
                 offset = offset + 1
@@ -2785,6 +2789,7 @@ class RealParser {
                     nextKind == SeenTokenType.RightShift.toString()
                 if closesArg or nextKind == SeenTokenType.Colon.toString() {
                     let argName = advance().getValue()
+                    spelling = spelling + argName
                     offset = offset + 1
                     var bounds = ""
                     if checkToken(SeenTokenType.Colon) {
@@ -2815,18 +2820,70 @@ class RealParser {
             argStart = false
             if kind == SeenTokenType.LessThan.toString() {
                 depth = depth + 1
-            }
-            if kind == SeenTokenType.GreaterThan.toString() {
+                spelling = spelling + "<"
+            } else if kind == SeenTokenType.GreaterThan.toString() {
                 depth = depth - 1
-            }
-            if kind == SeenTokenType.RightShift.toString() {
+                spelling = spelling + ">"
+            } else if kind == SeenTokenType.RightShift.toString() {
                 depth = depth - 2
+                spelling = spelling + ">>"
+            } else if kind == SeenTokenType.Dot.toString() {
+                spelling = spelling + "."
+            } else if kind == SeenTokenType.Comma.toString() {
+                spelling = spelling + ","
+            } else if checkNameLikeToken() or kind == SeenTokenType.IntegerLiteral.toString() {
+                spelling = spelling + peek().getValue()
+            } else {
+                // A bound or pointer form: no plain receiver spelling.
+                spelling = spelling + "?"
             }
             advance()
             offset = offset + 1
         }
-        // closing '>'
+        // closing '>' (or '>>' closing a nested argument too)
+        if checkToken(SeenTokenType.RightShift) {
+            spelling = spelling + ">>"
+        } else {
+            spelling = spelling + ">"
+        }
         advance()
+        return spelling
+    }
+
+    ///
+    `fun Type.m()` and `fun Type<A>.m()` declare the free function `Type_m`.
+    When its body uses `this` and it declares no typed receiver, give it the
+    typed receiver parameter `this: Type<A>` (the impl-method shape), so a
+    call `value.m()` passes the receiver and the body reads it. Without one
+    `this` had no binding in code generation. A `Type.new()` style function
+    that never mentions `this` stays an ordinary free function.
+    ///
+    fun addImplicitExtensionReceiver(function: FunctionNode, receiverSpelling: String,
+        scanStart: Int) r: Void {
+        if receiverSpelling == "" or receiverSpelling.contains("?") { return }
+        if function.params.length() > 0 and (function.params[0].name == "this" or
+            function.params[0].name == "self") { return }
+        var mentions = false
+        var index = scanStart
+        while index < this.current and index < this.tokens.length() and not mentions {
+            let token = this.tokens[index]
+            if token.getType().toString() == SeenTokenType.KeywordThis.toString() {
+                mentions = true
+            } else if token.getType().toString() == SeenTokenType.Identifier.toString() and
+                token.getValue() == "self" {
+                mentions = true
+            }
+            index = index + 1
+        }
+        if not mentions { return }
+        if not parseTypeRef(receiverSpelling, 0, 0, "").valid { return }
+        let receiver = ParamNode.new()
+        receiver.name = "this"
+        receiver.paramType = TypeNode{ typeName: receiverSpelling, isNullable: false }
+        receiver.line = function.line
+        receiver.column = function.column
+        function.params.insert(0, receiver)
+        function.decorators.push(AnnotationNode.new("typed_receiver_parameter"))
     }
 
     // Type names the parser can see in this file: declarations and names
@@ -2998,7 +3055,9 @@ class RealParser {
         }
         var pi = 0
         while pi < function.params.length() {
-            if typeTextMentionsName(function.params[pi].paramType.typeName, name) {
+            // The typed receiver repeats the receiver spelling itself.
+            if function.params[pi].name != "this" and
+                typeTextMentionsName(function.params[pi].paramType.typeName, name) {
                 return true
             }
             pi = pi + 1
@@ -3876,10 +3935,12 @@ class RealParser {
         func.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        recordReceiverTypeArgumentsInto(func.decorators)
+        var receiverSpelling = funcName + recordReceiverTypeArgumentsInto(func.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
+        } else {
+            receiverSpelling = ""
         }
         func.name = funcName
         // trace
@@ -3888,6 +3949,7 @@ class RealParser {
         parseGenericParametersInto(func.decorators)
 
         parseParameterList(func)
+        let receiverScanStart = this.current
         parseOptionalReturnTypeIntoScratch()
         if this.lastParsedTypeName != "Unknown" {
             func.returnType = parsedScratchTypeNode()
@@ -3914,6 +3976,7 @@ class RealParser {
             }
         }
 
+        addImplicitExtensionReceiver(func, receiverSpelling, receiverScanStart)
         traceParsedFunctionShape("parseFunctionItem", func)
 
         // trace
@@ -3981,10 +4044,12 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
         // Handle data type method syntax: fun TypeName.methodName() -> TypeName_methodName
         var funcName = nameToken.getValue()
-        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
+        var receiverSpelling = funcName + recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
+        } else {
+            receiverSpelling = ""
         }
         this.lastFunction.name = funcName
 
@@ -3998,6 +4063,7 @@ class RealParser {
         applyDecoratorsToFunction()
 
         parseParameterListField()
+        let receiverScanStart = this.current
         var resolvedReturnTypeName = this.pendingFunctionReturnTypeName
         var resolvedReturnTypeNullable = this.pendingFunctionReturnTypeNullable
         parseOptionalReturnTypeIntoScratch()
@@ -4037,6 +4103,7 @@ class RealParser {
             this.lastFunction.returnType = parsedScratchTypeNode()
         }
 
+        addImplicitExtensionReceiver(this.lastFunction, receiverSpelling, receiverScanStart)
         traceParsedFunctionShape("parseFunctionItemInto", this.lastFunction)
 
         ///
@@ -4080,16 +4147,19 @@ class RealParser {
         this.lastFunction.column = nameToken.getColumn()
 
         var funcName = nameToken.getValue()
-        recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
+        var receiverSpelling = funcName + recordReceiverTypeArgumentsInto(this.lastFunction.decorators)
         if matchTokenStr(SeenTokenType.Dot) {
             let methodToken = consume(SeenTokenType.Identifier, "Expected method name after dot")
             funcName = funcName + "_" + methodToken.getValue()
+        } else {
+            receiverSpelling = ""
         }
         this.lastFunction.name = funcName
 
         parseCurrentFunctionGenericParameters()
         applyDecoratorsToFunction()
         parseParameterListField()
+        let receiverScanStart = this.current
 
         var resolvedReturnTypeName = this.pendingFunctionReturnTypeName
         var resolvedReturnTypeNullable = this.pendingFunctionReturnTypeNullable
@@ -4110,6 +4180,7 @@ class RealParser {
 
         finishDeclarationFunctionReturnType(resolvedReturnTypeName,
             resolvedReturnTypeNullable)
+        addImplicitExtensionReceiver(this.lastFunction, receiverSpelling, receiverScanStart)
 
         let item = ItemNode.new()
         item.itemType = "Function"
