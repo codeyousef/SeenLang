@@ -1687,8 +1687,11 @@ fun cwReturn(w: ConventionWalk, value: ParserExpressionNode, direct: Bool = true
     let declared = functionResultDeclared(w)
     if direct and declared != "borrow" and declared != "ref" and
         bcCopiesScalarNullableReturn(w.bc, value) {
-        w.returnCount = w.returnCount + 1
-        w.returnsProjection = 0
+        // An owned result copies the scalar nullable, so the source is only
+        // read. It still counts as a returned place: a parameter returned
+        // beside projections (a getter's fallback) joins a borrowed result's
+        // roots, and a local or a lone parameter keeps the result owned.
+        cwNoteReturn(w, value)
         cwEval(w, value)
         return
     }
