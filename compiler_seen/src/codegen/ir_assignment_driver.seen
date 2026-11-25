@@ -6,6 +6,8 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
+import codegen.ir_autofree_state.{dropEnsureGlueState}
+import codegen.ir_drop_glue.{emitDropHandle}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
@@ -114,15 +116,37 @@ fun tryGenerateModuleConstantAssignmentState(
         storedValueReg = coerceAssignmentValueForLlvmTargetState(output, constType, valueSeenType, valueReg)
     }
     let ownedBox = rawNullable and dropKindOfTypeState(targetType) == 4
+    // A function-typed global owns the closure environment it holds
+    // (FEL-3165): the replaced closure is dropped once.
+    let ownedFunction = not rawNullable and dropKindOfTypeState(targetType) == 12
     var oldValue: String = ""
-    if (ownedBox or dropUsesMemberwiseCopyState(targetType)) and not dropOverwriteSuppressed() {
+    if (ownedBox or ownedFunction or dropUsesMemberwiseCopyState(targetType)) and
+        not dropOverwriteSuppressed() {
         oldValue = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
     }
     emitStoreValueToPtrImpl(output, constType, storedValueReg,
         "@" + varName)
     dropTrackValueGlobalState(output, targetType, varName, constIdx)
-    if oldValue != "" and ownedBox {
+    if oldValue != "" and ownedFunction {
+        // The global slot may be a word or a pointer. Self-assignment keeps
+        // the live record; glue ignores a plain code pointer or zero.
+        dropEnsureGlueState(targetType)
+        var oldWord = oldValue
+        var newWord = storedValueReg
+        if constType == "ptr" {
+            oldWord = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + oldWord + " = ptrtoint ptr " + oldValue + " to i64\n")
+            newWord = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + newWord + " = ptrtoint ptr " + storedValueReg + " to i64\n")
+        }
+        let differentFunction = getNextRegFn(getFeatureRegBoxImpl())
+        let retiredFunction = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + differentFunction + " = icmp ne i64 " + oldWord + ", " + newWord + "\n")
+        output.append("  " + retiredFunction + " = select i1 " + differentFunction + ", i64 " +
+            oldWord + ", i64 0\n")
+        emitDropHandle(output, targetType, retiredFunction)
+    } else if oldValue != "" and ownedBox {
         // Self-assignment keeps the live header. A zero handle is a no-op for glue.
         let different = getNextRegFn(getFeatureRegBoxImpl())
         let retired = getNextRegFn(getFeatureRegBoxImpl())

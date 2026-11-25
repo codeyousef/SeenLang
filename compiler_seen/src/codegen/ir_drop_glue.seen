@@ -1879,11 +1879,11 @@ fun dropInlineStorageHasReferences(typeName: String, depth: Int) r: Bool {
         if dropInlineValueType(fieldType) {
             if dropInlineStorageHasReferences(fieldType, depth + 1) { return true }
         } else {
-            // Inline values are copied without retaining a function value,
-            // so they never drop one either (an owned closure stored in an
-            // inline value leaks rather than being released twice).
+            // A function field may own a closure environment. Such an inline
+            // value is never Copy (semantic_registry: a function field is
+            // neither Copy nor Value), so it moves and drops the closure once.
             if fieldType == "String" or dropImmutableValueClass(fieldType) or
-                (dropTypeKind(fieldType) != 0 and not dropFunctionValueType(fieldType)) { return true }
+                dropTypeKind(fieldType) != 0 { return true }
         }
         i = i + 1
     }
@@ -1982,7 +1982,7 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
                                         ".__value_release\"(i64 %vh" + tag + ")\n")
                                     ordinaryDrops.push(fieldType)
                                 } else {
-                                    if not retaining and not dropFunctionValueType(fieldType) and
+                                    if not retaining and
                                         dropFieldLayoutFits(dropTypeKind(fieldType), fields[i]) {
                                         dropAppendFieldDrop(output, fieldType, fields[i],
                                             offset, "v" + tag, ordinaryDrops)

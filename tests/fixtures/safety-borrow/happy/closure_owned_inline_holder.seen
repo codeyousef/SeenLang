@@ -1,0 +1,33 @@
+// EXPECT-OUTPUT: PASS: an inline value holding a closure moves it and drops it once
+// Rule C2 with inline values: a data struct whose field holds a closure owns
+// that closure, so it moves rather than copies, and dropping it drops the
+// closure and its captured owner exactly once.
+var holderTokenDrops: Int = 0
+class HolderToken {
+    var id: Int
+    fun drop() r: Void { holderTokenDrops = holderTokenDrops + 1 }
+}
+data struct Callback(action: (Int) -> Int, scale: Int)
+fun makeCallback(base: Int) r: Callback {
+    let token = HolderToken{id: base}
+    return Callback{action: |x| x + token.id, scale: 2}
+}
+fun runCallback(callback: Callback, value: Int) r: Int {
+    let action: (Int) -> Int = callback.action
+    return action(value) * callback.scale
+}
+fun holderScenario() r: Int {
+    let callback = makeCallback(20)
+    // Binding it to another name moves the inline value and its closure.
+    let moved = callback
+    let result = runCallback(moved, 1)
+    if holderTokenDrops != 0 { return -1 }
+    return result
+}
+fun main() r: Int {
+    let result = holderScenario()
+    if result != 42 { println("inline holder computed " + result.toString()); return 1 }
+    if holderTokenDrops != 1 { println("inline holder dropped " + holderTokenDrops.toString()); return 2 }
+    println("PASS: an inline value holding a closure moves it and drops it once")
+    return 0
+}

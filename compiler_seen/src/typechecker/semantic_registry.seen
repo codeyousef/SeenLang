@@ -1873,7 +1873,21 @@ class SemanticDeclarationRegistry {
         }
         if typeRef.kind == "dynamic" { return -3 }
         if typeRef.kind == "function" {
-            if propertyName == "Copy" { return 1 }
+            // A function value may own a closure environment (FEL-3165). As a
+            // field it makes its holder an owner: never Copy, always Drop,
+            // so an inline value holding a closure moves and drops it once.
+            // A function-typed local or parameter stays Copy here; its
+            // binding follows the owned rules (ownership_checker).
+            let holderKind = this.kinds[ownerIndex]
+            let fieldOfHolder = holderKind == "Class" or holderKind == "Struct"
+            if propertyName == "Copy" {
+                if fieldOfHolder { return 0 }
+                return 1
+            }
+            if propertyName == "Drop" {
+                if fieldOfHolder { return 1 }
+                return 0
+            }
             // A function value may own a closure environment whose captures
             // are not Send (FEL-3165, rule C3). It is Send or Share only as
             // a field of a declaration that requests that property: every

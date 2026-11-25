@@ -1,0 +1,34 @@
+// EXPECT-OUTPUT: PASS: a reassigned global drops the closure it held once
+// Rule C2 for globals: a function-typed global owns the closure it holds.
+// Assigning another closure drops the old one, and with it its captured
+// owner, exactly once.
+var globalTokenDrops: Int = 0
+class GlobalToken {
+    var id: Int
+    fun drop() r: Void { globalTokenDrops = globalTokenDrops + 1 }
+}
+fun identity(x: Int) r: Int { return x }
+var currentHandler: (Int) -> Int = identity
+fun install(base: Int) r: Void {
+    let token = GlobalToken{id: base}
+    currentHandler = |x| x + token.id
+}
+fun applyHandler(action: (Int) -> Int, value: Int) r: Int {
+    return action(value)
+}
+fun callHandler(value: Int) r: Int {
+    return applyHandler(currentHandler, value)
+}
+fun main() r: Int {
+    install(40)
+    let first = callHandler(2)
+    if globalTokenDrops != 0 { println("installed closure dropped early"); return 1 }
+    install(100)
+    if globalTokenDrops != 1 { println("replaced closure dropped " + globalTokenDrops.toString()); return 2 }
+    let second = callHandler(1)
+    currentHandler = identity
+    if globalTokenDrops != 2 { println("cleared closure dropped " + globalTokenDrops.toString()); return 3 }
+    if first != 42 or second != 101 { println("global closure computed " + first.toString()); return 4 }
+    println("PASS: a reassigned global drops the closure it held once")
+    return 0
+}
