@@ -10,7 +10,7 @@ import codegen.ir_class_method_gen.{collectClassMethodParameterInfoImpl, emitCla
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, setFeatureCurrentClassParentNameImpl, setFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{setCurrentFunctionReturnTypeWithGlobalStateImpl, setGlobalCurrentClassNameImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, setPreAllocatedRegsWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, getMetricsSelfCallFuncsImpl, getMetricsSelfCallNamesImpl, getMetricsSelfCallCountImpl}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, CodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_entry_exit.{emitPreAllocatedAllocasImpl, functionPromiseLlvmTypeImpl}
 import codegen.ir_function_signature_emit.{emitAsyncCoroutinePreambleImpl, emitAsyncCoroutineEpilogueImpl}
@@ -58,17 +58,17 @@ fun prepareClassMethodVariableCollectionState(
 
     let method = methods[methodIdx]
     if not method.isStatic {
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), "this",
+            varNames, varRegs, varTypes, activeCount, "this",
             "", className))
     }
     var paramIdx = 0
     while paramIdx < method.params.length() {
         let param = method.params[paramIdx]
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+            varNames, varRegs, varTypes, activeCount,
             param.name, "", normalizedMethodParamTypes[paramIdx]))
         paramIdx = paramIdx + 1
     }
@@ -82,34 +82,62 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: Void {
 
-    let method = methods[methodIdx]
-    let methodName = method.name
     resetClassMethodGenerationStateState(ctx, className, parentName,
         methods, methodIdx, varNames, varTypes, stringConstants)
     syncLoweringState(ctx)
-    let collectionState = getSharedCodegenState()
-    let collectionVarNames = collectionState.varNames
-    let collectionVarRegs = collectionState.varRegs
-    let collectionVarTypes = collectionState.varTypes
-
     let normalizedMethodParamTypes = Array<String>()
     let mappedMethodParamTypes = Array<String>()
     let quotedMethodArgNames = Array<String>()
     collectClassMethodParameterInfoImpl(methods, methodIdx,
         normalizedMethodParamTypes, mappedMethodParamTypes,
         quotedMethodArgNames)
-    prepareClassMethodVariableCollectionState(ctx, className, methods,
-        methodIdx, normalizedMethodParamTypes, collectionVarNames,
-        collectionVarRegs, collectionVarTypes)
+    prepareClassMethodVariableCollectionFromState(ctx, className, methods,
+        methodIdx, normalizedMethodParamTypes, getSharedCodegenState())
     syncLoweringState(ctx)
-    let methodState = getSharedCodegenState()
-    let methodVarNames = methodState.varNames
-    let methodVarRegs = methodState.varRegs
-    let methodVarTypes = methodState.varTypes
+    generateClassMethodBodyFromState(ctx, entryOutput, className, methods,
+        methodIdx, stringConstants, normalizedMethodParamTypes,
+        mappedMethodParamTypes, quotedMethodArgNames, getSharedCodegenState())
+}
+
+// The shared state's binding tables are disjoint fields of one state object;
+// the helpers below receive them from one place, as the arrays they were
+// when the method's bindings were collected.
+fun prepareClassMethodVariableCollectionFromState(
+    ctx: CodegenLoweringContext, className: String,
+    methods: Array<FunctionNode>, methodIdx: Int,
+    normalizedMethodParamTypes: Array<String>, state: CodegenState) r: Void {
+
+    prepareClassMethodVariableCollectionState(ctx, className, methods,
+        methodIdx, normalizedMethodParamTypes, state.varNames,
+        state.varRegs, state.varTypes)
+}
+
+fun generateClassMethodBodyFromState(ctx: CodegenLoweringContext,
+    entryOutput: StringBuilder, className: String,
+    methods: Array<FunctionNode>, methodIdx: Int,
+    stringConstants: Array<String>, normalizedMethodParamTypes: Array<String>,
+    mappedMethodParamTypes: Array<String>, quotedMethodArgNames: Array<String>,
+    state: CodegenState) r: Void {
+
+    generateClassMethodBodyState(ctx, entryOutput, className, methods,
+        methodIdx, stringConstants, normalizedMethodParamTypes,
+        mappedMethodParamTypes, quotedMethodArgNames, state.varNames,
+        state.varRegs, state.varTypes)
+}
+
+fun generateClassMethodBodyState(ctx: CodegenLoweringContext,
+    entryOutput: StringBuilder, className: String,
+    methods: Array<FunctionNode>, methodIdx: Int,
+    stringConstants: Array<String>, normalizedMethodParamTypes: Array<String>,
+    mappedMethodParamTypes: Array<String>, quotedMethodArgNames: Array<String>,
+    methodVarNames: Array<String>, methodVarRegs: Array<String>,
+    methodVarTypes: Array<String>) r: Void {
+
+    let methodName = methods[methodIdx].name
 
     let returnType = mapTypeState(
         getCurrentFunctionReturnTypeWithGlobalStateImpl())
-    let isStatic = method.isStatic or methodName == "new"
+    let isStatic = methods[methodIdx].isStatic or methodName == "new"
     let privateDestructor = methodName == "drop" and not isStatic and
         dropClassDestructorUsesFlagFrameState(className)
     if privateDestructor { dropEnsureGlueState(className) }
@@ -118,9 +146,8 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         mappedMethodParamTypes, quotedMethodArgNames,
         getMetricsSelfCallFuncsImpl(), getMetricsSelfCallNamesImpl(),
         getMetricsSelfCallCountImpl())
-    let methodEmission = getCurrentFunctionEmissionStateImpl()
     var methodPromiseType: String = ""
-    if method.isAsync {
+    if methods[methodIdx].isAsync {
         methodPromiseType = functionPromiseLlvmTypeImpl(getSharedCodegenState())
         let promiseBox = Array<String>(); let idBox = Array<String>()
         let handleBox = Array<String>(); let finalBox = Array<String>()
@@ -128,41 +155,39 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         emitAsyncCoroutinePreambleImpl(entryOutput, getFeatureRegBoxImpl(),
             getFeatureBlockBoxImpl(), methodPromiseType, promiseBox, idBox,
             handleBox, finalBox, cleanupBox)
-        methodEmission.asyncPromise = promiseBox[0]
-        methodEmission.asyncCoroId = idBox[0]
-        methodEmission.asyncCoroHdl = handleBox[0]
-        methodEmission.asyncFinalLabel = finalBox[0]
-        methodEmission.asyncCleanupLabel = cleanupBox[0]
+        getCurrentFunctionEmissionStateImpl().asyncPromise = promiseBox[0]
+        getCurrentFunctionEmissionStateImpl().asyncCoroId = idBox[0]
+        getCurrentFunctionEmissionStateImpl().asyncCoroHdl = handleBox[0]
+        getCurrentFunctionEmissionStateImpl().asyncFinalLabel = finalBox[0]
+        getCurrentFunctionEmissionStateImpl().asyncCleanupLabel = cleanupBox[0]
     }
+    let receiverActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames)
     setActiveVarCountWithGlobalStateImpl(
         emitClassMethodReceiverBindingStateImpl(entryOutput, getFeatureRegBoxImpl(),
-        methodVarNames, methodVarRegs, methodVarTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames),
+        methodVarNames, methodVarRegs, methodVarTypes, receiverActiveCount,
         className, isStatic, explicitReceiverName))
+    let parameterActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames)
     setActiveVarCountWithGlobalStateImpl(
         emitClassMethodParameterBindingsStateImpl(entryOutput, getFeatureRegBoxImpl(),
-        methodVarNames, methodVarRegs, methodVarTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames),
+        methodVarNames, methodVarRegs, methodVarTypes, parameterActiveCount,
         methods, methodIdx, explicitReceiverName,
         normalizedMethodParamTypes, quotedMethodArgNames))
-    let classMethodPreAllocatedTypes =
-        getPreAllocatedTypesWithGlobalStateImpl()
     let classMethodPreAllocatedLlvmTypes = Array<String>()
     var classMethodPreAllocatedIdx = 0
     while classMethodPreAllocatedIdx <
-        classMethodPreAllocatedTypes.length() {
+        getPreAllocatedTypesWithGlobalStateImpl().length() {
 
         classMethodPreAllocatedLlvmTypes.push(mapTypeState(
-            classMethodPreAllocatedTypes[classMethodPreAllocatedIdx]))
+            getPreAllocatedTypesWithGlobalStateImpl()[classMethodPreAllocatedIdx]))
         classMethodPreAllocatedIdx = classMethodPreAllocatedIdx + 1
     }
     setPreAllocatedRegsWithGlobalStateImpl(emitPreAllocatedAllocasImpl(
         entryOutput, getFeatureRegBoxImpl(), classMethodPreAllocatedLlvmTypes))
+    let constructorActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames)
     setActiveVarCountWithGlobalStateImpl(
         emitClassMethodConstructorSetupStateImpl(entryOutput, getFeatureRegBoxImpl(),
-        methodVarNames, methodVarRegs, methodVarTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames),
-        className, methodName, method.isStatic, methods, methodIdx,
+        methodVarNames, methodVarRegs, methodVarTypes, constructorActiveCount,
+        className, methodName, methods[methodIdx].isStatic, methods, methodIdx,
         getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
         getGlobalStructFieldTypesImpl()))
@@ -171,33 +196,33 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     // function's slot register means nothing here.
     setFeatureErrdeferTempAllocaImpl("")
     let output = dropBeginFunctionBodyState(ctx)
-    if methodName == "new" and not method.isStatic {
+    if methodName == "new" and not methods[methodIdx].isStatic {
         let thisIndex = findActiveVariableIndexImpl(methodVarNames,
             getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
         if thisIndex >= 0 {
             dropBeginConstructorState(output, className, methodVarRegs[thisIndex])
         }
     }
-    dropRegisterInlineDestructorReceiverState(output, method, className,
+    dropRegisterInlineDestructorReceiverState(output, methods[methodIdx], className,
         methodVarNames, methodVarRegs, methodVarTypes)
     if privateDestructor {
         dropBindClassDestructorFrameState(output, className, "%seen.drop.flags",
             methodVarNames, methodVarRegs, methodVarTypes)
     }
-    dropRegisterOwnParamsState(output, method, className + "_" + methodName,
+    dropRegisterOwnParamsState(output, methods[methodIdx], className + "_" + methodName,
         methodVarNames, methodVarRegs, methodVarTypes)
-    beginSourceCoverageFunction(output, className + "_" + methodName, method.line, method.column)
-    dropSetInDestructor(methodName == "drop" and not method.isStatic and
+    beginSourceCoverageFunction(output, className + "_" + methodName, methods[methodIdx].line, methods[methodIdx].column)
+    dropSetInDestructor(methodName == "drop" and not methods[methodIdx].isStatic and
         dropHasCanonicalUserDestructorState(className))
-    let unsafeBody = dropFunctionHasUnsafeBody(method.decorators)
+    let unsafeBody = dropFunctionHasUnsafeBody(methods[methodIdx].decorators)
     if unsafeBody { dropUnsafeEnter() }
-    lowerBlock(ctx, method.body)
+    lowerBlock(ctx, methods[methodIdx].body)
     if unsafeBody { dropUnsafeExit() }
     dropSetInDestructor(false)
     endSourceCoverageFunction()
     // A completed implicit constructor returns its allocated receiver through
     // the same ownership, defer and promise transfer as an explicit return.
-    if methodName == "new" and not method.isStatic and
+    if methodName == "new" and not methods[methodIdx].isStatic and
         not getBlockTerminatedWithGlobalStateImpl() {
         let thisIndex = findActiveVariableIndexImpl(methodVarNames,
             getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
@@ -212,25 +237,25 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
     }
     dropFunctionFallthroughState(output,
         getBlockTerminatedWithGlobalStateImpl())
+    let returnActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames)
     setBlockTerminatedWithGlobalStateImpl(
         tryEmitClassMethodConstructorReturnStateImpl(output,
-        getFeatureRegBoxImpl(), methodVarNames, methodVarRegs,
-        getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames),
+        getFeatureRegBoxImpl(), methodVarNames, methodVarRegs, returnActiveCount,
         methodName, getBlockTerminatedWithGlobalStateImpl()))
-    if method.isAsync {
+    if methods[methodIdx].isAsync {
         if not getBlockTerminatedWithGlobalStateImpl() {
             if methodPromiseType != "void" {
                 output.append("  store " + methodPromiseType + " zeroinitializer, ptr " +
-                    methodEmission.asyncPromise + "\n")
+                    getCurrentFunctionEmissionStateImpl().asyncPromise + "\n")
             }
-            output.append("  br label %" + methodEmission.asyncFinalLabel + "\n")
+            output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncFinalLabel + "\n")
         }
         let promiseDrop = dropAsyncPromiseCleanupSymbolState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         emitAsyncCoroutineEpilogueImpl(output, getFeatureRegBoxImpl(),
-            getFeatureBlockBoxImpl(), methodEmission.asyncCoroId,
-            methodEmission.asyncCoroHdl, methodEmission.asyncFinalLabel,
-            methodEmission.asyncCleanupLabel, methodEmission.asyncPromise,
+            getFeatureBlockBoxImpl(), getCurrentFunctionEmissionStateImpl().asyncCoroId,
+            getCurrentFunctionEmissionStateImpl().asyncCoroHdl, getCurrentFunctionEmissionStateImpl().asyncFinalLabel,
+            getCurrentFunctionEmissionStateImpl().asyncCleanupLabel, getCurrentFunctionEmissionStateImpl().asyncPromise,
             promiseDrop)
     } else {
         emitClassMethodDefaultReturnStateImpl(output, returnType,

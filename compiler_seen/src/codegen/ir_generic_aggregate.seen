@@ -451,7 +451,7 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
                     g_genericAggregateRegistry.canonicalNames[index])
                 if source != "" {
                     let closedFamily = genericAggregateNativeCollectionBaseAtImpl(source,
-                        g_genericAggregateRegistry.modules[index], depth + 1)
+                        genericAggregateRegistryImpl().modules[index], depth + 1)
                     if closedFamily == "Vec" or closedFamily == "BTreeMap" { return closedFamily }
                 }
             }
@@ -536,6 +536,20 @@ fun genericAggregateDemandsImpl() r: Array<GenericAggregateDemand> {
 // for the pinned bootstrap; the zero/one Array slot is the sole AST owner.
 fun genericAggregateDemandAtImpl(index: Int) r: GenericAggregateDemand {
     return g_genericAggregateDemands[index]
+}
+
+// Table entries read through accessors, so that a call given one does not
+// hold a borrow of the global table.
+fun genericAggregateClassOwnersImpl() r: Array<String> {
+    return g_genericAggregateClassOwners
+}
+
+fun genericHierarchyPendingClassAtImpl(index: Int) r: String {
+    return g_genericHierarchyPendingClasses[index]
+}
+
+fun genericHierarchyBodyCallerAtImpl(index: Int) r: String {
+    return g_genericHierarchyBodyCallers[index]
 }
 
 fun newGenericAggregateDemandImpl(key: String, name: String,
@@ -629,7 +643,7 @@ fun recordGenericAggregateFunctionUseImpl(reference: TypeRef,
 fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
     moduleName: String, file: String) r: Void {
     let diagnostics = Array<SemanticDiagnostic>()
-    collectSemanticDeclarationsInto(g_genericAggregateRegistry, diagnostics,
+    collectSemanticDeclarationsInto(genericAggregateRegistryImpl(), diagnostics,
         program, moduleName, file)
     if diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] declaration collection: " +
@@ -777,7 +791,7 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         let aliasScope = Array<String>()
         g_genericAggregateOpenParameters = aliasScope
         genericAggregateResolveTypeImpl(resolved,
-            g_genericAggregateRegistry.modules[index], depth + 1)
+            genericAggregateRegistryImpl().modules[index], depth + 1)
         g_genericAggregateOpenParameters = previousOpenParameters
         aliasScope.free()
         typeRef.kind = resolved.kind
@@ -823,9 +837,9 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
     if g_genericAggregateRegistry.hasDecorator(owner, "type_alias") {
         let target = parseTypeRef(g_genericAggregateRegistry.declarationDetails[index], 0, 0, "")
         genericAggregateResolveTypeImpl(target,
-            g_genericAggregateRegistry.modules[index], depth + 1)
+            genericAggregateRegistryImpl().modules[index], depth + 1)
         return genericAggregateValueTypeImpl(target,
-            g_genericAggregateRegistry.modules[index], depth + 1)
+            genericAggregateRegistryImpl().modules[index], depth + 1)
     }
     return g_genericAggregateRegistry.hasDecorator(owner, "data") or
         g_genericAggregateRegistry.hasDecorator(owner, "struct") or
@@ -842,9 +856,8 @@ fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
     }
     if genericAggregateValueTypeImpl(reference, moduleName, depth) { return true }
     let identity = reference.canonicalIdentity()
-    let registry = genericAggregateRegistryImpl()
-    if registry.lifecycleIdentityPropertyState("", identity, "Value") == 1 or
-        registry.lifecycleIdentityPropertyState("", identity, "Drop") == 1 {
+    if genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Value") == 1 or
+        genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Drop") == 1 {
         return true
     }
     // A closed generic argument spelled by its source identity
@@ -859,8 +872,8 @@ fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
             let demand = g_genericAggregateDemands[d]
             if demand.key == sourceKey and demand.instantiated {
                 let concrete = semanticCanonicalDeclaration(demand.owner, demand.name)
-                if registry.lifecycleIdentityPropertyState("", concrete, "Value") == 1 or
-                    registry.lifecycleIdentityPropertyState("", concrete, "Drop") == 1 {
+                if genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", concrete, "Value") == 1 or
+                    genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", concrete, "Drop") == 1 {
                     return true
                 }
             }
@@ -916,7 +929,6 @@ fun genericAggregateTrustedOptionDeclarationImpl(index: Int) r: Bool {
 // never evidence of a Result. Source aliases are resolved in the caller's module.
 fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
     moduleName: String) r: Int {
-    let registry = genericAggregateRegistryImpl()
     var wanted = spelling
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return -1 }
@@ -938,7 +950,7 @@ fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
     while i < g_genericAggregateDemands.length() {
         let demand = g_genericAggregateDemands[i]
         if demand.name == reference.base or demand.key == wanted {
-            let declaration = registry.findCanonical(
+            let declaration = genericAggregateRegistryImpl().findCanonical(
                 semanticCanonicalDeclaration(demand.owner, demand.declaration))
             if genericAggregateTrustedResultDeclarationImpl(declaration) and
                 demand.arguments.length() == 2 and
@@ -954,16 +966,15 @@ fun genericAggregateTypedResultDemandIndexImpl(spelling: String,
             moduleName + " wanted=" + wanted)
         i = 0
         while i < g_genericAggregateDemands.length() {
-            let candidate = g_genericAggregateDemands[i]
-            if candidate.key.contains("Result<") and candidate.arguments.length() == 2 {
+            if genericAggregateDemandAtImpl(i).key.contains("Result<") and genericAggregateDemandAtImpl(i).arguments.length() == 2 {
                 var closedText = "open"
-                if genericAggregateClosedTypeImpl(candidate.arguments[0], 0) and
-                    genericAggregateClosedTypeImpl(candidate.arguments[1], 0) {
+                if genericAggregateClosedTypeImpl(genericAggregateDemandAtImpl(i).arguments[0], 0) and
+                    genericAggregateClosedTypeImpl(genericAggregateDemandAtImpl(i).arguments[1], 0) {
                     closedText = "closed"
                 }
-                let argumentIdentity = candidate.arguments[1].identityBase
-                traceGen("  candidate key=" + candidate.key + " " + closedText +
-                    " arg1.base=" + candidate.arguments[1].base + " arg1.identity=" +
+                let argumentIdentity = genericAggregateDemandAtImpl(i).arguments[1].identityBase
+                traceGen("  candidate key=" + genericAggregateDemandAtImpl(i).key + " " + closedText +
+                    " arg1.base=" + genericAggregateDemandAtImpl(i).arguments[1].base + " arg1.identity=" +
                     argumentIdentity)
             }
             i = i + 1
@@ -1107,7 +1118,7 @@ fun genericAggregateTypedResultArgumentImpl(spelling: String,
     if argument < 0 or argument > 1 { return "" }
     let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
     if index < 0 { return "" }
-    return g_genericAggregateDemands[index].arguments[argument].canonicalIdentity()
+    return genericAggregateDemandAtImpl(index).arguments[argument].canonicalIdentity()
 }
 
 /// __default is a compiler intrinsic only for its actual standard-library
@@ -1486,7 +1497,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     let concreteFunction = genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName) and
         declarationIndex >= 0 and g_genericAggregateRegistry.kinds[declarationIndex] == "Function" and
         not trustedDefault and
-        not localGenericForeignHandleAbi(g_genericAggregateRegistry, declarationIndex)
+        not localGenericForeignHandleAbi(genericAggregateRegistryImpl(), declarationIndex)
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
     if declarationIndex >= 0 and
         (typeRef.base == "Option" or typeRef.base == "Optional") {
@@ -1774,7 +1785,7 @@ fun markGenericHierarchyClassBodyImpl(owner: String) r: Void {
         if g_genericHierarchyPendingClassOwners[i] == owner {
             let reference = parseTypeRef(g_genericHierarchyPendingClasses[i], 0, 0, "")
             genericAggregateRecordClassDemandImpl(reference, index,
-                g_genericHierarchyPendingClasses[i], true)
+                genericHierarchyPendingClassAtImpl(i), true)
         }
         i = i + 1
     }
@@ -1859,13 +1870,12 @@ fun ensureGenericFunctionDemandImpl(reference: TypeRef, discover: Bool) r: Int {
         i = i + 1
     }
     if found < 0 and discover {
-        let registry = genericAggregateRegistryImpl()
         var canonical = reference.identityBase
         if canonical == "" { canonical = reference.base }
-        let index = registry.findCanonical(canonical)
-        let method = index >= 0 and registry.kinds[index] == "Method"
-        if index < 0 or (registry.kinds[index] != "Function" and
-            not genericMethodSpecializableImpl(registry, canonical)) {
+        let index = genericAggregateRegistryImpl().findCanonical(canonical)
+        let method = index >= 0 and genericAggregateRegistryImpl().kinds[index] == "Method"
+        if index < 0 or (genericAggregateRegistryImpl().kinds[index] != "Function" and
+            not genericMethodSpecializableImpl(genericAggregateRegistryImpl(), canonical)) {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item declaration unavailable: " + canonical)
         }
         if g_genericFunctionItemDemands.length() >= 4096 or key.length() > 8192 {
@@ -1886,9 +1896,10 @@ fun ensureGenericFunctionDemandImpl(reference: TypeRef, discover: Bool) r: Int {
         // stays a method of that class; its declaration is "Class.method".
         var namespace = "hosted/callback/"
         if method { namespace = "hosted/method/" }
-        g_genericFunctionItemDemands.push(recordGenericFunctionItemDemandImpl(
+        let demand = recordGenericFunctionItemDemandImpl(
             key, moduleFunctionNamespaceImpl(namespace + key),
-            registry.modules[index], registry.files[index], registry.names[index], arguments))
+            genericAggregateRegistryImpl().modules[index], genericAggregateRegistryImpl().files[index], genericAggregateRegistryImpl().names[index], arguments)
+        g_genericFunctionItemDemands.push(demand)
     }
     if found < 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback was not prepared: " + key)
@@ -1916,7 +1927,7 @@ fun solveGenericHierarchyBodyCallsImpl() r: Void {
                 rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body propagation work limit exceeded")
             }
             if g_genericHierarchyBodyCallees[i] == owner {
-                markGenericHierarchyCallerImpl(g_genericHierarchyBodyCallers[i])
+                markGenericHierarchyCallerImpl(genericHierarchyBodyCallerAtImpl(i))
             }
             i = i + 1
         }
@@ -1941,20 +1952,19 @@ fun noteGenericHierarchyCallerImpl(actual: TypeRef, callee: String,
     if depth > 128 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic body argument nesting limit exceeded")
     }
-    let registry = genericAggregateRegistryImpl()
     var identity = actual.identityBase
     if identity == "" { identity = actual.base }
     var g = 0
-    while identity.startsWith("generic:") and g < registry.genericOwners.length() {
+    while identity.startsWith("generic:") and g < genericAggregateRegistryImpl().genericOwners.length() {
         // Local inference encodes optional lifecycle proofs between generic:
         // and the exact declaration owner. Match the registered owner/name,
         // never an unqualified type variable from another callable.
         if identity.startsWith("generic:") and identity.endsWith(
-            ":" + registry.genericOwners[g] + "::" + registry.genericNames[g]) {
-            let caller = registry.genericOwners[g]
-            let declaration = registry.findCanonical(caller)
-            if declaration >= 0 and (registry.kinds[declaration] == "Function" or
-                registry.kinds[declaration] == "Class" or registry.kinds[declaration] == "Method") {
+            ":" + genericAggregateRegistryImpl().genericOwners[g] + "::" + genericAggregateRegistryImpl().genericNames[g]) {
+            let caller = genericAggregateRegistryImpl().genericOwners[g]
+            let declaration = genericAggregateRegistryImpl().findCanonical(caller)
+            if declaration >= 0 and (genericAggregateRegistryImpl().kinds[declaration] == "Function" or
+                genericAggregateRegistryImpl().kinds[declaration] == "Class" or genericAggregateRegistryImpl().kinds[declaration] == "Method") {
                 var present = false
                 var e = 0
                 while e < g_genericHierarchyBodyCallers.length() {
@@ -2016,9 +2026,8 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
         var name = expression.variableName
         if expression.kind == "Call" { name = expression.callee }
         if name == "" { name = expression.literalValue }
-        let registry = genericAggregateRegistryImpl()
-        let index = registry.lookupCallableIndex(moduleName, name)
-        if index >= 0 and registry.genericParameterCountForOwner(registry.canonicalNames[index]) > 0 {
+        let index = genericAggregateRegistryImpl().lookupCallableIndex(moduleName, name)
+        if index >= 0 and genericAggregateRegistryImpl().genericParameterCountForOwner(genericAggregateRegistryImpl().canonicalNames[index]) > 0 {
             return true
         }
     }
@@ -2198,8 +2207,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         if discover { phase = "discovery" }
         g_genericAggregateVisitContext = moduleName + " local types during " + phase
     }
-    let registry = genericAggregateRegistryImpl()
-    let table = resolveLocalTypes(program, moduleName, "", registry, discover)
+    let table = resolveLocalTypes(program, moduleName, "", genericAggregateRegistryImpl(), discover)
     if table.diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback source types in " +
             moduleName + ":" + table.diagnostics[0].location.line.toString() + ":" +
@@ -2207,10 +2215,10 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             table.diagnostics[0].message)
     }
     if discover {
-        let option = registry.findCanonical("seen_std.src.core.option::Option")
+        let option = genericAggregateRegistryImpl().findCanonical("seen_std.src.core.option::Option")
         if genericAggregateTrustedOptionDeclarationImpl(option) {
             g_genericBoundMethodBodies = true
-            markGenericHierarchyClassBodyImpl(registry.canonicalNames[option])
+            markGenericHierarchyClassBodyImpl(genericAggregateRegistryImpl().canonicalNames[option])
         }
         var obligation = 0
         while obligation < table.constraintSummary.length() {
@@ -2259,12 +2267,12 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         // A call of an @ownership_operation declaration is the compiler's
         // take/replace/swap on the caller's place, never a call of its
         // fallback body: it has no specialization and keeps its spelling.
-        if registry.hasDecorator(use.canonical, ownershipOperationDecorator()) {
+        if genericAggregateRegistryImpl().hasDecorator(use.canonical, ownershipOperationDecorator()) {
             i = i + 1
             continue
         }
-        if discover and localDeclarationNeedsConcreteRefAbi(registry,
-            registry.findCanonical(use.canonical)) {
+        if discover and localDeclarationNeedsConcreteRefAbi(genericAggregateRegistryImpl(),
+            genericAggregateRegistryImpl().findCanonical(use.canonical)) {
             // Reuse the existing finite body-demand worklist so generic
             // forwarding callers are specialized transitively as well.
             markGenericHierarchyCallerImpl(use.canonical)
@@ -2274,12 +2282,11 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         var key = use.canonical + "<"
         var a = 0
         while a < use.arguments.length() {
-            let argument = use.arguments[a]
-            genericAggregateResolveTypeImpl(argument, moduleName, 0)
-            if not genericAggregateClosedTypeImpl(argument, 0) { closed = false }
-            if genericAggregateSensitiveActualImpl(argument, moduleName, 0) { sensitive = true }
+            genericAggregateResolveTypeImpl(use.arguments[a], moduleName, 0)
+            if not genericAggregateClosedTypeImpl(use.arguments[a], 0) { closed = false }
+            if genericAggregateSensitiveActualImpl(use.arguments[a], moduleName, 0) { sensitive = true }
             if a > 0 { key = key + "," }
-            key = key + argument.canonicalIdentity()
+            key = key + use.arguments[a].canonicalIdentity()
             a = a + 1
         }
         key = key + ">"
@@ -2318,7 +2325,7 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     }
     if not discover and hasRewrite {
         noteGenericAggregateRewriteImpl()
-        let rewritten = rewriteLocalFunctionItems(program, moduleName, registry,
+        let rewritten = rewriteLocalFunctionItems(program, moduleName, genericAggregateRegistryImpl(),
             symbols, sources)
         if rewritten.diagnostics.length() > 0 {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item replay: " +
@@ -2331,18 +2338,17 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
 fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: Void {
     var i = 0
     while i < g_genericFunctionItemDemands.length() {
-        let demand = genericFunctionItemDemandAtImpl(i)
-        if demand.owner == moduleName {
-            if not demand.instantiated or not demand.itemReady or demand.ownedItems.length() != 1 {
-                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback definition unavailable: " + demand.key)
+        if genericFunctionItemDemandAtImpl(i).owner == moduleName {
+            if not genericFunctionItemDemandAtImpl(i).instantiated or not genericFunctionItemDemandAtImpl(i).itemReady or genericFunctionItemDemandAtImpl(i).ownedItems.length() != 1 {
+                rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback definition unavailable: " + genericFunctionItemDemandAtImpl(i).key)
             }
             // Each output AST gets a real owner. Later output phases reparse
             // the template instead of sharing/dropping this stored Item twice.
             noteGenericAggregateRewriteImpl()
-            let owned = demand.ownedItems.pop()
-            if genericFunctionItemIsMethodImpl(demand) {
+            let owned = genericFunctionItemDemandAtImpl(i).ownedItems.pop()
+            if genericFunctionItemIsMethodImpl(genericFunctionItemDemandAtImpl(i)) {
                 // A method copy joins its own class in the defining module.
-                let className = genericFunctionItemMethodClassImpl(demand)
+                let className = genericFunctionItemMethodClassImpl(genericFunctionItemDemandAtImpl(i))
                 var placed = false
                 var c = 0
                 while c < program.items.length() and not placed {
@@ -2354,12 +2360,12 @@ fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: 
                     c = c + 1
                 }
                 if not placed {
-                    rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] class of specialized method unavailable: " + demand.key)
+                    rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] class of specialized method unavailable: " + genericFunctionItemDemandAtImpl(i).key)
                 }
             } else {
                 program.items.push(owned)
             }
-            demand.itemReady = false
+            genericFunctionItemDemandAtImpl(i).itemReady = false
         }
         i = i + 1
     }

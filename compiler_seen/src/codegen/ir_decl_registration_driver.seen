@@ -4,7 +4,8 @@ import codegen.ir_module_function_identity.{moduleClassInheritanceOwnerImpl}
 import codegen.ir_link_gen.{registerLinkableClass}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode}
 import codegen.ir_decl_items.{PreparedDeclarationItem, prepareDeclarationItemForRegistrationImpl}
-import codegen.ir_decl_pass_driver.{finishDeclarationRegistrationPassImpl}
+import codegen.ir_decl_items.{collectDefaultConstantMetadataIntoContextImpl, registerPreparedDeclarationItemsIntoStateImpl}
+import codegen.ir_decl_registry.{registerCrossModuleConstantsIntoStateImpl}
 import codegen.ir_decl_state_driver.{beginDeclarationRegistrationWithGlobalState, captureDeclarationPassState, createDeclarationItemContextFromOwnerState, applyDeclarationPassState}
 import codegen.ir_return_type_driver.{resolveMethodReturnTypeFromListState, resolveFunctionReturnTypeState}
 import codegen.ir_struct_layout_state.{registerStructLayoutState}
@@ -144,7 +145,11 @@ fun registerDeclarationsState(program: ProgramNode, varNames: Array<String>,
         declState)
     let preparedItems = collectPreparedDeclarationItemsState(program,
         varNames, varTypes, stringConstants)
-    finishDeclarationRegistrationPassImpl(program, preparedItems,
-        declItemContext, declState)
-    applyDeclarationPassState(declState)
+    // The item context keeps the captured pass state; finish the pass and
+    // apply it through the context, which owns it from here on.
+    collectDefaultConstantMetadataIntoContextImpl(program, declItemContext)
+    registerPreparedDeclarationItemsIntoStateImpl(program, preparedItems,
+        declItemContext)
+    registerCrossModuleConstantsIntoStateImpl(program, declItemContext.state)
+    applyDeclarationPassState(declItemContext.state)
 }

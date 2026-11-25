@@ -33,7 +33,7 @@ fun ptxScalarBinary(function: GpuPtxFunction, operation: Int, left: Int, right: 
     function.body.select(result, function.word(1), function.word(0), predicate); return result
 }
 fun emitPtxScalarPlan(function: GpuPtxFunction, plan: GpuScalarPlan) r: GpuScalarValues {
-    let output = GpuScalarValues{value: 0, laneValid: 0, scaleValid: 0}; let text = function.body
+    let output = GpuScalarValues{value: 0, laneValid: 0, scaleValid: 0}
     if not plan.validate() {
         function.error("E_GPU_PTX_PRECISION", plan.message); plan.release(); return output
     }
@@ -44,22 +44,22 @@ fun emitPtxScalarPlan(function: GpuPtxFunction, plan: GpuScalarPlan) r: GpuScala
         else if code == 1 { value = function.word(first) }
         else if code == 2 {
             value = function.allocate(0, 1); let predicate = function.allocate(2, 1)
-            text.predicate("setp.ne.u32", predicate, values[first], function.word(0))
-            text.select(value, values[plan.second[index]], values[plan.third[index]], predicate)
+            function.body.predicate("setp.ne.u32", predicate, values[first], function.word(0))
+            function.body.select(value, values[plan.second[index]], values[plan.third[index]], predicate)
         } else if code == 3 {
-            value = function.allocate(0, 1); text.unary("cvt.rni.f32.f32", value, values[first])
+            value = function.allocate(0, 1); function.body.unary("cvt.rni.f32.f32", value, values[first])
         } else if code >= 4 and code <= 6 {
             value = function.allocate(0, 1)
-            if code == 4 { text.literal("bfe.u32 ") }
-            else if code == 5 { text.literal("bfe.s32 ") }
-            else { text.literal("bfi.b32 ") }
-            text.reg("r", value); text.literal(", ")
+            if code == 4 { function.body.literal("bfe.u32 ") }
+            else if code == 5 { function.body.literal("bfe.s32 ") }
+            else { function.body.literal("bfi.b32 ") }
+            function.body.reg("r", value); function.body.literal(", ")
             if code == 6 {
                 // PTX places the inserted payload before the preserved base.
-                text.reg("r", values[plan.second[index]]); text.literal(", "); text.reg("r", values[first])
-            } else { text.reg("r", values[first]); text.literal(", "); text.reg("r", values[plan.second[index]]) }
-            text.literal(", "); text.reg("r", values[plan.third[index]])
-            if code == 6 { text.literal(", "); text.reg("r", values[plan.fourth[index]]) }; text.literal(";\n")
+                function.body.reg("r", values[plan.second[index]]); function.body.literal(", "); function.body.reg("r", values[first])
+            } else { function.body.reg("r", values[first]); function.body.literal(", "); function.body.reg("r", values[plan.second[index]]) }
+            function.body.literal(", "); function.body.reg("r", values[plan.third[index]])
+            if code == 6 { function.body.literal(", "); function.body.reg("r", values[plan.fourth[index]]) }; function.body.literal(";\n")
         } else if code >= 100 and code < 200 {
             let operation = code - 100
             if operation == SCALAR_BITCAST { value = values[first] }
@@ -67,7 +67,7 @@ fun emitPtxScalarPlan(function: GpuPtxFunction, plan: GpuScalarPlan) r: GpuScala
                 value = function.allocate(0, 1); var instruction = "cvt.rzi.u32.f32"
                 if operation == SCALAR_UINT_TO_FLOAT { instruction = "cvt.rn.f32.u32" }
                 else if operation != SCALAR_FLOAT_TO_UINT { function.error("E_GPU_PTX_PRECISION", "PTX scalar conversion is unsupported"); break }
-                text.unary(instruction, value, values[first])
+                function.body.unary(instruction, value, values[first])
             }
         } else { value = ptxScalarBinary(function, code - 200, values[first], values[plan.second[index]]) }
         values[index + 1] = value; index = index + 1

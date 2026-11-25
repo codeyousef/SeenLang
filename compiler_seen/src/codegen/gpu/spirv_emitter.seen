@@ -71,18 +71,18 @@ fun emitGpuSpirv(borrow module: GpuIrModule, borrow options: GpuOptions) r: Resu
     if not validation.valid { return Err<Array<Int>, GpuIrValidation>(validation) }
     let selection = gpuReflectionSelection(module, options)
     if selection.isErr() {
-        let error = selection.unwrapErr(); selection.releaseContainer()
+        let error = selection.intoErr()
         validation.reject(error.code, error.message, -1, -1, -1); error.free(); return Err<Array<Int>, GpuIrValidation>(validation)
     }
-    let selected = selection.unwrap(); selection.releaseContainer(); let context = createGpuSpirvContext(validation); var i = 0
+    let selected = selection.intoOk(); let context = createGpuSpirvContext(validation); var i = 0
     while i < selected.length() and validation.valid { spirvEmitEntry(module, context, selected[i]); i = i + 1 }; selected.free()
     if not validation.valid { context.release(); return Err<Array<Int>, GpuIrValidation>(validation) }
     var version = 66816; if options.target == "vulkan1.3" { version = 67072 }
     let finished = context.words.finish(version)
     if finished.isErr() {
-        let error = finished.unwrapErr(); finished.releaseContainer()
+        let error = finished.intoErr()
         validation.reject(error.code, error.message, -1, -1, -1); error.free(); context.release(); return Err<Array<Int>, GpuIrValidation>(validation)
     }
-    let output = finished.unwrap(); finished.releaseContainer(); context.release(); validation.release()
+    let output = finished.intoOk(); context.release(); validation.release()
     return Ok<Array<Int>, GpuIrValidation>(output)
 }

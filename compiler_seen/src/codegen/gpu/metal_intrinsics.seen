@@ -9,22 +9,22 @@ fun metalExtremum(function: GpuMetalFunction, destination: Int, left: Int, right
     text.literal(") ? "); metalWord(text, right); text.literal(" : "); metalWord(text, left); text.literal(";\n")
 }
 fun metalIntrinsic(function: GpuMetalFunction, operation: Int, typeCode: Int, arguments: Array<Int>) r: Int {
-    let lanes = gpuTypeLanes(typeCode); let scalar = gpuTypeScalar(typeCode); let result = function.allocate(lanes); var lane = 0; let text = function.body
+    let lanes = gpuTypeLanes(typeCode); let scalar = gpuTypeScalar(typeCode); let result = function.allocate(lanes); var lane = 0
     while lane < lanes {
         if operation == 1 or operation == 2 { metalExtremum(function, result + lane, arguments[0] + lane, arguments[1] + lane, scalar, operation == 2) }
         else if operation == 3 {
             let lower = function.allocate(1); metalExtremum(function, lower, arguments[0] + lane, arguments[1] + lane, scalar, true)
             metalExtremum(function, result + lane, lower, arguments[2] + lane, scalar, false)
         } else if operation == 4 {
-            metalAssignment(text, result + lane)
-            if scalar == 4 { metalWord(text, arguments[0] + lane); text.literal(" & 2147483647u") }
-            else if scalar == 3 { metalWord(text, arguments[0] + lane) }
+            metalAssignment(function.body, result + lane)
+            if scalar == 4 { metalWord(function.body, arguments[0] + lane); function.body.literal(" & 2147483647u") }
+            else if scalar == 3 { metalWord(function.body, arguments[0] + lane) }
             else {
-                text.literal("("); metalTypedWord(text, arguments[0] + lane, 2); text.literal(" < 0) ? 0u - ")
-                metalWord(text, arguments[0] + lane); text.literal(" : "); metalWord(text, arguments[0] + lane)
-            }; text.literal(";\n")
+                function.body.literal("("); metalTypedWord(function.body, arguments[0] + lane, 2); function.body.literal(" < 0) ? 0u - ")
+                metalWord(function.body, arguments[0] + lane); function.body.literal(" : "); metalWord(function.body, arguments[0] + lane)
+            }; function.body.literal(";\n")
         } else if operation == 5 {
-            metalAssignment(text, result + lane); text.literal("as_type<uint>(sqrt("); metalTypedWord(text, arguments[0] + lane, 4); text.literal("));\n")
+            metalAssignment(function.body, result + lane); function.body.literal("as_type<uint>(sqrt("); metalTypedWord(function.body, arguments[0] + lane, 4); function.body.literal("));\n")
         } else { function.error("E_GPU_METAL_CAPABILITY", "Metal intrinsic requires unavailable lowering"); return 0 }; lane = lane + 1
     }; return result
 }

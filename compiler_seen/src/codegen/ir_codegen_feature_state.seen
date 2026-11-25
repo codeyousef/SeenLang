@@ -113,6 +113,18 @@ fun getDefaultFillArgTypeStrsImpl() r: Array<String> {
     return g_defaultFillArgTypeStrs
 }
 
+// Append one prepared argument, through the owning module.
+fun pushDefaultFillArgImpl(argReg: String, argTypeStr: String) r: Void {
+    g_defaultFillArgRegs.push(argReg)
+    g_defaultFillArgTypeStrs.push(argTypeStr)
+}
+
+// Replace one prepared argument in place, through the owning module.
+fun setDefaultFillArgImpl(index: Int, argReg: String, argTypeStr: String) r: Void {
+    g_defaultFillArgRegs[index] = argReg
+    g_defaultFillArgTypeStrs[index] = argTypeStr
+}
+
 fun getFeatureBoundsCheckLabelCountImpl() r: Int {
     return g_boundsCheckLabelCount
 }
@@ -154,10 +166,15 @@ fun getFeatureGeneratedDefinitionsImpl() r: String {
     let text = StringBuilder.new()
     var i = 0
     while i < g_closureDefParts.length() {
-        text.append(g_closureDefParts[i])
+        text.append(featureGeneratedDefinitionAt(i))
         i = i + 1
     }
     return text.toString()
+}
+// One generated definition, read through an accessor so that appending it
+// does not hold a borrow of the global list.
+fun featureGeneratedDefinitionAt(index: Int) r: String {
+    return g_closureDefParts[index]
 }
 fun getFeatureGeneratedDefinitionsLengthImpl() r: Int {
     return g_closureDefsLength
@@ -519,11 +536,11 @@ fun registerTopLevelTypeAliasWithFeatureStateImpl(className: String,
     while aliasIdx < g_typeAliasCount {
         let registeredName = pipeGet(g_typeAliasNames, aliasIdx)
         let matches = registeredName == className
-        if registeredName.length() > 0 { seen_string_release_owned(registeredName) }
+        if registeredName.length() > 0 { unsafe { seen_string_release_owned(registeredName) } }
         if matches {
             let registeredTarget = pipeGet(g_typeAliasTargets, aliasIdx)
             let identical = registeredTarget == aliasTarget
-            if registeredTarget.length() > 0 { seen_string_release_owned(registeredTarget) }
+            if registeredTarget.length() > 0 { unsafe { seen_string_release_owned(registeredTarget) } }
             if not identical { abort("Error: [E_TYPE_AMBIGUOUS] conflicting type alias ABI metadata") }
             return
         }

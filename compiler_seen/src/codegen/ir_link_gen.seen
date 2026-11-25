@@ -254,22 +254,23 @@ fun linkIsSimpleReceiverName(name: String) r: Bool {
 fun linkMarkReceiverSpine(receiver: ParserExpressionNode, mode: String)
     r: Int {
 
-    var node = receiver
-    var guard = 0
-    while guard < 64 {
-        if isLinkDerefNode(node) {
-            if node.operator != "pin" {
-                node.operator = mode
-            }
-            return 1
+    return linkMarkReceiverSpineAt(receiver, mode, 0)
+}
+
+// One step of the spine walk; the recursion depth is bounded like the walk.
+fun linkMarkReceiverSpineAt(node: ParserExpressionNode, mode: String,
+    guard: Int) r: Int {
+
+    if guard >= 64 { return 0 }
+    if isLinkDerefNode(node) {
+        if node.operator != "pin" {
+            node.operator = mode
         }
-        if (node.kind == "MemberAccess" or node.kind == "IndexAccess") and
-            node.operands.length() > 0 {
-            node = node.operands[0]
-        } else {
-            return 0
-        }
-        guard = guard + 1
+        return 1
+    }
+    if (node.kind == "MemberAccess" or node.kind == "IndexAccess") and
+        node.operands.length() > 0 {
+        return linkMarkReceiverSpineAt(node.operands[0], mode, guard + 1)
     }
     return 0
 }
@@ -313,10 +314,16 @@ fun emitLinkPinReleasesDownTo(output: StringBuilder, depth: Int,
     while g_linkPinCount > depth and g_linkPinCount > 0 {
         g_linkPinCount = g_linkPinCount - 1
         if not blockTerminated {
-            emitLinkReleaseCall(output, g_linkPinRegs[g_linkPinCount],
-                g_linkPinKinds[g_linkPinCount])
+            let kind = g_linkPinKinds[g_linkPinCount]
+            emitLinkReleaseCall(output, linkPinRegAt(g_linkPinCount), kind)
         }
     }
+}
+
+// A pinned register, read through an accessor so that a call given it does
+// not hold a borrow of the pin table.
+fun linkPinRegAt(index: Int) r: String {
+    return g_linkPinRegs[index]
 }
 
 // A return leaves every enclosing pinned loop: release the pins of the
@@ -327,7 +334,8 @@ fun emitLinkPinReleasesForReturn(output: StringBuilder) r: Void {
     }
     var i = g_linkPinCount - 1
     while i >= g_linkPinBase and i >= 0 {
-        emitLinkReleaseCall(output, g_linkPinRegs[i], g_linkPinKinds[i])
+        let kind = g_linkPinKinds[i]
+        emitLinkReleaseCall(output, linkPinRegAt(i), kind)
         i = i - 1
     }
 }

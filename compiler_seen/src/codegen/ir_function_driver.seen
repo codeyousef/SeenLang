@@ -8,7 +8,7 @@ import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallth
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl, setFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{emitMainFunctionEntryWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, prepareFunctionPreludeAnalysisWithMetricsStateImpl}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, CodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_function_decorator_driver.{prepareFunctionAttributeGlobalStateImpl}
 import codegen.ir_function_entry_exit.{emitFunctionEntrySetupSnapshotImpl, emitFunctionExitResetSnapshotImpl}
@@ -30,8 +30,7 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     return conventions and runtime entry setup stay centralized.
     ///
     setFeatureCurrentClassParentNameImpl("")
-    let functionEmission = getCurrentFunctionEmissionStateImpl()
-    resetFunctionEmissionForFunctionImpl(functionEmission)
+    resetFunctionEmissionForFunctionImpl(getCurrentFunctionEmissionStateImpl())
     resetFunctionHighPressureImpl(currentLoweringFunctionOptions(ctx))
     syncLoweringState(ctx)
     prepareFunctionPreBodyWithFeatureStateImpl(getSharedCodegenState(),
@@ -48,7 +47,7 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     if not isMainFunctionNameImpl(implFuncName) {
         return false
     }
-    functionEmission.isMainFunc = 1
+    getCurrentFunctionEmissionStateImpl().isMainFunc = 1
     let mainReturnType = emitMainFunctionEntryWithGlobalStateImpl(entryOutput,
         getFeatureRegBoxImpl(), returnTypeBox[0])
     dropStringNoteMainState()
@@ -62,8 +61,16 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     emitMainFunctionExitImpl(output, getBlockTerminatedWithGlobalStateImpl(),
         mainReturnType)
     dropFinishFunctionBodyState(ctx, entryOutput, output)
-    functionEmission.isMainFunc = 0
+    getCurrentFunctionEmissionStateImpl().isMainFunc = 0
     return true
+}
+
+// The shared state's binding tables are disjoint fields of one state object;
+// pass them from one place.
+fun dropRegisterOwnParamsFromState(output: StringBuilder, fn: FunctionNode,
+    fnName: String, state: CodegenState) r: Void {
+    dropRegisterOwnParamsState(output, fn, fnName, state.varNames, state.varRegs,
+        state.varTypes)
 }
 
 fun generateFunctionState(ctx: CodegenLoweringContext,
@@ -100,11 +107,10 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     funcAttrs = preludeAnalysis.funcAttrs
     applyFunctionPreludeMlLogsImpl(preludeAnalysis, fnName)
 
-    let functionEmission = getCurrentFunctionEmissionStateImpl()
     let highPressurePlan = planFunctionHighPressureImpl(
         preludeAnalysis.highPressure)
     if highPressurePlan.shouldMarkEmission {
-        markFunctionEmissionHighPressureImpl(functionEmission)
+        markFunctionEmissionHighPressureImpl(getCurrentFunctionEmissionStateImpl())
     }
     if highPressurePlan.shouldMarkLowering {
         markFunctionHighPressureImpl(currentLoweringFunctionOptions(ctx))
@@ -118,13 +124,12 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     the same state that the emitted IR used.
     ///
     syncLoweringState(ctx)
-    let state = getSharedCodegenState()
-    let entrySetup = emitFunctionEntrySetupSnapshotImpl(state, fn, fnName,
+    let entrySetup = emitFunctionEntrySetupSnapshotImpl(getSharedCodegenState(), fn, fnName,
         returnType, funcAttrs)
     writeBackLoweringState(ctx)
     let entryExitFlow = planFunctionEntryExitFlowImpl()
     if entryExitFlow.shouldApplyEntrySetup {
-        applyFunctionEntrySetupToEmissionImpl(functionEmission, entrySetup)
+        applyFunctionEntrySetupToEmissionImpl(getCurrentFunctionEmissionStateImpl(), entrySetup)
     }
     if entryExitFlow.shouldApplyUnusedParamLogs {
         applyFunctionUnusedParamMlLogsImpl(entrySetup.unusedParams, fnName)
@@ -134,8 +139,7 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     // function's slot register means nothing here.
     setFeatureErrdeferTempAllocaImpl("")
     let output = dropBeginFunctionBodyState(ctx)
-    dropRegisterOwnParamsState(output, fn, fnName, state.varNames, state.varRegs,
-        state.varTypes)
+    dropRegisterOwnParamsFromState(output, fn, fnName, getSharedCodegenState())
     beginSourceCoverageFunction(output, fnName, fn.line, fn.column)
     let unsafeBody = dropFunctionHasUnsafeBody(fn.decorators)
     if unsafeBody { dropUnsafeEnter() }
@@ -149,11 +153,11 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     dropFinishFunctionBodyState(ctx, entryOutput, output)
     syncLoweringState(ctx)
     var promiseDrop: String = ""
-    if fn.isAsync { promiseDrop = dropAsyncPromiseCleanupSymbolState(state.currentFunctionReturnType) }
+    if fn.isAsync { promiseDrop = dropAsyncPromiseCleanupSymbolState(getSharedCodegenState().currentFunctionReturnType) }
     setFunctionPromiseCleanupSymbolImpl(promiseDrop)
-    let exitState = emitFunctionExitResetSnapshotImpl(state, fn, returnType)
+    let exitState = emitFunctionExitResetSnapshotImpl(getSharedCodegenState(), fn, returnType)
     writeBackLoweringState(ctx)
     if entryExitFlow.shouldApplyExitState {
-        applyFunctionExitStateToEmissionImpl(functionEmission, exitState)
+        applyFunctionExitStateToEmissionImpl(getCurrentFunctionEmissionStateImpl(), exitState)
     }
 }

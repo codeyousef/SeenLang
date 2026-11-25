@@ -47,10 +47,10 @@ fun emitGpuMetal(borrow module: GpuIrModule, borrow options: GpuOptions) r: Resu
     if not validation.valid { return Err<String, GpuIrValidation>(validation) }
     let selection = gpuReflectionSelection(module, options)
     if selection.isErr() {
-        let error = selection.unwrapErr(); selection.releaseContainer(); validation.reject(error.code, error.message, -1, -1, -1)
+        let error = selection.intoErr(); validation.reject(error.code, error.message, -1, -1, -1)
         error.free(); return Err<String, GpuIrValidation>(validation)
     }
-    let selected = selection.unwrap(); selection.releaseContainer(); let text = GpuTextBuffer.create(validation, "E_GPU_METAL_LIMIT")
+    let selected = selection.intoOk(); let text = GpuTextBuffer.create(validation, "E_GPU_METAL_LIMIT")
     text.literal("// seen-metal-kernel-v1; compile-only; official SDK and device execution unverified\n// msl-version: ")
     text.literal(metalLanguageVersion(options.target)); text.literal("\n#include <metal_stdlib>\nusing namespace metal;\n#pragma clang fp contract(off)\n")
     var i = 0; while i < selected.length() and validation.valid { metalEmitEntry(module, selected[i], text, options.target); i = i + 1 }; selected.free()

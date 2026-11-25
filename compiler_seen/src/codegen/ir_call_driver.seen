@@ -19,7 +19,7 @@ import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
 import codegen.ir_generic_call_type.{genericCallWordTypeNameImpl, findGenericCallTypeImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl}
 import codegen.ir_call_runtime_driver.{tryGenerateRuntimeBuiltinCallState, tryGenerateMathBuiltinCallState, tryGenerateCommandRuntimeBridgeCallState}
-import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, getGlobalFuncNamesImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -343,23 +343,18 @@ fun generateCallState(ctx: CodegenLoweringContext,
     prepareCallArgumentsWithDefaultsState(ctx, output, funcName,
         expr.arguments, true, false, true, "fn call", varNames, varRegs,
         varTypes, stringConstants)
-    var argRegs = getDefaultFillArgRegsImpl()
-    var argTypeStrs = getDefaultFillArgTypeStrsImpl()
-    if funcName == "indexOf" and argRegs.length() == 2 {
-        argRegs.push("0")
-        argTypeStrs.push("i64")
+    if funcName == "indexOf" and getDefaultFillArgRegsImpl().length() == 2 {
+        pushDefaultFillArgImpl("0", "i64")
     }
-    if funcName == "lastIndexOf" and argRegs.length() == 2 {
-        argRegs.push("-1")
-        argTypeStrs.push("i64")
+    if funcName == "lastIndexOf" and getDefaultFillArgRegsImpl().length() == 2 {
+        pushDefaultFillArgImpl("-1", "i64")
     }
-    if (funcName == "Ok" or funcName == "Err") and argRegs.length() > 0 and
+    if (funcName == "Ok" or funcName == "Err") and getDefaultFillArgRegsImpl().length() > 0 and
         not moduleNameShadowsPreludeConstructorImpl(funcName) {
         let boxedResultPayload = emitResultRuntimeBuiltinCallImpl(output,
-            getFeatureRegBoxImpl(), funcName, argRegs[0], argTypeStrs[0])
+            getFeatureRegBoxImpl(), funcName, getDefaultFillArgRegsImpl()[0], getDefaultFillArgTypeStrsImpl()[0])
         if boxedResultPayload != "" {
-            argRegs[0] = boxedResultPayload
-            argTypeStrs[0] = "i64"
+            setDefaultFillArgImpl(0, boxedResultPayload, "i64")
         }
     }
 
@@ -373,18 +368,18 @@ fun generateCallState(ctx: CodegenLoweringContext,
     }
     if erasedReturn { llvmReturnType = mapTypeState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) }
     var genericArgument = 0
-    while genericArgument < argRegs.length() and genericArgument < argTypeStrs.length() {
+    while genericArgument < getDefaultFillArgRegsImpl().length() and genericArgument < getDefaultFillArgTypeStrsImpl().length() {
         let wordType = genericCallWordTypeNameImpl(funcName, genericArgument)
         if wordType != "" and
-            genericErasedCallAggregateTypeImpl(argTypeStrs[genericArgument]) {
+            genericErasedCallAggregateTypeImpl(getDefaultFillArgTypeStrsImpl()[genericArgument]) {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic function parameter requires an aggregate value, not an erased word: " + expr.callee)
         }
-        if wordType != "" and not argTypeStrs[genericArgument].startsWith("%") {
-            let boxed = emitResultRuntimeBuiltinCallImpl(output, getFeatureRegBoxImpl(), "Ok", argRegs[genericArgument], argTypeStrs[genericArgument])
+        if wordType != "" and not getDefaultFillArgTypeStrsImpl()[genericArgument].startsWith("%") {
+            let boxed = emitResultRuntimeBuiltinCallImpl(output, getFeatureRegBoxImpl(), "Ok", getDefaultFillArgRegsImpl()[genericArgument], getDefaultFillArgTypeStrsImpl()[genericArgument])
             if boxed != "" {
                 let physical = mapTypeState(wordType)
-                argRegs[genericArgument] = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(), physical, "Int", "i64", boxed)
-                argTypeStrs[genericArgument] = physical
+                let coerced = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(), physical, "Int", "i64", boxed)
+                setDefaultFillArgImpl(genericArgument, coerced, physical)
             }
         }
         genericArgument = genericArgument + 1
@@ -393,7 +388,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
     var tailPosition = takeTailCallPositionImpl(getSharedCodegenState().functionOptions)
     if erasedReturn and llvmReturnType != mapTypeState(returnType) { tailPosition = false }
     let resultReg = emitRegularFunctionCallTailState(output, funcName,
-        llvmReturnType, argRegs, argTypeStrs, tailPosition)
+        llvmReturnType, getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl(), tailPosition)
     var concreteResult = resultReg
     if erasedReturn {
         let word = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(), "i64", "Int", llvmReturnType, resultReg)

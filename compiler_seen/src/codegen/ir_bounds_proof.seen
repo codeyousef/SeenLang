@@ -23,7 +23,7 @@ fun boundsProofNumericArray(typeName: String) r: Bool {
     if not typeName.startsWith("Array<") or not typeName.endsWith(">") { return false }
     let element = typeName.substring(6, typeName.length() - 1)
     let numeric = boundsProofNumericType(element)
-    seen_string_release_owned(element)
+    unsafe { seen_string_release_owned(element) }
     return numeric
 }
 fun boundsProofVariableName(borrow expression: ParserExpressionNode) r: String {
@@ -35,7 +35,7 @@ fun boundsProofPairMatches(borrow array: ParserExpressionNode, borrow index: Par
     return arrayName != "" and indexName != "" and
         boundsProofVariableName(array) == arrayName and boundsProofVariableName(index) == indexName
 }
-fun boundsProofPureExpression(borrow expression: ParserExpressionNode, borrow plan: BoundsProofPlan,
+fun boundsProofPureExpression(borrow expression: ParserExpressionNode, plan: BoundsProofPlan,
     names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
     plan.visited = plan.visited + 1
     if depth > 32 or plan.visited > 1024 { plan.reason = "analysis-limit"; return false }
@@ -72,12 +72,12 @@ fun boundsProofPureExpression(borrow expression: ParserExpressionNode, borrow pl
     return false
 }
 fun boundsProofScalarAssignment(name: String, borrow value: ParserExpressionNode,
-    borrow plan: BoundsProofPlan, names: Array<String>, types: Array<String>, active: Int) r: Bool {
+    plan: BoundsProofPlan, names: Array<String>, types: Array<String>, active: Int) r: Bool {
     if name == "" or name == plan.arrayName or name == plan.indexName or
         not boundsProofNumericType(findActiveVariableTypeImpl(names, types, active, name)) { return false }
     return boundsProofPureExpression(value, plan, names, types, active, 0)
 }
-fun boundsProofStatement(borrow statement: StatementNode, borrow plan: BoundsProofPlan,
+fun boundsProofStatement(borrow statement: StatementNode, plan: BoundsProofPlan,
     names: Array<String>, types: Array<String>, active: Int) r: Bool {
     if statement.kind == "Assignment" {
         return boundsProofScalarAssignment(statement.variableName, statement.initializer, plan, names, types, active)
@@ -479,16 +479,18 @@ fun rangeCollectStatements(borrow statements: Array<StatementNode>, plan: LoopSn
 }
 // `k = k + 1` as a statement.
 fun rangeIsIncrement(borrow statement: StatementNode, induction: String) r: Bool {
-    var target: String = ""
-    var value = ParserExpressionNode.new()
     if statement.kind == "Assignment" {
-        target = statement.variableName
-        value = statement.initializer
-    } else if statement.kind == "Expression" and statement.expression.kind == "Assignment" and
-        statement.expression.operands.length() == 1 {
-        target = statement.expression.variableName
-        value = statement.expression.operands[0]
+        return rangeIsIncrementValue(statement.variableName, statement.initializer, induction)
     }
+    if statement.kind == "Expression" and statement.expression.kind == "Assignment" and
+        statement.expression.operands.length() == 1 {
+        return rangeIsIncrementValue(statement.expression.variableName,
+            statement.expression.operands[0], induction)
+    }
+    // No assignment: an empty target and an empty value never match.
+    return rangeIsIncrementValue("", ParserExpressionNode.new(), induction)
+}
+fun rangeIsIncrementValue(target: String, borrow value: ParserExpressionNode, induction: String) r: Bool {
     if target != induction or value.kind != "Binary" or value.operator != "+" or
         value.operands.length() != 2 { return false }
     return rangeIsInduction(value.operands[0], induction) and value.operands[1].kind == "Literal" and

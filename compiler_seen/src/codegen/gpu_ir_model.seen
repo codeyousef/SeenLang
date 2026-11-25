@@ -28,12 +28,12 @@ class GpuIrInstruction {
     fun setText(text: String) r: Bool {
         if text.length() > 256 { return false }
         let copied = seen_string_clone_owned(text)
-        if this.textOwned { seen_string_release_owned(this.text) }
+        if this.textOwned { unsafe { seen_string_release_owned(this.text) } }
         this.text = copied; this.textOwned = true; return true
     }
     fun release() r: Void {
         this.operands.free()
-        if this.textOwned { seen_string_release_owned(this.text) }
+        if this.textOwned { unsafe { seen_string_release_owned(this.text) } }
         this.free()
     }
 }
@@ -46,8 +46,7 @@ class GpuIrBlock {
         return GpuIrBlock{parent: parent, parentInstruction: parentInstruction, instructions: Array<GpuIrInstruction>()}
     }
     fun release() r: Void {
-        var i = 0
-        while i < this.instructions.length() { this.instructions[i].release(); i = i + 1 }
+        while this.instructions.length() > 0 { let item = this.instructions.pop(); item.release() }
         this.instructions.free(); this.free()
     }
 }
@@ -73,9 +72,8 @@ class GpuIrFunction {
             workgroupZ: 1, registerCount: 0, localCount: 0, line: 0})
     }
     fun release() r: Void {
-        var i = 0
-        while i < this.blocks.length() { this.blocks[i].release(); i = i + 1 }
-        this.blocks.free(); this.parameterTypes.free(); seen_string_release_owned(this.name); this.free()
+        while this.blocks.length() > 0 { let item = this.blocks.pop(); item.release() }
+        this.blocks.free(); this.parameterTypes.free(); unsafe { seen_string_release_owned(this.name) }; this.free()
     }
 }
 @move
@@ -93,9 +91,8 @@ class GpuIrModule {
             requiredCapabilities: 0 as UInt64, sharedBytes: 0 as UInt64, requiresFaultBuffer: false})
     }
     fun release() r: Void {
-        var i = 0
-        while i < this.functions.length() { this.functions[i].release(); i = i + 1 }
-        this.functions.free(); seen_string_release_owned(this.name); this.free()
+        while this.functions.length() > 0 { let item = this.functions.pop(); item.release() }
+        this.functions.free(); unsafe { seen_string_release_owned(this.name) }; this.free()
     }
 }
 class GpuIrDiagnostic {
@@ -125,10 +122,9 @@ class GpuIrValidation {
         }
     }
     fun release() r: Void {
-        var i = 0
-        while i < this.diagnostics.length() {
-            let diagnostic: GpuIrDiagnostic = this.diagnostics[i]
-            diagnostic.free(); i = i + 1
+        while this.diagnostics.length() > 0 {
+            let diagnostic: GpuIrDiagnostic = this.diagnostics.pop()
+            diagnostic.free()
         }
         this.diagnostics.free(); this.free()
     }

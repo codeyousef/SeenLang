@@ -15,24 +15,32 @@ fun metalResourceName(function: GpuMetalFunction, resource: GpuMetalResource) r:
     function.body.number(resource.binding)
 }
 fun metalMemoryLane(function: GpuMetalFunction, resource: GpuMetalResource, index: Int, lane: Int) r: Void {
-    metalResourceName(function, resource); function.body.literal("[ulong("); metalWord(function.body, index)
-    function.body.literal(") * "); function.body.number(gpuIrElementStride(resource.typeCode) / 4)
+    metalMemoryLaneOf(function, resource.shared, resource.binding, resource.typeCode, index, lane)
+}
+// The resource scalars are passed by value so callers need not keep a
+// borrow of function.resources while the function emits code.
+fun metalMemoryLaneOf(function: GpuMetalFunction, shared: Bool, binding: Int, typeCode: Int, index: Int, lane: Int) r: Void {
+    if shared { function.body.literal("seen_shared") } else { function.body.literal("seen_buffer") }
+    function.body.number(binding); function.body.literal("[ulong("); metalWord(function.body, index)
+    function.body.literal(") * "); function.body.number(gpuIrElementStride(typeCode) / 4)
     function.body.literal("ul + "); function.body.number(lane); function.body.literal("ul]")
 }
 fun metalCheckedMemory(function: GpuMetalFunction, resourceIndex: Int, index: Int, indexType: Int, value: Int, store: Bool) r: Int {
-    let resource = function.resources[resourceIndex]; let lanes = gpuTypeLanes(resource.typeCode); var result = value
+    let resourceType = function.resources[resourceIndex].typeCode; let resourceLength = function.resources[resourceIndex].length
+    let resourceBinding = function.resources[resourceIndex].binding; let resourceShared = function.resources[resourceIndex].shared
+    let lanes = gpuTypeLanes(resourceType); var result = value
     if not store { result = function.allocate(lanes) }
-    let text = function.body; text.literal("if ("); metalWord(text, index); text.literal(" < "); metalWord(text, resource.length)
-    if indexType == 2 { text.literal(" && "); metalTypedWord(text, index, 2); text.literal(" >= 0") }; text.literal(") {\n")
+    function.body.literal("if ("); metalWord(function.body, index); function.body.literal(" < "); metalWord(function.body, resourceLength)
+    if indexType == 2 { function.body.literal(" && "); metalTypedWord(function.body, index, 2); function.body.literal(" >= 0") }; function.body.literal(") {\n")
     var lane = 0
     while lane < lanes {
-        if store { metalMemoryLane(function, resource, index, lane); text.literal(" = "); metalWord(text, value + lane) }
-        else { metalAssignment(text, result + lane); metalMemoryLane(function, resource, index, lane) }
-        text.literal(";\n"); lane = lane + 1
+        if store { metalMemoryLaneOf(function, resourceShared, resourceBinding, resourceType, index, lane); function.body.literal(" = "); metalWord(function.body, value + lane) }
+        else { metalAssignment(function.body, result + lane); metalMemoryLaneOf(function, resourceShared, resourceBinding, resourceType, index, lane) }
+        function.body.literal(";\n"); lane = lane + 1
     }
-    text.literal("} else {\n"); function.fault(1)
+    function.body.literal("} else {\n"); function.fault(1)
     if not store { lane = 0; while lane < lanes { function.set(result + lane, 0); lane = lane + 1 } }
-    text.literal("}\n"); return result
+    function.body.literal("}\n"); return result
 }
 fun metalSharedResource(function: GpuMetalFunction, typeCode: Int, count: Int) r: Int {
     let bytes = ((count * gpuIrElementStride(typeCode) + 15) / 16) * 16

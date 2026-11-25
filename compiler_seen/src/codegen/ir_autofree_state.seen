@@ -82,22 +82,20 @@ fun dropBindHierarchyMetadataState() r: Void {
     let generation = structLayoutGenerationState()
     let moduleKey = getStringConstantPrefixWithGlobalStateImpl()
     if generation == g_dropHierarchyMetadataGeneration and moduleKey == g_dropHierarchyMetadataModule { return }
-    let names = getGlobalStructNamesImpl()
-    let fieldNames = getGlobalStructFieldNamesImpl()
     var types = ""
     var owners = ""
     var bodies = ""
     var i = 0
-    while i < names.length() {
-        if moduleClassUsesInheritanceDescriptorImpl(names[i]) and i < fieldNames.length() and
-            (fieldNames[i] == "@inheritance_descriptor" or
-             fieldNames[i].startsWith("@inheritance_descriptor,")) {
-            let owner = moduleClassInheritanceDescriptorIdentityImpl(names[i])
+    while i < getGlobalStructNamesImpl().length() {
+        if moduleClassUsesInheritanceDescriptorImpl(getGlobalStructNamesImpl()[i]) and i < getGlobalStructFieldNamesImpl().length() and
+            (getGlobalStructFieldNamesImpl()[i] == "@inheritance_descriptor" or
+             getGlobalStructFieldNamesImpl()[i].startsWith("@inheritance_descriptor,")) {
+            let owner = moduleClassInheritanceDescriptorIdentityImpl(getGlobalStructNamesImpl()[i])
             if owner == "" { abort("error[E_CLASS_LAYOUT]: unresolved concrete hierarchy identity") }
             if types != "" { types = types + "|"; owners = owners + "|"; bodies = bodies + "|" }
-            types = types + names[i]
+            types = types + getGlobalStructNamesImpl()[i]
             owners = owners + owner
-            let userDrop = dropCanonicalUserDestructorState(names[i])
+            let userDrop = dropCanonicalUserDestructorState(getGlobalStructNamesImpl()[i])
             if userDrop != "" {
                 bodies = bodies + userDrop.substring(0, userDrop.length() - 5) + "__drop_body"
             }
@@ -225,22 +223,20 @@ fun dropResolveDestructorFieldPathState(typeName: String, encoded: String) r: St
 // module and whether drop glue is active; rebuild when any of those changed.
 var g_dropValueLayoutMetadataKey: String = ""
 fun dropValueLayoutMetadataKeyState() r: String {
-    let fieldTypes = getGlobalStructFieldTypesImpl()
     var fieldBytes = 0
     var i = 0
-    while i < fieldTypes.length() {
-        fieldBytes = fieldBytes + fieldTypes[i].length()
+    while i < getGlobalStructFieldTypesImpl().length() {
+        fieldBytes = fieldBytes + getGlobalStructFieldTypesImpl()[i].length()
         i = i + 1
     }
-    let registry = genericAggregateRegistryImpl()
     var glue = "0"
     if dropGlueActive() { glue = "1" }
     return getStringConstantPrefixWithGlobalStateImpl() + "|" +
         structLayoutGenerationState().toString() + "|" +
         getGlobalStructNamesImpl().length().toString() + "|" +
-        fieldTypes.length().toString() + "|" + fieldBytes.toString() + "|" +
-        registry.canonicalNames.length().toString() + "|" +
-        registry.lifecycleDestructorOwners.length().toString() + "|" +
+        getGlobalStructFieldTypesImpl().length().toString() + "|" + fieldBytes.toString() + "|" +
+        genericAggregateRegistryImpl().canonicalNames.length().toString() + "|" +
+        genericAggregateRegistryImpl().lifecycleDestructorOwners.length().toString() + "|" +
         genericAggregateClassCountImpl().toString() + "|" + glue + "|" +
         g_dropExcludedCache + "|" + g_dropHierarchyMetadataTypes + "|" +
         getFeatureCResourceClassesImpl() + "|" + getFeatureCResourceDestructorsImpl()
@@ -250,7 +246,6 @@ fun dropBindValueLayoutMetadataState() r: Void {
     let metadataKey = dropValueLayoutMetadataKeyState()
     if metadataKey == g_dropValueLayoutMetadataKey { return }
     g_dropValueLayoutMetadataKey = metadataKey
-    let names = getGlobalStructNamesImpl()
     var inlineTypes = ""
     var activeInlineTypes = ""
     var ownedInlineTypes = ""
@@ -258,32 +253,32 @@ fun dropBindValueLayoutMetadataState() r: Void {
     var destructorRows = ""
     var valueClasses = ""
     var i = 0
-    while i < names.length() {
-        if isDataTypeState(names[i]) {
-            inlineTypes = inlineTypes + "|" + names[i]
-            if isInlineDataStructState(names[i]) {
-                let directDrop = moduleReceiverMethodIdentityImpl(names[i], "drop")
+    while i < getGlobalStructNamesImpl().length() {
+        if isDataTypeState(getGlobalStructNamesImpl()[i]) {
+            inlineTypes = inlineTypes + "|" + getGlobalStructNamesImpl()[i]
+            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) {
+                let directDrop = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
                 if directDrop != "" and
                     genericAggregateRegistryImpl().isLifecycleDestructor(directDrop) {
-                    destructorRows = destructorRows + names[i] + "\t" +
-                        names[i] + "_drop\n"
+                    destructorRows = destructorRows + getGlobalStructNamesImpl()[i] + "\t" +
+                        getGlobalStructNamesImpl()[i] + "_drop\n"
                 }
             }
-            if isInlineDataStructState(names[i]) and
-                isImmutableValueTypeState(names[i]) {
-                activeInlineTypes = activeInlineTypes + "|" + names[i]
+            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
+                isImmutableValueTypeState(getGlobalStructNamesImpl()[i]) {
+                activeInlineTypes = activeInlineTypes + "|" + getGlobalStructNamesImpl()[i]
             }
-            if isInlineDataStructState(names[i]) and
-                dropInlineHasUserCleanupState(names[i], 0) {
-                userCleanupTypes = userCleanupTypes + "|" + names[i]
+            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
+                dropInlineHasUserCleanupState(getGlobalStructNamesImpl()[i], 0) {
+                userCleanupTypes = userCleanupTypes + "|" + getGlobalStructNamesImpl()[i]
             }
-            if isInlineDataStructState(names[i]) and
-                not isImmutableValueTypeState(names[i]) {
-                ownedInlineTypes = ownedInlineTypes + "|" + names[i]
+            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
+                not isImmutableValueTypeState(getGlobalStructNamesImpl()[i]) {
+                ownedInlineTypes = ownedInlineTypes + "|" + getGlobalStructNamesImpl()[i]
             }
         }
-        if isImmutableValueClassState(names[i]) {
-            valueClasses = valueClasses + "|" + names[i]
+        if isImmutableValueClassState(getGlobalStructNamesImpl()[i]) {
+            valueClasses = valueClasses + "|" + getGlobalStructNamesImpl()[i]
         }
         i = i + 1
     }
@@ -302,19 +297,19 @@ fun dropBindValueLayoutMetadataState() r: Void {
     else { dropBindOwnedInlineLayouts("") }
     var destructorFieldRows: String = ""
     i = 0
-    while i < names.length() {
-        var destructor = moduleReceiverMethodIdentityImpl(names[i], "drop")
-        if dropHierarchyType(names[i]) {
+    while i < getGlobalStructNamesImpl().length() {
+        var destructor = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
+        if dropHierarchyType(getGlobalStructNamesImpl()[i]) {
             // A descendant's prefix executes the actual inherited body; its
             // finite field paths must use that body's validated AST metadata.
-            destructor = dropCanonicalUserDestructorState(names[i])
+            destructor = dropCanonicalUserDestructorState(getGlobalStructNamesImpl()[i])
         }
         if destructor != "" {
             let bodyPaths = dropSplitList(genericAggregateRegistryImpl().lifecycleDestructorFieldPaths(destructor), "\n")
             var bodyPath = 0
             while bodyPath < bodyPaths.length() {
-                let numeric = dropResolveDestructorFieldPathState(names[i], bodyPaths[bodyPath])
-                if numeric != "" { destructorFieldRows = destructorFieldRows + names[i] + "\t" + numeric + "\n" }
+                let numeric = dropResolveDestructorFieldPathState(getGlobalStructNamesImpl()[i], bodyPaths[bodyPath])
+                if numeric != "" { destructorFieldRows = destructorFieldRows + getGlobalStructNamesImpl()[i] + "\t" + numeric + "\n" }
                 bodyPath = bodyPath + 1
             }
         }
@@ -323,20 +318,20 @@ fun dropBindValueLayoutMetadataState() r: Void {
     dropBindClassDestructorFieldPaths(destructorFieldRows)
     var frameTypes = ""
     i = 0
-    while i < names.length() {
-        if dropGlueActive() and not isDataTypeState(names[i]) {
-            let direct = moduleReceiverMethodIdentityImpl(names[i], "drop")
-            let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + names[i] + "|")
-            let foreignDestructor = lookupCResourceDestructorStateImpl(names[i],
+    while i < getGlobalStructNamesImpl().length() {
+        if dropGlueActive() and not isDataTypeState(getGlobalStructNamesImpl()[i]) {
+            let direct = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
+            let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + getGlobalStructNamesImpl()[i] + "|")
+            let foreignDestructor = lookupCResourceDestructorStateImpl(getGlobalStructNamesImpl()[i],
                 getFeatureCResourceClassesImpl(), getFeatureCResourceDestructorsImpl())
-            if dropHierarchyType(names[i]) and dropCanonicalUserDestructorState(names[i]) != "" {
-                frameTypes = frameTypes + "|" + names[i]
+            if dropHierarchyType(getGlobalStructNamesImpl()[i]) and dropCanonicalUserDestructorState(getGlobalStructNamesImpl()[i]) != "" {
+                frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
             } else {
             if not excluded and (foreignDestructor == "" or foreignDestructor == "free") and
                 direct != "" and
                 genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
-                if ("\n" + destructorFieldRows).contains("\n" + names[i] + "\t") {
-                    frameTypes = frameTypes + "|" + names[i]
+                if ("\n" + destructorFieldRows).contains("\n" + getGlobalStructNamesImpl()[i] + "\t") {
+                    frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
                 } else {
                     let rows = getGlobalStructFieldTypesImpl()
                     if i < rows.length() {
@@ -345,7 +340,7 @@ fun dropBindValueLayoutMetadataState() r: Void {
                         while field < fields.length() {
                             if dropOwnedInlineType(fields[field]) and
                                 dropInlineUserCleanupType(fields[field]) {
-                                frameTypes = frameTypes + "|" + names[i]
+                                frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
                                 break
                             }
                             field = field + 1
@@ -415,13 +410,10 @@ fun dropClaimInlineOwnerTempState(output: StringBuilder,
 fun dropRegisterInlineOwnerMembersState(output: StringBuilder,
     typeName: String, address: String, depth: Int) r: Bool {
     if depth > 64 { return false }
-    let names = getGlobalStructNamesImpl()
-    let layouts = getGlobalStructLayoutsImpl()
-    let rawTypes = getGlobalStructFieldTypesImpl()
-    let index = findStructReg(dropCanonicalType(typeName), names)
-    if index < 0 or index >= layouts.length() or index >= rawTypes.length() { return false }
-    let fields = extractStructFieldTypesImpl(layouts[index])
-    let types = dropSplitList(rawTypes[index], "|")
+    let index = findStructReg(dropCanonicalType(typeName), getGlobalStructNamesImpl())
+    if index < 0 or index >= getGlobalStructLayoutsImpl().length() or index >= getGlobalStructFieldTypesImpl().length() { return false }
+    let fields = extractStructFieldTypesImpl(getGlobalStructLayoutsImpl()[index])
+    let types = dropSplitList(getGlobalStructFieldTypesImpl()[index], "|")
     if fields.length() != types.length() { return false }
     var i = 0
     while i < fields.length() {
@@ -429,8 +421,8 @@ fun dropRegisterInlineOwnerMembersState(output: StringBuilder,
         let inlineField = isInlineDataStructState(fieldType)
         let kind = dropKindOfTypeState(fieldType)
         if fieldType == "String" or inlineField or kind != 0 {
-            let offset = computeStructFieldOffsetFromLayoutImpl(layouts[index],
-                i, names, layouts, getGlobalStructSizesImpl())
+            let offset = computeStructFieldOffsetFromLayoutImpl(getGlobalStructLayoutsImpl()[index],
+                i, getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
             if offset < 0 { return false }
             let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " + address +
@@ -532,19 +524,18 @@ fun dropEmitValueReferenceState(output: StringBuilder, typeName: String,
     }
     if not isInlineDataStructState(typeName) { return false }
     dropEnsureValueFieldsState(typeName, retaining)
-    let regBox = getFeatureRegBoxImpl()
     var address = valueReg
     var stack = ""
     if not inlineAddress {
-        stack = getNextRegFn(regBox)
-        address = getNextRegFn(regBox)
+        stack = getNextRegFn(getFeatureRegBoxImpl())
+        address = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         let llvmType = mapTypeState(typeName)
         output.append("  " + address + " = alloca " + llvmType + "\n")
         output.append("  store " + llvmType + " " + valueReg +
             ", ptr " + address + "\n")
     }
-    let handle = getNextRegFn(regBox)
+    let handle = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + handle + " = ptrtoint ptr " + address + " to i64\n")
     output.append("  call void " + dropValueFieldsSymbol(typeName, retaining) +
         "(i64 " + handle + ")\n")
@@ -562,14 +553,11 @@ fun dropRegisterValueMemberTempsAtState(output: StringBuilder,
     typeName: String, address: String, depth: Int) r: Bool {
 
     if depth > 64 { return false }
-    let names = getGlobalStructNamesImpl()
-    let layouts = getGlobalStructLayoutsImpl()
-    let rawTypes = getGlobalStructFieldTypesImpl()
-    let idx = findStructReg(typeName, names)
+    let idx = findStructReg(typeName, getGlobalStructNamesImpl())
     if idx < 0 { return false }
-    if idx >= layouts.length() or idx >= rawTypes.length() { return false }
-    let fields = extractStructFieldTypesImpl(layouts[idx])
-    let types = dropSplitList(rawTypes[idx], "|")
+    if idx >= getGlobalStructLayoutsImpl().length() or idx >= getGlobalStructFieldTypesImpl().length() { return false }
+    let fields = extractStructFieldTypesImpl(getGlobalStructLayoutsImpl()[idx])
+    let types = dropSplitList(getGlobalStructFieldTypesImpl()[idx], "|")
     if fields.length() != types.length() { return false }
     var i = 0
     while i < fields.length() {
@@ -578,8 +566,8 @@ fun dropRegisterValueMemberTempsAtState(output: StringBuilder,
         let isInline = isInlineDataStructState(fieldType)
         let isClass = isImmutableValueClassState(fieldType) and fields[i] == "i64"
         if isString or isInline or isClass {
-            let offset = computeStructFieldOffsetFromLayoutImpl(layouts[idx],
-                i, names, layouts, getGlobalStructSizesImpl())
+            let offset = computeStructFieldOffsetFromLayoutImpl(getGlobalStructLayoutsImpl()[idx],
+                i, getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
             if offset < 0 { return false }
             let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + fieldAddress +
@@ -863,7 +851,6 @@ fun dropExprVariableName(expr: ParserExpressionNode) r: String {
 // a slot only when it is not null, so the slot is the runtime flag.
 var g_dropElvisOwnerRequest: Int = 0
 var g_dropElvisOwnerReg: String = ""
-var g_dropElvisOwnerNames: Array<String> = Array<String>()
 
 fun dropElvisOwnerSlotNameState(letIndex: Int) r: String {
     return "@elvis-owned:" + letIndex.toString()
@@ -911,10 +898,9 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
         mapTypeState(fallbackType) == "i64"
 }
 
-fun dropRequestElvisOwnerState(varNames: Array<String>) r: Void {
+fun dropRequestElvisOwnerState() r: Void {
     g_dropElvisOwnerRequest = 1
     g_dropElvisOwnerReg = ""
-    g_dropElvisOwnerNames = varNames
 }
 
 // Called first by the `?:` lowering: only the let's outermost operator, never
@@ -925,10 +911,12 @@ fun dropTakeElvisOwnerRequestState() r: Bool {
     return wanted
 }
 
-// The fallback arm runs: a named owner moves into the binding.
+// The fallback arm runs: a named owner moves into the binding. varNames are
+// the bindings of the let that requested the owner (the `?:` lowering runs
+// directly inside that let's initializer).
 fun dropElvisMoveFallbackState(output: StringBuilder,
-    fallback: ParserExpressionNode) r: Void {
-    dropMoveOutOfExprState(output, fallback, g_dropElvisOwnerNames)
+    fallback: ParserExpressionNode, varNames: Array<String>) r: Void {
+    dropMoveOutOfExprState(output, fallback, varNames)
 }
 
 fun dropNoteElvisOwnerRegState(reg: String) r: Void {
@@ -942,7 +930,6 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, output: StringBuilder,
     g_dropElvisOwnerRequest = 0
     let reg = g_dropElvisOwnerReg
     g_dropElvisOwnerReg = ""
-    g_dropElvisOwnerNames = Array<String>()
     if reg == "" or ownerSlot == "" { return }
     let fallbackType = inferLoweredExpressionType(ctx, stmt.initializer.operands[1])
     output.append("  store i64 " + reg + ", ptr " + ownerSlot + "\n")
@@ -976,19 +963,18 @@ fun dropMoveOwnerSlotState(output: StringBuilder, kind: Int,
         return
     }
     let llvmType = dropSlotLlvmType(kind, typeName)
-    let regBox = getFeatureRegBoxImpl()
-    let value = getNextRegFn(regBox)
+    let value = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + value + " = load " + llvmType + ", ptr " + slotReg + "\n")
     var pointer = value
-    var zero = "null"
+    var zero: String = "null"
     if llvmType == "i64" {
-        pointer = getNextRegFn(regBox)
+        pointer = getNextRegFn(getFeatureRegBoxImpl())
         zero = "0"
         output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
     }
-    let owns = getNextRegFn(regBox)
-    let regional = getNextRegFn(regBox)
-    let moved = getNextRegFn(regBox)
+    let owns = getNextRegFn(getFeatureRegBoxImpl())
+    let regional = getNextRegFn(getFeatureRegBoxImpl())
+    let moved = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
     output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
     output.append("  " + moved + " = select i1 " + regional + ", " +
@@ -1020,23 +1006,29 @@ fun dropMoveNarrowedPayloadState(output: StringBuilder,
     expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
 
     if not dropGlueActive() { return false }
-    var boxExpr = expr
     // A narrowed receiver was renamed to its binding before lowering
     // (`taken.release()` reads `__seen_narrowed_taken`); its box is the
     // local of the original name.
     let renamed = dropNarrowedSourceName(expr)
     if renamed != "" {
-        boxExpr = dropVariableExprNamed(renamed)
-    } else if narrowedBindingIndexWithGlobalStateImpl(varNames, expr) < 0 {
+        return dropMoveNarrowedBoxPayloadState(output,
+            dropVariableExprNamed(renamed), varNames)
+    }
+    if narrowedBindingIndexWithGlobalStateImpl(varNames, expr) < 0 {
         return false
     }
+    return dropMoveNarrowedBoxPayloadState(output, expr, varNames)
+}
+
+fun dropMoveNarrowedBoxPayloadState(output: StringBuilder,
+    boxExpr: ParserExpressionNode, varNames: Array<String>) r: Bool {
+
     let entry = dropOwnerEntryOfExprState(boxExpr, varNames)
     if entry < 0 { return false }
     if dropTypeKind(dropOwnerType(entry)) != 4 { return false }
-    let regBox = getFeatureRegBoxImpl()
-    let boxWord = getNextRegFn(regBox)
+    let boxWord = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + boxWord + " = load i64, ptr " + dropOwnerReg(entry) + "\n")
-    let boxPtr = getNextRegFn(regBox)
+    let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + boxPtr + " = inttoptr i64 " + boxWord + " to ptr\n")
     output.append("  store i1 false, ptr " + boxPtr + " ; payload moved out of the box\n")
     return true
@@ -1180,18 +1172,17 @@ fun dropRegionalPlaceAuthorityState(output: StringBuilder, place: ParserExpressi
     var currentType = dropOwnerType(owner)
     let kind = dropKindOfTypeState(currentType)
     if kind != 1 and kind != 3 and kind != 9 { return "null\tnull" }
-    let regBox = getFeatureRegBoxImpl()
     var address = dropOwnerReg(owner)
-    var regionalOwner = "null"
-    var allocation = "null"
+    var regionalOwner: String = "null"
+    var allocation: String = "null"
     if kind != 9 {
         if dropExternalDestructorReceiver(address) {
             // Private destructor-frame receivers register the object address
             // itself, unlike ordinary owners whose entry is a handle slot.
             regionalOwner = address
         } else {
-            let handle = getNextRegFn(regBox)
-            let pointer = getNextRegFn(regBox)
+            let handle = getNextRegFn(getFeatureRegBoxImpl())
+            let pointer = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + handle + " = load i64, ptr " + address + "\n")
             output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
             address = pointer
@@ -1204,15 +1195,14 @@ fun dropRegionalPlaceAuthorityState(output: StringBuilder, place: ParserExpressi
     var i = 0
     while i < components.length() {
         let index = dropClassStorageIndexOfBase(dropGenericBase(currentType))
-        let names = getGlobalStructFieldNamesImpl()
-        if index < 0 or index >= names.length() { return regionalOwner + "\t" + allocation }
-        let field = resolveFieldIndexFromNamesImpl(components[i], names[index])
+        if index < 0 or index >= getGlobalStructFieldNamesImpl().length() { return regionalOwner + "\t" + allocation }
+        let field = resolveFieldIndexFromNamesImpl(components[i], getGlobalStructFieldNamesImpl()[index])
         let fields = dropInlinePlaceFieldTypes(currentType)
         if field < 0 or field >= fields.length() { return regionalOwner + "\t" + allocation }
         let info = dropFieldSlotInfoState(currentType, components[i])
         if info == "" { return regionalOwner + "\t" + allocation }
         let bar = info.indexOf("|")
-        let fieldAddress = getNextRegFn(regBox)
+        let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
             address + ", i64 " + info.substring(0, bar) + "\n")
         currentType = fields[field]
@@ -1220,11 +1210,11 @@ fun dropRegionalPlaceAuthorityState(output: StringBuilder, place: ParserExpressi
         if childKind == 9 {
             address = fieldAddress
         } else if childKind == 1 or childKind == 3 {
-            let handle = getNextRegFn(regBox)
-            let pointer = getNextRegFn(regBox)
-            let owns = getNextRegFn(regBox)
-            let regional = getNextRegFn(regBox)
-            let selected = getNextRegFn(regBox)
+            let handle = getNextRegFn(getFeatureRegBoxImpl())
+            let pointer = getNextRegFn(getFeatureRegBoxImpl())
+            let owns = getNextRegFn(getFeatureRegBoxImpl())
+            let regional = getNextRegFn(getFeatureRegBoxImpl())
+            let selected = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + handle + " = load i64, ptr " + fieldAddress + "\n")
             output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
             output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
@@ -1267,16 +1257,14 @@ fun dropFieldSlotInfoState(receiverType: String, fieldName: String)
     let base = dropGenericBase(receiverType)
     let classIdx = findStructReg(base, getGlobalStructNamesImpl())
     if classIdx < 0 { return "" }
-    let names = getGlobalStructFieldNamesImpl()
-    let layouts = getGlobalStructLayoutsImpl()
-    if classIdx >= names.length() or classIdx >= layouts.length() {
+    if classIdx >= getGlobalStructFieldNamesImpl().length() or classIdx >= getGlobalStructLayoutsImpl().length() {
         return ""
     }
-    let layout = layouts[classIdx]
+    let layout = getGlobalStructLayoutsImpl()[classIdx]
     let layoutFields = extractStructFieldTypesImpl(layout)
     var fieldIdx = 0
     var start = 0
-    let list = names[classIdx]
+    let list = getGlobalStructFieldNamesImpl()[classIdx]
     var found = -1
     while start <= list.length() and found < 0 {
         var stop = list.indexOf(",", start)
@@ -1287,7 +1275,7 @@ fun dropFieldSlotInfoState(receiverType: String, fieldName: String)
     }
     if found < 0 or found >= layoutFields.length() { return "" }
     let offset = computeStructFieldOffsetFromLayoutImpl(layout, found,
-        getGlobalStructNamesImpl(), layouts, getGlobalStructSizesImpl())
+        getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
     if offset < 0 { return "" }
     return offset.toString() + "|" + layoutFields[found]
 }
@@ -1738,14 +1726,13 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     if resolved != "" and hasConventionMarkImpl("rh!" + resolved) { return true }
     if expr.kind != "Call" or expr.arguments.length() != 1 or
         findActiveVariableIndexWithGlobalStateImpl(varNames, base) >= 0 { return false }
-    let registry = genericAggregateRegistryImpl()
-    let declaration = registry.lookupIndex(g_moduleFunctionOwner, base)
-    if declaration < 0 or not ownershipIsNullableConstructor(registry.canonicalNames[declaration]) {
+    let declaration = genericAggregateRegistryImpl().lookupIndex(g_moduleFunctionOwner, base)
+    if declaration < 0 or not ownershipIsNullableConstructor(genericAggregateRegistryImpl().canonicalNames[declaration]) {
         return false
     }
     let argument = expr.arguments[0]
     let argumentType = inferLoweredExpressionType(ctx, argument)
-    if ownershipTypeIsCopy(registry, g_moduleFunctionOwner, argumentType) == 1 { return false }
+    if ownershipTypeIsCopy(genericAggregateRegistryImpl(), g_moduleFunctionOwner, argumentType) == 1 { return false }
     return dropInitializerShapeState(ctx, argument, varNames, varTypes) == 0
 }
 
@@ -2549,16 +2536,14 @@ fun dropEnsurePlannedPlaceStorageState(typeName: String, path: String) r: Void {
 fun dropRegisterInlineOwnerPlacesState(output: StringBuilder,
     slot: String, typeName: String, activeIndex: Int, initialized: Bool,
     atFunctionEntry: Bool) r: Void {
-    let names = getPreAllocatedVarsWithGlobalStateImpl()
-    let regs = getPreAllocatedRegsWithGlobalStateImpl()
     let key = dropPlannedInlineOwnerKeyState(slot, activeIndex)
     let prefix = inlinePlaceFlagSlotNameImpl(key, "")
     var planned = false
     var i = 0
-    while i < names.length() and i < regs.length() {
-        if names[i].startsWith(prefix) {
-            let path = names[i].substring(prefix.length(), names[i].length())
-            if not dropBindPlaceLiveFlag(output, slot, path, regs[i], activeIndex, initialized) {
+    while i < getPreAllocatedVarsWithGlobalStateImpl().length() and i < getPreAllocatedRegsWithGlobalStateImpl().length() {
+        if getPreAllocatedVarsWithGlobalStateImpl()[i].startsWith(prefix) {
+            let path = getPreAllocatedVarsWithGlobalStateImpl()[i].substring(prefix.length(), getPreAllocatedVarsWithGlobalStateImpl()[i].length())
+            if not dropBindPlaceLiveFlag(output, slot, path, getPreAllocatedRegsWithGlobalStateImpl()[i], activeIndex, initialized) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: cannot bind planned inline field validity")
             }
             dropEnsurePlannedPlaceStorageState(typeName, path)
@@ -2651,10 +2636,9 @@ fun dropOpenReceiverConsumesState(expr: ParserExpressionNode,
 }
 fun dropOpenReceiverStopsState(expr: ParserExpressionNode, shadowed: String) r: Bool {
     if expr.kind != "Call" or shadowed.contains("|" + expr.callee + "|") { return false }
-    let registry = genericAggregateRegistryImpl()
-    let declaration = registry.lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
-    if declaration >= 0 { return functionNeverReturns(registry, registry.canonicalNames[declaration]) }
-    return unresolvedBuiltinNeverReturns(registry, g_moduleFunctionOwner, expr.callee)
+    let declaration = genericAggregateRegistryImpl().lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
+    if declaration >= 0 { return functionNeverReturns(genericAggregateRegistryImpl(), genericAggregateRegistryImpl().canonicalNames[declaration]) }
+    return unresolvedBuiltinNeverReturns(genericAggregateRegistryImpl(), g_moduleFunctionOwner, expr.callee)
 }
 fun dropOpenReceiverBlockState(block: BlockNode, receiverType: String,
     initial: Int, depth: Int, shadowed: String, headerFree: Bool) r: Int {
@@ -2760,12 +2744,11 @@ fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: B
     if types.length() != names.length() { return false }
     var required = "|"
     var f = 0
-    let registry = genericAggregateRegistryImpl()
     while f < types.length() {
         if not names[f].startsWith("@") {
             let kind = dropKindOfTypeState(types[f])
             if kind != 0 or types[f] == "String" { required = required + names[f] + "|" }
-            else if ownershipTypeIsCopy(registry, g_moduleFunctionOwner, types[f]) != 1 {
+            else if ownershipTypeIsCopy(genericAggregateRegistryImpl(), g_moduleFunctionOwner, types[f]) != 1 {
                 return false
             }
         }
@@ -2804,7 +2787,7 @@ fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: B
                     if direct and names[f] == field.variableName {
                         let canonical = moduleReceiverMethodIdentityImpl(types[f], "free")
                         if canonical != "" {
-                            owningFree = registry.findCanonical(canonical) < 0 or
+                            owningFree = genericAggregateRegistryImpl().findCanonical(canonical) < 0 or
                                 dropOpenReceiverCanonicalOwnsState(canonical)
                         } else {
                             // Open Array<T> still has the builtin array header
@@ -3527,11 +3510,10 @@ fun dropCanonicalUserDestructorState(typeName: String) r: String {
     let directIdentity = moduleReceiverMethodIdentityImpl(receiverType, "drop")
     if directIdentity == "" { return "" }
     let owner = directIdentity.substring(0, directIdentity.length() - 5)
-    let registry = genericAggregateRegistryImpl()
-    let method = registry.instanceMethodIndex(owner, "drop")
+    let method = genericAggregateRegistryImpl().instanceMethodIndex(owner, "drop")
     if method < 0 { return "" }
-    let canonical = registry.canonicalNames[method]
-    if registry.isLifecycleDestructor(canonical) { return canonical }
+    let canonical = genericAggregateRegistryImpl().canonicalNames[method]
+    if genericAggregateRegistryImpl().isLifecycleDestructor(canonical) { return canonical }
     return ""
 }
 fun dropHasCanonicalUserDestructorState(typeName: String) r: Bool {
@@ -4201,7 +4183,6 @@ fun dropStringInterpolationState(output: StringBuilder,
     partRegs: Array<String>, exprRegs: Array<String>,
     exprTypes: Array<String>) r: String {
 
-    let regBox = getFeatureRegBoxImpl()
     var resultReg = ""
     var i = 0
     while i < partRegs.length() {
@@ -4209,19 +4190,19 @@ fun dropStringInterpolationState(output: StringBuilder,
             resultReg = partRegs[i]
         } else {
             dropStringNoteFreshPieceState(output, resultReg)
-            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+            resultReg = emitSeenStringConcatImpl(output, getFeatureRegBoxImpl(), resultReg,
                 partRegs[i])
         }
         if i < exprRegs.length() {
             let exprStringReg = convertInterpolatedValueToStringImpl(output,
-                regBox, exprRegs[i], exprTypes[i])
+                getFeatureRegBoxImpl(), exprRegs[i], exprTypes[i])
             if exprStringReg != exprRegs[i] {
                 dropStringNoteFreshPieceState(output, exprStringReg)
             }
             if i > 0 or resultReg != partRegs[0] {
                 dropStringNoteFreshPieceState(output, resultReg)
             }
-            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+            resultReg = emitSeenStringConcatImpl(output, getFeatureRegBoxImpl(), resultReg,
                 exprStringReg)
         }
         i = i + 1
