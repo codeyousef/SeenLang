@@ -560,11 +560,26 @@ fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
 fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
     structNames: Array<String>) r: String {
     if g_moduleFunctionBindingsActive == 0 { return "" }
+    var receiverOwner = ""
     let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
-    if closed == "" { return "" }
-    let reference = parseTypeRef(closed, 0, 0, "")
-    if not reference.valid or reference.kind != "named" { return "" }
-    let declaration = g_moduleFunctionBindingRegistry.instanceMethodIndex(reference.base, method)
+    if closed != "" {
+        let reference = parseTypeRef(closed, 0, 0, "")
+        if not reference.valid or reference.kind != "named" { return "" }
+        receiverOwner = reference.base
+    } else if moduleRenamedImportTypeRowImpl(receiverType, structNames) != receiverType {
+        // A renamed import of a generic class (`Gadget<Int>`, or `Gadget`
+        // once erased) without a closed identity: its declaration still
+        // owns the method, whatever the arguments are.
+        var bare = receiverType
+        let opening = bare.indexOf("<", 0)
+        if opening > 0 { bare = bare.substring(0, opening) }
+        let identity = moduleReceiverMethodIdentityImpl(bare, method)
+        if identity.length() <= method.length() + 1 { return "" }
+        receiverOwner = identity.substring(0, identity.length() - method.length() - 1)
+    } else {
+        return ""
+    }
+    let declaration = g_moduleFunctionBindingRegistry.instanceMethodIndex(receiverOwner, method)
     if declaration < 0 { return "" }
     let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
     let suffix = "." + method
@@ -742,10 +757,15 @@ fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
 // Physical class row of a type imported under another name
 // (`import m.{Thing as Gadget}` then `Gadget{...}`), or `name` itself when it
 // is not such a renamed import. Unrenamed names keep their source spelling.
+// A generic spelling (`Gadget<Int>`, `Box<Gadget>`) maps each renamed name
+// in it and keeps its arguments, as a local generic class literal is spelled.
 fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
     r: String {
     if g_moduleFunctionBindingsActive == 0 { return name }
-    if name == "" or name.contains("::") or name.contains("<") { return name }
+    if name == "" or name.contains("::") { return name }
+    if name.contains("<") {
+        return moduleRenamedImportGenericRowImpl(name, structNames)
+    }
     let index = g_moduleFunctionBindingRegistry.lookupIndex(
         g_moduleFunctionOwner, name)
     if index < 0 { return name }
@@ -763,6 +783,34 @@ fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
         return name
     }
     return structNames[row]
+}
+
+// Each name segment of a generic spelling through the renamed-import row.
+// Separators (`<`, `>`, `,`, spaces, `?`, `*`, `(`, `)`) are copied as they
+// are; qualified names (`m::T`) and `generic:` parameters stay whole.
+fun moduleRenamedImportGenericRowImpl(name: String, structNames: Array<String>)
+    r: String {
+    let text = StringBuilder.new()
+    var start = 0
+    var i = 0
+    while i <= name.length() {
+        var separator = i == name.length()
+        if not separator {
+            let ch = name.byteAt(i)
+            separator = ch == 60 or ch == 62 or ch == 44 or ch == 32 or
+                ch == 63 or ch == 42 or ch == 40 or ch == 41
+        }
+        if separator {
+            if i > start {
+                let segment = name.substring(start, i)
+                text.append(moduleRenamedImportTypeRowImpl(segment, structNames))
+            }
+            if i < name.length() { text.append(name.substring(i, i + 1)) }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return text.toString()
 }
 
 // True when another recorded class has the same physical name as
