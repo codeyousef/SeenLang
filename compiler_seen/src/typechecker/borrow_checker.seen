@@ -1149,7 +1149,11 @@ fun bcTypeCopy(bc: BorrowCheck, typeName: String) r: Int {
 
         return 0
     }
-    let index = bc.registry.lookupIndex(bc.moduleName, base)
+    // A canonical identity (a field type read from another module) names
+    // its declaration directly.
+    var index = -1
+    if base.contains("::") { index = bc.registry.findCanonical(base) }
+    if index < 0 { index = bc.registry.lookupIndex(bc.moduleName, base) }
     if index < 0 { return -1 }
     let kind = bc.registry.kinds[index]
     if kind == "Enum" { return 1 }
@@ -1207,6 +1211,47 @@ fun bcShadowedTypeCore(bc: BorrowCheck, moduleName: String, core: String)
         core.length())
 }
 
+// A field's declared type is spelled in its declaring module. Read from
+// another module, a name the reader does not import (or imports as a
+// different declaration) must keep the declaring module's meaning, so such
+// names are rewritten to their canonical identity: `e.code.value` with
+// `code: AsciiString` resolves without the reader importing AsciiString.
+fun bcQualifyForeignFieldType(bc: BorrowCheck, ownerCanonical: String,
+    ownerModule: String, declared: String) r: String {
+    if ownerModule == bc.moduleName or declared == "" { return declared }
+    let reference = parseTypeRef(declared, 0, 0, "")
+    if not reference.valid { return declared }
+    let changed = Array<Int>()
+    bcQualifyForeignTypeRef(bc, ownerCanonical, ownerModule, reference,
+        changed, 0)
+    if changed.length() == 0 { return declared }
+    return reference.canonicalIdentity()
+}
+
+fun bcQualifyForeignTypeRef(bc: BorrowCheck, ownerCanonical: String,
+    ownerModule: String, reference: TypeRef, changed: Array<Int>,
+    depth: Int) r: Void {
+    if depth > 32 { return }
+    let base = reference.base
+    if reference.kind == "named" and base != "" and not base.contains("::") and
+        not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 and
+        not bc.registry.isGenericParameter(ownerCanonical, base) {
+
+        let ownerIndex = bc.registry.lookupIndex(ownerModule, base)
+        if ownerIndex >= 0 and
+            bc.registry.lookupIndex(bc.moduleName, base) != ownerIndex {
+            reference.identityBase = bc.registry.canonicalNames[ownerIndex]
+            changed.push(1)
+        }
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        bcQualifyForeignTypeRef(bc, ownerCanonical, ownerModule,
+            reference.arguments[i], changed, depth + 1)
+        i = i + 1
+    }
+}
+
 fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
     r: String {
 
@@ -1229,6 +1274,8 @@ fun bcFieldType(bc: BorrowCheck, ownerType: String, fieldName: String)
                     let ownerIndex = bc.registry.findCanonical(canonical)
                     if ownerIndex >= 0 {
                         declared = bcShadowedTypeCore(bc,
+                            bc.registry.modules[ownerIndex], declared)
+                        declared = bcQualifyForeignFieldType(bc, canonical,
                             bc.registry.modules[ownerIndex], declared)
                     }
                     // A field declared with a class type parameter has the
