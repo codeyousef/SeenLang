@@ -2155,12 +2155,26 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
             env.functionOwner, expression.callee)
         if bound >= 0 or bound == -2 { return bound }
     }
+    // On `T?` whose T is itself an Option (Option<T>'s own `value: T?` for
+    // T = Child?), a box member belongs to the outer nullable box, not to
+    // the inner Option's methods of the same name.
+    if receiverIdentity.endsWith("?") and localOuterBoxMember(expression.callee) {
+        let innerBase = localTypeBaseName(receiverIdentity.substring(0,
+            receiverIdentity.length() - 1))
+        if innerBase == "Option" or innerBase.endsWith("::Option") or
+            innerBase.endsWith(".Option") { return -1 }
+    }
     let base = localTypeBaseName(localMethodReceiverIdentity(env, receiverIdentity))
     if base == "" { return -1 }
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
         return localExtensionIndex(env, base, expression.callee)
     }
     return localFindMethodIndex(env, base, expression.callee)
+}
+
+fun localOuterBoxMember(name: String) r: Bool {
+    return name == "unwrap" or name == "expect" or name == "unwrapOr" or
+        name == "isSome" or name == "isNone" or name == "intoSome"
 }
 
 fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
