@@ -23,8 +23,8 @@ fun cImportParseClangAstDump(gen: CImportGenerator, astDump: String, result: CIm
         if line.contains("TypedefDecl") and not line.contains("invalid") {
             let importedTypedef = cImportParseTypedefDecl(gen, line)
             if importedTypedef.name != "" and not importedTypedef.name.startsWith("__") and not cImportHasImportedTypedefNamed(gen, importedTypedef.name) {
+                result.typedefs.push(cImportCopyTypedef(importedTypedef))
                 gen.outputTypedefs.push(importedTypedef)
-                result.typedefs.push(importedTypedef)
             }
         }
 
@@ -33,21 +33,51 @@ fun cImportParseClangAstDump(gen: CImportGenerator, astDump: String, result: CIm
             // Parse function declaration
             let fn = cImportParseFunctionDecl(gen, line, lines, i)
             if fn.name != "" and not fn.name.startsWith("__") and not cImportHasImportedFunctionNamed(gen, fn.name) {
+                result.functions.push(cImportCopyFunction(fn))
                 gen.outputFunctions.push(fn)
-                result.functions.push(fn)
             }
         }
 
         if line.contains("EnumConstantDecl") and not line.contains("invalid") {
             let constant = cImportParseEnumConstantDecl(gen, line, lines, i)
             if constant.name != "" and not cImportHasImportedConstantNamed(gen, constant.name) {
+                result.constants.push(cImportCopyConstant(constant))
                 gen.outputConstants.push(constant)
-                result.constants.push(constant)
             }
         }
 
         i = i + 1
     }
+}
+
+// The generator and the result each keep their own copy of an imported
+// declaration; nothing changes a declaration after it is recorded.
+fun cImportCopyTypedef(value: CImportedTypedef) r: CImportedTypedef {
+    return CImportedTypedef{ name: value.name, cType: value.cType,
+        seenType: value.seenType, category: value.category }
+}
+
+fun cImportCopyConstant(value: CImportedConstant) r: CImportedConstant {
+    return CImportedConstant{ name: value.name, value: value.value,
+        headerPath: value.headerPath }
+}
+
+fun cImportCopyFunction(value: CImportedFunction) r: CImportedFunction {
+    let paramNames = Array<String>()
+    let paramTypes = Array<String>()
+    var i = 0
+    while i < value.paramNames.length() {
+        paramNames.push(value.paramNames[i])
+        i = i + 1
+    }
+    i = 0
+    while i < value.paramTypes.length() {
+        paramTypes.push(value.paramTypes[i])
+        i = i + 1
+    }
+    return CImportedFunction{ name: value.name, returnType: value.returnType,
+        paramNames: paramNames, paramTypes: paramTypes,
+        isVariadic: value.isVariadic, headerPath: value.headerPath }
 }
 
 fun cImportParseFunctionDecl(gen: CImportGenerator, declLine: String, lines: Array<String>, startIdx: Int) r: CImportedFunction {
