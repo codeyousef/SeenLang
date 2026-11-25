@@ -937,7 +937,11 @@ class DisjointScan {
     var declared: Array<String>
     var unstable: Array<String>
     var ordinals: Array<Int>
-    var statements: Array<StatementNode>
+    // Per scanned statement: its position and, for `ref x = ...`, a copy
+    // of the initializer (an empty expression otherwise).
+    var lines: Array<Int>
+    var columns: Array<Int>
+    var refInitializers: Array<ParserExpressionNode>
     var regionFlags: Array<Int>
     var regionDepth: Int
 
@@ -946,11 +950,36 @@ class DisjointScan {
             declared: Array<String>(),
             unstable: Array<String>(),
             ordinals: Array<Int>(),
-            statements: Array<StatementNode>(),
+            lines: Array<Int>(),
+            columns: Array<Int>(),
+            refInitializers: Array<ParserExpressionNode>(),
             regionFlags: Array<Int>(),
             regionDepth: 0
         }
     }
+}
+
+// An independent copy of an expression tree (the scan and the checks keep
+// their own copies; the function's AST stays with its owner).
+fun disjointCopyExpression(expression: ParserExpressionNode) r: ParserExpressionNode {
+    let copy = ParserExpressionNode.new()
+    copy.kind = expression.kind
+    copy.operator = expression.operator
+    copy.literalValue = expression.literalValue
+    copy.literalType = expression.literalType
+    copy.variableName = expression.variableName
+    copy.callee = expression.callee
+    var i = 0
+    while i < expression.operands.length() {
+        copy.operands.push(disjointCopyExpression(expression.operands[i]))
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        copy.arguments.push(disjointCopyExpression(expression.arguments[i]))
+        i = i + 1
+    }
+    return copy
 }
 
 fun disjointNoteName(names: Array<String>, name: String) r: Void {
@@ -1019,7 +1048,13 @@ fun disjointScanBlock(scan: DisjointScan, block: BlockNode, ordinal: Array<Int>)
         disjointScanExpression(scan, statement.condition)
         disjointScanExpression(scan, statement.loopCondition)
         scan.ordinals.push(ordinal[0])
-        scan.statements.push(statement)
+        scan.lines.push(statement.line)
+        scan.columns.push(statement.column)
+        if kind == "Let" and statement.bindingKind == "ref" {
+            scan.refInitializers.push(disjointCopyExpression(statement.initializer))
+        } else {
+            scan.refInitializers.push(ParserExpressionNode.new())
+        }
         if scan.regionDepth > 0 { scan.regionFlags.push(1) } else { scan.regionFlags.push(0) }
         if kind == "Region" { scan.regionDepth = scan.regionDepth + 1 }
         disjointScanBlock(scan, statement.thenBranch, ordinal)
@@ -1049,10 +1084,9 @@ fun disjointBaseRoot(text: String) r: String {
 // True when a statement is `ref x = base[index]` with a simple, stable base
 // and index outside a region.
 fun disjointBindingCandidate(scan: DisjointScan, at: Int) r: Bool {
-    let statement = scan.statements[at]
-    if statement.kind != "Let" or statement.bindingKind != "ref" { return false }
+    // Only `ref x = ...` statements have a non-empty initializer copy.
     if scan.regionFlags[at] != 0 { return false }
-    let initializer = statement.initializer
+    let initializer = scan.refInitializers[at]
     if initializer.kind != "IndexAccess" or initializer.operands.length() < 2 {
         return false
     }
@@ -1085,24 +1119,25 @@ fun disjointBindingChecks(function: FunctionNode)
     disjointScanBlock(scan, function.body, ordinal)
     let live = computeFunctionLiveness(function)
     var second = 0
-    while second < scan.statements.length() {
+    while second < scan.lines.length() {
         if disjointBindingCandidate(scan, second) {
-            let statement = scan.statements[second]
             let secondOrdinal = scan.ordinals[second]
-            if live.lineAt(secondOrdinal) != statement.line { return checks }
+            if live.lineAt(secondOrdinal) != scan.lines[second] { return checks }
             var first = 0
             while first < second {
                 if disjointBindingCandidate(scan, first) {
-                    let earlier = scan.statements[first]
                     let id = live.declaredAt(scan.ordinals[first])
                     if id >= 0 and live.isLiveAfterHead(secondOrdinal, id) and
-                        disjointnessCheckNeeded(earlier.initializer,
-                            statement.initializer) == 2 {
+                        disjointnessCheckNeeded(scan.refInitializers[first],
+                            scan.refInitializers[second]) == 2 {
 
-                        checks.push(DisjointBindingCheck.new(statement.line,
-                            statement.column, earlier.line, earlier.column,
-                            earlier.initializer.operands[1],
-                            statement.initializer.operands[1]))
+                        checks.push(DisjointBindingCheck.new(scan.lines[second],
+                            scan.columns[second], scan.lines[first],
+                            scan.columns[first],
+                            disjointCopyExpression(
+                                scan.refInitializers[first].operands[1]),
+                            disjointCopyExpression(
+                                scan.refInitializers[second].operands[1])))
                     }
                 }
                 first = first + 1
@@ -1614,18 +1649,22 @@ fun conventionTableText() r: String {
     let text = StringBuilder.new()
     var i = 0
     while i < g_conventionKeys.length() {
-        text.append(g_conventionKeys[i])
+        var key = g_conventionKeys[i]
+        var word = g_conventionWords[i]
+        var reason = g_conventionReasons[i]
+        text.append(key)
         text.append("\t")
-        text.append(g_conventionWords[i])
+        text.append(word)
         text.append("\t")
-        text.append(g_conventionReasons[i])
+        text.append(reason)
         text.append("\n")
         i = i + 1
     }
     i = 0
     while i < g_conventionLinkable.length() {
+        var linkable = g_conventionLinkable[i]
         text.append("L\t")
-        text.append(g_conventionLinkable[i])
+        text.append(linkable)
         text.append("\n")
         i = i + 1
     }
@@ -1813,9 +1852,11 @@ fun ownershipValueNeedsCount(registry: SemanticDeclarationRegistry,
         not registry.hasDecorator(canonical, "data") { return false }
     var field = 0
     while field < registry.lifecycleFieldOwners.length() {
-        if registry.lifecycleFieldOwners[field] == canonical and
-            ownershipValueNeedsCount(registry, canonical,
-                registry.lifecycleFieldTypeNames[field], depth + 1) { return true }
+        if registry.lifecycleFieldOwners[field] == canonical {
+            var fieldType = registry.lifecycleFieldTypeNames[field]
+            if ownershipValueNeedsCount(registry, canonical, fieldType,
+                depth + 1) { return true }
+        }
         field = field + 1
     }
     return false

@@ -165,11 +165,11 @@ fun run_frontend(source: String, fileLabel: String, language: String = "en") r: 
     if result.hasErrors() { return result }
 
     let parser: RealParser = newRealParserCompat(tokens)
-    let ast = parser.parse()
-    result.program = ast
+    var ast = parser.parse()
 
     addFacadeDiagnostics(result, fileLabel, ast)
     if result.hasErrors() {
+        result.program = ast
         return result
     }
     frontendNormalizeNamedArguments(ast)
@@ -180,18 +180,19 @@ fun run_frontend(source: String, fileLabel: String, language: String = "en") r: 
 
     if typeResult.errors.length() > 0 {
         let typeErrors = typeResult.errors
-        let i: Int = 0
+        var i: Int = 0
         while i < typeErrors.length() {
             let error = typeErrors[i]
             result.addDiagnostic(diagnostic_from_type_error(error, fileLabel))
             i = i + 1
         }
+        result.program = ast
         return result
     }
 
     if typeResult.warnings.length() > 0 {
         let typeWarnings = typeResult.warnings
-        let j: Int = 0
+        var j: Int = 0
         while j < typeWarnings.length() {
             let warning = typeWarnings[j]
             result.addDiagnostic(
@@ -228,18 +229,21 @@ fun run_frontend(source: String, fileLabel: String, language: String = "en") r: 
             ))
             mi = mi + 1
         }
+        result.program = ast
         return result
     }
 
     // Use macro-transformed program
-    result.program = macroResult.program
+    var program = macroResult.program
 
-    if programUsesCapabilityAnnotations(result.program) {
-        addCapabilityDiagnostics(result, fileLabel, result.program)
+    if programUsesCapabilityAnnotations(program) {
+        addCapabilityDiagnostics(result, fileLabel, program)
         if result.hasErrors() {
+            result.program = program
             return result
         }
     }
+    result.program = program
 
     // Send/Share closure is validated once, after every module declaration is
     // registered, by typechecker.lexical_semantic. A per-file token scan here
@@ -261,9 +265,9 @@ fun run_frontend_declarations(source: String, fileLabel: String, language: Strin
     if result.hasErrors() { return result }
 
     let parser: RealParser = newRealParserCompat(tokens)
-    result.program = parser.parseDeclarationsOnly()
-    frontendAddUnsupportedPayloadEnumDiagnostics(result, fileLabel,
-        result.program)
+    var program = parser.parseDeclarationsOnly()
+    frontendAddUnsupportedPayloadEnumDiagnostics(result, fileLabel, program)
+    result.program = program
     if result.hasErrors() {
         return result
     }
@@ -401,20 +405,54 @@ fun facadeMakeDefaultExpression(param: ParamNode) r: ParserExpressionNode {
     return expr
 }
 
+// The callable tables hold copies of each function's name, parameters and
+// decorators, never the function nodes themselves: named-argument
+// normalization rewrites call expressions inside those functions' bodies.
+fun frontendCallableCopy(func: FunctionNode) r: FunctionNode {
+    let copy = frontendEmptyFunctionNode()
+    copy.name = func.name
+    var pi = 0
+    while pi < func.params.length() {
+        let param = func.params[pi]
+        copy.params.push(ParamNode{ name: param.name,
+            paramType: TypeNode{ typeName: param.paramType.typeName,
+                isNullable: param.paramType.isNullable },
+            isMutable: param.isMutable,
+            line: param.line, column: param.column })
+        pi = pi + 1
+    }
+    var di = 0
+    while di < func.decorators.length() {
+        let decorator = func.decorators[di]
+        let annotation = AnnotationNode.new(decorator.name)
+        var ai = 0
+        while ai < decorator.arguments.length() {
+            annotation.addArgument(decorator.arguments[ai])
+            ai = ai + 1
+        }
+        copy.decorators.push(annotation)
+        di = di + 1
+    }
+    return copy
+}
+
+// Index 0 holds an empty function: a lookup that finds no callable returns
+// it, exactly like the empty node returned before.
 fun facadeCollectCallableFunctions(program: ProgramNode,
     functions: Array<FunctionNode>) r: Void {
 
+    functions.push(frontendEmptyFunctionNode())
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
-            functions.push(item.function)
+            functions.push(frontendCallableCopy(item.function))
         }
         if item.itemType == "Class" {
             let cls = item.classNode
             var mi = 0
             while mi < cls.methods.length() {
-                functions.push(cls.methods[mi])
+                functions.push(frontendCallableCopy(cls.methods[mi]))
                 mi = mi + 1
             }
         }
@@ -426,13 +464,13 @@ fun facadeFindCallable(functions: Array<FunctionNode>,
     functionName: String) r: FunctionNode {
 
     var i = functions.length() - 1
-    while i >= 0 {
+    while i >= 1 {
         if functions[i].name == functionName {
             return functions[i]
         }
         i = i - 1
     }
-    return frontendEmptyFunctionNode()
+    return functions[0]
 }
 
 fun facadeFindParamIndex(func: FunctionNode, paramName: String) r: Int {
@@ -590,9 +628,11 @@ fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
         return
     }
 
-    let positionalArgs = Array<ParserExpressionNode>()
+    // Argument indexes stand in for the argument nodes until the new order
+    // is known; the nodes move only when the call is rewritten.
+    let positionalArgs = Array<Int>()
     let namedNames = Array<String>()
-    let namedArgs = Array<ParserExpressionNode>()
+    let namedArgs = Array<Int>()
     let namedParamIndexes = Array<Int>()
     var invalid = false
     var sawNamed = false
@@ -603,7 +643,7 @@ fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
             if sawNamed {
                 invalid = true
             } else {
-                positionalArgs.push(expr.arguments[ai])
+                positionalArgs.push(ai)
             }
         } else {
             sawNamed = true
@@ -613,7 +653,7 @@ fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
                 invalid = true
             } else {
                 namedNames.push(argName)
-                namedArgs.push(expr.arguments[ai])
+                namedArgs.push(ai)
                 namedParamIndexes.push(paramIdx)
             }
         }
@@ -632,11 +672,13 @@ fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
         ni = ni + 1
     }
 
-    let nextArgs = Array<ParserExpressionNode>()
+    // -1 marks a default argument, built from the parameter at that slot.
+    let order = Array<Int>()
+    let defaultParams = Array<Int>()
     var pi = 0
     while pi < func.params.length() {
         if pi < positionalArgs.length() {
-            nextArgs.push(positionalArgs[pi])
+            order.push(positionalArgs[pi])
         } else {
             var foundNamed = -1
             ni = 0
@@ -647,17 +689,41 @@ fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
                 ni = ni + 1
             }
             if foundNamed >= 0 {
-                nextArgs.push(namedArgs[foundNamed])
+                order.push(namedArgs[foundNamed])
             } else if pi <= highestProvided {
                 let param = func.params[pi]
                 if facadeParamHasDefault(param) {
-                    nextArgs.push(facadeMakeDefaultExpression(param))
+                    order.push(-1)
+                    defaultParams.push(pi)
                 } else {
                     return
                 }
             }
         }
         pi = pi + 1
+    }
+
+    // Take every argument out of the call (popping reverses them), then
+    // move each selected one into place, leaving an empty node behind.
+    let taken = Array<ParserExpressionNode>()
+    while expr.arguments.length() > 0 {
+        taken.push(expr.arguments.pop())
+    }
+    let nextArgs = Array<ParserExpressionNode>()
+    var oi = 0
+    var di = 0
+    while oi < order.length() {
+        let source = order[oi]
+        if source < 0 {
+            nextArgs.push(facadeMakeDefaultExpression(func.params[defaultParams[di]]))
+            di = di + 1
+        } else {
+            let slot = taken.length() - 1 - source
+            taken.push(ParserExpressionNode.new())
+            taken.swap(slot, taken.length() - 1)
+            nextArgs.push(taken.pop())
+        }
+        oi = oi + 1
     }
 
     expr.arguments = nextArgs
@@ -745,8 +811,8 @@ fun facadeNormalizeExpression(expr: ParserExpressionNode,
     }
 
     if expr.kind == "Call" or expr.kind == "MethodCall" {
-        facadeNormalizeNamedCall(expr, facadeFindCallable(functions,
-            expr.callee))
+        let callee = facadeFindCallable(functions, expr.callee)
+        facadeNormalizeNamedCall(expr, callee)
     }
 }
 
@@ -1279,13 +1345,17 @@ fun frontendFunctionHasCapabilityToken(func: FunctionNode, token: String) r: Boo
     return false
 }
 
+// Index 0 holds an empty function under a name no lookup matches, so a
+// failed lookup returns an empty function as before.
 fun frontendCollectCapabilityFunctions(program: ProgramNode, functions: Array<FunctionNode>, functionNames: Array<String>) r: Void {
+    functions.push(frontendEmptyFunctionNode())
+    functionNames.push("")
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
             let func = item.function
-            functions.push(func)
+            functions.push(frontendCallableCopy(func))
             functionNames.push(func.name)
         }
         if item.itemType == "Class" {
@@ -1293,7 +1363,7 @@ fun frontendCollectCapabilityFunctions(program: ProgramNode, functions: Array<Fu
             var mi = 0
             while mi < cls.methods.length() {
                 let method = cls.methods[mi]
-                functions.push(method)
+                functions.push(frontendCallableCopy(method))
                 functionNames.push(cls.name + "." + method.name)
                 mi = mi + 1
             }
@@ -1303,14 +1373,14 @@ fun frontendCollectCapabilityFunctions(program: ProgramNode, functions: Array<Fu
 }
 
 fun frontendFindCapabilityFunction(functions: Array<FunctionNode>, functionNames: Array<String>, name: String) r: FunctionNode {
-    var i = 0
+    var i = 1
     while i < functionNames.length() {
         if functionNames[i] == name {
             return functions[i]
         }
         i = i + 1
     }
-    return frontendEmptyFunctionNode()
+    return functions[0]
 }
 
 fun frontendGetFunctionCapabilities(func: FunctionNode) r: Array<String> {
@@ -1575,18 +1645,19 @@ fun addCapabilityDiagnostics(result: FrontendResult, fileLabel: String, program:
     }
 }
 
-fun frontendFindProgramClass(program: ProgramNode, className: String) r: ClassNode {
+// Index of the class item named className, or -1.
+fun frontendFindProgramClass(program: ProgramNode, className: String) r: Int {
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Class" {
             if item.classNode.name == className {
-                return item.classNode
+                return i
             }
         }
         i = i + 1
     }
-    return frontendEmptyClassNode()
+    return -1
 }
 
 fun frontendIsIdentifierStartChar(ch: String) r: Bool {
@@ -1619,9 +1690,10 @@ fun findUndecoratedReferencedClass(program: ProgramNode, ownerClassName: String,
 
             let token = typeName.substring(start, pos)
             if token != ownerClassName {
-                let referenced = frontendFindProgramClass(program, token)
-                if referenced.name != "" {
-                    if not referenced.hasDecorator(requiredDecorator) and not referenced.hasDecorator("type_alias") {
+                let referencedIndex = frontendFindProgramClass(program, token)
+                if referencedIndex >= 0 {
+                    let referenced = program.items[referencedIndex].classNode
+                    if referenced.name != "" and not referenced.hasDecorator(requiredDecorator) and not referenced.hasDecorator("type_alias") {
                         return token
                     }
                 }

@@ -24,8 +24,8 @@ fun gpuEmitCommand(parsed: CliArguments, defaultManifest: String) r: Int {
         println("Error: [E_GPU_CLI] emission requires one .seen source, a .spv, .ptx, .ll or .metal output and an optional .json reflection output"); return 1
     }
     let loaded = gpuLoadOptions(parsed, defaultManifest)
-    if loaded.isErr() { let error = loaded.unwrapErr(); loaded.releaseContainer(); gpuPrintError(error); error.free(); return 1 }
-    let options = loaded.unwrap(); loaded.releaseContainer(); let policy = gpuApplyCliOptions(options, parsed)
+    if loaded.isErr() { let error = loaded.intoErr(); gpuPrintError(error); error.free(); return 1 }
+    let options = loaded.intoOk(); let policy = gpuApplyCliOptions(options, parsed)
     if policy.code != "" { gpuPrintError(policy); policy.free(); options.release(); return 1 }; policy.free()
     if (options.backend == "spirv" and not outputPath.endsWith(".spv")) or
         (options.backend == "cuda" and not outputPath.endsWith(".ptx")) or (options.backend == "hip" and not outputPath.endsWith(".ll")) or
@@ -33,18 +33,18 @@ fun gpuEmitCommand(parsed: CliArguments, defaultManifest: String) r: Int {
         options.release(); println("Error: [E_GPU_CLI] output extension does not match the selected backend"); return 1
     }
     let read = gpuReadBoundedText(parsed.positionals[0], 1048576)
-    if read.isErr() { let error = read.unwrapErr(); read.releaseContainer(); gpuPrintError(error); error.free(); options.release(); return 1 }
-    let text = read.unwrap(); read.releaseContainer(); let identity = parsed.valueOr("--module-id", "module")
+    if read.isErr() { let error = read.intoErr(); gpuPrintError(error); error.free(); options.release(); return 1 }
+    let text = read.intoOk(); let identity = parsed.valueOr("--module-id", "module")
     let lowered = lowerGpuSource(text, identity); releaseJsonText(text)
-    if lowered.isErr() { let error = lowered.unwrapErr(); lowered.releaseContainer(); gpuPrintValidation(error); error.release(); options.release(); return 1 }
-    let module = lowered.unwrap(); lowered.releaseContainer(); let built = buildGpuArtifact(module, options); module.release(); options.release()
+    if lowered.isErr() { let error = lowered.intoErr(); gpuPrintValidation(error); error.release(); options.release(); return 1 }
+    let module = lowered.intoOk(); let built = buildGpuArtifact(module, options); module.release(); options.release()
     if built.isErr() {
-        let error = built.unwrapErr(); built.releaseContainer(); gpuPrintValidation(error); error.release(); return 1
+        let error = built.intoErr(); gpuPrintValidation(error); error.release(); return 1
     }
-    let artifact = built.unwrap(); built.releaseContainer(); let wantsInfo = parsed.hasOption("--artifact-info"); var manifest = ""
+    let artifact = built.intoOk(); let wantsInfo = parsed.hasOption("--artifact-info"); var manifest = ""
     if wantsInfo {
         let info = gpuArtifactManifest(artifact)
-        if info.isErr() { let error = info.unwrapErr(); info.releaseContainer(); gpuPrintError(error); error.free(); artifact.release(); return 1 }
+        if info.isErr() { let error = info.intoErr(); gpuPrintError(error); error.free(); artifact.release(); return 1 }
         manifest = info.unwrap(); info.releaseContainer()
     }
     if not writeTextAtomically(outputPath, artifact.binary) { if wantsInfo { releaseJsonText(manifest) }; artifact.release(); println("Error: [E_GPU_OUTPUT] GPU artifact atomic write failed"); return 1 }

@@ -21,6 +21,7 @@ fun compilerMemoryTraceDetail() r: String {
     return "mem_used=" + used.toString() + " mem_peak=" + peak.toString()
 }
 
+@unsafe_body
 fun allocationOwnerFree(address: UInt64, bytes: Int64, kind: Int) r: Void {
     if kind < 0 { seen_aligned_buffer_free(address as *Void, bytes, (-kind) as Int64) }
     else if kind == 1 { seen_pool_free(address as *Void, bytes) }
@@ -90,6 +91,7 @@ class FrontendAllocationOwner {
         if tombstone >= 0 { this.insertAt(tombstone, address, bytes, kind); return }
         abort("E_GPU_FRONTEND_LIMIT: temporary frontend allocation count exceeded")
     }
+    @unsafe_body
     fun attach() r: Void {
         if this.attached or seen_allocation_observer_install(this as *Void, frontendAllocationEvent as UInt64) != (1 as Int64) {
             abort("E_GPU_FRONTEND_OWNER: frontend allocation owner is already active")
@@ -99,6 +101,7 @@ class FrontendAllocationOwner {
     fun pause() r: Void { this.recording = false }
     /// Detached records are read-only borrows until release. Their storage must
     /// not be individually freed or reallocated while notifications are absent.
+    @unsafe_body
     fun detach() r: Void {
         this.recording = false
         if this.attached {
@@ -117,6 +120,7 @@ class FrontendAllocationOwner {
     }
 }
 
+@unsafe_body
 fun frontendAllocationEvent(context: *Void, event: Int64, previous: UInt64,
     current: UInt64, bytes: Int64, kind: Int64) r: Int64 {
     let owner = context as FrontendAllocationOwner

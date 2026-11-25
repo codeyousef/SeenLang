@@ -13,6 +13,7 @@ import codegen.gpu_manifest.{parseGpuManifest}
 import codegen.gpu_reflection.{reflectGpuModule}
 import json.builder.{releaseJsonText}
 
+@unsafe_body
 fun gpuReadBoundedText(path: String, limit: Int) r: Result<String, GpuIrDiagnostic> {
     if limit < 1 or limit > 1048576 { return Err<String, GpuIrDiagnostic>(gpuIrDiagnostic("E_GPU_INPUT_LIMIT", "invalid GPU input byte ceiling")) }
     let fd = __OpenFile(path, "rb")
@@ -50,7 +51,7 @@ fun parseOwnedGpuArtifactCli(argv: Array<String>, binary: Bool) r: OwnedGpuCli {
     let result = parseGpuArtifactCli(argv, binary); allocations.detach()
     return OwnedGpuCli{result: result, allocations: allocations}
 }
-fun gpuApplyCliOptions(borrow options: GpuOptions, parsed: CliArguments) r: GpuIrDiagnostic {
+fun gpuApplyCliOptions(options: GpuOptions, parsed: CliArguments) r: GpuIrDiagnostic {
     let flags = ["--gpu-backend", "--gpu-target", "--gpu-fallback"]; let keys = ["backend", "target", "fallback"]; var i = 0
     while i < flags.length() {
         if parsed.hasOption(flags[i]) {
@@ -79,20 +80,20 @@ fun gpuPrintValidation(validation: GpuIrValidation) r: Void {
 }
 fun gpuReflectSource(source: String, identity: String, borrow options: GpuOptions) r: Result<String, GpuIrValidation> {
     let lowered = lowerGpuSource(source, identity)
-    if lowered.isErr() { let error = lowered.unwrapErr(); lowered.releaseContainer(); return Err<String, GpuIrValidation>(error) }
-    let module = lowered.unwrap(); lowered.releaseContainer(); let result = reflectGpuModule(module, options); module.release(); return result
+    if lowered.isErr() { let error = lowered.intoErr(); return Err<String, GpuIrValidation>(error) }
+    let module = lowered.intoOk(); let result = reflectGpuModule(module, options); module.release(); return result
 }
 fun gpuLoadOptions(parsed: CliArguments, defaultManifest: String) r: Result<GpuOptions, GpuIrDiagnostic> {
     let path = parsed.valueOr("--gpu-manifest", defaultManifest)
     if path == "" { return Ok<GpuOptions, GpuIrDiagnostic>(GpuOptions.create()) }
     let loaded = gpuReadBoundedText(path, 65536)
-    if loaded.isErr() { let error = loaded.unwrapErr(); loaded.releaseContainer(); return Err<GpuOptions, GpuIrDiagnostic>(error) }
-    let text = loaded.unwrap(); loaded.releaseContainer(); let result = parseGpuManifest(text); releaseJsonText(text); return result
+    if loaded.isErr() { let error = loaded.intoErr(); return Err<GpuOptions, GpuIrDiagnostic>(error) }
+    let text = loaded.intoOk(); let result = parseGpuManifest(text); releaseJsonText(text); return result
 }
 fun gpuValidateCompileOptions(parsed: CliArguments, defaultManifest: String) r: Int {
     let loaded = gpuLoadOptions(parsed, defaultManifest)
-    if loaded.isErr() { let error = loaded.unwrapErr(); gpuPrintError(error); error.free(); loaded.releaseContainer(); return 1 }
-    let options = loaded.unwrap(); loaded.releaseContainer(); let policy = gpuApplyCliOptions(options, parsed)
+    if loaded.isErr() { let error = loaded.intoErr(); gpuPrintError(error); error.free(); return 1 }
+    let options = loaded.intoOk(); let policy = gpuApplyCliOptions(options, parsed)
     if policy.code != "" { gpuPrintError(policy); policy.free(); options.release(); return 1 }; policy.free()
     if options.backend != "none" {
         options.release(); println("Error: [E_GPU_BACKEND_UNAVAILABLE] selected typed GPU backend is not implemented in this binary; no fallback artifact was emitted"); return 1
@@ -112,15 +113,15 @@ fun gpuReflectCommand(parsed: CliArguments, defaultManifest: String) r: Int {
         println("Error: [E_GPU_CLI] reflection requires one .seen source and an explicit .json output"); return 1
     }
     let loaded = gpuLoadOptions(parsed, defaultManifest)
-    if loaded.isErr() { let error = loaded.unwrapErr(); gpuPrintError(error); error.free(); loaded.releaseContainer(); return 1 }
-    let options = loaded.unwrap(); loaded.releaseContainer(); let policy = gpuApplyCliOptions(options, parsed)
+    if loaded.isErr() { let error = loaded.intoErr(); gpuPrintError(error); error.free(); return 1 }
+    let options = loaded.intoOk(); let policy = gpuApplyCliOptions(options, parsed)
     if policy.code != "" { gpuPrintError(policy); policy.free(); options.release(); return 1 }; policy.free()
     let source = gpuReadBoundedText(parsed.positionals[0], 1048576)
-    if source.isErr() { let error = source.unwrapErr(); gpuPrintError(error); error.free(); source.releaseContainer(); options.release(); return 1 }
-    let text = source.unwrap(); source.releaseContainer()
+    if source.isErr() { let error = source.intoErr(); gpuPrintError(error); error.free(); options.release(); return 1 }
+    let text = source.intoOk()
     let reflection = gpuReflectSource(text, parsed.valueOr("--module-id", "module"), options); releaseJsonText(text); options.release()
-    if reflection.isErr() { let error = reflection.unwrapErr(); gpuPrintValidation(error); error.release(); reflection.releaseContainer(); return 1 }
-    let output = reflection.unwrap(); reflection.releaseContainer(); let written = writeTextAtomically(parsed.valueOr("--output", ""), output); releaseJsonText(output)
+    if reflection.isErr() { let error = reflection.intoErr(); gpuPrintValidation(error); error.release(); return 1 }
+    let output = reflection.intoOk(); let written = writeTextAtomically(parsed.valueOr("--output", ""), output); releaseJsonText(output)
     if not written { println("Error: [E_GPU_OUTPUT] GPU reflection atomic write failed"); return 1 }
     println("[OK] GPU reflection written (software IR; device execution unverified)"); return 0
 }
