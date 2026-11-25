@@ -12,7 +12,6 @@ fun spirvMinimumMaximum(function: GpuSpirvFunction, operation: Int, typeCode: In
     return spirvSelectValue(function, typeCode, condition, right, left)
 }
 fun spirvIntrinsic(function: GpuSpirvFunction, operation: Int, typeCode: Int, arguments: Array<Int>) r: Int {
-    let context = function.context
     if operation == 1 or operation == 2 { return spirvMinimumMaximum(function, operation, typeCode, arguments[0], arguments[1]) }
     if operation == 3 {
         let lower = spirvBinaryValue(function, spirvBinaryOpcode(13, typeCode), spirvPredicateType(typeCode), arguments[0], arguments[1])
@@ -25,15 +24,17 @@ fun spirvIntrinsic(function: GpuSpirvFunction, operation: Int, typeCode: Int, ar
         if gpuTypeScalar(typeCode) == 4 {
             let bitsType = 3 + (gpuTypeLanes(typeCode) - 1) * 16
             let bits = spirvUnaryValue(function, 124, bitsType, arguments[0])
-            let magnitude = spirvBinaryValue(function, 199, bitsType, bits, context.splat(bitsType, 2147483647))
+            let mask = function.context.splat(bitsType, 2147483647)
+            let magnitude = spirvBinaryValue(function, 199, bitsType, bits, mask)
             return spirvUnaryValue(function, 124, typeCode, magnitude)
         }
-        let negative = spirvBinaryValue(function, 177, spirvPredicateType(typeCode), arguments[0], context.zero(typeCode))
+        let zero = function.context.zero(typeCode)
+        let negative = spirvBinaryValue(function, 177, spirvPredicateType(typeCode), arguments[0], zero)
         let opposite = spirvUnaryValue(function, 126, typeCode, arguments[0])
         return spirvSelectValue(function, typeCode, negative, opposite, arguments[0])
     }
     if operation == 5 {
         return spirvGlslValue(function, 31, typeCode, [arguments[0]])
     }
-    context.error("E_GPU_SPIRV_UNSUPPORTED", "SPIR-V intrinsic identity is unsupported"); return 0
+    function.context.error("E_GPU_SPIRV_UNSUPPORTED", "SPIR-V intrinsic identity is unsupported"); return 0
 }
