@@ -366,17 +366,22 @@ fun genericAggregateFunctionUseAtImpl(index: Int) r: GenericAggregateFunctionUse
     return g_genericAggregateFunctionUses[index]
 }
 
-fun missingGenericAggregateReparseImpl(file: String, language: String,
-    results: Array<FrontendResult>) r: Void {
+fun missingGenericAggregateReparseImpl(file: String, language: String) r: Void {
     rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] source body parser is not configured: " + file)
 }
 
 // The frozen builder cannot recover a class result from an indirect call.
-// A typed owner bucket gives this boundary a Void ABI and one explicit owner.
-var g_genericAggregateReparse: (String, String, Array<FrontendResult>) -> Void = missingGenericAggregateReparseImpl
+// The parser callback hands its result to this module's owner bucket, which
+// keeps the boundary a Void ABI with plain borrowed String parameters.
+var g_genericAggregateReparse: (String, String) -> Void = missingGenericAggregateReparseImpl
+var g_genericAggregateReparseResults: Array<FrontendResult> = Array<FrontendResult>()
+
+fun storeGenericAggregateReparseResultImpl(move frontend: FrontendResult) r: Void {
+    g_genericAggregateReparseResults.push(frontend)
+}
 var g_genericAggregateLanguage: String = "en"
 
-fun configureGenericAggregateReparseImpl(own parser: (String, String, Array<FrontendResult>) -> Void,
+fun configureGenericAggregateReparseImpl(own parser: (String, String) -> Void,
     language: String) r: Void {
     g_genericAggregateReparse = parser
     g_genericAggregateLanguage = language
@@ -385,12 +390,12 @@ fun configureGenericAggregateReparseImpl(own parser: (String, String, Array<Fron
 // Reparse only a demanded body, through the driver's exact language and
 // alias-normalizing parser. This detached owner stays live through the proof.
 fun loadGenericAggregateFunctionBodyImpl(file: String, name: String, owner: String) r: ItemNode {
-    let results = Array<FrontendResult>()
-    g_genericAggregateReparse(file, g_genericAggregateLanguage, results)
-    if results.length() != 1 {
+    let before = g_genericAggregateReparseResults.length()
+    g_genericAggregateReparse(file, g_genericAggregateLanguage)
+    if g_genericAggregateReparseResults.length() != before + 1 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] source parser must produce exactly one owner: " + file)
     }
-    let frontend = results.pop()
+    let frontend = g_genericAggregateReparseResults.pop()
     if not frontend.success {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] cannot reparse demanded source body: " + file)
     }
