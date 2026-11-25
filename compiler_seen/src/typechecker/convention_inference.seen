@@ -1666,10 +1666,18 @@ fun cwNoteReturnedPlace(w: ConventionWalk, place: String,
         w.returnsProjection = 0
         return
     }
-    let slotText = w.slotIndices[w.dSlots[entry]].toString()
-    if not ("," + w.returnRoots + ",").contains("," + slotText + ",") {
-        if w.returnRoots != "" { w.returnRoots = w.returnRoots + "," }
-        w.returnRoots = w.returnRoots + slotText
+    // Every entry of the binding: the primary slot and any co-root (the
+    // fallback of a native getOrDefault bound with `let`).
+    var rootEntry = 0
+    while rootEntry < w.dTokens.length() {
+        if rootEntry == entry or w.dTokens[rootEntry] == w.dTokens[entry] {
+            let slotText = w.slotIndices[w.dSlots[rootEntry]].toString()
+            if not ("," + w.returnRoots + ",").contains("," + slotText + ",") {
+                if w.returnRoots != "" { w.returnRoots = w.returnRoots + "," }
+                w.returnRoots = w.returnRoots + slotText
+            }
+        }
+        rootEntry = rootEntry + 1
     }
     if w.returnReason == "" {
         w.returnReason = reason
@@ -1815,6 +1823,7 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     }
     let shape = initializerShape(initializer)
     var slot = -1
+    var fallbackSlot = -1
     var whole = 0
     if shape == 2 or shape == 3 {
         let wholeBox = Array<Int>()
@@ -1836,13 +1845,30 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
         if initializer.kind == "MethodCall" and
             builtinMethodReturnsBorrow(initializer.callee) {
             let callee = bcResolveCall(w.bc, initializer)
+            let nativeQuery = nativeMapMethodContract(callee.canonical)
+            // A temporary fallback has no root to derive from: such a
+            // binding stays untracked, as before.
+            let placeFallback = nativeQuery == "getOrDefault" and
+                initializer.arguments.length() == 2 and
+                bcExpressionIsPlaceKind(initializer.arguments[1])
             if callee.result == "borrow" and (callee.known != 1 or
-                nativeMapMethodContract(callee.canonical) == "getUnchecked") {
+                nativeQuery == "getUnchecked" or placeFallback) {
                 let wholeBox = Array<Int>()
                 wholeBox.push(0)
                 let receiverPlace = bcReceiverPlace(w.bc, initializer)
                 slot = cwPlaceSlot(w, receiverPlace, wholeBox)
                 whole = 0
+                // The native fallback query's payload is the receiver's
+                // element or the fallback argument: the binding derives
+                // from both, as the returned call itself does.
+                if placeFallback {
+                    let fallbackBox = [0]
+                    fallbackSlot = cwPlaceSlot(w,
+                        bcPlace(w.bc, initializer.arguments[1]), fallbackBox)
+                    // A fallback that is no input (a local) cannot be
+                    // returned as a borrow: leave the binding untracked.
+                    if fallbackSlot < 0 { slot = -1 }
+                }
             }
         }
     }
@@ -1878,6 +1904,13 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
         cwNoteReceiverBinding(w, token, initializerPlace)
     }
     if slot >= 0 and (headerView or bcTypeCopy(w.bc, typeName) != 1) {
+        if fallbackSlot >= 0 and fallbackSlot != slot {
+            // A co-root entry before the primary one (cwDerivedEntry finds
+            // the primary; cwNoteReturnedPlace adds every co-root).
+            w.dTokens.push(token)
+            w.dSlots.push(fallbackSlot)
+            w.dWhole.push(0)
+        }
         w.dTokens.push(token)
         w.dSlots.push(slot)
         w.dWhole.push(whole)
