@@ -3140,7 +3140,15 @@ fun bcApplyOptionReceiverRule(bc: BorrowCheck,
             ownedField = bcPropagatesOwnedPlace(bc, receiverExpression, 0, true)
         }
     }
-    if (ownerLocal or ownedField) and not payloadIsCopy {
+    // An owned temporary (`source().intoErr()`) is dropped at the end of
+    // the statement unless the extraction consumes it, so it is consumed
+    // exactly as an owner local is and the payload is a fresh owner.
+    var ownedTemporary = false
+    if receiverExpression.kind == "Call" or receiverExpression.kind == "MethodCall" {
+        let source = bcResolveCall(bc, receiverExpression)
+        ownedTemporary = source.result != "borrow" and source.result != "ref"
+    }
+    if (ownerLocal or ownedField or ownedTemporary) and not payloadIsCopy {
         callee.receiver = "own"
         callee.result = ""
         return
