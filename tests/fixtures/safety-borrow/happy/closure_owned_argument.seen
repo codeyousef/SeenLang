@@ -1,0 +1,23 @@
+// EXPECT-OUTPUT: PASS: a closure passed to an own parameter takes its captured owner
+// Rule C2: a closure passed to a parameter that keeps it owns its
+// environment; the captured owner moves into it and the callee drops it.
+var scoreDrops: Int = 0
+class Score {
+    var points: Int
+    fun drop() r: Void { scoreDrops = scoreDrops + 1 }
+}
+fun keep(own action: (Int) -> Int) r: Int { return action(1) }
+fun scenario() r: Int {
+    let score = Score{points: 41}
+    let result = keep(|value| value + score.points)
+    // keep dropped the closure, and with it the score.
+    if scoreDrops != 1 { return -1 }
+    return result
+}
+fun main() r: Int {
+    let result = scenario()
+    if result != 42 { println("own callback computed " + result.toString()); return 1 }
+    if scoreDrops != 1 { println("own callback dropped " + scoreDrops.toString()); return 2 }
+    println("PASS: a closure passed to an own parameter takes its captured owner")
+    return 0
+}

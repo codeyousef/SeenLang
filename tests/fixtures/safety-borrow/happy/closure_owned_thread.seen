@@ -1,0 +1,77 @@
+// EXPECT-OUTPUT: PASS: a closure sent to a worker thread runs there and drops its captures once
+// Rule C3: a task is an escaping closure. The closure stored in the job owns
+// its environment, runs on a worker thread after the creating frame is gone,
+// and its captured owner is dropped exactly once when the job is released.
+import core.error.{AsciiString}
+import core.operation_context.{OperationContext, OperationLimits}
+import async.structured.{AsyncLimits, AsyncOperationContext}
+import async.multithread.{MultithreadExecutor}
+import async.executor_core.{ExecutorJob, ExecutorLimits, ExecutorOwnedJob, ExecutorTaskContext, executorReleaseContext}
+
+var threadTokenDrops: Int = 0
+
+@send
+class ThreadToken {
+    var id: Int
+    fun drop() r: Void { threadTokenDrops = threadTokenDrops + 1 }
+}
+
+@send
+class ClosureJob {
+    var action: (Int) -> Int
+    var result: Int
+}
+
+impl ExecutorJob for ClosureJob {
+    fun run(this: ClosureJob, context: ExecutorTaskContext) r: Bool {
+        let action = this.action
+        this.result = action(2)
+        return true
+    }
+    fun release(this: ClosureJob) r: Bool { this.free(); return true }
+}
+
+fun makeJob(base: Int) r: ClosureJob {
+    let token = ThreadToken{id: base}
+    let label = "worker"
+    return ClosureJob{action: |x| x + token.id + label.length() - 6, result: 0}
+}
+
+fun threadContext() r: AsyncOperationContext {
+    return AsyncOperationContext{operation: OperationContext{
+        cancellation: false, monotonicDeadline: 9223372036854775807 as Int64,
+        limits: OperationLimits{maxTargets: 8, maxIdentityBytes: 128,
+            maxVersionBytes: 128, maxManifestBytes: 4096, maxPathBytes: 4095,
+            maxGraphModules: 8, maxGraphEdges: 16, maxGraphDepth: 4},
+        traceId: AsciiString{value: "owned-closure-thread"}}, resourceId: "owned-closure",
+        fallbackPolicy: 0, limits: AsyncLimits.bounded(2, 2, 2, 2, 16)}
+}
+
+fun main() r: Int {
+    let limits = ExecutorLimits{workers: 1, tasks: 2, queued: 2,
+        helpDepth: 2, stackBytes: 1048576 as UInt64}
+    let created = MultithreadExecutor<ClosureJob>.create(limits)
+    limits.free()
+    if created.isErr() { println("executor was not created"); return 1 }
+    let pool = created.intoOk()
+    let context = threadContext()
+    let concrete = makeJob(40)
+    let owner = ExecutorOwnedJob<ClosureJob>.own(concrete)
+    let spawned = pool.spawnOwned(owner, context)
+    if spawned.isErr() { println("job was not spawned"); return 2 }
+    let handle = spawned.intoOk()
+    let joined = handle.join(context)
+    if joined.isErr() { println("job was not joined"); return 3 }
+    let job = joined.intoOk()
+    if job.result != 42 { println("worker computed " + job.result.toString()); return 4 }
+    if threadTokenDrops != 0 { println("captured token dropped before release"); return 5 }
+    job.release()
+    if threadTokenDrops != 1 { println("captured token dropped " + threadTokenDrops.toString()); return 6 }
+    handle.free()
+    let released = pool.release()
+    if released.isErr() { println("executor was not released"); return 7 }
+    released.releaseContainer(); pool.free()
+    executorReleaseContext(context)
+    println("PASS: a closure sent to a worker thread runs there and drops its captures once")
+    return 0
+}

@@ -1,0 +1,56 @@
+// Escaping closures own their environment (FEL-3165): a closure returned,
+// stored in a field or a collection, or returned from another closure runs
+// after its creating frame is gone and drops each captured owner exactly
+// once. Run under AddressSanitizer with leak detection.
+var ownedTokenDrops: Int = 0
+class OwnedToken {
+    var id: Int
+    fun drop() r: Void { ownedTokenDrops = ownedTokenDrops + 1 }
+}
+class OwnedHandler { var action: (Int) -> Int }
+fun apply(action: (Int) -> Int, value: Int) r: Int { return action(value) }
+fun makeAdder(base: Int) r: (Int) -> Int {
+    let token = OwnedToken{id: base}
+    let label = "adder"
+    return |x| x + token.id + label.length() - 5
+}
+fun makeHandler(base: Int) r: OwnedHandler {
+    let token = OwnedToken{id: base}
+    return OwnedHandler{action: |x| x * token.id}
+}
+fun makeNested(base: Int) r: (Int) -> Int {
+    let total = base
+    return |x| apply(|y| y + total + x, 1)
+}
+fun returned() r: Int {
+    let add = makeAdder(40)
+    return add(2)
+}
+fun stored() r: Int {
+    let handler = makeHandler(6)
+    let action = handler.action
+    return action(7)
+}
+fun collected() r: Int {
+    let actions = Array<(Int) -> Int>()
+    let token = OwnedToken{id: 3}
+    actions.push(|x| x - token.id)
+    actions.push(makeAdder(10))
+    let first = actions[0]
+    let second = actions[1]
+    let result = first(45) + second(0)
+    actions.free()
+    return result
+}
+fun main() r: Int {
+    if returned() != 42 { abort("returned closure lost its capture") }
+    if ownedTokenDrops != 1 { abort("returned closure did not drop its capture once") }
+    if stored() != 42 { abort("stored closure lost its capture") }
+    if ownedTokenDrops != 2 { abort("stored closure did not drop its capture once") }
+    let nested = makeNested(40)
+    if nested(1) != 42 { abort("nested escaping closure lost its capture") }
+    if collected() != 52 { abort("collected closures lost their captures") }
+    if ownedTokenDrops != 4 { abort("collected closures did not drop their captures once") }
+    println("PASS: escaping closures own their captures and drop them once")
+    return 0
+}

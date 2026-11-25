@@ -90,9 +90,14 @@ the nondeterministic usage where allowed.
 - Plain enums and exhaustive matching are supported. Payload/data enums remain
   experimental; do not assume every construction, pattern, ownership, and drop
   path is complete without a focused test.
-- Closure literals currently lower only when they do not capture enclosing
-  locals. A closure environment and its ownership/lifetime rules are not yet a
-  shipped feature.
+- A closure that captures enclosing locals captures them by reference when
+  it is passed directly to a borrowing parameter of a Seen function. Bound to
+  a name, stored, returned or passed to an `own` parameter, it owns a heap
+  environment: captured owners move into it, Copy values and Strings are
+  copied, and dropping the closure drops them once. It cannot capture a
+  borrow (`E_CLOSURE_ESCAPING_BORROW`), an inline value type or a function
+  value it does not own, and it cannot be cast or passed to C code. Task
+  captures are not yet checked for `Send`.
 - In the 0.23.0 development compiler, user modules receive ownership and
   reference checks for ordinary owned types as well as resource types.
   If the compiled program includes a module on the internal migration list,
