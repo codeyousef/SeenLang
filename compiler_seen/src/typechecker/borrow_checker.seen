@@ -7440,6 +7440,8 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
     }
     var i = 0
     var inlineClosures = 0
+    // A `ref` argument has been evaluated: later ones may be two-phase.
+    var refBefore = false
     while i < expression.arguments.length() {
         if expression.arguments[i].kind == "Closure" and
             callee.conventionAt(i) == "borrow" {
@@ -7457,13 +7459,14 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 bcReportHere(bc, "E_LINK_BORROW_EXTENT", "this call may return a borrow of the linked target; " +
                     "keep the result inside a method on the target or pass its owner")
             }
-            let twoPhase = i > 0 and bcTwoPhaseArgument(bc,
+            let twoPhase = refBefore and bcTwoPhaseArgument(bc,
                 expression.arguments[i], callee.conventionAt(i))
             if twoPhase { bcReserveCallLoans(bc, serial, true) }
             bcEvalArgument(bc, expression.arguments[i],
                 callee.conventionAt(i), serial, callee.display,
                 callee.parameterTypeAt(i))
             if twoPhase { bcReserveCallLoans(bc, serial, false) }
+            if callee.conventionAt(i) == "ref" { refBefore = true }
         }
         i = i + 1
     }
