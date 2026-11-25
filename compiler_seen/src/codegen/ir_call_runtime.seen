@@ -12,6 +12,8 @@ import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl}
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl}
 import codegen.ir_method_gen.{emitToStringMethodImpl}
+import codegen.ir_drop_glue.{dropGlueActive, emitDropStringRelease}
+import codegen.ir_autofree_state.{dropStringEnsureHelpersState}
 
 // The stable C command boundary returns a pointer; Seen expressions consume
 // the CommandResult aggregate. This ABI bridge is not a math optimization.
@@ -51,6 +53,14 @@ fun emitPrintLikeCallImpl(output: StringBuilder, regBox: Array<Int>, printName: 
     // Only these conversions create owned temporaries. Bool is static and
     // String arguments remain borrowed from their caller.
     if integer or floating or argType == "Char" {
+        // With automatic drop on, strings are reference counted: the data
+        // pointer sits after a count header, so release through the String
+        // helper, never as a bare pool slot.
+        if dropGlueActive() {
+            dropStringEnsureHelpersState()
+            emitDropStringRelease(output, strReg)
+            return "0"
+        }
         let data = getNextRegFn(regBox)
         let length = getNextRegFn(regBox)
         let bytes = getNextRegFn(regBox)
