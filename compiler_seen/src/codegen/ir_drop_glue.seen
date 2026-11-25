@@ -278,6 +278,20 @@ fun dropBindRegistry(structNames: Array<String>,
     g_dropExcludedTypes = "|" + excludedTypes + "|"
 }
 
+// The bound class tables, read through one accessor each so that a call
+// given them does not hold a borrow of the glue's globals.
+fun dropStructNamesTable() r: Array<String> {
+    return g_dropStructNames
+}
+
+fun dropStructLayoutsTable() r: Array<String> {
+    return g_dropStructLayouts
+}
+
+fun dropStructSizesTable() r: Array<Int> {
+    return g_dropStructSizes
+}
+
 fun dropBindCResources(classes: String, destructors: String) r: Void {
     g_dropCResourceClasses = classes
     g_dropCResourceDestructors = destructors
@@ -1932,8 +1946,8 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
                 while i < fields.length() and i < types.length() {
                     let fieldType = dropCanonicalType(types[i])
                     let offset = computeStructFieldOffsetFromLayoutImpl(layout,
-                        i, g_dropStructNames, g_dropStructLayouts,
-                        g_dropStructSizes)
+                        i, dropStructNamesTable(), dropStructLayoutsTable(),
+                        dropStructSizesTable())
                     let tag = i.toString()
                     let address = "%va" + tag
                     if offset >= 0 {
@@ -2158,8 +2172,8 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
             let nextPath = path + "/" + i.toString()
             let nextTag = nextPath.replace("/", "_")
             let fieldAddress = "%drop.address." + nextTag
-            let offset = computeStructFieldOffsetFromLayoutImpl(g_dropStructLayouts[index],
-                i, g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            let offset = computeStructFieldOffsetFromLayoutImpl(dropStructLayoutsTable()[index],
+                i, dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor frame child offset") }
             if dropInlineValueType(fieldType) or fieldType == "String" or
                 dropFieldLayoutFits(dropTypeKind(fieldType), layouts[i]) {
@@ -2223,8 +2237,8 @@ fun dropAppendObjectFieldsRange(output: StringBuilder, typeName: String,
         while fieldIdx < lastField and fieldIdx < fieldTypes.length() {
             let fieldType = fieldTypes[fieldIdx]
             let offset = computeStructFieldOffsetFromLayoutImpl(layout,
-                fieldIdx, g_dropStructNames, g_dropStructLayouts,
-                g_dropStructSizes)
+                fieldIdx, dropStructNamesTable(), dropStructLayoutsTable(),
+                dropStructSizesTable())
             if offset >= 0 and fieldType == "String" and
                 layoutFields[fieldIdx] == "%SeenString" {
                 let stringTag = "s" + fieldIdx.toString()
@@ -2398,7 +2412,7 @@ fun dropAppendChainStep(output: StringBuilder, typeName: String,
     output.append("  store i64 1, ptr %state\n")
     let layout = g_dropStructLayouts[classIdx]
     let offset = computeStructFieldOffsetFromLayoutImpl(layout, chainField,
-        g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+        dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
     output.append("  %chain.slot = getelementptr i8, ptr %p, i64 " + offset.toString() + "\n")
     let chainType = dropCanonicalType(fieldTypes[chainField])
     let selectedPath = chainField.toString()
@@ -3039,7 +3053,7 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
         while i < fields.length() {
             let fieldType = fields[i]
             let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
-                g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+                dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: missing complete inline field offset") }
             let tag = i.toString()
             if dropInlineValueType(fieldType) and dropInlineUserCleanupType(fieldType) {
@@ -3773,7 +3787,7 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
     while i < fields.length() {
         if dropInlineValueType(fields[i]) and dropInlineUserCleanupType(fields[i]) {
             let offset = computeStructFieldOffsetFromLayoutImpl(layout, i,
-                g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+                dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved regional inline offset") }
             let childAddress = getNextRegFn(regBox)
             output.append("  " + childAddress + " = getelementptr inbounds i8, ptr " +
@@ -3816,8 +3830,8 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
     while i < fields.length() {
         let fieldType = fields[i]
         if fieldType == "String" or dropInlineValueType(fieldType) or dropTypeKind(fieldType) != 0 {
-            let offset = computeStructFieldOffsetFromLayoutImpl(g_dropStructLayouts[index],
-                i, g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            let offset = computeStructFieldOffsetFromLayoutImpl(dropStructLayoutsTable()[index],
+                i, dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline field offset") }
             let fieldAddress = getNextRegFn(regBox)
             output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
@@ -3871,8 +3885,8 @@ fun dropSnapshotInlineFlags(output: StringBuilder, regBox: Array<Int>,
             if sourcePath != "" { sourceNext = sourcePath + "/" + sourceNext }
             var targetNext = i.toString()
             if targetPath != "" { targetNext = targetPath + "/" + targetNext }
-            let offset = computeStructFieldOffsetFromLayoutImpl(g_dropStructLayouts[index],
-                i, g_dropStructNames, g_dropStructLayouts, g_dropStructSizes)
+            let offset = computeStructFieldOffsetFromLayoutImpl(dropStructLayoutsTable()[index],
+                i, dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved overwrite child offset") }
             let sourceChild = getNextRegFn(regBox)
             output.append("  " + sourceChild + " = getelementptr inbounds i8, ptr " +
@@ -4043,6 +4057,14 @@ fun dropOwnerType(entry: Int) r: String {
     return g_dropOwnerTypes[entry]
 }
 
+fun dropTempTypeAt(entry: Int) r: String {
+    return g_dropTempTypes[entry]
+}
+
+fun dropTempRegAt(entry: Int) r: String {
+    return g_dropTempRegs[entry]
+}
+
 fun dropOwnerIndex(entry: Int) r: Int {
     return g_dropOwnerIndexes[entry]
 }
@@ -4126,8 +4148,8 @@ fun emitDropOwnersFrom(output: StringBuilder, regBox: Array<Int>,
         g_dropOwnerIndexes[i] >= firstActiveIndex {
 
         if skipVar == "" or g_dropOwnerNames[i] != skipVar {
-            emitDropSlotWithRegBox(output, regBox, g_dropOwnerTypes[i],
-                g_dropOwnerRegs[i])
+            emitDropSlotWithRegBox(output, regBox, dropOwnerType(i),
+                dropOwnerReg(i))
         }
         i = i - 1
     }
@@ -4241,7 +4263,7 @@ fun emitDropTempsSince(output: StringBuilder, regBox: Array<Int>, mark: Int)
     if floor < g_dropTempFloor { floor = g_dropTempFloor }
     var i = g_dropTempCount - 1
     while i >= floor {
-        emitDropValue(output, regBox, g_dropTempTypes[i], g_dropTempRegs[i])
+        emitDropValue(output, regBox, dropTempTypeAt(i), dropTempRegAt(i))
         i = i - 1
     }
     if g_dropTempCount > floor { g_dropTempCount = floor }

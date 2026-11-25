@@ -151,10 +151,10 @@ fun foreignScalarAliasImpl(spelling: String, names: String,
         while i < count and not found {
             let key = pipeGet(names, i)
             let matches = key == name
-            if key.length() > 0 { seen_string_release_owned(key) }
+            if key.length() > 0 { unsafe { seen_string_release_owned(key) } }
             if matches {
                 let target = pipeGet(targets, i)
-                seen_string_release_owned(name)
+                unsafe { seen_string_release_owned(name) }
                 name = target
                 found = true
             }
@@ -168,16 +168,20 @@ fun foreignScalarAliasImpl(spelling: String, names: String,
 }
 
 fun resetForeignScalarAbiImpl() r: Void {
-    var i = 0
-    while i < g_foreignScalarNames.length() {
-        seen_string_release_owned(g_foreignScalarNames[i])
-        if g_foreignScalarParams[i] != "" {
-            seen_string_release_owned(g_foreignScalarParams[i])
+    // Names and parameter metadata are pushed in pairs; take each pair out
+    // of the tables before releasing it.
+    while g_foreignScalarNames.length() > 0 {
+        let name = g_foreignScalarNames.pop()
+        unsafe { seen_string_release_owned(name) }
+        let parameters = g_foreignScalarParams.pop()
+        if parameters != "" {
+            unsafe { seen_string_release_owned(parameters) }
         }
-        i = i + 1
     }
-    g_foreignScalarNames.free(); g_foreignScalarParams.free()
-    g_foreignScalarReturns.free()
+    unsafe {
+        g_foreignScalarNames.free(); g_foreignScalarParams.free()
+        g_foreignScalarReturns.free()
+    }
     g_foreignScalarNames = Array<String>()
     g_foreignScalarParams = Array<String>()
     g_foreignScalarReturns = Array<String>()
@@ -203,7 +207,7 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
         let triple = getCodegenTargetTripleImpl()
         let concreteReturn = foreignScalarAliasImpl(returned, aliases, targets, aliasCount)
         returnedAttr = foreignScalarExtensionImpl(concreteReturn, llvmReturned, triple)
-        seen_string_release_owned(concreteReturn)
+        unsafe { seen_string_release_owned(concreteReturn) }
         hasAttributes = returnedAttr != ""
         if parameters.length() > 1024 or parameters.length() != llvmParameters.length() {
             abort("Error: [E_TYPE_LIMIT] foreign scalar parameter metadata limit")
@@ -213,7 +217,7 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
         while i < parameters.length() {
             let concrete = foreignScalarAliasImpl(parameters[i], aliases, targets, aliasCount)
             let attr = foreignScalarExtensionImpl(concrete, llvmParameters[i], triple)
-            seen_string_release_owned(concrete)
+            unsafe { seen_string_release_owned(concrete) }
             if attr != "" { hasAttributes = true }
             builder.append(attr); builder.append("|")
             i = i + 1
@@ -223,7 +227,7 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
         unsafe { seen_sb_free_owned(builder) }
     }
     if not hasAttributes {
-        if encoded != "" { seen_string_release_owned(encoded); encoded = "" }
+        if encoded != "" { unsafe { seen_string_release_owned(encoded) }; encoded = "" }
         if index < 0 { return }
     }
     if index >= 0 {
@@ -233,10 +237,11 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
             abort("Error: [E_TYPE_LIMIT] foreign scalar metadata byte ceiling")
         }
         g_foreignScalarBytes = updatedBytes
-        if g_foreignScalarParams[index] != "" {
-            seen_string_release_owned(g_foreignScalarParams[index])
+        let previous = g_foreignScalarParams.remove(index)
+        g_foreignScalarParams.insert(index, encoded)
+        if previous != "" {
+            unsafe { seen_string_release_owned(previous) }
         }
-        g_foreignScalarParams[index] = encoded
         g_foreignScalarReturns[index] = returnedAttr
     } else {
         if name.length() > 4096 or g_foreignScalarNames.length() >= 65536 {
@@ -268,7 +273,7 @@ fun foreignScalarParameterSuffixImpl(name: String, parameter: Int) r: String {
     let attr = pipeGet(g_foreignScalarParams[index], parameter)
     if attr == "" { return "" }
     let signed = attr == "signext"
-    seen_string_release_owned(attr)
+    unsafe { seen_string_release_owned(attr) }
     if signed { return " signext" }
     return " zeroext"
 }
