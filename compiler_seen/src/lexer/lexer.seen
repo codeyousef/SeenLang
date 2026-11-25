@@ -42,18 +42,18 @@ automatic drop, SeenLexer must not own the shared table.)
 var g_lexerKeywordLanguages: Array<String> = Array<String>()
 var g_lexerKeywordManagers: Array<KeywordManager> = Array<KeywordManager>()
 
-fun sharedLexerKeywordManager(language: String) r: KeywordManager {
+// Index of the shared table for `language`; the cache owns every table and
+// lexers read it through this index, so no lexer owns or aliases a table.
+fun sharedLexerKeywordIndex(language: String) r: Int {
     var i = 0
     while i < g_lexerKeywordLanguages.length() {
-        if g_lexerKeywordLanguages[i] == language {
-            return g_lexerKeywordManagers[i]
-        }
+        if g_lexerKeywordLanguages[i] == language { return i }
         i = i + 1
     }
     let manager = KeywordManager.new(language)
     g_lexerKeywordLanguages.push(language)
     g_lexerKeywordManagers.push(manager)
-    return manager
+    return g_lexerKeywordManagers.length() - 1
 }
 
 fun seenIsUnicodeAlpha(char: Char) r: Bool {
@@ -96,7 +96,7 @@ Fields:
   source      — immutable source text to tokenize
   fileId      — numeric ID for this file (used in position tracking)
   language    — language code for keyword lookup ("en", "ar", "es", etc.)
-  keywordManager — maps identifiers to keyword token types for the selected language
+  keywordIndex — the shared table (g_lexerKeywordManagers) mapping identifiers to keyword token types for the selected language
   position    — current byte offset into source
   line/column — current source location (1-based) for error reporting
   tokens      — output: accumulated token array built during tokenize()
@@ -106,7 +106,7 @@ class SeenLexer {
     let fileId: Int
     let language: String
     var errorRecoveryMode: Bool
-    var keywordManager: KeywordManager
+    var keywordIndex: Int
     var position: Int
     var line: Int
     var column: Int
@@ -118,7 +118,7 @@ class SeenLexer {
             fileId: fileId,
             language: language,
             errorRecoveryMode: false,
-            keywordManager: sharedLexerKeywordManager(language),
+            keywordIndex: sharedLexerKeywordIndex(language),
             position: 0,
             line: 1,
             column: 1,
@@ -336,23 +336,23 @@ class SeenLexer {
     }
     
     fun isKeywordSourceDynamic() r: Bool {
-        return this.keywordManager.isDynamic()
+        return g_lexerKeywordManagers[this.keywordIndex].isDynamic()
     }
     
     fun getKeywordSources() r: Array<String> {
-        return this.keywordManager.getSources()
+        return g_lexerKeywordManagers[this.keywordIndex].getSources()
     }
     
     fun getKeywordCount() r: Int {
-        return this.keywordManager.getKeywordCount()
+        return g_lexerKeywordManagers[this.keywordIndex].getKeywordCount()
     }
     
     fun hasKeyword(keyword: String) r: Bool {
-        return this.keywordManager.isKeyword(keyword)
+        return g_lexerKeywordManagers[this.keywordIndex].isKeyword(keyword)
     }
     
     fun hasTranslatedKeyword(keyword: String) r: Bool {
-        return this.keywordManager.hasTranslation(keyword)
+        return g_lexerKeywordManagers[this.keywordIndex].hasTranslation(keyword)
     }
     
     fun getMemoryUsage() r: Int {
@@ -1337,8 +1337,8 @@ class SeenLexer {
         }
 
         // Check if it's a keyword
-        if this.keywordManager.isKeyword(value) {
-            let keywordType = this.keywordManager.getKeywordTypeDirect(value)
+        if g_lexerKeywordManagers[this.keywordIndex].isKeyword(value) {
+            let keywordType = g_lexerKeywordManagers[this.keywordIndex].getKeywordTypeDirect(value)
             ///
             Every spelling of null (null, عدم, 空, ноль, nulo) carries the value
             "null": the parser and semantic checks recognise null by value, so a
@@ -1359,7 +1359,7 @@ class SeenLexer {
                 return
             }
             // Check for stdlib alias (localized name -> English name)
-            let aliasedName = this.keywordManager.resolveStdlibAlias(value)
+            let aliasedName = g_lexerKeywordManagers[this.keywordIndex].resolveStdlibAlias(value)
             if aliasedName != "" {
                 emitToken(SeenTokenType.Identifier, aliasedName, length)
             } else {
