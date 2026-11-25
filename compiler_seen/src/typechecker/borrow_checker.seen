@@ -444,6 +444,9 @@ fun bcFlagInitialised() r: Int { return 16 }
 fun bcFlagTypedReceiver() r: Int { return 64 }
 // An owner of the enclosing frame seen from a closure body: a capture.
 fun bcFlagClosureCapture() r: Int { return 128 }
+// A `let` bound to a closure that names no enclosing local: a plain code
+// pointer, which C code may call (FEL-3165).
+fun bcFlagPlainFunction() r: Int { return 256 }
 
 // Rule A4 at run time. Code generation emits `if i == j { panic
 // borrow.overlap }` before a direct call to a module-local function whose
@@ -3835,6 +3838,48 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
         }
         i = i + 1
     }
+}
+
+// True when a closure names an enclosing local or instance field: it then
+// carries an environment record, never a plain code pointer.
+fun bcClosureNamesEnclosing(bc: BorrowCheck, closure: ParserExpressionNode) r: Bool {
+    let names = Array<String>()
+    defer { names.free() }
+    bcClosureCaptures(bc, closure, names)
+    var i = 0
+    while i < names.length() {
+        if bcLookup(bc, names[i]) >= 0 { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// A function value held in a local reaches C code only as a plain code
+// pointer: a `let` bound to a closure that names no enclosing local. Any
+// other function-typed binding (a parameter, a `var`, a capturing closure,
+// a call result) may hold a tagged closure environment, which a C function
+// pointer cannot carry.
+fun bcCheckForeignFunctionValue(bc: BorrowCheck, argument: ParserExpressionNode,
+    calleeDisplay: String) r: Void {
+
+    let name = ownershipExpressionName(argument)
+    if name == "" { return }
+    let binding = bcLookup(bc, name)
+    if binding < 0 { return }
+    if not functionTypeIsFunction(bc.bDeclaredTypes[binding]) and
+        not functionTypeIsFunction(bc.bTypes[binding]) { return }
+    if bc.bKinds[binding] == 4 and bcFlagSet(bc.bFlags[binding], bcFlagPlainFunction()) {
+        return
+    }
+    let message = "function value " + bcQuote(name) + " is passed to extern " +
+        bcQuote(calleeDisplay) + ", but it may hold a closure environment, " +
+        "which a C function pointer cannot carry" +
+        bcNote("binding, " + bcPosition(bc.bLines[binding], bc.bColumns[binding]) +
+            ": " + bc.bWhat[binding]) +
+        bcNote("passed to C, " + bcPosition(bc.currentLine, bc.currentColumn)) +
+        bcHelp("pass a named function or a closure that needs no enclosing " +
+            "local, or bind such a closure with `let` and pass that")
+    bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine, bc.currentColumn)
 }
 
 // A C function pointer or a raw cast cannot carry a Seen closure
@@ -7282,6 +7327,18 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
         }
         i = i + 1
     }
+    if callee.canonical != "" and expression.arguments.length() > 0 {
+        let externDeclaration = bc.registry.findCanonical(callee.canonical)
+        if externDeclaration >= 0 and
+            (bc.registry.declarationDetails[externDeclaration] == "#extern" or
+                bc.registry.declarationDetails[externDeclaration] == "#safe_extern") {
+            i = 0
+            while i < expression.arguments.length() {
+                bcCheckForeignFunctionValue(bc, expression.arguments[i], callee.display)
+                i = i + 1
+            }
+        }
+    }
     if hasReceiver {
         var mode = 1
         var action = ""
@@ -8445,6 +8502,9 @@ fun bcBindInner(bc: BorrowCheck, statement: StatementNode,
     if initializer.kind == "Closure" {
         bcCheckEscapingClosure(bc, initializer, "bound to " + bcQuote(name), bc.expectedFunctionType)
         bcConsumeAllUses(bc, initializer)
+        if not isVar and not bcClosureNamesEnclosing(bc, initializer) {
+            flags = flags + bcFlagPlainFunction()
+        }
         if name != "_" and name != "" {
             bcDeclare(bc, name, 4, isVar, typeName, -1, flags, what)
         }
