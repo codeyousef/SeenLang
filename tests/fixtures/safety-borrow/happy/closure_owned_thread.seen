@@ -1,7 +1,7 @@
 // EXPECT-OUTPUT: PASS: a closure sent to a worker thread runs there and drops its captures once
 // Rule C3: a task is an escaping closure. The closure stored in the job owns
 // its environment, runs on a worker thread after the creating frame is gone,
-// and its captured owner is dropped exactly once when the job is released.
+// and its captured owner is dropped exactly once, with the joined job.
 import core.error.{AsciiString}
 import core.operation_context.{OperationContext, OperationLimits}
 import async.structured.{AsyncLimits, AsyncOperationContext}
@@ -24,11 +24,14 @@ class ClosureJob {
 
 impl ExecutorJob for ClosureJob {
     fun run(this: ClosureJob, context: ExecutorTaskContext) r: Bool {
-        let action = this.action
-        this.result = action(2)
+        let action: (Int) -> Int = this.action
+        let value = action(2)
+        this.result = value
         return true
     }
-    fun release(this: ClosureJob) r: Bool { this.free(); return true }
+    // The executor never discards this job: it is joined, and its owner
+    // drops it.
+    fun release(this: ClosureJob) r: Bool { return true }
 }
 
 fun makeJob(base: Int) r: ClosureJob {
@@ -47,6 +50,22 @@ fun threadContext() r: AsyncOperationContext {
         fallbackPolicy: 0, limits: AsyncLimits.bounded(2, 2, 2, 2, 16)}
 }
 
+// The joined job, and with it the closure and its token, drops when this
+// function returns.
+fun runOnWorker(pool: MultithreadExecutor<ClosureJob>, context: AsyncOperationContext) r: Int {
+    let concrete = makeJob(40)
+    let owner = ExecutorOwnedJob<ClosureJob>.own(concrete)
+    let spawned = pool.spawnOwned(owner, context)
+    if spawned.isErr() { println("job was not spawned"); return -1 }
+    let handle = spawned.intoOk()
+    let joined = handle.join(context)
+    if joined.isErr() { println("job was not joined"); return -2 }
+    let job = joined.intoOk()
+    handle.free()
+    if threadTokenDrops != 0 { println("captured token dropped before its job"); return -3 }
+    return job.result
+}
+
 fun main() r: Int {
     let limits = ExecutorLimits{workers: 1, tasks: 2, queued: 2,
         helpDepth: 2, stackBytes: 1048576 as UInt64}
@@ -55,21 +74,11 @@ fun main() r: Int {
     if created.isErr() { println("executor was not created"); return 1 }
     let pool = created.intoOk()
     let context = threadContext()
-    let concrete = makeJob(40)
-    let owner = ExecutorOwnedJob<ClosureJob>.own(concrete)
-    let spawned = pool.spawnOwned(owner, context)
-    if spawned.isErr() { println("job was not spawned"); return 2 }
-    let handle = spawned.intoOk()
-    let joined = handle.join(context)
-    if joined.isErr() { println("job was not joined"); return 3 }
-    let job = joined.intoOk()
-    if job.result != 42 { println("worker computed " + job.result.toString()); return 4 }
-    if threadTokenDrops != 0 { println("captured token dropped before release"); return 5 }
-    job.release()
-    if threadTokenDrops != 1 { println("captured token dropped " + threadTokenDrops.toString()); return 6 }
-    handle.free()
+    let result = runOnWorker(pool, context)
+    if result != 42 { println("worker computed " + result.toString()); return 2 }
+    if threadTokenDrops != 1 { println("captured token dropped " + threadTokenDrops.toString()); return 3 }
     let released = pool.release()
-    if released.isErr() { println("executor was not released"); return 7 }
+    if released.isErr() { println("executor was not released"); return 4 }
     released.releaseContainer(); pool.free()
     executorReleaseContext(context)
     println("PASS: a closure sent to a worker thread runs there and drops its captures once")
