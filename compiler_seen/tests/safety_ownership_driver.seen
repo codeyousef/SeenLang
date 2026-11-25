@@ -74,7 +74,9 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
     // A fixture's other standard-library imports (compute.vulkan_graph)
     // contribute their declarations, as the compiler loads them, so an
     // imported owner type keeps its declared ownership. Their own imports
-    // are not followed: the passes below check only the fixture.
+    // are not followed (the passes below check only the fixture), except
+    // the prelude above: `Option<Int64>` in core.error's seenFailure must
+    // name core.option's Option, as it does in the compiler.
     var importIndex = 0
     while importIndex < frontend.program.items.length() {
         let item = frontend.program.items[importIndex]
@@ -89,6 +91,10 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
             return 1
         }
         let importedModule = "seen_std.src." + item.name
+        registry.registerResolvedImportModule(importedModule, "core.option",
+            optionModule)
+        registry.registerResolvedImportModule(importedModule, "core.result",
+            resultModule)
         let _ = collectLexicalSemanticModule(imported.program, importedModule,
             importPath, registry)
         registry.registerResolvedImportModule(moduleName, item.name,

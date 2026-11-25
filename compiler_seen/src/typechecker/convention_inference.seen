@@ -3695,11 +3695,28 @@ fun conventionBaseName(path: String) r: String {
     return path
 }
 
-fun conventionTypeDisplay(spelling: String) r: String {
+// The parameter's type as it is written: the parser keeps `T?` as a
+// separate bit and generic arguments without the source's spaces.
+fun conventionTypeDisplay(spelling: String, nullable: Bool) r: String {
     var core = spelling
     let marker = core.indexOf("~default~", 0)
     if marker >= 0 { core = core.substring(0, marker) }
-    return core
+    let text = StringBuilder.new()
+    var i = 0
+    while i < core.length() {
+        let ch = core.byteAt(i)
+        text.append(core.substring(i, i + 1))
+        if ch == 44 and i + 1 < core.length() and core.byteAt(i + 1) != 32 {
+            text.append(" ")
+        }
+        i = i + 1
+    }
+    var shown = text.toString()
+    if nullable {
+        if shown.contains("->") { shown = "(" + shown + ")" }
+        shown = shown + "?"
+    }
+    return shown
 }
 
 // One function's lines: every slot inference decided, with the line that
@@ -3712,7 +3729,8 @@ fun conventionExplainFunction(lines: Array<String>, file: String,
     while p < function.params.length() {
         if p > 0 { signature = signature + ", " }
         signature = signature + function.params[p].name + ": " +
-            conventionTypeDisplay(function.params[p].paramType.typeName)
+            conventionTypeDisplay(function.params[p].paramType.typeName,
+                function.params[p].paramType.isNullable)
         p = p + 1
     }
     signature = signature + ")"

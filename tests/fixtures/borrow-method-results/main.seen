@@ -1,8 +1,10 @@
 import method_support.{Context, Endpoint as ImportedEndpoint, Envelope as ImportedEnvelope}
 
-// These same-named declarations must not change imported method result types.
-class Endpoint { var unrelated: String }
-class Envelope<T> {
+// A local generic class with its own `unwrap` must not change the imported
+// method's result type, and its `unwrap` is not a payload extraction. Local
+// classes must not reuse the imported classes' names here: two classes with
+// one physical name cannot both be constructed (E_TYPE_LAYOUT_IDENTITY).
+class Parcel<T> {
     var item: T
     fun unwrap() r: Bool { return true }
 }
@@ -11,11 +13,15 @@ fun read(context: Context, holder: ImportedEnvelope<ImportedEndpoint>) r: Int {
 }
 fun main() r: Int {
     let context = Context{value: 7}
+    // Generic literals through renamed imports, nested and with a scalar.
     let holder = ImportedEnvelope<ImportedEndpoint>{item: ImportedEndpoint{value: 5}}
     if read(context, holder) != 12 { abort("imported generic query lost the actual nested receiver") }
-    let nominal = Envelope<Int>{item: 9}
+    let scalar = ImportedEnvelope<Int>{item: 3}
+    if scalar.unwrap() != 3 { abort("renamed generic literal lost its field") }
+    let nominal = Parcel<Int>{item: 9}
     if not nominal.unwrap() { abort("nominal unwrap was treated as payload extraction") }
     nominal.free()
+    scalar.free()
     holder.item.free()
     holder.free()
     context.free()
