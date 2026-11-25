@@ -915,6 +915,21 @@ fun regionCapturedLevel(ctx: RegionCheckContext,
     return level
 }
 
+// True when a closure names a binding of this walk, so lowering gives it an
+// environment record.
+fun regionClosureNamesLocal(ctx: RegionCheckContext,
+    expression: ParserExpressionNode) r: Bool {
+    let captures = Array<String>()
+    defer { captures.free() }
+    parserClosureCaptureNames(expression, captures)
+    var i = 0
+    while i < captures.length() {
+        if ctx.lookup(captures[i]) >= 0 { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun regionMaxLevelOfList(ctx: RegionCheckContext,
     expressions: Array<ParserExpressionNode>) r: Int {
 
@@ -1051,7 +1066,15 @@ fun regionLevelOf(ctx: RegionCheckContext, expression: ParserExpressionNode)
         return 0
     }
     if kind == "Closure" {
-        return regionCapturedLevel(ctx, expression, 0)
+        // A closure that names an enclosing local and outlives its
+        // expression owns an environment record allocated with the current
+        // allocator (FEL-3165): inside a region it lives in the region even
+        // when every capture is Copy or heap-owned.
+        let capturedLevel = regionCapturedLevel(ctx, expression, 0)
+        if ctx.allocLevel > capturedLevel and regionClosureNamesLocal(ctx, expression) {
+            return ctx.allocLevel
+        }
+        return capturedLevel
     }
     if kind == "Cast" or kind == "Unary" or kind == "TryPropagate" or
         kind == "Await" {
