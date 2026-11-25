@@ -94,10 +94,18 @@ the nondeterministic usage where allowed.
   it is passed directly to a borrowing parameter of a Seen function. Bound to
   a name, stored, returned or passed to an `own` parameter, it owns a heap
   environment: captured owners move into it, Copy values and Strings are
-  copied, and dropping the closure drops them once. It cannot capture a
-  borrow (`E_CLOSURE_ESCAPING_BORROW`), an inline value type or a function
-  value it does not own, and it cannot be cast or passed to C code. Task
-  captures are not yet checked for `Send`.
+  copied, and dropping the closure drops them once. Inline values are copied
+  (immutable values) or moved (owned inline values); a function value is
+  moved when owned or copied when it is a `let` bound to a capture-free
+  function. It cannot capture a borrow or a borrowed function value
+  (`E_CLOSURE_ESCAPING_BORROW`), cannot outlive a region it was created in
+  (`E_REGION_ESCAPE`), and a capturing closure cannot be cast or passed to C
+  code, also through a local (`E_BORROW_ESCAPES`). A function value is
+  `Send`/`Share` only as a field of a `@send`/`@share` declaration; a closure
+  stored there must capture only such values (`E_CAPTURE_SEND`,
+  `E_CAPTURE_SHARE`, `E_LINK_SEND`), and a function value whose captures are
+  not visible at that store (a parameter or a closure bound to a name first)
+  is rejected.
 - In the 0.23.0 development compiler, user modules receive ownership and
   reference checks for ordinary owned types as well as resource types.
   If the compiled program includes a module on the internal migration list,

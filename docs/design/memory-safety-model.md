@@ -355,6 +355,12 @@ loan rules already cover.
   move or copy only; capturing a borrow is `E_CLOSURE_ESCAPING_BORROW`.
   Long-lived callbacks reach shared mutable state through a captured `Link`.
 - **C3. Tasks** are escaping closures whose captures must be `Send`.
+  A function type is `Send`/`Share` only as a field of a declaration that
+  requests that property (`@send`/`@share`); every closure stored into such
+  a field is checked capture by capture (`E_CAPTURE_SEND`, `E_CAPTURE_SHARE`,
+  `E_LINK_SEND`), and a function value whose captures are not visible there
+  is rejected. Any other function value is not `Send`, so it cannot satisfy
+  a `T: Send` bound.
   `parallel_for` bodies are non-escaping, with the existing `E_CAPTURE_MUTABLE`,
   `E_CAPTURE_SHARE` and `E_CAPTURE_FIELD` rules
   (`lexical_semantic.seen:1171-1207`).
@@ -365,7 +371,13 @@ loan rules already cover.
   and function-value drop glue calls the record's drop function. A function
   type stays `Copy` for the registry, but function-typed bindings, parameters
   and places follow the owned rules, except a `let` bound to a capture-free
-  function, which is a plain copyable code pointer.
+  function, which is a plain copyable code pointer. As a field, a function
+  type makes its holder neither `Copy` nor `Value` and needs `Drop`, so an
+  inline value holding a closure moves and drops it once. An escaping
+  closure copies an immutable inline value (retaining its members) and moves
+  an owned inline value. A function-typed global drops the closure it held
+  when reassigned. A capturing closure created in a region owns a
+  region-allocated record and is a region value (R2).
 
 ### 3.9 One syntactic rule shared by checker and codegen
 
