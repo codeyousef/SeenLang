@@ -40,6 +40,34 @@ class SpecializationCacheRegistration {
     }
 }
 
+// The cache, its registration results and the caller's demand each hold
+// their own copy of a key; keys are immutable by convention.
+fun specializationCacheCopyKey(key: SpecializationKey) r: SpecializationKey {
+    let typeArguments = Array<String>()
+    var i = 0
+    while i < key.canonicalTypeArguments.length() {
+        typeArguments.push(key.canonicalTypeArguments[i])
+        i = i + 1
+    }
+    let comptimeArguments = Array<String>()
+    i = 0
+    while i < key.canonicalComptimeArguments.length() {
+        comptimeArguments.push(key.canonicalComptimeArguments[i])
+        i = i + 1
+    }
+    return SpecializationKey{
+        canonicalDeclaration: key.canonicalDeclaration,
+        definitionFingerprint: key.definitionFingerprint,
+        canonicalTypeArguments: typeArguments,
+        canonicalComptimeArguments: comptimeArguments,
+        canonicalTarget: key.canonicalTarget,
+        canonicalText: key.canonicalText,
+        mangledName: key.mangledName,
+        valid: key.valid,
+        error: key.error
+    }
+}
+
 class SpecializationCache {
     let orderedKeys: Array<SpecializationKey>
 
@@ -84,7 +112,7 @@ class SpecializationCache {
             return SpecializationKey.invalid(
                 "specialization cache index is out of bounds")
         }
-        return this.orderedKeys[index]
+        return specializationCacheCopyKey(this.orderedKeys[index])
     }
 
     ///
@@ -100,7 +128,10 @@ class SpecializationCache {
         if not demand.success or not demand.key.valid {
             var diagnosticIndex = 0
             while diagnosticIndex < demand.diagnostics.length() {
-                result.diagnostics.push(demand.diagnostics[diagnosticIndex])
+                let diagnostic = demand.diagnostics[diagnosticIndex]
+                result.diagnostics.push(SemanticDiagnostic.new(diagnostic.code,
+                    diagnostic.message, diagnostic.location.file,
+                    diagnostic.location.line, diagnostic.location.column))
                 diagnosticIndex = diagnosticIndex + 1
             }
             if result.diagnostics.length() == 0 {
@@ -115,7 +146,7 @@ class SpecializationCache {
 
         let existing = this.findCanonical(demand.key.canonicalText)
         if existing >= 0 {
-            result.key = this.orderedKeys[existing]
+            result.key = specializationCacheCopyKey(this.orderedKeys[existing])
             result.index = existing
             return result
         }
@@ -127,16 +158,15 @@ class SpecializationCache {
         }
 
         let insertion = this.lowerBound(demand.key.canonicalText)
-        this.orderedKeys.push(demand.key)
+        this.orderedKeys.push(specializationCacheCopyKey(demand.key))
         var shift = this.orderedKeys.length() - 1
         while shift > insertion {
-            this.orderedKeys[shift] = this.orderedKeys[shift - 1]
+            this.orderedKeys.swap(shift, shift - 1)
             shift = shift - 1
         }
-        this.orderedKeys[insertion] = demand.key
         result.inserted = true
         result.index = insertion
-        result.key = demand.key
+        result.key = specializationCacheCopyKey(demand.key)
         return result
     }
 
