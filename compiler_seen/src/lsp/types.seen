@@ -51,6 +51,30 @@ fun LspPosition_fromJson(json: JsonValue) r: LspPosition? {
     return LspPosition_new(lineJsonVal.getInt(), charJsonVal.getInt())
 }
 
+// Parsed values are copied out of their nullable results into the
+// parameter objects that own them.
+fun lspCopyPosition(position: LspPosition) r: LspPosition {
+    return LspPosition_new(position.line, position.character)
+}
+
+fun lspCopyRange(range: Range) r: Range {
+    return Range_new(lspCopyPosition(range.start), lspCopyPosition(range.end))
+}
+
+fun lspCopyIdentifier(id: TextDocumentIdentifier) r: TextDocumentIdentifier {
+    return TextDocumentIdentifier_new(id.uri)
+}
+
+fun lspCopyVersionedIdentifier(id: VersionedTextDocumentIdentifier)
+    r: VersionedTextDocumentIdentifier {
+    return VersionedTextDocumentIdentifier{ uri: id.uri, version: id.version }
+}
+
+fun lspCopyTextDocumentItem(item: TextDocumentItem) r: TextDocumentItem {
+    return TextDocumentItem{ uri: item.uri, languageId: item.languageId,
+        version: item.version, text: item.text }
+}
+
 // Range in a text document
 class Range {
     var start: LspPosition
@@ -90,7 +114,7 @@ fun Range_fromJson(json: JsonValue) r: Range? {
     if start == null or end == null {
         return null
     }
-    return Range_new(start.unwrap(), end.unwrap())
+    return Range_new(lspCopyPosition(start.unwrap()), lspCopyPosition(end.unwrap()))
 }
 
 // Location in a document
@@ -167,11 +191,12 @@ fun VersionedTextDocumentIdentifier_fromJson(json: JsonValue) r: VersionedTextDo
     if uriVal == null or versionVal == null {
         return null
     }
-    let id = VersionedTextDocumentIdentifier()
     let uriJsonVal = uriVal.unwrap()
     let versionJsonVal = versionVal.unwrap()
-    id.uri = uriJsonVal.getString()
-    id.version = versionJsonVal.getInt()
+    let id = VersionedTextDocumentIdentifier{
+        uri: uriJsonVal.getString(),
+        version: versionJsonVal.getInt()
+    }
     return id
 }
 
@@ -197,15 +222,16 @@ fun TextDocumentItem_fromJson(json: JsonValue) r: TextDocumentItem? {
     if uriVal == null or langVal == null or versionVal == null or textVal == null {
         return null
     }
-    let item = TextDocumentItem()
     let uriJsonVal = uriVal.unwrap()
     let langJsonVal = langVal.unwrap()
     let versionJsonVal = versionVal.unwrap()
     let textJsonVal = textVal.unwrap()
-    item.uri = uriJsonVal.getString()
-    item.languageId = langJsonVal.getString()
-    item.version = versionJsonVal.getInt()
-    item.text = textJsonVal.getString()
+    let item = TextDocumentItem{
+        uri: uriJsonVal.getString(),
+        languageId: langJsonVal.getString(),
+        version: versionJsonVal.getInt(),
+        text: textJsonVal.getString()
+    }
     return item
 }
 
@@ -225,9 +251,10 @@ fun TextDocumentContentChangeEvent_fromJson(json: JsonValue) r: TextDocumentCont
     if textVal == null {
         return null
     }
-    let event = TextDocumentContentChangeEvent()
     let textJsonVal = textVal.unwrap()
-    event.text = textJsonVal.getString()
+    let event = TextDocumentContentChangeEvent{
+        text: textJsonVal.getString()
+    }
     return event
 }
 
@@ -540,42 +567,47 @@ fun InitializeParams_fromJson(json: JsonValue) r: InitializeParams? {
     } else {
         return null
     }
-    let params = InitializeParams()
-
+    var processId = -1
     let pidVal = json.get("processId")
     if pidVal != null {
         let pidJsonVal = pidVal.unwrap()
         if pidJsonVal.isNull() {
-            params.processId = -1
+            processId = -1
         } else {
-            params.processId = pidJsonVal.getInt()
+            processId = pidJsonVal.getInt()
         }
     } else {
-        params.processId = -1
+        processId = -1
     }
 
+    var rootUri = ""
     let rootVal = json.get("rootUri")
     if rootVal != null {
         let rootJsonVal = rootVal.unwrap()
         if rootJsonVal.isNull() {
-            params.rootUri = ""
+            rootUri = ""
         } else {
-            params.rootUri = rootJsonVal.getString()
+            rootUri = rootJsonVal.getString()
         }
     } else {
-        params.rootUri = ""
+        rootUri = ""
     }
 
+    var capabilities = ClientCapabilities{
+        supportsWorkspaceFolders: false,
+        supportsDiagnosticRelatedInformation: false
+    }
     let capsVal = json.get("capabilities")
     if capsVal != null {
         let capsJsonVal = capsVal.unwrap()
-        params.capabilities = ClientCapabilities_fromJson(capsJsonVal)
-    } else {
-        params.capabilities = ClientCapabilities()
-        params.capabilities.supportsWorkspaceFolders = false
-        params.capabilities.supportsDiagnosticRelatedInformation = false
+        capabilities = ClientCapabilities_fromJson(capsJsonVal)
     }
 
+    let params = InitializeParams{
+        processId: processId,
+        rootUri: rootUri,
+        capabilities: capabilities
+    }
     return params
 }
 
@@ -689,7 +721,7 @@ fun DidOpenTextDocumentParams_fromJson(json: JsonValue) r: DidOpenTextDocumentPa
         return null
     }
     let params = DidOpenTextDocumentParams{
-        textDocument: item.unwrap()
+        textDocument: lspCopyTextDocumentItem(item.unwrap())
     }
     return params
 }
@@ -718,7 +750,7 @@ fun DidChangeTextDocumentParams_fromJson(json: JsonValue) r: DidChangeTextDocume
         return null
     }
     let params = DidChangeTextDocumentParams{
-        textDocument: versioned.unwrap(),
+        textDocument: lspCopyVersionedIdentifier(versioned.unwrap()),
         contentChanges: Array<TextDocumentContentChangeEvent>()
     }
 
@@ -729,7 +761,10 @@ fun DidChangeTextDocumentParams_fromJson(json: JsonValue) r: DidChangeTextDocume
         while i < arr.length() {
             let change = TextDocumentContentChangeEvent_fromJson(arr[i])
             if change != null {
-                params.contentChanges.push(change.unwrap())
+                let changed = change.unwrap()
+                params.contentChanges.push(TextDocumentContentChangeEvent{
+                    text: changed.text
+                })
             }
             i = i + 1
         }
@@ -758,7 +793,7 @@ fun DidCloseTextDocumentParams_fromJson(json: JsonValue) r: DidCloseTextDocument
         return null
     }
     let params = DidCloseTextDocumentParams{
-        textDocument: id.unwrap()
+        textDocument: lspCopyIdentifier(id.unwrap())
     }
     return params
 }
@@ -786,7 +821,7 @@ fun DidSaveTextDocumentParams_fromJson(json: JsonValue) r: DidSaveTextDocumentPa
         return null
     }
     let params = DidSaveTextDocumentParams{
-        textDocument: id.unwrap()
+        textDocument: lspCopyIdentifier(id.unwrap())
     }
     let textVal = json.get("text")
     if textVal != null {
@@ -828,8 +863,8 @@ fun TextDocumentPositionParams_fromJson(json: JsonValue) r: TextDocumentPosition
         return null
     }
     let params = TextDocumentPositionParams{
-        textDocument: id.unwrap(),
-        position: pos.unwrap()
+        textDocument: lspCopyIdentifier(id.unwrap()),
+        position: lspCopyPosition(pos.unwrap())
     }
     return params
 }
@@ -886,14 +921,14 @@ fun CodeActionParams_fromJson(json: JsonValue) r: CodeActionParams? {
     if id == null or range == null {
         return null
     }
-    let params = CodeActionParams()
-    params.textDocument = id.unwrap()
-    params.range = range.unwrap()
+    var context = CodeActionContext{ diagnostics: Array<Diagnostic>() }
     if ctxVal != null {
-        params.context = CodeActionContext_fromJson(ctxVal.unwrap())
-    } else {
-        params.context = CodeActionContext()
-        params.context.diagnostics = Array<Diagnostic>()
+        context = CodeActionContext_fromJson(ctxVal.unwrap())
+    }
+    let params = CodeActionParams{
+        textDocument: lspCopyIdentifier(id.unwrap()),
+        range: lspCopyRange(range.unwrap()),
+        context: context
     }
     return params
 }
@@ -919,7 +954,7 @@ fun DocumentFormattingParams_fromJson(json: JsonValue) r: DocumentFormattingPara
         return null
     }
     let params = DocumentFormattingParams{
-        textDocument: id.unwrap()
+        textDocument: lspCopyIdentifier(id.unwrap())
     }
     return params
 }
