@@ -27,6 +27,19 @@ cleanup() {
 
 trap cleanup EXIT
 
+# Compiler diagnostics go to stdout; keep them and show them on failure so an
+# environment-dependent failure inside acceptance is diagnosable.
+run_logged() {
+    local log=$1
+    shift
+    "$@" >"$log" 2>&1 || {
+        local status=$?
+        tail -n 40 "$log" >&2
+        echo "FAIL: command exited with status $status: $*" >&2
+        exit 1
+    }
+}
+
 mkdir -p "$TMP_DIR/pkg/src" "$TMP_DIR/consumer/src"
 
 cat >"$TMP_DIR/pkg/Seen.toml" <<'EOF'
@@ -48,8 +61,8 @@ pub fun libx_exported_value() r: Int {
 }
 EOF
 
-bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild \
-    "$TMP_DIR/pkg" "$TMP_DIR/artifact" >/dev/null
+run_logged "$TMP_DIR/prebuild.log" bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild \
+    "$TMP_DIR/pkg" "$TMP_DIR/artifact"
 
 OBJ="$TMP_DIR/artifact/$(awk -F '	' '$2 ~ /value\.seen$/ {print $1}' "$TMP_DIR/artifact/objects.tsv")"
 if [ ! -f "$OBJ" ]; then
@@ -107,10 +120,10 @@ EOF
     # caller's environment or inferring an installation from local/bin/seen.
     SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR" \
         SEEN_PACKAGE_CLIENT="$TMP_DIR/local/bin/seen-pkg" \
-        bash "$ATTESTED_SEEN" "$CWD_COMPILER" compile \
+        run_logged "$TMP_DIR/cwd_export.log" bash "$ATTESTED_SEEN" "$CWD_COMPILER" compile \
         "$TMP_DIR/cwd_export/.entry.seen" "$TMP_DIR/cwd_export/out" \
         --pic --no-cache \
-        --object-manifest "$TMP_DIR/cwd_export/objects.tsv" --emit-llvm >/dev/null
+        --object-manifest "$TMP_DIR/cwd_export/objects.tsv" --emit-llvm
 )
 
 CWD_OBJ_REL="$(awk -F '	' '$2 ~ /hot_module\.seen$/ {print $1}' "$TMP_DIR/cwd_export/objects.tsv")"
@@ -168,8 +181,8 @@ fun main() r: Int {
 }
 EOF
 
-bash "$ATTESTED_SEEN" "$COMPILER" compile \
-    "$TMP_DIR/consumer/src/main.seen" "$TMP_DIR/consumer_bin" --fast >/dev/null
+run_logged "$TMP_DIR/consumer.log" bash "$ATTESTED_SEEN" "$COMPILER" compile \
+    "$TMP_DIR/consumer/src/main.seen" "$TMP_DIR/consumer_bin" --fast
 "$TMP_DIR/consumer_bin"
 
 echo "PASS: prebuilt package artifacts preserve public and exported symbols for downstream consumers"
