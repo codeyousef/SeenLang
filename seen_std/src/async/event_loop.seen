@@ -211,7 +211,7 @@ class AsyncIoLoopStorage<T: Send + AsyncIoJob> {
 
 @move
 class AsyncEventLoop<T: Send + AsyncIoJob> {
-    var core: Option<ExecutorCoreLease>
+    var core: ExecutorCoreLease?
     var owner: Option<AsyncIoLoopStorage<T>>
     var storage: Link<AsyncIoLoopStorage<T>>
     var native: Int64
@@ -267,7 +267,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
             entries: entries, generations: generations, freeSlots: freeSlots,
             deadlineOwner: Some<AsyncDeadlineHeap>(deadlines), deadlines: deadlineView}
         let storageView = link(ownedStorage)
-        let reactor = AsyncEventLoop<T>{core: Some<ExecutorCoreLease>(core), owner: Some<AsyncIoLoopStorage<T>>(ownedStorage), storage: storageView,
+        let reactor = AsyncEventLoop<T>{core: core, owner: Some<AsyncIoLoopStorage<T>>(ownedStorage), storage: storageView,
             native: -1 as Int64, wake: -1 as Int64, capacity: capacity,
             freeCount: capacity, readyHead: -1, readyTail: -1,
             active: 0, closed: false, disposed: false}
@@ -570,7 +570,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         let entry = this.takeEntry(slot)
         let job = take(entry.job).intoSome()
         job.flags = entry.flags
-        let admitted = executorSubmitWitness<ReadyIoJob<T>>(this.core.unwrap(), job, entry.context.unwrap(), 0)
+        if this.core == null { abort("live I/O loop lost its core lease") }
+        let admitted = executorSubmitWitness<ReadyIoJob<T>>(this.core, job, entry.context.unwrap(), 0)
         if admitted.isErr() {
             let rejected = admitted.intoErr()
             entry.job = Some<ReadyIoJob<T>>(rejected.takeTask())
@@ -616,7 +617,8 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if destroyed != (0 as Int32) {
             return Err<Bool, AsyncError>(executorFailure(destroyed, "io.close.wakeLeases", 0 as UInt64))
         }
-        asyncSyncDetach(this.core.unwrap()); this.closed = true
+        if this.core == null { abort("live I/O loop lost its core lease") }
+        asyncSyncDetach(this.core); this.closed = true
         return Ok<Bool, AsyncError>(true)
     }
     // Success retires resources but preserves an empty wrapper; failure keeps

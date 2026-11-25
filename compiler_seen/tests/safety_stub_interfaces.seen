@@ -6,7 +6,7 @@ import typechecker.ownership_rules.{nativeMapMethodContract, nativeMapParameterC
 import typechecker.safety_mode.{moduleOnUnmigratedList,
     dropModeEnabled, setModuleUnmigrated, setDropModeEnabled,
     classifyModuleUnmigrated, safetyUnmigratedTestSwitchOn,
-    safetyUnmigratedModuleCount, safetyCacheSignature}
+    safetyUnmigratedModuleCount, safetyCacheSignature, safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention,
     conventionTransfersOwnership, placeRoot, placesOverlap,
     bindingKindForInitializer, bindingKindMerge, ownershipTypeIsCopy}
@@ -39,7 +39,6 @@ fun checkMigrationState() r: Int {
     let compilerModule = "seen_compiler.src.typechecker.safety_mode"
     let userModule = "project.src.main"
     failures = failures + expect("unmigrated list is populated", safetyUnmigratedModuleCount() > 0)
-    failures = failures + expect("stdlib module is unmigrated", moduleOnUnmigratedList(stdModule))
     failures = failures + expect("compiler module is unmigrated",
         moduleOnUnmigratedList(compilerModule))
     if safetyUnmigratedTestSwitchOn() {
@@ -57,13 +56,20 @@ fun checkMigrationState() r: Int {
     failures = failures + expect("user module gets all rules", not moduleOnUnmigratedList(userModule))
     failures = failures + expect("user path classification", not classifyModuleUnmigrated(userModule,
         "/home/user/app/src/main.seen"))
-    failures = failures + expect("checkout stdlib path", classifyModuleUnmigrated("other.framework.vdom",
+    // No standard-library module is on the list any more: a stdlib path
+    // still maps to its identity, and that identity gets all rules.
+    failures = failures + expect("stdlib module is migrated", not moduleOnUnmigratedList(stdModule))
+    failures = failures + expect("checkout stdlib identity", safetyListIdentityForPath(
+        "/work/seen/seen_std/src/framework/vdom.seen") == stdModule)
+    failures = failures + expect("installed stdlib identity", safetyListIdentityForPath(
+        "/usr/lib/seen/std/framework/vdom.seen") == stdModule)
+    failures = failures + expect("checkout stdlib path", not classifyModuleUnmigrated("other.framework.vdom",
         "/work/seen/seen_std/src/framework/vdom.seen"))
-    failures = failures + expect("installed stdlib path", classifyModuleUnmigrated("other.framework.vdom",
+    failures = failures + expect("installed stdlib path", not classifyModuleUnmigrated("other.framework.vdom",
         "/usr/lib/seen/std/framework/vdom.seen"))
     failures = failures + expect("compiler path", classifyModuleUnmigrated("other.safety_mode",
         "/work/seen/compiler_seen/src/typechecker/safety_mode.seen"))
-    failures = failures + expect("stdlib view identity", classifyModuleUnmigrated(stdModule,
+    failures = failures + expect("stdlib view identity", not classifyModuleUnmigrated(stdModule,
         "/work/app/.seen/views/local/a/b/source/src/framework/vdom.seen"))
     failures = failures + expect("unknown stdlib-like path", not classifyModuleUnmigrated("other.thing",
         "/work/seen/seen_std/src/not/a/module.seen"))
