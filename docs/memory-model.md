@@ -525,6 +525,7 @@ fun allocateResources() r: Result<Handle, String> {
 | `E_BORROW_EXCLUSIVE_OVERLAP` | two `ref` arguments of one call overlap |
 | `E_BORROW_IMMUTABLE` | a write through a shared borrow |
 | `E_BORROW_ESCAPES` | a borrow is stored, captured or returned |
+| `E_CLOSURE_ESCAPING_BORROW` | a closure or trailing block that may outlive its frame captures a borrow |
 | `E_BORROW_RETURN_ROOT` | a returned borrow lacks a surviving owner the compiler can identify |
 | `E_BORROW_MIXED_INIT` | the branches of an `if`/`when` initializer disagree on borrow versus owner |
 | `E_LINK_TARGET` | the target of a `Link` cannot be linked |
