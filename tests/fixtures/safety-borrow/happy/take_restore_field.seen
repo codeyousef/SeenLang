@@ -1,0 +1,48 @@
+// EXPECT-OUTPUT: stack=3 cur=3 first=0 swapped=7 local=9 kept=5
+// Take and restore through one place: a field moved out and given a new
+// value by the very next statement leaves no hole anyone can see, so the
+// receiver (or parameter) is inferred `ref`, not consumed, and a caller may
+// keep using it, in a loop too. An owner local is not consumed either.
+class Block {
+    var id: Int
+    var items: Array<Int>
+}
+
+fun block(id: Int) r: Block { return Block{ id: id, items: Array<Int>() } }
+
+class Parser {
+    var cur: Block
+    var stack: Array<Block>
+
+    fun enter(move next: Block) r: Void {
+        this.stack.push(this.cur)
+        this.cur = next
+    }
+}
+
+class Frames {
+    var top: Block
+    var saved: Array<Block>
+}
+
+fun swapIn(frames: Frames, next: Block) r: Void {
+    frames.saved.push(frames.top)
+    frames.top = next
+}
+
+fun main() r: Int {
+    let p = Parser{ cur: block(0), stack: Array<Block>() }
+    var i = 1
+    while i <= 3 {
+        p.enter(block(i))
+        i = i + 1
+    }
+    let frames = Frames{ top: block(5), saved: Array<Block>() }
+    swapIn(frames, block(7))
+    let local = Parser{ cur: block(8), stack: Array<Block>() }
+    let nine = block(9)
+    local.stack.push(local.cur)
+    local.cur = nine
+    println("stack={p.stack.length()} cur={p.cur.id} first={p.stack[0].id} swapped={frames.top.id} local={local.cur.id} kept={frames.saved[0].id}")
+    return 0
+}

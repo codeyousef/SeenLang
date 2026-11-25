@@ -1909,3 +1909,166 @@ fun conventionRequiresConcreteBoundBodies(registry: SemanticDeclarationRegistry)
     }
     return false
 }
+
+// ---------------------------------------------------------------------------
+// Take and restore through one place (finding D3). In
+//
+//     this.stack.push(this.cur)     // statement i: moves this.cur out
+//     this.cur = block              // statement i + 1: puts a value back
+//
+// the hole left in `this.cur` is never observed, so moving the field out of
+// a borrowed (`ref`) owner, or out of an owner local without consuming the
+// local (rule O7), is accepted: it is `replace(ref this.cur, block)` written
+// as two statements. Checker and codegen share this syntactic rule (3.9):
+// the checkers accept the move, and codegen empties the field's slot at the
+// move so the restoring assignment does not drop the moved value.
+//
+// The rule is purely syntactic and conservative. Statement i and statement
+// i + 1 are expression statements of one block; i + 1 is `P = value` for a
+// field path P = `root.f..` (no element step, not a compound assignment).
+// Statement i names P exactly once and nothing else that overlaps it: not
+// `root` whole (a call on `root` or passing it), not a path inside P, not
+// the field by its implicit name in a method. `value` does not name P or
+// anything overlapping it either. Neither statement contains a call without
+// a receiver (it may be an implicit method call on `this` or a closure that
+// reaches `root`), a closure, `?`, `await`, a conditional or a block, so
+// nothing else runs between the move and the restore and no exit edge
+// leaves the hole visible. Returns P, or "" when the pair does not match.
+// ---------------------------------------------------------------------------
+
+fun ownershipTakeRestoredPlace(block: BlockNode, index: Int) r: String {
+    if index < 0 or index + 1 >= block.statements.length() { return "" }
+    let first = block.statements[index]
+    let second = block.statements[index + 1]
+    if first.kind != "Expression" or second.kind != "Expression" { return "" }
+    let restore = second.expression
+    if restore.kind != "MemberAssignment" or restore.operator != "" or
+        restore.operands.length() < 2 {
+        return ""
+    }
+    let place = ownershipFieldPathText(restore.operands[0])
+    let dot = place.indexOf(".", 0)
+    if dot <= 0 { return "" }
+    let root = place.substring(0, dot)
+    var fieldEnd = place.indexOf(".", dot + 1)
+    if fieldEnd < 0 { fieldEnd = place.length() }
+    let field = place.substring(dot + 1, fieldEnd)
+    if ownershipTakeRestoreScan(restore.operands[1], root, field, place, 0) != 0 {
+        return ""
+    }
+    let taken = first.expression
+    var takes = 0
+    if (taken.kind == "MemberAssignment" or taken.kind == "IndexAssignment") and
+        taken.operator == "" and taken.operands.length() >= 2 {
+        // `node.next = this.head`: the target is another place.
+        if ownershipTakeRestoreScan(taken.operands[0], root, field, place, 0) != 0 {
+            return ""
+        }
+        takes = ownershipTakeRestoreScan(taken.operands[1], root, field, place, 0)
+    } else if taken.kind == "Assignment" and taken.operator == "" and
+        taken.operands.length() >= 1 {
+        // `old = this.cur` into a local declared earlier.
+        let target = taken.variableName
+        if target == "" or (root == "this" and target == field) or
+            ownershipTakeRestorePath(target, root, place) != 0 {
+            return ""
+        }
+        takes = ownershipTakeRestoreScan(taken.operands[0], root, field, place, 0)
+    } else {
+        takes = ownershipTakeRestoreScan(taken, root, field, place, 0)
+    }
+    if takes != 1 { return "" }
+    return place
+}
+
+// `a`, `a.b`, `a.b.c` for a variable or a chain of field accesses, "" for
+// anything else (an element, a call result).
+fun ownershipFieldPathText(expression: ParserExpressionNode) r: String {
+    if expression.kind == "VarExpr" or expression.kind == "Variable" {
+        if expression.variableName != "" { return expression.variableName }
+        return expression.literalValue
+    }
+    if expression.kind != "MemberAccess" or expression.variableName == "" {
+        return ""
+    }
+    var base = expression.literalValue
+    if base == "" and expression.operands.length() > 0 {
+        base = ownershipFieldPathText(expression.operands[0])
+    }
+    if base == "" { return "" }
+    return base + "." + expression.variableName
+}
+
+// How a named path relates to the taken place: 1 it is the place, 0 it is
+// unrelated or a disjoint field of the same root, -1 it overlaps the place
+// (the root whole, an enclosing field, or a path inside the place).
+fun ownershipTakeRestorePath(path: String, root: String, place: String) r: Int {
+    if path == place { return 1 }
+    if path != root and not path.startsWith(root + ".") { return 0 }
+    if path == root or place.startsWith(path + ".") or
+        path.startsWith(place + ".") {
+        return -1
+    }
+    return 0
+}
+
+// Number of times `place` is named in `expression`, or -1 when the
+// expression names something overlapping it or is not plain enough.
+fun ownershipTakeRestoreScan(expression: ParserExpressionNode, root: String,
+    field: String, place: String, depth: Int) r: Int {
+
+    if depth > 64 { return -1 }
+    let kind = expression.kind
+    if kind == "None" or kind == "Literal" { return 0 }
+    if kind == "VarExpr" or kind == "Variable" {
+        let name = ownershipFieldPathText(expression)
+        // In a method a bare field name is the field of `this`.
+        if root == "this" and name == field { return -1 }
+        return ownershipTakeRestorePath(name, root, place)
+    }
+    var count = 0
+    if kind == "MemberAccess" or kind == "MethodCall" {
+        if expression.literalValue != "" {
+            var named = expression.literalValue
+            if kind == "MemberAccess" {
+                named = ownershipFieldPathText(expression)
+            }
+            if root == "this" and named == field { return -1 }
+            let relation = ownershipTakeRestorePath(named, root, place)
+            if relation < 0 { return -1 }
+            count = relation
+        } else if kind == "MemberAccess" and expression.operands.length() > 0 {
+            let path = ownershipFieldPathText(expression)
+            if path != "" {
+                return ownershipTakeRestorePath(path, root, place)
+            }
+        }
+        if kind == "MemberAccess" and expression.literalValue != "" {
+            return count
+        }
+    } else if kind != "IndexAccess" and kind != "Binary" and
+        kind != "StructLiteral" and kind != "StructField" and
+        kind != "ArrayLiteral" and
+        not (kind == "Unary" and expression.operator != "&") {
+        // Calls without a receiver, closures, `?`, `await`, casts,
+        // conditionals, assignments and blocks.
+        return -1
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        let inner = ownershipTakeRestoreScan(expression.operands[i], root,
+            field, place, depth + 1)
+        if inner < 0 { return -1 }
+        count = count + inner
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        let inner = ownershipTakeRestoreScan(expression.arguments[i], root,
+            field, place, depth + 1)
+        if inner < 0 { return -1 }
+        count = count + inner
+        i = i + 1
+    }
+    return count
+}

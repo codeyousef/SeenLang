@@ -1,0 +1,35 @@
+// EXPECT-OUTPUT: log=4 sum=41 tags=main,main total=2
+// Two-phase `ref` arguments (rule B5): the exclusive borrow of `c` starts
+// when the call starts, so later arguments may read `c` first. They pass
+// Copy values, or a String copied into an `own` parameter, which borrow
+// nothing from `c`.
+class Ctx {
+    var line: Int
+    var name: String
+    var log: Array<Int>
+    var tags: Array<String>
+
+    fun record(value: Int) r: Void { this.log.push(value) }
+}
+
+fun report(c: Ctx, line: Int) r: Void { c.log.push(line) }
+fun keepTag(c: Ctx, tag: String) r: Void { c.tags.push(tag) }
+fun scale(value: Int) r: Int { return value * 2 }
+
+fun main() r: Int {
+    let c = Ctx{ line: 3, name: "main", log: Array<Int>(), tags: Array<String>() }
+    report(c, c.line)
+    report(c, scale(c.line) + c.log.length())
+    c.record(c.line * 7)
+    report(c, c.log[0] + c.log[1])
+    keepTag(c, c.name)
+    keepTag(c, c.tags[0])
+    var sum = 0
+    var i = 0
+    while i < c.log.length() {
+        sum = sum + c.log[i]
+        i = i + 1
+    }
+    println("log={c.log.length()} sum={sum} tags={c.tags[0]},{c.tags[1]} total={c.tags.length()}")
+    return 0
+}

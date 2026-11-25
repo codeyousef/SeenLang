@@ -9,6 +9,7 @@ import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
@@ -1417,6 +1418,57 @@ fun dropMoveOutOfExprCtxDepthState(ctx: CodegenLoweringContext,
     }
     dropMoveOutOfExprState(output, expr, varNames)
     dropDetachOwnerFieldState(ctx, output, expr, varNames, true)
+    dropDetachTakeRestoredFieldState(ctx, output, expr, varNames)
+}
+
+// Take and restore (finding D3, ownershipTakeRestoredPlace): while the
+// statement that moves the field path out is lowered, the path; else "".
+var g_dropTakeRestorePlace: String = ""
+
+// Around one statement of a block: returns the previous value for
+// dropEndTakeRestoreState.
+fun dropBeginTakeRestoreState(block: BlockNode, index: Int) r: String {
+    let saved = g_dropTakeRestorePlace
+    g_dropTakeRestorePlace = ""
+    if dropGlueActive() {
+        g_dropTakeRestorePlace = ownershipTakeRestoredPlace(block, index)
+    }
+    return saved
+}
+
+fun dropEndTakeRestoreState(saved: String) r: Void {
+    g_dropTakeRestorePlace = saved
+}
+
+// The checkers accept moving a field out of a borrowed owner (or out of an
+// owner local without consuming it) when the next statement puts a value
+// back. Empty the field's slot at the move, as dropDetachOwnerFieldState does
+// for an owner's field, so the restoring assignment finds nothing to drop
+// and the moved value has one owner.
+fun dropDetachTakeRestoredFieldState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>) r: Void {
+
+    if g_dropTakeRestorePlace == "" or expr.kind != "MemberAccess" { return }
+    if not dropGlueActive() { return }
+    if dropExprIsOwnerFieldPathState(expr, varNames) { return }
+    if ownershipFieldPathText(expr) != g_dropTakeRestorePlace { return }
+    let fieldType = inferLoweredExpressionType(ctx, expr)
+    if dropUsesMemberwiseCopyState(fieldType) { return }
+    if dropKindOfTypeState(fieldType) == 0 { return }
+    if expr.operands.length() > 0 {
+        let receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+        if isInlineDataStructState(receiverType) { return }
+        dropDetachFieldOfReceiverState(ctx, output, expr.operands[0],
+            expr.variableName, fieldType, varNames)
+        return
+    }
+    let receiver = buildChainedPathExprImpl(expr.literalValue)
+    if receiver.kind == "None" { return }
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    if isInlineDataStructState(receiverType) { return }
+    dropDetachFieldOfReceiverState(ctx, output, receiver, expr.variableName,
+        fieldType, varNames)
 }
 
 fun dropMoveExprListCtxState(ctx: CodegenLoweringContext,

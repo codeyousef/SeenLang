@@ -78,6 +78,7 @@ import typechecker.ownership_rules.{conventionTableIsLinkable}
 import typechecker.ownership_rules.{conventionTableSetLinkable}
 import typechecker.ownership_rules.{conventionTableSize, conventionTableKeyAt}
 import typechecker.ownership_rules.{conventionTableWordAt}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import typechecker.ownership_rules.{conventionTableReasonAt}
 import typechecker.ownership_rules.{conventionTableLinkableCount}
 import typechecker.ownership_rules.{conventionTableLinkableAt}
@@ -522,6 +523,12 @@ fun cwFieldMoveOfSlot(w: ConventionWalk, value: ParserExpressionNode)
 
     let valuePlace = bcPlace(w.bc, value)
     if not cwIsFieldOfSlot(w, valuePlace) { return false }
+    // Take and restore (finding D3): the next statement writes the field
+    // back, which needs `ref`, not ownership of the slot.
+    if g_cwTakeRestorePlace != "" and
+        ownershipFieldPathText(value) == g_cwTakeRestorePlace {
+        return false
+    }
     let fieldType = bcTypeOf(w.bc, value)
     if fieldType == "" { return false }
     if cwTypeIsValue(w, fieldType) == 1 { return false }
@@ -597,11 +604,16 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
 }
 
 
-// Index expressions inside a place are read.
+// Index expressions inside a place are read. A base that is not a place
+// (`resolve(c).result`, `make(c)[0]`) is evaluated like any expression, so
+// a `ref` or `own` argument of a call whose result is projected still
+// raises its slot (finding B3), as bcEvalPlaceParts evaluates it.
 fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
     r: Void {
 
-    if expression.kind == "IndexAccess" {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" { return }
+    if kind == "IndexAccess" {
         if expression.operands.length() > 0 {
             cwEvalPlaceParts(w, expression.operands[0])
         }
@@ -610,12 +622,13 @@ fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
         }
         return
     }
-    if (expression.kind == "MemberAccess" or
-        expression.kind == "SafeNavigation") and
-        expression.operands.length() > 0 {
-
-        cwEvalPlaceParts(w, expression.operands[0])
+    if kind == "MemberAccess" or kind == "SafeNavigation" {
+        if expression.operands.length() > 0 {
+            cwEvalPlaceParts(w, expression.operands[0])
+        }
+        return
     }
+    cwEval(w, expression)
 }
 
 // An escaping closure captures by move: every slot value it names is
@@ -1193,7 +1206,8 @@ fun cwStore(w: ConventionWalk, target: ParserExpressionNode,
     if place != "" {
         let writeReason = cwAt(w, "writes " + bcDisplay(place))
         cwWritePlace(w, place, writeReason)
-    } else {
+    } else if not bcExpressionIsPlaceKind(target) {
+        // A place-shaped target's computed base was walked just above.
         cwEval(w, target)
     }
     let storeReason = cwAt(w, "stored in " + home)
@@ -1908,11 +1922,18 @@ fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
     }
 }
 
+// The field path the statement being walked moves out and the next
+// statement of its block puts back (ownershipTakeRestoredPlace), or "".
+var g_cwTakeRestorePlace: String = ""
+
 fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
     cwBeginScope(w)
     var i = 0
     while i < block.statements.length() {
+        let savedTakeRestore = g_cwTakeRestorePlace
+        g_cwTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
         cwStatement(w, block.statements[i])
+        g_cwTakeRestorePlace = savedTakeRestore
         i = i + 1
     }
     cwEndScope(w)

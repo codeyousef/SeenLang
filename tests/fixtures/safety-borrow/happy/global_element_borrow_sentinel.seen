@@ -1,0 +1,26 @@
+// EXPECT-OUTPUT: 1 0 1
+// A lookup returns a borrow of a global's element, or of a global empty
+// sentinel when the index is out of range: every result is rooted in a
+// thread-local global, so callers hold a loan on that global (finding D1).
+class Block {
+    var items: Array<Int>
+    static fun new() r: Block { return Block{ items: Array<Int>() } }
+}
+var g_blocks: Array<Block> = Array<Block>()
+var g_emptyBlock: Block = Block.new()
+fun blockAt(index: Int) r: Block {
+    if index < 0 or index >= g_blocks.length() { return g_emptyBlock }
+    return g_blocks[index]
+}
+fun count(index: Int) r: Int {
+    let b = blockAt(index)
+    return b.items.length()
+}
+fun main() r: Int {
+    g_blocks.push(Block.new())
+    g_blocks[0].items.push(4)
+    let b = blockAt(0)
+    let e = blockAt(5)
+    println("{b.items.length()} {e.items.length()} {count(0)}")
+    return 0
+}

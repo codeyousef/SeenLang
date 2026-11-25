@@ -48,6 +48,7 @@ import typechecker.ownership_rules.{ownershipScalarNullableReturn}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{conventionTableReason}
 import typechecker.ownership_rules.{conventionTableWord}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{functionNeverReturns}
@@ -1501,6 +1502,15 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
         ownReport(c, "E_OWNERSHIP_TYPE_UNRESOLVED", "type", placeText,
             "cannot resolve the type of '" + placeText + "', which is " +
             context + "; bind it to an annotated local first")
+        return
+    }
+    if rootClass == 1 and fieldOnly == 1 and g_ownTakeRestorePlace != "" and
+        ownershipFieldPathText(expression) == g_ownTakeRestorePlace and
+        not ownPathHasUserDrop(c, expression) {
+        // Take and restore (finding D3): the next statement puts a value
+        // back before anything can observe the empty field, so the owner
+        // is neither consumed (O7) nor left with a hole (O6). Codegen
+        // empties the field's slot at this move.
         return
     }
     if rootClass == 1 {
@@ -3384,11 +3394,19 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
     ownBlock(c, statement.loopBody)
 }
 
+// The field path a statement of the block being walked moves out and the
+// next statement puts back (ownershipTakeRestoredPlace), "" otherwise. Set
+// only while that statement is checked.
+var g_ownTakeRestorePlace: String = ""
+
 fun ownBlock(c: OwnChecker, block: BlockNode) r: Void {
     ownBeginScope(c)
     var i = 0
     while i < block.statements.length() {
+        let savedTakeRestore = g_ownTakeRestorePlace
+        g_ownTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
         ownStatement(c, block.statements[i])
+        g_ownTakeRestorePlace = savedTakeRestore
         i = i + 1
     }
     // Deferred bodies of this block run at its end, innermost first.
