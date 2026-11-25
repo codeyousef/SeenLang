@@ -263,17 +263,14 @@ for profile in fast release undefined address; do
     rg -q 'define (internal )?float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"/seen_module_*.ll
 done
 
-# A direct Fn pointer has no hidden captured-environment ownership.
-status=0
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler compile \
-    "$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closure-capture-invalid.seen" \
-    "$TMP_DIR/typed-closure-capture-invalid" --fast --no-cache --jobs 1 --opt-jobs 1 \
-    >"$TMP_DIR/typed-closure-capture-invalid.log" 2>&1 || status=$?
-case "$status" in
-    0) echo "FAIL: direct closure silently discarded its lexical capture" >&2; exit 1 ;;
-    124|125|126|127|137|143) exit "$status" ;;
-esac
-rg -q -F E_FUNCTION_VALUE_ABI "$TMP_DIR/typed-closure-capture-invalid.log"
+# A bound capturing closure owns its environment: the captured String keeps
+# its own count after the local releases its count (FEL-3165).
+source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closure-capture.seen"
+SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/typed-closure-capture-check.log" 2>&1
+for profile in fast release undefined address; do
+    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closure-capture "$source"
+    grep -Fxq 'PASS: an owned closure keeps its own String count' "$TMP_DIR/typed-closure-capture-$profile.log"
+done
 
 # Lexical function signatures retain non-Copy borrowed-result argument roots.
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/function-borrow-roots.seen"

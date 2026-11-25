@@ -19,7 +19,7 @@ FIXTURES="$ROOT_DIR/tests/fixtures/safety-borrow"
 CHECKER="$ROOT_DIR/compiler_seen/src/typechecker/borrow_checker.seen"
 LIVENESS="$ROOT_DIR/compiler_seen/src/typechecker/liveness.seen"
 CODES="E_BORROW_CONFLICT E_BORROW_EXCLUSIVE_OVERLAP E_BORROW_IMMUTABLE \
-E_BORROW_ESCAPES E_BORROW_RETURN_ROOT E_BORROW_MIXED_INIT"
+E_BORROW_ESCAPES E_BORROW_RETURN_ROOT E_BORROW_MIXED_INIT E_CLOSURE_ESCAPING_BORROW"
 fail() { echo "FAIL: safety borrow contract: $*" >&2; exit 1; }
 
 # Static half: needs no compiler, so it also runs in the required CI lane.

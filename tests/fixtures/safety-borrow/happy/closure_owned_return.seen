@@ -1,0 +1,41 @@
+// EXPECT-OUTPUT: PASS: a returned closure owns its captures and drops them once
+// Rule C2: a closure returned from the function that created it owns its
+// environment, so it runs after that frame is gone. A closure created
+// inside it and passed to a borrowing callback still captures by reference.
+var returnTokenDrops: Int = 0
+class ReturnToken {
+    var id: Int
+    fun drop() r: Void { returnTokenDrops = returnTokenDrops + 1 }
+}
+fun apply(action: (Int) -> Int, value: Int) r: Int { return action(value) }
+fun makeAdder(base: Int) r: (Int) -> Int {
+    let token = ReturnToken{id: base}
+    let step = 1
+    return |x| apply(|y| y + step, x) + token.id
+}
+fun makeChain(base: Int) r: (Int) -> Int {
+    let inner = makeAdder(base)
+    // An owned closure captured by another moves into its environment.
+    return |x| inner(x) * 2
+}
+fun useAdder() r: Int {
+    let add = makeAdder(40)
+    let first = add(1)
+    let second = add(2)
+    if returnTokenDrops != 0 { return -1 }
+    return first * 100 + second
+}
+fun useChain() r: Int {
+    let chain = makeChain(10)
+    return chain(4)
+}
+fun main() r: Int {
+    let adder = useAdder()
+    if adder != 4243 { println("returned closure computed " + adder.toString()); return 1 }
+    if returnTokenDrops != 1 { println("returned closure dropped " + returnTokenDrops.toString()); return 2 }
+    let chained = useChain()
+    if chained != 30 { println("chained closure computed " + chained.toString()); return 3 }
+    if returnTokenDrops != 2 { println("chained closure dropped " + returnTokenDrops.toString()); return 4 }
+    println("PASS: a returned closure owns its captures and drops them once")
+    return 0
+}

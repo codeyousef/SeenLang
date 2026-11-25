@@ -1,0 +1,48 @@
+// EXPECT-OUTPUT: PASS: a bound closure owns its captures and drops them once
+// Rule C2: a closure bound to a local owns its environment. The captured
+// owner moves into it, a Copy value is copied, a String keeps its own count,
+// and the owner is dropped exactly once, when the closure is.
+var localTokenDrops: Int = 0
+class LocalToken {
+    var id: Int
+    fun drop() r: Void { localTokenDrops = localTokenDrops + 1 }
+}
+fun applyTwice(action: (Int) -> Int, value: Int) r: Int {
+    return action(value) + action(value)
+}
+fun consumeAction(own action: (Int) -> Int) r: Int {
+    return action(1)
+}
+fun boundScenario() r: Int {
+    let token = LocalToken{id: 40}
+    var offset = 2
+    let label = "id-" + token.id.toString()
+    let add: (Int) -> Int = |x| x + token.id + offset + label.length() - 5
+    // The closure copied `offset`; later writes stay in the frame.
+    offset = 100
+    let first = add(0)
+    let twice = applyTwice(add, 1)
+    if localTokenDrops != 0 { return -1 }
+    return first + twice
+}
+fun movedScenario() r: Int {
+    let token = LocalToken{id: 7}
+    let action: (Int) -> Int = |x| x + token.id
+    // Binding the closure to another name moves it; one owner drops it.
+    let moved = action
+    let kept = moved(1)
+    // Passing it to an `own` parameter hands the environment over.
+    let consumed = consumeAction(moved)
+    if localTokenDrops != 2 { return -1 }
+    return kept + consumed
+}
+fun main() r: Int {
+    let bound = boundScenario()
+    if bound != 42 + 86 { println("bound closure computed " + bound.toString()); return 1 }
+    if localTokenDrops != 1 { println("bound closure dropped " + localTokenDrops.toString()); return 2 }
+    let moved = movedScenario()
+    if moved != 16 { println("moved closure computed " + moved.toString()); return 3 }
+    if localTokenDrops != 2 { println("moved closure dropped " + localTokenDrops.toString()); return 4 }
+    println("PASS: a bound closure owns its captures and drops them once")
+    return 0
+}

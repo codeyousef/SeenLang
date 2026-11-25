@@ -32,6 +32,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // Every entry point does nothing unless dropGlueActive() is true.
 
 import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, getClosureBlock, parameterConvention, seenGlobalIsThreadLocal}
+import parser.real_parser.{parserClosureCaptureNames}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
@@ -1850,12 +1851,35 @@ fun dropFunctionValueReturnsBorrowState(expr: ParserExpressionNode,
     return result.ownership == "borrow" or result.ownership == "ref"
 }
 
+// True when a closure names an enclosing local: lowered where ownership is
+// required, it owns a heap environment (ir_closure_driver), so the binding
+// it initialises owns that function value. A closure that names no local is
+// a plain code pointer.
+fun dropClosureCapturesLocalState(expr: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+    if expr.kind != "Closure" { return false }
+    let names = Array<String>()
+    parserClosureCaptureNames(expr, names)
+    var captures = false
+    var i = 0
+    while i < names.length() {
+        if findActiveVariableIndexWithGlobalStateImpl(varNames, names[i]) >= 0 { captures = true }
+        i = i + 1
+    }
+    names.free()
+    return captures
+}
+
 fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>,
     varTypes: Array<String>) r: Int {
 
     if not dropGlueActive() { return 0 }
     let kind = expr.kind
+    if kind == "Closure" {
+        if dropClosureCapturesLocalState(expr, varNames) { return 1 }
+        return 0
+    }
     if kind == "WhenExpression" or kind == "IfExpression" {
         let branchType = inferLoweredExpressionType(ctx, expr)
         if branchType == "String" or dropUsesMemberwiseCopyState(branchType) { return 1 }
@@ -2066,6 +2090,12 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
 
         if stmt.initializer.kind == "None" or
             stmt.initializer.kind == "Literal" or shape == 1 or shape == 2 {
+            owns = true
+        }
+        // A reassignable function binding owns whatever closure it later
+        // holds, even when it starts as a capture-free closure (the
+        // ownership check makes every such `var` an owner).
+        if kind == 12 and stmt.kind == "Var" and stmt.initializer.kind == "Closure" {
             owns = true
         }
     }

@@ -170,6 +170,11 @@ BOTH_MODES_ASAN=(
     "generic-take-chain|$ACCEPT/generic_take_chain.seen|PASS: take on a narrowed nullable field takes the stored payload"
 )
 BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
+# Default rules only (old-style programs drop nothing), under AddressSanitizer:
+# escaping closures own their environment and drop each capture once.
+DEFAULT_ASAN=(
+    "closure-owned|$ACCEPT/closure_owned.seen|PASS: escaping closures own their captures and drop them once"
+)
 for entry in "${BOTH_MODES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
     for mode in old-style default; do
@@ -192,7 +197,7 @@ done
 
 # Old-style programs release nothing automatically, so the leak check runs
 # with the default rules only.
-for entry in "${BOTH_MODES_ASAN[@]}"; do
+for entry in "${BOTH_MODES_ASAN[@]}" "${DEFAULT_ASAN[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
     log="$WORK_DIR/$name-default-asan.log"
     run_compiler compile "$source" "$WORK_DIR/$name-default-asan" --fast \
@@ -207,14 +212,12 @@ for entry in "${BOTH_MODES_ASAN[@]}"; do
         fail "$name printed no PASS line under AddressSanitizer"
 done
 
-# A capturing closure keeps its environment in the enclosing frame: it may
-# only be passed directly to a borrowing parameter of a Seen function. Return,
-# field or collection store, a nested escaping closure, a C callback and a raw
-# pointer cast are each rejected by the reference check. Old-style code
-# still reaches the lowering guard when its reference check is disabled.
-for fixture in closure_capture_return closure_capture_nested_return \
-    closure_capture_field closure_capture_collection closure_capture_extern \
-    closure_capture_cast; do
+# A capturing closure passed directly to a borrowing Seen parameter keeps its
+# environment in the frame; bound, stored, returned or passed to `own` it owns
+# a heap environment (closure-owned above). A C callback and a raw pointer
+# cast cannot carry an environment at all: the reference check rejects them,
+# and old-style code still reaches the lowering guard.
+for fixture in closure_capture_extern closure_capture_cast; do
     log="$WORK_DIR/invalid-$fixture.check.log"
     if run_compiler check "$ACCEPT/invalid/$fixture.seen" >"$log" 2>&1; then
         fail "$fixture was accepted by the reference check"

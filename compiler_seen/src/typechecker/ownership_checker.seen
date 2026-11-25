@@ -3,6 +3,7 @@ import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.local_types.{localTypeIsRawNullable}
 import parser.real_parser.{closureHasBlock, getClosureBlock}
+import parser.real_parser.{parserClosureCaptureNames}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
@@ -1404,9 +1405,14 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
         if c.kinds[index] == 1 {
             ownMoveBinding(c, index, 0)
         } else if c.kinds[index] == 2 {
+            var hint = ownMoveHint(c.origins[index])
+            if ownFunctionValueType(c.env.types[index]) {
+                // Inference never makes a function-typed parameter `own`.
+                hint = "a function value may own a closure environment; declare " +
+                    "the parameter `own` so the function takes it, or keep borrowing it"
+            }
             ownReportMoveFromPlace(c, name,
-                ownOriginText(c.origins[index]) + ", not the owner", context,
-                ownMoveHint(c.origins[index]))
+                ownOriginText(c.origins[index]) + ", not the owner", context, hint)
         }
         return
     }
@@ -1416,7 +1422,8 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
         return
     }
     let copyState = ownCopyState(c, identity)
-    if copyState == 1 { return }
+    // A function value in a field or global may own a closure environment.
+    if copyState == 1 and not ownFunctionValueType(identity) { return }
     if copyState < 0 {
         ownReport(c, "E_OWNERSHIP_TYPE_UNRESOLVED", "type", name,
             "cannot resolve the type of '" + name + "', which is " + context +
@@ -1462,8 +1469,9 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
         return
     }
     let placeText = ownPlaceText(expression)
-    let copyState = ownCopyState(c, localTypeOfExpression(c.env, expression))
-    if copyState == 1 { return }
+    let placeIdentity = localTypeOfExpression(c.env, expression)
+    let copyState = ownCopyState(c, placeIdentity)
+    if copyState == 1 and not ownFunctionValueType(placeIdentity) { return }
     if copyState < 0 {
         ownReport(c, "E_OWNERSHIP_TYPE_UNRESOLVED", "type", placeText,
             "cannot resolve the type of '" + placeText + "', which is " +
@@ -1586,7 +1594,15 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
         if functionTypeIsFunction(parameterType) {
             c.expectedFunctionType = parameterType
         }
-        if argument.kind == "Closure" {
+        var closureEscapes = storeAll
+        if declarationIndex >= 0 {
+            closureEscapes = localArgumentTransfers(c.env, declarationIndex, i)
+        } else if functionType != "" {
+            closureEscapes = functionTypeParameterConvention(functionType, i) == "own"
+        }
+        if argument.kind == "Closure" and closureEscapes {
+            ownEscapingClosure(c, argument)
+        } else if argument.kind == "Closure" {
             ownClosure(c, argument)
         } else {
             var transfers = storeAll
@@ -2028,6 +2044,105 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
 
 // ---- Expressions ----
 
+// ---- Function values (design 3.1 and 3.8) ----
+// A function type stays Copy for the registry, but a function value may own
+// a closure environment. Its bindings therefore follow the owned rules,
+// matching codegen, except a `let` bound to a function that needs no
+// enclosing local, which is a plain Copy code pointer.
+
+fun ownFunctionValueType(identity: String) r: Bool {
+    if identity == "" or identity.length() > 4096 { return false }
+    if not identity.startsWith("(") and not identity.startsWith("fn(") { return false }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "function" and not reference.nullable
+}
+
+// Outer bindings a closure names, each once: the captures codegen stores in
+// its environment.
+fun ownClosureCapturedBindings(c: OwnChecker, closure: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    let found = Array<String>()
+    defer { found.free() }
+    parserClosureCaptureNames(closure, found)
+    var i = 0
+    while i < found.length() {
+        let name = found[i]
+        if c.env.lookupIndex(name) >= 0 {
+            var already = false
+            var j = 0
+            while j < names.length() {
+                if names[j] == name { already = true }
+                j = j + 1
+            }
+            if not already { names.push(name) }
+        }
+        i = i + 1
+    }
+}
+
+// A closure that names no enclosing local or instance field, or a named
+// function: a plain code pointer that can be copied freely.
+fun ownIsPlainFunctionValue(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "Closure" {
+        let found = Array<String>()
+        defer { found.free() }
+        parserClosureCaptureNames(expression, found)
+        var i = 0
+        while i < found.length() {
+            if c.env.lookupIndex(found[i]) >= 0 or c.env.hasInstanceField(found[i]) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    if expression.kind != "VarExpr" and expression.kind != "Variable" { return false }
+    let name = ownExpressionName(expression)
+    if name == "" or name == "this" or c.env.lookupIndex(name) >= 0 or
+        c.env.hasInstanceField(name) { return false }
+    let index = c.env.lookupName(name)
+    if index < 0 { return false }
+    let kind = c.env.registry.kinds[index]
+    return kind == "Function" or kind == "Method"
+}
+
+// Rule C2: a closure that outlives the expression creating it owns its
+// environment. Codegen moves each captured owner into it (and copies Copy
+// values and Strings), so the owner is moved here. A borrow capture is the
+// reference check's E_CLOSURE_ESCAPING_BORROW.
+fun ownEscapingClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
+    ownClosure(c, closure)
+    let names = Array<String>()
+    defer { names.free() }
+    ownClosureCapturedBindings(c, closure, names)
+    var i = 0
+    while i < names.length() {
+        let name = names[i]
+        let index = c.env.lookupIndex(name)
+        if index >= 0 and c.kinds[index] == 1 {
+            if c.closureDepth > 0 and index < c.closureBindingFloor {
+                // The enclosing closure only borrows its own captures.
+                ownReportMoveFromPlace(c, name,
+                    "captured by the enclosing closure, which may run again",
+                    "captured by a closure that outlives it",
+                    "bind `" + name + ".clone()` to a local first and capture that")
+            } else {
+                ownUse(c, index, name, false)
+                ownMoveBinding(c, index, 0)
+            }
+        } else if index >= 0 and ownFunctionValueType(c.env.types[index]) {
+            // Codegen cannot tell a borrowed or copied function value from
+            // one that owns an environment, so it cannot store it.
+            ownReport(c, "E_CLOSURE_ESCAPING_BORROW", "capture", name,
+                "a closure that outlives its frame captures the function value '" +
+                name + "', which this frame does not own; take it as an `own` " +
+                "parameter or bind the function itself inside the closure")
+        }
+        i = i + 1
+    }
+}
+
 // A closure body may run any number of times, so it is checked like a loop
 // body: a move of an outer owner inside it is a use after move on the
 // second call.
@@ -2077,7 +2192,7 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
                 let identity = c.table.lookup(c.functionOwner, name, line,
                     column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 {
+                if ownCopyState(c, identity) == 0 or ownFunctionValueType(identity) {
                     kind = 2
                     if functionTypeParameterConvention(expected,
                         parameterIndex) == "own" { kind = 1 }
@@ -2444,7 +2559,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         return
     }
     if kind == "Closure" {
-        ownClosure(c, expression)
+        ownEscapingClosure(c, expression)
         return
     }
     if kind == "Elvis" or kind == "NullCoalesce" or
@@ -2883,6 +2998,17 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
         // keeps ownership; the reference check owns exclusivity.
         ownRead(c, initializer)
         kind = 2
+    } else if ownFunctionValueType(identity) {
+        let functionVar = statement.kind == "Var" or statement.kind == "UiState"
+        if hasInitializer and not functionVar and ownIsPlainFunctionValue(c, initializer) {
+            ownRead(c, initializer)
+        } else if hasInitializer {
+            kind = ownInitializer(c, initializer, functionVar)
+            // A reassignable function binding may later hold an environment.
+            if functionVar and kind == 0 { kind = 1 }
+        } else {
+            kind = 1
+        }
     } else if ownCopyState(c, identity) == 0 {
         if hasInitializer {
             kind = ownInitializer(c, initializer,
@@ -3208,7 +3334,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
             let identity = c.table.lookup(c.functionOwner, parameter.name,
                 parameter.line, parameter.column)
             var kind = 0
-            if ownCopyState(c, identity) == 0 {
+            if ownCopyState(c, identity) == 0 or ownFunctionValueType(identity) {
                 // Written word, else inferred, else `borrow`.
                 let convention = conventionForParameter(c.functionOwner, i,
                     ownParameterConvention(parameter.paramType.typeName))

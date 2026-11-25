@@ -358,8 +358,14 @@ loan rules already cover.
   `parallel_for` bodies are non-escaping, with the existing `E_CAPTURE_MUTABLE`,
   `E_CAPTURE_SHARE` and `E_CAPTURE_FIELD` rules
   (`lexical_semantic.seen:1171-1207`).
-- Until capture environments lower at all (`known-limitations.md:89-91`),
-  strict modules reject capturing closures with the existing diagnostics.
+- Lowering (FEL-3165): a non-escaping closure's environment record lives in
+  the enclosing frame and holds each capture's address. An escaping closure
+  owns a heap record `{ function, drop function, captures }`; captured owners
+  move into it (their locals are moved), Copy values and Strings are copied,
+  and function-value drop glue calls the record's drop function. A function
+  type stays `Copy` for the registry, but function-typed bindings, parameters
+  and places follow the owned rules, except a `let` bound to a capture-free
+  function, which is a plain copyable code pointer.
 
 ### 3.9 One syntactic rule shared by checker and codegen
 

@@ -3802,9 +3802,10 @@ fun bcEscapeHelp(bc: BorrowCheck, value: ParserExpressionNode) r: String {
         "instead"
 }
 
-// The current closure environment stores the address of each captured local
-// in the enclosing stack frame, even for an owner or a Copy value. Only a
-// direct borrowing Seen call may use that environment.
+// Rule C2: a closure that outlives the expression creating it owns its
+// environment. Owners move into it and Copy values (and Strings) are copied,
+// so neither keeps a loan; a captured borrow would outlive the block that
+// created it.
 fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
     home: String, expectedType: String) r: Void {
 
@@ -3817,14 +3818,46 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, closure: ParserExpressionNode,
         // Capture discovery already excludes closure parameters and locals
         // and adds the receiver for an implicit instance field.
         let binding = bcLookup(bc, names[i])
+        if binding >= 0 and (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
+            let message = "closure that is " + home + " captures borrow " +
+                bcQuote(names[i]) + ": a borrow must not outlive the " +
+                "block that created it" +
+                bcNote(bcBindingDescription(bc, binding)) +
+                bcNote("capture, " + bcPosition(bc.currentLine,
+                    bc.currentColumn)) +
+                bcHelp("capture an owned value (`" + names[i] +
+                    ".clone()` bound to a local first) or a `Link<T>`; " +
+                    "only a closure passed directly to a `borrow` " +
+                    "parameter may capture borrows")
+            bcReport(bc, "E_CLOSURE_ESCAPING_BORROW", message, bc.currentLine,
+                bc.currentColumn)
+            return
+        }
+        i = i + 1
+    }
+}
+
+// A C function pointer or a raw cast cannot carry a Seen closure
+// environment at all: such a closure may capture nothing.
+fun bcCheckForeignClosure(bc: BorrowCheck, closure: ParserExpressionNode,
+    home: String, expectedType: String) r: Void {
+
+    let names = Array<String>()
+    defer { names.free() }
+    bcClosureCaptures(bc, closure, names)
+    bcCheckClosureBody(bc, closure, names, expectedType, false)
+    var i = 0
+    while i < names.length() {
+        let binding = bcLookup(bc, names[i])
         if binding >= 0 {
-            let message = "closure that is " + home + " borrows the storage of " +
-                bcQuote(names[i]) + " in the enclosing frame" +
+            let message = "closure that is " + home + " captures " +
+                bcQuote(names[i]) + ", but a C function pointer or raw " +
+                "pointer cannot carry a closure environment" +
                 bcNote("binding, " + bcPosition(bc.bLines[binding], bc.bColumns[binding]) +
                     ": " + bc.bWhat[binding]) +
                 bcNote("capture, " + bcPosition(bc.currentLine, bc.currentColumn)) +
-                bcHelp("pass this closure directly to a borrowing Seen callback parameter, " +
-                    "or use a function that needs no enclosing local")
+                bcHelp("pass a function that needs no enclosing local, or keep " +
+                    "the closure on the Seen side")
             bcReport(bc, "E_BORROW_ESCAPES", message, bc.currentLine,
                 bc.currentColumn)
             return
@@ -7346,7 +7379,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
                 callee.conventionAt(i) == "borrow" {
 
                 if foreign {
-                    bcCheckEscapingClosure(bc, expression.arguments[i],
+                    bcCheckForeignClosure(bc, expression.arguments[i],
                         "passed to extern " + bcQuote(callee.display), callee.parameterTypeAt(i))
                     bcConsumeAllUses(bc, expression.arguments[i])
                 } else {
@@ -7771,6 +7804,13 @@ fun bcEval(bc: BorrowCheck, expression: ParserExpressionNode, mode: Int)
             bcEvalValue(bc, expression.arguments[i], "move")
             i = i + 1
         }
+        return
+    }
+    if kind == "Cast" and expression.operands.length() > 0 and
+        expression.operands[0].kind == "Closure" {
+        bcCheckForeignClosure(bc, expression.operands[0], "cast to " +
+            bcQuote(expression.literalValue), bc.expectedFunctionType)
+        bcConsumeAllUses(bc, expression.operands[0])
         return
     }
     if kind == "Closure" {

@@ -1,0 +1,39 @@
+// EXPECT-OUTPUT: PASS: a stored closure owns its captures and drops them once
+// Rule C2: a closure stored in a field owns its environment. Dropping the
+// holder drops the closure, which drops the captured owner exactly once;
+// replacing the field drops the old closure first.
+var fieldTokenDrops: Int = 0
+class FieldToken {
+    var id: Int
+    fun drop() r: Void { fieldTokenDrops = fieldTokenDrops + 1 }
+}
+class Handler {
+    var action: (Int) -> Int
+}
+fun makeHandler(base: Int) r: Handler {
+    let token = FieldToken{id: base}
+    return Handler{action: |x| x + token.id}
+}
+fun runHandler(handler: Handler, value: Int) r: Int {
+    let action: (Int) -> Int = handler.action
+    return action(value)
+}
+fun handlerScenario() r: Int {
+    let handler = makeHandler(40)
+    let first = runHandler(handler, 2)
+    let second = runHandler(handler, 3)
+    if fieldTokenDrops != 0 { return -1 }
+    let token = FieldToken{id: 100}
+    handler.action = |x| x + token.id
+    // The replaced closure released its token.
+    if fieldTokenDrops != 1 { return -2 }
+    let third = runHandler(handler, 1)
+    return first + second + third
+}
+fun main() r: Int {
+    let total = handlerScenario()
+    if total != 42 + 43 + 101 { println("stored closure computed " + total.toString()); return 1 }
+    if fieldTokenDrops != 2 { println("stored closure dropped " + fieldTokenDrops.toString()); return 2 }
+    println("PASS: a stored closure owns its captures and drops them once")
+    return 0
+}
