@@ -269,6 +269,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
     // while self-hosting. Records exist only for actual pending owners.
     var pendingValueArguments: String = ""
     var pendingOrdinaryArguments: String = ""
+    var pendingMoveNullify: String = ""
     var argIdx = 0
     while argIdx < arguments.length() {
         let argExpr = arguments[argIdx]
@@ -580,9 +581,12 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 if shouldRecordMovedArgumentSourceImpl(moveVarName,
                     moveVarIdx) {
 
+                    // A later argument may still read the source, as in
+                    // f(this, this.field) in an unchecked module. Clear the
+                    // slot only once every argument has been evaluated.
                     let moveSrcReg = varRegs[moveVarIdx]
-                    output.append("  store i64 0, ptr " + moveSrcReg +
-                        " ; @move: nullify source (" + moveContext + ")\n")
+                    pendingMoveNullify = pendingMoveNullify + "  store i64 0, ptr " +
+                        moveSrcReg + " ; @move: nullify source (" + moveContext + ")\n"
                     recordMovedVariableImpl(
                         getCurrentFunctionEmissionStateImpl(), moveVarName)
                 }
@@ -590,6 +594,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         }
         argIdx = argIdx + 1
     }
+    if pendingMoveNullify != "" { output.append(pendingMoveNullify) }
     var ordinaryAt = 0
     while ordinaryAt < pendingOrdinaryArguments.length() {
         let split = pendingOrdinaryArguments.indexOf("\t", ordinaryAt)
