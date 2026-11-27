@@ -24,7 +24,8 @@ class UringCreateFailure {
             let released = partial.intoSome().release()
             if released.isErr() { return released }; released.releaseContainer()
         } else { partial.free() }
-        this.error.free(); this.free(); return Ok<Bool, AsyncError>(true)
+        // free() is shallow: the None stand-in left by replace() is owned here.
+        this.partial.free(); this.error.free(); this.free(); return Ok<Bool, AsyncError>(true)
     }
 }
 fun uringCreateRejected(queue: LinuxUringQueue, error: AsyncError) r: Result<LinuxUringQueue, UringCreateFailure> {
@@ -309,13 +310,15 @@ class LinuxUringQueue {
         let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
         let status = this.leases.close()
         if status != (0 as Int32) { return Err<Bool, AsyncError>(ioQueueFailure(status, "io.uring.release.leases", 0 as UInt64)) }
-        // The closed counter is freed here; an empty one stands in until this.free().
+        // The closed counter is freed here; an empty one stands in until the final field frees.
         replace(this.leases, AsyncIoLeaseCounter{native: 0 as UInt64, capacity: 0}).free()
         let released = this.core.release(); released.releaseContainer()
         let layout = replace(this.layout, None<UringLayout>())
         if layout.isSome() { layout.intoSome().release() } else { layout.free() }
         let pending = replace(this.pendingCancellation, None<IoRegistration>())
         if pending.isSome() { pending.intoSome().free() } else { pending.free() }
+        // free() is shallow: the stand-ins left by replace() are owned here.
+        this.leases.free(); this.layout.free(); this.pendingCancellation.free()
         this.ring.free(); this.notification.free(); this.free(); return Ok<Bool, AsyncError>(true)
     }
 }
