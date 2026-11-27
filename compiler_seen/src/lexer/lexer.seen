@@ -68,6 +68,25 @@ fun releaseSharedLexerKeywordTables() r: Void {
     }
 }
 
+// The keyword cache of one frontend session. The session lexes with a cache
+// of its own: tables it builds are held by its allocation owner and freed
+// with it, so they must leave the shared cache before the owner releases.
+class LexerKeywordCacheScope {
+    var languages: Array<String>
+    var managers: Array<KeywordManager>
+}
+
+fun beginLexerKeywordCacheScope() r: LexerKeywordCacheScope {
+    return LexerKeywordCacheScope{languages: replace(g_lexerKeywordLanguages, Array<String>()),
+        managers: replace(g_lexerKeywordManagers, Array<KeywordManager>())}
+}
+
+fun endLexerKeywordCacheScope(scope: LexerKeywordCacheScope) r: Void {
+    let sessionLanguages = replace(g_lexerKeywordLanguages, scope.languages)
+    let sessionManagers = replace(g_lexerKeywordManagers, scope.managers)
+    sessionLanguages.free(); sessionManagers.free(); scope.free()
+}
+
 fun seenIsUnicodeAlpha(char: Char) r: Bool {
     return seenIsUnicodeAlphaCodePoint(char.toInt())
 }

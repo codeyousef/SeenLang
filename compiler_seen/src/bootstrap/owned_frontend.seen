@@ -4,17 +4,22 @@
 import bootstrap.frontend.{FrontendResult, runFrontendCompat}
 import bootstrap.allocation_owner.{FrontendAllocationOwner}
 import parser.real_parser.{ParserFrontendSession, getParserRecoveryErrorCount}
+import lexer.lexer.{LexerKeywordCacheScope, beginLexerKeywordCacheScope, endLexerKeywordCacheScope}
 
 class OwnedFrontend {
     var result: FrontendResult
     var allocations: FrontendAllocationOwner
     var parserState: ParserFrontendSession
+    // The shared keyword cache as it was before this session.
+    var keywords: LexerKeywordCacheScope
     fun release() r: Void {
+        endLexerKeywordCacheScope(this.keywords)
         this.parserState.release(); this.allocations.release(); this.free()
     }
 }
 
 fun runOwnedFrontendCompat(source: String, identity: String, language: String) r: OwnedFrontend {
+    let keywords = beginLexerKeywordCacheScope()
     let parserState = ParserFrontendSession.begin()
     let allocations = FrontendAllocationOwner.create(); allocations.attach()
     let result = runFrontendCompat(source, identity, language)
@@ -22,5 +27,6 @@ fun runOwnedFrontendCompat(source: String, identity: String, language: String) r
     // tree cannot authorize artifact emission, even if the legacy flag is true.
     if getParserRecoveryErrorCount() > 0 { result.success = false }
     allocations.pause()
-    return OwnedFrontend{result: result, allocations: allocations, parserState: parserState}
+    return OwnedFrontend{result: result, allocations: allocations, parserState: parserState,
+        keywords: keywords}
 }

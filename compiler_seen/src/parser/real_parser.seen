@@ -466,6 +466,10 @@ class ParserFrontendSession {
     var nextSlot: Int
     var suppressionDepth: Int
     var recoveryErrors: Int
+    // Token-type spelling caches. A session builds its own: what it builds
+    // is held by the session's allocation owner and freed with it.
+    var contextualTypeStrs: Array<String>
+    var identifierTypeStr: String
     static fun begin() r: ParserFrontendSession {
         let session = ParserFrontendSession{argIds: replace(g_uiArgListIds, Array<String>()),
             argIndexes: replace(g_uiArgIndexes, Array<Int>()),
@@ -474,7 +478,9 @@ class ParserFrontendSession {
             slotNames: replace(g_uiSlotNames, Array<String>()),
             slotBlocks: replace(g_uiSlotBlocks, Array<BlockNode>()),
             nextArg: g_uiNextArgListId, nextSlot: g_uiNextSlotListId,
-            suppressionDepth: g_uiTrailingBlockSuppressionDepth, recoveryErrors: g_parserRecoveryErrorCount}
+            suppressionDepth: g_uiTrailingBlockSuppressionDepth, recoveryErrors: g_parserRecoveryErrorCount,
+            contextualTypeStrs: replace(g_parserContextualIdentifierTypeStrs, Array<String>()),
+            identifierTypeStr: replace(g_parserIdentifierTypeStr, "")}
         g_uiNextArgListId = 1; g_uiNextSlotListId = 1; g_uiTrailingBlockSuppressionDepth = 0
         g_parserRecoveryErrorCount = 0
         return session
@@ -486,8 +492,11 @@ class ParserFrontendSession {
         let sessionSlotIds = replace(g_uiSlotListIds, this.slotIds)
         let sessionSlotNames = replace(g_uiSlotNames, this.slotNames)
         let sessionSlotBlocks = replace(g_uiSlotBlocks, this.slotBlocks)
+        let sessionTypeStrs = replace(g_parserContextualIdentifierTypeStrs, this.contextualTypeStrs)
+        let sessionIdentifierTypeStr = replace(g_parserIdentifierTypeStr, this.identifierTypeStr)
         sessionArgIds.free(); sessionArgIndexes.free(); sessionArgNames.free()
         sessionSlotIds.free(); sessionSlotNames.free(); sessionSlotBlocks.free()
+        sessionTypeStrs.free()
         g_uiNextArgListId = this.nextArg; g_uiNextSlotListId = this.nextSlot
         g_uiTrailingBlockSuppressionDepth = this.suppressionDepth; g_parserRecoveryErrorCount = this.recoveryErrors
         this.free()
