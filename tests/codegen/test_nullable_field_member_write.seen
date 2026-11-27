@@ -1,0 +1,32 @@
+// A field written through a `T?` field (this.outcome.status = v) must land in
+// the object the Some box holds. It used to be stored over the box's tag word
+// with the owner's layout, so the job's result was silently lost (io_overlap).
+class Out {
+    var status: Int32
+    var progress: Int64
+    var finished: Bool
+}
+class Job {
+    var outcome: Out?
+    fun run() r: Bool {
+        if this.outcome == null { return false }
+        this.outcome.status = 7 as Int32
+        this.outcome.progress = 41
+        this.outcome.progress = this.outcome.progress + 1
+        this.outcome.finished = true
+        return true
+    }
+}
+fun main() r: Int {
+    let job = Job{outcome: Out{status: 0 as Int32, progress: 0, finished: false}}
+    if not job.run() { abort("run saw no outcome") }
+    if job.outcome == null { abort("outcome box was overwritten") }
+    let o = job.outcome.unwrap()
+    if o.status != (7 as Int32) { abort("status write lost") }
+    if o.progress != 42 { abort("progress read or write lost") }
+    if not o.finished { abort("finished write lost") }
+    let empty = Job{outcome: null}
+    if empty.run() { abort("run wrote through a null outcome") }
+    println("PASS: field writes through a nullable field reach its object")
+    return 0
+}

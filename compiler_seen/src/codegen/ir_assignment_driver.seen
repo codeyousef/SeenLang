@@ -507,13 +507,18 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
 
     if memberAccess.operands.length() > 0 and memberAccess.literalValue == "" {
         let receiverExpr = memberAccess.operands[0]
-        let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+        var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
         if tryAssignInlineReceiverFieldState(ctx, output, receiverExpr,
             fieldName, valueReg, value.kind, valueSeenType,
             varNames, varRegs, varTypes) {
             return
         }
-        let receiverReg = lowerExpression(ctx, receiverExpr)
+        var receiverReg = lowerExpression(ctx, receiverExpr)
+        let payloadType = nullableMemberReceiverPayloadType(receiverType, fieldName)
+        if payloadType != "" {
+            receiverReg = emitNullableReceiverPayloadState(output, receiverReg)
+            receiverType = payloadType
+        }
         if emitValueReceiverMemberAssignmentState(output, receiverReg,
             receiverType, fieldName, valueReg, value.kind,
             valueSeenType) == 1 {
@@ -533,8 +538,13 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
                 return
             }
             if receiverName.contains(".") {
-                let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-                let receiverReg = lowerExpression(ctx, receiverExpr)
+                var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+                var receiverReg = lowerExpression(ctx, receiverExpr)
+                let payloadType = nullableMemberReceiverPayloadType(receiverType, fieldName)
+                if payloadType != "" {
+                    receiverReg = emitNullableReceiverPayloadState(output, receiverReg)
+                    receiverType = payloadType
+                }
                 if emitValueReceiverMemberAssignmentState(output, receiverReg,
                     receiverType, fieldName, valueReg, value.kind,
                     valueSeenType) == 1 {
@@ -551,6 +561,25 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     }
     emitImplicitThisMemberAssignmentState(output, receiverName, fieldName,
         valueReg, value.kind, valueSeenType, varNames, varRegs, varTypes)
+}
+
+// A field written through a `T?` receiver (this.outcome.status = v) lives in
+// the payload of the receiver's Some box, not in the box itself. The non-null
+// type when it declares the field, else "".
+fun nullableMemberReceiverPayloadType(receiverType: String, fieldName: String)
+    r: String {
+    if not isTopLevelNullableTypeImpl(receiverType) { return "" }
+    let payloadType = receiverType.substring(0, receiverType.length() - 1)
+    if getFieldInfoState(payloadType, fieldName) < 0 { return "" }
+    return payloadType
+}
+
+fun emitNullableReceiverPayloadState(output: StringBuilder, boxReg: String)
+    r: String {
+    let payload = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
+        boxReg + ")\n")
+    return payload
 }
 
 // Store `value` into `place` as an assignment statement would.
@@ -763,6 +792,19 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
         let nullValue = ParserExpressionNode.new()
         nullValue.kind = "VarExpr"
         nullValue.variableName = "null"
+        if isTopLevelNullableTypeImpl(oldType) {
+            // A raw `T?` place is emptied with the zero handle, which every
+            // reader and drop treats as null. A None box would be allocated
+            // here: inside a region it is regional and the place, declared
+            // outside, would keep it past region teardown.
+            let zero = getNextRegFn(getFeatureRegBoxImpl())
+            output.append("  " + zero + " = add i64 0, 0 ; take: empty " +
+                oldType + " handle\n")
+            nullValue.kind = "PrecomputedValue"
+            nullValue.variableName = ""
+            nullValue.literalValue = zero
+            nullValue.literalType = oldType
+        }
         emitOwnershipIntrinsicStoreState(ctx, output, place, nullValue,
             varNames, varRegs, varTypes)
         dropSuppressOverwriteEnd()
