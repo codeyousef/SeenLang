@@ -395,6 +395,9 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
 echo "Prebuild gates: reference-count header words match between runtime and codegen..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rc_header_sync.sh"
 
+echo "Prebuild gates: every diagnostic code a test expects exists in the compiler..."
+bash "$REPO_ROOT/tests/misc_root_tests/seen_diagnostic_code_catalog.sh"
+
 echo "Prebuild gates: project-local compiler artifact paths..."
 SEEN_ARTIFACT_STATIC_ONLY=1 \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh"
