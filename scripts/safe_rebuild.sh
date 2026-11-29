@@ -3125,7 +3125,16 @@ run_tiered_rebuild() {
         return 1
     fi
 
-    run_tier_targeted_checks "$output_path" || return 1
+    if ! run_tier_targeted_checks "$output_path"; then
+        # The compile took most of the run: keep the rejected candidate (never
+        # installed as seen-dev) so the failing checks can be reproduced and
+        # fixed without rebuilding. The private /tmp is discarded on exit.
+        if safe_rebuild_install_checkout_file "$output_path" \
+            "compiler_seen/target/seen-$REBUILD_TIER.failed-acceptance"; then
+            echo -e "${YELLOW}Rejected candidate kept for diagnosis: compiler_seen/target/seen-$REBUILD_TIER.failed-acceptance${NC}" >&2
+        fi
+        return 1
+    fi
     if [ "$REBUILD_TIER" = "verify" ]; then
         install_tier_verified_compiler "$output_path" || return 1
     else
