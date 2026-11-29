@@ -4,7 +4,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpression
 
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl, narrowTextPayloadImpl, narrowSlotSeenTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState}
 import codegen.ir_optimization.{narrowRewriteExprImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl, resetNarrowPayloadRewritesImpl, narrowPayloadRewritesImpl, narrowIsNullLiteralImpl, narrowSimpleNameImpl, narrowOptionMemberImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
@@ -180,7 +180,8 @@ fun narrowScanPathTypeState(path: String, varNames: Array<String>,
 }
 
 // The narrowing slot contains one native i64 word: a class handle or an
-// actual i64 payload. Other physical payloads require their own typed slots.
+// actual i64 payload. Other physical payloads require their own typed slots;
+// a local `String?` gets a %SeenString slot (narrowSlotSeenTypeImpl).
 fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
     tag: String, region: BlockNode, start: Int, varNames: Array<String>,
     varTypes: Array<String>) r: Void {
@@ -195,7 +196,8 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
         let name = names[i]
         let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
-        var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64")
+        var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
+            (narrowTextPayloadImpl(payload) and name.indexOf(".", 0) < 0))
         if eligible and not smartCasts {
             // Field paths keep the previous lowering: their rewrite reads
             // every use from the slot, not only payload members.
@@ -207,7 +209,8 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
                 narrowReceiverNameImpl(name), narrowPayloadMembersState(payload))
             if smartCasts or narrowPayloadRewritesImpl() > 0 {
                 appendCollectedDeclarationWithGlobalStateImpl(
-                    narrowSlotNameImpl(name, line, column, tag), "Int")
+                    narrowSlotNameImpl(name, line, column, tag),
+                    narrowSlotSeenTypeImpl(payload))
                 appendCollectedDeclarationWithGlobalStateImpl(
                     narrowReceiverNameImpl(name), payload)
             }
@@ -236,9 +239,11 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
         while n < names.length() {
             let name = names[n]
             let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
-            if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64") and
+            if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
+                (narrowTextPayloadImpl(payload) and name.indexOf(".", 0) < 0)) and
                 not nullableGuardInterrupted(right, name, callables) {
-                appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag), "Int")
+                appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag),
+                    narrowSlotSeenTypeImpl(payload))
                 appendCollectedDeclarationWithGlobalStateImpl(narrowReceiverNameImpl(name), payload)
                 selected.push(name)
                 payloads.push(payload)

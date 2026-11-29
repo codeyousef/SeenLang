@@ -827,6 +827,22 @@ fun narrowPayloadTypeImpl(varType: String) r: String {
     return ""
 }
 
+// A narrowed local `String?` reads its payload from a typed %SeenString
+// slot: the Option box holds the two-word String at offset 8 ({ i1,
+// %SeenString }), not one i64 word. The slot is a borrowed view; the box
+// keeps ownership and its drop glue releases the String.
+fun narrowTextPayloadImpl(payload: String) r: Bool { return payload == "String" }
+
+fun narrowSlotSeenTypeImpl(payload: String) r: String {
+    if narrowTextPayloadImpl(payload) { return "String" }
+    return "Int"
+}
+
+fun narrowSlotLlvmTypeImpl(payload: String) r: String {
+    if narrowTextPayloadImpl(payload) { return "%SeenString" }
+    return "i64"
+}
+
 // A plain read of a narrowed local flowing into a T slot (a T parameter, a
 // T local, a T return) reads the unwrapped handle instead of the Option box.
 fun narrowedBindingIndexWithGlobalStateImpl(varNames: Array<String>,
@@ -839,6 +855,18 @@ fun narrowedBindingIndexWithGlobalStateImpl(varNames: Array<String>,
         narrowReceiverNameImpl(name))
 }
 
+// LLVM type of a reserved narrowing slot, from its collected declaration.
+fun narrowedSlotLlvmTypeWithGlobalStateImpl(slotReg: String) r: String {
+    var i = 0
+    while i < preAllocatedRegs.length() and i < preAllocatedTypes.length() {
+        if preAllocatedRegs[i] == slotReg {
+            return narrowSlotLlvmTypeImpl(preAllocatedTypes[i])
+        }
+        i = i + 1
+    }
+    return "i64"
+}
+
 fun narrowedValueRegWithGlobalStateImpl(output: StringBuilder,
     regBox: Array<Int>, varNames: Array<String>, varRegs: Array<String>,
     expr: ParserExpressionNode) r: String {
@@ -846,7 +874,9 @@ fun narrowedValueRegWithGlobalStateImpl(output: StringBuilder,
     let idx = narrowedBindingIndexWithGlobalStateImpl(varNames, expr)
     if idx < 0 { return "" }
     let valueReg = getNextRegFn(regBox)
-    output.append("  " + valueReg + " = load i64, ptr " + varRegs[idx] + "\n")
+    output.append("  " + valueReg + " = load " +
+        narrowedSlotLlvmTypeWithGlobalStateImpl(varRegs[idx]) + ", ptr " +
+        varRegs[idx] + "\n")
     return valueReg
 }
 
@@ -886,10 +916,25 @@ fun bindNarrowedNamesWithGlobalStateImpl(output: StringBuilder,
                     output.append("  " + boxReg + " = load i64, ptr " +
                         varRegs[idx] + "\n")
                     let valueReg = getNextRegFn(regBox)
-                    output.append("  " + valueReg +
-                        " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                    output.append("  store i64 " + valueReg + ", ptr " +
-                        slotReg + "\n")
+                    if narrowTextPayloadImpl(payload) {
+                        let boxPtr = valueReg
+                        output.append("  " + boxPtr + " = inttoptr i64 " +
+                            boxReg + " to ptr\n")
+                        let payloadPtr = getNextRegFn(regBox)
+                        output.append("  " + payloadPtr +
+                            " = getelementptr inbounds { i1, %SeenString }, ptr " +
+                            boxPtr + ", i32 0, i32 1\n")
+                        let textReg = getNextRegFn(regBox)
+                        output.append("  " + textReg + " = load %SeenString, ptr " +
+                            payloadPtr + "\n")
+                        output.append("  store %SeenString " + textReg + ", ptr " +
+                            slotReg + "\n")
+                    } else {
+                        output.append("  " + valueReg +
+                            " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
+                        output.append("  store i64 " + valueReg + ", ptr " +
+                            slotReg + "\n")
+                    }
                     setActiveVarCountWithGlobalStateImpl(
                         storeActiveVariableBindingImpl(varNames, varRegs,
                             varTypes, activeCount, narrowReceiverNameImpl(name),
