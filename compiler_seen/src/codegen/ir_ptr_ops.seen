@@ -32,8 +32,12 @@ fun emitPtrOpsImpl(output: StringBuilder, regBox: Array<Int>, funcName: String, 
         return "0"
     }
     if funcName == "ptr_is_null" {
+        // Inline compare: an out-of-line runtime call here kept hot kernels
+        // (packed SIMD lane helpers) from proving they make no calls.
+        let isNullReg = getNextRegFn(regBox)
+        output.append("  " + isNullReg + " = icmp eq i64 " + arg0 + ", 0\n")
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = call i64 @seen_ptr_is_null(i64 " + arg0 + ")\n")
+        output.append("  " + resultReg + " = zext i1 " + isNullReg + " to i64\n")
         return resultReg
     }
     if funcName == "ptr_add" {
