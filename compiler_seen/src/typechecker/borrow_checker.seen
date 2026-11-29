@@ -5728,13 +5728,15 @@ fun bcReportOverlap(bc: BorrowCheck, first: Int, second: Int,
 // `consume(c.items)` must keep the loan exclusive; closures, conditionals
 // and blocks are excluded for the same reason.
 //
-// A String (or a value struct holding one) counts as Copy for the checker
-// (ownershipTypeIsValue), but only an `own` parameter receives a retained
-// copy: a `borrow` parameter receives the caller's String itself, unretained.
-// Such an argument is independent only while the callee cannot release it
-// through the `ref` argument (bcTwoPhaseStringKept): `keepTag(c, c.name)`,
-// whose callee only pushes to `c.tags`, is accepted; `rename(c, c.name)`,
-// whose callee assigns `c.name` and then reads the borrowed String, is not.
+// A String counts as Copy for the checker (ownershipTypeIsValue). An `own`
+// parameter receives a retained copy, and so does a `borrow` parameter
+// whose argument is a field or element: codegen retains it for the call
+// (dropStringNoteCallArgumentState), so `rename(c, c.name)` stays valid
+// even when the callee replaces `c.name` before reading the String (the
+// same retain covers `rename(c.name, c)` and `c.rename(c.name)`). A local,
+// a literal or a concatenation is independent already. Any other String
+// expression, and a value struct holding a String (not retained), keeps
+// the loan exclusive.
 fun bcTwoPhaseArgument(bc: BorrowCheck, call: ParserExpressionNode,
     callee: BorrowCallee, index: Int) r: Bool {
 
@@ -5749,12 +5751,23 @@ fun bcTwoPhaseArgument(bc: BorrowCheck, call: ParserExpressionNode,
     let argumentType = bcTypeOf(bc, argument)
     if bcExpressionTypeCopy(bc, argument) != 1 {
         if convention != "own" or argumentType != "String" { return false }
+    } else if convention != "own" and argumentType == "String" {
+        if not bcTwoPhaseStringRetained(argument) { return false }
     } else if convention != "own" and
-        bcTypeSharesString(bc, argumentType, 0) and
-        not bcTwoPhaseStringKept(bc, call, callee, index) {
+        bcTypeSharesString(bc, argumentType, 0) {
         return false
     }
     return bcTwoPhaseReadOnly(bc, argument, 0)
+}
+
+// A String argument that holds its own count for the whole call: a field
+// or element (retained by codegen), a local, a literal or a concatenation.
+fun bcTwoPhaseStringRetained(argument: ParserExpressionNode) r: Bool {
+    if argument.kind == "MemberAccess" or argument.kind == "IndexAccess" or
+        argument.kind == "Variable" or argument.kind == "Literal" {
+        return true
+    }
+    return argument.kind == "Binary" and argument.operator == "+"
 }
 
 // Whether a Copy-judged type shares a String's storage when it is passed
@@ -5779,180 +5792,6 @@ fun bcTypeSharesString(bc: BorrowCheck, typeName: String, depth: Int)
         if bc.registry.lifecycleFieldOwners[i] == canonical and
             bcTypeSharesString(bc, bc.registry.lifecycleFieldTypeNames[i],
                 depth + 1) {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
-
-// A String-sharing argument of a call to a module-local function stays
-// valid during the call: for every earlier `ref` argument that encloses it,
-// the callee body cannot release the same place through that parameter.
-// A concatenation is a new String and always stays valid. Anything the
-// scan cannot see (an imported or unresolved callee, an argument that is no
-// plain place) is assumed released.
-fun bcTwoPhaseStringKept(bc: BorrowCheck, call: ParserExpressionNode,
-    callee: BorrowCallee, index: Int) r: Bool {
-
-    let argument = call.arguments[index]
-    if argument.kind == "Literal" { return true }
-    if argument.kind == "Binary" { return argument.operator == "+" }
-    let path = bcTwoPhasePath(argument)
-    if path == "" { return false }
-    if call.kind != "Call" or callee.known != 1 or callee.slotOffset != 0 or
-        bcLookup(bc, call.callee) >= 0 {
-        return false
-    }
-    let local = bcFindFunction(bc, call.callee)
-    if local < 0 { return false }
-    let function = bc.functionNodes[local]
-    if function.params.length() != call.arguments.length() { return false }
-    var j = 0
-    while j < index {
-        if callee.conventionAt(j) == "ref" {
-            let refPath = bcTwoPhasePath(call.arguments[j])
-            if refPath == "" { return false }
-            if bcTwoPhasePathsOverlap(refPath, path) {
-                if refPath != path and
-                    not bcTwoPhasePathEncloses(refPath, path) {
-                    return false
-                }
-                let parameter = function.params[j].name
-                let target = parameter +
-                    path.substring(refPath.length(), path.length())
-                if bcTwoPhaseMayReleaseBlock(bc, function.body, parameter,
-                    target, 0) {
-                    return false
-                }
-            }
-        }
-        j = j + 1
-    }
-    return true
-}
-
-// Syntactic place path of a plain place: `c.tags[]` for `c.tags[i]` (every
-// element step is the same "[]", so element steps always overlap), "" for
-// anything else.
-fun bcTwoPhasePath(expression: ParserExpressionNode) r: String {
-    let kind = expression.kind
-    if kind == "VarExpr" or kind == "Variable" {
-        return ownershipFieldPathText(expression)
-    }
-    if kind == "MemberAccess" {
-        if expression.variableName == "" { return "" }
-        var base = expression.literalValue
-        if base == "" and expression.operands.length() > 0 {
-            base = bcTwoPhasePath(expression.operands[0])
-        }
-        if base == "" { return "" }
-        return base + "." + expression.variableName
-    }
-    if kind == "IndexAccess" and expression.operands.length() > 0 {
-        let base = bcTwoPhasePath(expression.operands[0])
-        if base == "" { return "" }
-        return base + "[]"
-    }
-    return ""
-}
-
-// True when `inner` is a strict extension of `outer` (a field or element of it).
-fun bcTwoPhasePathEncloses(outer: String, inner: String) r: Bool {
-    if inner.length() <= outer.length() or not inner.startsWith(outer) {
-        return false
-    }
-    let next = inner.byteAt(outer.length())
-    return next == 46 or next == 91
-}
-
-fun bcTwoPhasePathsOverlap(left: String, right: String) r: Bool {
-    return left == right or bcTwoPhasePathEncloses(left, right) or
-        bcTwoPhasePathEncloses(right, left)
-}
-
-// Whether the statements may release `target` (a place rooted at the
-// parameter `name`) while a borrow of it is held: anything that names an
-// overlapping place, other than a read-only builtin method on it or a `push`
-// onto a container that encloses it (an append moves no element out).
-fun bcTwoPhaseMayReleaseBlock(bc: BorrowCheck, block: BlockNode, name: String,
-    target: String, depth: Int) r: Bool {
-
-    if depth > 64 { return true }
-    var i = 0
-    while i < block.statements.length() {
-        let statement = block.statements[i]
-        if bcTwoPhaseMayRelease(bc, statement.initializer, name, target, depth + 1) or
-            bcTwoPhaseMayRelease(bc, statement.returnValue, name, target, depth + 1) or
-            bcTwoPhaseMayRelease(bc, statement.expression, name, target, depth + 1) or
-            bcTwoPhaseMayRelease(bc, statement.condition, name, target, depth + 1) or
-            bcTwoPhaseMayRelease(bc, statement.loopCondition, name, target, depth + 1) or
-            bcTwoPhaseMayReleaseBlock(bc, statement.thenBranch, name, target, depth + 1) or
-            bcTwoPhaseMayReleaseBlock(bc, statement.elseBranch, name, target, depth + 1) or
-            bcTwoPhaseMayReleaseBlock(bc, statement.loopBody, name, target, depth + 1) {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
-
-fun bcTwoPhaseMayRelease(bc: BorrowCheck, expression: ParserExpressionNode,
-    name: String, target: String, depth: Int) r: Bool {
-
-    if depth > 64 { return true }
-    let kind = expression.kind
-    if kind == "" or kind == "Literal" or kind == "None" { return false }
-    // Trailing blocks live outside the expression tree.
-    if getUiSlotCount(expression) > 0 { return true }
-    if kind == "Assignment" and expression.variableName == name { return true }
-    var from = 0
-    if kind == "VarExpr" or kind == "Variable" or kind == "MemberAccess" or
-        kind == "IndexAccess" {
-        let path = bcTwoPhasePath(expression)
-        if path != "" {
-            if bcTwoPhasePathsOverlap(path, target) { return true }
-            // The base is the path itself; only an index is evaluated.
-            if kind != "IndexAccess" { return false }
-            from = 1
-        }
-    } else if kind == "MethodCall" {
-        var receiver = expression.literalValue
-        if receiver == "" and expression.operands.length() > 0 {
-            receiver = bcTwoPhasePath(expression.operands[0])
-            if receiver != "" { from = 1 }
-        }
-        if receiver != "" and bcTwoPhasePathsOverlap(receiver, target) {
-            let method = expression.callee
-            let builtin = not bcLocalMethodNameMayMutate(bc, method)
-            let appends = method == "push" and
-                bcTwoPhasePathEncloses(receiver, target)
-            if not builtin or not (appends or bcMethodNameReadsOnly(method)) {
-                return true
-            }
-        }
-    } else if kind == "Call" {
-        if expression.callee == name { return true }
-    } else if kind != "Binary" and kind != "Unary" and
-        kind != "Assignment" and kind != "MemberAssignment" and
-        kind != "IndexAssignment" and kind != "StructLiteral" and
-        kind != "StructField" and kind != "ArrayLiteral" {
-        // Closures, conditionals, blocks and other forms whose parts the
-        // scan does not follow.
-        return true
-    }
-    var i = from
-    while i < expression.operands.length() {
-        if bcTwoPhaseMayRelease(bc, expression.operands[i], name, target,
-            depth + 1) {
-            return true
-        }
-        i = i + 1
-    }
-    i = 0
-    while i < expression.arguments.length() {
-        if bcTwoPhaseMayRelease(bc, expression.arguments[i], name, target,
-            depth + 1) {
             return true
         }
         i = i + 1

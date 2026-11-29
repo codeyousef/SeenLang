@@ -1,0 +1,35 @@
+// EXPECT-OUTPUT: log=27,9,9,9 name=xrenamed3
+// A String field passed to a `borrow` parameter holds its own count for the
+// call (FEL-3241): codegen retains it, so the callee may replace the field
+// and still read the String it was given. All three argument orders are
+// accepted: the two-phase `rename(c, c.name)`, the argument-first
+// `renameBefore(c.name, c)` and the receiver form `c.rename(c.name)`.
+class Ctx {
+    var name: String
+    var log: Array<Int>
+
+    fun rename(old: String) r: Void {
+        this.name = "x" + "renamed{this.log.length()}"
+        this.log.push(old.length())
+    }
+}
+
+fun renameAfter(c: Ctx, old: String) r: Void {
+    c.name = "y" + "renamed{c.log.length()}"
+    c.log.push(old.length())
+}
+
+fun renameBefore(old: String, c: Ctx) r: Void {
+    c.name = "z" + "renamed{c.log.length()}"
+    c.log.push(old.length())
+}
+
+fun main() r: Int {
+    let c = Ctx{ name: "first" + "-heap-name-long-enough", log: Array<Int>() }
+    renameAfter(c, c.name)
+    renameBefore(c.name, c)
+    renameAfter(c, c.name)
+    c.rename(c.name)
+    println("log={c.log[0]},{c.log[1]},{c.log[2]},{c.log[3]} name={c.name}")
+    return 0
+}
