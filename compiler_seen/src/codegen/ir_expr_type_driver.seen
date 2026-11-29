@@ -13,9 +13,9 @@ import codegen.ir_generic_call_type.{findGenericCallTypeImpl, genericCallDeclara
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState}
-import codegen.ir_codegen_feature_state.{getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
+import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
-import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantSymbolImpl}
 import codegen.ir_codegen_metrics_state.{inferStringInterpolationExprTypeWithMetricsStateImpl}
 import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue}
@@ -33,7 +33,7 @@ import codegen.ir_type_tables.{inferFieldTypeFallback, inferIndexElementType, re
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceNameVisibleImpl, g_moduleFunctionBindingsActive, moduleCanonicalOwnershipOperationImpl, moduleSourceFunctionArityMismatchImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipOperationCallKind, ownershipImplicitMethodCaptures}
-import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl}
+import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl, hasConventionMarkImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, isLinkDerefNode, makeLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName}
 
 var g_genericCallInferenceDepth = 0
@@ -320,7 +320,19 @@ fun inferGenericExtensionCallTypeState(expr: ParserExpressionNode,
     let name = resolveModuleFreeFunctionSymbolImpl(base + "_" +
         stripGenericCalleeNameImpl(expr.callee))
     let genericIndex = findGenericCallTypeImpl(name)
-    if genericIndex < 0 { return "" }
+    if genericIndex < 0 {
+        // A non-generic typed extension (`fun Map<Int,Item>.m`, Type_m with
+        // its typed receiver first) has its declared result. Native receivers
+        // (Map, Array) have no class method registry row for it, so the
+        // receiver fallbacks would otherwise read the erased word (Int).
+        // Declared classes keep their method registry, which specializes.
+        if findStructWithGlobalStateImpl(base) < 0 and
+            hasConventionMarkImpl("typedrecv!" + name) and
+            not isAsyncFunctionWithFeatureStateImpl(name) {
+            return getFunctionReturnTypeWithGlobalStateImpl(name)
+        }
+        return ""
+    }
     if genericCallDeclarationImpl(genericIndex).isAsync or
         genericCallDeclarationImpl(genericIndex).parameters.length() !=
             expr.arguments.length() + 1 {

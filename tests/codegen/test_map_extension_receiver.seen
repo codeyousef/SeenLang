@@ -1,0 +1,62 @@
+// An extension on the native Map (`fun <K,V> Map<K,V>.m`, `fun Map<Int,Item>.m`)
+// must bind `this` as its typed receiver. `this` lexes as an Identifier, so
+// the parser never added the receiver parameter and codegen typed `this` as
+// Int: an unannotated `let option = this.get(key)` aborted with
+// E_CODEGEN_RECEIVER_TYPE. A Map lookup is the native raw nullable box (V?),
+// so an unannotated local from Map.get must not call Option_isSome/unwrap.
+import core.option.{Option}
+
+class Item { let value: Int }
+
+fun <K,V> Map<K,V>.lookupOr(key: K, fallback: V) r: V {
+    let option = this.get(key)
+    if option.isSome() { return option.unwrap() }
+    return fallback
+}
+
+fun Map<Int,Item>.itemOr(key: Int, fallback: Item) r: Item {
+    let table = this
+    let option = table.get(key)
+    if option.isSome() { return option.unwrap() }
+    return fallback
+}
+
+fun Map<Int,Item>.valueOr(key: Int, fallback: Int) r: Int {
+    let option = this.get(key)
+    if option.isNone() { return fallback }
+    return option.unwrap().value
+}
+
+fun getOr(table: Map<Int,Item>, key: Int, fallback: Item) r: Item {
+    let option = table.get(key)
+    if option.isSome() { return option.unwrap() }
+    return fallback
+}
+
+fun main() r: Int {
+    let table = Map<Int,Item>()
+    table.put(1, Item{value: 22})
+    let fallback = Item{value: 100}
+
+    if table.lookupOr(1, fallback).value != 22 { abort("generic extension lost the stored value") }
+    if table.lookupOr(2, fallback).value != 100 { abort("generic extension lost the fallback") }
+
+    if table.itemOr(1, fallback).value != 22 { abort("non-generic extension lost the stored value") }
+    if table.itemOr(3, fallback).value != 100 { abort("non-generic extension lost the fallback") }
+    if table.valueOr(1, 0) != 22 { abort("non-generic Int extension lost the stored value") }
+    if table.valueOr(4, 7) != 7 { abort("non-generic Int extension lost the fallback") }
+
+    if getOr(table, 1, fallback).value != 22 { abort("free function lost the stored value") }
+    if getOr(table, 5, fallback).value != 100 { abort("free function lost the fallback") }
+
+    let counts = Map<Int,Int>()
+    counts.put(9, 41)
+    if counts.lookupOr(9, 0) != 41 { abort("generic extension on Map<Int,Int>") }
+    if counts.lookupOr(8, 3) != 3 { abort("generic extension fallback on Map<Int,Int>") }
+    let direct = counts.get(9)
+    if direct.isNone() { abort("unannotated Map.get lost its value") }
+    if direct.unwrap() != 41 { abort("unannotated Map.get unwrap") }
+
+    println("PASS: Map extension receivers bind this and type Map.get locals")
+    return 0
+}

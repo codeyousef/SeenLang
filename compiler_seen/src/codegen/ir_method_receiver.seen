@@ -230,6 +230,15 @@ fun getDeclaredFunctionNameImpl(fn: FunctionNode, structNames: Array<String>)
             let firstParamType = firstParam.paramType.typeName
             if isClassTypeImpl(firstParamType, structNames) == 1 {
                 let expectedPrefix = firstParamType + "_"
+                // A typed extension receiver keeps its declared name: the
+                // parser already names `fun Map<K,V>.m` Map_m, so the type
+                // arguments must not prefix it again (Map<K,V>_Map_m), which
+                // call sites and the generic-call registry never look up.
+                let argumentsAt = firstParamType.indexOf("<", 0)
+                if argumentsAt > 0 and registryName.startsWith(
+                    firstParamType.substring(0, argumentsAt) + "_") {
+                    return registryName
+                }
                 if not registryName.startsWith(expectedPrefix) {
                     registryName = expectedPrefix + registryName
                 }
