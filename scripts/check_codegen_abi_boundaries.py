@@ -3710,10 +3710,15 @@ def class_method_context_array_findings(root: Path) -> list[Finding]:
         return []
     body_line, body_text = body
     findings: list[Finding] = []
-    if (
-        "let collectionState = getSharedCodegenState()" not in body_text
-        or "let methodState = getSharedCodegenState()" not in body_text
-    ):
+    # Either bind the reacquired state to locals, or (since the FEL-3128
+    # migration, which avoids owning bindings of the shared state) pass a
+    # fresh getSharedCodegenState() to both the collection and body helpers.
+    bound = (
+        "let collectionState = getSharedCodegenState()" in body_text
+        and "let methodState = getSharedCodegenState()" in body_text
+    )
+    reacquired_inline = body_text.count("getSharedCodegenState())") >= 2
+    if not bound and not reacquired_inline:
         findings.append(
             Finding(
                 path,
