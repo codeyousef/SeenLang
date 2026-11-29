@@ -795,6 +795,14 @@ fun dropHashMapArguments(typeName: String) r: Array<String> {
         not dropSpellingIsSafe(canonical) {
         return Array<String>()
     }
+    // A visible source class named Map/HashMap (not the trusted stdlib
+    // declaration) is a nominal owner with ordinary class glue, never the
+    // native HashMap runtime.
+    let mapBase = dropGenericBase(canonical)
+    let mapOwner = moduleSourceDeclarationOwnerImpl(mapBase)
+    if mapOwner != "" and not dropTrustedRuntimeOwner(mapOwner, mapBase) {
+        return Array<String>()
+    }
     let args = dropGenericArguments(canonical)
     if args.length() != 2 { return Array<String>() }
     return args
@@ -1569,7 +1577,11 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
                         output.append("  call void @\"" + dropCanonicalType(ownedType) +
                             ".__drop\"(i64 " + handle + ")\n")
                     } else {
-                        output.append("  call void @\"" + g_strTempTypes[i] +
+                        // Value glue is published under the canonical owner
+                        // (dropValueClassReleaseDefinitionsFor): a temporary
+                        // typed with a closed `module::Name` identity, such as
+                        // a `?` edge's Err payload, names the physical row.
+                        output.append("  call void @\"" + dropCanonicalType(g_strTempTypes[i]) +
                             ".__value_release\"(i64 " + handle + ")\n")
                     }
                 }
