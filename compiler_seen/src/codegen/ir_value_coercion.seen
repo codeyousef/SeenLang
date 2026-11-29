@@ -276,6 +276,39 @@ fun nullableAggregateStorageBytesImpl(bytes: Int) r: Int {
 fun emitBorrowedNullableHeaderSnapshotCoreImpl(output: StringBuilder,
     regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool) r: String {
+    return emitNullableHeaderSnapshotImpl(output, regBox, sourceWord,
+        payloadLlvmType, payloadBytes, boxedPayload, false)
+}
+
+// A Source Option object is `{ i1 hasValue, i64 box }` whose box is a native
+// `T?` header. Snapshot that inner box for a native `T?` consumer; a zero
+// object or a zero box is absent. The object itself is left untouched.
+fun emitSourceOptionNativeSnapshotImpl(output: StringBuilder,
+    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    payloadBytes: Int, boxedPayload: Bool) r: String {
+    return emitNullableHeaderSnapshotImpl(output, regBox, sourceWord,
+        payloadLlvmType, payloadBytes, boxedPayload, true)
+}
+
+// A fresh `Some(..)` object (never zero) hands its inner native `T?` box to
+// a native consumer as that consumer's header; only the object's own inline
+// storage is released. Copying the object's words instead would expose its
+// box pointer as the payload.
+fun emitSourceOptionAdoptNativeHeaderImpl(output: StringBuilder,
+    regBox: Array<Int>, sourceWord: String) r: String {
+    let outer = getNextRegFn(regBox)
+    output.append("  " + outer + " = inttoptr i64 " + sourceWord + " to ptr\n")
+    let slot = getNextRegFn(regBox)
+    output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
+    let inner = getNextRegFn(regBox)
+    output.append("  " + inner + " = load i64, ptr " + slot + "\n")
+    emitTypedInlineStorageFreeImpl(output, regBox, "{ i1, i64 }", outer, 16)
+    return inner
+}
+
+fun emitNullableHeaderSnapshotImpl(output: StringBuilder,
+    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    payloadBytes: Int, boxedPayload: Bool, throughSourceOption: Bool) r: String {
     let header = getNextRegFn(regBox)
     let suffix = regBox[0].toString()
     let absent = "option.view.absent." + suffix
@@ -285,12 +318,29 @@ fun emitBorrowedNullableHeaderSnapshotCoreImpl(output: StringBuilder,
     output.append("  " + header + " = call ptr @seen_pool_alloc(i64 24)\n")
     let empty = getNextRegFn(regBox)
     output.append("  " + empty + " = icmp eq i64 " + sourceWord + ", 0\n")
-    output.append("  br i1 " + empty + ", label %" + absent +
-        ", label %" + copy + "\n" + absent + ":\n")
+    var boxWord = sourceWord
+    if throughSourceOption {
+        let unwrap = "option.view.unwrap." + suffix
+        output.append("  br i1 " + empty + ", label %" + absent +
+            ", label %" + unwrap + "\n" + unwrap + ":\n")
+        let outer = getNextRegFn(regBox)
+        output.append("  " + outer + " = inttoptr i64 " + sourceWord + " to ptr\n")
+        let slot = getNextRegFn(regBox)
+        output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
+        boxWord = getNextRegFn(regBox)
+        output.append("  " + boxWord + " = load i64, ptr " + slot + "\n")
+        let boxEmpty = getNextRegFn(regBox)
+        output.append("  " + boxEmpty + " = icmp eq i64 " + boxWord + ", 0\n")
+        output.append("  br i1 " + boxEmpty + ", label %" + absent +
+            ", label %" + copy + "\n" + absent + ":\n")
+    } else {
+        output.append("  br i1 " + empty + ", label %" + absent +
+            ", label %" + copy + "\n" + absent + ":\n")
+    }
     output.append("  store i1 false, ptr " + header + "\n")
     output.append("  br label %" + done + "\n" + copy + ":\n")
     let source = getNextRegFn(regBox)
-    output.append("  " + source + " = inttoptr i64 " + sourceWord + " to ptr\n")
+    output.append("  " + source + " = inttoptr i64 " + boxWord + " to ptr\n")
     output.append("  call void @llvm.memcpy.p0.p0.i64(ptr " + header +
         ", ptr " + source + ", i64 24, i1 false)\n")
     if boxedPayload {

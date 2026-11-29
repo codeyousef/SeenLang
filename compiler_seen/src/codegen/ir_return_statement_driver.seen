@@ -1,10 +1,10 @@
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
-import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleNameShadowsPreludeConstructorImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleNameShadowsPreludeConstructorImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_drop_glue.{dropCurrentResultHeaderView, dropCurrentResultCopiesScalarNullable}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipExpressionName}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState}
+import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState, dropSnapshotNullableHeaderFromState}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
 // ir_return_statement_driver.seen - recursive return statement lowering.
 
@@ -242,6 +242,8 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
         descriptor = ownershipSourceNullableHeaderTypeFor(payload)
     }
     let actualType = inferLoweredExpressionType(ctx, returnValue)
+    let freshSome = returnValue.kind == "Call" and
+        moduleCallIsHostedSomeInstanceImpl(returnValue.callee)
     let source = lowerExpression(ctx, returnValue)
     var header: String = ""
     let absent = (returnValue.kind == "Literal" and returnValue.literalValue == "null" and
@@ -250,8 +252,12 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
             returnValue.variableName == "null")
     if absent {
         header = dropSnapshotNullableHeaderState(output, descriptor, "0")
-    } else if actualType != payload and genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "" {
-        header = dropSnapshotNullableHeaderState(output, descriptor, source)
+    } else if freshSome or (actualType != payload and
+        genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "") {
+        // `return Some(x)` yields the stdlib's Source Option object: a native
+        // result header takes its inner box, never a copy of its own words.
+        header = dropSnapshotNullableHeaderFromState(output, descriptor, source,
+            actualType, freshSome)
     } else {
         let value = prepareBorrowedNullablePayloadCoreImpl(output, actualType,
             source, returnValue.kind == "StructLiteral")

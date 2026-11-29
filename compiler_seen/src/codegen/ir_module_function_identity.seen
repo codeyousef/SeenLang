@@ -875,6 +875,22 @@ fun moduleNameShadowsPreludeConstructorImpl(name: String) r: Bool {
         not canonical.contains("seen_std.src.core.result::")
 }
 
+// Function-item replay respells a `Some(..)` call as its hosted instance
+// (hosted/callback/seen_std.src.core.option::Some<..>). That call runs the
+// trusted stdlib body and yields a fresh Source Option object, never the
+// native `T?` box a prelude `Some` lowers to.
+fun moduleCallIsHostedSomeInstanceImpl(callee: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 or g_moduleNativeStdlibRoot == "" { return false }
+    // The namespace encoding is byte-wise, so every instance name shares the
+    // encoded prefix (less the encoding's closing "_").
+    let encoded = moduleFunctionNamespaceImpl("hosted/callback/seen_std.src.core.option::Some<")
+    if encoded.length() < 2 or
+        not callee.startsWith(encoded.substring(0, encoded.length() - 1)) { return false }
+    let index = g_moduleFunctionBindingRegistry.findCanonical("seen_std.src.core.option::Some")
+    return index >= 0 and g_moduleFunctionBindingRegistry.files[index] ==
+        g_moduleNativeStdlibRoot + "/core/option.seen"
+}
+
 // Source modules, rather than local class spellings, determine nominal
 // identity at the checked Link-to-argument boundary.
 fun moduleClosedTypeIdentityImpl(spelling: String, moduleName: String)

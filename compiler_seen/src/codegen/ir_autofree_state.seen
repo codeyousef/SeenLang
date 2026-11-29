@@ -1,7 +1,8 @@
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, modulePhysicalClassCanonicalImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
-import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
+import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl}
+import codegen.ir_drop_glue.{dropSourceOptionIdentity}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
@@ -1833,6 +1834,26 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
             isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload))
     }
     return emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
+        sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
+}
+
+// A native header descriptor must read the layout the value really has. A
+// Source Option object (a stdlib `Some(..)` result or an Option<T> value)
+// keeps its payload in an inner native `T?` box: a fresh Some result hands
+// that box over, any other object is snapshotted through it.
+fun dropSnapshotNullableHeaderFromState(output: StringBuilder,
+    descriptor: String, sourceReg: String, sourceType: String,
+    freshSourceOption: Bool) r: String {
+    if ownershipIsSourceNullableHeader(descriptor) or
+        (not freshSourceOption and dropSourceOptionIdentity(sourceType) == "") {
+        return dropSnapshotNullableHeaderState(output, descriptor, sourceReg)
+    }
+    if freshSourceOption {
+        return emitSourceOptionAdoptNativeHeaderImpl(output, getFeatureRegBoxImpl(), sourceReg)
+    }
+    let payload = ownershipNullableHeaderPayload(descriptor)
+    if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
+    return emitSourceOptionNativeSnapshotImpl(output, getFeatureRegBoxImpl(),
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
 
