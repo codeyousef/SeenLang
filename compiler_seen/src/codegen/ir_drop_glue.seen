@@ -738,6 +738,44 @@ fun dropOpenGenericReceiverStorage(typeName: String) r: Bool {
     return false
 }
 
+// An open receiver whose fields all drop trivially and do not mention its
+// type parameters has one storage layout and one field-free glue for every
+// instantiation. Name a closed instance whose glue the erased body may run
+// at each exit, or "" when a field needs cleanup or depends on a parameter,
+// or when a user or hierarchy destructor would run.
+fun dropOpenReceiverStorageOnlyInstance(typeName: String) r: String {
+    if not dropOpenGenericReceiverStorage(typeName) { return "" }
+    let classIdx = dropClassIndexOfBase(typeName)
+    if classIdx < 0 or classIdx >= g_dropStructFieldTypes.length() { return "" }
+    let base = dropPhysicalType(typeName)
+    if dropClassHasMethod(classIdx, "drop") or dropHierarchyBodySymbol(base) != "" { return "" }
+    let params = dropGenericParameterList(base)
+    if params.length() == 0 { return "" }
+    let ints = Array<String>()
+    let bools = Array<String>()
+    var instance = base + "<"
+    var i = 0
+    while i < params.length() {
+        ints.push("Int")
+        bools.push("Bool")
+        if i > 0 { instance = instance + "," }
+        instance = instance + "Int"
+        i = i + 1
+    }
+    instance = dropCanonicalType(instance + ">")
+    let rawTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    i = 0
+    while i < rawTypes.length() {
+        let closed = dropSubstituteType(rawTypes[i], params, ints)
+        if closed != dropSubstituteType(rawTypes[i], params, bools) { return "" }
+        let fieldType = dropCanonicalType(closed)
+        if fieldType == "String" or dropTypeKind(fieldType) != 0 { return "" }
+        i = i + 1
+    }
+    if dropGenericInstanceIndex(instance) != classIdx or dropHierarchyType(instance) { return "" }
+    return instance
+}
+
 // Registry index of the generic class of an instance spelling whose
 // argument count matches its declaration, or -1.
 fun dropGenericInstanceIndex(typeName: String) r: Int {

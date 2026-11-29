@@ -2,7 +2,7 @@ import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, modul
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
-import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage}
+import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -2829,27 +2829,39 @@ fun dropRegisterOwnedReceiverState(output: StringBuilder,
         return
     }
     if dropConstructionTempPending(varTypes[idx]) { return }
-    let kind = dropKindOfTypeState(varTypes[idx])
+    var kind = dropKindOfTypeState(varTypes[idx])
+    var ownerType = varTypes[idx]
     if kind == 2 { return }
     if kind == 0 {
         if not dropOpenGenericReceiverStorage(varTypes[idx]) { return }
         let completion = dropOpenReceiverFunctionState(fn, varTypes[idx])
         if completion != 1 and completion != 2 {
-            println("error[E_GENERIC_RECEIVER_CLEANUP]: consuming method '" + implFuncName +
-                "' needs concrete receiver cleanup on an exit")
-            processExit(1)
+            // A storage-only receiver has the same field-free cleanup for
+            // every instantiation: drop it at each exit through one closed
+            // instance's glue. An explicit header free in the body lowers
+            // outside the owner table, so it keeps needing the proof above.
+            let closed = dropOpenReceiverStorageOnlyInstance(varTypes[idx])
+            if closed != "" and dropKindOfTypeState(closed) == 3 and
+                dropOpenReceiverBlockHeaderCallsState(fn.body, varTypes[idx], 0) == 0 {
+                ownerType = closed
+                kind = 3
+            } else {
+                println("error[E_GENERIC_RECEIVER_CLEANUP]: consuming method '" + implFuncName +
+                    "' needs concrete receiver cleanup on an exit")
+                processExit(1)
+            }
         }
     }
     if not varRegs[idx].startsWith("%") { return }
     if dropFindOwner("this", idx) >= 0 { return }
-    if kind != 0 { dropEnsureGlueState(varTypes[idx]) }
+    if kind != 0 { dropEnsureGlueState(ownerType) }
     var ownerSlot = varRegs[idx]
     if ownerSlot == dropInlineReceiverSlot() {
         ownerSlot = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + ownerSlot + " = load ptr, ptr " + varRegs[idx] + "\n")
     }
-    dropRegisterOwner("this", ownerSlot, varTypes[idx], idx)
-    if kind != 0 { dropRegisterInlineOwnerPlacesState(output, ownerSlot, varTypes[idx], idx, true, true) }
+    dropRegisterOwner("this", ownerSlot, ownerType, idx)
+    if kind != 0 { dropRegisterInlineOwnerPlacesState(output, ownerSlot, ownerType, idx, true, true) }
 }
 
 // A lexical block ends: drop its owners in reverse declaration order unless
