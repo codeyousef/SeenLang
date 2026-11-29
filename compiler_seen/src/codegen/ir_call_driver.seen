@@ -149,7 +149,15 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
     }
     let routed = regionFrameActiveCountImpl() > 0 and
         regionRoutingActiveForCurrentModuleImpl()
-    let cloneMethodType = getMethodReturnTypeState(baseType, "clone")
+    // String.clone() is the implicit value copy (tryLowerCloneState lowers
+    // it to the receiver itself, which a consumer retains); it is not a
+    // new owner. Under automatic drop the promoted copy would then share
+    // the region local's count and be freed when that local is released.
+    // A String is always cloned by the runtime below.
+    var cloneMethodType: String = ""
+    if baseType != "String" {
+        cloneMethodType = getMethodReturnTypeState(baseType, "clone")
+    }
     if cloneMethodType != "" {
         let cloneCall = ParserExpressionNode.new()
         cloneCall.kind = "MethodCall"
