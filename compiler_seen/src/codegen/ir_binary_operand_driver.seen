@@ -10,6 +10,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_string_concat_emit.{exprHasStringConcatMarkerImpl, coerceStringConcatPieceRegImpl}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_autofree_state.{dropStringNoteFreshPieceState}
+import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl}
 
 fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
@@ -17,6 +18,13 @@ fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
     if expr.kind == "Variable" or expr.kind == "VarExpr" {
+        // A narrowed `String?` local is a String operand: read its typed
+        // payload slot, not the Option box word (string_literal_null_text).
+        if narrowedValueTypeWithGlobalStateImpl(varNames, varTypes, expr) == "String" {
+            let narrowedReg = narrowedValueRegWithGlobalStateImpl(output,
+                getFeatureRegBoxImpl(), varNames, varRegs, expr)
+            if narrowedReg != "" { return narrowedReg }
+        }
         return generateVariableState(output, varNames, varRegs, varTypes,
             expr)
     }
