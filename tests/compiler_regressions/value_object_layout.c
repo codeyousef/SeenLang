@@ -233,7 +233,7 @@ static void linked_string_counts(void) {
     assert(seen_str_header(outside) == 1);
     seen_region_scope_exit(region);
     /* A view must be copied, never retained as stack storage. */
-    struct { int64_t header; char bytes[5]; } view = {SEEN_STRING_VIEW_HEADER, "view"};
+    struct { int64_t header; char bytes[5]; } view = {SEEN_RC_HEADER_VIEW, "view"};
     SeenString borrowed = {4, view.bytes};
     list = LinkedList_new_str();
     LinkedList_pushBack_str(list, borrowed);

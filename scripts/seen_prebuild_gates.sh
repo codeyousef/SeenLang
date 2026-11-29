@@ -392,6 +392,9 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
 
+echo "Prebuild gates: reference-count header words match between runtime and codegen..."
+bash "$REPO_ROOT/tests/misc_root_tests/seen_rc_header_sync.sh"
+
 echo "Prebuild gates: project-local compiler artifact paths..."
 SEEN_ARTIFACT_STATIC_ONLY=1 \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh"

@@ -185,6 +185,19 @@ extern int32_t seen_string_rc_mode;
 void seen_str_retain(SeenString s);
 void seen_str_release(SeenString s);
 void seen_str_free_buffer(char* data, int64_t len);
+// Reference-count header word in front of a value object or String data.
+// One definition for the C runtime; compiled code repeats these numbers in
+// compiler_seen/src/codegen/ir_drop_glue.seen and ir_string_emit.seen, and
+// tests/misc_root_tests/seen_rc_header_sync.sh fails if the two drift.
+//   SEEN_RC_HEADER_STATIC  literal or runtime constant: never freed
+//   SEEN_RC_HEADER_REGION  region-owned: released with its region
+//   SEEN_RC_HEADER_VIEW    non-owning view (String only): retain and release
+//                          skip it; a consumer that keeps it takes a copy
+//   >= 1                   heap reference count
+#define SEEN_RC_HEADER_STATIC INT64_MIN
+#define SEEN_RC_HEADER_REGION (INT64_MIN + 1)
+#define SEEN_RC_HEADER_VIEW (INT64_MIN + 2)
+
 int64_t seen_str_header(SeenString s);
 int32_t seen_str_rc_mode_active(void);
 void seen_string_rc_enable(void);
@@ -805,7 +818,6 @@ int64_t StringBuilder_appendChar(void* sb, int64_t ch);
 // until the builder is next modified or freed.
 SeenString seen_sb_view(SeenArray* bytes);
 SeenString StringBuilder_view(void* sb);
-void seen_str_mark_view_buffer(char* data);
 int64_t seen_sb_capacity(SeenArray* bytes);
 void seen_sb_reserve(SeenArray* bytes, int64_t additional);
 int64_t seen_sb_byte_at(SeenArray* bytes, int64_t index);

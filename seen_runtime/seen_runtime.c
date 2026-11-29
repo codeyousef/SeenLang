@@ -1635,7 +1635,7 @@ void* seen_value_alloc(int64_t bytes, int64_t alignment) {
         if (!raw) seen_oom_abort("immutable value object", total);
     }
     void* payload = (char*)raw + alignment;
-    ((int64_t*)payload)[-1] = seen_route_target_tls ? INT64_MIN + 1 : 1;
+    ((int64_t*)payload)[-1] = seen_route_target_tls ? SEEN_RC_HEADER_REGION : 1;
     return payload;
 }
 
@@ -1672,7 +1672,7 @@ void seen_value_retain(void* payload) {
     if (!payload) return;
     int64_t* count = (int64_t*)payload - 1;
     int64_t current = __atomic_load_n(count, __ATOMIC_RELAXED);
-    if (current == INT64_MIN || current == INT64_MIN + 1) return;
+    if (current == SEEN_RC_HEADER_STATIC || current == SEEN_RC_HEADER_REGION) return;
     if (current <= 0 || current == INT64_MAX) {
         fprintf(stderr, "immutable value reference count is invalid\n");
         abort();
@@ -1691,7 +1691,7 @@ bool seen_value_release(void* payload) {
     if (!payload) return false;
     int64_t* count = (int64_t*)payload - 1;
     int64_t current = __atomic_load_n(count, __ATOMIC_ACQUIRE);
-    if (current == INT64_MIN || current == INT64_MIN + 1) return false;
+    if (current == SEEN_RC_HEADER_STATIC || current == SEEN_RC_HEADER_REGION) return false;
     if (current <= 0) {
         fprintf(stderr, "immutable value reference count is invalid\n");
         abort();
@@ -1790,10 +1790,8 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
 // A program built with automatic drop defines seen_string_rc_mode = 1 as a
 // strong symbol; every other program links this weak zero and keeps the old
 // string layout, so nothing below changes its behaviour. In rc mode the
-// word in front of a string's data is its header:
-//   INT64_MIN      static (literal or runtime constant): never freed
-//   INT64_MIN + 1  region-owned: released with its region
-//   >= 1           heap reference count
+// word in front of a string's data is its header (SEEN_RC_HEADER_* in
+// seen_runtime.h, or a heap reference count >= 1).
 // A heap string is one pool block of exactly len + 9 bytes (header, bytes,
 // NUL), so a release gives it back from the length alone. Empty strings are
 // never heap allocated: len == 0 means "nothing to count" everywhere.
@@ -1801,14 +1799,11 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
 // copy may be made or dropped on another thread. A release that reads 1
 // owns the only copy and frees without an atomic read-modify-write.
 SEEN_WEAK int32_t seen_string_rc_mode = 0;
-#define SEEN_STRING_STATIC_HEADER INT64_MIN
-#define SEEN_STRING_REGION_HEADER (INT64_MIN + 1)
-// A non-owning view into a buffer someone else owns (StringBuilder.view()):
-// the owner keeps this word in front of its bytes. Retain and release skip
+// A non-owning view into a buffer someone else owns (StringBuilder.view())
+// carries SEEN_RC_HEADER_VIEW in front of its bytes. Retain and release skip
 // it like a literal; a consumer that keeps a view (binding, field, return)
 // gets an owned copy from seen_str_own_view, so a stored view can never
 // outlive the buffer. The checker treats view() as a borrow of its owner.
-#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
 
 typedef struct {
     int64_t header;
@@ -1816,11 +1811,11 @@ typedef struct {
 } SeenStaticStringStorage;
 
 static SeenStaticStringStorage seen_string_empty_storage = {
-    SEEN_STRING_STATIC_HEADER, { 0 } };
+    SEEN_RC_HEADER_STATIC, { 0 } };
 
 #define SEEN_STATIC_STRING(name, text) \
     static const struct { int64_t header; char data[sizeof(text)]; } name = \
-        { SEEN_STRING_STATIC_HEADER, text }
+        { SEEN_RC_HEADER_STATIC, text }
 
 static inline int seen_string_rc_active(void) {
     return seen_string_rc_mode != 0;
@@ -1891,7 +1886,7 @@ SeenString seen_str_own_view(SeenString s) {
 // table above; no per-view cost).
 void seen_str_mark_view_buffer(char* data) {
     if (!data) return;
-    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
+    *(int64_t*)(void*)(data - 8) = SEEN_RC_HEADER_VIEW;
 }
 
 // Copy for a consumer that keeps a string: a retain, or a copy of a view.
@@ -1899,7 +1894,7 @@ SeenString seen_str_take(SeenString s) {
     if (s.len <= 0 || !s.data) return s;
     int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8),
         __ATOMIC_RELAXED);
-    if (header == SEEN_STRING_VIEW_HEADER || header == SEEN_STRING_REGION_HEADER)
+    if (header == SEEN_RC_HEADER_VIEW || header == SEEN_RC_HEADER_REGION)
         return seen_str_own_view(s);
     seen_str_retain(s);
     return s;
@@ -1910,7 +1905,7 @@ SeenString seen_str_take(SeenString s) {
 SeenString seen_str_transfer_owned(SeenString s) {
     if (s.len <= 0 || !s.data) return s;
     int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_RELAXED);
-    if (header == SEEN_STRING_VIEW_HEADER || header == SEEN_STRING_REGION_HEADER)
+    if (header == SEEN_RC_HEADER_VIEW || header == SEEN_RC_HEADER_REGION)
         return seen_str_own_view(s);
     return s;
 }
@@ -1922,7 +1917,7 @@ static bool seen_container_try_keep_string(const void* owner, SeenString input,
     if (!seen_string_rc_active() || input.len <= 0 || !input.data) return true;
     int64_t header = __atomic_load_n((int64_t*)(void*)(input.data - 8),
         __ATOMIC_RELAXED);
-    if (header != SEEN_STRING_VIEW_HEADER && header != SEEN_STRING_REGION_HEADER) {
+    if (header != SEEN_RC_HEADER_VIEW && header != SEEN_RC_HEADER_REGION) {
         seen_str_retain(input);
         return true;
     }
@@ -6802,15 +6797,6 @@ void print(SeenString s) {
  * copying or dropping it in a refcounted program is a no-op. `cap` counts the
  * whole allocation, so seen_arr_release frees it like any array buffer. */
 #define SEEN_SB_PREFIX 32
-#ifndef SEEN_STRING_VIEW_HEADER
-/* Until safety/values (value strings) is merged, which defines both of these
- * earlier in this file with the same meaning. */
-#define SEEN_STRING_VIEW_HEADER (INT64_MIN + 2)
-void seen_str_mark_view_buffer(char* data) {
-    if (!data) return;
-    *(int64_t*)(void*)(data - 8) = SEEN_STRING_VIEW_HEADER;
-}
-#endif
 
 static inline char* seen_sb_data(SeenArray* buf) {
     return (char*)buf->data + SEEN_SB_PREFIX;
