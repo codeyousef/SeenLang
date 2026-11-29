@@ -9359,6 +9359,10 @@ static int64_t BTreeMap_make_some(int64_t value) {
      * compiler-emitted code with seen_pool_free(box, 24). */
     uint8_t* opt = (uint8_t*)seen_pool_alloc(24);
     *opt = 1;  // hasValue = true
+    /* Compiler-built Bool? boxes are { i1, i1 } (payload at byte 1) and
+     * __seen_nullable_unwrap_bool reads byte 1; byte 1 is padding in the
+     * { i1, i64 } layout, so mirror a Bool payload there for those readers. */
+    opt[1] = (uint8_t)(value != 0);
     *(int64_t*)(opt + 8) = value;
     return (int64_t)opt;
 }
