@@ -5,6 +5,7 @@ import parser.real_parser.{ProgramNode}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{pipeGet, getNextRegFn}
 import codegen.ir_module_emit.{isValidCrossModuleConstantEntryImpl, emitGlobalVariablesImpl}
+import typechecker.ownership_rules.{functionTypeIsFunction}
 
 class ModuleConstantRegistryState {
     var moduleConstMutable: String
@@ -129,6 +130,15 @@ fun narrowModuleConstantLoadIfNeededImpl(output: StringBuilder,
     }
     if seenType == "" {
         return loadReg
+    }
+    // A function-typed global stores its (tagged) function value as an i64
+    // word, while a function-typed expression is a ptr: passing the raw
+    // load to a function parameter was invalid IR (closure_owned_global).
+    if exprLlvmType == "ptr" and functionTypeIsFunction(seenType) {
+        let pointerReg = getNextRegFn(regBox)
+        output.append("  " + pointerReg + " = inttoptr i64 " + loadReg +
+            " to ptr\n")
+        return pointerReg
     }
     if exprLlvmType != "i8" and exprLlvmType != "i16" and
         exprLlvmType != "i32" {
