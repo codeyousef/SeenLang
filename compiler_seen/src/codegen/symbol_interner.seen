@@ -246,6 +246,12 @@ fun symbolIdSetAdd(set: SymbolIdSet, symbolId: Int) r: Bool {
 // by its caller (unlike the interner, nothing resets it). Slots are dense
 // (0, 1, 2, ...) in insertion order, so a caller keeps its values in a
 // parallel array and overwrites a slot to update a key.
+//
+// The index is three parallel arrays. Module globals hold them directly
+// (stringKeySlotFind/stringKeySlotAdd): a class instance is pool storage,
+// which LeakSanitizer does not scan, so arrays reachable only through a
+// global class object are reported as leaked by every ASan program that
+// links the module. StringKeyIndex wraps the same arrays for locals.
 class StringKeyIndex {
     var keys: Array<String>
     var hashes: Array<Int>
@@ -261,8 +267,9 @@ class StringKeyIndex {
 }
 
 // Slot of `key`, or -1 when it was never added.
-fun stringKeyIndexFind(table: StringKeyIndex, key: String) r: Int {
-    let bucketCount = table.buckets.length()
+fun stringKeySlotFind(keys: Array<String>, hashes: Array<Int>, buckets: Array<Int>,
+    key: String) r: Int {
+    let bucketCount = buckets.length()
     if bucketCount == 0 {
         return -1
     }
@@ -270,12 +277,12 @@ fun stringKeyIndexFind(table: StringKeyIndex, key: String) r: Int {
     var bucket = symbolBucketIndex(hash, bucketCount)
     var probes = 0
     while probes < bucketCount {
-        let entry = table.buckets[bucket]
+        let entry = buckets[bucket]
         if entry == 0 {
             return -1
         }
         let slot = entry - 1
-        if table.hashes[slot] == hash and table.keys[slot] == key {
+        if hashes[slot] == hash and keys[slot] == key {
             return slot
         }
         bucket = (bucket + 1) % bucketCount
@@ -284,13 +291,13 @@ fun stringKeyIndexFind(table: StringKeyIndex, key: String) r: Int {
     return -1
 }
 
-fun stringKeyIndexPlace(table: StringKeyIndex, slot: Int, hash: Int) r: Void {
-    let bucketCount = table.buckets.length()
+fun stringKeySlotPlace(buckets: Array<Int>, slot: Int, hash: Int) r: Void {
+    let bucketCount = buckets.length()
     var bucket = symbolBucketIndex(hash, bucketCount)
     var probes = 0
     while probes < bucketCount {
-        if table.buckets[bucket] == 0 {
-            table.buckets[bucket] = slot + 1
+        if buckets[bucket] == 0 {
+            buckets[bucket] = slot + 1
             return
         }
         bucket = (bucket + 1) % bucketCount
@@ -298,39 +305,49 @@ fun stringKeyIndexPlace(table: StringKeyIndex, slot: Int, hash: Int) r: Void {
     }
 }
 
-fun stringKeyIndexRebuild(table: StringKeyIndex, capacity: Int) r: Void {
-    var fresh = Array<Int>()
+// Grows `buckets` in place (callers keep the same array) and re-places every slot.
+fun stringKeySlotRebuild(hashes: Array<Int>, buckets: Array<Int>, capacity: Int) r: Void {
     var i = 0
-    while i < capacity {
-        fresh.push(0)
+    while i < buckets.length() {
+        buckets[i] = 0
         i = i + 1
     }
-    table.buckets = fresh
+    while buckets.length() < capacity {
+        buckets.push(0)
+    }
     i = 0
-    while i < table.keys.length() {
-        let hash = table.hashes[i]
-        stringKeyIndexPlace(table, i, hash)
+    while i < hashes.length() {
+        stringKeySlotPlace(buckets, i, hashes[i])
         i = i + 1
     }
 }
 
 // Slot of `key`, added at the end when absent.
-fun stringKeyIndexAdd(table: StringKeyIndex, key: String) r: Int {
-    let existing = stringKeyIndexFind(table, key)
+fun stringKeySlotAdd(keys: Array<String>, hashes: Array<Int>, buckets: Array<Int>,
+    key: String) r: Int {
+    let existing = stringKeySlotFind(keys, hashes, buckets, key)
     if existing >= 0 {
         return existing
     }
-    if (table.keys.length() + 1) * 100 > table.buckets.length() * 70 {
-        var capacity = table.buckets.length() * 2
+    if (keys.length() + 1) * 100 > buckets.length() * 70 {
+        var capacity = buckets.length() * 2
         if capacity < 64 {
             capacity = 64
         }
-        stringKeyIndexRebuild(table, capacity)
+        stringKeySlotRebuild(hashes, buckets, capacity)
     }
-    let slot = table.keys.length()
+    let slot = keys.length()
     let hash = symbolHashImpl(key)
-    table.keys.push(key)
-    table.hashes.push(hash)
-    stringKeyIndexPlace(table, slot, hash)
+    keys.push(key)
+    hashes.push(hash)
+    stringKeySlotPlace(buckets, slot, hash)
     return slot
+}
+
+fun stringKeyIndexFind(table: StringKeyIndex, key: String) r: Int {
+    return stringKeySlotFind(table.keys, table.hashes, table.buckets, key)
+}
+
+fun stringKeyIndexAdd(table: StringKeyIndex, key: String) r: Int {
+    return stringKeySlotAdd(table.keys, table.hashes, table.buckets, key)
 }

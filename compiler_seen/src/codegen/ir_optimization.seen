@@ -7,7 +7,7 @@ import typechecker.ownership_rules.{nullableGuardNames, nullableGuardPath, nulla
 
 import parser.real_parser.{ParserExpressionNode, BlockNode, StatementNode}
 import str.string.{StringBuilder}
-import codegen.symbol_interner.{StringKeyIndex, stringKeyIndexFind, stringKeyIndexAdd}
+import codegen.symbol_interner.{stringKeySlotFind, stringKeySlotAdd}
 
 // FEL-3121 safety policy. All default to the pre-0.23 lowering; the driver
 // turns them on for user programs and leaves compiler self-builds unchanged.
@@ -107,12 +107,17 @@ fun emitNullPointerCheckImpl(output: StringBuilder, pointerReg: String,
 // T parameter.
 // A later registration of the same key replaces the earlier one. Hashed: the
 // table spans every module of a compile, and calls look it up constantly.
-var g_paramTypeIndex: StringKeyIndex = StringKeyIndex.new()
+// The index arrays are module globals, not a StringKeyIndex object: see
+// codegen.symbol_interner for why a global class instance trips LeakSanitizer.
+var g_paramTypeKeys: Array<String> = Array<String>()
+var g_paramTypeHashes: Array<Int> = Array<Int>()
+var g_paramTypeBuckets: Array<Int> = Array<Int>()
 var g_paramTypeValues: Array<String> = Array<String>()
 
 fun registerParamSeenTypeImpl(funcName: String, index: Int, seenType: String)
     r: Void {
-    let slot = stringKeyIndexAdd(g_paramTypeIndex, funcName + ":" + index.toString())
+    let slot = stringKeySlotAdd(g_paramTypeKeys, g_paramTypeHashes, g_paramTypeBuckets,
+        funcName + ":" + index.toString())
     if slot == g_paramTypeValues.length() {
         g_paramTypeValues.push(seenType)
     } else {
@@ -121,7 +126,8 @@ fun registerParamSeenTypeImpl(funcName: String, index: Int, seenType: String)
 }
 
 fun paramSeenTypeImpl(funcName: String, index: Int) r: String {
-    let slot = stringKeyIndexFind(g_paramTypeIndex, funcName + ":" + index.toString())
+    let slot = stringKeySlotFind(g_paramTypeKeys, g_paramTypeHashes, g_paramTypeBuckets,
+        funcName + ":" + index.toString())
     if slot < 0 { return "" }
     return g_paramTypeValues[slot]
 }
@@ -793,11 +799,14 @@ fun getNextBlockFn(box: Array<Int>) r: String {
 
 // Closed nominal parameter identities are separate from source spellings,
 // which the ordinary ABI/nullability lowering still needs unchanged.
-var g_paramClosedTypeIndex: StringKeyIndex = StringKeyIndex.new()
+var g_paramClosedTypeKeys: Array<String> = Array<String>()
+var g_paramClosedTypeHashes: Array<Int> = Array<Int>()
+var g_paramClosedTypeBuckets: Array<Int> = Array<Int>()
 var g_paramClosedTypeValues: Array<String> = Array<String>()
 fun registerParamClosedTypeImpl(funcName: String, index: Int, identity: String)
     r: Void {
-    let slot = stringKeyIndexAdd(g_paramClosedTypeIndex, funcName + ":" + index.toString())
+    let slot = stringKeySlotAdd(g_paramClosedTypeKeys, g_paramClosedTypeHashes,
+        g_paramClosedTypeBuckets, funcName + ":" + index.toString())
     if slot == g_paramClosedTypeValues.length() {
         g_paramClosedTypeValues.push(identity)
     } else {
@@ -805,7 +814,8 @@ fun registerParamClosedTypeImpl(funcName: String, index: Int, identity: String)
     }
 }
 fun paramClosedTypeImpl(funcName: String, index: Int) r: String {
-    let slot = stringKeyIndexFind(g_paramClosedTypeIndex, funcName + ":" + index.toString())
+    let slot = stringKeySlotFind(g_paramClosedTypeKeys, g_paramClosedTypeHashes,
+        g_paramClosedTypeBuckets, funcName + ":" + index.toString())
     if slot < 0 { return "" }
     return g_paramClosedTypeValues[slot]
 }
