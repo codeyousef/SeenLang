@@ -1310,13 +1310,6 @@ void seen_parallel_for(int64_t start, int64_t end, int64_t function_pointer,
 #include "seen_pinning.h"
 
 // ============================================================================
-// Identity Protection Runtime (for secure handle masking)
-// Full declarations in seen_identity.h
-// ============================================================================
-
-#include "seen_identity.h"
-
-// ============================================================================
 // Trusted Execution Environment Runtime (for @enclave decorator)
 // Full declarations in seen_tee.h
 // ============================================================================

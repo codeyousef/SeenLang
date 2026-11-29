@@ -147,9 +147,7 @@ echo "  Compiling runtime..."
 clang -O2 -c -I seen_runtime seen_runtime/seen_runtime.c -o "$OBJ_DIR/seen_runtime.o"
 clang -O2 -c -I seen_runtime seen_runtime/seen_region.c -o "$OBJ_DIR/seen_region.o"
 clang -O2 -c -I seen_runtime seen_runtime/seen_pinning.c -o "$OBJ_DIR/seen_pinning.o"
-clang -O2 -c -I seen_runtime seen_runtime/seen_numa.c -o "$OBJ_DIR/seen_numa.o"
 clang -O2 -c -I seen_runtime seen_runtime/seen_hotreload.c -o "$OBJ_DIR/seen_hotreload.o"
-clang -O2 -c -I seen_runtime seen_runtime/seen_identity.c -o "$OBJ_DIR/seen_identity.o"
 
 # Link everything
 echo "  Linking..."
