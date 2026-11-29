@@ -2175,13 +2175,7 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
     // On `T?` whose T is itself an Option (Option<T>'s own `value: T?` for
     // T = Child?), a box member belongs to the outer nullable box, not to
     // the inner Option's methods of the same name.
-    if receiverIdentity.endsWith("?") and localOuterBoxMember(expression.callee) {
-        let innerBase = localTypeBaseName(receiverIdentity.substring(0,
-            receiverIdentity.length() - 1))
-        if innerBase == "Option" or innerBase.endsWith("::Option") or
-            innerBase.endsWith(".Option") or
-            innerBase.contains(localSpecializedOptionPrefix()) { return -1 }
-    }
+    if localOuterBoxCall(receiverIdentity, expression.callee) { return -1 }
     let base = localTypeBaseName(localMethodReceiverIdentity(env, receiverIdentity))
     if base == "" { return -1 }
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
@@ -2195,6 +2189,19 @@ fun localCalleeIndex(env: LocalTypeEnv, expression: ParserExpressionNode)
 // (moduleFunctionNamespaceImpl); this is that name's fixed prefix.
 fun localSpecializedOptionPrefix() r: String {
     return "__seen_module_686f737465642f6167677265676174652f7365656e5f7374642e7372632e636f72652e6f7074696f6e3a3a4f7074696f6e3c"
+}
+
+// True when `receiver.name(...)` is a member of the outer nullable box of a
+// `T?` whose T is itself core Option (source or specialized spelling).
+fun localOuterBoxCall(receiverIdentity: String, name: String) r: Bool {
+    if not receiverIdentity.endsWith("?") or not localOuterBoxMember(name) {
+        return false
+    }
+    let innerBase = localTypeBaseName(receiverIdentity.substring(0,
+        receiverIdentity.length() - 1))
+    return innerBase == "Option" or innerBase.endsWith("::Option") or
+        innerBase.endsWith(".Option") or
+        innerBase.contains(localSpecializedOptionPrefix())
 }
 
 fun localOuterBoxMember(name: String) r: Bool {
@@ -3573,7 +3580,10 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var receiver: String = ""
     if expression.kind == "MethodCall" {
         receiver = localLinkDeref(localReceiverType(resolver.env, expression))
-        if index < 0 {
+        // The outer box of `Option<X>?` is not the inner Option: do not
+        // re-resolve its unwrap/expect/... to Option's own method here
+        // (that bound Option's T to X and rejected T = Option<X>).
+        if index < 0 and not localOuterBoxCall(receiver, expression.callee) {
             let declared = localDeclaredClassFor(resolver.env, localLeafName(localTypeBaseName(receiver)))
             if declared != "" { index = localFindMethodIndex(resolver.env, declared, expression.callee) }
         }
