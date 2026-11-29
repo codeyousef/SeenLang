@@ -5,6 +5,11 @@
 #include "seen_gpu.h"
 #include "seen_runtime.h"
 #include <limits.h>
+#ifdef _WIN32
+#include "seen_compat_win32.h"
+#else
+#include <sched.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,11 +58,34 @@ typedef struct {
     VkCommandPool command_pool;
     VkPhysicalDeviceMemoryProperties mem_props;
     int device_type;
-    int initialized;
 } SeenGpuContext;
 
-// Global singleton context
+// Global singleton context. Its lifecycle lives outside the struct (the
+// failure paths memset the context) and is the only thing that says the
+// context is usable:
+//   UNINIT -> STARTING -> READY      (seen_gpu_init; back to UNINIT on failure)
+//   READY  -> STOPPING -> UNINIT     (seen_gpu_shutdown)
+// Only the thread that wins the transition out of UNINIT or READY touches
+// g_gpu; the store of READY is a release, so a thread that observes READY
+// through seen_gpu_ready() (acquire) sees the whole context. Shutting down
+// while another thread still issues GPU calls stays a caller error.
+enum { SEEN_GPU_UNINIT = 0, SEEN_GPU_STARTING, SEEN_GPU_READY, SEEN_GPU_STOPPING };
+static int g_gpu_state = SEEN_GPU_UNINIT;
 static SeenGpuContext g_gpu = {0};
+
+static inline int seen_gpu_ready(void) {
+    return __atomic_load_n(&g_gpu_state, __ATOMIC_ACQUIRE) == SEEN_GPU_READY;
+}
+
+// Waits out a transition another thread is making; returns the settled state.
+static int seen_gpu_settled_state(void) {
+    int state;
+    while ((state = __atomic_load_n(&g_gpu_state, __ATOMIC_ACQUIRE)) ==
+               SEEN_GPU_STARTING || state == SEEN_GPU_STOPPING) {
+        sched_yield();
+    }
+    return state;
+}
 
 // --- Helper Functions ---
 
@@ -241,10 +269,25 @@ static int end_and_submit_cmd(VkCommandBuffer cmd) {
 
 // --- Public API ---
 
+static int64_t seen_gpu_init_exclusive(void);
+
 int64_t seen_gpu_init(void) {
-    if (g_gpu.initialized) {
-        return 1;
+    for (;;) {
+        int state = seen_gpu_settled_state();
+        if (state == SEEN_GPU_READY) return 1;
+        int expected = SEEN_GPU_UNINIT;
+        if (__atomic_compare_exchange_n(&g_gpu_state, &expected,
+                SEEN_GPU_STARTING, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            int64_t ok = seen_gpu_init_exclusive();
+            __atomic_store_n(&g_gpu_state, ok ? SEEN_GPU_READY : SEEN_GPU_UNINIT,
+                __ATOMIC_RELEASE);
+            return ok;
+        }
     }
+}
+
+// Runs with g_gpu_state == STARTING, owned by the calling thread.
+static int64_t seen_gpu_init_exclusive(void) {
 
     // Create Vulkan instance
     VkApplicationInfo app_info = {0};
@@ -393,31 +436,36 @@ int64_t seen_gpu_init(void) {
     // Cache memory properties
     vkGetPhysicalDeviceMemoryProperties(g_gpu.physical_device, &g_gpu.mem_props);
 
-    g_gpu.initialized = 1;
     return 1;
 }
 
 void seen_gpu_shutdown(void) {
-    if (!g_gpu.initialized) return;
+    int expected = SEEN_GPU_READY;
+    if (seen_gpu_settled_state() != SEEN_GPU_READY ||
+        !__atomic_compare_exchange_n(&g_gpu_state, &expected, SEEN_GPU_STOPPING,
+            false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        return;
+    }
 
     vkDeviceWaitIdle(g_gpu.device);
     vkDestroyCommandPool(g_gpu.device, g_gpu.command_pool, NULL);
     vkDestroyDevice(g_gpu.device, NULL);
     vkDestroyInstance(g_gpu.instance, NULL);
     memset(&g_gpu, 0, sizeof(g_gpu));
+    __atomic_store_n(&g_gpu_state, SEEN_GPU_UNINIT, __ATOMIC_RELEASE);
 }
 
 int64_t seen_gpu_is_available(void) {
-    return g_gpu.initialized ? 1 : 0;
+    return seen_gpu_ready() ? 1 : 0;
 }
 
 int64_t seen_gpu_device_type(void) {
-    if (!g_gpu.initialized) return -1;
+    if (!seen_gpu_ready()) return -1;
     return (int64_t)g_gpu.device_type;
 }
 
 int64_t seen_gpu_buffer_create(int64_t size, int64_t usage) {
-    if (!g_gpu.initialized) return 0;
+    if (!seen_gpu_ready()) return 0;
 
     size_t buffer_handle_bytes = 0;
     SeenGpuBuffer* buf = (SeenGpuBuffer*)seen_gpu_calloc_bytes(
@@ -461,7 +509,7 @@ int64_t seen_gpu_buffer_create(int64_t size, int64_t usage) {
 }
 
 int64_t seen_gpu_buffer_write(int64_t handle, void* data, int64_t size) {
-    if (!g_gpu.initialized || !handle || !data) return 0;
+    if (!seen_gpu_ready() || !handle || !data) return 0;
     SeenGpuBuffer* buf = (SeenGpuBuffer*)(uintptr_t)handle;
 
     if (buf->host_visible && buf->mapped) {
@@ -506,7 +554,7 @@ int64_t seen_gpu_buffer_write(int64_t handle, void* data, int64_t size) {
 }
 
 int64_t seen_gpu_buffer_read(int64_t handle, void* data, int64_t size) {
-    if (!g_gpu.initialized || !handle || !data) return 0;
+    if (!seen_gpu_ready() || !handle || !data) return 0;
     SeenGpuBuffer* buf = (SeenGpuBuffer*)(uintptr_t)handle;
 
     if (buf->host_visible && buf->mapped) {
@@ -657,7 +705,7 @@ int64_t seen_gpu_buffer_write_i32_scalar(int64_t handle, int64_t value) {
 }
 
 void seen_gpu_buffer_destroy(int64_t handle) {
-    if (!g_gpu.initialized || !handle) return;
+    if (!seen_gpu_ready() || !handle) return;
     SeenGpuBuffer* buf = (SeenGpuBuffer*)(uintptr_t)handle;
 
     if (buf->mapped) {
@@ -669,7 +717,7 @@ void seen_gpu_buffer_destroy(int64_t handle) {
 }
 
 int64_t seen_gpu_shader_load(SeenString spirv_path_seen) {
-    if (!g_gpu.initialized || spirv_path_seen.len <= 0 || !spirv_path_seen.data) return 0;
+    if (!seen_gpu_ready() || spirv_path_seen.len <= 0 || !spirv_path_seen.data) return 0;
 
     char* spirv_path = seen_str_to_cstr(spirv_path_seen);
     if (!spirv_path) return 0;
@@ -736,7 +784,7 @@ int64_t seen_gpu_shader_load(SeenString spirv_path_seen) {
 }
 
 int64_t seen_gpu_pipeline_create(int64_t shader_handle, int64_t binding_count) {
-    if (!g_gpu.initialized || !shader_handle) return 0;
+    if (!seen_gpu_ready() || !shader_handle) return 0;
     VkShaderModule shader_module = (VkShaderModule)(uintptr_t)shader_handle;
 
     if (binding_count < 0 || binding_count > INT_MAX || binding_count > UINT32_MAX) {
@@ -846,7 +894,7 @@ int64_t seen_gpu_pipeline_create(int64_t shader_handle, int64_t binding_count) {
 }
 
 void seen_gpu_pipeline_destroy(int64_t handle) {
-    if (!g_gpu.initialized || !handle) return;
+    if (!seen_gpu_ready() || !handle) return;
     SeenGpuPipeline* pipe = (SeenGpuPipeline*)(uintptr_t)handle;
 
     vkDestroyPipeline(g_gpu.device, pipe->pipeline, NULL);
@@ -861,7 +909,7 @@ void seen_gpu_pipeline_destroy(int64_t handle) {
 
 int64_t seen_gpu_dispatch(int64_t pipeline_handle, int64_t gx, int64_t gy, int64_t gz,
                           int64_t* buffers, int64_t buffer_count) {
-    if (!g_gpu.initialized || !pipeline_handle) return 0;
+    if (!seen_gpu_ready() || !pipeline_handle) return 0;
     SeenGpuPipeline* pipe = (SeenGpuPipeline*)(uintptr_t)pipeline_handle;
 
     // Allocate descriptor set
@@ -966,7 +1014,7 @@ int64_t seen_gpu_dispatch_handles(int64_t pipeline_handle, int64_t gx, int64_t g
 
 int64_t seen_gpu_dispatch_indirect(int64_t pipeline_handle, int64_t indirect_buf_handle,
                                    int64_t* buffers, int64_t buffer_count) {
-    if (!g_gpu.initialized || !pipeline_handle || !indirect_buf_handle) return 0;
+    if (!seen_gpu_ready() || !pipeline_handle || !indirect_buf_handle) return 0;
     SeenGpuPipeline* pipe = (SeenGpuPipeline*)(uintptr_t)pipeline_handle;
     SeenGpuBuffer* indirect_buf = (SeenGpuBuffer*)(uintptr_t)indirect_buf_handle;
 
@@ -1056,7 +1104,7 @@ int64_t seen_gpu_dispatch_indirect(int64_t pipeline_handle, int64_t indirect_buf
 }
 
 int64_t seen_gpu_fence_create(void) {
-    if (!g_gpu.initialized) return 0;
+    if (!seen_gpu_ready()) return 0;
 
     VkFenceCreateInfo fence_info = {0};
     fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -1072,7 +1120,7 @@ int64_t seen_gpu_fence_create(void) {
 }
 
 int64_t seen_gpu_fence_wait(int64_t handle, int64_t timeout_ns) {
-    if (!g_gpu.initialized || !handle) return 0;
+    if (!seen_gpu_ready() || !handle) return 0;
     VkFence fence = (VkFence)(uintptr_t)handle;
 
     VkResult res = vkWaitForFences(g_gpu.device, 1, &fence, VK_TRUE, (uint64_t)timeout_ns);
@@ -1084,13 +1132,13 @@ int64_t seen_gpu_fence_wait(int64_t handle, int64_t timeout_ns) {
 }
 
 void seen_gpu_fence_destroy(int64_t handle) {
-    if (!g_gpu.initialized || !handle) return;
+    if (!seen_gpu_ready() || !handle) return;
     VkFence fence = (VkFence)(uintptr_t)handle;
     vkDestroyFence(g_gpu.device, fence, NULL);
 }
 
 int64_t seen_gpu_device_wait_idle(void) {
-    if (!g_gpu.initialized) return 0;
+    if (!seen_gpu_ready()) return 0;
     VkResult res = vkDeviceWaitIdle(g_gpu.device);
     return (res == VK_SUCCESS) ? 1 : 0;
 }
