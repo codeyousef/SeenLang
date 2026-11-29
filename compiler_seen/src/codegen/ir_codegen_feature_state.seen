@@ -207,6 +207,79 @@ fun getFeatureErrdeferTempAllocaImpl() r: String { return g_errdeferTempAlloca }
 fun setFeatureErrdeferTempAllocaImpl(alloca: String) r: Void { g_errdeferTempAlloca = alloca }
 fun setFeatureErrdeferCountImpl(count: Int) r: Void { g_errdeferCount = count }
 
+// A defer/errdefer body is lowered at an exit edge of its scope. An exit
+// inside that body (`?`, return) leaves only the scopes older than the defer:
+// the defer itself and every newer one already ran or is running. Hide them
+// while the body is lowered, otherwise the body's own `?` lowers the body
+// again without end. Nested defers of the body reuse the hidden slots, so the
+// hidden entries are saved as plain (block, sequence) words and rebuilt.
+// Saved layout: deferCount, errdeferCount, olderDefers, olderErrdefers, pairs.
+fun beginDeferBodyScopeImpl(sequence: Int) r: Array<Int> {
+    let saved = Array<Int>()
+    saved.push(g_deferCount)
+    saved.push(g_errdeferCount)
+    var olderDefers = 0
+    while olderDefers < g_deferCount and
+        g_deferExprs[olderDefers].literalType.toInt() < sequence {
+        olderDefers = olderDefers + 1
+    }
+    var olderErrdefers = 0
+    while olderErrdefers < g_errdeferCount and
+        g_errdeferExprs[olderErrdefers].literalType.toInt() < sequence {
+        olderErrdefers = olderErrdefers + 1
+    }
+    saved.push(olderDefers)
+    saved.push(olderErrdefers)
+    var i = olderDefers
+    while i < g_deferCount {
+        saved.push(g_deferExprs[i].literalValue.toInt())
+        saved.push(g_deferExprs[i].literalType.toInt())
+        i = i + 1
+    }
+    i = olderErrdefers
+    while i < g_errdeferCount {
+        saved.push(g_errdeferExprs[i].literalValue.toInt())
+        saved.push(g_errdeferExprs[i].literalType.toInt())
+        i = i + 1
+    }
+    g_deferCount = olderDefers
+    g_errdeferCount = olderErrdefers
+    return saved
+}
+
+fun restoreDeferredSlotImpl(exprs: Array<ParserExpressionNode>, index: Int,
+    block: Int, sequence: Int) r: Void {
+    if index < exprs.length() and exprs[index].kind == "__seen_defer_block" and
+        exprs[index].literalValue == block.toString() and
+        exprs[index].literalType == sequence.toString() { return }
+    let node = ParserExpressionNode.new()
+    node.kind = "__seen_defer_block"
+    node.literalValue = block.toString()
+    node.literalType = sequence.toString()
+    if index < exprs.length() { exprs[index] = node }
+    else { exprs.push(node) }
+}
+
+fun endDeferBodyScopeImpl(saved: Array<Int>) r: Void {
+    let deferCount = saved[0]
+    let errdeferCount = saved[1]
+    var at = 4
+    var i = saved[2]
+    while i < deferCount {
+        restoreDeferredSlotImpl(g_deferExprs, i, saved[at], saved[at + 1])
+        at = at + 2
+        i = i + 1
+    }
+    i = saved[3]
+    while i < errdeferCount {
+        restoreDeferredSlotImpl(g_errdeferExprs, i, saved[at], saved[at + 1])
+        at = at + 2
+        i = i + 1
+    }
+    g_deferCount = deferCount
+    g_errdeferCount = errdeferCount
+}
+
 // Defer count at the start of each loop, keyed by the loop's end label, so
 // `break`/`continue` run the defers registered inside the loop body.
 var g_loopDeferLabels: Array<String> = Array<String>()
