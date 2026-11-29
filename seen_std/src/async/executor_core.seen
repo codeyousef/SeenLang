@@ -216,6 +216,10 @@ class ExecutorCoreLease {
         if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
             abort("executor could not publish task completion")
         }
+        // Everything this worker frees on the common path is freed before
+        // endState publishes completion: a coordinator that sees the task
+        // terminal must not observe live bytes the worker still releases.
+        // Only an abandoned ticket (no waiter) is destroyed after unlocking.
         var abandoned = None<ExecutorTicket>()
         if true {
             let state = this.lockedView()
@@ -223,9 +227,13 @@ class ExecutorCoreLease {
                 state.completeLocked(slot, id, succeeded, failure, deadlineStatus))
             empty.free()
         }
-        this.endState()
-        if abandoned.isSome() { executorReleaseTicket(abandoned.intoSome(), true) }
-        else { abandoned.free() }
+        if abandoned.isSome() {
+            this.endState()
+            executorReleaseTicket(abandoned.intoSome(), true)
+        } else {
+            abandoned.free()
+            this.endState()
+        }
     } }
 
     // A dropped handle requests cancellation. Running/pending tasks retain

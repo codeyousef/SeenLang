@@ -7,8 +7,19 @@ import sync.atomic.{seen_sync_atomic_destroy}
 import fixture_support.{ioMust, ioRequire, ioErrorIs, ioContext, ioFixtureRequest}
 import worker_fixture_support.{WorkerMockJob, workerCounter, workerWait, workerAdd, workerFixture, workerFixtureSubmit, workerDrain, workerTake}
 extern "C" fun seen_memory_used_bytes() r: Int64
+// Migrated ownership: drop glue releases registrations, limits, errors and the
+// emptied Option stand-ins that take()/replace() leave in the queue's owners.
+fun workerLiveBytes() r: Int64 {
+    var bytes = 0 as Int64
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+fun workerCountersDestroy(started: UInt64, released: UInt64) r: Void {
+    var first = started; var second = released
+    unsafe { ioRequire(seen_sync_atomic_destroy(&first) == (0 as Int32) and seen_sync_atomic_destroy(&second) == (0 as Int32)) }
+}
 fun workerRound(cancel: Bool) r: Void {
-    let context = ioContext(); let queue = workerFixture(context); var started = workerCounter(); var released = workerCounter()
+    let context = ioContext(); let queue = workerFixture(context); let started = workerCounter(); let released = workerCounter()
     let first = workerFixtureSubmit(queue, context, started, released, 7 as UInt64, 0 as Int32)
     let second = workerFixtureSubmit(queue, context, started, released, 7 as UInt64, 0 as Int32)
     workerWait(started, 2 as Int64)
@@ -24,7 +35,6 @@ fun workerRound(cancel: Bool) r: Void {
             ioRequire(outcome.isErr())
             let error = outcome.intoErr()
             ioRequire(error.code == "async.cancelled" and error.progress == (7 as UInt64))
-            error.free()
         } else {
             ioRequire(outcome.isOkay())
             ioRequire(outcome.intoOk() == (7 as UInt64))
@@ -34,51 +44,65 @@ fun workerRound(cancel: Bool) r: Void {
         ioRequire(firstByte == (73 as UInt8))
         ioMust(completion.release()); delivered = delivered + 1
     }
-    ioRequire(firstSeen and secondSeen); first.free(); second.free(); ioMust(queue.close()); ioMust(queue.close()); ioMust(queue.release())
-    unsafe { ioRequire(seen_sync_atomic_destroy(&started) == (0 as Int32) and seen_sync_atomic_destroy(&released) == (0 as Int32)) }
+    ioRequire(firstSeen and secondSeen); ioMust(queue.close()); ioMust(queue.close()); ioMust(queue.release())
+    workerCountersDestroy(started, released)
     executorReleaseContext(context)
 }
-fun main() r: Int { unsafe {
-    workerRound(false); workerRound(true)
+fun workerRejectedCreation() r: Void {
     let original = ioContext(); let expiredOwner = executorCopyContext(original); executorReleaseContext(original)
     expiredOwner.operation.cancellation = true
     let limits = IoQueueLimits{depth: 2, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 128 as UInt64, maxMetadataBytes: 8192 as UInt64}
     let rejected = WorkerCompletionQueue<WorkerMockJob>.create(limits, 2, 262144 as UInt64, expiredOwner)
-    executorReleaseSnapshot(expiredOwner); limits.free(); ioRequire(rejected.isErr())
-    ioRequire(rejected.unwrapErr().code == "async.cancelled" and rejected.unwrapErr().traceId == "completion-io")
-    rejected.unwrapErr().free(); rejected.releaseContainer()
-    println("PASS: IO-002D two-worker overlap cancellation acknowledgement and exact partial progress")
+    executorReleaseSnapshot(expiredOwner); ioRequire(rejected.isErr())
+    let error = rejected.intoErr()
+    ioRequire(error.code == "async.cancelled" and error.traceId == "completion-io")
+}
+fun workerPreparingBorrow() r: Void {
     let context = ioContext(); let queue = workerFixture(context)
     let registration: IoRegistration = ioMust(queue.reserve(ioFixtureRequest(context)))
     let view: WorkerIoSubmission = ioMust(queue.prepare(registration.token))
     ioMust(queue.cancel(registration.token)); ioRequire(ioErrorIs(queue.publishCancellation(), "async.limit"))
     ioRequire(ioErrorIs(queue.close(), "async.limit") and queue.core.ownedBytes == (64 as UInt64))
     view.release(); ioMust(queue.rejectPrepared(registration.token, 9 as Int32, 0 as Int64))
-    let cancelled = workerTake(queue); ioRequire(ioErrorIs(cancelled.outcome(), "async.cancelled")); ioMust(cancelled.release()); registration.free()
+    let cancelled = workerTake(queue); ioRequire(ioErrorIs(cancelled.outcome(), "async.cancelled")); ioMust(cancelled.release())
     ioMust(queue.release()); executorReleaseContext(context)
-    println("PASS: IO-002D preparing borrow survives shutdown until explicit rejection")
+}
+fun workerQueuedExpiration() r: Void {
     let timedContext = ioContext(); let timedQueue = workerFixture(timedContext)
     let timed: IoRegistration = ioMust(timedQueue.reserve(ioFixtureRequest(timedContext)))
     // Expire the queued request in place: move it out of its slot, change its
-    // owned context snapshot, and put it back.
+    // owned context snapshot, and put it back. The emptied stand-in is dropped.
     let timedSlot = timedQueue.core.slot(timed.token)
     let queued = replace(timedQueue.core.entries[timedSlot], None<IoRequest>()).intoSome()
     queued.context.operation.monotonicDeadline = 0 as Int64
-    let vacant = replace(timedQueue.core.entries[timedSlot], Some<IoRequest>(queued)); vacant.free()
+    let vacant = replace(timedQueue.core.entries[timedSlot], Some<IoRequest>(queued))
+    ioRequire(vacant.isNone())
     ioRequire(ioErrorIs(timedQueue.prepare(timed.token), "async.timeout"))
-    let expired = workerTake(timedQueue); ioRequire(ioErrorIs(expired.outcome(), "async.timeout")); ioMust(expired.release()); timed.free()
+    let expired = workerTake(timedQueue); ioRequire(ioErrorIs(expired.outcome(), "async.timeout")); ioMust(expired.release())
     ioMust(timedQueue.release()); executorReleaseContext(timedContext)
-    println("PASS: IO-002D queued expiration completes without a worker borrow")
+}
+fun workerInvalidEvidence() r: Void {
     let invalidContext = ioContext(); let invalidQueue = workerFixture(invalidContext)
-    var started = workerCounter(); var released = workerCounter(); workerAdd(released)
+    let started = workerCounter(); let released = workerCounter(); workerAdd(released)
     let invalid = workerFixtureSubmit(invalidQueue, invalidContext, started, released, 17 as UInt64, 0 as Int32)
     workerDrain(invalidQueue, true); let failed = workerTake(invalidQueue)
-    ioRequire(ioErrorIs(failed.outcome(), "async.unavailable")); ioMust(failed.release()); invalid.free(); ioMust(invalidQueue.release())
-    ioRequire(seen_sync_atomic_destroy(&started) == (0 as Int32) and seen_sync_atomic_destroy(&released) == (0 as Int32))
+    ioRequire(failed.token == invalid.token)
+    ioRequire(ioErrorIs(failed.outcome(), "async.unavailable")); ioMust(failed.release()); ioMust(invalidQueue.release())
+    workerCountersDestroy(started, released)
     executorReleaseContext(invalidContext)
+}
+fun main() r: Int {
+    workerRound(false); workerRound(true)
+    workerRejectedCreation()
+    println("PASS: IO-002D two-worker overlap cancellation acknowledgement and exact partial progress")
+    workerPreparingBorrow()
+    println("PASS: IO-002D preparing borrow survives shutdown until explicit rejection")
+    workerQueuedExpiration()
+    println("PASS: IO-002D queued expiration completes without a worker borrow")
+    workerInvalidEvidence()
     println("PASS: IO-002D invalid joined worker evidence fails without detaching owners")
-    let baseline = seen_memory_used_bytes(); var i = 0
-    while i < 100 { workerRound(i % 2 == 1); ioRequire(seen_memory_used_bytes() == baseline); i = i + 1 }
+    let baseline = workerLiveBytes(); var i = 0
+    while i < 100 { workerRound(i % 2 == 1); ioRequire(workerLiveBytes() == baseline); i = i + 1 }
     println("PASS: IO-002D worker lifecycle allocation baseline")
     return 0
-} }
+}

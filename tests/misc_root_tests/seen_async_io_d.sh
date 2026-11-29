@@ -14,20 +14,23 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/completion-io-d.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=completion-io-d
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
+# The worker queue, its pool and these fixtures have migrated. Drop glue
+# releases the emptied Option fields that take()/replace() leave in the
+# pool's placement and task owners, which the live-allocation checks measure.
 for profile in fast release undefined address; do
-    compile_case "$profile" contract "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/worker_contract.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" contract "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/worker_contract.seen"
     for name in 'two-worker overlap cancellation acknowledgement and exact partial progress' \
         'preparing borrow survives shutdown until explicit rejection' \
         'queued expiration completes without a worker borrow' \
         'invalid joined worker evidence fails without detaching owners' 'worker lifecycle allocation baseline'; do
         rg -Fq "PASS: IO-002D $name" "$TMP_DIR/contract-$profile.log"
     done
-    compile_case "$profile" native "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/macos_positional.seen" "$TMP_DIR/native-$profile.data"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" native "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/macos_positional.seen" "$TMP_DIR/native-$profile.data"
     rg -Fq '"schema":"seen-io-macos-v1"' "$TMP_DIR/native-$profile.log"
     if [ "${SEEN_REQUIRE_MACOS_POSITIONAL:-0}" = 1 ]; then
         rg -Fq '"classification":"verified"' "$TMP_DIR/native-$profile.log"
     fi
 done
-compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/worker_fuzz.seen"
+SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/worker_fuzz.seen"
 rg -Fq 'PASS: IO-002D worker fuzz 60s seed=1104 cancellation progress and live allocations' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: bounded positional worker contracts; platform classification retained in fixture evidence'

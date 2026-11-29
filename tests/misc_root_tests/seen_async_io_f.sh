@@ -17,7 +17,10 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 python3 "$ROOT_DIR/tests/misc_root_tests/seen_io_overlap_evidence_contract.py"
 for profile in fast release undefined address; do
     compile_case "$profile" diagnostics "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/diagnostics_contract.seen"
-    compile_fixture "$profile" overlap "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/io_overlap.seen"
+    # The worker queue, its pool and the overlap fixture have migrated. Drop
+    # glue releases the emptied Option fields in the pool's placement and task
+    # owners, which the soak's live-allocation baseline measures.
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_fixture "$profile" overlap "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/io_overlap.seen"
     command=("$TMP_DIR/overlap-$profile")
     if [ "$profile" = address ]; then
         command=(bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" --target-root "$TMP_DIR" \
