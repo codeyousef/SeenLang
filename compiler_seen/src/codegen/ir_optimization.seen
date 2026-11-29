@@ -7,6 +7,7 @@ import typechecker.ownership_rules.{nullableGuardNames, nullableGuardPath, nulla
 
 import parser.real_parser.{ParserExpressionNode, BlockNode, StatementNode}
 import str.string.{StringBuilder}
+import codegen.symbol_interner.{StringKeyIndex, stringKeyIndexFind, stringKeyIndexAdd}
 
 // FEL-3121 safety policy. All default to the pre-0.23 lowering; the driver
 // turns them on for user programs and leaves compiler self-builds unchanged.
@@ -104,23 +105,25 @@ fun emitNullPointerCheckImpl(output: StringBuilder, pointerReg: String,
 // Declared parameter types of user functions, keyed "function:index", so a
 // call can box a T into a `T?` parameter and pass a narrowed `T?` local to a
 // T parameter.
-var g_paramTypeKeys: Array<String> = Array<String>()
+// A later registration of the same key replaces the earlier one. Hashed: the
+// table spans every module of a compile, and calls look it up constantly.
+var g_paramTypeIndex: StringKeyIndex = StringKeyIndex.new()
 var g_paramTypeValues: Array<String> = Array<String>()
 
 fun registerParamSeenTypeImpl(funcName: String, index: Int, seenType: String)
     r: Void {
-    g_paramTypeKeys.push(funcName + ":" + index.toString())
-    g_paramTypeValues.push(seenType)
+    let slot = stringKeyIndexAdd(g_paramTypeIndex, funcName + ":" + index.toString())
+    if slot == g_paramTypeValues.length() {
+        g_paramTypeValues.push(seenType)
+    } else {
+        g_paramTypeValues[slot] = seenType
+    }
 }
 
 fun paramSeenTypeImpl(funcName: String, index: Int) r: String {
-    let key = funcName + ":" + index.toString()
-    var i = g_paramTypeKeys.length() - 1
-    while i >= 0 {
-        if g_paramTypeKeys[i] == key { return g_paramTypeValues[i] }
-        i = i - 1
-    }
-    return ""
+    let slot = stringKeyIndexFind(g_paramTypeIndex, funcName + ":" + index.toString())
+    if slot < 0 { return "" }
+    return g_paramTypeValues[slot]
 }
 
 fun narrowIsNullLiteralImpl(expr: ParserExpressionNode) r: Bool {
@@ -790,19 +793,19 @@ fun getNextBlockFn(box: Array<Int>) r: String {
 
 // Closed nominal parameter identities are separate from source spellings,
 // which the ordinary ABI/nullability lowering still needs unchanged.
-var g_paramClosedTypeKeys: Array<String> = Array<String>()
+var g_paramClosedTypeIndex: StringKeyIndex = StringKeyIndex.new()
 var g_paramClosedTypeValues: Array<String> = Array<String>()
 fun registerParamClosedTypeImpl(funcName: String, index: Int, identity: String)
     r: Void {
-    g_paramClosedTypeKeys.push(funcName + ":" + index.toString())
-    g_paramClosedTypeValues.push(identity)
+    let slot = stringKeyIndexAdd(g_paramClosedTypeIndex, funcName + ":" + index.toString())
+    if slot == g_paramClosedTypeValues.length() {
+        g_paramClosedTypeValues.push(identity)
+    } else {
+        g_paramClosedTypeValues[slot] = identity
+    }
 }
 fun paramClosedTypeImpl(funcName: String, index: Int) r: String {
-    let key = funcName + ":" + index.toString()
-    var i = g_paramClosedTypeKeys.length() - 1
-    while i >= 0 {
-        if g_paramClosedTypeKeys[i] == key { return g_paramClosedTypeValues[i] }
-        i = i - 1
-    }
-    return ""
+    let slot = stringKeyIndexFind(g_paramClosedTypeIndex, funcName + ":" + index.toString())
+    if slot < 0 { return "" }
+    return g_paramClosedTypeValues[slot]
 }

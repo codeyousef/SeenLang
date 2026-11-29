@@ -943,6 +943,8 @@ run_fixture unsigned-right-shift-codegen \
     "$REPO_ROOT/compiler_seen/tests/unsigned_right_shift_codegen.seen"
 run_fixture negative-default-arguments \
     "$REPO_ROOT/compiler_seen/tests/negative_default_arguments.seen"
+run_fixture string-key-index \
+    "$REPO_ROOT/compiler_seen/tests/string_key_index.seen"
 run_fixture structured-async-example \
     "$REPO_ROOT/seen_std/examples/structured_async.seen"
 "$REPO_ROOT/tests/misc_root_tests/seen_extern_runtime_declaration_dedup.sh"

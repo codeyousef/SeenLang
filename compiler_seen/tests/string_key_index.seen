@@ -1,0 +1,92 @@
+// StringKeyIndex and the hashed parameter-type tables built on it
+// (codegen.ir_optimization) must answer exactly like the newest-first linear
+// scan they replace: a later registration of a key wins, unknown keys give "",
+// and growth past the first bucket array loses nothing.
+import codegen.symbol_interner.{StringKeyIndex, stringKeyIndexFind, stringKeyIndexAdd}
+import codegen.ir_optimization.{registerParamSeenTypeImpl, paramSeenTypeImpl, registerParamClosedTypeImpl, paramClosedTypeImpl}
+
+fun keyIndexExpect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+// The replaced implementation, kept here as the oracle.
+fun referenceLookup(keys: Array<String>, values: Array<String>, key: String) r: String {
+    var i = keys.length() - 1
+    while i >= 0 {
+        if keys[i] == key { return values[i] }
+        i = i - 1
+    }
+    return ""
+}
+
+fun slotsStayDenseAndStable() r: Void {
+    let table = StringKeyIndex.new()
+    keyIndexExpect(stringKeyIndexFind(table, "absent") == -1, "empty table found a key")
+    var i = 0
+    while i < 500 {
+        keyIndexExpect(stringKeyIndexAdd(table, "k" + i.toString()) == i, "slots are not dense")
+        i = i + 1
+    }
+    i = 0
+    while i < 500 {
+        keyIndexExpect(stringKeyIndexFind(table, "k" + i.toString()) == i, "slot lost after growth")
+        keyIndexExpect(stringKeyIndexAdd(table, "k" + i.toString()) == i, "re-adding moved a slot")
+        i = i + 1
+    }
+    keyIndexExpect(stringKeyIndexFind(table, "k500") == -1, "found a key never added")
+    keyIndexExpect(stringKeyIndexFind(table, "") == -1, "found the empty key")
+    keyIndexExpect(stringKeyIndexAdd(table, "") == 500, "empty key not added")
+    keyIndexExpect(stringKeyIndexFind(table, "") == 500, "empty key lost")
+}
+
+fun paramTablesMatchLinearScan() r: Void {
+    let keys = Array<String>()
+    let values = Array<String>()
+    let closedKeys = Array<String>()
+    let closedValues = Array<String>()
+    var round = 0
+    while round < 3 {
+        var f = 0
+        while f < 400 {
+            var p = 0
+            while p < 4 {
+                // Re-registering a function overwrites (later modules win).
+                let funcName = "mod" + (f % 7).toString() + ".fn" + f.toString()
+                let seenType = "T" + round.toString() + "_" + p.toString()
+                registerParamSeenTypeImpl(funcName, p, seenType)
+                keys.push(funcName + ":" + p.toString())
+                values.push(seenType)
+                if (f + p + round) % 3 == 0 {
+                    let identity = "Closed" + round.toString() + "." + f.toString()
+                    registerParamClosedTypeImpl(funcName, p, identity)
+                    closedKeys.push(funcName + ":" + p.toString())
+                    closedValues.push(identity)
+                }
+                p = p + 1
+            }
+            f = f + 1
+        }
+        round = round + 1
+    }
+    var f = 0
+    while f < 410 {
+        var p = 0
+        while p < 5 {
+            let funcName = "mod" + (f % 7).toString() + ".fn" + f.toString()
+            let key = funcName + ":" + p.toString()
+            keyIndexExpect(paramSeenTypeImpl(funcName, p) == referenceLookup(keys, values, key),
+                "parameter type differs from the linear scan for " + key)
+            keyIndexExpect(paramClosedTypeImpl(funcName, p) == referenceLookup(closedKeys, closedValues, key),
+                "closed parameter type differs from the linear scan for " + key)
+            p = p + 1
+        }
+        f = f + 1
+    }
+}
+
+fun main() r: Int {
+    slotsStayDenseAndStable()
+    paramTablesMatchLinearScan()
+    println("PASS: hashed parameter-type tables match the newest-first linear scan")
+    return 0
+}
