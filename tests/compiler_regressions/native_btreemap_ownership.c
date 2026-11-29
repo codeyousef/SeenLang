@@ -8,7 +8,7 @@ static void release_str(SeenString s) { seen_str_release(s); }
 static bool equal_i64(int64_t v, int64_t i) { return v == i; }
 static bool equal_str(SeenString v, int64_t i) {
     SeenString expected = key_str(i);
-    bool result = hashmap_str_eq(v, expected);
+    bool result = seen_string_bytes_equal(v, expected);
     release_str(expected); return result;
 }
 #define TEST(SUFFIX, TYPE, KEY, VALUE, K, V) \

@@ -7570,18 +7570,24 @@ static int64_t Map_next_entry_capacity(int64_t capacity, const char* context) {
     return capacity * 2;
 }
 
-static uint64_t Map_hash_key(SeenString key) {
+// 64-bit FNV-1a over bytes: the one string/key hash shared by Map, the
+// HashMap string variant and seen_hash_int.
+static inline uint64_t seen_fnv1a_bytes(const void* bytes, int64_t len) {
+    const uint8_t* data = (const uint8_t*)bytes;
     uint64_t hash = 0xcbf29ce484222325ULL;
-    const char* data = key.data;
-    for (int64_t i = 0; i < key.len; i++) {
-        hash ^= (uint8_t)data[i];
+    for (int64_t i = 0; i < len; i++) {
+        hash ^= data[i];
         hash *= 0x100000001b3ULL;
     }
     return hash;
 }
 
-static bool Map_key_eq(SeenString a, SeenString b) {
+static inline bool seen_string_bytes_equal(SeenString a, SeenString b) {
     return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
+}
+
+static uint64_t Map_hash_key(SeenString key) {
+    return seen_fnv1a_bytes(key.data, key.len);
 }
 
 static void Map_check(SeenMap* map, const char* fn) {
@@ -7609,7 +7615,7 @@ static int64_t Map_index_find(SeenMap* map, SeenString key, bool* found) {
             return idx;
         }
         int64_t entry = map->index_entries[idx];
-        if (entry >= 0 && entry < map->size && Map_key_eq(map->keys[entry], key)) {
+        if (entry >= 0 && entry < map->size && seen_string_bytes_equal(map->keys[entry], key)) {
             *found = true;
             return idx;
         }
@@ -12863,22 +12869,8 @@ typedef struct {
     int64_t tombstones;
 } SeenHashMapStr;
 
-static uint64_t hashmap_hash_str(SeenString s) {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    const char* data = s.data;
-    int64_t len = s.len;
-    for (int64_t i = 0; i < len; i++) {
-        h ^= (uint8_t)data[i];
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
 
-static bool hashmap_str_eq(SeenString a, SeenString b) {
-    return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
-}
-
-SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_int, SeenHashMapStr, hashmap_hash_str)
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_int, SeenHashMapStr, Map_hash_key)
 
 
 void HashMap_free_str(void* mapPtr) {
@@ -12956,12 +12948,12 @@ bool HashMap_insert_str(void* mapPtr, SeenString key, int64_t value) {
 
 int64_t HashMap_get_str(void* mapPtr, SeenString key) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return BTreeMap_make_none();
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             return BTreeMap_make_some(map->values[idx]);
         }
         idx = (idx + 1) & mask;
@@ -12970,12 +12962,12 @@ int64_t HashMap_get_str(void* mapPtr, SeenString key) {
 
 int64_t HashMap_getOrDefault_str(void* mapPtr, SeenString key, int64_t defaultValue) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return defaultValue;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key))
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key))
             return map->values[idx];
         idx = (idx + 1) & mask;
     }
@@ -12987,12 +12979,12 @@ int64_t HashMap_getUnchecked_str(void* mapPtr, SeenString key) {
 
 bool HashMap_containsKey_str(void* mapPtr, SeenString key) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return false;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) return true;
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) return true;
         idx = (idx + 1) & mask;
     }
 }
@@ -13009,12 +13001,12 @@ bool HashMap_containsValue_str(void* mapPtr, int64_t value) {
 
 int64_t HashMap_remove_str(void* mapPtr, SeenString key) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return BTreeMap_make_none();
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             int64_t val = map->values[idx];
             if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_int(map, idx);
@@ -13026,12 +13018,12 @@ int64_t HashMap_remove_str(void* mapPtr, SeenString key) {
 
 int64_t HashMap_removeOrDefault_str(void* mapPtr, SeenString key, int64_t defaultValue) {
     SeenHashMapStr* map = (SeenHashMapStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return defaultValue;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             int64_t val = map->values[idx];
             if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_int(map, idx);
@@ -13091,7 +13083,7 @@ typedef struct {
     int64_t tombstones;
 } SeenHashMapStrStr;
 
-SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_str, SeenHashMapStrStr, hashmap_hash_str)
+SEEN_HASHMAP_DEFINE_ERASE(hashmap_erase_str_str, SeenHashMapStrStr, Map_hash_key)
 
 
 void HashMap_free_str_str(void* mapPtr) {
@@ -13142,12 +13134,12 @@ bool HashMap_insert_str_str(void* mapPtr, SeenString key, SeenString value) {
 
 int64_t HashMap_get_str_str(void* mapPtr, SeenString key) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             return BTreeMap_make_some_str(map->values[idx]);
         }
         idx = (idx + 1) & mask;
@@ -13156,12 +13148,12 @@ int64_t HashMap_get_str_str(void* mapPtr, SeenString key) {
 
 SeenString HashMap_getOrDefault_str_str(void* mapPtr, SeenString key, SeenString defaultValue) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return defaultValue;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key))
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key))
             return map->values[idx];
         idx = (idx + 1) & mask;
     }
@@ -13174,12 +13166,12 @@ SeenString HashMap_getUnchecked_str_str(void* mapPtr, SeenString key) {
 
 bool HashMap_containsKey_str_str(void* mapPtr, SeenString key) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return false;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) return true;
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) return true;
         idx = (idx + 1) & mask;
     }
 }
@@ -13187,7 +13179,7 @@ bool HashMap_containsKey_str_str(void* mapPtr, SeenString key) {
 bool HashMap_containsValue_str_str(void* mapPtr, SeenString value) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
     for (int64_t i = 0; i < map->capacity; i++) {
-        if (map->states[i] == 1 && hashmap_str_eq(map->values[i], value)) {
+        if (map->states[i] == 1 && seen_string_bytes_equal(map->values[i], value)) {
             return true;
         }
     }
@@ -13196,12 +13188,12 @@ bool HashMap_containsValue_str_str(void* mapPtr, SeenString value) {
 
 int64_t HashMap_remove_str_str(void* mapPtr, SeenString key) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return BTreeMap_make_none_str();
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             SeenString val = map->values[idx];
             if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_str(map, idx);
@@ -13213,12 +13205,12 @@ int64_t HashMap_remove_str_str(void* mapPtr, SeenString key) {
 
 SeenString HashMap_removeOrDefault_str_str(void* mapPtr, SeenString key, SeenString defaultValue) {
     SeenHashMapStrStr* map = (SeenHashMapStrStr*)mapPtr;
-    uint64_t h = hashmap_hash_str(key);
+    uint64_t h = Map_hash_key(key);
     int64_t mask = map->capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     while (1) {
         if (map->states[idx] == 0) return seen_string_rc_active() ? seen_str_take(defaultValue) : defaultValue;
-        if (map->states[idx] == 1 && hashmap_str_eq(map->keys[idx], key)) {
+        if (map->states[idx] == 1 && seen_string_bytes_equal(map->keys[idx], key)) {
             SeenString val = map->values[idx];
             if (seen_string_rc_active()) seen_str_release(map->keys[idx]);
             hashmap_erase_str_str(map, idx);
@@ -13401,7 +13393,7 @@ bool HashMap_containsKey_int_str(void* mapPtr, int64_t key) {
 bool HashMap_containsValue_int_str(void* mapPtr, SeenString value) {
     SeenHashMapIntStr* map = (SeenHashMapIntStr*)mapPtr;
     for (int64_t i = 0; i < map->capacity; i++) {
-        if (map->states[i] == 1 && hashmap_str_eq(map->values[i], value)) {
+        if (map->states[i] == 1 && seen_string_bytes_equal(map->values[i], value)) {
             return true;
         }
     }
@@ -13752,9 +13744,9 @@ int64_t HashMap_tryPut##SUFFIX(void* pointer, KEY key, VALUE value,             
 SEEN_HASHMAP_DEFINE_TRY(, SeenHashMap, int64_t, int64_t,
     hashmap_hash_int, hashmap_int_eq, i64, i64)
 SEEN_HASHMAP_DEFINE_TRY(_str, SeenHashMapStr, SeenString, int64_t,
-    hashmap_hash_str, hashmap_str_eq, str, i64)
+    Map_hash_key, seen_string_bytes_equal, str, i64)
 SEEN_HASHMAP_DEFINE_TRY(_str_str, SeenHashMapStrStr, SeenString, SeenString,
-    hashmap_hash_str, hashmap_str_eq, str, str)
+    Map_hash_key, seen_string_bytes_equal, str, str)
 SEEN_HASHMAP_DEFINE_TRY(_int_str, SeenHashMapIntStr, int64_t, SeenString,
     hashmap_hash_int, hashmap_int_eq, i64, str)
 #undef SEEN_HASHMAP_DEFINE_TRY
@@ -13870,9 +13862,9 @@ void seen_hashmap_native_writeEntry##SUFFIX(void* pointer, int64_t index, KEY ke
 SEEN_HASHMAP_DEFINE_HELPERS(, SeenHashMap, int64_t, int64_t,
     hashmap_hash_int, hashmap_int_eq, hashmap_erase_int_int, i64, i64)
 SEEN_HASHMAP_DEFINE_HELPERS(_str, SeenHashMapStr, SeenString, int64_t,
-    hashmap_hash_str, hashmap_str_eq, hashmap_erase_str_int, str, i64)
+    Map_hash_key, seen_string_bytes_equal, hashmap_erase_str_int, str, i64)
 SEEN_HASHMAP_DEFINE_HELPERS(_str_str, SeenHashMapStrStr, SeenString, SeenString,
-    hashmap_hash_str, hashmap_str_eq, hashmap_erase_str_str, str, str)
+    Map_hash_key, seen_string_bytes_equal, hashmap_erase_str_str, str, str)
 SEEN_HASHMAP_DEFINE_HELPERS(_int_str, SeenHashMapIntStr, int64_t, SeenString,
     hashmap_hash_int, hashmap_int_eq, hashmap_erase_int_str, i64, str)
 #undef SEEN_HASHMAP_DEFINE_HELPERS
@@ -16108,14 +16100,8 @@ int64_t seen_arr_clone(int64_t src) {
 }
 
 int64_t seen_hash_int(int64_t v) {
-    // FNV-1a hash for a single i64
-    uint64_t hash = 14695981039346656037ULL;
-    uint8_t* bytes = (uint8_t*)&v;
-    for (int i = 0; i < 8; i++) {
-        hash ^= bytes[i];
-        hash *= 1099511628211ULL;
-    }
-    return (int64_t)hash;
+    // FNV-1a over the eight bytes of v, in memory order.
+    return (int64_t)seen_fnv1a_bytes(&v, (int64_t)sizeof v);
 }
 
 int64_t seen_hash_string(SeenString s) {

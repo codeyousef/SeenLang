@@ -44,7 +44,7 @@ static void lend_end_str(SeenString value) { seen_str_release(value); }
 static bool value_equal_i64(int64_t value, int64_t i) { return value == i; }
 static bool value_equal_str(SeenString value, int64_t i) {
     SeenString expected = seen_int_to_string(i);
-    bool equal = hashmap_str_eq(value, expected);
+    bool equal = seen_string_bytes_equal(value, expected);
     seen_str_release(expected);
     return equal;
 }
