@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, modulePhysicalClassCanonicalImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
@@ -279,6 +279,16 @@ fun dropBindValueLayoutMetadataState() r: Void {
         }
         if isImmutableValueClassState(getGlobalStructNamesImpl()[i]) {
             valueClasses = valueClasses + "|" + getGlobalStructNamesImpl()[i]
+        } else if dropGlueActive() {
+            // A generic instance hosted by another module (Ok, Err, storeErr
+            // of core.result) stores a Value class this module cannot name by
+            // its row. Resolve the row's declaration so the copy into owning
+            // storage retains here exactly as in the declaring module; left
+            // out, the instance moved a borrowed count (double release).
+            let declared = modulePhysicalClassCanonicalImpl(getGlobalStructNamesImpl()[i])
+            if declared != "" and isImmutableValueClassState(declared) {
+                valueClasses = valueClasses + "|" + getGlobalStructNamesImpl()[i]
+            }
         }
         i = i + 1
     }
