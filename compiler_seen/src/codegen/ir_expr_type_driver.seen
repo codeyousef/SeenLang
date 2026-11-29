@@ -1,6 +1,6 @@
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
 import typechecker.type_ref.{parseTypeRef}
-import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl}
+import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl}
@@ -394,6 +394,14 @@ fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
         if payloadType != "" {
             return payloadType
         }
+    }
+    // A nullable's unwrap yields its payload. When that payload is itself a
+    // Source Option (`Option<U>?` inside Option<Option<U>>), the registry
+    // would answer the payload's own unwrap (U) and peel a second layer.
+    if receiverType.endsWith("?") and (expr.callee == "unwrap" or
+        expr.callee == "expect" or expr.callee == "unwrapOr") {
+        let nullablePayload = receiverType.substring(0, receiverType.length() - 1)
+        if moduleSourceOptionIdentityImpl(nullablePayload) != "" { return nullablePayload }
     }
     if methodInferPlan.shouldTryReceiverRegistry {
         let receiverRegistryType =

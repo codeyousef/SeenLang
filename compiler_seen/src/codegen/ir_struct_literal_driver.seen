@@ -1,6 +1,6 @@
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
-import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState}
+import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 // ir_struct_literal_driver.seen - struct literal layout and field planning.
@@ -578,6 +578,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                         println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep inline literal field")
                         processExit(1)
                     }
+                } else if dropOwnsInlineDataState(nestedType) {
+                    // A move-only Data literal's members now belong to the
+                    // containing field: take its member temporaries back, or
+                    // the statement end releases what the field still holds.
+                    dropValueAliasGroupTemp(fieldReg, loadedFieldReg, nestedType)
+                    dropClaimInlineOwnerTempState(output, nestedType, loadedFieldReg)
                 }
                 if isDataTypeState(nestedType) {
                     // Its members move into the containing literal's inline

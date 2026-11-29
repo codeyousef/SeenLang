@@ -4,7 +4,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpression
 import codegen.ir_drop_glue.{dropCurrentResultHeaderView, dropCurrentResultCopiesScalarNullable}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipExpressionName}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState, dropSnapshotNullableHeaderFromState}
+import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState, dropSnapshotNullableHeaderFromState, dropClaimProducedNullableHeaderState}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
 // ir_return_statement_driver.seen - recursive return statement lowering.
 
@@ -254,8 +254,13 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
         header = dropSnapshotNullableHeaderState(output, descriptor, "0")
     } else if freshSome or (actualType != payload and
         genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "") {
-        // `return Some(x)` yields the stdlib's Source Option object: a native
+        // `return Some(x)` yields a fresh Source Option object: a native
         // result header takes its inner box, never a copy of its own words.
+        // A view-lowered Some parked that object as a temporary; take it
+        // back so the statement end does not release the adopted box.
+        if freshSome {
+            dropClaimProducedNullableHeaderState(ctx, output, returnValue, source, varNames)
+        }
         header = dropSnapshotNullableHeaderFromState(output, descriptor, source,
             actualType, freshSome)
     } else {
