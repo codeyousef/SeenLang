@@ -1,9 +1,8 @@
 // Concurrent seen_gpu_init / seen_gpu_shutdown must leave one consistent
 // context: every init caller agrees on the outcome, nothing is created twice,
 // and readers never see a half-built context. Run (plain and UBSan) by
-// tests/misc_root_tests/seen_gpu_init_race.sh. Without a Vulkan device every
-// init fails, which still exercises the lifecycle state machine. (TSan with
-// the driver hidden, VK_ICD_FILENAMES=/nonexistent.json, also passes.)
+// tests/misc_root_tests/seen_gpu_init_race.sh. It needs a usable Vulkan
+// device: without one every init fails, nothing is raced, and it reports SKIP.
 #include "../../seen_runtime/seen_gpu.c"
 #include <assert.h>
 #include <pthread.h>
@@ -52,7 +51,12 @@ int main(void) {
         run_round(shutdown_worker);
         assert(seen_gpu_is_available() == 0);
     }
-    printf("PASS: concurrent GPU init/shutdown agree (device %s)\n",
-        first == 1 ? "present" : "absent");
+    if (first != 1) {
+        // Every init failed, so no context was ever built: the race this
+        // test exists for was not exercised (the old code passes here too).
+        printf("SKIP: no usable Vulkan device; GPU init race not exercised\n");
+        return 0;
+    }
+    printf("PASS: concurrent GPU init/shutdown agree on a real device\n");
     return 0;
 }

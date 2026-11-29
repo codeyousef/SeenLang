@@ -77,11 +77,13 @@ static inline int seen_gpu_ready(void) {
     return __atomic_load_n(&g_gpu_state, __ATOMIC_ACQUIRE) == SEEN_GPU_READY;
 }
 
-// Waits out a transition another thread is making; returns the settled state.
-static int seen_gpu_settled_state(void) {
+// Waits out a transition another thread is making; returns the settled state
+// and, through waited_for_start, whether that transition was an init.
+static int seen_gpu_settled_state(int* waited_for_start) {
     int state;
     while ((state = __atomic_load_n(&g_gpu_state, __ATOMIC_ACQUIRE)) ==
                SEEN_GPU_STARTING || state == SEEN_GPU_STOPPING) {
+        if (state == SEEN_GPU_STARTING && waited_for_start) *waited_for_start = 1;
         sched_yield();
     }
     return state;
@@ -269,23 +271,6 @@ static int end_and_submit_cmd(VkCommandBuffer cmd) {
 
 // --- Public API ---
 
-static int64_t seen_gpu_init_exclusive(void);
-
-int64_t seen_gpu_init(void) {
-    for (;;) {
-        int state = seen_gpu_settled_state();
-        if (state == SEEN_GPU_READY) return 1;
-        int expected = SEEN_GPU_UNINIT;
-        if (__atomic_compare_exchange_n(&g_gpu_state, &expected,
-                SEEN_GPU_STARTING, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-            int64_t ok = seen_gpu_init_exclusive();
-            __atomic_store_n(&g_gpu_state, ok ? SEEN_GPU_READY : SEEN_GPU_UNINIT,
-                __ATOMIC_RELEASE);
-            return ok;
-        }
-    }
-}
-
 // Runs with g_gpu_state == STARTING, owned by the calling thread.
 static int64_t seen_gpu_init_exclusive(void) {
 
@@ -439,9 +424,29 @@ static int64_t seen_gpu_init_exclusive(void) {
     return 1;
 }
 
+// A caller that waited on another thread's init shares its outcome: when
+// that attempt failed it returns 0 instead of retrying the whole init in
+// turn. A later call, made after the failure, tries again.
+int64_t seen_gpu_init(void) {
+    int waited_for_start = 0;
+    for (;;) {
+        int state = seen_gpu_settled_state(&waited_for_start);
+        if (state == SEEN_GPU_READY) return 1;
+        if (waited_for_start) return 0;
+        int expected = SEEN_GPU_UNINIT;
+        if (__atomic_compare_exchange_n(&g_gpu_state, &expected,
+                SEEN_GPU_STARTING, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            int64_t ok = seen_gpu_init_exclusive();
+            __atomic_store_n(&g_gpu_state, ok ? SEEN_GPU_READY : SEEN_GPU_UNINIT,
+                __ATOMIC_RELEASE);
+            return ok;
+        }
+    }
+}
+
 void seen_gpu_shutdown(void) {
     int expected = SEEN_GPU_READY;
-    if (seen_gpu_settled_state() != SEEN_GPU_READY ||
+    if (seen_gpu_settled_state(NULL) != SEEN_GPU_READY ||
         !__atomic_compare_exchange_n(&g_gpu_state, &expected, SEEN_GPU_STOPPING,
             false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         return;

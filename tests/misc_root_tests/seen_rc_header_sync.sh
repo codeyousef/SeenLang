@@ -42,7 +42,9 @@ grep -Fq "<{ i64 $static_literal, " "$STRING_EMIT" ||
 # The runtime has one definition: no second #define, no raw header literals.
 defs="$(grep -rhoE '^#define SEEN_RC_HEADER_[A-Z]+' "$ROOT/seen_runtime" | sort | uniq -d)"
 [ -z "$defs" ] || fail "SEEN_RC_HEADER_* defined more than once: $defs"
-if grep -HnE 'INT64_MIN \+ [12]\b' "$ROOT/seen_runtime"/*.c | grep -vE ':[0-9]+:[[:space:]]*/[*/]'; then
+# Comment lines (//, /*, and " * " continuations) may name the values.
+if grep -HnE 'INT64_MIN \+ [12]([^0-9]|$)' "$ROOT/seen_runtime"/*.c "$ROOT/seen_runtime"/*.h |
+    grep -vE ':[0-9]+:[[:space:]]*(/[*/]|\*)|:[0-9]+:#define SEEN_RC_HEADER_'; then
     fail "raw INT64_MIN + k header literal in the runtime; use SEEN_RC_HEADER_*"
 fi
 if grep -rnE 'SEEN_STRING_(STATIC|REGION|VIEW)_HEADER' "$ROOT/seen_runtime" "$ROOT/tests"; then
