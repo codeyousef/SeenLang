@@ -196,7 +196,13 @@ class ExecutorCoreLease {
                     let token = this.token
                     let address = this.payloadAddress
                     let running = seen_executor_context_ticket(this, token, address)
-                    succeeded = running.job.unwrap().run(context)
+                    // run() changes the job, and unwrap() only lends a shared
+                    // view: take the job out of the ticket for the call and
+                    // put it back (as ExecutorOwnedJob.run does).
+                    let job = take(running.job).intoSome()
+                    succeeded = job.run(context)
+                    let empty = replace(running.job, Some<dyn ExecutorJob>(job))
+                    empty.free()
                 } else {
                     let error = checked.intoErr()
                     failure = executorErrorStatus(error)
