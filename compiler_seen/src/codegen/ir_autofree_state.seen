@@ -1691,9 +1691,8 @@ fun dropNullableMethodViewForReceiverState(ctx: CodegenLoweringContext,
         moduleReceiverMethodIdentityImpl(receiverType, call.callee))
 }
 
-// `Some(local)` moves an owned local through the stdlib constructor; it is
-// never a view. Only a local whose own type is nullable can be a header
-// binding. A `dyn` trait object taken out of an Option
+// `Some(local)` of a `dyn` trait object moves the owned object through the
+// stdlib constructor; it is never a view. A `dyn` trait object taken out of an Option
 // (`take(x).intoSome()`) may still carry a header owner entry or meet a
 // returns-header mark on the hosted Some instance; read as a view, the
 // header was stored and then dropped with the statement (the executor's job
@@ -1704,10 +1703,10 @@ fun dropSomeMovesPlainLocalState(ctx: CodegenLoweringContext,
     let argument = expr.arguments[0]
     if argument.kind != "Variable" and argument.kind != "VarExpr" { return false }
     if not dropCallIsNullableConstructorState(expr, varNames) { return false }
-    let argumentType = inferLoweredExpressionType(ctx, argument)
-    if isTopLevelNullableTypeImpl(argumentType) or argumentType.startsWith("Option<") or
-        ownershipNullableHeaderPayload(argumentType) != "" { return false }
-    return true
+    // Only a trait object: it has no drop owner entry, so the checks below
+    // would misread it. Every other local keeps its owner/shape reading,
+    // including hosted Option aggregates that are header bindings.
+    return inferLoweredExpressionType(ctx, argument).startsWith("dyn ")
 }
 
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
@@ -1772,7 +1771,6 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let argumentOwner = dropOwnerEntryOfExprState(argument, varNames)
     if argumentOwner >= 0 and (dropOwnerType(argumentOwner) == ownershipNullableHeaderType() or
         ownershipNullableHeaderPayload(dropOwnerType(argumentOwner)) != "") { return true }
-    if argument.kind == "Variable" or argument.kind == "VarExpr" { return false }
     return dropInitializerShapeState(ctx, argument, varNames, varTypes) == 0
 }
 
