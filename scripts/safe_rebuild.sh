@@ -2879,7 +2879,12 @@ run_stage1_acceptance_checks() {
     local compiler_path=$1
     local acceptance_tier=$2
     local acceptance_log="/tmp/safe_rebuild_${acceptance_tier}_stage1_acceptance.log"
-    local acceptance_timeout=1800
+    # A loaded machine (GPU benchmarks sharing the CPU) can push quick
+    # acceptance past 30 minutes; SEEN_ACCEPTANCE_TIMEOUT_SECS raises it.
+    local acceptance_timeout=${SEEN_ACCEPTANCE_TIMEOUT_SECS:-1800}
+    case "$acceptance_timeout" in
+        ''|*[!0-9]*) echo "SEEN_ACCEPTANCE_TIMEOUT_SECS must be a positive integer" >&2; return 2 ;;
+    esac
 
     if [ "$acceptance_tier" = "verify" ]; then
         acceptance_timeout=14400
