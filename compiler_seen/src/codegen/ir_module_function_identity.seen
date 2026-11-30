@@ -11,6 +11,7 @@ import parser.real_parser.{FunctionNode, ParserExpressionNode}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticClosedTypeIdentity, semanticClassHasInheritance, semanticClassInheritanceParent, semanticIsBuiltinType, semanticBuiltinGenericArity}
 import str.string.{StringBuilder}
+import codegen.symbol_interner.{stringKeySlotAdd, symbolHashImpl}
 import json.builder.{seen_string_clone_owned, seen_string_release_owned, seen_string_builder_flatten_owned}
 
 var g_moduleFunctionCanonicalNames: Array<String> = Array<String>()
@@ -1501,4 +1502,97 @@ fun allowCapturingClosureArgumentImpl(allowed: Bool) r: Bool {
     let previous = g_capturingClosureArgumentAllowed
     g_capturingClosureArgumentAllowed = allowed
     return previous
+}
+
+// Module globals share one LLVM namespace. Two modules that each declare
+// `var cache` would both define @cache (a duplicate symbol at link time, or
+// one silently shared slot). Registration records every module that defines
+// a global name; a name defined by more than one module is renamed inside
+// each defining module's IR to a module-qualified symbol. A module that
+// defines such a name can only mean its own global by it. Names defined
+// once keep their spelling, so ordinary programs are unaffected.
+var g_globalDefinitionKeys: Array<String> = Array<String>()
+var g_globalDefinitionHashes: Array<Int> = Array<Int>()
+var g_globalDefinitionBuckets: Array<Int> = Array<Int>()
+var g_globalDefinitionOwners: Array<String> = Array<String>()
+var g_globalDefinitionDuplicated: Array<Int> = Array<Int>()
+var g_globalDefinitionAnyDuplicate: Int = 0
+
+fun recordModuleGlobalDefinitionImpl(name: String) r: Void {
+    if name == "" { return }
+    let owner = "|" + g_moduleFunctionOwner + "|"
+    let before = g_globalDefinitionKeys.length()
+    let slot = stringKeySlotAdd(g_globalDefinitionKeys,
+        g_globalDefinitionHashes, g_globalDefinitionBuckets, name)
+    if slot == before {
+        g_globalDefinitionOwners.push(owner)
+        g_globalDefinitionDuplicated.push(0)
+        return
+    }
+    let owners = g_globalDefinitionOwners[slot]
+    if owners.contains(owner) { return }
+    g_globalDefinitionOwners[slot] = owners + g_moduleFunctionOwner + "|"
+    g_globalDefinitionDuplicated[slot] = 1
+    g_globalDefinitionAnyDuplicate = 1
+}
+
+fun moduleGlobalIdentByteImpl(b: Int) r: Bool {
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or
+        (b >= 97 and b <= 122) or b == 95 or b == 46 or b == 36 or b == 45
+}
+
+fun moduleGlobalPlainNameImpl(name: String) r: Bool {
+    var i = 0
+    while i < name.length() {
+        let b = name.byteAt(i)
+        if not moduleGlobalIdentByteImpl(b) or b == 46 or b == 45 or b == 36 { return false }
+        i = i + 1
+    }
+    return name.length() > 0
+}
+
+// Replaces every `@name` token (not a prefix of a longer identifier).
+fun replaceModuleGlobalTokenImpl(text: String, name: String,
+    replacement: String) r: String {
+
+    let needle = "@" + name
+    let out = StringBuilder.new()
+    var start = 0
+    var at = text.indexOf(needle, 0)
+    while at >= 0 {
+        let end = at + needle.length()
+        var boundary = true
+        if end < text.length() and moduleGlobalIdentByteImpl(text.byteAt(end)) {
+            boundary = false
+        }
+        if boundary {
+            out.appendSlice(text, start, at)
+            out.append("@" + replacement)
+            start = end
+        }
+        at = text.indexOf(needle, end)
+    }
+    if start == 0 { return text }
+    out.appendSlice(text, start, text.length())
+    return out.toString()
+}
+
+fun qualifyDuplicateModuleGlobalsImpl(text: String) r: String {
+    if g_globalDefinitionAnyDuplicate == 0 { return text }
+    let owner = "|" + g_moduleFunctionOwner + "|"
+    var result = text
+    var i = 0
+    while i < g_globalDefinitionKeys.length() {
+        if g_globalDefinitionDuplicated[i] == 1 and
+            g_globalDefinitionOwners[i].contains(owner) {
+            let name = g_globalDefinitionKeys[i]
+            if moduleGlobalPlainNameImpl(name) {
+                let qualified = name + ".g" +
+                    symbolHashImpl(g_moduleFunctionOwner).toString()
+                result = replaceModuleGlobalTokenImpl(result, name, qualified)
+            }
+        }
+        i = i + 1
+    }
+    return result
 }
