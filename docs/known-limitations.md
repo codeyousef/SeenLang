@@ -112,11 +112,15 @@ the nondeterministic usage where allowed.
 - Native SIMD coverage includes `f32x4`, `f32x8`, `f32x16`, `f64x2`, `f64x4`,
   `f64x8`, `i32x4`, `i32x8`, and `i32x16`. Low-level vector load/store
   builtins take raw addresses, not `(Array, offset)` arguments.
-- `--emit-glsl` emits inspectable shader/reflection artifacts and invokes
-  `glslc` when available, but arbitrary Seen shader bodies are not guaranteed
-  to translate faithfully. The generated host wrapper does not construct a
-  usable Vulkan pipeline. Real GPU execution still needs explicit shader,
-  buffer, pipeline, synchronization, and fallback handling through the runtime.
+- `--emit-glsl` remains recognized for one release only: it prints
+  `W_GPU_LEGACY_GLSL` and then fails with `E_GPU_BACKEND_UNAVAILABLE`. It emits
+  no shader, reflection or host-wrapper artifacts, and the legacy
+  known-name/empty-body shader emitter has been removed. Use `seen gpu reflect`
+  for typed IR metadata. Until a typed backend is available, compiling a
+  module with GPU shader definitions also fails with
+  `E_GPU_BACKEND_UNAVAILABLE`. Real GPU execution still needs explicit shader,
+  buffer, pipeline, synchronization, and fallback handling through the
+  experimental Vulkan runtime API.
 
 ## Native Interoperability
 
