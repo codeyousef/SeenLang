@@ -1691,6 +1691,25 @@ fun dropNullableMethodViewForReceiverState(ctx: CodegenLoweringContext,
         moduleReceiverMethodIdentityImpl(receiverType, call.callee))
 }
 
+// `Some(local)` moves an owned local through the stdlib constructor; it is
+// never a view. Only a local whose own type is nullable can be a header
+// binding. A `dyn` trait object taken out of an Option
+// (`take(x).intoSome()`) may still carry a header owner entry or meet a
+// returns-header mark on the hosted Some instance; read as a view, the
+// header was stored and then dropped with the statement (the executor's job
+// put-back released the running job).
+fun dropSomeMovesPlainLocalState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
+    if expr.kind != "Call" or expr.arguments.length() != 1 { return false }
+    let argument = expr.arguments[0]
+    if argument.kind != "Variable" { return false }
+    if not dropCallIsNullableConstructorState(expr, varNames) { return false }
+    let argumentType = inferLoweredExpressionType(ctx, argument)
+    if isTopLevelNullableTypeImpl(argumentType) or argumentType.startsWith("Option<") or
+        ownershipNullableHeaderPayload(argumentType) != "" { return false }
+    return true
+}
+
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>, depth: Int) r: Bool {
     if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
@@ -1731,6 +1750,7 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
         return dropNullableMethodViewForReceiverState(ctx, expr, receiver)
     }
     if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
+    if dropSomeMovesPlainLocalState(ctx, expr, varNames) { return false }
     let base = dropCallBaseName(expr.callee)
     if hasConventionMarkImpl("rh!" + base) { return true }
     let resolved = resolveModuleFreeFunctionSymbolImpl(base)
@@ -1752,9 +1772,6 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let argumentOwner = dropOwnerEntryOfExprState(argument, varNames)
     if argumentOwner >= 0 and (dropOwnerType(argumentOwner) == ownershipNullableHeaderType() or
         ownershipNullableHeaderPayload(dropOwnerType(argumentOwner)) != "") { return true }
-    // A plain local keeps the stdlib path: `Some(job)` moves an owned local
-    // (a `dyn` trait object has no owner entry, so the shape check below
-    // would read it as a borrowed place and drop the stored header).
     if argument.kind == "Variable" { return false }
     return dropInitializerShapeState(ctx, argument, varNames, varTypes) == 0
 }
