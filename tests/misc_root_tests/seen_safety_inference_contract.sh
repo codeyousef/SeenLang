@@ -264,8 +264,9 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 
 # An inferred borrowed result bound with `let` is never freed by the caller,
 # and a generic value stored by an inferred-own parameter is freed once:
-# no double free or use after free under AddressSanitizer. Leak detection is
-# off: without automatic drop (safety/drop) owned values are not freed yet.
+# no double free, use after free or leak under AddressSanitizer. The shared
+# ASan scope grants the shadow address space the hard memory scope's
+# virtual-memory cap would refuse, and runs with leak detection on.
 for asan_name in explicit_option_store accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
         "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
@@ -274,7 +275,10 @@ for asan_name in explicit_option_store accessor_results generic_stores copy_func
         fail "$asan_name does not compile with --sanitize=address"
     fi
     status=0
-    ASAN_OPTIONS=detect_leaks=0 timeout 60s "$WORK_DIR/$asan_name.asan" \
+    timeout --foreground --kill-after=5s 60s \
+        bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+        --target-root "$WORK_DIR" --compile-log "$WORK_DIR/$asan_name.asan.compile" \
+        -- "$WORK_DIR/$asan_name.asan" \
         >"$WORK_DIR/$asan_name.asan.run" 2>&1 || status=$?
     [ "$status" -eq 0 ] && ! grep -q 'AddressSanitizer' \
         "$WORK_DIR/$asan_name.asan.run" || {
