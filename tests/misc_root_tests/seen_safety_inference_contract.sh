@@ -620,7 +620,7 @@ PYVERIFY
 esac
 
 # Memory: inference and the table export over the whole compiler graph
-# (527 modules, reached from a probe module under all rules) stay well
+# (527 modules, reached from a probe module under all rules) each add well
 # under 4 GiB. Each string is built once; a quadratic `text = text + ...`
 # accumulator once grew past 16 GiB here.
 PROBE_TRACE="$WORK_DIR/probe.trace"
@@ -631,11 +631,23 @@ if ! SEEN_TRACE_BUILD="$PROBE_TRACE" timeout --foreground --kill-after=10s \
     tail -n 30 "$WORK_DIR/probe.log" >&2
     fail "seen check of the compiler-graph probe failed"
 fi
-probe_line="$(grep '"phase":"convention table export"' "$PROBE_TRACE" | tail -n 1)"
-[ -n "$probe_line" ] || fail "no convention table export trace on the compiler graph"
-probe_peak="$(printf '%s\n' "$probe_line" | sed -n 's/.*mem_peak=\([0-9]*\).*/\1/p')"
-[ -n "$probe_peak" ] && [ "$probe_peak" -lt 4294967296 ] ||
-    fail "inference on the compiler graph peaked at ${probe_peak:-?} bytes (limit 4 GiB)"
-echo "note: compiler-graph inference peak $probe_peak bytes"
+grep -q '"phase":"convention table export"' "$PROBE_TRACE" ||
+    fail "no convention table export trace on the compiler graph"
+# The process peak also carries generic aggregate discovery and
+# instantiation, which run between the two convention solves. The budget
+# belongs to inference and the export themselves: each solve may raise the
+# peak by less than 4 GiB over the peak it started from.
+probe_report="$(awk '
+    { peak = 0; if (match($0, /mem_peak=[0-9]+/)) peak = substr($0, RSTART + 9, RLENGTH - 9) + 0 }
+    /"phase":"convention inference"/ { start = before }
+    /"phase":"convention table export"/ { growth = peak - start; if (growth > worst) worst = growth; passes++ }
+    { if (peak > before) before = peak }
+    END { printf "%d %d %d\n", passes, worst, before }' "$PROBE_TRACE")"
+read -r probe_passes probe_growth probe_peak <<<"$probe_report"
+[ "${probe_passes:-0}" -gt 0 ] && [ "${probe_growth:-0}" -gt 0 ] ||
+    fail "convention inference trace on the compiler graph has no measured pass"
+[ "$probe_growth" -lt 4294967296 ] ||
+    fail "inference on the compiler graph grew the peak by $probe_growth bytes (limit 4 GiB)"
+echo "note: compiler-graph inference grew the peak by at most $probe_growth bytes over $probe_passes solves (process peak $probe_peak bytes)"
 
 echo "PASS: safety inference contract ($invalid_count rejected, $happy_count accepted, cross-module, tooling)"
