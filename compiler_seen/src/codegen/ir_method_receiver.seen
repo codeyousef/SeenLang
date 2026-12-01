@@ -220,6 +220,21 @@ fun emitSeenLexerKeywordManagerReceiverImpl(output: StringBuilder,
     return receiverReg
 }
 
+// A receiver's type spelling without its convention marker
+// (`ref:Source` -> `Source`). Names and trait registrations use the type.
+fun receiverTypeWithoutConventionImpl(typeName: String) r: String {
+    if typeName.startsWith("own:") or typeName.startsWith("ref:") {
+        return typeName.substring(4, typeName.length())
+    }
+    if typeName.startsWith("move:") {
+        return typeName.substring(5, typeName.length())
+    }
+    if typeName.startsWith("borrow:") {
+        return typeName.substring(7, typeName.length())
+    }
+    return typeName
+}
+
 fun getDeclaredFunctionNameImpl(fn: FunctionNode, structNames: Array<String>)
     r: String {
 
@@ -227,7 +242,11 @@ fun getDeclaredFunctionNameImpl(fn: FunctionNode, structNames: Array<String>)
     if fn.params.length() > 0 {
         let firstParam = fn.params[0]
         if firstParam.name == "this" {
-            let firstParamType = firstParam.paramType.typeName
+            // `ref this: Source` spells its type `ref:Source`; the receiver
+            // convention is not part of the type, and `ref:Source_` would
+            // prefix the name again (`ref:Source_Source__Mutator__grow`),
+            // breaking the trait vtable built from it.
+            let firstParamType = receiverTypeWithoutConventionImpl(firstParam.paramType.typeName)
             if isClassTypeImpl(firstParamType, structNames) == 1 {
                 let expectedPrefix = firstParamType + "_"
                 // A typed extension receiver keeps its declared name: the
