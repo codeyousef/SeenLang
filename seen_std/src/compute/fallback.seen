@@ -137,9 +137,9 @@ class GpuFallbackAttempt {
         if cpuResult.isErr() {
             let cpuError = cpuResult.intoErr()
             let error = gpuFailure("gpu.fallback_failed", "gpu.fallback.finish", "explicit CPU fallback failed after the original GPU failure")
-            let original = take(this.original.value); this.original.hasValue = false
-            if original == null { abort("fallback attempt lost its original GPU error") }
-            error.causes.push(original)
+            let pendingOriginal = replace(this.original, None<GpuError>())
+            if pendingOriginal.isNone() { pendingOriginal.free(); abort("fallback attempt lost its original GPU error") }
+            error.causes.push(pendingOriginal.intoSome())
             error.causes.push(cpuError); this.stats.failed = this.stats.failed + 1
             return Err<Bool, GpuError>(error)
         }
@@ -156,8 +156,7 @@ class GpuFallbackAttempt {
             this.stats.abandoned = this.stats.abandoned + 1
         }
         if this.original.isSome() {
-            let original = take(this.original.value); this.original.hasValue = false
-            if original != null { original.release() }
+            replace(this.original, None<GpuError>()).intoSome().release()
         }
         this.stats.liveAttempts = this.stats.liveAttempts - 1; this.active = false
         return Ok<Bool, GpuError>(true)

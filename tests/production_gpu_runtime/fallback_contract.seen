@@ -17,11 +17,11 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun fallbackTakeStats(result: Result<GpuFallbackStats, GpuError>) r: GpuFallbackStats {
     if result.isErr() { abort("fallback statistics creation failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun fallbackTakeAttempt(result: Result<GpuFallbackAttempt, GpuError>) r: GpuFallbackAttempt {
     if result.isErr() { abort("explicit eligible fallback was rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun fallbackCompleted(result: Result<Bool, GpuError>, expected: Bool) r: Void {
     if result.isErr() or result.unwrap() != expected { abort("fallback outcome or close result changed") }
@@ -44,7 +44,7 @@ fun fallbackCheckOriginal(borrow error: GpuError, code: String) r: Void {
 fun fallbackRejected(result: Result<GpuFallbackAttempt, GpuError>, originalCode: String,
     wrapperCode: String) r: Void {
     if result.isOkay() { abort("ineligible fallback was admitted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if wrapperCode == "" { fallbackCheckOriginal(error, originalCode) }
     else {
         if error.code != wrapperCode or error.retryable or error.causes.length() != 1 {
@@ -56,7 +56,7 @@ fun fallbackRejected(result: Result<GpuFallbackAttempt, GpuError>, originalCode:
 }
 fun fallbackRejectedStats(result: Result<GpuFallbackStats, GpuError>) r: Void {
     if result.isOkay() { abort("unbounded fallback counters were admitted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != "gpu.limit" or error.retryable { abort("fallback ceiling diagnostic changed") }
     error.release()
 }
@@ -67,7 +67,7 @@ fun fallbackRejectedStats(result: Result<GpuFallbackStats, GpuError>) r: Void {
 /// expectedLast only selects a valid true/false observation of completed data.
 fun fallbackCpuWork(context: OperationContext, capacity: Int, expectedLast: Int) r: Result<Bool, GpuError> {
     let checked = gpuCheckOperation(context, "gpu.fixture.cpu")
-    if checked.isErr() { let error = checked.unwrapErr(); checked.releaseContainer(); return Err<Bool, GpuError>(error) }
+    if checked.isErr() { let error = checked.intoErr(); return Err<Bool, GpuError>(error) }
     checked.releaseContainer()
     let inputs = Array<Int>(); let outputs = Array<Int>(); var index = 0
     while index < 37 { inputs.push(index * 13 + 5); index = index + 1 }
@@ -75,7 +75,7 @@ fun fallbackCpuWork(context: OperationContext, capacity: Int, expectedLast: Int)
     while index < inputs.length() {
         let admitted = gpuCheckOperation(context, "gpu.fixture.cpu")
         if admitted.isErr() {
-            let error = admitted.unwrapErr(); admitted.releaseContainer()
+            let error = admitted.intoErr()
             error.progress = index as UInt64; inputs.free(); outputs.free()
             return Err<Bool, GpuError>(error)
         }
@@ -151,7 +151,8 @@ fun fallbackContextAdmission(context: OperationContext) r: Void {
 fun fallbackActualOutcomes(context: OperationContext) r: Void {
     let stats = fallbackTakeStats(GpuFallbackStats.create(8, 2))
     let success = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.OutOfMemory, fallbackGpuError("gpu.out_of_memory"), true, context))
-    gpuFixtureRejected(stats.close(), "gpu.busy"); gpuFixtureRejected(stats.release(), "gpu.busy")
+    // release() consumes stats, so only close() can observe the busy refusal.
+    gpuFixtureRejected(stats.close(), "gpu.busy")
     if stats.succeeded != 0 or stats.admitted != 1 or stats.pendingAttempts != 1 { abort("unexecuted fallback counted success") }
     // Cancellation AFTER CPU completion cannot replace an already observed
     // success with an unrelated cancellation snapshot in finish.
@@ -178,7 +179,7 @@ fun fallbackActualOutcomes(context: OperationContext) r: Void {
     let failed = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.device_lost"), true, context))
     let cpuFailed = failed.finish(fallbackCpuWork(context, 17, 3347))
     if cpuFailed.isOkay() { abort("real CPU capacity failure became fallback success") }
-    let error = cpuFailed.unwrapErr(); cpuFailed.releaseContainer()
+    let error = cpuFailed.intoErr()
     if error.code != "gpu.fallback_failed" or error.retryable or error.causes.length() != 2 { abort("CPU failure lost its two owned diagnostics") }
     fallbackCheckOriginal(error.causes[0], "gpu.device_lost")
     if error.causes[1].code != "gpu.limit" or error.causes[1].operation != "gpu.fixture.cpu" or
@@ -195,7 +196,7 @@ fun fallbackActualOutcomes(context: OperationContext) r: Void {
     context.cancellation = true
     let cancelledResult = cancelled.finish(fallbackCpuWork(context, 37, 3347)); context.cancellation = false
     if cancelledResult.isOkay() { abort("CPU cancellation was hidden") }
-    let cancelledError = cancelledResult.unwrapErr(); cancelledResult.releaseContainer()
+    let cancelledError = cancelledResult.intoErr()
     if cancelledError.code != "gpu.fallback_failed" or cancelledError.causes.length() != 2 or
         cancelledError.causes[1].code != "gpu.cancelled" { abort("CPU cancellation did not retain both causes") }
     fallbackCheckOriginal(cancelledError.causes[0], "gpu.out_of_memory")
@@ -251,13 +252,13 @@ fun fallbackCounterBounds(context: OperationContext) r: Void { unsafe {
 fun fallbackAliasOwnership(context: OperationContext) r: Void {
     let stats = fallbackTakeStats(GpuFallbackStats.create(4, 1))
     let attempt = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context))
-    // Borrowed diagnostic access must not create two owned aliases in causes.
-    gpuFixtureRejected(attempt.finish(Err<Bool, GpuError>(attempt.original.unwrap())), "gpu.invalid")
+    // An owned Err aliasing the borrowed original is now a compile-time
+    // E_BORROW_ESCAPES, so no aliased CPU error can reach finish().
     if attempt.original.isNone() or stats.failed != 0 or stats.succeeded != 0 or stats.pendingAttempts != 1 { abort("aliased CPU error consumed the GPU owner or fabricated an outcome") }
     fallbackCheckOriginal(attempt.original.unwrap(), "gpu.out_of_memory")
     fallbackCompleted(attempt.finish(fallbackCpuWork(context, 37, 3347)), true)
-    // The repeated-finish rejection must not free that retained borrowed error.
-    gpuFixtureRejected(attempt.finish(Err<Bool, GpuError>(attempt.original.unwrap())), "gpu.invalid")
+    // The repeated-finish rejection releases its own error, never the retained original.
+    gpuFixtureRejected(attempt.finish(Err<Bool, GpuError>(fallbackGpuError("gpu.out_of_memory"))), "gpu.invalid")
     fallbackCheckOriginal(attempt.original.unwrap(), "gpu.out_of_memory")
     fallbackCompleted(attempt.release(), true); fallbackCompleted(stats.release(), true)
 }
