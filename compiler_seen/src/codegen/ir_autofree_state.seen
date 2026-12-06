@@ -2925,8 +2925,7 @@ fun dropRegisterOwnedReceiverState(output: StringBuilder,
             // instance's glue. An explicit header free in the body lowers
             // outside the owner table, so it keeps needing the proof above.
             let closed = dropOpenReceiverStorageOnlyInstance(varTypes[idx])
-            if closed != "" and dropKindOfTypeState(closed) == 3 and
-                dropOpenReceiverBlockHeaderCallsState(fn.body, varTypes[idx], 0) == 0 {
+            if closed != "" and dropKindOfTypeState(closed) == 3 {
                 ownerType = closed
                 kind = 3
             } else {
@@ -3733,8 +3732,17 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
     let canonicalDrop = expr.callee == "drop" and
         dropHasCanonicalUserDestructorState(receiverType)
     if expr.callee == "drop" and not canonicalDrop { return 0 }
-    if dropKindOfTypeState(receiverType) == 0 { return 0 }
     let receiverName = dropExprVariableName(receiverExpr)
+    if dropKindOfTypeState(receiverType) == 0 {
+        if receiverName == "" { return 0 }
+        let openIdx = findActiveVariableIndexWithGlobalStateImpl(varNames,
+            receiverName)
+        if openIdx < 0 { return 0 }
+        let openEntry = dropFindOwner(receiverName, openIdx)
+        if openEntry < 0 or dropKindOfTypeState(dropOwnerType(openEntry)) == 0 {
+            return 0
+        }
+    }
     if receiverName != "" {
         let idx = findActiveVariableIndexWithGlobalStateImpl(varNames,
             receiverName)
