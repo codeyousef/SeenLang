@@ -61,6 +61,20 @@ seen_prepare_vulkan_reference() {
         "$ROOT_DIR/tests/production_gpu_runtime/vulkan_fault_driver.c" -ldl \
         -o "$TMP_DIR/vulkan-fault-driver-address.so" || return
     FIXTURE_ASAN_PRELOAD_LIBRARY="$TMP_DIR/vulkan-fault-driver-address.so"
+    # Owner-approved scoped driver leak attribution (FEL-1111), as Gate D uses:
+    # the installed loader/ICD leaks on instance teardown without any Seen
+    # code, so ASan runs accept only leaks from approved driver modules that
+    # are no larger than this same-driver SDK-only control. A failed control
+    # build leaves strict leak checking unchanged.
+    FIXTURE_ASAN_DRIVER_LEAK_PROFILE=
+    FIXTURE_ASAN_DRIVER_LEAK_CONTROL=
+    if timeout --foreground --kill-after=5s 60s clang -std=c11 -O1 -g -fno-omit-frame-pointer \
+        -fsanitize=address -Wall -Wextra -Werror \
+        "$ROOT_DIR/tests/expanded_gate_0_accelerator_certification/driver_leak_controls/vulkan_instance_control.c" \
+        -lvulkan -o "$TMP_DIR/vulkan-driver-leak-control" > "$TMP_DIR/vulkan-driver-leak-control.log" 2>&1; then
+        FIXTURE_ASAN_DRIVER_LEAK_PROFILE=vulkan
+        FIXTURE_ASAN_DRIVER_LEAK_CONTROL="$TMP_DIR/vulkan-driver-leak-control"
+    fi
 }
 seen_verify_vulkan_sanitizer_library_rejections() {
     local name=$1 status case_name library digest expected

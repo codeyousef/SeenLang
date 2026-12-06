@@ -355,6 +355,11 @@ fi
 # control, are accepted. Every other leak exits 23 exactly as before.
 reports=$(mktemp -d "$canonical_target_root/driver-leak-reports.XXXXXX") ||
     fail "driver leak report directory could not be created"
+# abort_on_error=1 turns the leak report itself into SIGABRT even with LSan's
+# exitcode=0, so the control could never pass. LSan's exitcode also overrides
+# ASan's, so exit status cannot separate leaks from errors here; the
+# attribution owner rejects every non-leak sanitizer report instead.
+asan_options="${asan_options/abort_on_error=1:/abort_on_error=0:}"
 control_status=0
 env "${sanitizer_env[@]}" ASAN_OPTIONS="$asan_options:log_path=$reports/control" LSAN_OPTIONS=exitcode=0 \
     "$DRIVER_LEAK_CONTROL" >/dev/null 2>"$reports/control.stderr" || control_status=$?
