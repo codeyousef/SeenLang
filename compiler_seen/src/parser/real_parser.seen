@@ -2179,12 +2179,21 @@ class RealParser {
                 if checkToken(SeenTokenType.Identifier) {
                     let typeAliasToken = advance()
                     let typeAliasName = typeAliasToken.getValue()
+                    // `type Reversed<V, K> = Map<K, V>`: the parameters are
+                    // registered like a class's; the checker substitutes them.
+                    let typeAliasGenerics = Array<AnnotationNode>()
+                    parseGenericParametersInto(typeAliasGenerics)
                     consume(SeenTokenType.Equal, "Expected '=' in type alias")
                     let typeAliasTarget = parseTypeNode()
                     let typeAliasTargetSpelling = parserDeclaredTypeSpelling(typeAliasTarget)
                     // Emit as a class with no fields and a @type_alias decorator
                     let typeAliasClass = ClassNode.new()
                     typeAliasClass.name = typeAliasName
+                    var typeAliasGeneric = 0
+                    while typeAliasGeneric < typeAliasGenerics.length() {
+                        typeAliasClass.decorators.push(typeAliasGenerics[typeAliasGeneric])
+                        typeAliasGeneric = typeAliasGeneric + 1
+                    }
                     let typeAliasAnn = AnnotationNode.new("type_alias")
                     typeAliasAnn.addArgument(typeAliasTargetSpelling)
                     typeAliasClass.decorators.push(typeAliasAnn)
@@ -3382,11 +3391,18 @@ class RealParser {
         if checkToken(SeenTokenType.Identifier) {
             let aliasToken = advance()
             let aliasName = aliasToken.getValue()
+            let aliasGenerics = Array<AnnotationNode>()
+            if not isDistinct { parseGenericParametersInto(aliasGenerics) }
             consume(SeenTokenType.Equal, "Expected '=' in type alias")
             let aliasTarget = parseTypeNode()
             let aliasTargetSpelling = parserDeclaredTypeSpelling(aliasTarget)
             let aliasClass = ClassNode.new()
             aliasClass.name = aliasName
+            var aliasGeneric = 0
+            while aliasGeneric < aliasGenerics.length() {
+                aliasClass.decorators.push(aliasGenerics[aliasGeneric])
+                aliasGeneric = aliasGeneric + 1
+            }
             if isDistinct {
                 let distinctAnn = AnnotationNode.new("distinct")
                 distinctAnn.addArgument(aliasTargetSpelling)
