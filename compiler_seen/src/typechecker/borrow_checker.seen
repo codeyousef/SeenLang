@@ -3781,11 +3781,17 @@ fun bcBorrowSource(bc: BorrowCheck, expression: ParserExpressionNode)
             return ""
         }
         let viewBinding = bcPlaceBinding(bc, place)
+        // A bare local borrow binding of a Copy or value type exists only for
+        // a non-owning view (StringBuilder.view()); it stays a borrow. A
+        // borrowed parameter or receiver of a Copy type is a plain value:
+        // `return this` in a data struct copies it. String keeps the
+        // stricter rule until its return copy is verified in codegen.
         let bareBorrow = viewBinding >= 0 and
             place == bc.bTokens[viewBinding] and
-            (bc.bKinds[viewBinding] == 2 or bc.bKinds[viewBinding] == 3)
-        // A bare borrow binding of a Copy or value type exists only for a
-        // non-owning view; it stays a borrow.
+            (bc.bKinds[viewBinding] == 2 or bc.bKinds[viewBinding] == 3) and
+            (bc.bTypes[viewBinding] == "String" or
+                (not bcFlagSet(bc.bFlags[viewBinding], bcFlagParameter()) and
+                not bcFlagSet(bc.bFlags[viewBinding], bcFlagReceiver())))
         if not bareBorrow and bcExpressionTypeCopy(bc, expression) == 1 {
             return ""
         }
