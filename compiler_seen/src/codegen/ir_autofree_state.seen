@@ -1990,6 +1990,13 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
         if dropClosureCapturesLocalState(expr, varNames) { return 1 }
         return 0
     }
+    // `Leaf{...} as Base` is the fresh owner of its operand: an upcast keeps
+    // ownership, exactly as dropMoveOutOfExprCtxDepthState moves through it.
+    // A cast that reads an address never owns.
+    if kind == "Cast" and expr.operands.length() > 0 {
+        if ownershipCastReadsAddress(expr) { return 0 }
+        return dropInitializerShapeState(ctx, expr.operands[0], varNames, varTypes)
+    }
     if kind == "WhenExpression" or kind == "IfExpression" {
         let branchType = inferLoweredExpressionType(ctx, expr)
         if branchType == "String" or dropUsesMemberwiseCopyState(branchType) { return 1 }
