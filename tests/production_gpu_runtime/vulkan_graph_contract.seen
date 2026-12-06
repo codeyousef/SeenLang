@@ -173,8 +173,10 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
 /// mode: plain | timed | checked | checked-loss | prepare-fault | submit-fault | poll-fault.
 /// Native fault modes are driven by the F runner's direct SDK fault driver;
 /// no production state or native success is synthesized by this fixture.
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+/// The whole contract runs here so every local it creates has dropped before
+/// main compares the allocator and atomic counters with their baselines.
+fun graphContractRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() < 5 or arguments.length() > 6 { abort("requires SPIR-V reflection device mode and optional native error") }
     let mode = arguments[4]
     if mode != "plain" and mode != "timed" and mode != "checked" and mode != "checked-loss" and mode != "prepare-fault" and mode != "submit-fault" and mode != "poll-fault" { abort("unknown graph fixture mode") }
@@ -363,6 +365,10 @@ fun main() r: Int { unsafe {
     completed(input.release(), true); completed(intermediate.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true)
     completed(stream.release(), true); completed(allocator.release(), true); completed(context.release(), true); completed(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    graphContractRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native graph contract retained Seen owners") }
     println("PASS: native persistent graph ownership, producer-consumer execution and bounded lifecycle contract"); return 0
 } }

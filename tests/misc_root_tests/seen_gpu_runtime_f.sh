@@ -45,7 +45,8 @@ for profile in fast release undefined address; do
     compile_vulkan_fixture "$profile" timestamps "$ROOT_DIR/tests/production_gpu_runtime/vulkan_timestamps_contract.seen"
     seen_run_vulkan_reference "$profile" timestamps software-reference --faults
     cp -- "$TMP_DIR/00-active.log" "$TMP_DIR/timestamps-$profile-native.log"
-    compile_vulkan_fixture "$profile" graph "$ROOT_DIR/tests/production_gpu_runtime/vulkan_graph_contract.seen"
+    # Exact-drain graph contract: compiled with automatic drops on (FEL-3125).
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_vulkan_fixture "$profile" graph "$ROOT_DIR/tests/production_gpu_runtime/vulkan_graph_contract.seen"
     for mode in plain timed; do
         SEEN_VULKAN_FIXTURE_GRAPH_REUSE=1 seen_run_vulkan_reference "$profile" graph \
             "$TMP_DIR/graph.spv" "$TMP_DIR/graph.json" software-reference "$mode"
