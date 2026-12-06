@@ -1,3 +1,4 @@
+import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, moduleFunctionBindingRegistryImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
@@ -334,6 +335,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     varTypes, argExpr)
             }
         }
+        // A borrowed `if` over two locals selects a place; it owns nothing.
+        var borrowedPlaceSelection = false
         if argReg == "" {
             argType = inferLoweredExpressionType(ctx, argExpr)
             let sourceIsOption = genericAggregateOwnedOptionPayloadImpl(
@@ -355,7 +358,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 let closureArgument = argExpr.kind == "Closure" and
                     not callArgumentCalleeIsExternImpl(funcName)
                 let previousAllowed = allowCapturingClosureArgumentImpl(closureArgument)
+                borrowedPlaceSelection = ifExpressionSelectsLocalsImpl(argExpr)
+                let previousSelection = setIfBorrowedPlaceSelectionImpl(borrowedPlaceSelection)
                 argReg = lowerExpression(ctx, argExpr)
+                setIfBorrowedPlaceSelectionImpl(previousSelection)
                 allowCapturingClosureArgumentImpl(previousAllowed)
             }
         }
@@ -565,7 +571,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
             getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
 
-        if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow {
+        if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow and
+            not borrowedPlaceSelection {
             dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
                 argReg, argType, varNames, varTypes)
         }

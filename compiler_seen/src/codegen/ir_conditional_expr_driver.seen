@@ -57,6 +57,26 @@ fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
         thenReg, thenLabel, elseReg, elseLabel)
 }
 
+// An `if` whose two arm values are plain locals, handed to a borrowing
+// parameter, selects one of the places: neither local is moved and the
+// callee only borrows it, exactly as the checker types it. Set by call
+// argument lowering for that one argument; `let x = if ...` and owning
+// arguments still move the selected owner.
+var g_ifBorrowedPlaceSelection = false
+fun ifExpressionArmIsLocalImpl(arm: ParserExpressionNode) r: Bool {
+    return (arm.kind == "VarExpr" or arm.kind == "Variable") and arm.variableName != ""
+}
+fun ifExpressionSelectsLocalsImpl(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "IfExpression" and expr.operands.length() == 3 and
+        ifExpressionArmIsLocalImpl(expr.operands[1]) and
+        ifExpressionArmIsLocalImpl(expr.operands[2])
+}
+fun setIfBorrowedPlaceSelectionImpl(selecting: Bool) r: Bool {
+    let previous = g_ifBorrowedPlaceSelection
+    g_ifBorrowedPlaceSelection = selecting
+    return previous
+}
+
 fun generateIfExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     owningResult: Bool) r: String {
@@ -81,9 +101,14 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
         ", label %" + elseLabel + "\n")
 
     let resultType = inferLoweredExpressionType(ctx, thenExpr)
-    let owning = owningResult or resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
+    // Consume the flag here so nested expressions inside the arms are not
+    // treated as the borrowed selection.
+    let borrowedSelection = setIfBorrowedPlaceSelectionImpl(false) and
+        not owningResult and ifExpressionSelectsLocalsImpl(expr)
+    let owning = not borrowedSelection and (owningResult or resultType == "String" or
+        dropUsesMemberwiseCopyState(resultType) or
         dropInitializerShapeState(ctx, expr, getSharedCodegenState().varNames,
-            getSharedCodegenState().varTypes) > 0
+            getSharedCodegenState().varTypes) > 0)
     output.append(thenLabel + ":\n")
     var ifSideIdx = emitIfExpressionSideEffectsState(ctx, expr, 0, true)
     let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
