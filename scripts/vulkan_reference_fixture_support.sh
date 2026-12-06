@@ -66,14 +66,22 @@ seen_prepare_vulkan_reference() {
     # code, so ASan runs accept only leaks from approved driver modules that
     # are no larger than this same-driver SDK-only control. A failed control
     # build leaves strict leak checking unchanged.
+    seen_use_vulkan_leak_control 1
+}
+# Select the SDK-only control for the next ASan runs: it repeats the instance
+# lifecycle <cycles> times, matching a fixture that tears down that many
+# instances, so the bound stays "no more than the same-run control".
+seen_use_vulkan_leak_control() {
+    local cycles=$1 control="$TMP_DIR/vulkan-driver-leak-control-$1"
+    case "$cycles" in ''|*[!0-9]*|0) echo 'FAIL: Vulkan leak control cycles must be positive' >&2; return 1 ;; esac
     FIXTURE_ASAN_DRIVER_LEAK_PROFILE=
     FIXTURE_ASAN_DRIVER_LEAK_CONTROL=
-    if timeout --foreground --kill-after=5s 60s clang -std=c11 -O1 -g -fno-omit-frame-pointer \
-        -fsanitize=address -Wall -Wextra -Werror \
+    if [ -x "$control" ] || timeout --foreground --kill-after=5s 60s clang -std=c11 -O1 -g \
+        -fno-omit-frame-pointer -fsanitize=address -Wall -Wextra -Werror -DSEEN_CONTROL_CYCLES="$cycles" \
         "$ROOT_DIR/tests/expanded_gate_0_accelerator_certification/driver_leak_controls/vulkan_instance_control.c" \
-        -lvulkan -o "$TMP_DIR/vulkan-driver-leak-control" > "$TMP_DIR/vulkan-driver-leak-control.log" 2>&1; then
+        -lvulkan -o "$control" > "$control.log" 2>&1; then
         FIXTURE_ASAN_DRIVER_LEAK_PROFILE=vulkan
-        FIXTURE_ASAN_DRIVER_LEAK_CONTROL="$TMP_DIR/vulkan-driver-leak-control"
+        FIXTURE_ASAN_DRIVER_LEAK_CONTROL=$control
     fi
 }
 seen_verify_vulkan_sanitizer_library_rejections() {

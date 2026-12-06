@@ -35,7 +35,10 @@ for profile in fast release undefined address; do
         else
             compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
         fi
+        # Provider discovery opens three instances (cancelled discovery opens none).
+        if [ "$name" = vulkan_provider ]; then seen_use_vulkan_leak_control 3; fi
         run_fixture "$profile" "$name"
+        if [ "$name" = vulkan_provider ]; then seen_use_vulkan_leak_control 1; fi
     done
     compile_vulkan_fixture "$profile" vulkan_fault "$ROOT_DIR/tests/production_gpu_runtime/vulkan_fault_contract.seen"
     run_vendor_faults "$profile" vulkan_fault

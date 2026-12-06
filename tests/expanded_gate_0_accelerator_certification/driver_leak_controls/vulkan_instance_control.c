@@ -1,9 +1,15 @@
 /* SDK-only Vulkan leak baseline: create and destroy an instance and the
- * device the canary uses, with no Seen code (FEL-1111). */
+ * device the canary uses, with no Seen code (FEL-1111). A fixture that tears
+ * down several instances is bounded by a control built with
+ * -DSEEN_CONTROL_CYCLES=<n>, which repeats the same lifecycle n times. */
 #include <stdio.h>
 #include <vulkan/vulkan.h>
 
-int main(void) {
+#ifndef SEEN_CONTROL_CYCLES
+#define SEEN_CONTROL_CYCLES 1
+#endif
+
+static int control_cycle(void) {
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo instance_info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                           .pApplicationInfo = &app};
@@ -35,4 +41,11 @@ int main(void) {
     vkDestroyInstance(instance, NULL);
     printf("vulkan-control=%d\n", (int)status);
     return status == VK_SUCCESS ? 0 : 1;
+}
+
+int main(void) {
+    for (int cycle = 0; cycle < SEEN_CONTROL_CYCLES; cycle++) {
+        if (control_cycle() != 0) { return 1; }
+    }
+    return 0;
 }
