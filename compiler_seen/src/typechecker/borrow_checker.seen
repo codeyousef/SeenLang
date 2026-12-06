@@ -2896,11 +2896,15 @@ fun bcFunctionValueSignature(bc: BorrowCheck, spelling: String,
     var declaration = bc.registry.findCanonical(reference.base)
     if declaration < 0 { declaration = bc.registry.lookupIndex(moduleName, reference.base) }
     if declaration < 0 { return "" }
+    let owner = bc.registry.canonicalNames[declaration]
     let kind = bc.registry.kinds[declaration]
-    if kind != "Alias" and kind != "TypeAlias" { return "" }
+    var targetSpelling = bc.registry.decoratorFirstArgument(owner, "type_alias")
+    if targetSpelling == "" { targetSpelling = bc.registry.declarationDetails[declaration] }
+    if (kind != "Alias" and kind != "TypeAlias" and targetSpelling == "") or
+        bc.registry.decoratorFirstArgument(owner, "distinct") != "" or
+        targetSpelling == "" { return "" }
     let names = Array<String>()
     defer { names.free() }
-    let owner = bc.registry.canonicalNames[declaration]
     var generic = 0
     while generic < bc.registry.genericOwners.length() {
         if bc.registry.genericOwners[generic] == owner { names.push(bc.registry.genericNames[generic]) }
@@ -2912,7 +2916,7 @@ fun bcFunctionValueSignature(bc: BorrowCheck, spelling: String,
         if not bcResolveDeclaredIdentity(bc, reference.arguments[argument], moduleName, 0) { return "" }
         argument = argument + 1
     }
-    let target = parseTypeRef(bc.registry.declarationDetails[declaration], 0, 0, "")
+    let target = parseTypeRef(targetSpelling, 0, 0, "")
     defer { target.free() }
     if not target.valid { return "" }
     let substituted = typeRefSubstitute(target, names, reference.arguments)

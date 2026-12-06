@@ -2233,12 +2233,17 @@ fun localTypeOfCall(env: LocalTypeEnv, expression: ParserExpressionNode)
         if name == "" { return "" }
         let localIndex = env.lookupIndex(name)
         if localIndex >= 0 {
-            let valueRef = parseTypeRef(env.types[localIndex], 0, 0, "")
+            let resolvedType = localAliasReceiverIdentity(env,
+                env.types[localIndex], 0)
+            let valueRef = parseTypeRef(resolvedType, 0, 0, "")
+            defer { valueRef.free() }
             if valueRef.valid and valueRef.kind == "function" and
                 valueRef.arguments.length() > 0 {
 
-                let returned = valueRef.arguments[
-                    valueRef.arguments.length() - 1].canonical()
+                let resultRef = valueRef.arguments[
+                    valueRef.arguments.length() - 1]
+                resultRef.ownership = ""
+                let returned = resultRef.canonicalIdentity()
                 if returned == "Unknown" { return "" }
                 return returned
             }
