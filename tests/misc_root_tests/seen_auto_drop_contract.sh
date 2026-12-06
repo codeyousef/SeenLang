@@ -168,6 +168,7 @@ BOTH_MODES=(
 BOTH_MODES_ASAN=(
     "nullable-view-header|$ACCEPT/nullable_view_header.seen|PASS: narrowed nullable views read their payload members"
     "generic-take-chain|$ACCEPT/generic_take_chain.seen|PASS: take on a narrowed nullable field takes the stored payload"
+    "nullable-early-return-scalar|$ACCEPT/nullable_early_return_scalar.seen|PASS: early-return narrowing reads the payload's scalar field"
 )
 BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
 # Default rules only (old-style programs drop nothing), under AddressSanitizer:
