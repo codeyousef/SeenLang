@@ -6465,12 +6465,27 @@ class RealParser {
             this.lastParsedTypeNullable = false
             return
         }
+        // The result may carry a convention too (`(T) -> borrow T`, design
+        // 3.9), spelled `borrow:T` as bcResolveFunction reads it.
+        var resultConvention = ""
+        let resultWord = conventionWordAt(0)
+        if resultWord != "" {
+            let afterResultWord = peekAt(1)
+            if checkNameLikeTokenAt(1) or
+                afterResultWord.getType() == SeenTokenType.LeftParen {
+                resultConvention = resultWord
+                advance()
+            }
+        }
         parseTypeNodeIntoScratch()
         var returnType = this.lastParsedTypeName
         if this.lastParsedTypeNullable { returnType = returnType + "?" }
         if returnType == "Unknown" {
             malformed = true
             recordParserRecoveryError()
+        }
+        if resultConvention != "" and returnType != "Unknown" {
+            returnType = resultConvention + ":" + returnType
         }
         this.lastParsedTypeName = signature + ") -> " + returnType
         if malformed {
