@@ -56,8 +56,10 @@ fun postCreateRegressions(path: Path, staging: String, bytes: Array<Int>,
     if not deleteFile(staging) { abort("could not release fixture-owned competing staging") }
 }
 
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+/// The contract runs here so every local it creates has dropped before main
+/// compares the allocator counter with its baseline.
+fun cacheFaultContractRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 3 { abort("requires cache destination and native fault mode") }
     let destinationText = arguments[1]; let mode = arguments[2]
     if mode != "expire" and mode != "sync-error" and mode != "close-error" and mode != "directory-error" and mode != "fstat-error" { abort("unknown native cache fault mode") }
@@ -100,6 +102,10 @@ fun main() r: Int { unsafe {
     }
     seen_string_release_owned(staging); seen_string_release_owned(actual); bytes.free()
     path.raw.free(); path.free(); operation.traceId.free(); operation.limits.free(); operation.free(); releaseArgs(arguments)
+} }
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    cacheFaultContractRun()
     if seen_memory_used_bytes() != baseline { abort("native cache failure retained Seen ownership") }
     return 0
 } }
