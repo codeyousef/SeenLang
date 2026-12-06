@@ -13,7 +13,7 @@ import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
+import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
@@ -63,6 +63,7 @@ fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
 // argument lowering for that one argument; `let x = if ...` and owning
 // arguments still move the selected owner.
 var g_ifBorrowedPlaceSelection = false
+
 fun ifExpressionArmIsLocalImpl(arm: ParserExpressionNode) r: Bool {
     return (arm.kind == "VarExpr" or arm.kind == "Variable") and arm.variableName != ""
 }
@@ -125,8 +126,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
 
     output.append(mergeLabel + ":\n")
     let irType = mapTypeState(resultType)
-    return emitPhiMergeValueState(output, irType, thenReg, thenPhiLabel,
+    let merged = emitPhiMergeValueState(output, irType, thenReg, thenPhiLabel,
         elseReg, elsePhiLabel)
+    if borrowedSelection { dropNoteBorrowedSelectionResultState(merged) }
+    return merged
 }
 
 // FEL-3121: `x ?: fallback` and `x?.field` on a `T?` value test the Option

@@ -4183,6 +4183,17 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
 }
 
+// The result register of the last borrowed `if` place selection
+// (ir_conditional_expr_driver): it owns nothing, so producer hooks must not
+// park its members as statement temporaries.
+var g_dropBorrowedSelectionResult = ""
+fun dropNoteBorrowedSelectionResultState(valueReg: String) r: Void {
+    g_dropBorrowedSelectionResult = valueReg
+}
+fun ifBorrowedSelectionResultImpl(valueReg: String) r: Bool {
+    return valueReg != "" and valueReg == g_dropBorrowedSelectionResult
+}
+
 fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
     varNames: Array<String>, varTypes: Array<String>, owningResult: Bool = false) r: Void {
@@ -4191,6 +4202,8 @@ fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
         expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
         expr.kind != "Await" and expr.kind != "WhenExpression" and
         expr.kind != "IfExpression" { return }
+    // A borrowed `if` over two locals selected a place; it owns no members.
+    if expr.kind == "IfExpression" and ifBorrowedSelectionResultImpl(valueReg) { return }
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropOwnsInlineDataState(typeName) { return }
     let shape = dropInitializerShapeState(ctx, expr, varNames, varTypes)
