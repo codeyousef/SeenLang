@@ -2828,6 +2828,19 @@ fun localExpectedArgumentTypeInContext(env: LocalTypeEnv,
         receiverIdentity = localReceiverType(env, expression)
         if env.receiverKind != 0 { receiverIdentity = "" }
     }
+    // Native sequences have no declaration row: the stored value of push
+    // (and insert's second argument) has the element type, so a closure
+    // pushed into Array<(Float32) -> Float32> types its parameters from it.
+    if expression.kind == "MethodCall" and receiverIdentity != "" and
+        ((expression.callee == "push" and argumentIndex == 0) or
+            (expression.callee == "insert" and argumentIndex == 1)) {
+        let sequence = parseTypeRef(receiverIdentity, 0, 0, "")
+        defer { sequence.free() }
+        if sequence.valid and not sequence.nullable and
+            localIsSequenceBase(sequence.base) and sequence.arguments.length() == 1 {
+            return sequence.arguments[0].canonicalIdentity()
+        }
+    }
     let index = localCalleeIndex(env, expression)
     if index < 0 { return "" }
     let kind = env.registry.kinds[index]
