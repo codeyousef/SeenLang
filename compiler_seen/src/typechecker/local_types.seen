@@ -1840,6 +1840,20 @@ fun localBuiltinStringMethodType(methodName: String) r: String {
     return ""
 }
 
+// StringBuilder methods code generation provides (some, such as appendInt,
+// are runtime intrinsics the stdlib class never declares). "" when unknown.
+// Type inference and the unknown-method check share this one table.
+fun localStringBuilderMethodResult(methodName: String) r: String {
+    if methodName == "length" or methodName == "capacity" { return "Int" }
+    if methodName == "view" or methodName == "build" or
+        methodName == "toString" { return "String" }
+    if methodName == "isEmpty" { return "Bool" }
+    if methodName == "append" or methodName == "appendChar" or
+        methodName == "appendInt" or methodName == "appendFloat" or
+        methodName == "appendLine" or methodName == "clear" { return "Void" }
+    return ""
+}
+
 fun localBuiltinStringMethodKnown(methodName: String) r: Bool {
     return localBuiltinStringMethodType(methodName) != ""
 }
@@ -1887,19 +1901,7 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "unwrap" or methodName == "toCString" { return "" }
         return localBuiltinStringMethodType(methodName)
     }
-    if base == "StringBuilder" {
-        if methodName == "length" or methodName == "capacity" {
-            return "Int"
-        }
-        if methodName == "view" or methodName == "build" or
-            methodName == "toString" { return "String" }
-        if methodName == "isEmpty" { return "Bool" }
-        if methodName == "appendLine" { return "Void" }
-        if methodName == "append" or methodName == "appendChar" or
-            methodName == "appendInt" or methodName == "appendFloat" or
-            methodName == "clear" { return "Void" }
-        return ""
-    }
+    if base == "StringBuilder" { return localStringBuilderMethodResult(methodName) }
     if base == "Vec" and typeRef.arguments.length() == 1 {
         let arrayType = "Array<" + typeRef.arguments[0].canonical() + ">"
         if methodName == "toArray" or methodName == "drain" { return arrayType }

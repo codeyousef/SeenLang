@@ -46,7 +46,7 @@ import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, u
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localTypeIsRawNullable}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localStringBuilderMethodResult, localTypeIsRawNullable}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -2038,6 +2038,9 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult,
         receiver = bindings.lookup(expression.literalValue)
     }
     if receiver == "" or receiver == "Unknown" { return }
+    // Ownership intrinsics every value has, String included.
+    if method == "free" or method == "drop" or method == "clone" or
+        method == "toString" or method == "equals" { return }
     if receiver == "String" {
         if localBuiltinStringMethodKnown(method) { return }
         if semanticMethodProvidedOutside(result, moduleName, "String", "String",
@@ -2048,9 +2051,6 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult,
     // Wrapper, view and pointer receivers have their own method sets.
     if receiver.endsWith("?") or receiver.startsWith("dyn ") or
         receiver.startsWith("*") or receiver.startsWith("(") { return }
-    // Ownership intrinsics every value has.
-    if method == "free" or method == "drop" or method == "clone" or
-        method == "toString" or method == "equals" { return }
     if receiver.startsWith("generic:") {
         // A type parameter has a method only through its bounds.
         let bound = semanticBoundMethodIndex(result.registry, receiver,
@@ -2094,6 +2094,7 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult,
     if ownerQualifier >= 0 { leaf = leaf.substring(ownerQualifier + 2, leaf.length()) }
     if semanticMethodProvidedOutside(result, moduleName, target, leaf, method) { return }
     if result.registry.hasSynthesizedMethod(owner, method) { return }
+    if leaf == "StringBuilder" and localStringBuilderMethodResult(method) != "" { return }
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
 }
 
