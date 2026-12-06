@@ -213,8 +213,19 @@ fun emptyClosureSyntax() r: Bool {
 // Exercise executor-ticket fields in both parsers, retaining structural
 // prefixes without splitting nominal identifiers that merely start with dyn.
 fun genericDynamicFields(program: ProgramNode) r: Bool {
-    if program.items.length() != 1 { return false }
-    let item = program.items[0]
+    // Using Option adds the implicit `import core.option` prelude item; the
+    // class must be the only declared item.
+    var classIndex = -1
+    var index = 0
+    while index < program.items.length() {
+        if program.items[index].itemType != "Import" {
+            if classIndex >= 0 { return false }
+            classIndex = index
+        }
+        index = index + 1
+    }
+    if classIndex < 0 { return false }
+    let item = program.items[classIndex]
     if item.itemType != "Class" or item.classNode.fields.length() != 6 or
         item.classNode.methods.length() != 1 { return false }
     let fields = item.classNode.fields
