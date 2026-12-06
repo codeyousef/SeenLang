@@ -241,9 +241,17 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                 " = call ptr @llvm.stacksave()\n")
             var ptrArgReg = argReg
             if isClassTypeState(pushElemType) {
+                // A non-capturing closure literal lowers to its function
+                // symbol (a ptr global); a function-value element is the
+                // i64 handle word.
+                var wordReg = argReg
+                if argReg.startsWith("@") {
+                    wordReg = getNextRegFn(regBox)
+                    output.append("  " + wordReg + " = ptrtoint ptr " + argReg + " to i64\n")
+                }
                 let tmpReg = getNextRegFn(regBox)
                 output.append("  " + tmpReg + " = alloca i64\n")
-                output.append("  store i64 " + argReg + ", ptr " + tmpReg +
+                output.append("  store i64 " + wordReg + ", ptr " + tmpReg +
                     "\n")
                 ptrArgReg = tmpReg
             }
