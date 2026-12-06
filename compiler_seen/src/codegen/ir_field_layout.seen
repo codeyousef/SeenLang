@@ -1,4 +1,5 @@
-import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl}
+import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
+import typechecker.semantic_registry.{semanticFuturePayload}
 ///
 ir_field_layout.seen — Shared struct field layout resolution helpers
 Extracted from llvm_ir_gen.seen field access paths to reduce duplication.
@@ -465,7 +466,12 @@ fun isNativePointerFieldValueImpl(structType: String, fieldName: String,
 }
 
 fun isNativePointerFieldTypeImpl(fieldType: String) r: Bool {
-    return mapTypeState(fieldType) == "ptr"
+    if mapTypeState(fieldType) == "ptr" { return true }
+    if fieldType.startsWith("Future<") {
+        let closed = moduleClosedTypeIdentityImpl(fieldType, g_moduleFunctionOwner)
+        if closed != "" and semanticFuturePayload(closed) != "" { return true }
+    }
+    return false
 }
 
 fun generateFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,

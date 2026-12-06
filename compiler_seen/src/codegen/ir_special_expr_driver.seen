@@ -11,7 +11,8 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultNameImpl, genericAggregateTypedResultArgumentImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
+import typechecker.semantic_registry.{semanticFuturePayload}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, isEnumVariantStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_string_builder_cast_emit.{emitCastExprImpl}
@@ -41,7 +42,14 @@ fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
         cSrcReg = lowerExpression(ctx, expr.operands[0])
     }
     let cSrcType = inferLoweredExpressionType(ctx, expr.operands[0])
-    let cTgtType = expr.literalValue
+    var cTgtType = expr.literalValue
+    if cTgtType.startsWith("Future<") {
+        let closedTarget = moduleClosedTypeIdentityImpl(cTgtType,
+            g_moduleFunctionOwner)
+        if closedTarget != "" and semanticFuturePayload(closedTarget) != "" {
+            cTgtType = closedTarget
+        }
+    }
     // Pointer spellings and aliases are language types; the emitter's pointer
     // conversions require the actual physical ABI, not a lowercase-name guess.
     let sourcePhysical = mapTypeState(cSrcType)
