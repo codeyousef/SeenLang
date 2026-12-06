@@ -1902,6 +1902,20 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         return localBuiltinStringMethodType(methodName)
     }
     if base == "StringBuilder" { return localStringBuilderMethodResult(methodName) }
+    // The native LinkedList returns a raw nullable box of the element, as
+    // code generation types it (ir_method_return_type_collections).
+    if base == "LinkedList" and typeRef.arguments.length() == 1 {
+        if methodName == "popFront" or methodName == "popBack" or
+            methodName == "peekFront" or methodName == "peekBack" {
+            let element = typeRef.arguments[0].canonical()
+            if element.endsWith("?") { return "Option<" + element + ">" }
+            return element + "?"
+        }
+        if methodName == "size" or methodName == "len" { return "Int" }
+        if methodName == "isEmpty" { return "Bool" }
+        if methodName == "pushFront" or methodName == "pushBack" or
+            methodName == "clear" { return "Void" }
+    }
     if base == "Vec" and typeRef.arguments.length() == 1 {
         let arrayType = "Array<" + typeRef.arguments[0].canonical() + ">"
         if methodName == "toArray" or methodName == "drain" { return arrayType }
