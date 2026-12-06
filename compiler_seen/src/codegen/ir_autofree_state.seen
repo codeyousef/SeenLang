@@ -2443,8 +2443,14 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     // return. Nested function entry/exit saves this with owner/temp state.
     // A coroutine promise always transfers an owned result to await; it
     // cannot publish a second-class borrow beyond this invocation.
+    // StringBuilder.view() returns a non-owning view of its buffer
+    // (SEEN_RC_HEADER_VIEW), matching borrow_checker.bcMethodReturnsView and
+    // caller-side non-owning handling; do not promote it to a heap copy on return.
+    let nativeBuilderView = fn.name == "view" and
+        g_moduleFunctionOwner == "seen_std.src.str.string" and
+        implFuncName == "StringBuilder_view"
     dropSetCurrentResultBorrowed(not fn.isAsync and
-        hasConventionMarkImpl("rb!" + implFuncName))
+        (hasConventionMarkImpl("rb!" + implFuncName) or nativeBuilderView))
     // An inferred nullable view always returns an independent header, with
     // or without drop mode: its caller owns that header and nothing else.
     dropSetCurrentResultHeaderView(not fn.isAsync and
@@ -4395,6 +4401,7 @@ fun dropStringReturnValueState(output: StringBuilder,
     returnedBinding: String, varNames: Array<String>) r: String {
 
     if not dropGlueActive() { return returnReg }
+    if dropCurrentResultBorrowed() { return returnReg }
     if getCurrentFunctionReturnTypeWithGlobalStateImpl() != "String" {
         return returnReg
     }
