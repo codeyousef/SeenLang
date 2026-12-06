@@ -10,7 +10,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode, parserClosureBlockId, parserClosureBlockAt}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, markGenericHierarchyClassBodyImpl, bindGenericAggregateClassUseImpl, g_genericAggregateRegistry, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{storeGenericAggregateReparseResultImpl, resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, markGenericHierarchyClassBodyImpl, bindGenericAggregateClassUseImpl, g_genericAggregateRegistry, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{localGenericForeignHandleAbi, resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -315,15 +315,16 @@ var proofReparseLanguage: String = ""
 fun proofReparseSource() r: String {
     return "fun size<T>(values: Array<T>) r: Int { return values.length() }"
 }
-fun proofReparseModule(file: String, language: String,
-    results: Array<FrontendResult>) r: Void {
+// The reparse boundary is (String, String) -> Void (253825f9e): the parser
+// hands its result over through storeGenericAggregateReparseResultImpl.
+fun proofReparseModule(file: String, language: String) r: Void {
     proofReparseCalls = proofReparseCalls + 1
     proofReparseLanguage = language
     if file != "compiler_seen/src/proof_owner.seen" {
-        results.push(FrontendResult.new())
+        storeGenericAggregateReparseResultImpl(FrontendResult.new())
         return
     }
-    results.push(run_frontend(proofReparseSource(), file, "en"))
+    storeGenericAggregateReparseResultImpl(run_frontend(proofReparseSource(), file, "en"))
 }
 fun scopedProofBodyOwner() r: Bool {
     resetGenericAggregateSpecializationImpl()
