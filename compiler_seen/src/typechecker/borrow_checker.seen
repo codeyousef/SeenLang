@@ -73,6 +73,7 @@ import typechecker.ownership_rules.{bindingKindForInitializer}
 import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
+import typechecker.ownership_rules.{functionTypeParameterCount}
 import typechecker.ownership_rules.{functionValueConventionFits}
 import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
@@ -7938,9 +7939,26 @@ fun bcReportFunctionValue(bc: BorrowCheck, name: String,
     bcReportHere(bc, "E_BORROW_IMMUTABLE", message)
 }
 
+// Report a function used as a value whose parameter count differs from the
+// expected function type.
+fun bcReportFunctionValueArity(bc: BorrowCheck, name: String,
+    actualCount: Int, expectedCount: Int, line: Int, column: Int) r: Void {
+
+    let expected = bcQuote(functionTypeDisplay(bc.expectedFunctionType))
+    let message = "function " + bcQuote(name) + " takes " +
+        actualCount.toString() + " parameter(s), but " + expected +
+        " expects " + expectedCount.toString() +
+        bcNote(bcQuote(name) + " declared at " + bcPosition(line, column)) +
+        bcNote("used as a value, " + bcPosition(bc.currentLine,
+            bc.currentColumn)) +
+        bcHelp("pass a function with " + expectedCount.toString() +
+            " parameter(s) matching " + expected)
+    bcReportHere(bc, "E_FUNCTION_VALUE_ARITY", message)
+}
+
 // A named function used as a value must fit the expected function type
-// (bc.expectedFunctionType): each `ref` parameter must be `ref` in the type.
-// Ownership (`own`) is the ownership checker's half of the same rule.
+// (bc.expectedFunctionType): arity must match and each `ref` parameter must
+// be `ref` in the type. Ownership (`own`) is the ownership checker's half.
 fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     if name == "" or bcLookup(bc, name) >= 0 { return }
     if bc.hasReceiver and bc.registry.hasVisibleInstanceField(
@@ -7968,11 +7986,17 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
         bcReportHere(bc, "E_BORROW_ESCAPES", message)
         return
     }
+    let expectedCount = functionTypeParameterCount(bc.expectedFunctionType)
     let local = bcFindFunction(bc, name)
     if local >= 0 {
         let functionName = bc.functionNodes[local].name
         let functionCanonical = bcLocalCanonical(bc, "", functionName)
         let parameterCount = bc.functionNodes[local].params.length()
+        if expectedCount >= 0 and parameterCount != expectedCount {
+            bcReportFunctionValueArity(bc, name, parameterCount, expectedCount,
+                bc.functionNodes[local].line, bc.functionNodes[local].column)
+            return
+        }
         var i = 0
         while i < parameterCount {
             // Copy what the report needs before bcTypeCopy takes `bc`.
@@ -8001,6 +8025,23 @@ fun bcCheckFunctionValue(bc: BorrowCheck, name: String) r: Void {
     if index < 0 or index >= bc.registry.kinds.length() { return }
     if bc.registry.kinds[index] != "Function" { return }
     let typeList = bc.registry.callableParameterTypeList(index)
+    if expectedCount >= 0 {
+        var actualCount = 0
+        while actualCount < 64 and localParameterSpelling(typeList, actualCount) != "" {
+            actualCount = actualCount + 1
+        }
+        if actualCount != expectedCount {
+            var declaredLine = bc.currentLine
+            var declaredColumn = bc.currentColumn
+            if index < bc.registry.lines.length() {
+                declaredLine = bc.registry.lines[index]
+                declaredColumn = bc.registry.columns[index]
+            }
+            bcReportFunctionValueArity(bc, name, actualCount, expectedCount,
+                declaredLine, declaredColumn)
+            return
+        }
+    }
     var p = 0
     while p < 64 {
         let spelling = localParameterSpelling(typeList, p)
