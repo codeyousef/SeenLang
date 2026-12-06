@@ -18,6 +18,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_builtin_plan.{planLowLevelBuiltinCallImpl, planLowLevelBuiltinArgumentReadsImpl, shouldReadSimdShuffleConstArgImpl, shouldClearLowLevelDebugAssertCseImpl, planIndirectCallImpl}
 import codegen.ir_call_low_level.{isPtrBuiltinCallImpl, isSimdBuiltinCallImpl, emitPreparedLowLevelBuiltinActionImpl}
+import codegen.ir_call_dispatch.{emitAsyncYieldCallImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl}
 import codegen.ir_codegen_global_state.{setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropBeginCleanupEdge, dropEndCleanupEdge, dropInCleanupEdge}
@@ -88,12 +89,10 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     var yieldCounterBox = Array<Int>()
     yieldCounterBox.push(getCurrentFunctionEmissionStateImpl().yieldCounter)
     output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
-    let yieldResult = emitPreparedLowLevelBuiltinActionImpl(output,
-        getFeatureRegBoxImpl(), 10, funcName, insideUnsafe,
-        boundsCheckEnabled, lowArg0, lowArg1, lowArg2,
+    let yieldResult = emitAsyncYieldCallImpl(output, getFeatureRegBoxImpl(),
+        yieldCounterBox, cancelLabel,
         getCurrentFunctionEmissionStateImpl().asyncCoroHdl,
-        cancelLabel, yieldCounterBox, Array<String>(),
-        Array<String>(), Array<Int>(), "", Array<String>(), Array<Int>())
+        getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + ".suspend")
     output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     getCurrentFunctionEmissionStateImpl().yieldCounter = yieldCounterBox[0]
     output.append("  br label %" + afterLabel + "\n")

@@ -423,7 +423,7 @@ fun emitDebugAssertCallImpl(output: StringBuilder, regBox: Array<Int>, boundsCou
 emitAsyncYieldCallImpl — async_yield() cooperative suspend point
 yieldCounterBox: [0] = current yield counter, incremented on use
 ///
-fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCounterBox: Array<Int>, asyncCleanupLabel: String, coroHandle: String) r: String {
+fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCounterBox: Array<Int>, asyncCleanupLabel: String, coroHandle: String, suspendLabel: String = "") r: String {
     let saveTok = getNextRegFn(regBox)
     output.append("  " + saveTok + " = call token @llvm.coro.save(ptr " + coroHandle + ")\n")
     let spVal = getNextRegFn(regBox)
@@ -432,6 +432,14 @@ fun emitAsyncYieldCallImpl(output: StringBuilder, regBox: Array<Int>, yieldCount
     let unreachLabel = "yield_unreachable_" + count.toString()
     let resumeLabel = "yield_resume_" + count.toString()
     yieldCounterBox[0] = count + 1
+    if suspendLabel != "" {
+        output.append("  switch i8 " + spVal + ", label %" + suspendLabel + " [\n")
+        output.append("    i8 0, label %" + resumeLabel + "\n")
+        output.append("    i8 1, label %" + asyncCleanupLabel + "\n")
+        output.append("  ]\n")
+        output.append(resumeLabel + ":\n")
+        return "0"
+    }
     output.append("  switch i8 " + spVal + ", label %" + unreachLabel + " [\n")
     output.append("    i8 0, label %" + resumeLabel + "\n")
     output.append("    i8 1, label %" + asyncCleanupLabel + "\n")
