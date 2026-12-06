@@ -42,9 +42,12 @@ fun owningWhenReturn(serial: Int) r: BranchOwner {
 }
 fun consumeBranchOwner(value: BranchOwner) r: Int {
     let serial = value.serial
-    value.items.free()
+    value.free()
     return serial
 }
+// A conditional of whole owned locals moves the selected one; a borrowing
+// parameter projects it without acquiring either owner.
+fun projectBranchSerial(value: BranchOwner) r: Int { return value.serial }
 fun consumeBranchResource(value: BranchResource) r: Int {
     let serial = value.serial
     value.free()
@@ -120,8 +123,8 @@ fun consumingLvalueBranches(serial: Int) r: Void {
     }
     let borrowedLeft = branchOwner(serial)
     let borrowedRight = branchOwner(serial + 1)
-    let projection = if branchCondition(serial) { borrowedLeft } else { borrowedRight }
-    if projection.serial != expected or borrowedLeft.serial != serial or borrowedRight.serial != serial + 1 {
+    let projection = projectBranchSerial(if branchCondition(serial) { borrowedLeft } else { borrowedRight })
+    if projection != expected or borrowedLeft.serial != serial or borrowedRight.serial != serial + 1 {
         abort("ordinary let branch projection must preserve both source owners")
     }
     let beforeDrops = branchResourceDrops

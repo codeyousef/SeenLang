@@ -157,14 +157,18 @@ fun round(seed: Int) r: Void {
     if pair.first != "first-" + seed.toString() or pair.second != "second-" + seed.toString() {
         abort("inline promise lost a String field")
     }
+    // A region-bound owner cannot reach an own parameter and await cannot
+    // run inside a region (E_REGION_ESCAPE), so the async capture takes a heap
+    // owner and the region keeps its own owner with a user drop (R5).
+    let future = captured(Resource{text: "captured-" + seed.toString()})
+    let projected = await future
+    if projected != "captured-" + seed.toString() { abort("captured owner lost its payload") }
     region {
-        let regional = Resource{text: "captured-" + seed.toString()}
-        let future = captured(regional)
+        let regional = Resource{text: "regional-" + seed.toString()}
         if depth() != 1 { abort("nested call replaced the caller region") }
-        let projected = await future
-        if projected != "captured-" + seed.toString() { abort("regional captured owner was treated as heap storage") }
+        if regional.text != "regional-" + seed.toString() { abort("regional owner was treated as heap storage") }
     }
-    if drops != before + 3 { abort("captured regional owner must finalize once") }
+    if drops != before + 4 { abort("captured and regional owners must each finalize once") }
 }
 fun main() r: Int {
     round(0)

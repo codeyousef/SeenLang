@@ -43,9 +43,10 @@ fun emptyDataIdentity() {
     if emptyDrops != before + 4 { abort("empty Data alias/generic cleanup lost physical identity") }
     let holder = EmptyHolder{number: 7, first: EmptyMark{}, second: EmptyMark{}}
     region emptyOwners {
+        // Region-rooted values are released at teardown, never one by one
+        // (E_REGION_EXPLICIT_FREE).
         let owner = EmptyRegionalOwner{holder: holder}
-        owner.holder.first.free()
-        if emptyDrops != before + 5 { abort("empty Data field free changed timing") }
+        if emptyDrops != before + 4 or owner.holder.number != 7 { abort("empty Data region owner dropped early") }
     }
     if emptyDrops != before + 6 { abort("empty Data padding conflated adjacent field validity") }
 }
@@ -81,8 +82,9 @@ fun regionalOutsidePartial() {
     region objects {
         let value = RegionalFrameLeaf{child: child,
             extra: ScopedMark{number: 53}} as RegionalFrameBase
-        value.child.first.free()
-        if markDrops != before + 1 { abort("outside partial field was not destroyed immediately") }
+        if markDrops != before or value.child.second.number != 47 {
+            abort("outside inline field was destroyed before region exit")
+        }
     }
     if markDrops != before + 3 or markWeight != weight + 100 {
         abort("regional root repeated its outside heap child's dead inline destructor")
@@ -91,7 +93,6 @@ fun regionalOutsidePartial() {
     region replacement {
         let value = RegionalFrameLeaf{child: replaced,
             extra: ScopedMark{number: 53}} as RegionalFrameBase
-        value.child.first.free()
         value.child.first = ScopedMark{number: 59}
     }
     if markDrops != before + 7 or markWeight != weight + 259 {

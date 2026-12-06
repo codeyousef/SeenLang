@@ -2,15 +2,17 @@ extern "C" fun seen_memory_used_bytes() r: Int
 fun bytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 fun selected(seed: Int) r: Option<Int> { return Some(seed + 42) }
 fun selectedResult(seed: Int) r: Result<Int,Int> { return Ok(seed + 42) }
+// Owning wrapper headers are not Copy: `let alias = option` would move the
+// owner, so the borrowed projection goes through a borrowing parameter.
+fun projectOption(option: Option<Int>) r: Int { return option.unwrap() }
+fun projectResult(result: Result<Int,Int>) r: Int { return result.unwrap() }
 fun round(seed: Int) r: Void {
     let option = selected(seed)
-    let alias = option
-    if alias.unwrap() != seed + 42 or option.unwrap() != seed + 42 {
+    if projectOption(option) != seed + 42 or option.unwrap() != seed + 42 {
         abort("borrowed Option projection must preserve the original owner")
     }
     let result = selectedResult(seed)
-    let resultAlias = result
-    if resultAlias.unwrap() != seed + 42 or result.unwrap() != seed + 42 {
+    if projectResult(result) != seed + 42 or result.unwrap() != seed + 42 {
         abort("borrowed Result projection must preserve the original owner")
     }
 }
