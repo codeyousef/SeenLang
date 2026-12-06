@@ -8805,9 +8805,10 @@ static int64_t seen_result_ok_i64(int64_t value) {
     return (int64_t)result;
 }
 
+static uint64_t seen_unit_singleton = 0;
+
 static int64_t seen_result_ok_unit(void) {
-    void* unit = seen_pool_alloc(8);
-    return seen_result_ok_i64((int64_t)unit);
+    return seen_result_ok_i64((int64_t)&seen_unit_singleton);
 }
 
 static int64_t seen_result_err_alloc(int64_t requested_bytes) {
@@ -8998,27 +8999,49 @@ void Vec_ensureCapacity(void* vecPtr, int64_t capacity) {
     vec->capacity = newCap;
 }
 
+static int64_t vec_result_error(int64_t result_word, int64_t requested) {
+    SeenResult* result = (SeenResult*)result_word;
+    SeenAllocError* error = ((SeenAllocError**)result->errStorage->data)[0];
+    error->requestedBytes = requested;
+    error->limitBytes = seen_memory_limit_bytes();
+    error->usedBytes = seen_memory_used_bytes();
+    return result_word;
+}
+
+static int64_t vec_result_success(int64_t result_word, void* payload) {
+    SeenResult* result = (SeenResult*)result_word;
+    SeenArray* occupied = result->errStorage;
+    SeenAllocError* error = ((SeenAllocError**)occupied->data)[0];
+    seen_str_release(error->message);
+    seen_runtime_free_budgeted(error, sizeof(*error));
+    ((void**)occupied->data)[0] = payload;
+    result->errStorage = result->okStorage;
+    result->okStorage = occupied;
+    result->isOk = true;
+    return result_word;
+}
+
 int64_t Vec_tryEnsureCapacity(void* vecPtr, int64_t capacity) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    int64_t envelope = seen_result_err_alloc(1);
     int64_t requested = capacity * (int64_t)sizeof(int64_t);
-    if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(int64_t), &requested)) {
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 int64_t Vec_tryPush(void* vecPtr, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(int64_t));
-    int64_t requested = 0;
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
+    int64_t envelope = seen_result_err_alloc(1);
+    int64_t requested = (int64_t)sizeof(int64_t);
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(int64_t), &requested)) {
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
     vec->data[vec->length++] = value;
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 // Generated owning calls transfer the input on both success and failure.
@@ -9026,14 +9049,15 @@ int64_t Vec_tryPush(void* vecPtr, int64_t value) {
 int64_t Vec_tryPushOwned(void* vecPtr, int64_t value,
     void (*drop_value)(int64_t)) {
     SeenVec* vec = (SeenVec*)vecPtr;
+    int64_t envelope = seen_result_err_alloc(1);
     int64_t requested = sizeof(int64_t);
     if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, sizeof(int64_t), &requested)) {
         if (drop_value && value) drop_value(value);
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
     vec->data[vec->length++] = value;
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 // Vec<Int> utility methods
@@ -9618,30 +9642,31 @@ void Vec_push_str(void* vecPtr, SeenString value) {
 
 int64_t Vec_tryEnsureCapacity_str(void* vecPtr, int64_t capacity) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
+    int64_t envelope = seen_result_err_alloc(1);
     int64_t requested = capacity * (int64_t)sizeof(SeenString);
-    if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(SeenString), &requested)) {
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(SeenString));
-    int64_t requested = 0;
+    int64_t envelope = seen_result_err_alloc(1);
+    int64_t requested = (int64_t)sizeof(SeenString);
+    if (!vec) return vec_result_error(envelope, requested);
     SeenString kept;
     if (!seen_container_try_keep_string(vec, value, &kept, &requested))
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     if (vec->length == INT64_MAX ||
         !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(SeenString), &requested)) {
         if (seen_string_rc_active()) seen_str_release(kept);
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
     vec->data[vec->length++] = kept;
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 SeenString Vec_get_str(void* vecPtr, int64_t index) {
@@ -9848,25 +9873,25 @@ void Vec_push_float(void* vecPtr, double value) {
 
 int64_t Vec_tryEnsureCapacity_float(void* vecPtr, int64_t capacity) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
+    int64_t envelope = seen_result_err_alloc(1);
     int64_t requested = capacity * (int64_t)sizeof(double);
-    if (!vec) return seen_result_err_alloc(requested);
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity, capacity,
         (int64_t)sizeof(double), &requested)) {
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 int64_t Vec_tryPush_float(void* vecPtr, double value) {
     SeenVecFloat* vec = (SeenVecFloat*)vecPtr;
-    if (!vec) return seen_result_err_alloc((int64_t)sizeof(double));
-    int64_t requested = 0;
-    if (!Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
+    int64_t envelope = seen_result_err_alloc(1);
+    int64_t requested = (int64_t)sizeof(double);
+    if (!vec || !Vec_try_reserve_raw(vec, (void**)&vec->data, &vec->capacity,
         vec->length + 1, (int64_t)sizeof(double), &requested)) {
-        return seen_result_err_alloc(requested);
+        return vec_result_error(envelope, requested);
     }
     vec->data[vec->length++] = value;
-    return seen_result_ok_unit();
+    return vec_result_success(envelope, &seen_unit_singleton);
 }
 
 double Vec_get_float(void* vecPtr, int64_t index) {
@@ -13659,15 +13684,13 @@ rollback:                                                                    \
 int64_t HashMap_tryReserve##SUFFIX(void* pointer, int64_t entries) {            \
     TYPE* map = (TYPE*)pointer;                                               \
     int64_t envelope = seen_result_err_alloc(1);                              \
-    void* unit = seen_pool_alloc(8);                                         \
     int64_t next = 0, requested = 0;                                          \
     if (!map || !hashmap_try_geometry(entries, map->capacity,                  \
         sizeof(KEY), sizeof(VALUE), &next, &requested) ||                      \
         !hashmap_try_resize##SUFFIX(map, next, &requested)) {                  \
-        seen_pool_free(unit, 8);                                             \
         return hashmap_result_error(envelope, requested);                    \
     }                                                                         \
-    return hashmap_result_success(envelope, unit);                                            \
+    return hashmap_result_success(envelope, &seen_unit_singleton);                                            \
 }                                                                             \
 static int hashmap_try_put_raw##SUFFIX(void* pointer, KEY key, VALUE value,    \
     SeenMapDrop drop_key, SeenMapDrop drop_value, int64_t* requested) {        \
@@ -13731,14 +13754,12 @@ void HashMap_putOwned##SUFFIX(void* pointer, KEY key, VALUE value,             \
 int64_t HashMap_tryPut##SUFFIX(void* pointer, KEY key, VALUE value,             \
     SeenMapDrop drop_key, SeenMapDrop drop_value) {                            \
     int64_t envelope = seen_result_err_alloc(1);                              \
-    void* unit = seen_pool_alloc(8);                                         \
     int64_t requested = 0;                                                    \
     if (!hashmap_try_put_raw##SUFFIX(pointer, key, value, drop_key,            \
         drop_value, &requested)) {                                           \
-        seen_pool_free(unit, 8);                                             \
         return hashmap_result_error(envelope, requested);                    \
     }                                                                         \
-    return hashmap_result_success(envelope, unit);                                            \
+    return hashmap_result_success(envelope, &seen_unit_singleton);                                            \
 }
 
 SEEN_HASHMAP_DEFINE_TRY(, SeenHashMap, int64_t, int64_t,
@@ -13816,13 +13837,11 @@ static bool hashmap_helper_resize##SUFFIX(TYPE* map, int64_t* requested) {   \
 int64_t seen_hashmap_native_tryResize##SUFFIX(void* pointer) {                            \
     TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
     int64_t envelope = seen_result_err_alloc(1);                             \
-    void* unit = seen_pool_alloc(8);                                        \
     int64_t requested = 0;                                                   \
     if (!hashmap_helper_resize##SUFFIX(map, &requested)) {                   \
-        seen_pool_free(unit, 8);                                            \
         return hashmap_result_error(envelope, requested);                   \
     }                                                                       \
-    return hashmap_result_success(envelope, unit);                                           \
+    return hashmap_result_success(envelope, &seen_unit_singleton);                                           \
 }                                                                            \
 void seen_hashmap_native_resize##SUFFIX(void* pointer) {                                 \
     TYPE* map = hashmap_helper_map##SUFFIX(pointer);                          \
