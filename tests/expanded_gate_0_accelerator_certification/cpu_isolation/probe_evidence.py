@@ -24,7 +24,14 @@ GPU_HEADER = re.compile(r"^(?:cuda(?:_runtime(?:_api)?)?|cublas(?:Lt|_v2)?|nvrtc
 SDK_ROOT = re.compile(r"^/(?:opt|usr/local)/(?:cuda(?:-[^/]+)?|vulkan[^/]*|rocm(?:-[^/]+)?)(?:/|$)", re.I)
 # Only failed lookup of known host tools in an actual PATH entry is incidental.
 # Opening files, successful execution and every GPU-named tool remain findings.
-HOST_TOOL = re.compile(r"^(?:(?:x86_64|i[3-6]86|aarch64|arm|riscv64|powerpc64|s390x)(?:-[a-z0-9_]+)+-)?(?:g?make|g?nm|g?strip|gcc|g\+\+|cc|c\+\+|clang(?:\+\+)?|(?:gcc|llvm)-(?:ar|ranlib|nm)|llvm-(?:strip|objdump|objcopy)|ar|as|ranlib|ld(?:\.(?:lld|gold|bfd))?|dlltool|tapi|readelf|objdump|objcopy|pkg-config|pkgconf|ninja(?:-build)?)(?:-?[0-9]+(?:\.[0-9]+)*)?$")
+# Host tools are the build toolchain plus the shell, coreutils and system
+# utilities the compiler's wrapper scripts run: a PATH entry such as
+# /opt/rocm/bin (installed by a ROCm profile script) is searched for them on
+# every call, which discovers nothing about an SDK.
+HOST_TOOL = re.compile(r"^(?:(?:x86_64|i[3-6]86|aarch64|arm|riscv64|powerpc64|s390x)(?:-[a-z0-9_]+)+-)?(?:g?make|cmake|g?nm|g?strip|gcc|g\+\+|cc|c\+\+|clang(?:\+\+)?|(?:gcc|llvm)-(?:ar|ranlib|nm)|llvm-(?:strip|objdump|objcopy|symbolizer)|ar|as|ranlib|ld(?:\.(?:lld|gold|bfd))?|dlltool|tapi|readelf|objdump|objcopy|addr2line|pkg-config|pkgconf|ninja(?:-build)?)(?:-?[0-9]+(?:\.[0-9]+)*)?$")
+SHELL_TOOL = re.compile(r"^(?:bash|sh|dash|zsh|env|true|false|sleep|timeout|date|uname|id|stat|readlink|realpath|dirname|basename|mkdir|rmdir|rm|cp|mv|ln|chmod|touch|cat|head|tail|cut|tr|wc|sort|uniq|awk|gawk|sed|grep|find|xargs|mktemp|sha256sum|tee|git|systemctl|systemd-run|python3?)$")
+STRACE_UNFINISHED = re.compile(r"^(\d+) (.*) <unfinished \.\.\.>$")
+STRACE_RESUMED = re.compile(r"^(\d+) <\.\.\. [a-z0-9_]+ resumed>(.*)$")
 FAILED_TOOL_LOOKUP = re.compile(r"\b(?:execve|execveat|access|faccessat|faccessat2|stat|lstat|newfstatat|statx)\(.*= -1 ENOENT\b")
 
 
@@ -53,7 +60,24 @@ def inspect_trace(path, poison, expected_exec, search_path=None):
     host_path_lookups = 0
     path_entries = set((os.environ.get("PATH", "") if search_path is None else search_path).split(os.pathsep))
     poison = str(Path(poison))
+    # strace -f splits a call another thread interrupts into "<unfinished ...>"
+    # and "<... name resumed>"; rejoin them so a call is judged with its result.
+    joined = []
+    pending = {}
     for number, line in enumerate(text.splitlines(), 1):
+        started = STRACE_UNFINISHED.match(line)
+        if started:
+            pending[started.group(1)] = (number, started.group(1) + " " + started.group(2))
+            continue
+        resumed = STRACE_RESUMED.match(line)
+        if resumed and resumed.group(1) in pending:
+            first, head = pending.pop(resumed.group(1))
+            joined.append((first, head + resumed.group(2)))
+            continue
+        joined.append((number, line))
+    joined.extend(pending.values())
+    joined.sort()
+    for number, line in joined:
         # Includes failed access/stat/open probes and shell PATH lookup, not just exec.
         if not re.search(r"\b[a-z][a-z0-9_]*\(", line):
             continue
@@ -72,7 +96,7 @@ def inspect_trace(path, poison, expected_exec, search_path=None):
             if SDK_ROOT.search(value):
                 incidental = (str(Path(value).parent) in path_entries
                               and Path(value).parent.name == "bin"
-                              and HOST_TOOL.fullmatch(leaf)
+                              and (HOST_TOOL.fullmatch(leaf) or SHELL_TOOL.fullmatch(leaf))
                               and FAILED_TOOL_LOOKUP.search(line))
                 if incidental:
                     host_path_lookups += 1
@@ -114,6 +138,11 @@ def observer_contract():
         cases.append((f"host-path-{tool}", f'1 newfstatat(AT_FDCWD, "/opt/cuda/bin/{tool}", 0x0, 0) = -1 ENOENT (No such file or directory)\n', False))
     cases.extend((
         ("host-path-exec-miss", '1 execve("/opt/cuda/bin/gmake", ["gmake"], 0x0) = -1 ENOENT (No such file or directory)\n', False),
+        ("host-path-shell", '1 execve("/opt/cuda/bin/bash", ["bash", "x"], 0x0) = -1 ENOENT (No such file or directory)\n', False),
+        ("host-path-coreutil", '1 newfstatat(AT_FDCWD, "/opt/cuda/bin/sha256sum", 0x0, 0) = -1 ENOENT (No such file or directory)\n', False),
+        ("host-path-split-miss", '1 newfstatat(AT_FDCWD, "/opt/cuda/bin/cut" <unfinished ...>\n2 read(3, "", 1) = 0\n1 <... newfstatat resumed>, 0x0, 0) = -1 ENOENT (No such file or directory)\n', False),
+        ("sdk-tool-split-present", '1 newfstatat(AT_FDCWD, "/opt/cuda/bin/cut" <unfinished ...>\n1 <... newfstatat resumed>, 0x0, 0) = 0\n', True),
+        ("shell-tool-present", '1 execve("/opt/cuda/bin/bash", ["bash"], 0x0) = 0\n', True),
         ("host-pkg-config", '1 execve("/usr/bin/pkg-config", ["pkg-config", "--libs", "zlib"], 0x0) = 0\n', False),
         ("unknown-sdk-tool", '1 access("/opt/cuda/bin/sdk-discover", X_OK) = -1 ENOENT (No such file or directory)\n', True),
         ("sdk-tool-present", '1 newfstatat(AT_FDCWD, "/opt/cuda/bin/gmake", 0x0, 0) = 0\n', True),
