@@ -23,9 +23,12 @@ fault_modes=(version-status version-old instance-status instance-empty devices-c
 fault_codes=(gpu.unavailable gpu.unsupported_capability gpu.out_of_memory gpu.invalid gpu.device_lost gpu.limit gpu.invalid gpu.invalid gpu.limit gpu.invalid gpu.unsupported_capability gpu.out_of_memory gpu.invalid)
 run_vendor_faults() {
     local profile=$1 name=$2 index
+    # vulkan_fault_contract runs 16 Vulkan instance lifecycles under fault injection.
+    seen_use_vulkan_leak_control 16
     for index in "${!fault_modes[@]}"; do
         seen_run_vulkan_fault "$profile" "$name" "${fault_modes[index]}" "${fault_codes[index]}"
     done
+    seen_use_vulkan_leak_control 1
 }
 native_fixtures=(vulkan_abi vulkan_instance vulkan_properties vulkan_provider)
 for profile in fast release undefined address; do

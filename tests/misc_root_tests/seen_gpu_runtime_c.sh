@@ -42,7 +42,10 @@ native_fixtures=(vulkan_timeline vulkan_timeline_adverse)
 fault_modes=(timeline-root-tag timeline-root-chain timeline-tag timeline-chain timeline-bool)
 run_timeline_faults() {
     local profile=$1 name=$2 mode
+    # vulkan_fault_contract runs 16 Vulkan instance lifecycles under fault injection.
+    seen_use_vulkan_leak_control 16
     for mode in "${fault_modes[@]}"; do seen_run_vulkan_fault "$profile" "$name" "$mode" gpu.invalid; done
+    seen_use_vulkan_leak_control 1
 }
 for profile in fast release undefined address; do
     for name in "${native_fixtures[@]}"; do
