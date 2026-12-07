@@ -2000,20 +2000,33 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult,
         var dot = chain.indexOf(".", start)
         if dot < 0 { dot = chain.length() }
         let field = chain.substring(start, dot)
-        let owner = semNullClassCanonical(result, moduleName,
-            semNullPayload(current))
-        if owner == "" { return }
-        let known = semanticClassMemberKnown(result, owner, field)
-        if known < 0 { return }
-        if known == 0 {
-            var shown = semNullBase(semNullPayload(current))
-            let qualifier = shown.lastIndexOf("::")
-            if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
-            result.addError("E_UNKNOWN_FIELD", "'" + shown +
-                "' has no field or member '" + field +
-                "'; check the spelling or declare the field in the class",
-                file, line, column)
-            return
+        var memberAccepted = false
+        if not current.endsWith("?") {
+            let directOwner = semNullClassCanonical(result, moduleName, current)
+            if directOwner != "" and
+                semanticClassMemberKnown(result, directOwner, field) == 1 {
+                memberAccepted = true
+            }
+        }
+        if not memberAccepted and semNullBoxMember(result, moduleName, current, field) {
+            memberAccepted = true
+        }
+        if not memberAccepted {
+            let owner = semNullClassCanonical(result, moduleName,
+                semNullPayload(current))
+            if owner == "" { return }
+            let known = semanticClassMemberKnown(result, owner, field)
+            if known < 0 { return }
+            if known == 0 {
+                var shown = semNullBase(semNullPayload(current))
+                let qualifier = shown.lastIndexOf("::")
+                if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+                result.addError("E_UNKNOWN_FIELD", "'" + shown +
+                    "' has no field or member '" + field +
+                    "'; check the spelling or declare the field in the class",
+                    file, line, column)
+                return
+            }
         }
         current = semNullFieldSpelled(result, moduleName, current, field)
         start = dot + 1

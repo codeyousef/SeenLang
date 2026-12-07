@@ -742,13 +742,16 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     if typeRef.kind == "named" and not openParameter and
         typeRef.identityBase == "" and typeRef.base != "Result" and
         typeRef.base != "Option" and typeRef.base != "Optional" and
-        semanticBuiltinGenericArity(typeRef.base) > 0 and
-        not genericAggregateNativeLoweredFamilyImpl(typeRef.base) {
+        semanticBuiltinGenericArity(typeRef.base) > 0 {
         let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
-        if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" and
-            genericHierarchyClassBodyRequiredImpl(g_genericAggregateRegistry.canonicalNames[boundClass]) {
-            index = boundClass
-            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[boundClass]
+        if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" {
+            let boundCanonical = g_genericAggregateRegistry.canonicalNames[boundClass]
+            let isStdNative = genericAggregateNativeLoweredFamilyImpl(typeRef.base) and
+                boundCanonical.startsWith("seen_std.")
+            if not isStdNative and genericHierarchyClassBodyRequiredImpl(boundCanonical) {
+                index = boundClass
+                typeRef.identityBase = boundCanonical
+            }
         }
     }
     if typeRef.kind == "named" and not openParameter and
@@ -1352,7 +1355,7 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
         i = i + 1
     }
     if found < 0 and discover {
-        if g_genericAggregateDemands.length() >= 256 {
+        if g_genericAggregateDemands.length() >= 1024 {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete class specialization limit exceeded")
         }
         // Keep resolved source arguments before lowering nested demands.

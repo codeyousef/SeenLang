@@ -1458,20 +1458,43 @@ fun localCallUnificationType(env: LocalTypeEnv, move reference: TypeRef,
     depth: Int, remaining: Array<Int>) r: TypeRef {
     if depth > 128 or remaining[0] <= 0 { return parseTypeRef("") }
     remaining[0] = remaining[0] - 1
-    if reference.kind == "named" and reference.arguments.length() == 0 {
-        var canonical = reference.identityBase
-        if canonical == "" { canonical = reference.base }
-        var index = env.findCanonical(canonical)
-        if index < 0 { index = env.lookupName(canonical) }
-        if index >= 0 {
-            let source = env.registry.concreteTypeSourceIdentity(
-                env.registry.canonicalNames[index])
-            if source != "" {
-                let expanded = parseTypeRef(source, 0, 0, "")
-                if not expanded.valid { return parseTypeRef("") }
-                expanded.nullable = reference.nullable
-                expanded.ownership = reference.ownership
-                return localCallUnificationType(env, expanded, depth + 1, remaining)
+    if reference.kind == "named" {
+        if reference.arguments.length() == 0 {
+            var canonical = reference.identityBase
+            if canonical == "" { canonical = reference.base }
+            var index = env.findCanonical(canonical)
+            if index < 0 { index = env.lookupName(canonical) }
+            if index >= 0 {
+                let source = env.registry.concreteTypeSourceIdentity(
+                    env.registry.canonicalNames[index])
+                if source != "" {
+                    let expanded = parseTypeRef(source, 0, 0, "")
+                    if not expanded.valid { return parseTypeRef("") }
+                    expanded.nullable = reference.nullable
+                    expanded.ownership = reference.ownership
+                    return localCallUnificationType(env, expanded, depth + 1, remaining)
+                }
+            }
+        }
+        let currentIdentity = reference.canonicalIdentity()
+        let aliasTarget = localAliasReceiverIdentity(env, currentIdentity, 0)
+        if aliasTarget != "" and aliasTarget != currentIdentity {
+            let expandedAlias = parseTypeRef(aliasTarget, 0, 0, "")
+            if not expandedAlias.valid { return parseTypeRef("") }
+            expandedAlias.nullable = expandedAlias.nullable or reference.nullable
+            if reference.ownership != "" { expandedAlias.ownership = reference.ownership }
+            return localCallUnificationType(env, expandedAlias, depth + 1, remaining)
+        }
+        if reference.identityBase == "" {
+            if reference.base == "HashMap" and
+                env.findCanonical("seen_std.src.collections.hash_map::HashMap") >= 0 {
+                reference.identityBase = "seen_std.src.collections.hash_map::HashMap"
+            } else if reference.base == "BTreeMap" and
+                env.findCanonical("seen_std.src.collections.btree_map::BTreeMap") >= 0 {
+                reference.identityBase = "seen_std.src.collections.btree_map::BTreeMap"
+            } else if reference.base == "Map" and
+                env.findCanonical("seen_std.src.collections.map::Map") >= 0 {
+                reference.identityBase = "seen_std.src.collections.map::Map"
             }
         }
     }
