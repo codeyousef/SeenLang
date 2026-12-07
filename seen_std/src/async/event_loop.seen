@@ -36,8 +36,11 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
         return OwnedAsyncIoJob<T>{value: Some<T>(value)}
     }
     static fun bind(value: T, dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, SpawnFailure<T>> {
-        let matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
-        unsafe { releaseTraitDispatchBox(dispatch as UInt64) }
+        var matched = false
+        unsafe {
+            matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
+            releaseTraitDispatchBox(dispatch as UInt64)
+        }
         if not matched {
             return Err<OwnedAsyncIoJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "io.job.alias", 0 as UInt64)), task: Some<T>(value)})

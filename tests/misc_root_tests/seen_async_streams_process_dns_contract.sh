@@ -49,7 +49,7 @@ for profile in fast release; do
         export SEEN_INTERNAL_MIGRATION_CHECK="seen_std.src.async.dns_wire${SEEN_INTERNAL_MIGRATION_CHECK:+,$SEEN_INTERNAL_MIGRATION_CHECK}"
         compile_case "$profile" dns-owned-release "$ROOT_DIR/seen_std/tests/async/dns_owned_release.seen"
     )
-    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002e.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002e.seen"
     compile_case "$profile" arguments "$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"
     compile_case "$profile" dns-fuzz "$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"
     for source in dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup process_scope_cleanup; do
@@ -64,7 +64,11 @@ for name in lifecycle arguments dns-fuzz dns_wire_adverse dns_policy_adverse str
     if [ "$name" = arguments ]; then source="$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"; fi
     if [ "$name" = dns-fuzz ]; then source="$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"; fi
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    compile_case fast "coverage-$name" "$source"
+    if [ "$name" = lifecycle ]; then
+        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$source"
+    else
+        compile_case fast "coverage-$name" "$source"
+    fi
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 seen_verify_source_coverage "$TMP_DIR/streams" \

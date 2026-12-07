@@ -54,20 +54,19 @@ fun ownedCauses() r: Void { unsafe {
     let diagnostic = must(TaskDiagnostic.create(TaskDiagnosticKind.Failure, 3 as Int32, TaskBackend.Native,
         "failure", values, 4 as UInt64, RetryClass.Transient, RedactionClass.Public))
     if diagnostic.code() != "async.unavailable" { abort("diagnostic status code changed") }
-    let vector = diagnostic.causes
-    expectError(vector.get(-1), "async.invalid", 0 as UInt64)
-    expectError(vector.get(3), "async.invalid", 0 as UInt64)
-    vector.count = -1; expectError(vector.get(0), "async.invalid", 0 as UInt64)
+    expectError(diagnostic.causes.get(-1), "async.invalid", 0 as UInt64)
+    expectError(diagnostic.causes.get(3), "async.invalid", 0 as UInt64)
+    diagnostic.causes.count = -1; expectError(diagnostic.causes.get(0), "async.invalid", 0 as UInt64)
     expectError(diagnostic.snapshot(), "async.invalid", 0 as UInt64)
-    vector.count = 257; expectError(vector.get(0), "async.invalid", 0 as UInt64); vector.count = 3
-    let tableBytes = vector.pointers.byteLength; vector.pointers.byteLength = 8 as UInt64
-    expectError(vector.get(0), "async.invalid", 0 as UInt64); vector.pointers.byteLength = tableBytes
-    let original = ptr_deref_i64((vector.pointers.data as Int) + 16)
-    ptr_store_i64((vector.pointers.data as Int) + 16, (vector.strings.data as Int) - 1)
+    diagnostic.causes.count = 257; expectError(diagnostic.causes.get(0), "async.invalid", 0 as UInt64); diagnostic.causes.count = 3
+    let tableBytes = diagnostic.causes.pointers.byteLength; diagnostic.causes.pointers.byteLength = 8 as UInt64
+    expectError(diagnostic.causes.get(0), "async.invalid", 0 as UInt64); diagnostic.causes.pointers.byteLength = tableBytes
+    let original = ptr_deref_i64((diagnostic.causes.pointers.data as Int) + 16)
+    ptr_store_i64((diagnostic.causes.pointers.data as Int) + 16, (diagnostic.causes.strings.data as Int) - 1)
     expectError(diagnostic.snapshot(), "async.invalid", 0 as UInt64)
-    ptr_store_i64((vector.pointers.data as Int) + 16, original)
-    let bytes = vector.strings.byteLength; vector.strings.byteLength = 4106 as UInt64
-    expectError(diagnostic.snapshot(), "async.limit", 0 as UInt64); vector.strings.byteLength = bytes
+    ptr_store_i64((diagnostic.causes.pointers.data as Int) + 16, original)
+    let bytes = diagnostic.causes.strings.byteLength; diagnostic.causes.strings.byteLength = 4106 as UInt64
+    expectError(diagnostic.snapshot(), "async.limit", 0 as UInt64); diagnostic.causes.strings.byteLength = bytes
     let snapshot = must(diagnostic.snapshot()); diagnostic.release()
     if snapshot.code() != "async.unavailable" or not snapshot.retryable or snapshot.message != "failure" {
         abort("snapshot lost owned metadata or retry policy")

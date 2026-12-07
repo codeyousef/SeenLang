@@ -16,16 +16,18 @@ extern "C" fun seen_sync_live_mutexes() r: UInt64
 extern "C" fun seen_sync_live_conditions() r: UInt64
 
 @send
-class AbandonedPoolProbe { var releases: UInt64 }
-impl ExecutorJob for AbandonedPoolProbe {
-    fun run(this: AbandonedPoolProbe, task: ExecutorTaskContext) r: Bool { return true }
-    fun release(this: AbandonedPoolProbe) r: Bool { unsafe {
+class AbandonedPoolProbe {
+    var releases: UInt64
+    fun run(task: ExecutorTaskContext) r: Bool { return true }
+    fun release() r: Bool {
         var previous = 0 as Int64
-        if seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous) != (0 as Int32) {
-            abort("abandoned pool task lost its destructor counter")
+        unsafe {
+            if seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous) != (0 as Int32) {
+                abort("abandoned pool task lost its destructor counter")
+            }
         }
         this.free(); return true
-    } }
+    }
 }
 fun activeJoinScope(pool: Link<TypedWorkerPool<AbandonedPoolProbe>>, ctx: AsyncOperationContext,
     releases: UInt64) r: Void {

@@ -55,26 +55,29 @@ class PoolProbe {
     var result: Int
     var releases: UInt64
     var started: UInt64
-}
-impl ExecutorJob for PoolProbe {
-    fun run(this: PoolProbe, task: ExecutorTaskContext) r: Bool { unsafe {
+
+    fun run(task: ExecutorTaskContext) r: Bool {
         if this.mode == 1 {
             var previous = 0 as Int64
-            if seen_sync_atomic_fetch_add(this.started, 1 as Int64,
-                4 as Int32, &previous) != (0 as Int32) { return false }
-            while not task.isCancelled() { __ThreadYield() }
+            unsafe {
+                if seen_sync_atomic_fetch_add(this.started, 1 as Int64,
+                    4 as Int32, &previous) != (0 as Int32) { return false }
+            }
+            while not task.isCancelled() { unsafe { __ThreadYield() } }
             return true
         }
         if this.mode == 2 { task.fail(4 as Int32); return true }
         this.result = this.number * 2
         return true
-    } }
-    fun release(this: PoolProbe) r: Bool { unsafe {
+    }
+    fun release() r: Bool {
         var previous = 0 as Int64
-        if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
-            4 as Int32, &previous) != (0 as Int32) { return false }
+        unsafe {
+            if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
+                4 as Int32, &previous) != (0 as Int32) { return false }
+        }
         this.free(); return true
-    } }
+    }
 }
 fun probe(mode: Int, number: Int, releases: UInt64, started: UInt64) r: PoolProbe {
     return PoolProbe{mode: mode, number: number, result: 0,

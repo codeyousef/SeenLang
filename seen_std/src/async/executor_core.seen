@@ -1327,11 +1327,16 @@ class ExecutorCore {
     fun admitLocked(job: dyn ExecutorJob, operation: AsyncOperationContext,
         join: Int, target: Int, binding: ExecutorCoreLease)
         r: Result<ExecutorAdmission, ExecutorRejectedAdmission> {
-        if this.closed or this.stopping or this.outstanding >= this.limits.tasks or
+        if this.closed {
+            let error = executorContextFailure(1 as Int32, "executor.spawn", 0 as UInt64, operation)
+            return Err<ExecutorAdmission, ExecutorRejectedAdmission>(ExecutorRejectedAdmission{
+                error: Some<AsyncError>(error), job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation)})
+        }
+        if this.stopping or this.outstanding >= this.limits.tasks or
             this.queued >= this.limits.queued or this.outstanding >= operation.limits.maxTasks or
             this.queued >= operation.limits.maxReady or this.nextId >= 9223372036854775807 {
             var failed = 2 as Int32
-            if this.closed or this.stopping { failed = 1 as Int32 }
+            if this.stopping { failed = 1 as Int32 }
             let error = executorContextFailure(failed, "executor.spawn", this.completed, operation)
             return Err<ExecutorAdmission, ExecutorRejectedAdmission>(ExecutorRejectedAdmission{
                 error: Some<AsyncError>(error), job: Some<dyn ExecutorJob>(job), operation: Some<AsyncOperationContext>(operation)})

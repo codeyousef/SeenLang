@@ -54,10 +54,8 @@ class ExecutorProbe {
     var number: Int
     var result: Int
     var releases: UInt64
-}
 
-impl ExecutorJob for ExecutorProbe {
-    fun run(this: ExecutorProbe, context: ExecutorTaskContext) r: Bool {
+    fun run(context: ExecutorTaskContext) r: Bool {
         if this.mode == 1 {
             let child = must(spawnExecutorTask<ExecutorProbe>(context,
                 ownProbe(ExecutorProbe{mode: 0, number: this.number, result: 0,
@@ -69,7 +67,7 @@ impl ExecutorJob for ExecutorProbe {
             return true
         }
         if this.mode == 2 or this.mode == 4 {
-            while not context.isCancelled() { __ThreadYield() }
+            while not context.isCancelled() { unsafe { __ThreadYield() } }
             return true
         }
         if this.mode == 3 { return false }
@@ -77,17 +75,19 @@ impl ExecutorJob for ExecutorProbe {
         return true
     }
 
-    fun release(this: ExecutorProbe) r: Bool { unsafe {
+    fun release() r: Bool {
         if this.releases != (0 as UInt64) {
             var previous = 0 as Int64
-            if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
-                4 as Int32, &previous) != (0 as Int32) {
-                abort("release counter failed")
+            unsafe {
+                if seen_sync_atomic_fetch_add(this.releases, 1 as Int64,
+                    4 as Int32, &previous) != (0 as Int32) {
+                    abort("release counter failed")
+                }
             }
         }
         this.free()
         return true
-    } }
+    }
 }
 
 fun ownProbe(value: ExecutorProbe) r: ExecutorOwnedJob<ExecutorProbe> {

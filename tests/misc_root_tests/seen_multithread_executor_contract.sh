@@ -64,10 +64,10 @@ for profile in fast release; do
     compile_case "$profile" capability-snapshots "$ROOT_DIR/compiler_seen/tests/capability_snapshots.seen"
     compile_case "$profile" generic-send "$ROOT_DIR/tests/fixtures/async/generic_send_registry.seen"
     compile_case "$profile" generic-call-ownership "$ROOT_DIR/tests/fixtures/async/generic_call_ownership.seen"
-    compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
     compile_case "$profile" pool-release "$ROOT_DIR/tests/fixtures/async/pool_release_pointer_abi.seen"
     compile_case "$profile" shared-sync "$ROOT_DIR/tests/fixtures/async/shared_sync_state.seen"
-    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
     compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
     compile_case "$profile" imported "$ROOT_DIR/tests/fixtures/async/cross_module.seen"
 done
@@ -80,15 +80,18 @@ coverage_sources=(async-002a async-002a-adverse async-002b async-002b-adverse as
 coverage_arguments=()
 for name in "${coverage_sources[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    if [ "$name" = async-002g ]; then
-        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
-    else
-        compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
-    fi
+    case "$name" in
+        async-002a|async-002b|async-002b-adverse|async-002c|async-002g)
+            SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+            ;;
+        *)
+            compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+            ;;
+    esac
     coverage_arguments+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 export LLVM_PROFILE_FILE="$TMP_DIR/move-witness.profraw"
-compile_case fast coverage-move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
+SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast coverage-move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
 coverage_arguments+=(--fixture "$TMP_DIR/coverage-move-witness-fast" "$TMP_DIR/move-witness.profraw")
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 seen_verify_source_coverage "$TMP_DIR/executor" "${coverage_arguments[@]}" \

@@ -74,10 +74,8 @@ class SyncProbe {
     var reduction: AsyncIntReduction
     var started: SharedAtomicInt
     var releases: SharedAtomicInt
-}
 
-impl ExecutorJob for SyncProbe {
-    fun run(this: SyncProbe, task: ExecutorTaskContext) r: Bool {
+    fun run(task: ExecutorTaskContext) r: Bool {
         if this.mode == 1 {
             return asyncBool(this.queue.put(this.index, task.operation()))
         }
@@ -105,14 +103,14 @@ impl ExecutorJob for SyncProbe {
         this.result = this.index
         return true
     }
-    fun release(this: SyncProbe) r: Bool {
+    fun release() r: Bool {
         must(this.releases.fetchAdd(1 as Int64, MemoryOrder.SeqCst))
-        this.queue.cleanup(); this.queue.free()
-        this.group.cleanup(); this.group.free()
-        this.phase.cleanup(); this.phase.free()
-        this.reduction.cleanup(); this.reduction.free()
-        must(this.started.close()); this.started.free()
-        must(this.releases.close()); this.releases.free()
+        this.queue.cleanup()
+        this.group.cleanup()
+        this.phase.cleanup()
+        this.reduction.cleanup()
+        must(this.started.close())
+        must(this.releases.close())
         this.free()
         return true
     }
@@ -131,10 +129,12 @@ class Fixture {
         let limits = ExecutorLimits{workers: 1, tasks: 16, queued: 16,
             helpDepth: 8, stackBytes: 1048576 as UInt64}
         let pool = must(MultithreadExecutor<SyncProbe>.create(limits)); limits.free()
-        return Fixture{pool: pool, queue: must(AsyncQueue<Int>.create(pool.core.unwrap(), 1)),
-            group: must(AsyncWaitGroup.create(pool.core.unwrap(), 2, 2)),
-            phase: must(AsyncBarrier.create(pool.core.unwrap(), 2)),
-            reduction: must(AsyncIntReduction.create(pool.core.unwrap(), 2)),
+        let queue = must(AsyncQueue<Int>.create(pool.core.unwrap(), 1))
+        let group = must(AsyncWaitGroup.create(pool.core.unwrap(), 2, 2))
+        let phase = must(AsyncBarrier.create(pool.core.unwrap(), 2))
+        let reduction = must(AsyncIntReduction.create(pool.core.unwrap(), 2))
+        return Fixture{pool: pool, queue: queue, group: group, phase: phase,
+            reduction: reduction,
             started: must(SharedAtomicInt.create(0 as Int64)),
             releases: must(SharedAtomicInt.create(0 as Int64))}
     }
@@ -147,16 +147,16 @@ class Fixture {
     fun release(context: AsyncOperationContext, expected: Int64) r: Void {
         must(this.queue.close())
         while must(this.queue.size()) > 0 { must(this.queue.take(context)) }
-        must(this.queue.release()); this.queue.free()
-        must(this.group.close()); must(this.group.release()); this.group.free()
-        must(this.phase.close()); must(this.phase.release()); this.phase.free()
-        must(this.reduction.close()); must(this.reduction.release()); this.reduction.free()
+        must(this.queue.release())
+        must(this.group.close()); must(this.group.release())
+        must(this.phase.close()); must(this.phase.release())
+        must(this.reduction.close()); must(this.reduction.release())
         if must(this.releases.load(MemoryOrder.SeqCst)) != expected {
             abort("async synchronization lost a task owner")
         }
-        must(this.started.close()); this.started.free()
-        must(this.releases.close()); this.releases.free()
-        must(this.pool.release()); this.pool.free()
+        must(this.started.close())
+        must(this.releases.close())
+        must(this.pool.release())
         this.free()
     }
 }
@@ -231,7 +231,7 @@ fun main() r: Int { unsafe {
     must(spawnSyncProbe(failed,partial.job(5, 0), ctx))
     let result = failed.barrier(ctx)
     if result.isOkay() { return 5 }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != "async.unavailable" or error.progress != (1 as UInt64) { return 6 }
     error.free(); must(failed.release()); failed.free()
     partial.release(ctx, 2 as Int64)
