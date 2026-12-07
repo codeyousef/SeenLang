@@ -644,6 +644,35 @@ fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
     return g_moduleFunctionBindingRegistry.names[index]
 }
 
+fun qualifyModuleFreeFunctionReturnTypeImpl(callee: String, retType: String,
+    structNames: Array<String>) r: String {
+    if g_moduleFunctionBindingsActive == 0 or retType == "" or
+        retType.contains("::") or retType.contains("<") or retType.endsWith("?") {
+        return retType
+    }
+    var fnIdx = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, callee)
+    if fnIdx < 0 and callee.contains("::") {
+        fnIdx = g_moduleFunctionBindingRegistry.findCanonical(callee)
+    }
+    if fnIdx < 0 or g_moduleFunctionBindingRegistry.kinds[fnIdx] != "Function" {
+        return retType
+    }
+    let fnModule = g_moduleFunctionBindingRegistry.modules[fnIdx]
+    if fnModule == "" or fnModule == g_moduleFunctionOwner { return retType }
+    let targetIdx = g_moduleFunctionBindingRegistry.lookupIndex(fnModule, retType)
+    if targetIdx < 0 { return retType }
+    let targetCanonical = g_moduleFunctionBindingRegistry.canonicalNames[targetIdx]
+    if targetCanonical == "" or targetCanonical == g_moduleFunctionOwner + "::" + retType {
+        return retType
+    }
+    var i = 0
+    while i < structNames.length() {
+        if structNames[i] == targetCanonical { return targetCanonical }
+        i = i + 1
+    }
+    return retType
+}
+
 // Static method `method` of the class `className` names in the current
 // module, by canonical identity (semantic registry), or -1. A local class
 // and an imported one may share a physical row name; the declaration, not

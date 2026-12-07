@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
 // Work item D (FEL-3118), design section 3.2.
@@ -402,6 +402,8 @@ fun dropFunctionValueType(typeName: String) r: Bool {
 // Raw nullable identity stays distinct from the declared Source Option class.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
+    let aliased = moduleMethodReceiverAliasImpl(trimmed)
+    if aliased != "" and aliased != trimmed { return dropCanonicalType(aliased) }
     if dropRawNullableLinkType(trimmed) { return trimmed }
     if dropFunctionValueType(trimmed) { return dropFunctionValueIdentity() }
     if trimmed.endsWith("?") {
@@ -3644,7 +3646,7 @@ fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
     output.append("inline.class.heap." + id + ":\n")
     emitDropInlinePlaceFields(output, regBox, rootSlot, path, pointer, typeName, 0)
     output.append("  call void @\"" + dropCanonicalType(typeName) +
-        ".__projected_storage\"(i64 " + value + ")\n")
+        ".__projected_storage.__drop\"(i64 " + value + ")\n")
     output.append("  br label %inline.class.done." + id + "\n")
     output.append("inline.class.done." + id + ":\n")
     emitDropZeroSlot(output, dropTypeKind(typeName), slotReg, typeName)
@@ -4583,7 +4585,7 @@ fun dropInsideUnsafe() r: Bool {
 fun dropFunctionHasUnsafeBody(decorators: Array<AnnotationNode>) r: Bool {
     var i = 0
     while i < decorators.length() {
-        if decorators[i].name == "unsafe_body" { return true }
+        if decorators[i].name == "unsafe_body" or decorators[i].name == "unsafe" { return true }
         i = i + 1
     }
     return false

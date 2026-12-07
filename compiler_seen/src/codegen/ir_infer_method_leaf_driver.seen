@@ -5,7 +5,7 @@ import typechecker.semantic_registry.{semanticFuturePayload, semanticNativeMapAl
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findStructWithGlobalStateImpl, inferMethodCallBoolSuffixWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findStructWithGlobalStateImpl, inferMethodCallBoolSuffixWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl}
 import codegen.ir_expr_infer_plan.{planGeneratedCallInferenceImpl, planResolvedCallInferenceImpl}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
@@ -16,7 +16,7 @@ import codegen.ir_type_tables.{inferMethodCallTypeTable, inferCallTypeTable}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState}
 import codegen.ir_string_collect.{getBaseTypeNameImpl}
-import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleStaticMethodSymbolImpl, moduleStaticMethodReturnTypeImpl, moduleStaticMethodWrapperResultImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, qualifyModuleFreeFunctionReturnTypeImpl, moduleStaticMethodSymbolImpl, moduleStaticMethodReturnTypeImpl, moduleStaticMethodWrapperResultImpl, g_moduleFunctionOwner}
 
 fun tryInferExplicitThisMethodCallType(expr: ParserExpressionNode) r: String {
     var implicitMethodRetType: String = ""
@@ -244,9 +244,11 @@ fun tryInferGeneratedCallType(expr: ParserExpressionNode) r: String {
 
 fun tryInferResolvedCallExprType(expr: ParserExpressionNode) r: String {
     let resolvedPlan = planResolvedCallInferenceImpl(getGlobalCurrentClassNameImpl())
-    let functionSymbol = resolveModuleFreeFunctionSymbolImpl(
-        stripGenericCalleeNameImpl(expr.callee))
-    let userRetType = getFunctionReturnTypeWithGlobalStateImpl(functionSymbol)
+    let strippedCallee = stripGenericCalleeNameImpl(expr.callee)
+    let functionSymbol = resolveModuleFreeFunctionSymbolImpl(strippedCallee)
+    let userRetType = qualifyModuleFreeFunctionReturnTypeImpl(strippedCallee,
+        getFunctionReturnTypeWithGlobalStateImpl(functionSymbol),
+        getGlobalStructNamesImpl())
     var asyncFlag = 0
     if isAsyncFunctionWithFeatureStateImpl(functionSymbol) {
         asyncFlag = 1
