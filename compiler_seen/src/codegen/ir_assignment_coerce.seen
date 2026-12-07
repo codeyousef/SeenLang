@@ -6,7 +6,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl, normalizeDeclaredTypePartsImpl, isTopLevelNullableTypeImpl}
-import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl, emitSourceOptionAdoptNativeHeaderImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
@@ -245,6 +245,13 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     targetSeenType: String, sourceSeenType: String, valueReg: String, valueKind: String,
     structNames: Array<String>) r: String {
 
+    if isTopLevelNullableTypeImpl(targetSeenType) and isLinkTypeName(targetSeenType) {
+        if dropSourceOptionIdentity(sourceSeenType) != "" and
+            not optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
+            return emitSourceOptionAdoptNativeHeaderImpl(output, regBox, valueReg)
+        }
+        return valueReg
+    }
     let innerType = optionStoreInnerTypeCoreImpl(targetSeenType)
     if innerType == "" {
         return valueReg
@@ -280,6 +287,10 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     // literal; reads also treat a zero handle as null.
     if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
         return emitNoneConstructorImpl(output, regBox)
+    }
+    if dropSourceOptionIdentity(sourceSeenType) != "" and
+        dropSourceOptionIdentity(innerType) == "" {
+        return emitSourceOptionAdoptNativeHeaderImpl(output, regBox, valueReg)
     }
     if optionStoreSourceAlreadyWrappedCoreImpl(targetSeenType, sourceSeenType) {
         return valueReg

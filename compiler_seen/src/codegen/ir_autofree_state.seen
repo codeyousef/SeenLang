@@ -1612,6 +1612,10 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
             // A fresh array: a copy, or the drained elements and buffer.
             return true
         }
+        if collectionBase == "Vec" and
+            (methodName == "toArray" or methodName == "drain") {
+            return dropGenericBase(inferLoweredExpressionType(ctx, expr)) == "Array"
+        }
         // One list for checker and codegen (ownership_rules.seen); the
         // result must also have the shape the runtime returns, so a wrong
         // inferred type can never drive glue of the wrong type.
@@ -4160,10 +4164,16 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
         receiverType == "Bool" or receiverType == "Char" {
         return methodName == "toString"
     }
-    if receiverType == "Array<String>" {
+    if receiverType == "Array<String>" or receiverType == "Vec<String>" {
         // Removing an element hands its count to the caller.
         return methodName == "pop" or methodName == "remove" or
             methodName == "removeAt"
+    }
+    let mapBase = dropGenericBase(receiverType)
+    if (mapBase == "BTreeMap" or mapBase == "HashMap" or mapBase == "Map" or
+        mapBase == "StringHashMap") and
+        (methodName == "removeUnchecked" or methodName == "removeOrDefault") {
+        return true
     }
     if receiverType == "StringBuilder" {
         // toString() is a new string. view() is the contiguous builder's

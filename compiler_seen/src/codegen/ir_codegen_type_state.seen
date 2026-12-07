@@ -46,7 +46,12 @@ fun isReprCDataTypeState(seenType: String) r: Bool {
         return false
     }
     let baseType = getBaseTypeNameImpl(seenType)
-    return typeNameListContainsImpl(reprCClassNames, baseType)
+    if typeNameListContainsImpl(reprCClassNames, baseType) { return true }
+    let canonical = dropCanonicalType(seenType)
+    if canonical != "" and canonical != seenType and not isTopLevelNullableTypeImpl(canonical) {
+        return typeNameListContainsImpl(reprCClassNames, getBaseTypeNameImpl(canonical))
+    }
+    return false
 }
 
 fun isClassTypeState(seenType: String) r: Bool {
@@ -80,6 +85,12 @@ fun closedInlineDataNamesState() r: String {
 }
 
 fun getDataTypeSizeState(seenType: String) r: Int {
+    let canonical = dropCanonicalType(seenType)
+    if canonical != "" and canonical != seenType {
+        let aliasedSize = getDataTypeSizeReg(canonical, getGlobalStructNamesImpl(),
+            getGlobalStructSizesImpl())
+        if aliasedSize > 0 { return aliasedSize }
+    }
     return getDataTypeSizeReg(seenType, getGlobalStructNamesImpl(),
         getGlobalStructSizesImpl())
 }
