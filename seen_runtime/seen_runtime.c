@@ -645,8 +645,11 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
     if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
 }
 
+extern uint64_t seen_unit_singleton;
+
 __attribute__((hot))
 void seen_pool_free(void *ptr, int64_t size) {
+    if (__builtin_expect(ptr == (void*)&seen_unit_singleton, 0)) return;
     /* A region-owned slot is released with its region, never individually. */
     if (__builtin_expect(seen_route_all_tls != NULL, 0) && ptr &&
         seen_route_owner_slow(ptr)) return;
@@ -8805,7 +8808,31 @@ static int64_t seen_result_ok_i64(int64_t value) {
     return (int64_t)result;
 }
 
-static uint64_t seen_unit_singleton = 0;
+uint64_t seen_unit_singleton = 0;
+
+void Array_reverse(SeenArray* arr) {
+    if (!arr || !arr->data || arr->len <= 1 || arr->element_size <= 0) return;
+    uint8_t* bytes = (uint8_t*)arr->data;
+    size_t elem = (size_t)arr->element_size;
+    uint8_t stack_tmp[64];
+    int64_t left = 0;
+    int64_t right = arr->len - 1;
+    while (left < right) {
+        uint8_t* a = bytes + (size_t)left * elem;
+        uint8_t* b = bytes + (size_t)right * elem;
+        size_t off = 0;
+        while (off < elem) {
+            size_t chunk = elem - off;
+            if (chunk > sizeof(stack_tmp)) chunk = sizeof(stack_tmp);
+            memcpy(stack_tmp, a + off, chunk);
+            memcpy(a + off, b + off, chunk);
+            memcpy(b + off, stack_tmp, chunk);
+            off += chunk;
+        }
+        left++;
+        right--;
+    }
+}
 
 static int64_t seen_result_ok_unit(void) {
     return seen_result_ok_i64((int64_t)&seen_unit_singleton);
