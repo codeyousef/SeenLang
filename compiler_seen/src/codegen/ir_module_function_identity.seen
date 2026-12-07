@@ -1092,36 +1092,38 @@ fun moduleOpenNullableArrayElementImpl(spelling: String, className: String) r: S
 // reinterpret a builtin target (or vice versa).
 fun moduleNativeArrayDescriptorAtImpl(spelling: String, moduleName: String,
     depth: Int) r: Bool {
-    if depth >= 32 or g_moduleFunctionBindingsActive == 0 { return false }
+    if depth >= 32 { return false }
     let reference = parseTypeRef(spelling, 0, 0, "")
     defer { reference.free() }
     if not reference.valid or reference.kind != "named" or reference.nullable {
         return false
     }
-    var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
-    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
-    if index == -2 { return false }
-    if index >= 0 {
-        let kind = g_moduleFunctionBindingRegistry.kinds[index]
-        if kind != "Alias" and kind != "TypeAlias" { return false }
-        let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
-        let names = Array<String>()
-        defer { names.free() }
-        var i = 0
-        while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
-            if g_moduleFunctionBindingRegistry.genericOwners[i] == canonical {
-                names.push(g_moduleFunctionBindingRegistry.genericNames[i])
+    if g_moduleFunctionBindingsActive != 0 {
+        var index = g_moduleFunctionBindingRegistry.findCanonical(reference.base)
+        if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base) }
+        if index == -2 { return false }
+        if index >= 0 {
+            let kind = g_moduleFunctionBindingRegistry.kinds[index]
+            if kind != "Alias" and kind != "TypeAlias" { return false }
+            let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+            let names = Array<String>()
+            defer { names.free() }
+            var i = 0
+            while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+                if g_moduleFunctionBindingRegistry.genericOwners[i] == canonical {
+                    names.push(g_moduleFunctionBindingRegistry.genericNames[i])
+                }
+                i = i + 1
             }
-            i = i + 1
+            if names.length() != reference.arguments.length() { return false }
+            let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
+            defer { target.free() }
+            if not target.valid { return false }
+            let substituted = typeRefSubstitute(target, names, reference.arguments)
+            defer { substituted.free() }
+            return moduleNativeArrayDescriptorAtImpl(substituted.canonicalIdentity(),
+                moduleFunctionBindingRegistryImpl().modules[index], depth + 1)
         }
-        if names.length() != reference.arguments.length() { return false }
-        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
-        defer { target.free() }
-        if not target.valid { return false }
-        let substituted = typeRefSubstitute(target, names, reference.arguments)
-        defer { substituted.free() }
-        return moduleNativeArrayDescriptorAtImpl(substituted.canonicalIdentity(),
-            moduleFunctionBindingRegistryImpl().modules[index], depth + 1)
     }
     // Exact declaration/ambiguity checks above excluded every nominal or
     // imported shadow. Descriptor identity needs the builtin's actual arity,
@@ -1329,7 +1331,11 @@ fun moduleFunctionValueSignatureImpl(name: String) r: String {
         result.free(); return ""
     }
     if not registry.hasDecorator(canonical, "async") {
-        result.ownership = conventionForResult(canonical, result.ownership)
+        var resultWritten = result.ownership
+        if resultWritten == "" {
+            resultWritten = registry.decoratorFirstArgument(canonical, "return_convention")
+        }
+        result.ownership = conventionForResult(canonical, resultWritten)
     }
     let complete = signature + ") -> " + result.canonicalIdentity()
     result.free()
