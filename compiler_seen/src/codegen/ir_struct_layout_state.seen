@@ -1,4 +1,6 @@
-import codegen.ir_module_function_identity.{registerModulePhysicalClassImpl, recordModulePhysicalClassIdentityImpl, moduleClassUsesInheritanceDescriptorImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, registerModulePhysicalClassImpl, recordModulePhysicalClassIdentityImpl, moduleClassUsesInheritanceDescriptorImpl}
+import typechecker.semantic_registry.{semanticCanonicalDeclaration}
+import codegen.ir_type_info.{findStructIdx}
 // ir_struct_layout_state.seen - struct layout registry state updates.
 
 import parser.real_parser.{ClassNode}
@@ -78,8 +80,39 @@ fun registerStructLayoutPartsState(classNode: ClassNode,
     traceGen("registerStructLayout: " + classNode.name +
         " fieldNamesLen(before)=" +
         getGlobalStructFieldNamesImpl().length().toString())
-    applyStructLayoutRegistrationWithGlobalStateImpl(structIdx, classNode.name,
-        layout, fieldNames, fieldTypes, totalSize, methodNamesBox[0],
-        methodRetTypesBox[0])
+    var effectiveCanonical = canonical
+    if effectiveCanonical == "" and g_moduleFunctionOwner != "" and
+        not classNode.name.contains("::") {
+        effectiveCanonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
+            classNode.name)
+    }
+    var preserveCurrentBare = false
+    if effectiveCanonical != "" and g_moduleFunctionOwner != "" and
+        not classNode.name.contains("::") {
+        let currentCanonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
+            classNode.name)
+        if effectiveCanonical != currentCanonical and
+            findStructIdx(getGlobalStructNamesImpl(), currentCanonical) >= 0 {
+            preserveCurrentBare = true
+        }
+    }
+    if not preserveCurrentBare {
+        applyStructLayoutRegistrationWithGlobalStateImpl(structIdx, classNode.name,
+            layout, fieldNames, fieldTypes, totalSize, methodNamesBox[0],
+            methodRetTypesBox[0])
+    }
+    if effectiveCanonical != "" and effectiveCanonical != classNode.name and
+        effectiveCanonical.contains("::") {
+        let canonicalIdx = ensureStructEntryWithGlobalStateImpl(effectiveCanonical)
+        var canonicalMethods = methodNamesBox[0]
+        var canonicalRetTypes = methodRetTypesBox[0]
+        if not collectMethods and canonicalMethods == "" {
+            canonicalMethods = getGlobalStructMethodNamesImpl()[canonicalIdx]
+            canonicalRetTypes = getGlobalStructMethodRetTypesImpl()[canonicalIdx]
+        }
+        applyStructLayoutRegistrationWithGlobalStateImpl(canonicalIdx,
+            effectiveCanonical, layout, fieldNames, fieldTypes, totalSize,
+            canonicalMethods, canonicalRetTypes)
+    }
     g_structLayoutGeneration = g_structLayoutGeneration + 1
 }
