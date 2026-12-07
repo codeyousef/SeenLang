@@ -1994,7 +1994,7 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     // ownership, exactly as dropMoveOutOfExprCtxDepthState moves through it.
     // A cast that reads an address never owns.
     if kind == "Cast" and expr.operands.length() > 0 {
-        if ownershipCastReadsAddress(expr) { return 0 }
+        if ownershipCastReadsAddress(expr) or dropCastIsHandleViewState(ctx, expr) { return 0 }
         return dropInitializerShapeState(ctx, expr.operands[0], varNames, varTypes)
     }
     if kind == "WhenExpression" or kind == "IfExpression" {
@@ -2005,6 +2005,8 @@ fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     if kind == "TryPropagate" and expr.operands.length() > 0 {
         let sourceType = inferLoweredExpressionType(ctx, expr.operands[0])
         if sourceType.startsWith("Result<") or
+            sourceType.contains("::Result<") or
+            sourceType.endsWith("::Result") or
             genericAggregateTypedResultNameImpl(sourceType,
                 g_moduleFunctionOwner) != "" {
             // Both Result representations transfer the success payload.
@@ -2559,6 +2561,13 @@ fun dropDeclareInlineOwnerPlacesState(output: StringBuilder,
     rootSlot: String, typeName: String, path: String, activeIndex: Int,
     initialized: Bool, atFunctionEntry: Bool, depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline receiver nesting limit") }
+    if dropScopedClassOwnerType(typeName) {
+        let definitions = dropProjectionStorageDefinitionsFor(typeName)
+        if definitions != "" {
+            appendFeatureGeneratedDefinitionImpl(definitions)
+            dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+        }
+    }
     let reserved = findInlinePlaceFlagSlotImpl(getPreAllocatedVarsWithGlobalStateImpl(),
         getPreAllocatedRegsWithGlobalStateImpl(), rootSlot, path)
     if reserved != "" {
@@ -3733,13 +3742,15 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
         dropHasCanonicalUserDestructorState(receiverType)
     if expr.callee == "drop" and not canonicalDrop { return 0 }
     let receiverName = dropExprVariableName(receiverExpr)
-    if dropKindOfTypeState(receiverType) == 0 {
+    if dropKindOfTypeState(receiverType) == 0 and receiverType != "String" {
         if receiverName == "" { return 0 }
         let openIdx = findActiveVariableIndexWithGlobalStateImpl(varNames,
             receiverName)
         if openIdx < 0 { return 0 }
         let openEntry = dropFindOwner(receiverName, openIdx)
-        if openEntry < 0 or dropKindOfTypeState(dropOwnerType(openEntry)) == 0 {
+        if openEntry < 0 or
+            (dropKindOfTypeState(dropOwnerType(openEntry)) == 0 and
+                dropOwnerType(openEntry) != "String") {
             return 0
         }
     }
