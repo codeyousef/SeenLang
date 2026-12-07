@@ -219,6 +219,7 @@ compile_lifecycle_and_run() {
     local run_status=0
 
     timeout --foreground --kill-after=10s 900s \
+        env SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$fixture" \
             "$binary" --no-cache "$@" >"$compile_log" 2>&1 || compile_status=$?
     if [ "$compile_status" -ne 0 ]; then
