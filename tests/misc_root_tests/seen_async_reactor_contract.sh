@@ -46,9 +46,9 @@ compile_case() {
 
 for profile in fast release; do
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lease-close "$ROOT_DIR/seen_std/tests/async/io-lease-close.seen"
-    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002d.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002d.seen"
     for name in adverse deadlines sockets; do
-        compile_case "$profile" "$name" "$ROOT_DIR/seen_std/tests/async/async-002d-$name.seen"
+        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" "$name" "$ROOT_DIR/seen_std/tests/async/async-002d-$name.seen"
     done
 done
 
@@ -58,7 +58,7 @@ for name in lifecycle adverse deadlines sockets io; do
     if [ "$name" = lifecycle ]; then source="$ROOT_DIR/seen_std/tests/async/async-002d.seen"; fi
     if [ "$name" = io ]; then source="$ROOT_DIR/seen_std/tests/async/io_completion_stress_fixture.seen"; fi
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    compile_case fast "coverage-$name" "$source" "$TMP_DIR/completion.bin"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$source" "$TMP_DIR/completion.bin"
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 seen_verify_source_coverage "$TMP_DIR/reactor" \
