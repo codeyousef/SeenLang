@@ -132,6 +132,6 @@ for profile in fast release; do
         echo "FAIL: installed readText $profile emitted ptr_length" >&2
         exit 1
     fi
-    rg --no-ignore -q 'call i64 @seen_length\(%SeenString ' "$ir_dir"
+    rg --no-ignore -q 'call i64 @(__seen_w64n\.)?seen_length\(%SeenString |= extractvalue %SeenString .*, 0 ; length inline' "$ir_dir"
 done
 echo 'PASS: copied installed compiler frontend, cold/warm fast/ThinLTO, portable CPU and typed readText'
