@@ -150,7 +150,6 @@ fun main() r: Int { unsafe {
     let noFile = emptyHandle()
     if not errorIs(completion.submit(noFile, aligned, 4096 as UInt64, 0 as Int64,
         false, ctx), "async.invalid") { return 21 }
-    noFile.free(); aligned.close(); aligned.free()
     must(completion.close()); must(completion.close()); must(completion.release())
     println("PASS: ASYNC-002D_partial")
 
@@ -202,10 +201,21 @@ fun main() r: Int { unsafe {
 } }
 
 
-import async.event_loop.{AsyncIoRegistration, IoRegistrationFailure}
+import async.event_loop.{AsyncIoRegistration, IoRegistrationFailure, OwnedAsyncIoJob}
+import core.result.{Ok, Err}
+import core.option.{Some}
 fun registerIoProbe(loop: AsyncEventLoop<IoProbe>, task: IoProbe, descriptor: OwnedHandle,
     interest: Interest, deadline: Int64, context: AsyncOperationContext) r: Result<AsyncIoRegistration, IoRegistrationFailure<IoProbe>> {
-    return loop.register(task, task, descriptor, interest, deadline, context)
+    let registered = loop.registerOwned(OwnedAsyncIoJob<IoProbe>.own(task), descriptor, interest, deadline, context)
+    if registered.isErr() {
+        let rejected = registered.intoErr()
+        let error = rejected.takeError(); let owner = rejected.takeTask()
+        let returnedDescriptor = rejected.takeDescriptor()
+        rejected.releaseEmpty()
+        return Err<AsyncIoRegistration, IoRegistrationFailure<IoProbe>>(IoRegistrationFailure<IoProbe>{
+            error: Some<AsyncError>(error), task: Some<IoProbe>(owner.take()), descriptor: Some<OwnedHandle>(returnedDescriptor)})
+    }
+    return Ok<AsyncIoRegistration, IoRegistrationFailure<IoProbe>>(registered.intoOk())
 }
 
 fun rejectedIo(result: Result<AsyncIoRegistration, IoRegistrationFailure<IoProbe>>, code: String)

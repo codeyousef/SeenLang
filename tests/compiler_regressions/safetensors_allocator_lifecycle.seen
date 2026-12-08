@@ -8,8 +8,7 @@ extern "C" fun seen_string_release_owned(own value: String) r: Void
 fun closeValid(path: String, policy: SafeTensorPolicy) r: Bool {
     let opened = SafeTensorFile.open(path, policy)
     if opened.isErr() {
-        opened.unwrapErr().free()
-        opened.releaseContainer()
+        opened.intoErr().free()
         return false
     }
     let file = opened.intoOk()
@@ -25,8 +24,7 @@ fun closeValid(path: String, policy: SafeTensorPolicy) r: Bool {
 
     let closed = file.close()
     if closed.isErr() {
-        closed.unwrapErr().free()
-        closed.releaseContainer()
+        closed.intoErr().free()
         return false
     }
     closed.releaseContainer()
@@ -42,14 +40,12 @@ fun rejectMalformed(path: String, policy: SafeTensorPolicy) r: Bool {
     if opened.isOkay() {
         let file = opened.intoOk()
         let closed = file.close()
-        if closed.isErr() { closed.unwrapErr().free() }
-        closed.releaseContainer()
+        if closed.isErr() { closed.intoErr().free() } else { closed.releaseContainer() }
         return false
     }
-    let error = opened.unwrapErr()
+    let error = opened.intoErr()
     let rejected = error.code == "safetensors.unknown_field"
     error.free()
-    opened.releaseContainer()
     return rejected
 }
 

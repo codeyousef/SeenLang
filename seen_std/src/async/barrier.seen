@@ -190,8 +190,8 @@ class AsyncBarrier {
 }
 
 @unsafe
-fun asyncBarrierDispose(address: Int) r: Void { unsafe {
-    let state = address as AsyncBarrierState
+fun asyncBarrierDispose(address: Int) r: Void {
+    let state = unsafe { address as AsyncBarrierState }
     let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
     if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("barrier final cleanup lost its core") }
     state.closeLocked()
@@ -199,6 +199,5 @@ fun asyncBarrierDispose(address: Int) r: Void { unsafe {
     core.notifyState(); core.endState()
     asyncSyncDetach(core); core.release()
     state.core.free()
-    asyncSyncFinishCleanup(address)
-    state.free()
-} }
+    unsafe { asyncSyncFinishCleanup(address); state.free() }
+}

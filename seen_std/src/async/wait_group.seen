@@ -189,8 +189,8 @@ class AsyncWaitGroup {
 }
 
 @unsafe
-fun asyncWaitGroupDispose(address: Int) r: Void { unsafe {
-    let state = address as AsyncWaitGroupState
+fun asyncWaitGroupDispose(address: Int) r: Void {
+    let state = unsafe { address as AsyncWaitGroupState }
     let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
     if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("wait_group final cleanup lost its core") }
     state.closeLocked()
@@ -198,6 +198,5 @@ fun asyncWaitGroupDispose(address: Int) r: Void { unsafe {
     core.notifyState(); core.endState()
     asyncSyncDetach(core); core.release()
     state.core.free()
-    asyncSyncFinishCleanup(address)
-    state.free()
-} }
+    unsafe { asyncSyncFinishCleanup(address); state.free() }
+}

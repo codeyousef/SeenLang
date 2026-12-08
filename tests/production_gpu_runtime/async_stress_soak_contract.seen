@@ -7,7 +7,7 @@ import async_soak_fixture_support.{SoakGpu, soakDeadline}
 import async.structured.{AsyncOperationContext}
 import async.executor_core.{ExecutorLimits, executorReleaseContext}
 import async.multithread.{MultithreadExecutor, ExecutorJoinHandle}
-import async.event_loop.{AsyncEventLoop, ReadyIoJob}
+import async.event_loop.{AsyncEventLoop, ReadyIoJob, OwnedAsyncIoJob}
 import async.completion_io.{AsyncFileCompletionQueue, completionFileHandle}
 import async.io_lease.{AsyncIoLease}
 import memory.aligned_buffer.{OwnedBuffer}
@@ -44,7 +44,7 @@ fun soakSeconds(text: String) r: Int {
 fun resetCounter(value: UInt64) r: Void { unsafe {
     if seen_sync_atomic_store(value, 0 as Int64, 4 as Int32) != (0 as Int32) { abort("soak counter reset failed") }
 } }
-fun cpuRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>,
+fun cpuRound(ref pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>,
     executions: UInt64, releases: UInt64, started: UInt64, ctx: AsyncOperationContext) r: Void { unsafe {
     let before = atomicValue(executions); let releaseBefore = atomicValue(releases)
     runBatch(pool, unique, executions, releases, started, ctx)
@@ -95,7 +95,7 @@ class SoakFile {
         must(file.close()); file.directIo.free(); file.free(); path.raw.free(); path.free()
         let queue = must(AsyncFileCompletionQueue.create(2, 4096 as UInt64))
         let buffer = must(OwnedBuffer<UInt8>.allocate(4096 as UInt64, 1 as UInt64, 4096 as UInt64))
-        var i = 0; while i < 4096 { buffer.data[i] = 42 as UInt8; i = i + 1 }
+        unsafe { var i = 0; while i < 4096 { buffer.data[i] = 42 as UInt8; i = i + 1 } }
         let first = must(queue.submit(descriptor, buffer, 4096 as UInt64, 0 as Int64, true, ctx))
         let one = reap(queue)
         if must(one.outcome()) != (4096 as UInt64) or queue.matches(first) { abort("direct initial first page failed") }; first.free()
@@ -105,12 +105,13 @@ class SoakFile {
         let owner = SoakFile{queue: queue, descriptor: two.descriptor, buffer: two.buffer}; two.free()
         if size(name) != 8192 { abort("direct file is not fixed 8KiB") }; return owner
     }
-    fun cycle(borrow reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext,
+    fun cycle(ref reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext,
         executed: UInt64, released: UInt64) r: Void {
         let written = must(this.queue.submit(this.descriptor, this.buffer, 4096 as UInt64, 0 as Int64, true, ctx))
         let lease = must(this.queue.notificationLease())
+        let leaseNative = lease.native as Int64
         let job = probe(executed, released, Some<AsyncIoLease>(lease))
-        let notification = must(reactor.register(job, job, handle(lease.native as Int64, false), Interest.Readable, -1 as Int64, ctx))
+        let notification = must(reactor.registerOwned(OwnedAsyncIoJob<IoStressProbe>.own(job), handle(leaseNative, false), Interest.Readable, -1 as Int64, ctx))
         awaitDispatch(reactor, ctx); notification.free()
         let complete = reap(this.queue)
         if must(complete.outcome()) != (4096 as UInt64) or this.queue.matches(written) { abort("direct completion/progress differs") }; written.free()
@@ -172,9 +173,9 @@ class SoakEvidence {
     fun release() r: Void { unsafe { seen_string_release_owned(this.uuid); this.samples.free(); this.free() } }
 }
 
-fun mixedRound(borrow pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>, executions: UInt64,
-    releases: UInt64, started: UInt64, borrow reactor: AsyncEventLoop<IoStressProbe>,
-    executedIo: UInt64, releasedIo: UInt64, borrow file: SoakFile, borrow gpu: SoakGpu, ctx: AsyncOperationContext) r: Int64 { unsafe {
+fun mixedRound(ref pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>, executions: UInt64,
+    releases: UInt64, started: UInt64, ref reactor: AsyncEventLoop<IoStressProbe>,
+    executedIo: UInt64, releasedIo: UInt64, ref file: SoakFile, ref gpu: SoakGpu, ctx: AsyncOperationContext) r: Int64 { unsafe {
     let before = seen_time_monotonic_nanos()
     // A successful whole round is bounded to ten seconds, keeping heartbeat
     // delivery within one minute plus one bounded round.
@@ -220,7 +221,7 @@ fun main() r: Int { unsafe {
         memory: memory, threads: threads, mutexes: mutexes, conditions: conditions, atomics: atomics, readiness: readiness, retained: 0 as Int64}
     evidence.retained = seen_memory_used_bytes() - beforeEvidence
     i = 0; while i < 5 { mixedRound(pool, unique, executions, releases, started, reactor, executedIo, releasedIo, file, gpu, ctx); i = i + 1 }
-    i = 0; while i < 30 { samples[i] = mixedRound(pool, unique, executions, releases, started, reactor, executedIo, releasedIo, file, gpu, ctx); i = i + 1 }
+    i = 0; while i < 30 { evidence.samples[i] = mixedRound(pool, unique, executions, releases, started, reactor, executedIo, releasedIo, file, gpu, ctx); i = i + 1 }
     let hotMemory = seen_memory_used_bytes(); let hotReserved = seen_memory_reserved_bytes()
     let hotThreads = seen_executor_live_threads(); let hotMutexes = seen_sync_live_mutexes(); let hotConditions = seen_sync_live_conditions()
     let hotAtomics = seen_sync_live_atomics(); let hotReadiness = seen_async_readiness_live_handles()
