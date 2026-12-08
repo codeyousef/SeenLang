@@ -53,7 +53,14 @@ for profile in fast release; do
     compile_case "$profile" arguments "$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"
     compile_case "$profile" dns-fuzz "$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"
     for source in dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup process_scope_cleanup; do
-        compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
+        # These fixtures check leaks and scope-exit destructors, which rely on
+        # automatic drop, so they run migrated (drops on).
+        if [ "$source" = processes_adverse ] || [ "$source" = spawner_scope_cleanup ] ||
+            [ "$source" = process_scope_cleanup ]; then
+            SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
+        else
+            compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
+        fi
     done
 done
 
@@ -64,7 +71,8 @@ for name in lifecycle arguments dns-fuzz dns_wire_adverse dns_policy_adverse str
     if [ "$name" = arguments ]; then source="$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"; fi
     if [ "$name" = dns-fuzz ]; then source="$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"; fi
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    if [ "$name" = lifecycle ]; then
+    if [ "$name" = lifecycle ] || [ "$name" = processes_adverse ] ||
+        [ "$name" = spawner_scope_cleanup ] || [ "$name" = process_scope_cleanup ]; then
         SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$source"
     else
         compile_case fast "coverage-$name" "$source"

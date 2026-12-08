@@ -1183,6 +1183,21 @@ fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
         if not reference.valid or reference.kind != "named" { return "" }
         return reference.base + "." + method
     }
+    // A field type of an imported class (`file.metadata` of SafeTensorFile)
+    // names a declaration of its own module that the caller need not import;
+    // its unique physical identity names that declaration.
+    if g_moduleFunctionBindingsActive != 0 and receiverType != "" and
+        not receiverType.contains("<") and not receiverType.endsWith("?") {
+        let physicalOwner = modulePhysicalClassCanonicalImpl(receiverType)
+        if physicalOwner != "" {
+            let methodIndex = g_moduleFunctionBindingRegistry.findCanonical(
+                physicalOwner + "." + method)
+            if methodIndex >= 0 and
+                g_moduleFunctionBindingRegistry.kinds[methodIndex] == "Method" {
+                return physicalOwner + "." + method
+            }
+        }
+    }
     // An open generic receiver spelled without its arguments (`Bucket` inside
     // Bucket<T>) is no closed type, but its methods still belong to exactly
     // that declaration: a method identity carries no type arguments.

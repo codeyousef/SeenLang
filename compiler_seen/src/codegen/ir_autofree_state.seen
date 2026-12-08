@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl}
@@ -9,7 +9,7 @@ import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns,
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
-import typechecker.ownership_rules.{ownershipCastReadsAddress}
+import typechecker.ownership_rules.{ownershipCastReadsAddress, conventionForResult}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
@@ -1664,11 +1664,36 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         receiverBase == "StringHashMap" or receiverBase == "LinkedList" {
         return false
     }
-    if findStructReg(receiverBase, getGlobalStructNamesImpl()) < 0 {
+    let structIndex = findStructReg(receiverBase, getGlobalStructNamesImpl())
+    if structIndex < 0 {
         return false
     }
     // A method returning a borrow of its receiver never yields an owner.
-    return not dropCalleeReturnsBorrowState(receiverBase + "_" + methodName)
+    if dropCalleeReturnsBorrowState(receiverBase + "_" + methodName) { return false }
+    // A generic instance hosted in another module may spell the receiver
+    // module-qualified, while the mark is keyed by the physical class name.
+    let physicalBase = getGlobalStructNamesImpl()[structIndex]
+    if physicalBase != receiverBase and
+        dropCalleeReturnsBorrowState(physicalBase + "_" + methodName) { return false }
+    // The mark is recorded by the declaring module's declaration pass; ask
+    // the method's own result convention when that pass has not run here.
+    return not dropMethodIdentityReturnsBorrowState(
+        moduleReceiverMethodIdentityImpl(receiverType, methodName))
+}
+
+// True when a resolved method identity's result is a borrow: written
+// `r: borrow T` / `r: ref T`, or inferred (conventionForResult).
+fun dropMethodIdentityReturnsBorrowState(identity: String) r: Bool {
+    if identity == "" or g_moduleFunctionBindingsActive == 0 { return false }
+    let index = g_moduleFunctionBindingRegistry.findCanonical(identity)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Method" { return false }
+    // As the "rh!" mark: a borrowed nullable payload still hands out an
+    // owned header.
+    if functionResultHasBorrowedNullablePayload(identity) { return false }
+    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(index)
+    if spelling.startsWith("borrow:") or spelling.startsWith("ref:") { return true }
+    let convention = conventionForResult(identity, "")
+    return convention == "borrow" or convention == "ref"
 }
 
 // Design table 3.9, decided from the initialiser alone:

@@ -1066,11 +1066,19 @@ class SemanticDeclarationRegistry {
         // its template's module; a concrete body in another module calls it
         // by that name, which no import can bind.
         if name.startsWith("__seen_module_") {
+            // A hosted function and a hosted class may share the encoded
+            // name: prefer the function, else keep the class row (a hosted
+            // Option<T> class must still resolve as a Source Option).
             var hosted = 0
+            var hostedAny = -1
             while hosted < this.names.length() {
-                if this.names[hosted] == name and this.kinds[hosted] == "Function" { return hosted }
+                if this.names[hosted] == name {
+                    if this.kinds[hosted] == "Function" { return hosted }
+                    if hostedAny < 0 { hostedAny = hosted }
+                }
                 hosted = hosted + 1
             }
+            if hostedAny >= 0 { return hostedAny }
         }
         let whole = semanticWholeModuleImportIndex(moduleName, name,
             this.wholeModuleImportRows, this.importOwners, this.importTargetModules,

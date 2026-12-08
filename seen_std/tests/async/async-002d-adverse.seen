@@ -1,10 +1,12 @@
 import stress_fixture_support.{must, context, errorHasProgress, counter, closeCounter, addOne, atomicValue}
 import async.structured.{AsyncError, AsyncOperationContext, seen_time_monotonic_nanos}
-import async.executor_core.{ExecutorLimits, ExecutorTaskContext, executorReleaseContext}
+import async.executor_core.{ExecutorLimits, ExecutorTaskContext, ExecutorCoreLease, executorReleaseContext}
 import async.multithread.{MultithreadExecutor}
-import async.event_loop.{AsyncEventLoop, ReadyIoJob, AsyncIoEvent, AsyncIoRegistration, IoRegistrationFailure}
+import async.event_loop.{AsyncEventLoop, ReadyIoJob, AsyncIoEvent, AsyncIoRegistration, IoRegistrationFailure, OwnedAsyncIoJob}
 import reactor.reactor.{OwnedHandle, Interest}
-import core.result.{Result}
+import core.result.{Result, Ok, Err}
+import core.option.{Some}
+import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_link_live_count() r: Int64
 extern "C" fun seen_async_readiness_live_handles() r: UInt64
@@ -26,9 +28,9 @@ class TimerJob {
 fun emptyHandle() r: OwnedHandle {
     return OwnedHandle{native: -1 as Int64, owned: false, valid: false}
 }
-fun timer(loop: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: AsyncIoRegistration {
+fun timer(reactor: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: AsyncIoRegistration {
     let job = TimerJob{}
-    return must(loop.register(job, job, emptyHandle(), Interest.Readable, 0 as Int64, ctx))
+    return must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(job), emptyHandle(), Interest.Readable, 0 as Int64, ctx))
 }
 // Link heaps cache their allocator metadata. Warm the real storage route once,
 // then require every repeated lifecycle to restore exact bytes and live owners.
@@ -68,70 +70,70 @@ fun main() r: Int { unsafe {
     let cfg = ExecutorLimits{workers: 1, tasks: 4, queued: 4, helpDepth: 4, stackBytes: 1048576 as UInt64}
     let executor = must(MultithreadExecutor<ReadyIoJob<TimerJob>>.create(cfg)); cfg.free()
     expectError(AsyncEventLoop<TimerJob>.create(executor, 1048577), "async.limit")
-    let loop = must(AsyncEventLoop<TimerJob>.create(executor, 3))
-    let wake1 = must(loop.wakeHandle()); let wake2 = must(loop.wakeHandle()); let wake3 = must(loop.wakeHandle())
-    expectError(loop.wakeHandle(), "async.limit"); expectError(loop.release(), "async.unavailable")
-    must(loop.wakeup()); must(wake1.wakeup()); wake1.release(); wake2.release(); wake3.release()
-    expectError(loop.pollOnce(0, ctx), "async.limit"); expectError(loop.pollOnce(4, ctx), "async.limit")
-    expectError(loop.pollOnce(1, cancelled), "async.cancelled")
-    expectError(loop.pollOnce(1, expired), "async.timeout")
+    let reactor = must(AsyncEventLoop<TimerJob>.create(executor, 3))
+    let wake1 = must(reactor.wakeHandle()); let wake2 = must(reactor.wakeHandle()); let wake3 = must(reactor.wakeHandle())
+    expectError(reactor.wakeHandle(), "async.limit"); expectError(reactor.release(), "async.unavailable")
+    must(reactor.wakeup()); must(wake1.wakeup()); wake1.release(); wake2.release(); wake3.release()
+    expectError(reactor.pollOnce(0, ctx), "async.limit"); expectError(reactor.pollOnce(4, ctx), "async.limit")
+    expectError(reactor.pollOnce(1, cancelled), "async.cancelled")
+    expectError(reactor.pollOnce(1, expired), "async.timeout")
     var job = TimerJob{}; var handle = emptyHandle()
     let taskIdentity = job as Int; let handleIdentity = handle as Int
-    let rejection1 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, 0 as Int64, cancelled), "async.cancelled")
+    let rejection1 = rejectedTimer(registerTimer(reactor, job, handle, Interest.Readable, 0 as Int64, cancelled), "async.cancelled")
     job = rejection1.takeTask(); handle = rejection1.takeDescriptor()
     rejection1.takeError().free(); rejection1.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
-    let rejection2 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, -2 as Int64, ctx), "async.invalid")
+    let rejection2 = rejectedTimer(registerTimer(reactor, job, handle, Interest.Readable, -2 as Int64, ctx), "async.invalid")
     job = rejection2.takeTask(); handle = rejection2.takeDescriptor()
     rejection2.takeError().free(); rejection2.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
-    let rejection3 = rejectedTimer(loop.register(job, job, handle, Interest.Readable, -1 as Int64, ctx), "async.invalid")
+    let rejection3 = rejectedTimer(registerTimer(reactor, job, handle, Interest.Readable, -1 as Int64, ctx), "async.invalid")
     job = rejection3.takeTask(); handle = rejection3.takeDescriptor()
     rejection3.takeError().free(); rejection3.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
-    let rejection4 = rejectedTimer(loop.register(job, job, handle, Interest.Completion, 0 as Int64, ctx), "async.invalid")
+    let rejection4 = rejectedTimer(registerTimer(reactor, job, handle, Interest.Completion, 0 as Int64, ctx), "async.invalid")
     job = rejection4.takeTask(); handle = rejection4.takeDescriptor()
     rejection4.takeError().free(); rejection4.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     let wrong = TimerJob{}
-    let rejection5 = rejectedTimer(loop.register(job, wrong, handle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
+    let rejection5 = rejectedTimer(reactor.register(job, wrong, handle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
     job = rejection5.takeTask(); handle = rejection5.takeDescriptor()
     rejection5.takeError().free(); rejection5.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
     wrong.release(); job.release(); handle.free()
     let invalid = AsyncIoRegistration{slot: -1, generation: 0 as UInt64}
-    if loop.matches(invalid) { abort("negative slot accepted") }
-    expectError(loop.cancel(invalid), "async.invalid"); invalid.slot = 3
-    if loop.matches(invalid) { abort("out-of-range slot accepted") }
+    if reactor.matches(invalid) { abort("negative slot accepted") }
+    expectError(reactor.cancel(invalid), "async.invalid"); invalid.slot = 3
+    if reactor.matches(invalid) { abort("out-of-range slot accepted") }
     invalid.free()
-    let first = timer(loop, ctx); let middle = timer(loop, ctx); let last = timer(loop, ctx)
-    must(loop.pollOnce(3, ctx)); must(loop.cancel(middle)); middle.free()
-    must(loop.cancel(first)); first.free(); must(loop.cancel(last)); last.free()
-    expectError(loop.dispatchNext(), "async.unavailable")
-    let stale = timer(loop, ctx); must(loop.cancel(stale))
-    let current = timer(loop, ctx)
-    if loop.matches(stale) or not loop.matches(current) { abort("reactor generation reuse failed") }
-    expectError(loop.cancel(stale), "async.invalid"); stale.free()
+    let first = timer(reactor, ctx); let middle = timer(reactor, ctx); let last = timer(reactor, ctx)
+    must(reactor.pollOnce(3, ctx)); must(reactor.cancel(middle)); middle.free()
+    must(reactor.cancel(first)); first.free(); must(reactor.cancel(last)); last.free()
+    expectError(reactor.dispatchNext(), "async.unavailable")
+    let stale = timer(reactor, ctx); must(reactor.cancel(stale))
+    let current = timer(reactor, ctx)
+    if reactor.matches(stale) or not reactor.matches(current) { abort("reactor generation reuse failed") }
+    expectError(reactor.cancel(stale), "async.invalid"); stale.free()
     // A later caller cancellation must not mutate the owned registration snapshot.
     ctx.operation.cancellation = true
-    let wait = context(); must(loop.pollOnce(3, wait))
-    let joined = must(loop.dispatchNext()); let completed = must(joined.join(wait))
+    let wait = context(); must(reactor.pollOnce(3, wait))
+    let joined = must(reactor.dispatchNext()); let completed = must(joined.join(wait))
     completed.release(); joined.release(); current.free(); ctx.operation.cancellation = false
     // Advance only the policy's explicit clock input to the accepted deadline.
     // This deterministically tests expiry without sleeping or changing OS time.
     let deadline = seen_time_monotonic_nanos() + (5000000000 as Int64)
     ctx.operation.monotonicDeadline = deadline
-    let dueJob = TimerJob{}; let due = must(loop.register(dueJob, dueJob, emptyHandle(),
+    let dueJob = TimerJob{}; let due = must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(dueJob), emptyHandle(),
         Interest.Readable, deadline, ctx))
-    if loop.expire(deadline) != (7 as Int32) or loop.matches(due) { abort("operation expiry retained work") }
+    if reactor.expire(deadline) != (7 as Int32) or reactor.matches(due) { abort("operation expiry retained work") }
     due.free(); ctx.operation.monotonicDeadline = 9223372036854775807 as Int64
-    must(loop.close()); must(loop.close())
-    expectError(loop.wakeHandle(), "async.invalid"); expectError(loop.wakeup(), "async.invalid")
-    expectError(loop.pollOnce(1, ctx), "async.limit"); expectError(loop.dispatchNext(), "async.unavailable")
+    must(reactor.close()); must(reactor.close())
+    expectError(reactor.wakeHandle(), "async.invalid"); expectError(reactor.wakeup(), "async.invalid")
+    expectError(reactor.pollOnce(1, ctx), "async.limit"); expectError(reactor.dispatchNext(), "async.unavailable")
     let retained = TimerJob{}; let retainedHandle = emptyHandle()
-    let rejected = rejectedTimer(loop.register(retained, retained, retainedHandle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
+    let rejected = rejectedTimer(registerTimer(reactor, retained, retainedHandle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
     rejected.takeTask().release(); rejected.takeDescriptor().free()
-    rejected.takeError().free(); rejected.releaseEmpty(); must(loop.release()); loop.free(); must(executor.close())
+    rejected.takeError().free(); rejected.releaseEmpty(); must(reactor.release()); reactor.free(); must(executor.close())
     expectError(AsyncEventLoop<TimerJob>.create(executor, 1), "async.invalid")
     must(executor.release()); executor.free(); dispatchOwnerRetry(wait)
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
@@ -144,6 +146,20 @@ fun main() r: Int { unsafe {
     println("PASS: ASYNC-002D adverse admission, snapshots, stale handles and expiry")
     return 0
 } }
+
+fun registerTimer(reactor: AsyncEventLoop<TimerJob>, task: TimerJob, descriptor: OwnedHandle,
+    interest: Interest, deadline: Int64, context: AsyncOperationContext) r: Result<AsyncIoRegistration, IoRegistrationFailure<TimerJob>> {
+    let registered = reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(task), descriptor, interest, deadline, context)
+    if registered.isErr() {
+        let rejected = registered.intoErr()
+        let error = rejected.takeError(); let owner = rejected.takeTask()
+        let returnedDescriptor = rejected.takeDescriptor()
+        rejected.releaseEmpty()
+        return Err<AsyncIoRegistration, IoRegistrationFailure<TimerJob>>(IoRegistrationFailure<TimerJob>{
+            error: Some<AsyncError>(error), task: Some<TimerJob>(owner.take()), descriptor: Some<OwnedHandle>(returnedDescriptor)})
+    }
+    return Ok<AsyncIoRegistration, IoRegistrationFailure<TimerJob>>(registered.intoOk())
+}
 
 fun rejectedTimer(result: Result<AsyncIoRegistration, IoRegistrationFailure<TimerJob>>, code: String)
     r: IoRegistrationFailure<TimerJob> {
@@ -159,15 +175,15 @@ fun rejectedTimer(result: Result<AsyncIoRegistration, IoRegistrationFailure<Time
 class RetryIoJob {
     var executions: UInt64
     var releases: UInt64
-    var values: Array<Int>
+    var values: OwnedBuffer<Int64>
     fun onEvent(event: AsyncIoEvent, descriptor: Int64, task: ExecutorTaskContext) r: Bool {
-        if this.values[0] != 47 or not event.timer { abort("retry lost the I/O task resource") }
+        unsafe { if this.values.data[0] != (47 as Int64) or not event.timer { abort("retry lost the I/O task resource") } }
         let previous = addOne(this.executions)
         return not task.isCancelled()
     }
     fun release() r: Bool {
         let previous = addOne(this.releases)
-        this.values.free(); this.free(); return true
+        this.values.close(); this.values.free(); this.free(); return true
     }
 }
 fun dispatchOwnerRetry(ctx: AsyncOperationContext) r: Void { unsafe {
@@ -175,35 +191,37 @@ fun dispatchOwnerRetry(ctx: AsyncOperationContext) r: Void { unsafe {
     let executions = counter(); let releases = counter()
     let cfg = ExecutorLimits{workers: 1, tasks: 1, queued: 1, helpDepth: 1, stackBytes: 1048576 as UInt64}
     let executor = must(MultithreadExecutor<ReadyIoJob<RetryIoJob>>.create(cfg)); cfg.free()
-    let loop = must(AsyncEventLoop<RetryIoJob>.create(executor, 2))
-    let a = Array<Int>(); a.push(47)
+    let reactor = must(AsyncEventLoop<RetryIoJob>.create(executor, 2))
+    let a = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); a.data[0] = 47 as Int64
     let first = RetryIoJob{executions: executions, releases: releases, values: a}
-    let firstRegistration = must(loop.register(first, first, emptyHandle(), Interest.Readable, 0 as Int64, ctx))
-    let b = Array<Int>(); b.push(47)
+    let firstRegistration = must(reactor.registerOwned(OwnedAsyncIoJob<RetryIoJob>.own(first), emptyHandle(), Interest.Readable, 0 as Int64, ctx))
+    let b = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); b.data[0] = 47 as Int64
     let second = RetryIoJob{executions: executions, releases: releases, values: b}
     let identity = second as Int
-    let secondRegistration = must(loop.register(second, second, emptyHandle(), Interest.Readable, 0 as Int64, ctx))
-    must(loop.pollOnce(2, ctx))
-    let occupied = must(loop.dispatchNext()); must(occupied.waitForTerminal(ctx))
-    if not errorHasProgress(loop.dispatchNext(), "async.limit", 1 as UInt64) {
+    let secondRegistration = must(reactor.registerOwned(OwnedAsyncIoJob<RetryIoJob>.own(second), emptyHandle(), Interest.Readable, 0 as Int64, ctx))
+    must(reactor.pollOnce(2, ctx))
+    let occupied = must(reactor.dispatchNext()); must(occupied.waitForTerminal(ctx))
+    if not errorHasProgress(reactor.dispatchNext(), "async.limit", 1 as UInt64) {
         abort("ready I/O rejection changed its error")
     }
-    let queued = loop.takeEntry(secondRegistration.slot)
+    let queued = reactor.takeEntry(secondRegistration.slot)
     let queuedIdentity = queued.job.unwrap().task.unwrap().value.unwrap() as Int
-    loop.putEntry(secondRegistration.slot, queued)
-    if not loop.matches(secondRegistration) or loop.active != 1 or
+    reactor.putEntry(secondRegistration.slot, queued)
+    if not reactor.matches(secondRegistration) or reactor.active != 1 or
         queuedIdentity != identity or
         atomicValue(executions) != (1 as Int64) or atomicValue(releases) != (0 as Int64) {
         abort("rejected I/O dispatch failed to retain its exact queued owner")
     }
     let firstReady = must(occupied.join(ctx)); firstReady.release(); occupied.release()
-    let retried = must(loop.dispatchNext()); let secondReady = must(retried.join(ctx))
+    let retried = must(reactor.dispatchNext()); let secondReady = must(retried.join(ctx))
     if secondReady.task.unwrap().value.unwrap() as Int != identity { abort("I/O retry changed the callback owner") }
     secondReady.release(); retried.release()
     firstRegistration.free(); secondRegistration.free()
-    must(loop.close()); must(loop.release()); loop.free()
+    must(reactor.close()); must(reactor.release()); reactor.free()
     // The independent client lease must not close the external coordinator.
-    if executor.core.unwrap().isClosed() { abort("I/O client closed the coordinator") }
+    let core = take(executor.core).intoSome(); let coordinatorClosed = core.isClosed()
+    let restored = replace(executor.core, Some<ExecutorCoreLease>(core)); restored.free()
+    if coordinatorClosed { abort("I/O client closed the coordinator") }
     must(executor.close()); must(executor.release()); executor.free()
     if atomicValue(executions) != (2 as Int64) or atomicValue(releases) != (2 as Int64) {
         abort("I/O retry duplicated or lost callback execution/destruction")

@@ -6,6 +6,7 @@ import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutor
 import async.task_diagnostics.{TaskBackend, TaskDiagnostic, TaskDiagnosticKind}
 import core.error.{RetryClass, RedactionClass}
 import async.queue.{AsyncQueue}
+import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun __ThreadYield() r: Void
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -196,20 +197,20 @@ class JoinDropProbe {
     var gate: UInt64
     var expected: Int64
     var blocking: Bool
-    var values: Array<Int>
+    var values: OwnedBuffer<Int64>
     fun run(context: ExecutorTaskContext) r: Bool {
         let executed = addOne(this.executions)
-        if this.values[0] != 61 { abort("join task lost its resource before execution") }
+        unsafe { if this.values.data[0] != (61 as Int64) { abort("join task lost its resource before execution") } }
         if this.blocking {
             let ignored = addOne(this.started)
             while atomicValue(this.gate) < this.expected { unsafe { __ThreadYield() } }
         }
-        if this.values[0] != 61 { abort("dropped running join destroyed its live task") }
+        unsafe { if this.values.data[0] != (61 as Int64) { abort("dropped running join destroyed its live task") } }
         return true
     }
     fun release() r: Bool {
         let ignored = addOne(this.releases)
-        this.values.free()
+        this.values.close(); this.values.free()
         this.free()
         return true
     }
@@ -217,9 +218,9 @@ class JoinDropProbe {
 @send
 class WrongJoinProbe {
     var number: Int
-    var values: Array<Int>
-    fun run(context: ExecutorTaskContext) r: Bool { return this.values[0] == this.number }
-    fun release() r: Bool { this.values.free(); this.free(); return true }
+    var values: OwnedBuffer<Int64>
+    fun run(context: ExecutorTaskContext) r: Bool { unsafe { return this.values.data[0] == (this.number as Int64) } }
+    fun release() r: Bool { this.values.close(); this.values.free(); this.free(); return true }
 }
 fun waitCounter(handle: UInt64, expected: Int64) r: Void { unsafe {
     var spins = 0
@@ -236,7 +237,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
     let pool = must(MultithreadExecutor<JoinDropProbe>.create(cfg))
     var round = 0
     while round < 25 {
-        let values = Array<Int>(); values.push(61)
+        let values = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); values.data[0] = 61 as Int64
         let terminal = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
             expected: 0 as Int64, blocking: false, values: values}
         let finished = must(pool.spawn(terminal, ctx))
@@ -256,7 +257,7 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
         let invalid = authority.intoErr(); invalid.free()
         expectError(forged.join(ctx), "async.invalid", 0 as UInt64)
         forged.free(); retained.free()
-        let liveValues = Array<Int>(); liveValues.push(61)
+        let liveValues = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); liveValues.data[0] = 61 as Int64
         let running = JoinDropProbe{executions: executions, releases: releases, started: started, gate: gate,
             expected: (round + 1) as Int64, blocking: true, values: liveValues}
         let active = must(pool.spawn(running, ctx))
@@ -273,11 +274,11 @@ fun joinAllocationAuthority(ctx: AsyncOperationContext) r: Void { unsafe {
     // A genuine closed instantiation of the second task type has its own
     // admitted owner and returns that actual typed resource intact.
     let otherPool = must(MultithreadExecutor<WrongJoinProbe>.create(cfg))
-    let otherValues = Array<Int>(); otherValues.push(73)
+    let otherValues = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); otherValues.data[0] = 73 as Int64
     let other = WrongJoinProbe{number: 73, values: otherValues}
     let otherHandle = must(otherPool.spawn(other, ctx))
     let completed = must(otherHandle.join(ctx))
-    if completed.number != 73 or completed.values[0] != 73 {
+    if completed.number != 73 or completed.values.data[0] != (73 as Int64) {
         abort("fresh second-type Join returned a different task layout")
     }
     completed.release(); otherHandle.free(); must(otherPool.release()); otherPool.free()
@@ -291,17 +292,17 @@ fun rejectedOwnerRoundTrip(ctx: AsyncOperationContext) r: Void { unsafe {
     let cfg = ExecutorLimits{workers: 1, tasks: 1, queued: 1, helpDepth: 1,
         stackBytes: 1048576 as UInt64}
     let pool = must(MultithreadExecutor<JoinDropProbe>.create(cfg)); cfg.free()
-    let activeValues = Array<Int>(); activeValues.push(61)
+    let activeValues = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); activeValues.data[0] = 61 as Int64
     let active = JoinDropProbe{executions: executions, releases: releases, started: started,
         gate: gate, expected: 1 as Int64, blocking: true, values: activeValues}
     let handle = must(pool.spawn(active, ctx))
     waitCounter(started, 1 as Int64)
-    let values = Array<Int>(); values.push(61)
+    let values = must(OwnedBuffer<Int64>.allocate(1 as UInt64, 8 as UInt64, 16 as UInt64)); values.data[0] = 61 as Int64
     let rejected = JoinDropProbe{executions: executions, releases: releases, started: started,
         gate: gate, expected: 0 as Int64, blocking: false, values: values}
     let identity = rejected as Int
     let recovered = rejectedSpawn(pool.spawn(rejected, ctx), "async.limit", 0 as UInt64)
-    if recovered as Int != identity or recovered.values[0] != 61 or
+    if recovered as Int != identity or recovered.values.data[0] != (61 as Int64) or
         atomicValue(executions) != (1 as Int64) or atomicValue(releases) != (0 as Int64) {
         abort("rejected spawn did not return the same unexecuted task owner")
     }
@@ -309,7 +310,7 @@ fun rejectedOwnerRoundTrip(ctx: AsyncOperationContext) r: Void { unsafe {
     let completed = must(handle.join(ctx)); completed.release(); handle.free()
     let retry = must(pool.spawn(recovered, ctx))
     let returned = must(retry.join(ctx))
-    if returned as Int != identity or returned.values[0] != 61 {
+    if returned as Int != identity or returned.values.data[0] != (61 as Int64) {
         abort("retry replaced the rejected task owner")
     }
     returned.release(); retry.free(); must(pool.release()); pool.free()

@@ -21,6 +21,22 @@ class AsyncBarrierState {
         this.broken = 9 as Int32
     }
     fun retirementReady() r: Bool { return this.closed and this.waiters == 0 }
+    // Final cleanup through the owning receiver, as AsyncQueueState.dispose:
+    // freeing the emptied core field and the state releases both headers.
+    @unsafe
+    fun dispose() r: Void {
+        // The native slot is keyed by this allocation's address.
+        let address = this as Int
+        let core = replace(this.core, None<ExecutorCoreLease>()).intoSome()
+        if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("barrier final cleanup lost its core") }
+        this.closeLocked()
+        if not this.retirementReady() { abort("last synchronization owner still has waiters") }
+        core.notifyState(); core.endState()
+        asyncSyncDetach(core); core.release()
+        this.core.free()
+        asyncSyncFinishCleanup(address)
+        this.free()
+    }
 
 }
 extern "C" fun seen_executor_sync_adopt(own state: AsyncBarrierState,
@@ -62,7 +78,8 @@ class AsyncBarrier {
             parties: parties, arrived: 0, generation: 0, waiters: 0,
             broken: 0 as Int32, closed: false}
         let wrapper = AsyncBarrier{token: 0 as UInt64, payloadAddress: state as Int}
-        let adopted = seen_executor_sync_adopt(state, asyncBarrierDispose,
+        let cleanup: (own AsyncBarrierState) -> Void = asyncBarrierDispose
+        let adopted = seen_executor_sync_adopt(state, cleanup as Int,
             2 as Int32, coreToken, coreWrapper, coreAddress, wrapper as Int, &wrapper.token)
         seen_region_outside_end(route)
         if adopted != (0 as Int32) {
@@ -190,14 +207,4 @@ class AsyncBarrier {
 }
 
 @unsafe
-fun asyncBarrierDispose(address: Int) r: Void {
-    let state = unsafe { address as AsyncBarrierState }
-    let core = replace(state.core, None<ExecutorCoreLease>()).intoSome()
-    if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) { abort("barrier final cleanup lost its core") }
-    state.closeLocked()
-    if not state.retirementReady() { abort("last synchronization owner still has waiters") }
-    core.notifyState(); core.endState()
-    asyncSyncDetach(core); core.release()
-    state.core.free()
-    unsafe { asyncSyncFinishCleanup(address); state.free() }
-}
+fun asyncBarrierDispose(state: AsyncBarrierState) r: Void { state.dispose() }

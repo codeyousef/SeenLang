@@ -48,6 +48,7 @@ fun main() r: Int { unsafe {
     let mutexes = seen_sync_live_mutexes(); let conditions = seen_sync_live_conditions()
     let cfg = limits(); placementSnapshot(cfg)
     let placement = PoolPlacement.inherited()
+    expectError(TypedWorkerPool<AdversePoolJob>.create("gpu", cfg, placement), "async.invalid", 0 as UInt64)
     cfg.workers = 0
     expectError(TypedWorkerPool<AdversePoolJob>.create("cpu", cfg, placement), "async.limit", 0 as UInt64)
     cfg.workers = 1
@@ -97,7 +98,12 @@ fun main() r: Int { unsafe {
     let stopped = AdversePoolJob{fail: false}
     let recoveredStopped = rejectedSpawn(pool.submit(stopped, ctx), "async.invalid", 0 as UInt64)
     recoveredStopped.release()
-    must(pool.release()); pool.free(); cfg.free(); placement.release()
+    must(pool.release())
+    // A released pool's lifecycle calls are idempotent no-ops.
+    if not must(pool.release()) or not must(pool.close()) or not must(pool.shutdown(false)) {
+        abort("released pool lifecycle was not idempotent")
+    }
+    pool.free(); cfg.free(); placement.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {

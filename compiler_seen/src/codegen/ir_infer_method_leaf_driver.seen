@@ -55,14 +55,20 @@ fun tryInferImplicitOrFreeMethodCallType(expr: ParserExpressionNode) r: String {
 }
 
 fun tryInferStaticFactoryMethodType(expr: ParserExpressionNode) r: String {
-    if expr.callee == "tryWithCapacity" and expr.literalValue.contains("<") {
-        let family = genericAggregateNativeCollectionBaseImpl(expr.literalValue, g_moduleFunctionOwner)
-        let payload = semanticNativeMapAllocationPayload(family, expr.literalValue, expr.callee)
+    return inferStaticFactoryTypeForReceiver(expr.callee, expr.literalValue)
+}
+
+// A native map factory returns the concrete standard Result class, so a
+// user class named `Result` in the caller never shadows it.
+fun inferStaticFactoryTypeForReceiver(callee: String, receiverName: String) r: String {
+    if callee == "tryWithCapacity" and receiverName.contains("<") {
+        let family = genericAggregateNativeCollectionBaseImpl(receiverName, g_moduleFunctionOwner)
+        let payload = semanticNativeMapAllocationPayload(family, receiverName, callee)
         if payload != "" { return genericAggregateNativeMapResultImpl(payload, g_moduleFunctionOwner, false) }
         return ""
     }
-    return inferStaticFactoryMethodTypeImpl(expr.callee,
-        expr.literalValue, getBaseTypeNameImpl(expr.literalValue))
+    return inferStaticFactoryMethodTypeImpl(callee,
+        receiverName, getBaseTypeNameImpl(receiverName))
 }
 
 fun tryInferStaticFromJsonMethodType(expr: ParserExpressionNode) r: String {

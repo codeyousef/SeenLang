@@ -75,6 +75,17 @@ class GpuVulkanStreamCore {
         return this.admit(command, link(this), 0 as UInt64, false, operation)
     }
     fun submitAfter(command: UInt64, borrow event: GpuVulkanEvent, operation: OperationContext) r: Result<UInt64, GpuError> {
+        // An event of this same core: the call already holds the core, so a
+        // method call through event.core would conflict (link.borrowed).
+        // Field reads through the link take no borrow; the native timeline
+        // semaphore identifies the core.
+        if this.semaphore != (0 as UInt64) and event.core.semaphore == this.semaphore {
+            if not event.active or this.closed or not this.lease.valid() or this.eventBorrowers <= 0 or
+                event.sequence == (0 as UInt64) or event.sequence > this.lastSubmitted {
+                return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.submit", "dependency event is closed, stale or unsubmitted"))
+            }
+            return this.admit(command, event.core, event.sequence, true, operation)
+        }
         if not event.valid() {
             return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.stream.submit", "dependency event is closed, stale or unsubmitted"))
         }
@@ -91,7 +102,10 @@ class GpuVulkanStreamCore {
         if this.inFlight >= this.slots.length() or this.lastSubmitted >= GPU_VULKAN_STREAM_MAX_SIGNAL or not allocationBudgetAvailable(16384) {
             return Err<UInt64, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.stream.submit", "stream slot, signal or result metadata ceiling reached"))
         }
-        if waiting {
+        // Waiting on this core's own earlier signal needs no cross-core
+        // checks or retention: the core outlives its own slots.
+        let selfWait = waiting and this.semaphore != (0 as UInt64) and dependency.semaphore == this.semaphore
+        if waiting and not selfWait {
             if dependency.closed or not dependency.lease.valid() or value == (0 as UInt64) or value > dependency.lastSubmitted or
                 dependency.device != this.device or dependency.lease.core != this.lease.core or
                 dependency.lease.slot != this.lease.slot or dependency.lease.generation != this.lease.generation {
@@ -110,7 +124,8 @@ class GpuVulkanStreamCore {
         while index < this.slots.length() and this.slots[index].pending { index = index + 1 }
         if index == this.slots.length() { return Err<UInt64, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.stream.submit", "stream slots exhausted")) }
         var sequence = this.lastSubmitted + (1 as UInt64)
-        var signalSemaphore = this.semaphore; var waitSemaphore = dependency.semaphore
+        var signalSemaphore = this.semaphore; var waitSemaphore = this.semaphore
+        if not selfWait { waitSemaphore = dependency.semaphore }
         var waitValue = value; var waitStage = 65536 as UInt32; var nativeCommand = command
         var waitCount = 0 as UInt32; var commandCount = 0 as UInt32
         var waitValues = null as *const UInt64; var waitSemaphores = null as *const UInt64
@@ -125,8 +140,8 @@ class GpuVulkanStreamCore {
         // Publish retention before the SDK boundary; uncertain acceptance cannot
         // discard a semaphore borrow or permit signal/slot reuse.
         this.slots[index].sequence = sequence; this.slots[index].pending = true
-        this.slots[index].dependencyActive = waiting
-        if waiting { this.slots[index].dependency = dependency; dependency.waitBorrowers = dependency.waitBorrowers + 1 }
+        this.slots[index].dependencyActive = waiting and not selfWait
+        if waiting and not selfWait { this.slots[index].dependency = dependency; dependency.waitBorrowers = dependency.waitBorrowers + 1 }
         this.inFlight = this.inFlight + 1
         let accepted = vkQueueSubmit(this.queue, 1 as UInt32, (&submit) as *const VulkanCopySubmitInfo, 0 as UInt64)
         if accepted == (-1 as Int32) or accepted == (-2 as Int32) {

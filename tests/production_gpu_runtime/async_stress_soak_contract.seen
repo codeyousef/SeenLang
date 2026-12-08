@@ -83,6 +83,10 @@ fun cpuRound(ref pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>,
     if atomicValue(executions) != before + (39 as Int64) or atomicValue(releases) != releaseBefore + (47 as Int64) { abort("CPU execution/destructor conservation differs") }
 } }
 
+fun emptyPageBuffer() r: OwnedBuffer<UInt8> { unsafe {
+    return OwnedBuffer<UInt8>{data: null as *UInt8, byteLength: 0 as UInt64, elementCount: 0 as UInt64, alignment: 4096 as UInt64}
+} }
+
 @move
 class SoakFile {
     var queue: AsyncFileCompletionQueue
@@ -107,7 +111,11 @@ class SoakFile {
     }
     fun cycle(ref reactor: AsyncEventLoop<IoStressProbe>, ctx: AsyncOperationContext,
         executed: UInt64, released: UInt64) r: Void {
-        let written = must(this.queue.submit(this.descriptor, this.buffer, 4096 as UInt64, 0 as Int64, true, ctx))
+        // Take and restore: the receiver keeps empty owners while the queue
+        // holds the real ones, so cycling borrows `this` instead of consuming it.
+        let descriptor = replace(this.descriptor, OwnedHandle{native: -1 as Int64, owned: false, valid: false})
+        let buffer = replace(this.buffer, emptyPageBuffer())
+        let written = must(this.queue.submit(descriptor, buffer, 4096 as UInt64, 0 as Int64, true, ctx))
         let lease = must(this.queue.notificationLease())
         let leaseNative = lease.native as Int64
         let job = probe(executed, released, Some<AsyncIoLease>(lease))
@@ -117,7 +125,7 @@ class SoakFile {
         if must(complete.outcome()) != (4096 as UInt64) or this.queue.matches(written) { abort("direct completion/progress differs") }; written.free()
         let cancelled = must(this.queue.submit(complete.descriptor, complete.buffer, 4096 as UInt64, 4096 as Int64, true, ctx)); complete.free()
         let cancellation = must(this.queue.cancel(cancelled))
-        let finished = finishCancellation(this.queue, cancellation); cancellation.free()
+        let finished = finishCancellation(this.queue, cancellation)
         if not errorIs(finished.outcome(), "async.cancelled") or this.queue.matches(cancelled) { abort("direct cancellation failed ownership transition") }; cancelled.free()
         this.descriptor = finished.descriptor; this.buffer = finished.buffer; finished.free()
         if this.queue.active != 0 or this.queue.freeCount != 2 { abort("direct queue did not fully drain") }
