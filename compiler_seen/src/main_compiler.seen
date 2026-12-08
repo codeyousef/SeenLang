@@ -1252,23 +1252,16 @@ fun clearCache() r: Void {
     let result: CommandResult = runCommand("rm -rf .seen_cache/*")
 }
 
-fun getTraceTimeSeconds() r: Int {
-    let result: CommandResult = runCommand("date +%s%3N")
-    if commandWasSuccessful(result) {
-        let out = result.output.trim()
-        if out.length() > 0 {
-            return out.toInt()
-        }
-    }
-    let fallback: CommandResult = runCommand("date +%s")
-    if commandWasSuccessful(fallback) {
-        let fallbackOut = fallback.output.trim()
-        if fallbackOut.length() > 0 {
-            return fallbackOut.toInt() * 1000
-        }
-    }
-    return 0
-}
+extern "C" fun seen_time_system_nanos() r: Int64
+
+// Epoch milliseconds for build traces. Read in-process: spawning `date`
+// forked the whole multi-GiB compiler for every timestamp, even with
+// tracing off.
+fun getTraceTimeSeconds() r: Int { unsafe {
+    let nanos = seen_time_system_nanos()
+    if nanos < (0 as Int64) { return 0 }
+    return (nanos / (1000000 as Int64)) as Int
+} }
 
 fun readPositiveEnvInt(name: String) r: Int {
     let result: CommandResult = runCommand("printf '%s' \"$" + name + "\"")
