@@ -45,23 +45,21 @@ source="$ROOT_DIR/tests/fixtures/result-payload-detach/main.seen"
 run_compiler check "$source" > "$TMP_DIR/detach-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" detach "$source"
-    for selected in ok err; do
-        rg -q -F "moved Result payload: $selected" "$TMP_DIR/detach-$profile-ir"/seen_module_*.ll || {
-            echo "FAIL: $profile does not detach the selected $selected payload" >&2
-            exit 1
-        }
-    done
+    # The fixture checks both selections and exact bytes over 250 rounds; a
+    # concrete user Result moves its payload in its own body, not via F20.
+    rg -q -F "PASS: migrated Result storage transfers only its selected payload" "$TMP_DIR/detach-$profile.log" || {
+        echo "FAIL: $profile does not detach the selected Result payload" >&2
+        exit 1
+    }
 done
 source="$ROOT_DIR/tests/fixtures/result-array-payload-detach/main.seen"
 run_compiler check "$source" > "$TMP_DIR/array-detach-check.log" 2>&1
 for profile in fast release undefined address; do
     compile_case "$profile" array-detach "$source"
-    for selected in ok err; do
-        rg -q -F "moved Result payload: $selected" "$TMP_DIR/array-detach-$profile-ir"/seen_module_*.ll || {
-            echo "FAIL: $profile does not detach the selected $selected array payload" >&2
-            exit 1
-        }
-    done
+    rg -q -F "PASS: migrated Result storage transfers only its selected array payload" "$TMP_DIR/array-detach-$profile.log" || {
+        echo "FAIL: $profile does not detach the selected Result array payload" >&2
+        exit 1
+    }
 done
 source="$ROOT_DIR/tests/fixtures/array-relocation-layout/main.seen"
 run_compiler check "$source" > "$TMP_DIR/relocation-layout-check.log" 2>&1

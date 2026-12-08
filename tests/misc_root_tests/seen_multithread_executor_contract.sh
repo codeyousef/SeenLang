@@ -68,7 +68,7 @@ for profile in fast release; do
     compile_case "$profile" pool-release "$ROOT_DIR/tests/fixtures/async/pool_release_pointer_abi.seen"
     compile_case "$profile" shared-sync "$ROOT_DIR/tests/fixtures/async/shared_sync_state.seen"
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
-    compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
     compile_case "$profile" imported "$ROOT_DIR/tests/fixtures/async/cross_module.seen"
 done
 
@@ -81,7 +81,7 @@ coverage_arguments=()
 for name in "${coverage_sources[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
     case "$name" in
-        async-002a|async-002b|async-002b-adverse|async-002c|async-002g)
+        async-002a|async-002a-adverse|async-002b|async-002b-adverse|async-002c|async-002g)
             SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
             ;;
         *)

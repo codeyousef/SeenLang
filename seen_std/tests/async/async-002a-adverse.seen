@@ -6,6 +6,7 @@ import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutor
 import async.task_diagnostics.{TaskBackend, TaskDiagnostic, TaskDiagnosticKind}
 import core.error.{RetryClass, RedactionClass}
 import async.queue.{AsyncQueue}
+import core.option.{Some}
 import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun __ThreadYield() r: Void
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -83,15 +84,18 @@ fun waitingErrors(ctx: AsyncOperationContext, cancelled: AsyncOperationContext,
     var spins = 0
     while atomicValue(started) == (0 as Int64) and spins < 1000000 { __ThreadYield(); spins = spins + 1 }
     if atomicValue(started) != (1 as Int64) { abort("paused executor job did not start") }
-    expectError(pool.core.unwrap().observe(handle.slot, handle.id, true), "async.unavailable", 3 as UInt64)
-    if pool.core.unwrap().reap(handle.slot, handle.id, false) { abort("running task was reaped") }
-    if pool.core.unwrap().wait(handle.slot, handle.id, cancelled, 0) != (9 as Int32) or
-        pool.core.unwrap().wait(handle.slot, handle.id, expired, 0) != (7 as Int32) { abort("wait ignored cancellation/deadline") }
+    // The lease methods change the core: take it out of the pool, then restore it.
+    let core = take(pool.core).intoSome()
+    expectError(core.observe(handle.slot, handle.id, true), "async.unavailable", 3 as UInt64)
+    if core.reap(handle.slot, handle.id, false) { abort("running task was reaped") }
+    if core.wait(handle.slot, handle.id, cancelled, 0) != (9 as Int32) or
+        core.wait(handle.slot, handle.id, expired, 0) != (7 as Int32) { abort("wait ignored cancellation/deadline") }
     let invalid = context(); invalid.fallbackPolicy = 2
-    if pool.core.unwrap().wait(handle.slot, handle.id, invalid, 0) != (1 as Int32) { abort("wait accepted invalid context") }
+    if core.wait(handle.slot, handle.id, invalid, 0) != (1 as Int32) { abort("wait accepted invalid context") }
     invalid.fallbackPolicy = 0; invalid.limits.maxTasks = 0
-    if pool.core.unwrap().wait(handle.slot, handle.id, invalid, 0) != (2 as Int32) { abort("wait accepted invalid limits") }
+    if core.wait(handle.slot, handle.id, invalid, 0) != (2 as Int32) { abort("wait accepted invalid limits") }
     executorReleaseContext(invalid)
+    let restored = replace(pool.core, Some<ExecutorCoreLease>(core)); restored.free()
     expectError(handle.waitForTerminal(cancelled), "async.cancelled", 3 as UInt64)
     expectError(handle.join(expired), "async.timeout", 3 as UInt64)
     must(handle.cancel()); let ignored = addOne(gate)
@@ -164,7 +168,7 @@ fun staleTickets(core: ExecutorCoreLease, ctx: AsyncOperationContext) r: Void {
 }
 // Logical close joins workers; a real outstanding lease keeps the physical
 // scheduling state valid until the final owner releases it.
-fun retainedClosedCore() r: Void {
+fun retainedClosedCore() r: Void { unsafe {
     let before = seen_executor_live_cores()
     var round = 0
     while round < 25 {
@@ -188,7 +192,7 @@ fun retainedClosedCore() r: Void {
         }
         round = round + 1
     }
-}
+} }
 @send
 class JoinDropProbe {
     var executions: UInt64
@@ -330,14 +334,16 @@ fun main() r: Int { unsafe {
     joinAllocationAuthority(ctx)
     rejectedOwnerRoundTrip(ctx)
     let cfg = limits(); let pool = must(MultithreadExecutor<AdverseExecutorJob>.create(cfg)); cfg.free()
-    if pool.core.unwrap().progress() != (0 as UInt64) { abort("new executor had progress") }
+    // An owned lease of the same core for state queries (they lock the core).
+    let probe = must(pool.core.unwrap().cloneShared())
+    if probe.progress() != (0 as UInt64) { abort("new executor had progress") }
     let first = AdverseExecutorJob{number: 1}
     let recoveredfirst = rejectedSpawn(pool.spawn(first, cancelled), "async.cancelled", 0 as UInt64)
     recoveredfirst.release()
     let second = AdverseExecutorJob{number: 2}
     let recoveredsecond = rejectedSpawn(pool.spawn(second, expired), "async.timeout", 0 as UInt64)
     recoveredsecond.release()
-    staleTickets(pool.core.unwrap(), ctx)
+    staleTickets(probe, ctx)
     let task = AdverseExecutorJob{number: 7}
     let handle = must(pool.spawn(task, ctx))
     if must(handle.waitForTerminal(ctx)) != (0 as Int32) or not must(handle.isTerminal()) { abort("completed task not terminal") }
@@ -354,21 +360,26 @@ fun main() r: Int { unsafe {
     report.release(); inactive(reportHandle, ctx); reportHandle.free()
     let queue = must(AsyncQueue<AdverseExecutorJob>.create(pool.core.unwrap(), 1))
     expectError(pool.release(), "async.invalid", 0 as UInt64)
-    must(queue.close()); must(queue.release())
-    must(pool.close()); if pool.core.unwrap().progress() != (2 as UInt64) { abort("closed executor lost completion progress") }
+    must(queue.close()); must(queue.release()); queue.free()
+    must(pool.close()); if probe.progress() != (2 as UInt64) { abort("closed executor lost completion progress") }
     must(pool.close())
-    if not must(pool.shutdown(false)) or not pool.core.unwrap().isClosed() or
-        not pool.core.unwrap().isStopped() or pool.core.unwrap().progress() != (2 as UInt64) {
+    if not must(pool.shutdown(false)) or not probe.isClosed() or
+        not probe.isStopped() or probe.progress() != (2 as UInt64) {
         abort("shutdown after close changed the completed executor state")
     }
     let retained = AdverseExecutorJob{number: 10}
     let recoveredretained = rejectedSpawn(pool.spawn(retained, ctx), "async.invalid", 0 as UInt64)
     recoveredretained.release()
-    expectError(pool.core.unwrap().observe(0, 0, true), "async.invalid", 0 as UInt64)
+    expectError(probe.observe(0, 0, true), "async.invalid", 0 as UInt64)
+    probe.release()
     must(pool.release()); must(pool.release()); pool.free()
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_memory_used_bytes() != memory or seen_executor_live_threads() != threads or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
+        println("FAIL: bytes=" + (seen_memory_used_bytes() - memory).toString() +
+            " threads=" + seen_executor_live_threads().toString() + "/" + threads.toString() +
+            " mutexes=" + seen_sync_live_mutexes().toString() + "/" + mutexes.toString() +
+            " conditions=" + seen_sync_live_conditions().toString() + "/" + conditions.toString())
         abort("executor adverse paths leaked resources")
     }
     println("PASS: ASYNC-002A adverse paths preserve limits, stale-handle errors and ownership")
