@@ -93,6 +93,8 @@ safe_rebuild_usage() {
     echo "SEEN_PACKAGE_CLIENT selects the current-source helper for newly built compilers."
     echo "SEEN_STAGE_BUILDER_PACKAGE_CLIENT optionally pairs an existing stage builder"
     echo "with its own same-release helper during a package-map format transition."
+    echo "SEEN_SKIP_STAGE1_ACCEPTANCE=1 (quick tier only) skips Stage-1 acceptance for"
+    echo "development iterations and keeps compiler_seen/target/seen-quick.unaccepted."
 }
 
 while [ "$#" -gt 0 ]; do
@@ -3130,6 +3132,15 @@ run_tiered_rebuild() {
         return 1
     fi
 
+    if [ "$REBUILD_TIER" = "quick" ] && [ "${SEEN_SKIP_STAGE1_ACCEPTANCE:-0}" = "1" ]; then
+        # Development iterations: keep the smoke-tested compiler for targeted
+        # checks without the hours-long Stage-1 acceptance. It is never
+        # installed as seen-dev; run full acceptance on the final candidate.
+        safe_rebuild_install_checkout_file "$output_path" \
+            compiler_seen/target/seen-quick.unaccepted || return 1
+        echo -e "${YELLOW}Stage-1 acceptance skipped (SEEN_SKIP_STAGE1_ACCEPTANCE=1): compiler_seen/target/seen-quick.unaccepted${NC}" >&2
+        return 0
+    fi
     if ! run_tier_targeted_checks "$output_path"; then
         # The compile took most of the run: keep the rejected candidate (never
         # installed as seen-dev) so the failing checks can be reproduced and
