@@ -172,8 +172,15 @@ class AsyncIoLoopStorage<T: Send + AsyncIoJob> {
     fun setGeneration(slot: Int, generation: UInt64) r: Void { this.generations[slot] = generation }
     fun freeSlot(index: Int) r: Int { return this.freeSlots[index] }
     fun setFreeSlot(index: Int, slot: Int) r: Void { this.freeSlots[index] = slot }
-    fun entryReady(slot: Int) r: Bool { return this.entries[slot].unwrap().ready }
-    fun entryDeadline(slot: Int) r: Int64 { return this.entries[slot].unwrap().context.unwrap().operation.monotonicDeadline }
+    fun entryReady(slot: Int) r: Bool {
+        if this.entries[slot].isNone() { abort("I/O ready query on an empty slot") }
+        return this.entries[slot].unwrap().ready
+    }
+    fun entryDeadline(slot: Int) r: Int64 {
+        if this.entries[slot].isNone() { abort("I/O deadline heap names an empty slot") }
+        if this.entries[slot].unwrap().context.isNone() { abort("I/O deadline entry lost its operation context") }
+        return this.entries[slot].unwrap().context.unwrap().operation.monotonicDeadline
+    }
     fun takeEntry(slot: Int) r: AsyncIoEntry<T> {
         let pending = replace(this.entries[slot], None<AsyncIoEntry<T>>())
         if pending.isNone() { abort("I/O entry ownership invariant") }
@@ -411,6 +418,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
         if this.readyTail < 0 { this.readyHead = slot }
         else { this.setNext(this.readyTail, slot) }
         this.readyTail = slot
+        if entry.context.isNone() { abort("I/O ready entry lost its operation context") }
         let deadline = entry.context.unwrap().operation.monotonicDeadline
         this.putEntry(slot, entry)
         // Retain operation deadlines while queued for worker admission.

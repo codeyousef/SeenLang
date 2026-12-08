@@ -754,20 +754,31 @@ fun localGenericNames(env: LocalTypeEnv, ownerCanonical: String)
 
     let names = Array<String>()
     if ownerCanonical == "" { return names }
-    let text = env.genericNamesText(ownerCanonical)
-    if text == "" { return names }
+    // A method also binds its class's parameters. The semantic registry
+    // records them first; declaration-only registries (codegen discovery)
+    // record only the method's own, so add the missing class names first.
+    let classOwner = localMethodOwner(ownerCanonical)
+    if classOwner != "" {
+        localAppendGenericNames(names, env.genericNamesText(classOwner))
+    }
+    localAppendGenericNames(names, env.genericNamesText(ownerCanonical))
+    return names
+}
+
+fun localAppendGenericNames(names: Array<String>, text: String) r: Void {
+    if text == "" { return }
     var start = 0
     var i = 0
     while i <= text.length() {
         var atEnd = i == text.length()
         if not atEnd { atEnd = text.byteAt(i) == 59 }
         if atEnd {
-            names.push(text.substring(start, i))
+            let name = text.substring(start, i)
+            if localGenericNameNotInClass(name, names) { names.push(name) }
             start = i + 1
         }
         i = i + 1
     }
-    return names
 }
 
 // Class that declares a method canonical ("m::C.f" gives "m::C"), or "".
@@ -3708,15 +3719,6 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver,
     var classOwner: String = ""
     if resolver.env.registry.kinds[index] == "Method" { classOwner = localMethodOwner(canonical) }
     let classNames = localGenericNames(resolver.env, classOwner)
-    // Declaration-only registries (codegen discovery) list only the method's
-    // own parameters; the semantic registry also lists the class's.
-    var classIndex = 0
-    while classIndex < classNames.length() {
-        if localGenericNameNotInClass(classNames[classIndex], names) {
-            names.push(classNames[classIndex])
-        }
-        classIndex = classIndex + 1
-    }
     // A method of Option itself binds Option's T from the receiver's own
     // arguments; only a payload method sees through the nullable wrapper.
     var receiverSpelling = localStripNullable(receiver)

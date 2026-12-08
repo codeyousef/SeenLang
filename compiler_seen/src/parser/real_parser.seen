@@ -6882,7 +6882,11 @@ class RealParser {
             this.currentBlock.statements.push(this.lastStatement)
             return
         }
-        if matchTokenStr(SeenTokenType.KeywordLoop) {
+        // `loop {` starts a loop; `loop.f()` or `loop = x` uses a binding
+        // named loop, which the expression path accepts.
+        if checkToken(SeenTokenType.KeywordLoop) and
+            peekTokenTypeStrAt(1) == SeenTokenType.LeftBrace.toString() {
+            advance()
             this.lastStatement.kind = "While"
             this.lastStatement.loopCondition = makeLiteral("true", "Bool")
             consume(SeenTokenType.LeftBrace, "Expected '{' after loop")
@@ -7120,7 +7124,9 @@ class RealParser {
         }
         if matchTokenStr(SeenTokenType.KeywordIf) { return parseIfStatement() }
         if matchTokenStr(SeenTokenType.KeywordWhile) { return parseStableWhileStatement() }
-        if matchTokenStr(SeenTokenType.KeywordLoop) {
+        if checkToken(SeenTokenType.KeywordLoop) and
+            peekTokenTypeStrAt(1) == SeenTokenType.LeftBrace.toString() {
+            advance()
             let stmt = StatementNode.new()
             stmt.kind = "While"
             stmt.line = stmtTok.getLine()

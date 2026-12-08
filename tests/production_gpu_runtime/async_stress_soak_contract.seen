@@ -72,13 +72,14 @@ fun cpuRound(ref pool: MultithreadExecutor<StressTask>, unique: Array<UInt64>,
     i = 0
     while i < 8 {
         if not errorIs(pending[i].join(ctx), "async.cancelled") or atomicValue(unique[i + 2]) != (0 as Int64) { abort("queued cancellation executed work") }
-        pending[i].free(); i = i + 1
+        i = i + 1
     }
     i = 0
     while i < 2 {
         if not errorIs(blocked[i].join(ctx), "async.cancelled") or atomicValue(unique[i]) != (1 as Int64) { abort("running cancellation lost exactly-once state") }
-        blocked[i].free(); i = i + 1
+        i = i + 1
     }
+    // The arrays own the joined handles; dropping them releases each once.
     blocked.free(); pending.free()
     if atomicValue(executions) != before + (39 as Int64) or atomicValue(releases) != releaseBefore + (47 as Int64) { abort("CPU execution/destructor conservation differs") }
 } }

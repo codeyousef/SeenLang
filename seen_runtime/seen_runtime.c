@@ -364,8 +364,36 @@ static inline void pool_list_remove(PoolSlab *slab) {
     slab->listed = 0;
 }
 
+/* AddressSanitizer cannot see slots recycled inside a slab. In ASan builds a
+ * released slot is poisoned (all but its free-list link) and unpoisoned when
+ * handed out again, so use-after-free of pool memory is reported. */
+#if defined(__SANITIZE_ADDRESS__)
+#define SEEN_POOL_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SEEN_POOL_ASAN 1
+#endif
+#endif
+#ifdef SEEN_POOL_ASAN
+#include <sanitizer/asan_interface.h>
+#define SEEN_POOL_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION((p), (n))
+#define SEEN_POOL_POISON_RELEASED(p, n) ASAN_POISON_MEMORY_REGION((p), (n))
+/* The free-list link lives in the released slot; only the allocator reads it. */
+static inline void *seen_pool_read_link(void *slot) {
+    ASAN_UNPOISON_MEMORY_REGION(slot, sizeof(void *));
+    void *next = *(void **)slot;
+    ASAN_POISON_MEMORY_REGION(slot, sizeof(void *));
+    return next;
+}
+#else
+#define SEEN_POOL_UNPOISON(p, n) ((void)0)
+#define SEEN_POOL_POISON_RELEASED(p, n) ((void)0)
+#define seen_pool_read_link(slot) (*(void **)(slot))
+#endif
+
 static void pool_slab_release(PoolSlab *slab) {
     size_t capacity = slab->capacity;
+    SEEN_POOL_UNPOISON(slab, capacity);
     (void)pool_slab_register(slab, NULL);
     pool_os_unmap(slab);
     pool_committed_bytes -= (int64_t)capacity;
@@ -456,7 +484,7 @@ static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
     // Fast path: pop the slab's free list; otherwise bump-allocate.
     void *p = slab->free;
     if (__builtin_expect(p != NULL, 1)) {
-        slab->free = *(void **)p;
+        slab->free = seen_pool_read_link(p);
     } else if (__builtin_expect(slab->used + slot <= slab->capacity, 1)) {
         p = (char *)slab + slab->used;
         slab->used += slot;
@@ -465,7 +493,7 @@ static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
         if (!slab) return NULL;
         p = slab->free;
         if (p) {
-            slab->free = *(void **)p;
+            slab->free = seen_pool_read_link(p);
         } else {
             p = (char *)slab + slab->used;
             slab->used += slot;
@@ -473,6 +501,7 @@ static inline void *seen_pool_take(unsigned cls, uint32_t slot) {
     }
     pool_live_bytes += (int64_t)slot;
     slab->live++;
+    SEEN_POOL_UNPOISON(p, slot);
     return p;
 }
 
@@ -597,6 +626,7 @@ static void seen_pool_free_general(void *ptr, int64_t size) {
         seen_region_inline_forget_allocation(ptr, size);
     pool_live_bytes -= (int64_t)slot;
     *(void **)ptr = slab->free;
+    SEEN_POOL_POISON_RELEASED(ptr, slot);
     slab->free = ptr;
     slab->live = --live;
     if (live == 0) {
@@ -639,6 +669,7 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
         seen_region_inline_forget_allocation(ptr, size);
     pool_live_bytes -= (int64_t)slot;
     *(void **)ptr = slab->free;
+    SEEN_POOL_POISON_RELEASED(ptr, slot);
     slab->free = ptr;
     slab->live = live - 1;
     /* A slab that allocation found full has room again. */
