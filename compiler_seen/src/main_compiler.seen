@@ -9580,6 +9580,153 @@ fun moduleDeclarationFingerprint(modulePath: String,
     return "decl-v3-invalid|" + stableIdentity + "|" + readText(modulePath)
 }
 
+// Stable order for cache-key contributions: module order differs between
+// programs that share a module, so contributions are sorted before hashing.
+fun sortCacheKeyParts(parts: Array<String>) r: Void {
+    var index = 1
+    while index < parts.length() {
+        let value = parts[index]
+        var scan = index - 1
+        while scan >= 0 and parts[scan] > value {
+            parts[scan + 1] = parts[scan]
+            scan = scan - 1
+        }
+        parts[scan + 1] = value
+        index = index + 1
+    }
+}
+
+fun moduleIndexForIdentity(identities: Array<String>, identity: String) r: Int {
+    var index = 0
+    while index < identities.length() {
+        if identities[index] == identity { return index }
+        index = index + 1
+    }
+    return -1
+}
+
+// Pushes every module whose identity names a type in `key` (a generic
+// demand's concrete arguments) so its interface joins the hosting key.
+fun pushModulesNamedInDemandKey(identities: Array<String>, key: String,
+    stack: Array<Int>) r: Void {
+    var index = 0
+    while index < identities.length() {
+        if identities[index] != "" and key.contains(identities[index] + "::") {
+            stack.push(index)
+        }
+        index = index + 1
+    }
+}
+
+// Per-module object cache keys (cache-v6). A module's object depends on its
+// own source, the interface fingerprints of every module it imports
+// (transitively, including the implicit prelude), and the generic instances
+// it hosts together with the interfaces of their argument types' modules.
+// Contributions are named by stable identity and sorted, so a module shared
+// by two programs gets the same key in both, and an unrelated declaration
+// edit no longer invalidates every object.
+fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
+    nativeAllocationUsers: Array<String>, baseSignature: String,
+    declHashes: Array<String>, keys: Array<String>) r: Void {
+    let graph = buildCompilerImportScanGraph(modulePaths, language,
+        nativeAllocationUsers)
+    let identities = Array<String>()
+    let marks = Array<Int>()
+    let implicitDeps = Array<Int>()
+    var index = 0
+    while index < modulePaths.length() {
+        let identity = lexicalSemanticModuleIdentity(modulePaths[index])
+        identities.push(identity)
+        marks.push(-1)
+        if identity == "seen_std.src.core.option" or
+            identity == "seen_std.src.core.result" or
+            identity == "seen_std.src.core.prelude" {
+            implicitDeps.push(index)
+        }
+        index = index + 1
+    }
+    let aggregateDemands = genericAggregateDemandsImpl()
+    let callbackDemands = genericFunctionItemDemandsImpl()
+    var moduleIdx = 0
+    while moduleIdx < modulePaths.length() {
+        let stack = Array<Int>()
+        stack.push(moduleIdx)
+        var k = 0
+        while k < implicitDeps.length() { stack.push(implicitDeps[k]); k = k + 1 }
+        let hosted = Array<String>()
+        k = 0
+        while k < aggregateDemands.length() {
+            if aggregateDemands[k].owner == identities[moduleIdx] {
+                hosted.push("aggregate:" + aggregateDemands[k].key)
+                pushModulesNamedInDemandKey(identities, aggregateDemands[k].key, stack)
+            }
+            k = k + 1
+        }
+        k = 0
+        while k < callbackDemands.length() {
+            if genericFunctionItemDemandAtImpl(k).owner == identities[moduleIdx] {
+                hosted.push("callback:" + genericFunctionItemDemandAtImpl(k).key)
+                pushModulesNamedInDemandKey(identities,
+                    genericFunctionItemDemandAtImpl(k).key, stack)
+            }
+            k = k + 1
+        }
+        while stack.length() > 0 {
+            let current = stack.pop()
+            if current < 0 or current >= marks.length() or marks[current] == moduleIdx {
+                continue
+            }
+            marks[current] = moduleIdx
+            if current < graph.edgeStarts.length() and current < graph.edgeCounts.length() {
+                let start = graph.edgeStarts[current]
+                var edge = 0
+                while edge < graph.edgeCounts[current] {
+                    if start + edge < graph.edgeTargets.length() {
+                        stack.push(graph.edgeTargets[start + edge])
+                    }
+                    edge = edge + 1
+                }
+            }
+        }
+        let parts = Array<String>()
+        var dep = 0
+        while dep < modulePaths.length() {
+            if marks[dep] == moduleIdx {
+                parts.push(stableModuleCacheIdentity(modulePaths[dep]) + ":" + declHashes[dep])
+            }
+            dep = dep + 1
+        }
+        sortCacheKeyParts(parts)
+        sortCacheKeyParts(hosted)
+        var input = "module-object-v6|" + baseSignature + "|" +
+            stableModuleCacheIdentity(modulePaths[moduleIdx])
+        dep = 0
+        while dep < parts.length() { input = hashString(input + "\n" + parts[dep]); dep = dep + 1 }
+        dep = 0
+        while dep < hosted.length() { input = hashString(input + "\n" + hosted[dep]); dep = dep + 1 }
+        keys.push(hashString(input))
+        moduleIdx = moduleIdx + 1
+    }
+    if g_compilerVerbose == 1 or readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 1 {
+        index = 0
+        while index < modulePaths.length() {
+            println("    cache-key " + keys[index] + " " + stableModuleCacheIdentity(modulePaths[index]))
+            index = index + 1
+        }
+    }
+}
+
+// The per-module key for a path, or the project-wide key when absent.
+fun moduleCacheKeyFor(modulePaths: Array<String>, keys: Array<String>,
+    path: String, fallback: String) r: String {
+    var index = 0
+    while index < modulePaths.length() and index < keys.length() {
+        if modulePaths[index] == path { return keys[index] }
+        index = index + 1
+    }
+    return fallback
+}
+
 fun sourceObjectCacheKey(cacheSignature: String, registryHash: String,
     modulePath: String) r: String {
 
@@ -16144,26 +16291,30 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
 
     ///
     =====================================================
-        CACHE: Compute global hash for incremental compilation
+        CACHE: Compute per-module keys for incremental compilation
     =====================================================
-        The source-level cache (.seen_cache/) uses a global registryHash to detect
-    declaration-level ABI changes without tying every cache entry to every
-    module body. Cache entries are namespaced by the effective compilation
-    signature so cross-target, toolchain, profile, sanitizer, LTO, PIC, PGO,
-    runtime, and worker-policy changes never reuse incompatible object files.
-    The project-local IR cache uses cache-v5 keys:
-    signature + project declaration hash + stable module identity + module body
-    hash. Body-only changes miss only the changed module's object key.
+        Object cache entries are keyed per module (computeModuleCacheKeys):
+    the effective compilation signature (target, toolchain, profile,
+    sanitizer, LTO, PIC, PGO, runtime and worker policy), the module's stable
+    identity, the declaration fingerprints of every module it transitively
+    imports (including the implicit prelude), and the generic instances it
+    hosts. The IR cache (cache-v6) adds the module body hash. A body-only edit
+    misses only that module; a declaration edit misses only the modules that
+    import it. registryHash remains the project-wide key for whole-link
+    caches such as release LTO.
     ///
     var registryHash = ""
     var cacheValid = false
+    let moduleCacheKeys = Array<String>()
     if moduleCacheEnabled {
         let cacheHashStart = getTraceTimeSeconds()
         var registryHashInput = cacheSignature
+        let moduleDeclHashes = Array<String>()
         var gi = 0
         while gi < modulePaths.length() {
             let gpath = modulePaths[gi]
             let gdeclHash = moduleDeclarationFingerprint(gpath, language)
+            moduleDeclHashes.push(hashString(gdeclHash))
             registryHashInput = hashString(registryHashInput + "\n" +
                 stableModuleCacheIdentity(gpath) + ":" + gdeclHash)
             gi = gi + 1
@@ -16183,6 +16334,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
         registryHash = hashString(registryHashInput + "\n" +
             prebuiltPackageGraphSignatureForInput(resolvedInput))
+        computeModuleCacheKeys(modulePaths, language, nativeAllocationUsers,
+            cacheSignature + "\n" + prebuiltPackageGraphSignatureForInput(resolvedInput),
+            moduleDeclHashes, moduleCacheKeys)
         ensureCacheDir()
         let cachedRegHash = loadFileContent(".seen_cache/registry.hash")
         if cachedRegHash == registryHash {
@@ -16289,11 +16443,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
 
         // Check source-level cache first (fastest: just file comparison)
         if moduleCacheEnabled and cacheValid {
-            let pathHash = sourceObjectCacheKey(cacheSignature, registryHash,
-                path)
+            let pathHash = sourceObjectCacheKey(cacheSignature,
+                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
             let cachedObjFile = ".seen_cache/" + pathHash + ".o"
             let sourceCacheIdentity = sourceObjectCacheIdentity(
-                cacheSignature, registryHash, path)
+                cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
             if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) {
                 printCompileProgress("Pass 2", "source cache hit",
                     moduleIndex + 1, modulePaths.length(), path)
@@ -16317,8 +16471,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         var irCacheHit = 0
         if moduleCacheEnabled and registryHash != "" {
             let irSource = readText(path)
-            irCacheKey = hashString("v5:" + cacheSignature + ":" +
-                registryHash + ":" + stableModuleCacheIdentity(path) + ":" +
+            irCacheKey = hashString("v6:" + cacheSignature + ":" +
+                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash) + ":" + stableModuleCacheIdentity(path) + ":" +
                 hashString(irSource))
             ensureIrCacheDir()
             let irCacheFile = compilerArtifactPath("seen_ir_cache/" +
@@ -16349,11 +16503,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             if moduleCacheEnabled {
                 ensureCacheDir()
                 let srcPathHash = sourceObjectCacheKey(cacheSignature,
-                    registryHash, path)
+                    moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
                 let sourceCacheObject = ".seen_cache/" + srcPathHash + ".o"
                 let _ = storeCachedObjectAtomically(irCacheObj,
                     sourceCacheObject, sourceObjectCacheIdentity(
-                        cacheSignature, registryHash, path))
+                        cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path))
             }
             moduleIndex = moduleIndex + 1
             continue
@@ -17028,11 +17182,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 ensureCacheDir()
                 let sourcePath = uncachedSrcPaths[ci]
                 let pathHash = sourceObjectCacheKey(cacheSignature,
-                    registryHash, sourcePath)
+                    moduleCacheKeyFor(modulePaths, moduleCacheKeys, sourcePath, registryHash), sourcePath)
                 let sourceCacheObject = ".seen_cache/" + pathHash + ".o"
                 let _ = storeCachedObjectAtomically(objFile,
                     sourceCacheObject, sourceObjectCacheIdentity(
-                        cacheSignature, registryHash, sourcePath))
+                        cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, sourcePath, registryHash), sourcePath))
             }
 
             // IR cache: store post-opt .o for cross-stage reuse
