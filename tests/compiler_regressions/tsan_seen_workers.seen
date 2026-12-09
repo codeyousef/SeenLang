@@ -6,7 +6,7 @@ import memory.aligned_buffer.{OwnedBuffer}
 import async.structured.{AsyncLimits, AsyncOperationContext}
 import async.executor_core.{ExecutorLimits, ExecutorJob, ExecutorTaskContext, executorReleaseContext}
 import async.multithread.{MultithreadExecutor}
-import sync.atomic.{AtomicInt, MemoryOrder}
+import sync.atomic.{SharedAtomicInt, MemoryOrder}
 
 extern "C" fun __ThreadYield() r: Void
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -19,9 +19,7 @@ extern "C" fun seen_tsan_workers_distinct_threads() r: Int32
 
 fun tsanTake<T, E>(result: Result<T, E>) r: T {
     if result.isErr() { abort("Seen TSan worker operation failed") }
-    let value = result.unwrap()
-    result.releaseContainer()
-    return value
+    return result.intoOk()
 }
 
 fun tsanContext() r: AsyncOperationContext {
@@ -41,8 +39,9 @@ fun tsanContext() r: AsyncOperationContext {
 class TsanSeenJob {
     var address: UInt64
     var race: Bool
-    var started: AtomicInt
-    var finished: AtomicInt
+    // Each job holds its own shared owner of the two counters.
+    var started: SharedAtomicInt
+    var finished: SharedAtomicInt
 }
 
 impl ExecutorJob for TsanSeenJob {
@@ -82,7 +81,11 @@ impl ExecutorJob for TsanSeenJob {
         tsanTake(this.finished.fetchAdd(1 as Int64, MemoryOrder.SeqCst))
         return true
     } }
-    fun release(this: TsanSeenJob) r: Bool { this.free(); return true }
+    fun release(own this) r: Bool {
+        tsanTake(this.started.close()); tsanTake(this.finished.close())
+        this.free()
+        return true
+    }
 }
 
 fun main() r: Int { unsafe {
@@ -107,8 +110,8 @@ fun main() r: Int { unsafe {
     if seen_executor_live_threads() != initialThreads + (2 as UInt64) {
         abort("Seen TSan control did not start two native workers")
     }
-    let started = tsanTake(AtomicInt.create(0 as Int64))
-    let finished = tsanTake(AtomicInt.create(0 as Int64))
+    let started = tsanTake(SharedAtomicInt.create(0 as Int64))
+    let finished = tsanTake(SharedAtomicInt.create(0 as Int64))
     let storage: OwnedBuffer<Int64> = tsanTake(OwnedBuffer<Int64>.allocate(
         1 as UInt64, 8 as UInt64, 64 as UInt64))
     storage.data[0] = 0 as Int64
@@ -116,9 +119,9 @@ fun main() r: Int { unsafe {
     println("TSAN_SEEN_COUNTER_ADDRESS=" + address.toString())
     if fflush(null as *Void) != (0 as Int32) { abort("Seen TSan address output failed") }
     let first = TsanSeenJob{address: address, race: race,
-        started: started, finished: finished}
+        started: tsanTake(started.cloneShared()), finished: tsanTake(finished.cloneShared())}
     let second = TsanSeenJob{address: address, race: race,
-        started: started, finished: finished}
+        started: tsanTake(started.cloneShared()), finished: tsanTake(finished.cloneShared())}
     let firstHandle = tsanTake(pool.spawn(first, context))
     let secondHandle = tsanTake(pool.spawn(second, context))
     // Wait without joining/helping so both job bodies are native worker calls.

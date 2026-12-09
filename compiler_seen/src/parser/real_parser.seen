@@ -4288,6 +4288,20 @@ class RealParser {
         let marker = AnnotationNode.new("impl_method")
         marker.addArgument(written)
         function.decorators.push(marker)
+        // `fun m(own this)` in an impl block records only the convention;
+        // impl methods are free functions, so give them the typed receiver
+        // that `fun m(this: Target)` would have declared.
+        let hasReceiver = function.params.length() > 0 and
+            (function.params[0].name == "this" or function.params[0].name == "self")
+        if not hasReceiver and
+            conventionDecoratorValue(function.decorators, "receiver_convention") != "" {
+            let receiver = ParamNode.new()
+            receiver.name = "this"
+            receiver.paramType = TypeNode{ typeName: targetName, isNullable: false }
+            receiver.line = function.line
+            receiver.column = function.column
+            function.params.insert(0, receiver)
+        }
         var keyed = targetName + "_" + written
         if traitName != "" {
             keyed = targetName + "__" + traitName + "__" + written

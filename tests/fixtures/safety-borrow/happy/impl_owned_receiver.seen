@@ -1,0 +1,22 @@
+// EXPECT-OUTPUT: PASS impl_owned_receiver
+// An impl method may consume its receiver with `own this`, directly and
+// through a dyn call; the impl method gets the typed receiver parameter.
+trait Job {
+    fun run(this: Job) r: Bool
+    fun release(own this) r: Bool
+}
+class Probe { var value: Int }
+impl Job for Probe {
+    fun run(this: Probe) r: Bool { return this.value > 0 }
+    fun release(own this) r: Bool { this.free(); return true }
+}
+fun finish(own job: dyn Job) r: Bool { return job.release() }
+fun main() r: Int {
+    let probe = Probe{value: 1}
+    if not probe.run() { return 1 }
+    if not probe.release() { return 2 }
+    let other: dyn Job = Probe{value: 2}
+    if not finish(other) { return 3 }
+    println("PASS impl_owned_receiver")
+    return 0
+}

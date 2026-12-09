@@ -3433,9 +3433,32 @@ fun bcInstantiateClassParameter(bc: BorrowCheck, receiverType: String,
 
     let base = bcTypeBase(receiverType)
     let name = bcTypeCore(typeName)
-    if base == "" or name == "" or name.contains("<") { return "" }
+    if base == "" or name == "" { return "" }
     let canonical = bcTypeDeclarationCanonical(bc, base)
     if canonical == "" { return "" }
+    if name.contains("<") or name.startsWith("*") {
+        // A composite field type (`*T`, `Array<T>`) has the receiver's type
+        // arguments substituted throughout, so an element read of a Copy
+        // payload is a copy, not a borrow of the container.
+        let names = Array<String>()
+        let values = Array<TypeRef>()
+        var gi = 0
+        while gi < bc.registry.genericOwners.length() {
+            if bc.registry.genericOwners[gi] == canonical {
+                let argument = bcTypeArgument(receiverType, names.length())
+                if argument == "" { return "" }
+                names.push(bc.registry.genericNames[gi])
+                values.push(parseTypeRef(argument, 0, 0, ""))
+            }
+            gi = gi + 1
+        }
+        if names.length() == 0 { return "" }
+        let declared = parseTypeRef(name, 0, 0, "")
+        if not declared.valid { return "" }
+        let substituted = typeRefSubstitute(declared, names, values)
+        if not substituted.valid { return "" }
+        return substituted.canonicalIdentity()
+    }
     var position = 0
     var i = 0
     while i < bc.registry.genericOwners.length() {
