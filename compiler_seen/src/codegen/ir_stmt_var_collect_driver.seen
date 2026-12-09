@@ -6,7 +6,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpression
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl, narrowTextPayloadImpl, narrowSlotSeenTypeImpl}
-import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState}
+import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState, isDataTypeState}
 import codegen.ir_optimization.{narrowRewriteExprImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl, resetNarrowPayloadRewritesImpl, narrowPayloadRewritesImpl, narrowIsNullLiteralImpl, narrowSimpleNameImpl, narrowOptionMemberImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState}
@@ -185,6 +185,13 @@ fun narrowScanPathTypeState(path: String, varNames: Array<String>,
     return current
 }
 
+// A data struct payload is copied into a slot of its own type; every other
+// payload uses the word or text slot.
+fun narrowSlotTypeState(payload: String) r: String {
+    if isDataTypeState(payload) { return payload }
+    return narrowSlotSeenTypeImpl(payload)
+}
+
 // The narrowing slot contains one native i64 word: a class handle or an
 // actual i64 payload. Other physical payloads require their own typed slots;
 // a local `String?` gets a %SeenString slot (narrowSlotSeenTypeImpl).
@@ -203,7 +210,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
         let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
         var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
-            (narrowTextPayloadImpl(payload) and name.indexOf(".", 0) < 0))
+            ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0))
         if eligible and not smartCasts {
             // Field paths keep the previous lowering: their rewrite reads
             // every use from the slot, not only payload members.
@@ -216,7 +223,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
             if smartCasts or narrowPayloadRewritesImpl() > 0 {
                 appendCollectedDeclarationWithGlobalStateImpl(
                     narrowSlotNameImpl(name, line, column, tag),
-                    narrowSlotSeenTypeImpl(payload))
+                    narrowSlotTypeState(payload))
                 appendCollectedDeclarationWithGlobalStateImpl(
                     narrowReceiverNameImpl(name), payload)
             }
@@ -246,10 +253,10 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
             let name = names[n]
             let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
             if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
-                (narrowTextPayloadImpl(payload) and name.indexOf(".", 0) < 0)) and
+                ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0)) and
                 not nullableGuardInterrupted(right, name, callables) {
                 appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag),
-                    narrowSlotSeenTypeImpl(payload))
+                    narrowSlotTypeState(payload))
                 appendCollectedDeclarationWithGlobalStateImpl(narrowReceiverNameImpl(name), payload)
                 selected.push(name)
                 payloads.push(payload)

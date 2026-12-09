@@ -840,7 +840,11 @@ fun narrowSlotSeenTypeImpl(payload: String) r: String {
 
 fun narrowSlotLlvmTypeImpl(payload: String) r: String {
     if narrowTextPayloadImpl(payload) { return "%SeenString" }
-    return "i64"
+    if payload == "Int" or payload == "" { return "i64" }
+    // A data struct slot (narrowSlotTypeState) has the struct's own type.
+    return mapTypeImpl(payload, structNames, getFeatureTypeAliasNamesImpl(),
+        getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
+        getFeatureEnumTypeNamesImpl())
 }
 
 // A plain read of a narrowed local flowing into a T slot (a T parameter, a
@@ -932,8 +936,22 @@ fun bindNarrowedNamesWithGlobalStateImpl(output: StringBuilder,
                     } else {
                         output.append("  " + valueReg +
                             " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                        output.append("  store i64 " + valueReg + ", ptr " +
-                            slotReg + "\n")
+                        let slotType = narrowedSlotLlvmTypeWithGlobalStateImpl(slotReg)
+                        if slotType.startsWith("%") {
+                            // A data struct payload: the box holds the address
+                            // of its inline storage; copy the value out.
+                            let payloadPtr = getNextRegFn(regBox)
+                            output.append("  " + payloadPtr + " = inttoptr i64 " +
+                                valueReg + " to ptr\n")
+                            let dataReg = getNextRegFn(regBox)
+                            output.append("  " + dataReg + " = load " + slotType +
+                                ", ptr " + payloadPtr + "\n")
+                            output.append("  store " + slotType + " " + dataReg +
+                                ", ptr " + slotReg + "\n")
+                        } else {
+                            output.append("  store i64 " + valueReg + ", ptr " +
+                                slotReg + "\n")
+                        }
                     }
                     setActiveVarCountWithGlobalStateImpl(
                         storeActiveVariableBindingImpl(varNames, varRegs,
