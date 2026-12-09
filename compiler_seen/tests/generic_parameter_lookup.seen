@@ -16,9 +16,10 @@ import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, 
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
-import codegen.ir_generic_aggregate_visit.{copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl, visitGenericAggregateProgramImpl}
+import codegen.ir_generic_aggregate_visit.{refreshConcreteCopySignatureImpl, copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl, visitGenericAggregateProgramImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
+import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun callbackDemandSchema() r: Bool {
@@ -248,6 +249,11 @@ fun typedResultDemandIdentity() r: Bool {
     let localNames = ["inferredResult"]
     let localTypes = [source]
     let constants = Array<String>()
+    // Expression inference sees only the first activeVarCount bindings of
+    // varNames (getBoundedActiveVarCountWithGlobalStateImpl); make the local
+    // visible, as the codegen tests of local inference do.
+    let previousActive = getActiveVarCountWithGlobalStateImpl()
+    setActiveVarCountWithGlobalStateImpl(localNames.length())
     if inferExpressionTypeState(inferredProducer, localNames, localTypes, constants) != name {
         return false
     }
@@ -266,6 +272,7 @@ fun typedResultDemandIdentity() r: Bool {
         resolveMethodCallInstanceTypeNameImpl(method, "unwrap", "Result<Int,Int>", "") != "Result" {
         return false
     }
+    setActiveVarCountWithGlobalStateImpl(previousActive)
     rewriteGenericAggregateSpellingImpl("Result<Payload,Int>", "probe", true)
     if genericAggregateTypedResultNameImpl("Result<Payload,Int>", "probe") != "" { return false }
     if genericAggregateTypedResultArgumentImpl(name, "probe", 2) != "" { return false }
@@ -408,11 +415,16 @@ fun concreteCallSemanticIdentity() r: Bool {
     // physical signature or accept a different nominal declaration.
     if parsed.program.items[7].function.returnType.typeName != "Closed" { return false }
     parsed.program.items[7].function.returnType.typeName = "OtherClosed"
+    // A body's return expectation is its registry signature (local_types
+    // Return walk, since b245dd429); a pass that rewrites a signature
+    // republishes it with refreshConcreteCopySignatureImpl, as replay does.
+    refreshConcreteCopySignatureImpl(parsed.program.items[7].function, "identity::replay")
     let rejected = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
     if rejected.diagnostics.length() == 0 or
         rejected.diagnostics[0].code != "E_TYPE_BOUND" { return false }
     if registry.concreteTypeSourceIdentity("identity::Payload") != "" { return false }
     parsed.program.items[7].function.returnType.typeName = "Closed"
+    refreshConcreteCopySignatureImpl(parsed.program.items[7].function, "identity::replay")
     registry.setConcreteTypeSourceIdentity("identity::Closed", "identity::Closed")
     let cyclic = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
     return cyclic.diagnostics.length() > 0 and
