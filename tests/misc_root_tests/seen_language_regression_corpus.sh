@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-language-regression-corpus
@@ -45,6 +46,7 @@ PROGRAMS=(
     tests/codegen/test_literal_set_membership.seen
     tests/codegen/test_loop_binding_statement.seen
     tests/codegen/test_explicit_nullable_type_argument.seen
+    tests/codegen/test_reexported_class_import.seen
     tests/codegen/test_map_extension_receiver.seen
     tests/codegen/test_module_and_array_regressions.seen
     tests/codegen/test_native_map_bool_lookup.seen
@@ -73,7 +75,7 @@ for relative in "${PROGRAMS[@]}"; do
     name=$(printf '%s' "${relative%.seen}" | tr '/' '_')
     if ! (cd "$(dirname "$ROOT_DIR/$relative")" &&
         run_compiler compile "$ROOT_DIR/$relative" "$TMP_DIR/$name" \
-            --fast --no-cache) >"$TMP_DIR/$name.compile.log" 2>&1; then
+            --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}) >"$TMP_DIR/$name.compile.log" 2>&1; then
         echo "FAIL: $relative did not compile" >&2
         tail -c 8192 "$TMP_DIR/$name.compile.log" >&2
         exit 1
@@ -87,7 +89,7 @@ done
 
 # Invalid @syscall names are rejected by the deterministic profile.
 if run_compiler compile "$ROOT_DIR/tests/misc_root_tests/test_syscall_invalid.seen" \
-    "$TMP_DIR/syscall-invalid" --fast --no-cache --profile deterministic \
+    "$TMP_DIR/syscall-invalid" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --profile deterministic \
     >"$TMP_DIR/syscall-invalid.log" 2>&1; then
     echo "FAIL: deterministic profile accepted an invalid @syscall" >&2
     exit 1

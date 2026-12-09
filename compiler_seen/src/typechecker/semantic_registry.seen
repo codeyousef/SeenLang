@@ -574,6 +574,8 @@ class SemanticDeclarationRegistry {
     var importAliases: Array<String>
     var importTargetModules: Array<String>
     var importTargetNames: Array<String>
+    // true for `pub import` rows: the module re-exports the imported name.
+    var importPublic: Array<Bool>
     var resolvedImportOwners: Array<String>
     var resolvedImportLogicalModules: Array<String>
     var resolvedImportTargetModules: Array<String>
@@ -639,6 +641,7 @@ class SemanticDeclarationRegistry {
             importAliases: Array<String>(),
             importTargetModules: Array<String>(),
             importTargetNames: Array<String>(),
+            importPublic: Array<Bool>(),
             resolvedImportOwners: Array<String>(),
             resolvedImportLogicalModules: Array<String>(),
             resolvedImportTargetModules: Array<String>(),
@@ -1160,8 +1163,13 @@ class SemanticDeclarationRegistry {
             if this.importAliases[ii] == name and
                 this.importTargetNames[ii] != "*" {
 
-                let imported = this.findCanonical(semanticCanonicalDeclaration(
+                var imported = this.findCanonical(semanticCanonicalDeclaration(
                     this.importTargetModules[ii], this.importTargetNames[ii]))
+                if imported < 0 {
+                    // The target module may re-export the name (`pub import`).
+                    imported = this.reexportedIndex(this.importTargetModules[ii],
+                        this.importTargetNames[ii], 0)
+                }
                 if imported >= 0 {
                     if importedMatch >= 0 and importedMatch != imported {
                         return -2
@@ -1255,13 +1263,40 @@ class SemanticDeclarationRegistry {
     }
 
     fun registerImport(ownerModule: String, alias: String,
-        targetModule: String, targetName: String) r: Void {
+        targetModule: String, targetName: String, isPublic: Bool = false) r: Void {
 
         this.invalidateLifecycleProperties()
         this.importOwners.push(ownerModule)
         this.importAliases.push(alias)
         this.importTargetModules.push(targetModule)
         this.importTargetNames.push(targetName)
+        this.importPublic.push(isPublic)
+    }
+
+    // The declaration a module re-exports under `name` through a `pub import`
+    // chain: -1 when none, -2 when the chain is ambiguous.
+    fun reexportedIndex(moduleName: String, name: String, depth: Int) r: Int {
+        if depth > 16 { return -1 }
+        var match = -1
+        var ii = this.importOwnerIndex.first(this.importOwners, moduleName)
+        while ii >= 0 {
+            if this.importPublic[ii] and this.importAliases[ii] == name and
+                this.importTargetNames[ii] != "*" {
+                var found = this.findCanonical(semanticCanonicalDeclaration(
+                    this.importTargetModules[ii], this.importTargetNames[ii]))
+                if found < 0 {
+                    found = this.reexportedIndex(this.importTargetModules[ii],
+                        this.importTargetNames[ii], depth + 1)
+                }
+                if found == -2 { return -2 }
+                if found >= 0 {
+                    if match >= 0 and match != found { return -2 }
+                    match = found
+                }
+            }
+            ii = this.importOwnerIndex.next(ii, this.importOwners, moduleName)
+        }
+        return match
     }
 
     ///
