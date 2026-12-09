@@ -12,6 +12,7 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/gpu-cuda-peer.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=gpu-cuda-peer
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 fixture="$ROOT_DIR/tests/production_gpu_runtime/cuda_peer/src/main.seen"

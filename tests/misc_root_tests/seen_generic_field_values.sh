@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-generic-field-values
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -12,12 +13,13 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-field-values.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=generic-field-values
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 compile_case fast oop-generic-classes "$ROOT_DIR/tests/oop/test_generic_classes.seen"
 grep -Fxq 'OOP Generic Classes Results: 10/10' "$TMP_DIR/oop-generic-classes-fast.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/physical_layout_refresh_identity.seen" \
-    "$TMP_DIR/physical-layout-refresh" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$TMP_DIR/physical-layout-refresh" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/physical-layout-refresh.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/physical-layout-refresh" \
     >"$TMP_DIR/physical-layout-refresh.run.log" 2>&1
@@ -30,21 +32,21 @@ grep -Fxq 'PASS: graph layout refresh preserves exact declaration owner' \
 # this override with that migration.
 SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
-    "$TMP_DIR/metadata-lookup" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$TMP_DIR/metadata-lookup" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/metadata-lookup.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/metadata-lookup" \
     >"$TMP_DIR/metadata-lookup.run.log" 2>&1
 grep -Fxq 'PASS: scoped generic metadata lookup without whole-table allocations' \
     "$TMP_DIR/metadata-lookup.run.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/ast_plan_ownership.seen" \
-    "$TMP_DIR/ast-plan-ownership" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$TMP_DIR/ast-plan-ownership" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/ast-plan-ownership.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/ast-plan-ownership" \
     >"$TMP_DIR/ast-plan-ownership.run.log" 2>&1
 grep -Fxq 'PASS: AST plans own metadata independently of source lifetime' \
     "$TMP_DIR/ast-plan-ownership.run.log"
 run_compiler compile "$ROOT_DIR/compiler_seen/tests/nullable_header_contract.seen" \
-    "$TMP_DIR/nullable-header-contract" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$TMP_DIR/nullable-header-contract" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/nullable-header-contract.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/nullable-header-contract" \
     >"$TMP_DIR/nullable-header-contract.run.log" 2>&1

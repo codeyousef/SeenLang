@@ -6,6 +6,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-link-memory-accounting
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -61,7 +62,7 @@ grep -Fq 'PASS: link objects are used bytes, link slab capacity is reserve' \
 # Seen level: @linkable objects and links, baseline before the first link.
 source="$ROOT_DIR/tests/memory/test_link_memory_accounting.seen"
 for profile in fast release; do
-    flags=(--no-cache)
+    flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"})
     if [ "$profile" = fast ]; then flags+=(--fast); else flags+=(--release); fi
     binary="$WORK/link-accounting-$profile"
     log="$WORK/link-accounting-$profile.log"

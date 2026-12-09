@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
@@ -34,7 +35,7 @@ compile_and_run() {
 
     timeout --foreground --kill-after=10s 900s \
         env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" compile "$SOURCE" "$binary" \
-            --no-cache --jobs 1 --opt-jobs 1 "$@" \
+            ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 "$@" \
             >"$compile_log" 2>&1 || status=$?
     if [ "$status" -ne 0 ]; then
         tail -c 32768 -- "$compile_log" >&2 || true

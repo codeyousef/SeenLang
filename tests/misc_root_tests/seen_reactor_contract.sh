@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-reactor-contract
@@ -78,7 +79,7 @@ run_seen_case() {
         exit 1
     }
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$source_file" "$output_file" \
-        --no-cache --target-cpu=x86-64 --jobs 1 --opt-jobs 1 --frozen \
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu=x86-64 --jobs 1 --opt-jobs 1 --frozen \
         >"$log_file" 2>&1 || {
         echo "FAIL: $label did not compile" >&2
         cat "$log_file" >&2

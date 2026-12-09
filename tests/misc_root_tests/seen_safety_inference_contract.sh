@@ -17,6 +17,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-inference
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -89,7 +90,7 @@ cd "$ROOT_DIR"
 # contract of core.error.seenFailure's boxed nativeCode field.
 OPTION_GRAPH="$WORK_DIR/option-graph"
 if ! run_compiler compile "$ROOT_DIR/compiler_seen/tests/option_graph_authority.seen" \
-    "$OPTION_GRAPH" --fast --no-cache >"$OPTION_GRAPH.log" 2>&1; then
+    "$OPTION_GRAPH" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$OPTION_GRAPH.log" 2>&1; then
     tail -n 60 "$OPTION_GRAPH.log" >&2
     fail "compiler-source Option declaration graph did not compile"
 fi
@@ -126,7 +127,7 @@ fun main() r: Int {
 ''')
 PYQUEUE
 if ! run_compiler compile "$WORK_DIR/option-queue-policy.seen" \
-    "$WORK_DIR/option-queue-policy" --fast --no-cache \
+    "$WORK_DIR/option-queue-policy" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$WORK_DIR/option-queue-policy.log" 2>&1; then
     tail -n 60 "$WORK_DIR/option-queue-policy.log" >&2
     fail "compiler-source import queue predicate regression did not compile"
@@ -141,7 +142,7 @@ for pair in "$BORROW_DRIVER_SOURCE:$BORROW_DRIVER" \
     "$OWN_DRIVER_SOURCE:$OWN_DRIVER"; do
     source="${pair%%:*}"
     binary="${pair#*:}"
-    if ! run_tool_compiler compile "$source" "$binary" --fast --no-cache \
+    if ! run_tool_compiler compile "$source" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$binary.log" 2>&1; then
         tail -n 40 "$binary.log" >&2
         fail "driver $(basename "$source") does not compile"
@@ -219,7 +220,7 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     expected="$(header EXPECT-OUTPUT "$fixture")"
     binary="$WORK_DIR/$name.bin"
     if ! run_compiler compile "$fixture" "$binary" --language "$lang" \
-        --fast --no-cache >"$WORK_DIR/$name.compile" 2>&1; then
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/$name.compile" 2>&1; then
         tail -n 30 "$WORK_DIR/$name.compile" >&2
         fail "$name: does not compile"
     fi
@@ -251,7 +252,7 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 # virtual-memory cap would refuse, and runs with leak detection on.
 for asan_name in explicit_option_store accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
-        "$WORK_DIR/$asan_name.asan" --sanitize=address --no-cache \
+        "$WORK_DIR/$asan_name.asan" --sanitize=address ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
         tail -n 30 "$WORK_DIR/$asan_name.asan.compile" >&2
         fail "$asan_name does not compile with --sanitize=address"
@@ -285,7 +286,7 @@ TERMINAL="$FIXTURES/terminal/main.seen"
 run_compiler check "$TERMINAL" >"$WORK_DIR/terminal.check" 2>&1 || {
     cat "$WORK_DIR/terminal.check" >&2
     fail "cross-module terminal wrapper rejected"; }
-run_compiler compile "$TERMINAL" "$WORK_DIR/terminal.bin" --fast --no-cache \
+run_compiler compile "$TERMINAL" "$WORK_DIR/terminal.bin" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$WORK_DIR/terminal.compile" 2>&1 || {
     tail -n 30 "$WORK_DIR/terminal.compile" >&2
     fail "cross-module terminal wrapper does not compile"; }
@@ -297,7 +298,7 @@ run_compiler compile "$TERMINAL" "$WORK_DIR/terminal.bin" --fast --no-cache \
 COPY_BOUNDS="$FIXTURES/copy_bounds"
 run_compiler check "$COPY_BOUNDS/main.seen" >"$WORK_DIR/copy-bounds.check" 2>&1 || {
     cat "$WORK_DIR/copy-bounds.check" >&2; fail "imported Copy requirement rejected"; }
-run_compiler compile "$COPY_BOUNDS/main.seen" "$WORK_DIR/copy-bounds.bin" --fast --no-cache \
+run_compiler compile "$COPY_BOUNDS/main.seen" "$WORK_DIR/copy-bounds.bin" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$WORK_DIR/copy-bounds.compile" 2>&1 || {
     tail -n 30 "$WORK_DIR/copy-bounds.compile" >&2; fail "imported Copy requirement did not compile"; }
 [ "$(timeout 30s "$WORK_DIR/copy-bounds.bin" | tail -n 1)" = "42" ] ||
@@ -313,7 +314,7 @@ grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/copy-bounds.invalid" || {
 COPY_CALLBACKS="$FIXTURES/copy_callbacks"
 run_compiler check "$COPY_CALLBACKS/main.seen" >"$WORK_DIR/callback.check" 2>&1 || {
     cat "$WORK_DIR/callback.check" >&2; fail "imported callback Copy proof rejected"; }
-run_compiler compile "$COPY_CALLBACKS/main.seen" "$WORK_DIR/callback.bin" --fast --no-cache \
+run_compiler compile "$COPY_CALLBACKS/main.seen" "$WORK_DIR/callback.bin" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$WORK_DIR/callback.compile" 2>&1 || {
     tail -n 30 "$WORK_DIR/callback.compile" >&2; fail "imported typed callback compile"; }
 [ "$(timeout 30s "$WORK_DIR/callback.bin" | tail -n 1)" = "42 imported-callback" ] ||
@@ -330,7 +331,7 @@ COPY_LAYOUT="$FIXTURES/copy_layout"
 for name in main btree_set; do
     run_compiler check "$COPY_LAYOUT/$name.seen" >"$WORK_DIR/layout-$name.check" 2>&1 || {
         cat "$WORK_DIR/layout-$name.check" >&2; fail "generic Copy snapshot $name rejected"; }
-    run_compiler compile "$COPY_LAYOUT/$name.seen" "$WORK_DIR/layout-$name.bin" --fast --no-cache \
+    run_compiler compile "$COPY_LAYOUT/$name.seen" "$WORK_DIR/layout-$name.bin" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/layout-$name.compile" 2>&1 || {
         tail -n 30 "$WORK_DIR/layout-$name.compile" >&2; fail "generic snapshot $name compile"; }
     [ "$(timeout 30s "$WORK_DIR/layout-$name.bin" | tail -n 1)" = "$(header EXPECT-OUTPUT "$COPY_LAYOUT/$name.seen")" ] ||
@@ -348,7 +349,7 @@ for order in plain flag-first file-first; do
     grep -Fq 'error[E_TYPE_BOUND]' "$WORK_DIR/layout-$order.invalid" || {
         cat "$WORK_DIR/layout-$order.invalid" >&2; fail "wrong generic layout diagnostic ($order)"; }
 done
-if run_compiler compile "$COPY_LAYOUT/aggregate.seen" "$WORK_DIR/layout-invalid.bin" --fast --no-cache \
+if run_compiler compile "$COPY_LAYOUT/aggregate.seen" "$WORK_DIR/layout-invalid.bin" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$WORK_DIR/layout-compile.invalid" 2>&1; then
     fail "compile accepted unsupported generic snapshot aggregate"
 fi
@@ -364,7 +365,7 @@ grep -Fq 'fun charge(ledger: Ledger, amount: Int) ledger' \
     "$WORK_DIR/cross.check" || { cat "$WORK_DIR/cross.check" >&2
     fail "cross-module explanation lacks charge"; }
 run_compiler compile "$CROSS/main.seen" "$WORK_DIR/cross.bin" --fast \
-    --no-cache >"$WORK_DIR/cross.compile" 2>&1 || {
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/cross.compile" 2>&1 || {
     tail -n 30 "$WORK_DIR/cross.compile" >&2
     fail "cross_module/main.seen does not compile"; }
 [ "$(timeout 30s "$WORK_DIR/cross.bin" | tail -n 1)" = \
@@ -388,7 +389,7 @@ run_compiler check "$GETTERS/main.seen" --explain-conventions \
     >"$WORK_DIR/getters.check" 2>&1 || {
     cat "$WORK_DIR/getters.check" >&2; fail "imported global getter rejected"; }
 run_compiler compile "$GETTERS/main.seen" "$WORK_DIR/getters.bin" --fast \
-    --no-cache >"$WORK_DIR/getters.compile" 2>&1 || {
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/getters.compile" 2>&1 || {
     cat "$WORK_DIR/getters.compile" >&2; fail "imported global getter compile"; }
 [ "$(timeout 30s "$WORK_DIR/getters.bin" | tail -n 1)" = \
     "$(header EXPECT-OUTPUT "$GETTERS/main.seen")" ] ||
@@ -409,7 +410,7 @@ run_compiler check "$DYNAMIC/main.seen" --explain-conventions \
     >"$WORK_DIR/dynamic.check" 2>&1 || {
     cat "$WORK_DIR/dynamic.check" >&2; fail "dynamic reader rejected"; }
 run_compiler compile "$DYNAMIC/main.seen" "$WORK_DIR/dynamic.bin" --fast \
-    --no-cache >"$WORK_DIR/dynamic.compile" 2>&1 || {
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/dynamic.compile" 2>&1 || {
     cat "$WORK_DIR/dynamic.compile" >&2; fail "dynamic reader compile"; }
 [ "$(timeout 30s "$WORK_DIR/dynamic.bin" | tail -n 1)" = \
     "$(header EXPECT-OUTPUT "$DYNAMIC/main.seen")" ] || fail "dynamic reader output"

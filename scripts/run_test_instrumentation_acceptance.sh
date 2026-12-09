@@ -2,7 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 COMPILER="${1:-$ROOT/compiler_seen/target/seen}"
+seen_cache_args_for_compiler "$COMPILER"
 
 fail() { echo "ERROR: TEST-002A execution acceptance: $*" >&2; exit 1; }
 [ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" = 1 ] || fail "verified hard memory scope is required"
@@ -25,7 +27,7 @@ run_source_probe() {
         cd "$ROOT"
         SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_PACKAGE_CLIENT="$PACKAGE_CLIENT" \
             "$COMPILER" compile "$source" "$RUN/$name" \
-            --fast --no-cache --coverage --no-fork
+            --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --coverage --no-fork
     ) >"$RUN/$name-build.log" 2>&1
     LLVM_PROFILE_FILE="$RUN/$name.profraw" \
         timeout --kill-after=5s 120s "$RUN/$name" >"$RUN/$name.log" 2>&1

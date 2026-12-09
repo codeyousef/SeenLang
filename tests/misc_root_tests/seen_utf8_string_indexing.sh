@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}"
 RELEASE_TARGET_CPU="${SEEN_RELEASE_CPU_BASELINE:-x86-64}"
 case "$RELEASE_TARGET_CPU" in
@@ -25,6 +26,7 @@ case "$TMP_DIR" in
     "$SEEN_ARTIFACT_ROOT"/seen-utf8-indexing.*) ;;
     *) echo "Error: unsafe tokenizer artifact path: $TMP_DIR" >&2; exit 1 ;;
 esac
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=seen-utf8-indexing
 FIXTURE_TARGET_CPU="$RELEASE_TARGET_CPU"
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
@@ -49,7 +51,7 @@ for profile in fast release undefined address; do
 done
 timeout --foreground --kill-after=10s 600s \
     "${COMPILER_PREFIX[@]}" "$COMPILER" compile tests/tokenizers_contract.seen \
-    "$TMP_DIR/tokenizers-contract" --release --lto thin --no-cache \
+    "$TMP_DIR/tokenizers-contract" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
     >"$TMP_DIR/compile.log" 2>&1 || {
     tail -c 32768 "$TMP_DIR/compile.log" >&2
@@ -75,7 +77,7 @@ cd "$ROOT_DIR/packages/seen_tokenizers"
 timeout --foreground --kill-after=10s 900s \
     "${COMPILER_PREFIX[@]}" "$COMPILER" compile \
     tests/production_vocab_contract.seen "$TMP_DIR/production-vocab-contract" \
-    --release --lto thin --no-cache --no-fork \
+    --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" >"$TMP_DIR/production-compile.log" 2>&1 || {
     tail -c 32768 "$TMP_DIR/production-compile.log" >&2
     exit 1

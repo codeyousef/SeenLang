@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-gpu-ir-a
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -49,18 +50,18 @@ Path(sys.argv[1]).write_text(''.join(f'@compute(64) fun kernel_{i}() {{ }}\n' fo
 PY
 expect_rejected kernel-limit E_GPU_LIMIT check "$TMP_DIR/too-many-kernels.seen" --frozen
 expect_rejected no-backend E_GPU_BACKEND_UNAVAILABLE compile \
-    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_happy.seen" "$TMP_DIR/no-backend" --fast --no-cache --frozen
+    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_happy.seen" "$TMP_DIR/no-backend" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen
 [ ! -e "$TMP_DIR/no-backend" ]
 expect_rejected spaced-backend E_GPU_BACKEND_UNAVAILABLE compile \
-    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_spaced_annotation.seen" "$TMP_DIR/spaced-backend" --fast --no-cache --frozen
+    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_spaced_annotation.seen" "$TMP_DIR/spaced-backend" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen
 [ ! -e "$TMP_DIR/spaced-backend" ]
 for stage in vertex fragment; do
     expect_rejected "$stage-stage" E_GPU_SIGNATURE compile \
-        "$ROOT_DIR/tests/typed_gpu_compiler/frontend_${stage}_unsupported.seen" "$TMP_DIR/$stage-stage" --fast --no-cache --frozen
+        "$ROOT_DIR/tests/typed_gpu_compiler/frontend_${stage}_unsupported.seen" "$TMP_DIR/$stage-stage" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen
     [ ! -e "$TMP_DIR/$stage-stage" ]
 done
 expect_rejected legacy-glsl E_GPU_BACKEND_UNAVAILABLE compile \
-    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_happy.seen" "$TMP_DIR/legacy-glsl" --emit-glsl --fast --no-cache --frozen
+    "$ROOT_DIR/tests/typed_gpu_compiler/frontend_happy.seen" "$TMP_DIR/legacy-glsl" --emit-glsl --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen
 [ ! -e "$TMP_DIR/legacy-glsl" ] && [ ! -e "$TMP_DIR/legacy-glsl.shaders" ]
 compile_case fast fuzz "$ROOT_DIR/tests/typed_gpu_compiler/frontend_metadata_fuzz.seen"
 echo 'PASS: typed compute frontend and fail-closed GPU backend boundary'

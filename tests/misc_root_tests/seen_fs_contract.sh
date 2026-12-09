@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 RELEASE_TARGET_CPU="${SEEN_RELEASE_CPU_BASELINE:-x86-64}"
 case "$RELEASE_TARGET_CPU" in
@@ -14,6 +15,7 @@ esac
 if [ ! -x "$COMPILER" ]; then
     COMPILER="$ROOT_DIR/bootstrap/stage1_frozen"
 fi
+seen_cache_args_for_compiler "$COMPILER"
 if [ "${SEEN_PROJECT_ARTIFACT_NAMESPACE_ACTIVE:-0}" != 1 ]; then
     exec "$ROOT_DIR/scripts/run_with_project_artifacts.sh" seen-fs-contract -- \
         bash "$0" "$@"
@@ -33,7 +35,7 @@ timeout --foreground --kill-after=10s 600s \
     env NO_COLOR=1 SEEN_COLOR=never SEEN_NO_FORK=1 \
     SEEN_DATA_PATH="$ROOT_DIR/languages" \
     "$COMPILER" compile "$ROOT_DIR/seen_std/tests/fs/fs_001_contract.seen" \
-    "$BUILD_DIR/test" --release --lto thin --no-cache --no-fork \
+    "$BUILD_DIR/test" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" --jobs 1 --opt-jobs 1
 bash "$ROOT_DIR/scripts/check_x86_executable_baseline.sh" \
     "$RELEASE_TARGET_CPU" "$BUILD_DIR/test"

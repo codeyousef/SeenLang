@@ -13,6 +13,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-defaults
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -65,7 +66,7 @@ compile() {
     if ! SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
-        "$WORK_DIR/$tag" --no-cache "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
+        "$WORK_DIR/$tag" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
         tail -n 60 "$WORK_DIR/$tag.compile.log" >&2
         fail "$name did not compile ($*)"
     fi
@@ -108,7 +109,7 @@ expect_rejected() {
     if SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
-        "$WORK_DIR/$name" --no-cache >"$WORK_DIR/$name.compile.log" 2>&1; then
+        "$WORK_DIR/$name" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/$name.compile.log" 2>&1; then
         fail "$name compiled, expected $code"
     fi
     grep -Fq -- "$code" "$WORK_DIR/$name.compile.log" ||
@@ -203,7 +204,7 @@ for mode in trap wrap; do
     [ "$mode" = trap ] && flags=(--panic-on-overflow)
     SEEN_INTERNAL_UNMIGRATED_TESTS=1 timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$OVERFLOW_PANIC_TEST" \
-        "$WORK_DIR/audit_overflow_$mode" --no-cache "${flags[@]}" \
+        "$WORK_DIR/audit_overflow_$mode" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "${flags[@]}" \
         >"$WORK_DIR/audit_overflow_$mode.compile.log" 2>&1 ||
         { tail -n 40 "$WORK_DIR/audit_overflow_$mode.compile.log" >&2
           fail "test_overflow_panic.seen did not compile ($mode)"; }

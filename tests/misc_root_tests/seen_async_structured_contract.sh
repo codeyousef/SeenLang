@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-async-structured-contract
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -61,7 +62,7 @@ for issue in a b c d e f g; do
         echo "FAIL: missing ASYNC-001$upper test" >&2
         exit 1
     }
-    bash "$ATTESTED_SEEN" "$COMPILER" compile "$source_file" "$output_file" --no-cache \
+    bash "$ATTESTED_SEEN" "$COMPILER" compile "$source_file" "$output_file" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         --target-cpu=x86-64 --jobs 1 --opt-jobs 1 --frozen \
         >"$log_file" 2>&1
     timeout --foreground --kill-after=5s 60s "$output_file" >>"$log_file" 2>&1

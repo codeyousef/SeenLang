@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-open-issue-regressions
@@ -35,7 +36,7 @@ if run_seen_rules_on check "$INVALID" >"$WORK_DIR/invalid-check.log" 2>&1; then
 fi
 grep -Fq E_OWNERSHIP_POSSIBLY_MOVED "$WORK_DIR/invalid-check.log"
 if run_seen_rules_on compile "$INVALID" "$WORK_DIR/invalid" --release --lto thin \
-    --no-cache --no-fork --target-cpu x86-64 \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork --target-cpu x86-64 \
     >"$WORK_DIR/invalid-compile.log" 2>&1; then
     echo "FAIL: FEL-1567 use-after-move compiled" >&2
     exit 1
@@ -51,7 +52,7 @@ for fixture in valid_borrow valid_early_return; do
     run_seen check "$ROOT_DIR/tests/fixtures/fel-1567/$fixture.seen" \
         >"$WORK_DIR/$fixture.log" 2>&1
     run_seen compile "$ROOT_DIR/tests/fixtures/fel-1567/$fixture.seen" \
-        "$WORK_DIR/$fixture" --release --lto thin --no-cache --no-fork \
+        "$WORK_DIR/$fixture" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
         --target-cpu x86-64 \
         >>"$WORK_DIR/$fixture.log" 2>&1
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
@@ -61,7 +62,7 @@ done
 
 printf 'Z' > "$WORK_DIR/one-byte.bin"
 run_seen compile "$ROOT_DIR/seen_std/tests/memory/uint8_pointer_deref_fixture.seen" \
-    "$WORK_DIR/uint8-deref" --release --lto thin --no-cache --no-fork \
+    "$WORK_DIR/uint8-deref" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu x86-64 \
     >"$WORK_DIR/uint8.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$WORK_DIR/uint8-deref" \
@@ -69,7 +70,7 @@ timeout --foreground --kill-after=5s 60s "$WORK_DIR/uint8-deref" \
 grep -Fq 'PASS: FEL-1559' "$WORK_DIR/uint8.log"
 
 run_seen compile "$ROOT_DIR/seen_std/tests/json/strict_error_cleanup.seen" \
-    "$WORK_DIR/json-cleanup" --release --lto thin --no-cache --no-fork \
+    "$WORK_DIR/json-cleanup" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu x86-64 \
     >"$WORK_DIR/json-cleanup.log" 2>&1
 timeout --foreground --kill-after=5s 120s \

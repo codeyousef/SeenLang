@@ -57,6 +57,21 @@ if [ "$#" -eq 0 ]; then
 fi
 COMMAND=("$@")
 
+# The shared test object cache passes through unchanged. It must be absolute,
+# and outside /tmp, which the namespace below replaces with the run directory.
+case "${SEEN_OBJECT_CACHE_DIR:-}" in
+    '') ;;
+    /tmp|/tmp/*)
+        echo "ERROR: SEEN_OBJECT_CACHE_DIR must not be below /tmp, which this wrapper replaces: $SEEN_OBJECT_CACHE_DIR" >&2
+        exit 64
+        ;;
+    /*) ;;
+    *)
+        echo "ERROR: SEEN_OBJECT_CACHE_DIR must be an absolute path: $SEEN_OBJECT_CACHE_DIR" >&2
+        exit 64
+        ;;
+esac
+
 if [ ! -f "$ARTIFACT_ROOT_SCRIPT" ]; then
     echo "ERROR: missing artifact-root helper: $ARTIFACT_ROOT_SCRIPT" >&2
     exit 1

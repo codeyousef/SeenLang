@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-mode
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -64,7 +65,7 @@ run_compiler() {
 compile_and_run() {
     local source=$1 name=$2 expected=$3
     local binary="$WORK_DIR/$name" log="$WORK_DIR/$name.log"
-    run_compiler 0 compile "$source" "$binary" --fast --no-cache \
+    run_compiler 0 compile "$source" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         --jobs 1 --opt-jobs 1 >"$log" 2>&1 ||
         { tail -n 30 "$log" >&2; fail "$name did not compile"; }
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 \

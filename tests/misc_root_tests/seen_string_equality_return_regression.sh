@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-string-equality-return
@@ -100,7 +101,7 @@ bash "$ATTESTED_SEEN" "$COMPILER" run --aot "$TMP_DIR/imported/main.seen" >/dev/
 INVALID_LOG="$TMP_DIR/invalid.log"
 if bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$TMP_DIR/invalid_mismatch.seen" "$TMP_DIR/invalid_out" \
-    --no-cache >"$INVALID_LOG" 2>&1; then
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$INVALID_LOG" 2>&1; then
     echo "FAIL: mismatched String equality compiled successfully"
     cat "$INVALID_LOG"
     exit 1

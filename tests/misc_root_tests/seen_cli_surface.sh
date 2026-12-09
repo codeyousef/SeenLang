@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}"
 VERSION="${SEEN_EXPECTED_VERSION:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_version"])' \
     "$ROOT_DIR/releases/compatibility-manifest.json")}"
@@ -309,10 +310,10 @@ expect_exit_one_contains "CORE-004C_compile_check_run_parity run" \
 expect_success_contains "CORE-004C_alias_happy compile" \
     "Architecture: target-cpu=x86-64" deterministic_seen_command compile "$CORE_004C_OK" \
     "$TMP_DIR/core-004c-compiled" --deterministic --profile deterministic \
-    --simd none --no-cache --jobs 1 --opt-jobs 1
+    --simd none ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1
 expect_success "CORE-004C_alias_happy run" \
     inflated_deterministic_seen_command run "$CORE_004C_OK" --deterministic \
-    --no-cache
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
 
 mkdir -p "$TMP_DIR/work"
 printf 'manifest-version = 1\n\n[project]\nname = "cli_fixture"\nversion = "0.1.0"\nlanguage = "en"\n\n[dependencies]\n' > \

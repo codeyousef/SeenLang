@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-concise-syntax
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -44,12 +45,13 @@ expect_output() {
     local fixture=$1 language=$2 expected=$3
     local output="$WORK_DIR/$fixture"
     local graph_modules=${4:-}
-    local graph_flags=()
+    local graph_flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"})
     if [ -n "$graph_modules" ]; then
-        graph_flags=(--emit-module-ir-dir "$WORK_DIR/$fixture-ir")
+        # A cache hit emits no module IR; the graph count needs fresh codegen.
+        graph_flags=(--no-cache --emit-module-ir-dir "$WORK_DIR/$fixture-ir")
     fi
     run_compiler compile "$FIXTURES/happy/$fixture.seen" "$output" \
-        --no-cache --fast --jobs 1 --opt-jobs 1 --language "$language" "${graph_flags[@]}"
+        --fast --jobs 1 --opt-jobs 1 --language "$language" ${graph_flags[@]+"${graph_flags[@]}"}
     if [ -n "$graph_modules" ]; then
         local actual_modules
         actual_modules=$(find "$WORK_DIR/$fixture-ir" -maxdepth 1 -type f -name 'seen_module_*.ll' | wc -l)
@@ -131,7 +133,7 @@ labelled box 4 5 6
 rounds 516390 leaked 0"
 expect_output positional_data_field en "$positional_expected"
 run_compiler compile "$FIXTURES/happy/positional_data_field.seen" \
-    "$WORK_DIR/positional_data_field_asan" --no-cache --fast --jobs 1 \
+    "$WORK_DIR/positional_data_field_asan" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 \
     --opt-jobs 1 --sanitize=address \
     >"$WORK_DIR/positional_data_field_asan.compile.log" 2>&1 || {
     tail -n 40 "$WORK_DIR/positional_data_field_asan.compile.log" >&2
@@ -164,7 +166,7 @@ expect_output prelude_assert_explicit en "assert explicit"
 expect_output prelude_assert_shadow en "local assert" 1
 expect_output arabic_prelude_assert ar "arabic-assert 42"
 run_compiler compile "$FIXTURES/happy/prelude_assert_fails.seen" \
-    "$WORK_DIR/prelude_assert_fails" --no-cache --fast --jobs 1 --opt-jobs 1
+    "$WORK_DIR/prelude_assert_fails" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 --opt-jobs 1
 assert_status=0
 timeout --foreground --kill-after=5s 60s "$WORK_DIR/prelude_assert_fails" \
     >"$WORK_DIR/prelude_assert_fails.out" 2>"$WORK_DIR/prelude_assert_fails.err" ||

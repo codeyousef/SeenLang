@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-integer-string-width
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -40,7 +41,7 @@ run_compiler check "$SOURCE" >"$WORK_DIR/frontend.log" 2>&1
 for profile in fast release; do
     output="$WORK_DIR/lifecycle-$profile"
     log="$WORK_DIR/$profile.log"
-    flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1
+    flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 --jobs 1
         --opt-jobs 1)
     if [ "$profile" = release ]; then
         flags+=(--release --lto=thin)

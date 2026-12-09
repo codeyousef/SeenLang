@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 CAP="$ROOT/scripts/run_capped_regression.sh"
 SCOPE=seen-value-call-boxing
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
@@ -49,7 +50,7 @@ compile_case fast future-identity "$ROOT/compiler_seen/tests/future_type_identit
 grep -Fxq 'PASS: intrinsic Future ownership and await types preserve nominal identity' "$TMP_DIR/future-identity-fast.log"
 for collection in map vec; do
     invalid="$ROOT/tests/fixtures/value-count-inference/native_inline_$collection.seen"
-    if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast --no-cache \
+    if run_compiler compile "$invalid" "$TMP_DIR/native-inline-$collection" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$TMP_DIR/native-inline-$collection.log" 2>&1; then
         echo "FAIL: native $collection accepted an unsupported inline slot" >&2
         exit 1

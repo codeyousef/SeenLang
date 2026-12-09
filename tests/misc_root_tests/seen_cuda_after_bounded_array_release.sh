@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 SEEN_BIN=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-cuda-after-bounded-array-release
@@ -49,7 +50,7 @@ check_hosted_executable() {
     (
         cd "$TEST_ROOT/hosted-project"
         run_compiler compile src/main.seen "$output" "$@" \
-            --target-cpu=x86-64 --no-cache --no-fork
+            --target-cpu=x86-64 ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork
     )
 
     # Non-exported Seen functions must not satisfy same-named native ABI
@@ -70,7 +71,7 @@ run_cuda_case() {
     (
         cd "$TEST_ROOT/cuda-project"
         run_compiler compile src/main.seen "$output" "$@" \
-            --target-cpu=x86-64 --no-cache --no-fork
+            --target-cpu=x86-64 ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork
     )
     if readelf --dyn-syms --wide "$output" |
         awk '$7 != "UND" && $8 == "remove" { found = 1 } END { exit !found }'; then

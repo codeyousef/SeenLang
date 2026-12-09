@@ -3,6 +3,7 @@
 # signatures. This verifies LLVM IR/COFF emission; it does not run Windows code.
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-win64-string-abi
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -18,7 +19,7 @@ WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/win64-string-abi.XXXXXX")"
 trap 'status=$?; [ $status -eq 0 ] && rm -rf -- "$WORK_DIR" || echo "Preserved: $WORK_DIR" >&2; exit $status' EXIT
 bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/win64_string_abi.seen" "$WORK_DIR/lower" \
-    --fast --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1
 "$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/lowered.ll"
 # This helper invokes LLVMIRGenerator directly, outside production tool
 # discovery. Configure it from the same opt that verifies its generated IR.

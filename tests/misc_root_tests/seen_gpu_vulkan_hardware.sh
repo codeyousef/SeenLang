@@ -16,6 +16,7 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/gpu-vulkan-hardware.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=gpu-vulkan-hardware
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # Select the designated hardware ICD explicitly. Never inherit Mesa reference

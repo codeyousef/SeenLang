@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 SEEN_BIN=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-lines-linear-contract
@@ -39,11 +40,11 @@ trap cleanup EXIT
 run_seen() { bash "$ATTESTED_SEEN" "$SEEN_BIN" "$@"; }
 
 run_seen check "$SOURCE" >"$WORK_DIR/check.log" 2>&1
-run_seen compile "$SOURCE" "$WORK_DIR/fast" --fast --no-cache --no-fork \
+run_seen compile "$SOURCE" "$WORK_DIR/fast" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" \
     >"$WORK_DIR/fast.log" 2>&1
 run_seen compile "$SOURCE" "$WORK_DIR/release" --release --lto thin --no-fork \
-    --no-cache --target-cpu "$RELEASE_TARGET_CPU" \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu "$RELEASE_TARGET_CPU" \
     >"$WORK_DIR/release.log" 2>&1
 
 bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/fast"

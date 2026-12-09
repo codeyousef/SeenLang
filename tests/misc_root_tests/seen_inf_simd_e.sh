@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-inf-simd-e
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -33,7 +34,7 @@ for profile in fast release; do
     for fixture in unproved_shift_trap mutated_iteration_trap; do
         binary="$TMP_DIR/$fixture-$profile"
         run_compiler compile "$ROOT_DIR/tests/inference_simd/$fixture.seen" "$binary" \
-            --no-cache --frozen --bounds-check --target-cpu=x86-64 "${flags[@]}" >"$TMP_DIR/00-active.log" 2>&1
+            ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --bounds-check --target-cpu=x86-64 "${flags[@]}" >"$TMP_DIR/00-active.log" 2>&1
         status=0
         timeout --foreground --kill-after=5s 30s "$binary" >>"$TMP_DIR/00-active.log" 2>&1 || status=$?
         [ "$status" -ne 0 ] || { echo "FAIL: unproved bounds access survived: $fixture" >&2; exit 1; }

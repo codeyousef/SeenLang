@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-syntax
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -181,7 +182,7 @@ for fixture in safety_contextual_names safety_syntax_run; do
     check_ok "$fixture" en
     log="$WORK_DIR/$fixture.run.log"
     run_compiler compile "$POSITIVE/$fixture.seen" "$WORK_DIR/$fixture" \
-        --fast --no-cache --jobs 1 --opt-jobs 1 >"$log" 2>&1 ||
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$log" 2>&1 ||
         { sed -n '1,60p' "$log" >&2; fail "$fixture did not compile"; }
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
         >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture failed"; }
@@ -254,7 +255,7 @@ for lang in ar ja zh; do
     run_compiler check "$NONLATIN/$fixture.seen" --language "$lang" \
         >"$log" 2>&1 || { sed -n '1,40p' "$log" >&2; fail "$fixture check"; }
     run_compiler compile "$NONLATIN/$fixture.seen" "$WORK_DIR/$fixture" \
-        --language "$lang" --fast --no-cache --jobs 1 --opt-jobs 1 \
+        --language "$lang" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
         >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture compile"; }
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$fixture" \
         >>"$log" 2>&1 || { sed -n '1,60p' "$log" >&2; fail "$fixture run"; }

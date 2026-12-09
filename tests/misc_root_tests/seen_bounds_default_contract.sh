@@ -13,6 +13,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-bounds-default
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -134,7 +135,7 @@ echo "$expected"
 
 # There is no build-wide opt-out.
 status=0
-run_compiler compile "$FIXTURES/in_range.seen" "$TMP_DIR/in_range-optout" --no-cache --frozen --fast \
+run_compiler compile "$FIXTURES/in_range.seen" "$TMP_DIR/in_range-optout" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --fast \
     --no-bounds-check >"$TMP_DIR/optout.log" 2>&1 || status=$?
 [ "$status" -ne 0 ] || fail '--no-bounds-check was accepted'
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-json-canonical-indexed-free-ownership
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -17,7 +18,7 @@ export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/json-class-ownership.XXXXXX")"
 
 for profile in fast release; do
-    flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+    flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
     if [ "$profile" = fast ]; then
         flags+=(--fast)
     else

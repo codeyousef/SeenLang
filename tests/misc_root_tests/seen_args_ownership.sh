@@ -13,6 +13,7 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 unset SEEN_INTERNAL_UNMIGRATED_TESTS
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/args-ownership.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=args-ownership
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do

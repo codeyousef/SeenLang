@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-return-snapshot
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -28,7 +29,7 @@ done
 for invalid in conditional early; do
     status=0
     run_compiler compile "$ROOT_DIR/tests/fixtures/open-generic-receiver/$invalid.seen" \
-        "$TMP_DIR/open-receiver-$invalid" --fast --no-cache --jobs 1 --opt-jobs 1 \
+        "$TMP_DIR/open-receiver-$invalid" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
         >"$TMP_DIR/open-receiver-$invalid.log" 2>&1 || status=$?
     case "$status" in
         0) echo "FAIL: unproved open generic receiver exit accepted: $invalid" >&2; exit 1 ;;
@@ -473,7 +474,7 @@ for operation in check compile; do
     if [ "$operation" = check ]; then
         run_compiler check "$ROOT_DIR/tests/fixtures/bound-method-demand/$invalid.seen" > "$TMP_DIR/bound-method-$invalid-$operation.log" 2>&1 || status=$?
     else
-        run_compiler compile "$ROOT_DIR/tests/fixtures/bound-method-demand/$invalid.seen" "$TMP_DIR/bound-method-reuse" --fast --no-cache --jobs 1 --opt-jobs 1 > "$TMP_DIR/bound-method-$invalid-$operation.log" 2>&1 || status=$?
+        run_compiler compile "$ROOT_DIR/tests/fixtures/bound-method-demand/$invalid.seen" "$TMP_DIR/bound-method-reuse" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 > "$TMP_DIR/bound-method-$invalid-$operation.log" 2>&1 || status=$?
     fi
     case "$status" in
         0) echo "FAIL: actual consuming bound method accepted reuse ($operation)" >&2; exit 1 ;;

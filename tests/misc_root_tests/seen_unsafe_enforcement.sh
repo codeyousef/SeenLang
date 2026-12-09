@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen-dev}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-unsafe-enforcement
@@ -130,7 +131,7 @@ done
 # The gate is semantic: compile must stop before any code is generated.
 compile_reject_log="$WORK_DIR/compile-reject.log"
 if run_compiler compile "$FIXTURES/invalid/extern_c_call.seen" \
-    "$WORK_DIR/compile-reject" --fast --no-cache \
+    "$WORK_DIR/compile-reject" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$compile_reject_log" 2>&1; then
     fail "compile accepted invalid/extern_c_call.seen" "$compile_reject_log"
 fi
@@ -162,7 +163,7 @@ for entry in "${ACCEPTED[@]}"; do
     log="$WORK_DIR/accept-$name.log"
     binary="$WORK_DIR/accept-$name"
 
-    run_compiler compile "$source_path" "$binary" --fast --no-cache \
+    run_compiler compile "$source_path" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$log" 2>&1 || fail "valid/$name.seen did not compile" "$log"
     if grep -Fq "E_UNSAFE_REQUIRED" "$log"; then
         fail "valid/$name.seen reported E_UNSAFE_REQUIRED" "$log"

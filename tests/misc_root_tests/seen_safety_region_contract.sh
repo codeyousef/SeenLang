@@ -11,6 +11,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-safety-region
@@ -78,7 +79,7 @@ run_compiler() {
 run_positive() {
     local name=$1 source=$2 pass_line=$3 routed_required=$4
     local log="$WORK_DIR/$name.log"
-    run_compiler compile "$source" "$WORK_DIR/$name" --fast --no-cache \
+    run_compiler compile "$source" "$WORK_DIR/$name" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         --jobs 1 --opt-jobs 1 >"$log" 2>&1 ||
         { sed -n '1,80p' "$log" >&2; fail "$name did not compile"; }
     timeout --foreground --kill-after=5s 120s "$WORK_DIR/$name" \
@@ -128,7 +129,7 @@ for test in test_region_baseline test_region_cycle test_region_early_exit \
     test_region_nested test_region_containers; do
     asan_log="$WORK_DIR/$test-asan.log"
     run_compiler compile "$MEMORY_TESTS/$test.seen" "$WORK_DIR/$test-asan" \
-        --fast --sanitize=address --no-cache --target-cpu=x86-64 --jobs 1 \
+        --fast --sanitize=address ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu=x86-64 --jobs 1 \
         --opt-jobs 1 >"$asan_log" 2>&1 ||
         { sed -n '1,60p' "$asan_log" >&2; fail "$test did not compile with ASan"; }
     timeout --foreground --kill-after=5s 300s \
@@ -145,7 +146,7 @@ done
 for fixture in region_drop_order region_drop_reads_peer region_drop_creation_order; do
     asan_log="$WORK_DIR/$fixture-asan.log"
     run_compiler compile "$FIXTURES/happy/$fixture.seen" "$WORK_DIR/$fixture-asan" \
-        --fast --sanitize=address --no-cache --target-cpu=x86-64 --jobs 1 \
+        --fast --sanitize=address ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu=x86-64 --jobs 1 \
         --opt-jobs 1 >"$asan_log" 2>&1 ||
         { sed -n '1,60p' "$asan_log" >&2; fail "$fixture did not compile with ASan"; }
     timeout --foreground --kill-after=5s 300s \
@@ -162,7 +163,7 @@ done
 unmigrated_log="$WORK_DIR/unmigrated.log"
 SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_compiler compile \
     "$MEMORY_TESTS/test_region_baseline.seen" "$WORK_DIR/unmigrated" \
-    --fast --no-cache --jobs 1 --opt-jobs 1 >"$unmigrated_log" 2>&1 ||
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$unmigrated_log" 2>&1 ||
     { sed -n '1,80p' "$unmigrated_log" >&2; fail "unmigrated build failed"; }
 timeout --foreground --kill-after=5s 120s "$WORK_DIR/unmigrated" \
     >"$WORK_DIR/unmigrated.out" 2>&1 ||

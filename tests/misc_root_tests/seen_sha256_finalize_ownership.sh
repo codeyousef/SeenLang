@@ -17,6 +17,7 @@ SOURCE="$ROOT_DIR/tests/fixtures/sha256_finalize_ownership.seen"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/sha256-ownership.XXXXXX")"
 
 TMP_DIR="$WORK"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=sha256-ownership
 run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"

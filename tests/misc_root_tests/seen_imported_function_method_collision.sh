@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-imported-function-method-collision
@@ -195,7 +196,7 @@ run_logged "valid module-scoped alias semantic check" \
 run_logged "valid imported-function compile" "$TMP_DIR/compile.log" \
     timeout --foreground --kill-after=10s 600s \
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/main.seen" \
-    "$TMP_DIR/target/collision" --fast --no-cache
+    "$TMP_DIR/target/collision" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
 run_logged "valid imported-function executable" "$TMP_DIR/run.log" \
     timeout --foreground --kill-after=5s 30s "$TMP_DIR/target/collision"
 
@@ -240,7 +241,7 @@ grep -Fq 'invalid.seen' "$TMP_DIR/invalid-check.log" || {
 invalid_compile_status=0
 timeout --foreground --kill-after=10s 600s \
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/invalid.seen" \
-    "$TMP_DIR/target/invalid" --fast --no-cache \
+    "$TMP_DIR/target/invalid" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$TMP_DIR/invalid-compile.log" 2>&1 || invalid_compile_status=$?
 if [ "$invalid_compile_status" -ne 1 ]; then
     echo "FAIL: invalid imported-function compile exited with status $invalid_compile_status" >&2

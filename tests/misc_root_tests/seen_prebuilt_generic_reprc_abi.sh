@@ -12,6 +12,7 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/prebuilt-generic-reprc.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=prebuilt-generic-reprc
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 cp -R "$ROOT_DIR/tests/fixtures/reprc-generic-abi/prebuilt/producer" "$TMP_DIR/producer"

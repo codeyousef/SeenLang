@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-pkg-prebuild-unqualified-strings
@@ -158,7 +159,7 @@ for profile in fast release; do
     if [ "$profile" = release ]; then flags=(--release --lto=thin); fi
     output="$TMP_DIR/client-$profile"
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/client/src/main.seen" "$output" \
-        --no-cache --frozen --target-cpu=x86-64 "${flags[@]}" > "$TMP_DIR/client-$profile.compile.log" 2>&1
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 "${flags[@]}" > "$TMP_DIR/client-$profile.compile.log" 2>&1
     bash "$ROOT_DIR/scripts/check_x86_executable_baseline.sh" x86-64 "$output"
     timeout --foreground --kill-after=5s 120s "$output" > "$TMP_DIR/client-$profile.run.log" 2>&1
 done

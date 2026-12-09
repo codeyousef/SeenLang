@@ -17,6 +17,7 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 unset SEEN_INTERNAL_UNMIGRATED_TESTS
 TMP_DIR=$(mktemp -d "$SEEN_ARTIFACT_ROOT/owned-call-consume.XXXXXX")
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=owned-call-consume
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source="$ROOT_DIR/tests/memory/test_owned_call_local_consume.seen"

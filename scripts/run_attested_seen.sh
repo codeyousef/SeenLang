@@ -41,6 +41,12 @@ shift
 ARGS=("$@")
 SCOPE=${SEEN_CAPPED_REGRESSION_SCOPE:-}
 [ -n "$SCOPE" ] || fail "capped-regression scope is missing"
+# A shared test object cache must be absolute; a relative one would resolve
+# against each compile's working directory.
+case "${SEEN_OBJECT_CACHE_DIR:-}" in
+    ''|/*) ;;
+    *) fail "SEEN_OBJECT_CACHE_DIR must be an absolute path" ;;
+esac
 
 if [ "$USAGE_ONLY_INVALID_WORKER" = "1" ]; then
     [ "${#ARGS[@]}" -eq 4 ] && [ "${ARGS[0]:-}" = "compile" ] ||
@@ -142,6 +148,7 @@ fi
 has_jobs=0
 has_opt_jobs=0
 has_no_fork=0
+has_no_cache=0
 has_help=0
 index=0
 while [ "$index" -lt "${#ARGS[@]}" ]; do
@@ -187,6 +194,9 @@ while [ "$index" -lt "${#ARGS[@]}" ]; do
             [ "$has_no_fork" = "0" ] || fail "duplicate --no-fork option"
             has_no_fork=1
             ;;
+        --no-cache)
+            has_no_cache=1
+            ;;
     esac
     index=$((index + 1))
 done
@@ -226,6 +236,19 @@ if [ "${ARGS[0]:-}" = "compile" ] && [ "$skip_worker_insert" = "0" ] &&
         *) fail "unknown compiler capability: $CAPABILITY" ;;
     esac
 fi
+
+# A compiler that predates SEEN_OBJECT_CACHE_DIR ignores it and would cache in
+# the working directory's .seen_cache, which compiler bootstraps share. Keep
+# such a compiler uncached, as test compiles were before the shared cache.
+case "${ARGS[0]:-}" in
+    compile|run)
+        if [ -n "${SEEN_OBJECT_CACHE_DIR:-}" ] && [ "$has_no_cache" = "0" ] &&
+            [ "$has_help" = "0" ] && [ "$USAGE_ONLY_INVALID_WORKER" = "0" ] &&
+            ! LC_ALL=C grep -aqF SEEN_OBJECT_CACHE_DIR -- "$COMPILER"; then
+            INSERT+=(--no-cache)
+        fi
+        ;;
+esac
 
 if [ "${#INSERT[@]}" -gt 0 ]; then
     separator=${#ARGS[@]}
@@ -289,7 +312,7 @@ if [ "$DETERMINISTIC_ENVIRONMENT" = "1" ]; then
         OPENBLAS_NUM_THREADS MKL_NUM_THREADS NUMEXPR_NUM_THREADS \
         VECLIB_MAXIMUM_THREADS BLIS_NUM_THREADS GOMAXPROCS \
         RUST_TEST_THREADS CARGO_BUILD_JOBS RPM_BUILD_NCPUS \
-        SEEN_LLD_THREADS SEEN_THINLTO_JOBS; do
+        SEEN_LLD_THREADS SEEN_THINLTO_JOBS SEEN_OBJECT_CACHE_DIR; do
 
         if [ -n "${!variable:-}" ]; then
             OPTIONAL_ENV+=("$variable=${!variable}")

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURE="$ROOT_DIR/tests/compiler_regressions/fel_1538_safetensors_reader.seen"
 LIFECYCLE_FIXTURE="$ROOT_DIR/tests/compiler_regressions/safetensors_allocator_lifecycle.seen"
@@ -165,7 +166,7 @@ compile_and_run() {
     local run_status=0
 
     timeout --foreground --kill-after=10s 900s \
-        bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURE" "$binary" --no-cache \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURE" "$binary" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
             "$@" \
             >"$compile_log" 2>&1 || compile_status=$?
     if [ "$compile_status" -ne 0 ]; then
@@ -217,7 +218,7 @@ compile_lifecycle_and_run() {
     timeout --foreground --kill-after=10s 900s \
         env SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$fixture" \
-            "$binary" --no-cache "$@" >"$compile_log" 2>&1 || compile_status=$?
+            "$binary" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "$@" >"$compile_log" 2>&1 || compile_status=$?
     if [ "$compile_status" -ne 0 ]; then
         tail -c 32768 -- "$compile_log" >&2 || true
         return "$compile_status"

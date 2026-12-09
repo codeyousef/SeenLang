@@ -12,6 +12,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-borrow
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -166,7 +167,7 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
     code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
     binary="$WORK_DIR/$name.rejected.bin"
     raw="$WORK_DIR/$name.compile.raw"
-    if run_compiler compile "$fixture" "$binary" --fast --no-cache \
+    if run_compiler compile "$fixture" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$raw" 2>&1; then
         fail "$name: compiled by seen compile"
     fi
@@ -209,7 +210,7 @@ for fixture in "$FIXTURES"/happy/*.seen; do
     expected="$(sed -n '1s|^// EXPECT-OUTPUT: ||p' "$fixture")"
     [ -n "$expected" ] || continue
     binary="$WORK_DIR/$name.bin"
-    if ! run_compiler compile "$fixture" "$binary" --fast --no-cache \
+    if ! run_compiler compile "$fixture" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/$name.compile.log" 2>&1; then
         tail -n 30 "$WORK_DIR/$name.compile.log" >&2
         fail "$name: does not compile"
@@ -229,7 +230,7 @@ for fixture in "$FIXTURES"/traps/*.seen; do
     name="$(basename "$fixture" .seen)"
     expected="$(sed -n '1s|^// EXPECT-TRAP: ||p' "$fixture")"
     binary="$WORK_DIR/$name.bin"
-    if ! run_compiler compile "$fixture" "$binary" --fast --no-cache \
+    if ! run_compiler compile "$fixture" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/$name.compile.log" 2>&1; then
         tail -n 30 "$WORK_DIR/$name.compile.log" >&2
         fail "$name: does not compile"

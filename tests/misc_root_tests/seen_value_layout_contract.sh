@@ -13,6 +13,7 @@ unset SEEN_INTERNAL_UNMIGRATED_TESTS
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-layout.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=value-layout
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source="$ROOT_DIR/tests/fixtures/value-copy-lifecycle/main.seen"

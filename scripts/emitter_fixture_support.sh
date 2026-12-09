@@ -12,6 +12,8 @@ prepare_emitter_fixture_pool() {
         # The generic cleanup trap belongs only to this producer subshell, not B.
         TMP_DIR=$pool
         FIXTURE_ARTIFACT_PREFIX=emitter-fixtures
+        # The sealed pool records uncached --no-cache --frozen producers and IR.
+        FIXTURE_REUSE_OBJECTS=0
         run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
         source "$ROOT_DIR/scripts/compiled_fixture_support.sh" || exit "$?"
         local program source profile status

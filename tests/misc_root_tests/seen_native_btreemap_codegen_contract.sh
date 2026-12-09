@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 CAP="$ROOT/scripts/run_capped_regression.sh"
 SCOPE=seen-native-btreemap-codegen
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
@@ -45,7 +46,7 @@ done
 for negative in forged_header unsupported_key; do
     status=0
     run_compiler compile "$ROOT/tests/fixtures/native-btreemap-ownership/$negative.seen" \
-        "$TMP_DIR/$negative" --fast --no-cache --frozen >"$TMP_DIR/$negative.log" 2>&1 || status=$?
+        "$TMP_DIR/$negative" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen >"$TMP_DIR/$negative.log" 2>&1 || status=$?
     case "$status" in
         0) echo "FAIL: invalid native ordered map $negative accepted" >&2; exit 1 ;;
         1)

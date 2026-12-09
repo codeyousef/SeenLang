@@ -7,6 +7,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-generic-method-specialization
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -54,11 +55,11 @@ for entry in "${CASES[@]}"; do
         log="$WORK/$name-$mode.log"
         if [ "$mode" = old-style ]; then
             SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
-                "$source" "$WORK/$name-$mode" --fast --no-cache >"$log" 2>&1 ||
+                "$source" "$WORK/$name-$mode" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1 ||
                 { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
         else
             bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" "$WORK/$name-$mode" \
-                --fast --no-cache >"$log" 2>&1 ||
+                --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1 ||
                 { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
         fi
         timeout --foreground --kill-after=5s 60s "$WORK/$name-$mode" >>"$log" 2>&1 ||

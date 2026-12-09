@@ -7,6 +7,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-builder-view-contract
@@ -48,7 +49,7 @@ for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined";
     label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
     binary="$WORK_DIR/view_reads$label"
     # shellcheck disable=SC2086
-    seen compile "$FIXTURES/happy/view_reads.seen" "$binary" $flags --no-cache \
+    seen compile "$FIXTURES/happy/view_reads.seen" "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/compile$label.log" 2>&1 ||
         { tail -n 30 "$WORK_DIR/compile$label.log" >&2; fail "view_reads did not compile ($flags)"; }
     ASAN_OPTIONS=detect_leaks=0 timeout --foreground --kill-after=5s 120s "$binary" \

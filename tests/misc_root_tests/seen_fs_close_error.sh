@@ -47,6 +47,7 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 # of migrated stdlib owners would run neither drop() nor field glue.
 unset SEEN_INTERNAL_UNMIGRATED_TESTS
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=fs-close-error
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 driver="$TMP_DIR/close-error-driver.so"

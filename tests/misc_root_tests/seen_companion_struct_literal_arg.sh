@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-companion-struct-literal-arg
@@ -87,7 +88,7 @@ EOF
 
 LOG="$TMP_DIR/compile.log"
 bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/main.seen" "$TMP_DIR/out" \
-    --no-cache >"$LOG" 2>&1
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$LOG" 2>&1
 
 if grep -E 'unresolved type .*MeshVertex|undefined symbol: MeshData_|defined with type .ptr. but expected .i64.' "$LOG" >/dev/null; then
     echo "FAIL: companion struct-literal method argument regression"

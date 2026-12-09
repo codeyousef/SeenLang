@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-return-class-get-helper
@@ -103,7 +104,7 @@ for profile in fast release; do
     flags=(--fast)
     if [ "$profile" = release ]; then flags=(--release --lto=thin); fi
     if ! bash "$ATTESTED_SEEN" "$COMPILER" compile "$SRC" "$BIN" \
-        --no-cache --target-cpu=x86-64 "${flags[@]}" >"$LOG" 2>&1; then
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu=x86-64 "${flags[@]}" >"$LOG" 2>&1; then
         echo "FAIL: class-return get helper repro did not compile ($profile)"
         cat "$LOG"
         exit 1

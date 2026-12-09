@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 SEEN_BIN=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-unimported-extension-contract
@@ -48,7 +49,7 @@ fi
 grep -Fq 'E009' "$WORK_DIR/check-invalid.log"
 grep -Fq 'unresolved function `lines`' "$WORK_DIR/check-invalid.log"
 
-if run_seen compile "$INVALID" "$WORK_DIR/invalid" --no-cache --no-fork \
+if run_seen compile "$INVALID" "$WORK_DIR/invalid" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" \
     >"$WORK_DIR/compile-invalid.log" 2>&1; then
     echo "FAIL: unimported extension-style call compiled" >&2
@@ -114,7 +115,7 @@ for profile in fast release; do
     flags=(--fast)
     if [ "$profile" = release ]; then flags=(--release --lto thin); fi
     run_seen compile "$COLLISION" "$WORK_DIR/collision-$profile" "${flags[@]}" \
-        --no-cache --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
         >"$WORK_DIR/collision-$profile.compile.log" 2>&1
     bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/collision-$profile"
     timeout --kill-after=5s 120s "$WORK_DIR/collision-$profile"

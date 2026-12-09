@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-async-stress
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -41,7 +42,7 @@ compile_case() {
     local log="$TMP_DIR/$name-$profile.log"
     bash "$ATTESTED_SEEN" "$COMPILER" compile \
         "$source" "$TMP_DIR/$name-$profile" \
-        --no-cache --frozen --target-cpu=x86-64 \
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 \
         "${flags[@]}" >"$log" 2>&1
     if [ "$profile" = address ] || [ "$profile" = thread ]; then
         timeout --foreground --kill-after=5s 120s \

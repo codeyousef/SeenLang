@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-core-004d
@@ -18,6 +19,7 @@ ARTIFACT_ROOT=${SEEN_ARTIFACT_ROOT:?}
 FIXTURES="$ROOT_DIR/tests/fixtures/core-004d"
 WORK_DIR=$(mktemp -d "$ARTIFACT_ROOT/core-004d.XXXXXX")
 TMP_DIR="$WORK_DIR"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=core-004d
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 
@@ -173,7 +175,7 @@ for order in main-first support-first; do
         "$modules" >"$typed_root/Seen.toml"
     expect_check_success "CORE-004D_typed_$order" "$typed_root/main.seen"
     run_compiler compile "$typed_root/main.seen" "$typed_root/program" \
-        --deterministic --no-cache --no-fork >"$typed_root/compile.log" 2>&1
+        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$typed_root/compile.log" 2>&1
     "$typed_root/program"
 done
 
@@ -186,7 +188,7 @@ printf 'manifest-version = 1\n[project]\nname = "string_split"\nversion = "0.1.0
     >"$split_root/Seen.toml"
 expect_check_success CORE-004D_typed_split "$split_root/main.seen"
 run_compiler compile "$split_root/main.seen" "$split_root/program" \
-    --deterministic --no-cache --no-fork >"$split_root/compile.log" 2>&1
+    --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$split_root/compile.log" 2>&1
 "$split_root/program"
 
 for negative in unresolved spoof split_unresolved split_spoof; do
@@ -245,7 +247,7 @@ for order in main-first support-first; do
         "$modules" >"$generic_root/Seen.toml"
     expect_check_success "CORE-004D_generic_$order" "$generic_root/main.seen"
     run_compiler compile "$generic_root/main.seen" "$generic_root/program" \
-        --deterministic --no-cache --no-fork >"$generic_root/compile.log" 2>&1
+        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$generic_root/compile.log" 2>&1
     "$generic_root/program"
 done
 
@@ -263,7 +265,7 @@ for order in main-first support-first; do
         "$modules" >"$aggregate_root/Seen.toml"
     expect_check_success "CORE-004D_aggregate_$order" "$aggregate_root/main.seen"
     run_compiler compile "$aggregate_root/main.seen" "$aggregate_root/program" \
-        --deterministic --no-cache --no-fork >"$aggregate_root/compile.log" 2>&1
+        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$aggregate_root/compile.log" 2>&1
     "$aggregate_root/program"
 done
 
@@ -279,7 +281,7 @@ for fixture in unsupported_aggregate_function.seen \
         >"$aggregate_negative/Seen.toml"
     aggregate_status=0
     run_compiler compile "$aggregate_negative/main.seen" "$aggregate_negative/program" \
-        --deterministic --no-cache --no-fork >"$aggregate_negative/compile.log" 2>&1 || aggregate_status=$?
+        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$aggregate_negative/compile.log" 2>&1 || aggregate_status=$?
     if [ "$aggregate_status" -ne 1 ] || [ -e "$aggregate_negative/program" ] ||
         ! grep -Fq '[E_GENERIC_AGGREGATE]' "$aggregate_negative/compile.log"; then
         echo "FAIL: $fixture must reject with E_GENERIC_AGGREGATE without a native artifact"
@@ -295,7 +297,7 @@ printf 'manifest-version = 1\n[project]\nname = "word_stable_functions"\nversion
     >"$stable_root/Seen.toml"
 expect_check_success CORE-004D_word_stable_functions "$stable_root/main.seen"
 run_compiler compile "$stable_root/main.seen" "$stable_root/program" \
-    --deterministic --no-cache --no-fork >"$stable_root/compile.log" 2>&1
+    --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$stable_root/compile.log" 2>&1
 "$stable_root/program"
 
 forward_root="$WORK_DIR/inferred-descriptor-forwarding"
@@ -411,12 +413,12 @@ if run_compiler check "$PARITY_SOURCE" --deterministic \
     exit 1
 fi
 if run_compiler compile "$PARITY_SOURCE" "$WORK_DIR/parity-output" \
-    --deterministic --no-cache --no-fork \
+    --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     >"$COMPILE_LOG" 2>&1; then
     echo 'FAIL: mode-parity compile unexpectedly passed' >&2
     exit 1
 fi
-if run_compiler run "$PARITY_SOURCE" --deterministic --no-cache \
+if run_compiler run "$PARITY_SOURCE" --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$RUN_LOG" 2>&1; then
     echo 'FAIL: mode-parity run unexpectedly passed' >&2
     exit 1

@@ -20,6 +20,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-ownership
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -104,7 +105,7 @@ has_code() {
 # ---- Half 1: the checkers, called directly ----
 
 DRIVER="$WORK_DIR/safety_ownership_driver"
-run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast --no-cache \
+run_compiler compile "$DRIVER_SOURCE" "$DRIVER" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.compile.log" 2>&1 ||
     { show "$WORK_DIR/driver.compile.log"; fail "driver did not compile"; }
 
@@ -170,7 +171,7 @@ for source in "$HAPPY"/*.seen; do
     if grep -q '^// CHECK-ONLY: ' "$source"; then continue; fi
     run_strict compile "$source" "$WORK_DIR/happy-$name" --fast \
         --language "$(fixture_language "$source")" \
-        --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$WORK_DIR/happy-$name.compile.log" \
         2>&1 || { show "$WORK_DIR/happy-$name.compile.log";
             fail "$name did not compile"; }
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/happy-$name" \
@@ -217,7 +218,7 @@ done
 for inferred_fixture in array_factory_inference nested_generic_returns     generic_callback_conventions generic_method_receiver_arguments consuming_wrapper_types; do
     inferred_source="$TYPES/$inferred_fixture.seen"
     run_strict compile "$inferred_source" "$WORK_DIR/$inferred_fixture" \
-        --fast --no-cache --jobs 1 --opt-jobs 1 \
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
         >"$WORK_DIR/$inferred_fixture.compile.log" 2>&1 || {
         show "$WORK_DIR/$inferred_fixture.compile.log"
         fail "$inferred_fixture did not compile"; }
@@ -259,7 +260,7 @@ done
 # the standard library, so they are checked end to end only.
 STDLIB_OPS="$ROOT_DIR/tests/fixtures/safety-own/stdlib"
 run_strict compile "$STDLIB_OPS/unimported_replace.seen" \
-    "$WORK_DIR/unimported-replace" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$WORK_DIR/unimported-replace" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$WORK_DIR/unimported-replace.compile.log" 2>&1 ||
     { show "$WORK_DIR/unimported-replace.compile.log";
         fail "an unimported replace shadowed the ownership intrinsic"; }
@@ -277,7 +278,7 @@ fi
 has_code E_OWNERSHIP_TAKE_NOT_NULLABLE "$log" ||
     { show "$log"; fail "core.option ownershipTake skipped the take rules"; }
 run_strict compile "$STDLIB_OPS/declared_operations.seen" \
-    "$WORK_DIR/stdlib-declared" --fast --no-cache --jobs 1 --opt-jobs 1 \
+    "$WORK_DIR/stdlib-declared" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$WORK_DIR/stdlib-declared.compile.log" 2>&1 ||
     { show "$WORK_DIR/stdlib-declared.compile.log";
         fail "core.option operations did not compile"; }
@@ -291,7 +292,7 @@ grep -Fxq "old=3 now=4 taken=5 left=0 swapped=2,1" \
 # The fallbacks must not collide with str.string's replace or with a
 # program's own take/swap (a shared native symbol fails at link time).
 run_strict compile "$STDLIB_OPS/coexist.seen" "$WORK_DIR/stdlib-coexist" \
-    --release --no-cache --jobs 1 --opt-jobs 1 \
+    --release ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$WORK_DIR/stdlib-coexist.compile.log" 2>&1 ||
     { show "$WORK_DIR/stdlib-coexist.compile.log";
         fail "core.option and str.string did not link together"; }
@@ -309,7 +310,7 @@ log="$WORK_DIR/check-raw-owner-instance.log"
 run_strict check "$RAW_OWNER/main.seen" >"$log" 2>&1 ||
     { show "$log"; fail "raw-owner pair rejected in a concrete generic instance"; }
 run_strict compile "$RAW_OWNER/main.seen" "$WORK_DIR/raw-owner-instance" --fast \
-    --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/raw-owner-instance.compile.log" 2>&1 ||
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$WORK_DIR/raw-owner-instance.compile.log" 2>&1 ||
     { show "$WORK_DIR/raw-owner-instance.compile.log"; fail "raw-owner instance did not compile"; }
 timeout --foreground --kill-after=5s 60s "$WORK_DIR/raw-owner-instance" \
     >"$WORK_DIR/raw-owner-instance.out" 2>&1 ||

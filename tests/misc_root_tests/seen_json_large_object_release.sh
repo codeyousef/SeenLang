@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
@@ -19,6 +20,7 @@ else
     "$ROOT_DIR/scripts/run_in_hard_memory_scope.sh" --verify-only
     COMPILER_PREFIX=()
 fi
+seen_cache_args_for_compiler "$COMPILER"
 
 WORK_DIR="$(mktemp -d "${SEEN_ARTIFACT_ROOT:?}/json-large-object.XXXXXX")"
 cleanup() { rm -rf -- "$WORK_DIR"; }
@@ -38,7 +40,7 @@ awk 'BEGIN {
 timeout --foreground --kill-after=10s 900s \
     "${COMPILER_PREFIX[@]}" "$COMPILER" compile \
     "$ROOT_DIR/seen_std/tests/json/large_object_release_fixture.seen" \
-    "$WORK_DIR/large-object" --release --lto thin --no-cache --no-fork \
+    "$WORK_DIR/large-object" --release --lto thin ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU"
 timeout --foreground --kill-after=5s 300s \
     bash -c 'ulimit -S -s 8192; exec "$1" "$2"' _ \
@@ -49,7 +51,7 @@ if ! timeout --foreground --kill-after=10s 600s \
     "${COMPILER_PREFIX[@]}" "$COMPILER" compile \
     "$ROOT_DIR/seen_std/tests/array_bool_assignment_sanitizer.seen" \
     "$WORK_DIR/bool-assignment-sanitizer" --fast --sanitize=address \
-    --no-cache --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
     >"$ASAN_COMPILE_LOG" 2>&1; then
 
     tail -c 32768 "$ASAN_COMPILE_LOG" >&2

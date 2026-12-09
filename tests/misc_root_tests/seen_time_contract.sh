@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-time-contract
@@ -41,10 +42,10 @@ for name in contract startup-clock; do
     input="$SOURCE"
     if [ "$name" = startup-clock ]; then input="$CLOCK_SOURCE"; fi
     run_seen check "$input" >"$WORK_DIR/$name.check.log" 2>&1
-    run_seen compile "$input" "$WORK_DIR/$name-fast" --fast --no-cache --no-fork \
+    run_seen compile "$input" "$WORK_DIR/$name-fast" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
         --target-cpu "$RELEASE_TARGET_CPU" >"$WORK_DIR/$name-fast.compile.log" 2>&1
     run_seen compile "$input" "$WORK_DIR/$name-release" --release --lto thin --no-fork \
-        --no-cache --target-cpu "$RELEASE_TARGET_CPU" >"$WORK_DIR/$name-release.compile.log" 2>&1
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --target-cpu "$RELEASE_TARGET_CPU" >"$WORK_DIR/$name-release.compile.log" 2>&1
     # Audit both outputs before launching either optimization mode.
     bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/$name-fast"
     bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/$name-release"

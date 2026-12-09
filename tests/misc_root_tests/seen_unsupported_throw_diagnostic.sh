@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
 CAP="$ROOT/scripts/run_capped_regression.sh"
 SCOPE=seen-unsupported-throw
@@ -17,7 +18,7 @@ for language in en es; do
     for action in check compile; do
         output="$WORK/$language-$action"
         args=("$action" "$source")
-        if [ "$action" = compile ]; then args+=("$output" --fast --no-cache --jobs 1 --opt-jobs 1); fi
+        if [ "$action" = compile ]; then args+=("$output" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1); fi
         status=0
         env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$RUNNER" "$COMPILER" \
             "${args[@]}" --language "$language" >"$output.log" 2>&1 || status=$?
@@ -31,6 +32,7 @@ for language in en es; do
 done
 ROOT_DIR="$ROOT"
 TMP_DIR="$WORK"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=unsupported-throw
 ATTESTED_SEEN="$RUNNER"
 run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$RUNNER" "$COMPILER" "$@"; }

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-project-qualified-test-import
@@ -86,7 +87,7 @@ SEEN
     run_logged "qualified-layout compile" "$TMP_DIR/compile.log" \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile tests/test_jsonl.seen \
-        target/test-jsonl --fast --no-cache
+        target/test-jsonl --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
 )
 if rg -n 'tests/trainer|(^|[[:space:]])find:|error\[E005\]' \
     "$TMP_DIR/check.log" "$TMP_DIR/compile.log"; then
@@ -109,7 +110,7 @@ cp "$TMP_DIR/tests/test_jsonl.seen" "$TMP_DIR/direct/tests/test_jsonl.seen"
     run_logged "direct-layout compile" "$TMP_DIR/direct-compile.log" \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile tests/test_jsonl.seen \
-        target/test-jsonl --fast --no-cache
+        target/test-jsonl --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
 )
 if rg -n 'tests/trainer|(^|[[:space:]])find:|error\[E005\]' \
     "$TMP_DIR/direct-check.log" "$TMP_DIR/direct-compile.log"; then

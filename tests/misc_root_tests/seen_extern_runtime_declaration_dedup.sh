@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen-dev}"
 FIXTURE="$ROOT_DIR/tests/codegen/test_extern_runtime_declaration_dedup.seen"
 MEMORY_FIXTURE="$ROOT_DIR/tests/codegen/test_extern_memory_runtime_declaration_dedup.seen"
@@ -83,7 +84,7 @@ IR_FILE="$(find "$TEST_ROOT/ir" -maxdepth 1 -type f -name '*.ll' -print -quit)"
 llvm-as "$IR_FILE" -o "$TEST_ROOT/program.bc"
 
 run_compiler compile "$FIXTURE" "$TEST_ROOT/program" \
-    --no-cache >/dev/null
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TEST_ROOT/program"
 
 run_compiler compile "$MEMORY_FIXTURE" "$TEST_ROOT/memory-ir-only" \
@@ -104,11 +105,11 @@ done < <(find "$TEST_ROOT/memory-ir" -maxdepth 1 -type f -name '*.ll' -print)
 }
 
 run_compiler compile "$MEMORY_FIXTURE" "$TEST_ROOT/memory-program" \
-    --no-cache >/dev/null
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TEST_ROOT/memory-program"
 
 run_compiler compile "$ABI_FIXTURE" "$TEST_ROOT/abi-program" \
-    --no-cache >/dev/null
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TEST_ROOT/abi-program"
 
 echo "extern runtime declaration deduplication tests passed"

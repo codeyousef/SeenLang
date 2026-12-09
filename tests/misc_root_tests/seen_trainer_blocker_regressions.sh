@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-trainer-blocker-regressions
@@ -39,7 +40,7 @@ run_program() {
     local out="$TMP_DIR/$name.run.log"
 
     if ! bash "$ATTESTED_SEEN" "$COMPILER" compile "$src" "$bin" \
-        --fast --no-cache >"$log" 2>&1; then
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1; then
         echo "FAIL: $name did not compile"
         cat "$log"
         exit 1

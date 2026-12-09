@@ -5,6 +5,7 @@
 # invalid fixture into a happy build).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-module-discovery-explicit
@@ -53,7 +54,7 @@ fun main() r: Int {
 EOF
 write_stray "$TMP_DIR/plain"
 bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/plain/main.seen" \
-    "$TMP_DIR/plain/out" --no-cache >"$TMP_DIR/plain.log" 2>&1 ||
+    "$TMP_DIR/plain/out" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/plain.log" 2>&1 ||
     { cat "$TMP_DIR/plain.log" >&2; fail "a stray <stem>_x.seen was compiled without a manifest"; }
 "$TMP_DIR/plain/out" | grep -Fxq "plain ok" || fail "plain program output"
 
@@ -74,7 +75,7 @@ EOF
 cp "$TMP_DIR/plain/main.seen" "$TMP_DIR/manifest/main.seen"
 write_stray "$TMP_DIR/manifest"
 bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/manifest/main.seen" \
-    "$TMP_DIR/manifest/out" --no-cache >"$TMP_DIR/manifest.log" 2>&1 ||
+    "$TMP_DIR/manifest/out" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/manifest.log" 2>&1 ||
     { cat "$TMP_DIR/manifest.log" >&2; fail "an unlisted <stem>_x.seen was compiled in a manifest project"; }
 
 # 3. An imported sibling is compiled: explicit import still works.
@@ -93,7 +94,7 @@ fun main() r: Int {
 }
 EOF
 bash "$ATTESTED_SEEN" "$COMPILER" compile "$TMP_DIR/imported/main.seen" \
-    "$TMP_DIR/imported/out" --no-cache >"$TMP_DIR/imported.log" 2>&1 ||
+    "$TMP_DIR/imported/out" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/imported.log" 2>&1 ||
     { cat "$TMP_DIR/imported.log" >&2; fail "an imported sibling module did not compile"; }
 "$TMP_DIR/imported/out" | grep -Fxq "imported 42" || fail "imported module output"
 

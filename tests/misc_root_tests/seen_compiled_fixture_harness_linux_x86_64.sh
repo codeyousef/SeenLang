@@ -4,6 +4,7 @@
 # isolated, and missing, malformed or stale metadata never runs an executable.
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-compiled-fixture-harness
 COMPILER="${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}"
@@ -18,6 +19,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 # Exact compiler/executable failure status under conditional callers.
 (
     TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/compiled-fixture-status.XXXXXX")"
+    FIXTURE_REUSE_OBJECTS=1
     FIXTURE_ARTIFACT_PREFIX=compiled-fixture-status
     source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
     probe="$ROOT_DIR/tests/fixtures/compiled-fixture-policy/exit_status.seen"
@@ -31,7 +33,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
     fi
     invalid="$ROOT_DIR/tests/fixtures/compiled-fixture-policy/compile_error_rejected.seen"
     expected=0
-    if run_compiler compile "$invalid" "$TMP_DIR/expected-failure" --fast --no-cache --frozen > "$TMP_DIR/expected-compiler-failure.log" 2>&1; then
+    if run_compiler compile "$invalid" "$TMP_DIR/expected-failure" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen > "$TMP_DIR/expected-compiler-failure.log" 2>&1; then
         echo 'FAIL: deliberately invalid source compiled' >&2; exit 1
     else expected=$?; fi
     case "$expected" in 0|124|125|126|137|143) echo "FAIL: invalid compiler failure baseline $expected" >&2; exit 1 ;; esac
@@ -50,6 +52,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 # Real compiled fixture clones and metadata rejection.
 (
     TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/fixture-metadata.XXXXXX")"
+    FIXTURE_REUSE_OBJECTS=1
     FIXTURE_ARTIFACT_PREFIX=fixture-metadata
     source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
     fail() { printf 'FAIL: compiled fixture metadata: %s\n' "$*" >&2; exit 1; }

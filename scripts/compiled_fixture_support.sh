@@ -15,6 +15,7 @@ esac
 case "$FIXTURE_RUN_SECONDS" in ''|*[!0-9]*) echo 'invalid fixture run time limit' >&2; exit 126 ;; esac
 [ "$FIXTURE_RUN_SECONDS" -ge 1 ] && [ "$FIXTURE_RUN_SECONDS" -le 900 ] || exit 126
 source "$ROOT_DIR/scripts/report_fixture_failure_logs.sh"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 seen_fixture_trace_enabled=0
 if [ -n "${SEEN_TRACE_BUILD:-${SEEN_BUILD_TRACE:-}}" ]; then
     source "$ROOT_DIR/scripts/build_trace_common.sh"
@@ -46,8 +47,17 @@ compile_fixture() {
         trace_start=$(seen_build_trace_step_start)
         seen_build_trace_event "fixture compile" begin "name=$name profile=$profile"
     fi
-    run_compiler compile "$source" "$TMP_DIR/$name-$profile" --no-cache --frozen \
-        --target-cpu="${FIXTURE_TARGET_CPU:-x86-64}" --emit-module-ir-dir "$TMP_DIR/$name-$profile-ir" "${flags[@]}" "${FIXTURE_COMPILE_FLAGS[@]}" >"$log" 2>&1 || status=$?
+    # Module IR is emitted only by fresh code generation, so a consumer that
+    # never reads "$name-$profile-ir" opts into the shared object cache with
+    # FIXTURE_REUSE_OBJECTS=1 and then receives no IR directory at all.
+    local cache_flags=(--no-cache --emit-module-ir-dir "$TMP_DIR/$name-$profile-ir")
+    if [ "${FIXTURE_REUSE_OBJECTS:-0}" = 1 ]; then
+        cache_flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"})
+        [ "${#cache_flags[@]}" -eq 0 ] ||
+            cache_flags+=(--emit-module-ir-dir "$TMP_DIR/$name-$profile-ir")
+    fi
+    run_compiler compile "$source" "$TMP_DIR/$name-$profile" --frozen \
+        --target-cpu="${FIXTURE_TARGET_CPU:-x86-64}" ${cache_flags[@]+"${cache_flags[@]}"} "${flags[@]}" "${FIXTURE_COMPILE_FLAGS[@]}" >"$log" 2>&1 || status=$?
     if [ "$seen_fixture_trace_enabled" = 1 ]; then
         seen_build_trace_step_end "fixture compile" "$trace_start" "exit=$status" "name=$name profile=$profile"
     fi

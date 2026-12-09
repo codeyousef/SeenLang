@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-fix-regressions
@@ -463,7 +464,7 @@ EOF
 
     (
         cd "$project_dir" &&
-        timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "main.seen" "$output_file" --fast --no-cache --no-fork >"$log_file" 2>&1
+        timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "main.seen" "$output_file" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$log_file" 2>&1
     ) || {
         echo "FAIL: large Seen.toml scanner case did not compile"
         cat "$log_file"
@@ -638,7 +639,7 @@ EOF
     set +e
         (
             cd "$outside_dir" &&
-            env -u LIBRARY_PATH -u LD_LIBRARY_PATH timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" --fast --no-cache --no-fork >"$log_file" 2>&1
+            env -u LIBRARY_PATH -u LD_LIBRARY_PATH timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$log_file" 2>&1
         )
     local status=$?
     set -e
@@ -772,7 +773,7 @@ EOF
     set +e
         (
             cd "$outside_dir" &&
-            timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" --no-cache --no-fork >"$log_file" 2>&1
+            timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$log_file" 2>&1
         )
     local status=$?
     set -e
@@ -827,7 +828,7 @@ EOF
     set +e
         (
             cd "$outside_dir" &&
-            timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" --no-cache --no-fork >"$log_file" 2>&1
+            timeout --foreground --kill-after=5s 120s bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile "$source_file" "$output_file" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$log_file" 2>&1
         )
     local status=$?
     set -e

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen-dev}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-semantic-foundation
@@ -184,7 +185,7 @@ assert_check_stayed_frontend_only "$CHECK_IMPORTED_LOG"
 
 SUCCESS_LOG="$WORK_DIR/success.log"
 if ! run_compiler compile "$CONSUMER_DIR/src/main.seen" \
-    "$WORK_DIR/semantic-success" --fast --no-cache \
+    "$WORK_DIR/semantic-success" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$SUCCESS_LOG" 2>&1; then
     echo "FAIL: package-qualified same-relative modules did not coexist" >&2
     tail -n 120 "$SUCCESS_LOG" >&2 || true
@@ -219,7 +220,7 @@ assert_check_stayed_frontend_only "$CHECK_UNKNOWN_LOG"
 
 FAILURE_LOG="$WORK_DIR/unimported.log"
 if run_compiler compile "$CONSUMER_DIR/src/unimported.seen" \
-    "$WORK_DIR/semantic-unimported" --fast --no-cache \
+    "$WORK_DIR/semantic-unimported" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$FAILURE_LOG" 2>&1; then
     echo "FAIL: unimported same-leaf package type bypassed import boundaries" >&2
     exit 1
@@ -266,7 +267,7 @@ assert_check_stayed_frontend_only "$CHECK_ARITY_LOG"
 # diagnostic parity; Pass 1b rejects it before LLVM lowering.
 GENERIC_ARITY_LOG="$WORK_DIR/generic-arity.log"
 if run_compiler compile "$CONSUMER_DIR/src/bad_generic_arity.seen" \
-    "$WORK_DIR/generic-arity-out" --fast --no-cache \
+    "$WORK_DIR/generic-arity-out" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$GENERIC_ARITY_LOG" 2>&1; then
     echo "FAIL: surplus user-defined generic arguments compiled" >&2
     exit 1
@@ -397,7 +398,7 @@ EOF
 
 AGGREGATE_UNKNOWN_FORK_LOG="$WORK_DIR/aggregate-unknown-fork.log"
 if run_compiler compile "$AGGREGATE_DIR/main.seen" \
-    "$WORK_DIR/aggregate-unknown-fork" --fast --no-cache \
+    "$WORK_DIR/aggregate-unknown-fork" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$AGGREGATE_UNKNOWN_FORK_LOG" 2>&1; then
 
     echo "FAIL: forked compile accepted an actually unknown project type" >&2
@@ -405,7 +406,7 @@ if run_compiler compile "$AGGREGATE_DIR/main.seen" \
 fi
 AGGREGATE_UNKNOWN_NO_FORK_LOG="$WORK_DIR/aggregate-unknown-no-fork.log"
 if run_compiler compile "$AGGREGATE_DIR/main.seen" \
-    "$WORK_DIR/aggregate-unknown-no-fork" --fast --no-cache --no-fork \
+    "$WORK_DIR/aggregate-unknown-no-fork" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork \
     >"$AGGREGATE_UNKNOWN_NO_FORK_LOG" 2>&1; then
 
     echo "FAIL: no-fork compile accepted an actually unknown project type" >&2

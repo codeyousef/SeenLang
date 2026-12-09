@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-runtime-cstring-accounting
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -38,7 +39,7 @@ mkdir -p "$WORK/runtime-cstring-évidence"
 truncate -s 530577 \
     "$WORK/runtime-cstring-évidence/locked_q4_manifest.json"
 for profile in fast release; do
-    flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+    flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
     if [ "$profile" = fast ]; then
         flags+=(--fast)
     else

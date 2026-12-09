@@ -3,6 +3,7 @@
 # A compiler failure, stock-runtime startup failure, or timeout cannot pass.
 set -euo pipefail
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-cli-thread-admission
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -76,7 +77,7 @@ ar rcs "$WORKER_PROJECT/native/libseen_tsan_workers_control.a" \
     "$WORKER_PROJECT/native/control.o"
 bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile \
     "$WORKER_PROJECT/main.seen" "$TMP_DIR/seen-workers" \
-    --fast --no-cache --jobs 1 --opt-jobs 1 \
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     --sanitize thread >"$TMP_DIR/workers-compile.log" 2>&1
 # Mandatory fresh-process samples, not retries: any failed pair stops the gate.
 SAMPLES=8

@@ -8,6 +8,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-sysv-string-abi
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -30,7 +31,7 @@ fail() { echo "FAIL: System V String ABI contract: $*" >&2; exit 1; }
 
 bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$ROOT_DIR/compiler_seen/tests/sysv_string_abi.seen" "$WORK_DIR/lower" \
-    --fast --no-cache --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1 ||
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$WORK_DIR/driver.log" 2>&1 ||
     fail "the driver does not compile (see $WORK_DIR/driver.log)"
 "$WORK_DIR/lower" "$FIXTURES/module.ll" "$WORK_DIR/lowered.ll" >/dev/null ||
     fail "the pass failed"

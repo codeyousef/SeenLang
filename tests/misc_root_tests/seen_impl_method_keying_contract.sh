@@ -6,6 +6,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen-dev}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-impl-method-keying
@@ -58,7 +59,7 @@ fail() {
 for source in "$FIXTURES"/valid/*.seen; do
     name="$(basename "$source" .seen)"
     log="$WORK_DIR/$name.compile.log"
-    run_compiler compile "$source" "$WORK_DIR/$name" --fast --no-cache \
+    run_compiler compile "$source" "$WORK_DIR/$name" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         --jobs 1 --opt-jobs 1 >"$log" 2>&1 || fail "$name did not compile" "$log"
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name" \
         >"$WORK_DIR/$name.out" 2>&1 || fail "$name failed at run time" "$WORK_DIR/$name.out"

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
 SCOPE=test-instrumentation-soak
 CAPPED="$ROOT/scripts/run_capped_regression.sh"
@@ -28,7 +29,7 @@ for profile in fast release undefined address coverage; do
     run_log="$WORK/$profile.run.log"
     if ! timeout --foreground --kill-after=5s 600s \
         bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile \
-        "$SOURCE" "$binary" --no-cache --no-fork "${args[@]}" \
+        "$SOURCE" "$binary" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork "${args[@]}" \
         >"$compile_log" 2>&1; then
         tail -c 32768 "$compile_log" >&2
         exit 1

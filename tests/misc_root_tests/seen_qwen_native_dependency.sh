@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 SEEN_BIN=${COMPILER:-${SEEN_BIN:-$ROOT_DIR/compiler_seen/target/seen}}
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-qwen-native-dependency
@@ -20,7 +21,7 @@ cc -std=c11 -Wall -Wextra -Werror -fPIC -shared \
 (
     cd "$PROBE_ROOT"
     bash "$ATTESTED_SEEN" "$SEEN_BIN" compile src/main.seen "$PROBE_ROOT/probe" --release \
-        --lto=thin --target-cpu=x86-64 --no-cache
+        --lto=thin --target-cpu=x86-64 ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
 )
 timeout --kill-after=5s 120s "$PROBE_ROOT/probe"
 readelf -d "$PROBE_ROOT/probe" | grep -Fq "$PROBE_ROOT/native/lib"

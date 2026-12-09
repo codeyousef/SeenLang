@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-class-destruction-accounting
@@ -122,7 +123,7 @@ fi
 
 ASAN_LOG="$WORK_DIR/asan.log"
 run_compiler compile "$SOURCE" "$WORK_DIR/lifecycle-asan" --fast \
-    --sanitize=address --no-cache --frozen --target-cpu=x86-64 --jobs 1 \
+    --sanitize=address ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 --jobs 1 \
     --opt-jobs 1 >"$ASAN_LOG" 2>&1
 timeout --foreground --kill-after=5s 120s \
     bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \

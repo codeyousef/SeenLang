@@ -16,6 +16,7 @@ run_compiler() {
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/fs-file-ownership.XXXXXX")"
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=fs-file-ownership
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 negative_log="$TMP_DIR/path-move-invalid.log"

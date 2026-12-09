@@ -16,6 +16,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-link-contract
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -63,7 +64,7 @@ compile() {
     shift 2
     if ! timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" \
-        "$WORK_DIR/$tag" --no-cache "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
+        "$WORK_DIR/$tag" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
         tail -n 60 "$WORK_DIR/$tag.compile.log" >&2
         fail "$source did not compile ($*)"
     fi

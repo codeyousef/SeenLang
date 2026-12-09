@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURE="$ROOT_DIR/tests/compiler_regressions/fel_543_safetensors_slot_return.seen"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
@@ -75,7 +76,7 @@ compile_and_run() {
     local compile_status=0
     local run_status=0
     local compile_args=(
-        compile "$FIXTURE" "$binary" --fast --no-cache
+        compile "$FIXTURE" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
     )
 
     if [ -n "$sanitizer" ]; then

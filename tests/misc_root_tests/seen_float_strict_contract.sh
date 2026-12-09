@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-float-strict
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
@@ -41,10 +42,15 @@ fail() {
 }
 
 build_and_run() {
-    local tag=$1
+    local tag=$1 argument
     shift
+    local cache_flags=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"})
+    for argument in "$@"; do
+        # A cache hit emits no LLVM IR; the IR assertions need fresh codegen.
+        [ "$argument" != --emit-llvm ] || cache_flags=(--no-cache)
+    done
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURE" "$WORK_DIR/$tag" \
-        --no-cache "$@" >"$WORK_DIR/$tag.compile.log" 2>&1 ||
+        ${cache_flags[@]+"${cache_flags[@]}"} "$@" >"$WORK_DIR/$tag.compile.log" 2>&1 ||
         { tail -n 60 "$WORK_DIR/$tag.compile.log" >&2; fail "compile $tag"; }
     timeout --foreground --kill-after=5s 60s "$WORK_DIR/$tag" \
         >"$WORK_DIR/$tag.out" 2>&1 || true

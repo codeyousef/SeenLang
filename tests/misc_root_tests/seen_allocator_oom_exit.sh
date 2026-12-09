@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-allocator-oom-exit
@@ -56,7 +57,7 @@ compile_fixture() {
 
     if ! timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$fixture" "$binary" \
-        --fast --no-cache >"$compile_log" 2>&1; then
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$compile_log" 2>&1; then
 
         echo "FAIL: $label allocator OOM fixture did not compile" >&2
         tail -c 32768 "$compile_log" >&2 || true

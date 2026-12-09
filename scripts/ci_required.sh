@@ -194,6 +194,7 @@ bash -n \
     scripts/vulkan_reference_fixture_support.sh \
     tests/misc_root_tests/seen_dyn_trait_void_contract.sh \
     scripts/compiled_fixture_support.sh \
+    scripts/seen_cache_args.sh \
     tests/misc_root_tests/seen_integer_string_width_contract.sh \
     tests/misc_root_tests/seen_aggregate_return_cuda_stdlib_contract.sh \
     tests/misc_root_tests/seen_pointer_field_cast_contract.sh \

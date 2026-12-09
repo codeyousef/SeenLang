@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURES="$ROOT_DIR/tests/fixtures/sync"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
@@ -59,17 +60,17 @@ grep -Fq "capture 'tally' of type '" "$TMP_DIR/parallel-capture-call-unshareable
 }
 
 run_compiler compile "$FIXTURES/parallel-capture-explicit-field.seen" \
-    "$TMP_DIR/explicit-field" --fast --no-cache >"$TMP_DIR/explicit-field.log" 2>&1
+    "$TMP_DIR/explicit-field" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/explicit-field.log" 2>&1
 "$TMP_DIR/explicit-field"
 run_compiler compile "$FIXTURES/parallel-capture-immutable-global.seen" \
-    "$TMP_DIR/immutable-global" --fast --no-cache >"$TMP_DIR/immutable-global.log" 2>&1
+    "$TMP_DIR/immutable-global" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/immutable-global.log" 2>&1
 "$TMP_DIR/immutable-global" | LC_ALL=C sort -n >"$TMP_DIR/immutable-global.out"
 printf '7\n8\n9\n10\n' | cmp -s - "$TMP_DIR/immutable-global.out" || {
     echo "FAIL: immutable-global capture printed the wrong values" >&2
     exit 1
 }
 run_compiler compile "$FIXTURES/parallel-capture-call-results.seen" \
-    "$TMP_DIR/call-results" --fast --no-cache >"$TMP_DIR/call-results.log" 2>&1 || {
+    "$TMP_DIR/call-results" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/call-results.log" 2>&1 || {
     cat "$TMP_DIR/call-results.log" >&2
     echo "FAIL: call-initialised Share captures were rejected" >&2
     exit 1
@@ -80,7 +81,7 @@ printf '1111\n1112\n1113\n1114\n' | cmp -s - "$TMP_DIR/call-results.out" || {
     exit 1
 }
 run_compiler compile "$FIXTURES/closure-task-capture-send.seen" \
-    "$TMP_DIR/closure-task-send" --fast --no-cache >"$TMP_DIR/closure-task-send.log" 2>&1 || {
+    "$TMP_DIR/closure-task-send" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/closure-task-send.log" 2>&1 || {
     cat "$TMP_DIR/closure-task-send.log" >&2
     echo "FAIL: a Send job closure capturing Send values was rejected" >&2
     exit 1

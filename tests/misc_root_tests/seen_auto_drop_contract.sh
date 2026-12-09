@@ -13,6 +13,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-auto-drop
@@ -56,7 +57,8 @@ run_compiler() {
     env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
-COMMON_FLAGS=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+BASE_FLAGS=(--frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+COMMON_FLAGS=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "${BASE_FLAGS[@]}")
 
 # name|source|expected PASS line
 POSITIVE=(
@@ -112,7 +114,8 @@ compile_fixture() {
     local name=$1 source=$2 profile=$3
     local output="$WORK_DIR/$name-$profile"
     local log="$WORK_DIR/$name-$profile.log"
-    local flags=("${COMMON_FLAGS[@]}"
+    # A cache hit emits no module IR; the IR assertions need fresh codegen.
+    local flags=(--no-cache "${BASE_FLAGS[@]}"
         --emit-module-ir-dir "$WORK_DIR/ir-$name-$profile")
     if [ "$profile" = release ]; then
         flags+=(--release --lto=thin)

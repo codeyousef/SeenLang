@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-unresolved-struct-literal
@@ -46,7 +47,7 @@ EOF
 LOG="$TMP_DIR/compile.log"
 if bash "$ATTESTED_SEEN" "$COMPILER" compile \
     "$TMP_DIR/missing_struct_arg.seen" "$TMP_DIR/out" \
-    --no-cache >"$LOG" 2>&1; then
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$LOG" 2>&1; then
     echo "FAIL: unresolved struct literal compiled successfully"
     cat "$LOG"
     exit 1

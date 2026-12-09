@@ -15,6 +15,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 SCOPE=seen-string-value
@@ -90,7 +91,8 @@ for rc in 1 0; do
 done
 
 # ---- 2/3. programs ----
-COMMON_FLAGS=(--no-cache --frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+BASE_FLAGS=(--frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
+COMMON_FLAGS=(${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "${BASE_FLAGS[@]}")
 MEMORY_TEST="$ROOT_DIR/tests/memory/test_string_value.seen"
 MEMORY_PASS="PASS: value strings copy, share and free exactly once"
 SPANISH_TEST="$ROOT_DIR/tests/fixtures/string-value/test_string_value_es.seen"
@@ -105,7 +107,8 @@ grep -Fxq 'DROP_MODE=on' "$WORK_DIR/probe.log" && DROP_MODE=on
 compile_program() {
     local name=$1 source=$2 profile=$3
     shift 3
-    local flags=("${COMMON_FLAGS[@]}" "$@"
+    # A cache hit emits no module IR; the IR assertions need fresh codegen.
+    local flags=(--no-cache "${BASE_FLAGS[@]}" "$@"
         --emit-module-ir-dir "$WORK_DIR/ir-$name-$profile")
     if [ "$profile" = release ]; then
         flags+=(--release --lto=thin)

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
@@ -79,7 +80,7 @@ compile_variant() {
     local binary=$3
     local compile_log=$4
     local -a compile_args=(
-        compile "$SRC" "$binary" --fast --no-cache
+        compile "$SRC" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
     )
     local status=0
 
@@ -154,7 +155,7 @@ ALIAS_COMPILE_LOG="$TMP_DIR/alias.compile.log"
 # rules, which is stronger than the runtime graph validation it used to reach.
 alias_status=0
 timeout --foreground --kill-after=10s 600s env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
-    bash "$ATTESTED_SEEN" "$COMPILER" compile "$SRC" "$ALIAS_BIN" --fast --no-cache \
+    bash "$ATTESTED_SEEN" "$COMPILER" compile "$SRC" "$ALIAS_BIN" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$ALIAS_COMPILE_LOG" 2>&1 || alias_status=$?
 if [ "$alias_status" -eq 0 ] || [ -e "$ALIAS_BIN" ]; then
     fail_with_log "FEL-507 duplicated JSON owner graph compiled" "$ALIAS_COMPILE_LOG"

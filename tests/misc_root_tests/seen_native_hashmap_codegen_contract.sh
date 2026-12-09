@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
+source "$ROOT/scripts/seen_cache_args.sh"
 CAP="$ROOT/scripts/run_capped_regression.sh"
 SCOPE=seen-native-hashmap-codegen
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
@@ -47,7 +48,7 @@ grep -Fxq 'PASS: nominal reserve keeps its declaration' "$TMP_DIR/nominal-reserv
 grep -Fq 'Found 1 modules' "$TMP_DIR/nominal-reserve-fast.compile.log"
 status=0
 run_compiler compile "$ROOT/tests/fixtures/native-hashmap-ownership/forged_header.seen" \
-    "$TMP_DIR/forged-header" --fast --no-cache --frozen \
+    "$TMP_DIR/forged-header" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen \
     >"$TMP_DIR/forged-header.log" 2>&1 || status=$?
 case "$status" in
     0) echo 'FAIL: raw HashMap header construction accepted' >&2; exit 1 ;;

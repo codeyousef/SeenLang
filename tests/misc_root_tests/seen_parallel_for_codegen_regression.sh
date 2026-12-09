@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT_DIR/scripts/seen_cache_args.sh"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURE="$ROOT_DIR/tests/codegen/test_parallel_for_range_regression.seen"
 CALLBACK_FIXTURE="$ROOT_DIR/tests/codegen/test_parallel_for_callback_regression.seen"
@@ -53,7 +54,7 @@ if grep -Eq 'call void @seen_parallel_for\(' "$IR_FILE"; then
 fi
 
 run_compiler compile "$FIXTURE" "$TMP_DIR/program-runtime" \
-    --fast --no-cache >/dev/null
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TMP_DIR/program-runtime" >"$TMP_DIR/program.out"
 LC_ALL=C sort -n "$TMP_DIR/program.out" >"$TMP_DIR/program.sorted"
 printf '9\n10\n11\n' >"$TMP_DIR/program.expected"
@@ -63,7 +64,7 @@ cmp -s "$TMP_DIR/program.expected" "$TMP_DIR/program.sorted"
 # callbacks. The fixture checks results and exits nonzero on a native failure.
 run_compiler check "$CALLBACK_FIXTURE" >/dev/null
 run_compiler compile "$CALLBACK_FIXTURE" "$TMP_DIR/callback-runtime" \
-    --fast --no-cache >/dev/null
+    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TMP_DIR/callback-runtime"
 
 run_compiler check "$BOUND_VALID_FIXTURE" >/dev/null

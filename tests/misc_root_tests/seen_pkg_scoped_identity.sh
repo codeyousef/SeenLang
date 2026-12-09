@@ -39,6 +39,7 @@ CONSUMER_DIR="$TMP_DIR/consumer"
 BAD_PACKAGE_DIR="$TMP_DIR/bad-package"
 
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=seen-pkg-scoped-identity
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 
