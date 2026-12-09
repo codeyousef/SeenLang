@@ -45,9 +45,10 @@ Parallel mode (--group all only; serial by default):
                       its memory.max stays the total for all groups combined.
                       N is reduced to floor((memory.max - margin) / budget)
                       and to floor(pids.max / 24); below 2 the run is serial.
-  SEEN_ACCEPTANCE_GROUP_BUDGET_KB      per-group process-tree PSS budget
-                                       (default 5242880 = 5 GiB). A group
-                                       above it is killed and reported failed.
+  SEEN_ACCEPTANCE_GROUP_BUDGET_KB      memory reserved per group at admission
+                                       (default 5242880 = 5 GiB). A group may
+                                       grow past it; near memory.max the
+                                       youngest group is requeued to run alone.
   SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB  headroom kept below memory.max when a
                                        group is admitted (default 1048576).
   Each group runs in its own private artifact namespace and writes its own

@@ -102,10 +102,13 @@ parallel run cannot take memory from other work on the host.
   (`anon + shmem + kernel + file_dirty + file_writeback` from `memory.stat`)
   plus one group budget fits below `memory.max` minus the margin. The first
   group always starts when nothing else is running.
-- Per-group budget: each group's process tree is sampled for PSS. A group
-  above `SEEN_ACCEPTANCE_GROUP_BUDGET_KB` (default 5 GiB) is killed alone and
-  reported as that group's failure. `SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB`
-  (default 1 GiB) sets the admission headroom.
+- Pressure relief: `SEEN_ACCEPTANCE_GROUP_BUDGET_KB` (default 5 GiB) is the
+  memory reserved when a group is admitted, not a kill limit; one test may
+  need more. If the scope's unreclaimable memory comes within half the margin
+  of `memory.max` while more than one group runs, the most recently started
+  group is stopped and requeued to run alone after the others, so every group
+  still completes. `SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB` (default 1 GiB) sets
+  the admission headroom.
 - Each group runs in its own private artifact namespace and writes its own log
   below `.seen/agent-tools/stage1-acceptance-logs/<run>/`. The parent runs the
   shared preamble once, waits for every group, prints a per-group summary and

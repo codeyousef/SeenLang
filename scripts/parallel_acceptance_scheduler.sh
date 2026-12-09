@@ -11,10 +11,13 @@
 #     plus one group budget fits below memory.max minus a margin. The first
 #     group is always admitted when nothing else runs, so the scheduler can
 #     never starve itself.
-#   * per-group budget: each group's process tree (its session, process group
-#     and every descendant) is sampled for proportional set size (PSS, so
-#     copy-on-write pages after fork are not double counted). A group above
-#     its budget is SIGKILLed alone and reported as that group's failure.
+#   * pressure relief: the budget is an admission reservation, not a kill
+#     limit; a group may grow past it while the scope has room. When the
+#     scope's unreclaimable memory comes within half the margin of memory.max
+#     with more than one group running, the most recently started group is
+#     stopped and requeued to run alone after the others, so one large test
+#     never takes the run down and every group still completes. Each group's
+#     process tree is sampled for proportional set size (PSS) for the report.
 #
 # Every group runs in its own session so that one group can be stopped
 # without signalling the others. Each group writes its own log; the caller's
@@ -181,6 +184,10 @@ declare -A GROUP_RC=()
 declare -A GROUP_REASON=()
 declare -A GROUP_PEAK_KB=()
 declare -A GROUP_PEAK_TASKS=()
+declare -A GROUP_SOLO=()       # 1 after a pressure requeue: runs alone
+declare -A GROUP_ATTEMPTS=()
+declare -A GROUP_SEQ=()        # launch order; the youngest is requeued first
+LAUNCH_SEQ=0
 
 for group_name in "${GROUP_NAMES[@]}"; do
     [ -z "${GROUP_STATE[$group_name]:-}" ] ||
@@ -262,6 +269,8 @@ launch_group() {
     GROUP_LAUNCHER[$group_name]=$!
     GROUP_TOKEN[$group_name]=$token
     GROUP_START[$group_name]=$SECONDS
+    LAUNCH_SEQ=$((LAUNCH_SEQ + 1))
+    GROUP_SEQ[$group_name]=$LAUNCH_SEQ
     GROUP_STATE[$group_name]=running
     while [ "$attempt" -lt 200 ]; do
         if [ -s "$pid_file" ]; then
@@ -433,8 +442,40 @@ reap_finished() {
     done
 }
 
+# Stop a running group and put it back in the queue to run alone. Its partial
+# log and keep-going record are kept beside the new attempt's.
+requeue_group() {
+    local group_name=$1
+    local reason=$2
+    local attempt=$(( ${GROUP_ATTEMPTS[$group_name]:-1} ))
+    local suffix
+    kill_group "$group_name" "$reason; requeued to run alone"
+    wait "${GROUP_LAUNCHER[$group_name]}" 2>/dev/null || true
+    for suffix in log keepgoing; do
+        [ -e "$LOG_DIR/$group_name.$suffix" ] &&
+            mv -f -- "$LOG_DIR/$group_name.$suffix" \
+                "$LOG_DIR/$group_name.attempt$attempt.$suffix"
+    done
+    rm -f -- "$LOG_DIR/$group_name.status" "$LOG_DIR/$group_name.pid"
+    unset "GROUP_REASON[$group_name]"
+    GROUP_ATTEMPTS[$group_name]=$((attempt + 1))
+    GROUP_SOLO[$group_name]=1
+    GROUP_STATE[$group_name]=pending
+}
+
+youngest_running_group() {
+    local group_name youngest="" seq=-1
+    for group_name in $(running_groups); do
+        if [ "${GROUP_SEQ[$group_name]}" -gt "$seq" ]; then
+            seq=${GROUP_SEQ[$group_name]}
+            youngest=$group_name
+        fi
+    done
+    printf '%s\n' "$youngest"
+}
+
 enforce_budgets() {
-    local group_name kb tasks
+    local group_name kb tasks pressure_kb relief_kb youngest
     while read -r group_name kb tasks; do
         [ -n "$group_name" ] || continue
         [ "${GROUP_STATE[$group_name]:-}" = running ] || continue
@@ -444,11 +485,16 @@ enforce_budgets() {
         if [ "$tasks" -gt "${GROUP_PEAK_TASKS[$group_name]}" ]; then
             GROUP_PEAK_TASKS[$group_name]=$tasks
         fi
-        if [ "$kb" -gt "$BUDGET_KB" ] && [ -z "${GROUP_REASON[$group_name]:-}" ]; then
-            kill_group "$group_name" \
-                "process-tree PSS ${kb} KiB exceeded the per-group budget ${BUDGET_KB} KiB"
-        fi
     done < <(sample_groups)
+    [ "$(running_count)" -gt 1 ] || return 0
+    pressure_kb=$(aggregate_pressure_kb)
+    relief_kb=$((MEMORY_MAX_KB - MARGIN_KB / 2))
+    if [ "$pressure_kb" -gt "$relief_kb" ]; then
+        youngest=$(youngest_running_group)
+        [ -n "$youngest" ] || return 0
+        requeue_group "$youngest" \
+            "unreclaimable ${pressure_kb} KiB passed ${relief_kb} KiB"
+    fi
 }
 
 format_duration() {
@@ -487,16 +533,37 @@ while :; do
 
     while [ "$pending_left" -gt 0 ] && [ "$(running_count)" -lt "$PARALLEL" ]; do
         candidate=""
+        solo_running=0
+        for group_name in $(running_groups); do
+            [ "${GROUP_SOLO[$group_name]:-0}" != 1 ] || solo_running=1
+        done
+        if [ "$solo_running" = 1 ]; then
+            reason="a requeued group is running alone"
+            [ "$waiting_reason" = "$reason" ] || log "waiting: $reason"
+            waiting_reason=$reason
+            break
+        fi
         for group_name in "${GROUP_NAMES[@]}"; do
             [ "${GROUP_STATE[$group_name]}" = pending ] || continue
             if conflicts_with_running "$group_name"; then
                 continue
             fi
+            # A requeued group starts only when nothing else runs, and only
+            # after every ordinary group has had its turn.
+            if [ "${GROUP_SOLO[$group_name]:-0}" = 1 ]; then
+                [ "$(running_count)" -eq 0 ] || continue
+                ordinary_pending=0
+                for other in "${GROUP_NAMES[@]}"; do
+                    [ "${GROUP_STATE[$other]}" = pending ] &&
+                        [ "${GROUP_SOLO[$other]:-0}" != 1 ] && ordinary_pending=1
+                done
+                [ "$ordinary_pending" = 0 ] || continue
+            fi
             candidate=$group_name
             break
         done
         if [ -z "$candidate" ]; then
-            reason="exclusive groups are running"
+            reason="exclusive groups are running or a requeued group waits to run alone"
             [ "$waiting_reason" = "$reason" ] || log "waiting: $reason"
             waiting_reason=$reason
             break
