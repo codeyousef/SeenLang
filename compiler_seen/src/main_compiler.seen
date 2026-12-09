@@ -286,7 +286,7 @@ import codegen.ir_codegen_target_state.{detectHostPlatform, overrideTargetTriple
 import codegen.ir_generator_config_driver.{setGeneratorTypeHeaderPathState}
 import codegen.ir_codegen_global_state.{preAllocatedRegs, activeVarCount, structNames, structLayouts, structFieldNames, structFieldTypes, funcNames, funcRetTypes, currentClassName, moduleConstantNames, moduleConstantTypes, getModuleConstantTypeWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{g_xmDeclareNames, g_xmDeclareCount, resetModuleConstantGenerationState, resetLateUserDeclareState, resetIrgenFieldLookupCaches, findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, isModuleConstMutableWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
-import codegen.ir_codegen_feature_state.{g_panicOnOverflow, g_asyncFuncNames, g_regBox, g_blockBox, g_reprCClassNames, g_typeAliasNames, g_enumTypeNames, prepareFunctionPreBodyWithFeatureStateImpl}
+import codegen.ir_codegen_feature_state.{getEnabledFeaturesStateImpl, g_panicOnOverflow, g_asyncFuncNames, g_regBox, g_blockBox, g_reprCClassNames, g_typeAliasNames, g_enumTypeNames, prepareFunctionPreBodyWithFeatureStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, mapTypeForParameterState}
 import codegen.ir_method_builtin_type_infer.{tryInferBuiltinReceiverMethodCallTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -382,7 +382,7 @@ import codegen.ir_receiver_method_emit.{emitSimdReductionImpl, emitOptionMethodI
 import codegen.ir_simd_builtin_emit.{emitSimdBuiltinImpl}
 import codegen.ir_string_builder_cast_emit.{emitStringBuilderMethodImpl, emitCastExprImpl}
 import codegen.ir_special_expr_driver.{emitCastSpecialExpressionState, emitIsExpressionTestState, emitTryPropagateExpressionState}
-import codegen.ir_control_flow.{detectMemcpyPatternImpl}
+import codegen.ir_control_flow.{detectMemcpyPatternImpl, evaluateCfgPredicateImpl}
 import codegen.ir_forin_emit.{emitForInElementFetchImpl, emitForInPrefetchImpl, emitForInIncrementImpl, emitStringForInElementImpl}
 import codegen.ir_loop_context.{appendLoopTileHintImpl, appendLoopMetadataIdImpl, enterLoopContextImpl, restoreLoopContextImpl, emitLoopEndLabelImpl, emitContinueStatementImpl, emitBreakStatementImpl, emitLoopMetadataImpl}
 import codegen.ir_loop_metadata_driver.{appendLoopTileHint, appendNestedLoopMetadataId, appendReductionLoopMetadataId}
@@ -1868,8 +1868,48 @@ fun parseModuleSource(source: String, path: String, lang: String) r: FrontendRes
         moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
+        removeCfgExcludedFunctions(frontend.program)
     }
     return frontend
+}
+
+// A function whose @cfg predicate does not hold for this target and feature
+// set is not part of the program: drop it before any pass sees it, so a call
+// to it is an unknown-function diagnostic rather than invalid IR.
+fun removeCfgExcludedFunctions(program: ProgramNode) r: Void {
+    let features = getEnabledFeaturesStateImpl()
+    var excluded = false
+    var i = 0
+    while i < program.items.length() and not excluded {
+        let item = program.items[i]
+        if item.itemType == "Function" and not cfgDecoratorsHold(item.function.decorators, features) {
+            excluded = true
+        }
+        i = i + 1
+    }
+    if not excluded { return }
+    let kept = Array<ItemNode>()
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType != "Function" or cfgDecoratorsHold(item.function.decorators, features) {
+            kept.push(item)
+        }
+        i = i + 1
+    }
+    program.items = kept
+}
+
+fun cfgDecoratorsHold(decorators: Array<AnnotationNode>, features: String) r: Bool {
+    var i = 0
+    while i < decorators.length() {
+        if decorators[i].name == "cfg" and decorators[i].arguments.length() > 0 and
+            not evaluateCfgPredicateImpl(decorators[i].arguments[0], features) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }
 
 fun shouldPrintFrontendWarningsForCompilePath(path: String) r: Bool {
@@ -15793,9 +15833,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_largeProjectOptWorkerLimit < 1 {
         g_largeProjectOptWorkerLimit = 1
     }
+    // --panic-on-overflow reaches codegen through g_panicOnOverflowCli; key
+    // objects by the setting codegen actually uses.
     var cacheSignature = buildCacheSignature(profile, language, targetCpu,
         simdPolicy, sanitizePolicy, pgoMode, pgoPath, effectiveTarget,
-        panicOnOverflow)
+        panicOnOverflow or g_panicOnOverflowCli == 1)
     var targetClangArgs = ""
     var targetClangDriver = "clang"
     var targetRuntimeFlags = ""
@@ -16030,6 +16072,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         if g_enabledFeaturesCli != "" {
             generator.setEnabledFeatures(g_enabledFeaturesCli)
         }
+    }
+    // Enabled features select code; objects built with other features differ.
+    if g_enabledFeaturesCli != "" {
+        cacheSignature = cacheSignature + canonicalProgramFeatureIdentity(g_enabledFeaturesCli)
     }
 
     // : Compile asset shaders (invoke glslc for each .glsl/.vert/.frag/.comp)

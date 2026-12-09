@@ -4068,6 +4068,19 @@ class RealParser {
                 parseGpuComputeDecoratorArguments(annotation)
             } else {
                 while not checkToken(SeenTokenType.RightParen) and not isAtEnd() {
+                    // @cfg(feature: "x") and @cfg(feature = "x") keep the key:
+                    // the predicate is "feature:x".
+                    if decoratorName == "cfg" and checkToken(SeenTokenType.Identifier) and
+                        (peekAt(1).getType() == SeenTokenType.Colon or
+                         peekAt(1).getType() == SeenTokenType.Equal) and
+                        (peekAt(2).getType() == SeenTokenType.StringLiteral or
+                         peekAt(2).getType() == SeenTokenType.Identifier) {
+                        let keyToken = advance()
+                        advance()
+                        let valueToken = advance()
+                        annotation.addArgument(keyToken.getValue() + ":" + valueToken.getValue())
+                        continue
+                    }
                     // Parse argument: value OR key=value
                     if checkToken(SeenTokenType.Identifier) {
                         let argToken = advance()

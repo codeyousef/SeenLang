@@ -95,4 +95,26 @@ if run_compiler compile "$ROOT_DIR/tests/misc_root_tests/test_syscall_invalid.se
     echo "FAIL: deterministic profile accepted an invalid @syscall" >&2
     exit 1
 fi
-echo "PASS: ${#PROGRAMS[@]} language regression programs and @syscall rejection"
+# @cfg(feature: ...) selects code, and objects built with a different feature
+# set are never reused: both compiles share one private object cache.
+CFG_CACHE="$TMP_DIR/cfg-object-cache"
+CFG_SOURCE="$ROOT_DIR/tests/codegen/test_cfg_feature.seen"
+if ! SEEN_OBJECT_CACHE_DIR="$CFG_CACHE" run_compiler compile "$CFG_SOURCE" \
+    "$TMP_DIR/cfg-loud" --fast --feature loud >"$TMP_DIR/cfg-loud.log" 2>&1; then
+    echo "FAIL: @cfg(feature: \"loud\") code did not compile with --feature loud" >&2
+    tail -c 4096 "$TMP_DIR/cfg-loud.log" >&2
+    exit 1
+fi
+[ "$("$TMP_DIR/cfg-loud")" = "probe 1" ] || {
+    echo "FAIL: --feature loud build did not run the feature code" >&2; exit 1; }
+if SEEN_OBJECT_CACHE_DIR="$CFG_CACHE" run_compiler compile "$CFG_SOURCE" \
+    "$TMP_DIR/cfg-quiet" --fast >"$TMP_DIR/cfg-quiet.log" 2>&1; then
+    echo "FAIL: a build without --feature loud reused or kept the feature-only function" >&2
+    exit 1
+fi
+grep -Fq "probe" "$TMP_DIR/cfg-quiet.log" && ! grep -Fq "optimizer rejected" "$TMP_DIR/cfg-quiet.log" || {
+    echo "FAIL: calling a @cfg-excluded function must be a diagnostic, not invalid IR" >&2
+    tail -c 4096 "$TMP_DIR/cfg-quiet.log" >&2
+    exit 1
+}
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection and @cfg features"
