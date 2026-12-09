@@ -409,6 +409,8 @@ class ParserExpressionNode {
     // Call
     var callee: String
     var arguments: Array<ParserExpressionNode>
+    // `unsafe { e }` in expression position: e with unsafe permission.
+    var unsafeContext: Bool
     ///
     Index access: obj[index] - object is variableName, index in operands[0]
     Member access: obj.field - object is variableName, member is callee
@@ -423,7 +425,8 @@ class ParserExpressionNode {
             literalType: "",
             variableName: "",
             callee: "",
-            arguments: Array<ParserExpressionNode>()
+            arguments: Array<ParserExpressionNode>(),
+            unsafeContext: false
         }
     }
 }
@@ -1183,7 +1186,8 @@ fun parserLiteralExpression(value: String, typeName: String) r: ParserExpression
         literalType: typeName,
         variableName: "",
         callee: "",
-        arguments: Array<ParserExpressionNode>()
+        arguments: Array<ParserExpressionNode>(),
+        unsafeContext: false
     }
 }
 
@@ -9267,6 +9271,21 @@ class RealParser {
         }
 
         // If expression: if condition { expr } else { expr }
+        // `unsafe { e }` as a value: the expression e, evaluated with unsafe
+        // permission. A block of statements stays an unsafe statement.
+        if checkToken(SeenTokenType.KeywordUnsafe) and
+            peekAt(1).getType() == SeenTokenType.LeftBrace {
+            advance()
+            advance()
+            let inner = parseExpression()
+            if not checkToken(SeenTokenType.RightBrace) {
+                reportSafetySyntaxAtCurrent("E_SYNTAX_UNSAFE_EXPRESSION",
+                    "an unsafe expression holds one expression; use an unsafe statement block for more")
+            }
+            consume(SeenTokenType.RightBrace, "Expected '}' after unsafe expression")
+            inner.unsafeContext = true
+            return inner
+        }
         if checkToken(SeenTokenType.KeywordIf) {
             advance() // consume 'if'
             g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1

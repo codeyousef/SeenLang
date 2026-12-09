@@ -2528,6 +2528,14 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 
 // Evaluate an expression whose value is read, not moved.
 fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
+    if expression.unsafeContext {
+        expression.unsafeContext = false
+        c.unsafeDepth = c.unsafeDepth + 1
+        ownRead(c, expression)
+        c.unsafeDepth = c.unsafeDepth - 1
+        expression.unsafeContext = true
+        return
+    }
     let kind = expression.kind
     if kind == "Await" and expression.operands.length() > 0 {
         ownConsume(c, expression.operands[0], "consumed by await")
@@ -2776,6 +2784,14 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
 fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
     context: String) r: Void {
 
+    if expression.unsafeContext {
+        expression.unsafeContext = false
+        c.unsafeDepth = c.unsafeDepth + 1
+        ownConsume(c, expression, context)
+        c.unsafeDepth = c.unsafeDepth - 1
+        expression.unsafeContext = true
+        return
+    }
     if ownOwnsNullableViewHeader(c, expression) {
         ownReportMoveFromPlace(c, ownPlaceText(expression),
             "a nullable header whose payload remains borrowed", context, ownMoveHint(0))
@@ -2863,6 +2879,14 @@ fun ownSourcePath(c: OwnChecker, place: ParserExpressionNode) r: String {
 fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
+    if initializer.unsafeContext {
+        initializer.unsafeContext = false
+        c.unsafeDepth = c.unsafeDepth + 1
+        let initialized = ownInitializer(c, initializer, declaredWithVar)
+        c.unsafeDepth = c.unsafeDepth - 1
+        initializer.unsafeContext = true
+        return initialized
+    }
     let kind = initializer.kind
     if kind == "Await" and initializer.operands.length() > 0 {
         ownConsume(c, initializer.operands[0], "consumed by await")
