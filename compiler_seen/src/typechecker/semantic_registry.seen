@@ -486,11 +486,69 @@ fun semanticWholeModuleImportIndex(owner: String, name: String,
 fun semanticIndexHash(text: String) r: Int {
     var hash = 5381
     var i = 0
-    while i < text.length() {
-        hash = (hash * 33 + text.byteAt(i)) % 1000000007
+    let length = text.length()
+    while i < length {
+        // Masking keeps the value small and positive without a division
+        // per byte.
+        hash = ((hash * 33) + text.byteAt(i)) & 1073741823
         i = i + 1
     }
     return hash
+}
+
+// Rows of an append-only String column grouped by value, synchronised
+// lazily with the column. rows() returns matching rows in ascending order.
+class StringRowIndex {
+    var buckets: Array<Int>
+    var next: Array<Int>
+    var indexed: Int
+
+    static fun new() r: StringRowIndex {
+        return StringRowIndex{buckets: Array<Int>(), next: Array<Int>(), indexed: 0}
+    }
+
+    fun sync(column: Array<String>) r: Void {
+        let count = column.length()
+        if this.indexed == count and this.buckets.length() > 0 { return }
+        if this.buckets.length() < count * 2 or this.buckets.length() == 0 or
+            this.indexed > count {
+            var capacity = 256
+            while capacity < count * 4 { capacity = capacity * 2 }
+            this.buckets = Array<Int>()
+            var b = 0
+            while b < capacity { this.buckets.push(-1); b = b + 1 }
+            this.next = Array<Int>()
+            this.indexed = 0
+        }
+        let capacity = this.buckets.length()
+        while this.indexed < count {
+            let row = this.indexed
+            let bucket = semanticIndexHash(column[row]) % capacity
+            this.next.push(this.buckets[bucket])
+            this.buckets[bucket] = row
+            this.indexed = row + 1
+        }
+    }
+
+    fun rows(column: Array<String>, value: String) r: Array<Int> {
+        this.sync(column)
+        let found = Array<Int>()
+        var row = this.buckets[semanticIndexHash(value) % this.buckets.length()]
+        while row >= 0 {
+            if column[row] == value { found.push(row) }
+            row = this.next[row]
+        }
+        var left = 0
+        var right = found.length() - 1
+        while left < right {
+            let held = found[left]
+            found[left] = found[right]
+            found[right] = held
+            left = left + 1
+            right = right - 1
+        }
+        return found
+    }
 }
 
 class SemanticDeclarationRegistry {
@@ -554,6 +612,8 @@ class SemanticDeclarationRegistry {
     var nameBuckets: Array<Int>
     var nameNext: Array<Int>
     var indexedRows: Int
+    var importOwnerIndex: StringRowIndex
+    var decoratorOwnerIndex: StringRowIndex
 
     static fun new() r: SemanticDeclarationRegistry {
         return SemanticDeclarationRegistry{
@@ -610,7 +670,9 @@ class SemanticDeclarationRegistry {
             canonicalNext: Array<Int>(),
             nameBuckets: Array<Int>(),
             nameNext: Array<Int>(),
-            indexedRows: 0
+            indexedRows: 0,
+            importOwnerIndex: StringRowIndex.new(),
+            decoratorOwnerIndex: StringRowIndex.new()
         }
     }
 
@@ -1093,10 +1155,11 @@ class SemanticDeclarationRegistry {
     // is never an import, even when its spelling is unique in that domain.
     fun namedImportIndex(moduleName: String, name: String) r: Int {
         var importedMatch = -1
-        var ii = 0
-        while ii < this.importOwners.length() {
-            if this.importOwners[ii] == moduleName and
-                this.importAliases[ii] == name and
+        let ownedRows = this.importOwnerIndex.rows(this.importOwners, moduleName)
+        var r = 0
+        while r < ownedRows.length() {
+            let ii = ownedRows[r]
+            if this.importAliases[ii] == name and
                 this.importTargetNames[ii] != "*" {
 
                 let imported = this.findCanonical(semanticCanonicalDeclaration(
@@ -1108,7 +1171,7 @@ class SemanticDeclarationRegistry {
                     importedMatch = imported
                 }
             }
-            ii = ii + 1
+            r = r + 1
         }
         return importedMatch
     }
@@ -1509,22 +1572,22 @@ class SemanticDeclarationRegistry {
     }
 
     fun hasDecorator(ownerCanonical: String, name: String) r: Bool {
-        var i = 0
-        while i < this.decoratorOwners.length() {
-            if this.decoratorOwners[i] == ownerCanonical and
-                this.decoratorNames[i] == name { return true }
-            i = i + 1
+        let owned = this.decoratorOwnerIndex.rows(this.decoratorOwners, ownerCanonical)
+        var r = 0
+        while r < owned.length() {
+            if this.decoratorNames[owned[r]] == name { return true }
+            r = r + 1
         }
         return false
     }
 
     fun decoratorCount(ownerCanonical: String, name: String) r: Int {
         var count = 0
-        var i = 0
-        while i < this.decoratorOwners.length() {
-            if this.decoratorOwners[i] == ownerCanonical and
-                this.decoratorNames[i] == name { count = count + 1 }
-            i = i + 1
+        let owned = this.decoratorOwnerIndex.rows(this.decoratorOwners, ownerCanonical)
+        var r = 0
+        while r < owned.length() {
+            if this.decoratorNames[owned[r]] == name { count = count + 1 }
+            r = r + 1
         }
         return count
     }
@@ -1535,15 +1598,16 @@ class SemanticDeclarationRegistry {
     /// its target spelling here; declarationDetails holds only its identity.
     ///
     fun decoratorFirstArgument(ownerCanonical: String, name: String) r: String {
-        var i = 0
-        while i < this.decoratorOwners.length() {
-            if this.decoratorOwners[i] == ownerCanonical and
-                this.decoratorNames[i] == name and
+        let owned = this.decoratorOwnerIndex.rows(this.decoratorOwners, ownerCanonical)
+        var r = 0
+        while r < owned.length() {
+            let i = owned[r]
+            if this.decoratorNames[i] == name and
                 this.decoratorArgumentCounts[i] > 0 {
 
                 return this.decoratorArguments[this.decoratorArgumentStarts[i]]
             }
-            i = i + 1
+            r = r + 1
         }
         return ""
     }
