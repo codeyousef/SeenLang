@@ -39,10 +39,15 @@ PROGRAMS=(
     tests/codegen/test_default_params.seen
     tests/codegen/test_float64_abi_mapping.seen
     tests/codegen/test_float_param_promotion.seen
+    tests/codegen/test_function_global_value.seen
     tests/codegen/test_implicit_zero_receiver_methodcall_regression.seen
     tests/codegen/test_imported_class_methods_regression.seen
     tests/codegen/test_literal_set_membership.seen
+    tests/codegen/test_loop_binding_statement.seen
+    tests/codegen/test_map_extension_receiver.seen
     tests/codegen/test_module_and_array_regressions.seen
+    tests/codegen/test_native_map_bool_lookup.seen
+    tests/codegen/test_nullable_field_member_write.seen
     tests/codegen/test_static_class_return_regression.seen
     tests/codegen/test_string_interpolation_edges.seen
     tests/codegen/test_string_literal_escape_codegen.seen
