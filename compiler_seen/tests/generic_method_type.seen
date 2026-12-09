@@ -84,7 +84,7 @@ fun main() r: Int {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
     resetGenericAggregateSpecializationImpl()
-    let declarations = run_frontend_declarations("class Box<T> { var value: T }; type NullableCallback = () -> Float32?; fun namedFloat(value: Int) r: Float32 { return 1.5 }; fun namedText(value: Int) r: String { return \"text\" }; fun namedArray(value: Int) r: Array<Int> { return [value] }",
+    let declarations = run_frontend_declarations("class Box<T> { var value: T }; class Arc<T> { var value: T }; type NullableCallback = () -> Float32?; fun namedFloat(value: Int) r: Float32 { return 1.5 }; fun namedText(value: Int) r: String { return \"text\" }; fun namedArray(value: Int) r: Array<Int> { return [value] }",
         "method-types.seen", "en")
     if not declarations.success { return 24 }
     registerGenericAggregateDeclarationImpl(declarations.program,
@@ -128,14 +128,15 @@ fun main() r: Int {
     let returns = Array<String>()
     let mapString = getReceiverMethodReturnTypeImpl("HashMap<Int, String>",
         "get", owners, methods, returns)
-    if mapString != "Option<String>" {
+    // Native map lookups return the raw nullable payload V? (eff07bbfd).
+    if mapString != "String?" {
         println("FAIL: concrete HashMap get type = " + mapString)
         return 7
     }
     if getReceiverMethodReturnTypeImpl("HashMap<String, Int>", "get",
-        owners, methods, returns) != "Option<Int>" or
+        owners, methods, returns) != "Int?" or
         getReceiverMethodReturnTypeImpl("HashMap<Int, String>", "get",
-        owners, methods, returns) != "Option<String>" { return 8 }
+        owners, methods, returns) != "String?" { return 8 }
     if getReceiverMethodReturnTypeImpl("BTreeMap<Int, String>",
         "getOrDefault", owners, methods, returns) != "String" or
         getReceiverMethodReturnTypeImpl("Map<String, String>",
@@ -145,7 +146,7 @@ fun main() r: Int {
         getReceiverMethodReturnTypeImpl("StringHashMap<String>", "remove",
         owners, methods, returns) != "Bool" { return 9 }
     if getReceiverMethodReturnTypeImpl("collections.hash_map.HashMap<Int, String>",
-        "get", owners, methods, returns) != "Option<String>" or
+        "get", owners, methods, returns) != "String?" or
         getReceiverMethodReturnTypeImpl("Vec<String>", "get", owners,
         methods, returns) != "String" { return 10 }
     owners.push("Box")
