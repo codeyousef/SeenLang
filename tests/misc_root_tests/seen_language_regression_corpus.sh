@@ -44,6 +44,7 @@ PROGRAMS=(
     tests/codegen/test_imported_class_methods_regression.seen
     tests/codegen/test_literal_set_membership.seen
     tests/codegen/test_loop_binding_statement.seen
+    tests/codegen/test_explicit_nullable_type_argument.seen
     tests/codegen/test_map_extension_receiver.seen
     tests/codegen/test_module_and_array_regressions.seen
     tests/codegen/test_native_map_bool_lookup.seen

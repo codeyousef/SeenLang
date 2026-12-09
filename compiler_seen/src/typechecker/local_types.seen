@@ -1522,6 +1522,16 @@ fun localCallUnificationType(env: LocalTypeEnv, move reference: TypeRef,
     return reference
 }
 
+fun localIsBareGenericName(parameter: TypeRef, genericNames: Array<String>) r: Bool {
+    if parameter.kind != "named" or parameter.arguments.length() != 0 { return false }
+    var i = 0
+    while i < genericNames.length() {
+        if parameter.base == genericNames[i] { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     actual: TypeRef, genericNames: Array<String>, foundNames: Array<String>,
     foundValues: Array<TypeRef>, depth: Int) r: Bool {
@@ -1535,8 +1545,10 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     // Nullability is not a type argument: a T? value narrowed by a null test
     // (`if x != null { f(x) }`) binds the same parameters as a T. The null
     // checker, not generic binding, decides whether passing it is allowed.
+    // A bare type parameter is different: `Some<Bool?>` binds T to Bool?.
     if semanticActual.valid and semanticParameter.valid and
-        semanticActual.nullable and not semanticParameter.nullable {
+        semanticActual.nullable and not semanticParameter.nullable and
+        not localIsBareGenericName(semanticParameter, genericNames) {
         semanticActual.nullable = false
     }
     // Bindings already taken from a receiver or explicit type arguments keep
