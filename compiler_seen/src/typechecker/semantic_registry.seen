@@ -482,6 +482,17 @@ fun semanticWholeModuleImportIndex(owner: String, name: String,
     return found
 }
 
+// djb2 over the bytes of a name, kept positive.
+fun semanticIndexHash(text: String) r: Int {
+    var hash = 5381
+    var i = 0
+    while i < text.length() {
+        hash = (hash * 33 + text.byteAt(i)) % 1000000007
+        i = i + 1
+    }
+    return hash
+}
+
 class SemanticDeclarationRegistry {
     var modules: Array<String>
     var names: Array<String>
@@ -534,6 +545,15 @@ class SemanticDeclarationRegistry {
     var implMethodNames: Array<String>
     var implTraitLeaves: Array<String>
     var implDeclarations: Array<Int>
+    // Hash indexes over the append-only canonicalNames/names rows. Lookups
+    // synchronise them lazily (rows added since the last lookup are indexed
+    // first). A linear scan per lookup made name resolution quadratic: it
+    // was most of the compiler's CPU time.
+    var canonicalBuckets: Array<Int>
+    var canonicalNext: Array<Int>
+    var nameBuckets: Array<Int>
+    var nameNext: Array<Int>
+    var indexedRows: Int
 
     static fun new() r: SemanticDeclarationRegistry {
         return SemanticDeclarationRegistry{
@@ -585,8 +605,73 @@ class SemanticDeclarationRegistry {
             implTargetLeaves: Array<String>(),
             implMethodNames: Array<String>(),
             implTraitLeaves: Array<String>(),
-            implDeclarations: Array<Int>()
+            implDeclarations: Array<Int>(),
+            canonicalBuckets: Array<Int>(),
+            canonicalNext: Array<Int>(),
+            nameBuckets: Array<Int>(),
+            nameNext: Array<Int>(),
+            indexedRows: 0
         }
+    }
+
+    // Brings both indexes up to date with the rows appended so far, growing
+    // the bucket tables (and re-indexing) when the load factor passes 1/2.
+    fun syncNameIndexes() r: Void {
+        let count = this.canonicalNames.length()
+        if this.indexedRows == count and this.canonicalBuckets.length() > 0 { return }
+        if this.canonicalBuckets.length() < count * 2 or this.canonicalBuckets.length() == 0 or
+            this.indexedRows > count {
+            var capacity = 256
+            while capacity < count * 4 { capacity = capacity * 2 }
+            this.canonicalBuckets = Array<Int>()
+            this.nameBuckets = Array<Int>()
+            var b = 0
+            while b < capacity {
+                this.canonicalBuckets.push(-1)
+                this.nameBuckets.push(-1)
+                b = b + 1
+            }
+            this.canonicalNext = Array<Int>()
+            this.nameNext = Array<Int>()
+            this.indexedRows = 0
+        }
+        let capacity = this.canonicalBuckets.length()
+        while this.indexedRows < count {
+            let row = this.indexedRows
+            let canonicalBucket = semanticIndexHash(this.canonicalNames[row]) % capacity
+            this.canonicalNext.push(this.canonicalBuckets[canonicalBucket])
+            this.canonicalBuckets[canonicalBucket] = row
+            var nameBucket = 0
+            if row < this.names.length() {
+                nameBucket = semanticIndexHash(this.names[row]) % capacity
+            }
+            this.nameNext.push(this.nameBuckets[nameBucket])
+            this.nameBuckets[nameBucket] = row
+            this.indexedRows = row + 1
+        }
+    }
+
+    // Rows whose name is exactly `name`, in ascending row order (the order the
+    // former linear scans visited them).
+    fun rowsNamed(name: String) r: Array<Int> {
+        this.syncNameIndexes()
+        let rows = Array<Int>()
+        var row = this.nameBuckets[semanticIndexHash(name) % this.nameBuckets.length()]
+        while row >= 0 {
+            if row < this.names.length() and this.names[row] == name { rows.push(row) }
+            row = this.nameNext[row]
+        }
+        // The chain is newest first.
+        var left = 0
+        var right = rows.length() - 1
+        while left < right {
+            let held = rows[left]
+            rows[left] = rows[right]
+            rows[right] = held
+            left = left + 1
+            right = right - 1
+        }
+        return rows
     }
 
     fun registerImplMethod(target: String, traitName: String, method: String,
@@ -697,10 +782,13 @@ class SemanticDeclarationRegistry {
     }
 
     fun findCanonical(canonicalName: String) r: Int {
-        var i = 0
-        while i < this.canonicalNames.length() {
-            if this.canonicalNames[i] == canonicalName { return i }
-            i = i + 1
+        this.syncNameIndexes()
+        // Canonical names are unique (registerDeclaration checks first).
+        var row = this.canonicalBuckets[semanticIndexHash(canonicalName) %
+            this.canonicalBuckets.length()]
+        while row >= 0 {
+            if this.canonicalNames[row] == canonicalName { return row }
+            row = this.canonicalNext[row]
         }
         return -1
     }
@@ -746,9 +834,11 @@ class SemanticDeclarationRegistry {
             return -1
         }
         var aggregateMatch = -1
-        var i = 0
-        while i < this.names.length() and i < this.modules.length() {
-            if this.names[i] == name and
+        let candidates = this.rowsNamed(name)
+        var c = 0
+        while c < candidates.length() {
+            let i = candidates[c]
+            if i < this.modules.length() and
                 this.aggregateDomainForModule(this.modules[i]) == ownerDomain {
 
                 if aggregateMatch >= 0 and aggregateMatch != i {
@@ -761,7 +851,7 @@ class SemanticDeclarationRegistry {
                     aggregateMatch = i
                 }
             }
-            i = i + 1
+            c = c + 1
         }
         return aggregateMatch
     }
@@ -1069,13 +1159,13 @@ class SemanticDeclarationRegistry {
             // A hosted function and a hosted class may share the encoded
             // name: prefer the function, else keep the class row (a hosted
             // Option<T> class must still resolve as a Source Option).
-            var hosted = 0
+            let hostedRows = this.rowsNamed(name)
             var hostedAny = -1
-            while hosted < this.names.length() {
-                if this.names[hosted] == name {
-                    if this.kinds[hosted] == "Function" { return hosted }
-                    if hostedAny < 0 { hostedAny = hosted }
-                }
+            var hosted = 0
+            while hosted < hostedRows.length() {
+                let row = hostedRows[hosted]
+                if this.kinds[row] == "Function" { return row }
+                if hostedAny < 0 { hostedAny = row }
                 hosted = hosted + 1
             }
             if hostedAny >= 0 { return hostedAny }
