@@ -3670,11 +3670,16 @@ fun inferredInterfaceText(moduleName: String) r: String {
     // A builder, never `text = text + ...`: the compiler's runtime keeps
     // every intermediate String (see conventionTableText).
     let prefix = moduleName + "::"
+    // Hosted generic instances (`module::__seen_module_...`) belong to the
+    // program that demands them; their identity is keyed by the hosting
+    // module's demands, so a shared module keeps one interface across programs.
+    let hostedPrefix = prefix + "__seen_module_"
     let text = StringBuilder.new()
     var i = 0
     while i < conventionTableSize() {
         let key = conventionTableKeyAt(i)
-        if key.startsWith(prefix) and conventionTableWordAt(i) != "borrow" {
+        if key.startsWith(prefix) and not key.startsWith(hostedPrefix) and
+            conventionTableWordAt(i) != "borrow" {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))
@@ -3685,7 +3690,7 @@ fun inferredInterfaceText(moduleName: String) r: String {
     i = 0
     while i < conventionTableLinkableCount() {
         let canonical = conventionTableLinkableAt(i)
-        if canonical.startsWith(prefix) {
+        if canonical.startsWith(prefix) and not canonical.startsWith(hostedPrefix) {
             text.append("linkable:")
             text.append(canonical)
             text.append(";")
