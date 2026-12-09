@@ -742,6 +742,8 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     // A builtin family name (HashSet) that the module binds to a declared
     // generic class whose methods need concrete bodies names that class: the
     // erased template is never emitted, so only its specializations exist.
+    // A user (non-stdlib) class that shadows a builtin family name (Box) is
+    // an ordinary nominal class in its scope and always names itself.
     if typeRef.kind == "named" and not openParameter and
         typeRef.identityBase == "" and typeRef.base != "Result" and
         typeRef.base != "Option" and typeRef.base != "Optional" and
@@ -749,9 +751,10 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
         if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" {
             let boundCanonical = g_genericAggregateRegistry.canonicalNames[boundClass]
-            let isStdNative = genericAggregateNativeLoweredFamilyImpl(typeRef.base) and
-                boundCanonical.startsWith("seen_std.")
-            if not isStdNative and genericHierarchyClassBodyRequiredImpl(boundCanonical) {
+            let isStd = boundCanonical.startsWith("seen_std.")
+            let isStdNative = genericAggregateNativeLoweredFamilyImpl(typeRef.base) and isStd
+            if not isStd or
+                (not isStdNative and genericHierarchyClassBodyRequiredImpl(boundCanonical)) {
                 index = boundClass
                 typeRef.identityBase = boundCanonical
             }
@@ -1536,6 +1539,13 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
         genericHierarchyClassBodyRequiredImpl(
             g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
+        runtimeFamily = false
+    }
+    // A closed use of a user class that shadows a builtin family name (Box)
+    // is specialized like any other declared class, not as the native family.
+    if closed and declarationIndex >= 0 and
+        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        not g_genericAggregateRegistry.canonicalNames[declarationIndex].startsWith("seen_std.") {
         runtimeFamily = false
     }
     if declarationIndex >= 0 and typeRef.base == "Result" {
