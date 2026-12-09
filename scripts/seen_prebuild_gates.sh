@@ -297,6 +297,8 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$SCRIPT_DIR/run_capped_regression.sh" \
     "$SCRIPT_DIR/safe_rebuild.sh" \
     "$SCRIPT_DIR/seen_stage1_acceptance.sh" \
+    "$SCRIPT_DIR/parallel_acceptance_scheduler.sh" \
+    "$SCRIPT_DIR/seen_cache_args.sh" \
     "$SCRIPT_DIR/verify_fork_serializer.sh" \
     "$SCRIPT_DIR/recovery_opt.sh" \
     "$SCRIPT_DIR/seen_prebuild_gates.sh" \

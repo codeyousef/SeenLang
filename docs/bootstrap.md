@@ -82,8 +82,52 @@ remain upper bounds; the allocator budget is clamped to the admitted main limit,
 and no limit is rounded upward to make a receipt pass. Existing scopes retain
 their actual kernel limits and are verified rather than rewritten.
 The rebuild also forces `SEEN_JOBS=1`, `SEEN_OPT_JOBS=1`, and `TasksMax` no
-greater than 24. `ulimit -v` and the userspace RSS observer run inside that
+greater than 24 (24 per group for a focused regression that runs parallel
+acceptance groups; see below). `ulimit -v` and the userspace RSS observer run inside that
 scope as early-warning and per-process defenses; neither replaces the cgroup.
+
+### Parallel Stage-1 acceptance groups
+
+`scripts/seen_stage1_acceptance.sh --group all --parallel N` (or
+`SEEN_ACCEPTANCE_PARALLEL=N`, or `auto`) runs independent acceptance groups
+concurrently. The default stays serial. Parallel groups share the **same**
+verified aggregate cgroup: no cgroup is created, `memory.max` is not raised,
+and `memory.swap.max` stays `0`. The total memory of all groups combined
+therefore stays within the one aggregate cap (for example 16 GiB), so a
+parallel run cannot take memory from other work on the host.
+
+- N is reduced to `floor((memory.max - margin) / budget)` and to
+  `floor(pids.max / 24)`. Below two, the run is serial.
+- Admission: a group starts only when the scope's unreclaimable memory
+  (`anon + shmem + kernel + file_dirty + file_writeback` from `memory.stat`)
+  plus one group budget fits below `memory.max` minus the margin. The first
+  group always starts when nothing else is running.
+- Per-group budget: each group's process tree is sampled for PSS. A group
+  above `SEEN_ACCEPTANCE_GROUP_BUDGET_KB` (default 5 GiB) is killed alone and
+  reported as that group's failure. `SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB`
+  (default 1 GiB) sets the admission headroom.
+- Each group runs in its own private artifact namespace and writes its own log
+  below `.seen/agent-tools/stage1-acceptance-logs/<run>/`. The parent runs the
+  shared preamble once, waits for every group, prints a per-group summary and
+  tails the log of each failed group.
+- One GPU step at a time: every step that opens a GPU device or driver (CUDA,
+  Vulkan or HIP runtime execution, `nvidia-smi` probes, GPU readback shims,
+  accelerator gates) holds `.seen/agent-tools/stage1-acceptance-locks/gpu.lock`,
+  so parallel groups never add GPU load beyond a serial run. Compile-only
+  emitter and GPU-IR contract steps do not take it. `gpu-emitter` and
+  `gpu-runtime` additionally never run at the same time.
+- `pids.max` of 24 holds only one group. `safe_rebuild.sh --regression-script`
+  alone scales the scope's task ceiling to 24 per group (at most four groups)
+  when `SEEN_ACCEPTANCE_PARALLEL` is set. Each workload still sees the 24-task
+  per-workload cap; the build tiers are unchanged. Entries whose evidence
+  certifies the serial 24-task envelope (I/O-overlap evidence, the TSan SDK
+  admission and FEL-3140 reproducibility) are deferred in such a scope, and
+  the run ends INCOMPLETE (exit 3). Run them in a 24-task scope.
+- Acceptance compiles share `SEEN_OBJECT_CACHE_DIR`
+  (`.seen/agent-tools/acceptance-object-cache` by default, overridable with
+  `SEEN_ACCEPTANCE_OBJECT_CACHE_DIR`), in serial and parallel mode alike.
+  Entries older than 14 days are pruned when a run starts. `safe_rebuild.sh`
+  unsets `SEEN_OBJECT_CACHE_DIR`, so compiler self-builds never use it.
 
 Optional host compatibility runners must fit inside the same task ceiling.
 The Wine-backed atomic-I/O fixture disables Wine desktop, service, and menu

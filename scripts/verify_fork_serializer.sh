@@ -307,8 +307,16 @@ expected_memory_max_bytes=$((expected_memory_max_kb * 1024))
 [ "$record_memory_max" -le "$expected_memory_max_bytes" ] ||
     fail "recorded memory.max exceeds the current-memory-derived aggregate cap"
 [ "$record_swap_max" = "0" ] || fail "recorded memory.swap.max is not zero"
-[ "$record_pids_max" -gt 0 ] && [ "$record_pids_max" -le 24 ] ||
-    fail "recorded pids.max exceeds 24"
+# safe_rebuild.sh scales a focused regression scope to 24 tasks for each of
+# at most four concurrent acceptance groups; every other scope keeps 24.
+scope_task_groups=${SEEN_SCOPE_TASK_GROUPS:-1}
+case "$scope_task_groups" in
+    1|2|3|4) ;;
+    *) fail "SEEN_SCOPE_TASK_GROUPS must be 1, 2, 3 or 4" ;;
+esac
+scope_tasks_ceiling=$((24 * scope_task_groups))
+[ "$record_pids_max" -gt 0 ] && [ "$record_pids_max" -le "$scope_tasks_ceiling" ] ||
+    fail "recorded pids.max exceeds $scope_tasks_ceiling"
 
 printf '%s\n' "${record_lines[@]:0:9}" > "$body_file" ||
     fail "could not create the project-local record-body probe"

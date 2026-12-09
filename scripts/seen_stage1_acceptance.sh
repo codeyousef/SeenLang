@@ -5,6 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+# Re-entry always goes through bash so a non-executable local copy of this
+# script (for example a keep-going variant) re-enters itself, not the original.
+SELF_SCRIPT="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
+PARALLEL_SCHEDULER="$SCRIPT_DIR/parallel_acceptance_scheduler.sh"
 ARTIFACT_WRAPPER="$SCRIPT_DIR/run_with_project_artifacts.sh"
 ARTIFACT_ROOT_SCRIPT="$SCRIPT_DIR/artifact_root.sh"
 HARD_SCOPE_WRAPPER="$SCRIPT_DIR/run_in_hard_memory_scope.sh"
@@ -26,11 +30,37 @@ source "$ARTIFACT_ROOT_SCRIPT"
 
 usage() {
     cat <<EOF
-Usage: $0 --tier quick|verify --compiler <fresh-compiler> [--group all|core|io-simd|gpu-emitter|gpu-runtime|async|regressions]
+Usage: $0 --tier quick|verify --compiler <fresh-compiler> [--group all|core|io-simd|gpu-emitter|gpu-runtime|async|regressions] [--parallel N|auto]
 
 Runs the selected Stage-1 acceptance surface against exactly the compiler
 path supplied by the caller. All generated files stay below the repository's
 ignored .seen/agent-tools tree.
+
+Groups: core is split into the shards core-1, core-2 and core-3, which may
+also be selected individually; --group core runs all three.
+
+Parallel mode (--group all only; serial by default):
+  --parallel N|auto   Also SEEN_ACCEPTANCE_PARALLEL. Runs independent groups
+                      concurrently inside the SAME verified aggregate cgroup;
+                      its memory.max stays the total for all groups combined.
+                      N is reduced to floor((memory.max - margin) / budget)
+                      and to floor(pids.max / 24); below 2 the run is serial.
+  SEEN_ACCEPTANCE_GROUP_BUDGET_KB      per-group process-tree PSS budget
+                                       (default 5242880 = 5 GiB). A group
+                                       above it is killed and reported failed.
+  SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB  headroom kept below memory.max when a
+                                       group is admitted (default 1048576).
+  Each group runs in its own private artifact namespace and writes its own
+  log below .seen/agent-tools/stage1-acceptance-logs/<run>/. Steps that open
+  a GPU device or driver hold .seen/agent-tools/stage1-acceptance-locks/gpu.lock,
+  so at most one runs at a time. Entries that
+  certify the serial 24-task envelope are deferred, and the run exits 3
+  (INCOMPLETE), whenever the scope's pids.max exceeds 24.
+
+Object cache: every acceptance compile shares SEEN_OBJECT_CACHE_DIR, taken
+from SEEN_ACCEPTANCE_OBJECT_CACHE_DIR (default
+.seen/agent-tools/acceptance-object-cache). Entries older than 14 days are
+pruned when a run starts.
 EOF
 }
 
@@ -72,6 +102,20 @@ while [ "$#" -gt 0 ]; do
             GROUP=${1#--group=}
             shift
             ;;
+        --parallel)
+            [ "$#" -ge 2 ] || {
+                echo "ERROR: --parallel requires a positive count or auto" >&2
+                exit 2
+            }
+            SEEN_ACCEPTANCE_PARALLEL=$2
+            export SEEN_ACCEPTANCE_PARALLEL
+            shift 2
+            ;;
+        --parallel=*)
+            SEEN_ACCEPTANCE_PARALLEL=${1#--parallel=}
+            export SEEN_ACCEPTANCE_PARALLEL
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -93,11 +137,24 @@ case "$TIER" in
 esac
 
 case "$GROUP" in
-    all|core|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
+    all|core|core-1|core-2|core-3|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
     *) echo "ERROR: unknown acceptance group: $GROUP" >&2; exit 2 ;;
 esac
+case "${SEEN_ACCEPTANCE_PARALLEL:-1}" in
+    auto) ;;
+    ''|*[!0-9]*|0)
+        echo "ERROR: --parallel / SEEN_ACCEPTANCE_PARALLEL must be a positive count or auto" >&2
+        exit 2
+        ;;
+esac
+# True when the selected group is "all" or any of the given names.
 acceptance_group_enabled() {
-    [ "$GROUP" = all ] || [ "$GROUP" = "$1" ]
+    local candidate
+    [ "$GROUP" = all ] && return 0
+    for candidate in "$@"; do
+        [ "$GROUP" = "$candidate" ] && return 0
+    done
+    return 1
 }
 
 [ -n "$COMPILER" ] || {
@@ -189,7 +246,7 @@ if [ "${SEEN_PROJECT_ARTIFACT_WRAPPER:-0}" != "1" ] ||
             SEEN_MAIN_VMEM_KB="$SEEN_MAIN_VMEM_KB" \
             SEEN_OPT_VMEM_KB="$SEEN_OPT_VMEM_KB" \
             SEEN_MEMORY_LIMIT_BYTES="$SEEN_MEMORY_LIMIT_BYTES" \
-            "$0" --tier "$TIER" --compiler "$COMPILER" --group "$GROUP"
+            bash "$SELF_SCRIPT" --tier "$TIER" --compiler "$COMPILER" --group "$GROUP"
 fi
 
 seen_artifact_root_init "$REPO_ROOT" || {
@@ -219,7 +276,7 @@ if [ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" != "1" ] &&
         exit 1
     }
     exec "$HARD_SCOPE_WRAPPER" --label "Stage-1 acceptance $TIER" -- \
-        "$0" --tier "$TIER" --compiler "$COMPILER" --group "$GROUP"
+        bash "$SELF_SCRIPT" --tier "$TIER" --compiler "$COMPILER" --group "$GROUP"
 fi
 SEEN_HARD_MEMORY_SCOPE_ACTIVE=1
 export SEEN_HARD_MEMORY_SCOPE_ACTIVE
@@ -248,6 +305,38 @@ export COMPILER
 
 FORK_SERIALIZER_SO=${SEEN_FORK_SERIALIZER_SO:-}
 FORK_SERIALIZER_ATTESTATION=${SEEN_FORK_SERIALIZER_ATTESTATION:-}
+# A parallel acceptance group runs in its own artifact namespace inside the
+# same scope. Re-bind the scope's serializer evidence there by exact byte copy;
+# the verifier below re-hashes the copy against its scope-bound record.
+if [ "${SEEN_ACCEPTANCE_PARALLEL_CHILD:-0}" = "1" ]; then
+    case "$FORK_SERIALIZER_SO:$FORK_SERIALIZER_ATTESTATION" in
+        "$SEEN_ARTIFACT_ROOT"/*:"$SEEN_ARTIFACT_ROOT"/*) ;;
+        *)
+            serializer_copy_dir="$SEEN_ARTIFACT_ROOT/acceptance-serializer"
+            serializer_copy="$serializer_copy_dir/${FORK_SERIALIZER_SO##*/}"
+            attestation_copy="$serializer_copy_dir/${FORK_SERIALIZER_ATTESTATION##*/}"
+            if [ -z "$FORK_SERIALIZER_SO" ] || [ -z "$FORK_SERIALIZER_ATTESTATION" ] ||
+                [ ! -f "$FORK_SERIALIZER_SO" ] || [ -L "$FORK_SERIALIZER_SO" ] ||
+                [ ! -f "$FORK_SERIALIZER_ATTESTATION" ] ||
+                [ -L "$FORK_SERIALIZER_ATTESTATION" ] ||
+                [ "$serializer_copy" = "$attestation_copy" ] ||
+                ! mkdir -m 700 -p -- "$serializer_copy_dir" ||
+                ! cp -- "$FORK_SERIALIZER_SO" "$serializer_copy" ||
+                ! cp -- "$FORK_SERIALIZER_ATTESTATION" "$attestation_copy" ||
+                ! cmp -s -- "$FORK_SERIALIZER_SO" "$serializer_copy" ||
+                ! cmp -s -- "$FORK_SERIALIZER_ATTESTATION" "$attestation_copy"; then
+
+                echo "ERROR: could not re-bind serializer evidence into the group artifact namespace" >&2
+                exit 126
+            fi
+            FORK_SERIALIZER_SO=$serializer_copy
+            FORK_SERIALIZER_ATTESTATION=$attestation_copy
+            SEEN_FORK_SERIALIZER_SO=$serializer_copy
+            SEEN_FORK_SERIALIZER_ATTESTATION=$attestation_copy
+            export SEEN_FORK_SERIALIZER_SO SEEN_FORK_SERIALIZER_ATTESTATION
+            ;;
+    esac
+fi
 if ! bash "$SERIALIZER_VERIFY" "$FORK_SERIALIZER_SO" \
     "$FORK_SERIALIZER_ATTESTATION" "$SEEN_ARTIFACT_ROOT" \
     "${SEEN_MEMORY_GUARD_SCOPE_UNIT:-}" >/dev/null; then
@@ -255,7 +344,45 @@ if ! bash "$SERIALIZER_VERIFY" "$FORK_SERIALIZER_SO" \
     echo "ERROR: Stage-1 acceptance requires the scope-attested fork serializer produced by safe_rebuild" >&2
     exit 126
 fi
-if ! SEEN_MEMORY_GUARD_IN_SCOPE=1 bash "$BUILDER_APPLICABILITY" \
+# The parallel parent already admitted this exact compiler (builder
+# applicability, schema probe and version). A group child accepts that
+# receipt only when the compiler path and SHA-256 still match.
+ACCEPTANCE_PARENT_RECEIPT_OK=0
+receipt_capability=""
+receipt_version=""
+if [ "${SEEN_ACCEPTANCE_PARALLEL_CHILD:-0}" = "1" ] &&
+    [ -n "${SEEN_ACCEPTANCE_PARENT_RECEIPT:-}" ]; then
+
+    receipt_file=$SEEN_ACCEPTANCE_PARENT_RECEIPT
+    if [ ! -f "$receipt_file" ] || [ -L "$receipt_file" ]; then
+        echo "ERROR: parallel acceptance receipt is missing or unsafe: $receipt_file" >&2
+        exit 126
+    fi
+    receipt_field() {
+        awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' \
+            "$receipt_file"
+    }
+    receipt_compiler=$(receipt_field compiler)
+    receipt_sha256=$(receipt_field compiler_sha256)
+    receipt_capability=$(receipt_field capability)
+    receipt_version=$(receipt_field version_line)
+    actual_sha256=$(sha256sum -- "$REAL_COMPILER" 2>/dev/null) || actual_sha256=""
+    actual_sha256=${actual_sha256%% *}
+    case "$receipt_capability" in
+        advertised-jobs|advertised-no-fork|serializer-required) ;;
+        *) receipt_capability="" ;;
+    esac
+    if [ "$receipt_compiler" != "$REAL_COMPILER" ] ||
+        [ -z "$actual_sha256" ] || [ "$receipt_sha256" != "$actual_sha256" ] ||
+        [ -z "$receipt_capability" ] || [ -z "$receipt_version" ]; then
+
+        echo "ERROR: parallel acceptance receipt does not match the compiler: $REAL_COMPILER" >&2
+        exit 126
+    fi
+    ACCEPTANCE_PARENT_RECEIPT_OK=1
+fi
+if [ "$ACCEPTANCE_PARENT_RECEIPT_OK" != "1" ] &&
+    ! SEEN_MEMORY_GUARD_IN_SCOPE=1 bash "$BUILDER_APPLICABILITY" \
     "$REAL_COMPILER" "$FORK_SERIALIZER_SO" >/dev/null; then
 
     echo "ERROR: Stage-1 acceptance compiler is not serializer-applicable" >&2
@@ -267,10 +394,14 @@ PATH="$BOUNDED_TOOLCHAIN_DIR:$PATH"
 export PATH SEEN_BOUNDED_TOOLCHAIN_DIR="$BOUNDED_TOOLCHAIN_DIR"
 
 compiler_capability_status=0
-compiler_capability=$(env -u LD_PRELOAD -u SEEN_FORK_SERIALIZER_TARGET \
-    -u SEEN_FORK_SERIALIZER_ROOT_PID \
-    bash "$BUILDER_CAPABILITY" "$REAL_COMPILER" 2>/dev/null) ||
-    compiler_capability_status=$?
+if [ "$ACCEPTANCE_PARENT_RECEIPT_OK" = "1" ]; then
+    compiler_capability=$receipt_capability
+else
+    compiler_capability=$(env -u LD_PRELOAD -u SEEN_FORK_SERIALIZER_TARGET \
+        -u SEEN_FORK_SERIALIZER_ROOT_PID \
+        bash "$BUILDER_CAPABILITY" "$REAL_COMPILER" 2>/dev/null) ||
+        compiler_capability_status=$?
+fi
 if [ "$compiler_capability_status" -ne 0 ]; then
     echo "ERROR: acceptance compiler schema probe failed with status $compiler_capability_status" >&2
     exit 126
@@ -353,6 +484,103 @@ EXPECTED_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "$REPO_ROOT/See
     exit 1
 }
 
+# Acceptance compiles share one content-verified object cache. Its keys
+# include the builder binary hash and entries are published atomically, so it
+# is safe for concurrent groups and across runs. Compiler self-builds never use
+# it: safe_rebuild.sh unsets SEEN_OBJECT_CACHE_DIR and only this script sets it.
+ACCEPTANCE_OBJECT_CACHE_DIR=${SEEN_ACCEPTANCE_OBJECT_CACHE_DIR:-$REPO_ROOT/.seen/agent-tools/acceptance-object-cache}
+ACCEPTANCE_OBJECT_CACHE_SUPPORTED=0
+FIXTURE_CACHE_FLAGS=(--no-cache)
+if LC_ALL=C grep -aqF SEEN_OBJECT_CACHE_DIR -- "$REAL_COMPILER"; then
+    ACCEPTANCE_OBJECT_CACHE_SUPPORTED=1
+fi
+if [ "$ACCEPTANCE_OBJECT_CACHE_SUPPORTED" = "1" ]; then
+    case "$ACCEPTANCE_OBJECT_CACHE_DIR" in
+        "$REPO_ROOT"/.seen/*) ;;
+        *)
+            echo "ERROR: SEEN_ACCEPTANCE_OBJECT_CACHE_DIR must stay below $REPO_ROOT/.seen" >&2
+            exit 2
+            ;;
+    esac
+    object_cache_relative=${ACCEPTANCE_OBJECT_CACHE_DIR#"$REPO_ROOT"/}
+    seen_artifact_assert_safe_relative_path "$object_cache_relative" || exit 1
+    seen_artifact_assert_no_symlink_components "$REPO_ROOT" "$object_cache_relative" ||
+        exit 1
+    mkdir -p -- "$ACCEPTANCE_OBJECT_CACHE_DIR" || {
+        echo "ERROR: could not create the acceptance object cache: $ACCEPTANCE_OBJECT_CACHE_DIR" >&2
+        exit 1
+    }
+    seen_artifact_assert_no_symlink_components "$REPO_ROOT" "$object_cache_relative" ||
+        exit 1
+    if [ "${SEEN_ACCEPTANCE_PARALLEL_CHILD:-0}" != "1" ]; then
+        # Size hygiene, once per run: drop entries older than 14 days and
+        # temporaries abandoned by an interrupted writer.
+        find -P "$ACCEPTANCE_OBJECT_CACHE_DIR" -xdev -type f -mtime +14 \
+            -delete 2>/dev/null || true
+        find -P "$ACCEPTANCE_OBJECT_CACHE_DIR" -xdev -type f -name '*.tmp.*' \
+            -mmin +1440 -delete 2>/dev/null || true
+    fi
+    SEEN_OBJECT_CACHE_DIR=$ACCEPTANCE_OBJECT_CACHE_DIR
+    export SEEN_OBJECT_CACHE_DIR
+    FIXTURE_CACHE_FLAGS=()
+else
+    unset SEEN_OBJECT_CACHE_DIR
+    echo "Stage-1 acceptance: compiler does not support SEEN_OBJECT_CACHE_DIR; fixtures compile with --no-cache" >&2
+fi
+
+# Steps that write fixed repository paths (seen test uses ordinal names in
+# <repo>/.seen_cache/test/run) are serialized across concurrently running
+# groups and concurrent acceptance runs in this checkout.
+ACCEPTANCE_LOCK_DIR="$REPO_ROOT/.seen/agent-tools/stage1-acceptance-locks"
+acceptance_locked() {
+    local lock_name=$1
+    shift
+    mkdir -p -- "$ACCEPTANCE_LOCK_DIR" || return 1
+    flock "$ACCEPTANCE_LOCK_DIR/$lock_name.lock" "$@"
+}
+
+# One GPU at a time: every step that opens a GPU device or driver (CUDA,
+# Vulkan or HIP runtime execution, nvidia-smi probes, GPU readback shims and
+# accelerator gates) holds this single lock, so parallel groups never put more
+# GPU load on the host than a serial run does. Compile-only emitter and GPU-IR
+# contract steps that never open a device do not take it. The lock is shared
+# by every acceptance run in this checkout.
+acceptance_gpu_step() {
+    acceptance_locked gpu "$@"
+}
+# Regressions-loop entries that execute on a GPU device or driver.
+acceptance_regression_uses_gpu() {
+    case "$1" in
+        seen_gpu_runtime_wrapper_link.sh|seen_vk_readback_shim.sh) return 0 ;;
+    esac
+    return 1
+}
+
+ACCEPTANCE_CGROUP_DIR=""
+if [ -r /proc/self/cgroup ]; then
+    ACCEPTANCE_CGROUP_DIR=$(awk -F: '$1 == "0" { print "/sys/fs/cgroup" $3; exit }' \
+        /proc/self/cgroup 2>/dev/null || true)
+fi
+ACCEPTANCE_SCOPE_PIDS_MAX=0
+if [ -n "$ACCEPTANCE_CGROUP_DIR" ] && [ -r "$ACCEPTANCE_CGROUP_DIR/pids.max" ]; then
+    IFS= read -r ACCEPTANCE_SCOPE_PIDS_MAX < "$ACCEPTANCE_CGROUP_DIR/pids.max" || true
+    is_positive_integer "$ACCEPTANCE_SCOPE_PIDS_MAX" || ACCEPTANCE_SCOPE_PIDS_MAX=0
+fi
+# Entries whose evidence certifies the serial 24-task envelope read the
+# containing cgroup's pids.max and correctly refuse a larger one. In a scope
+# raised for parallel groups they cannot be evaluated: record them as deferred
+# and finish INCOMPLETE (exit 3) instead of reporting a pass or a failure.
+ACCEPTANCE_ENVELOPE_DEFERRED=0
+acceptance_envelope_entry() {
+    if [ "$ACCEPTANCE_SCOPE_PIDS_MAX" -gt 24 ]; then
+        printf 'DEFERRED envelope (group %s, pids.max %s > 24): %s\n' \
+            "$GROUP" "$ACCEPTANCE_SCOPE_PIDS_MAX" "$*" >&2
+        ACCEPTANCE_ENVELOPE_DEFERRED=$((ACCEPTANCE_ENVELOPE_DEFERRED + 1))
+        return 0
+    fi
+    "$@"
+}
+
 print_fixture_compile_log() {
     local label=$1
     local compile_log=$2
@@ -410,8 +638,9 @@ compile_fixture() {
     fi
 
     echo "Stage-1 acceptance: $label"
-    if "$DIRECT_COMPILER" compile "$fixture" "$output" --fast --no-cache \
-        "${COMPILER_WORKER_FLAGS[@]}" >"$compile_log" 2>&1; then
+    if "$DIRECT_COMPILER" compile "$fixture" "$output" --fast \
+        "${FIXTURE_CACHE_FLAGS[@]}" "${COMPILER_WORKER_FLAGS[@]}" \
+        >"$compile_log" 2>&1; then
 
         compile_status=0
     else
@@ -461,7 +690,11 @@ stage_external_package_fixture() {
     printf '%s\n' "$staged_consumer/src/main.seen"
 }
 
-compiler_version="$("$DIRECT_COMPILER" --version)"
+if [ "$ACCEPTANCE_PARENT_RECEIPT_OK" = "1" ]; then
+    compiler_version=$receipt_version
+else
+    compiler_version="$("$DIRECT_COMPILER" --version)"
+fi
 IFS= read -r compiler_version_line <<< "$compiler_version"
 if [ "$compiler_version_line" != "Seen $EXPECTED_VERSION" ]; then
     echo "ERROR: fresh compiler version does not match checkout $EXPECTED_VERSION" >&2
@@ -470,7 +703,159 @@ if [ "$compiler_version_line" != "Seen $EXPECTED_VERSION" ]; then
 fi
 "$DIRECT_COMPILER" --help >/dev/null
 
-if acceptance_group_enabled core; then
+# Parallel mode. The parent has run the shared preamble once (namespace and
+# scope read-back, serializer verification, builder admission, schema probe,
+# version). Every group child re-enters this script in its own private
+# artifact namespace inside the SAME aggregate cgroup; no cgroup is created
+# and no limit is raised here. See scripts/parallel_acceptance_scheduler.sh.
+acceptance_parallel_groups() {
+    # Longest groups first so the slowest shard starts immediately.
+    printf '%s\n' core-3
+    if [ "$TIER" = "verify" ]; then
+        printf '%s\n' regressions
+    fi
+    printf '%s\n' core-2 core-1 async io-simd gpu-runtime gpu-emitter
+}
+
+acceptance_parallel_dispatch() {
+    local requested=${SEEN_ACCEPTANCE_PARALLEL:-1}
+    local budget_kb=${SEEN_ACCEPTANCE_GROUP_BUDGET_KB:-5242880}
+    local margin_kb=${SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB:-1048576}
+    local parallel_groups=()
+    local serial_reason=""
+    local memory_max="" pids_max="" memory_slots=0 task_slots=0 count tool
+    local log_root log_dir receipt compiler_sha256 old_log
+    local scheduler_args=() scheduler_status=0
+
+    mapfile -t parallel_groups < <(acceptance_parallel_groups)
+    if [ "$requested" = auto ]; then
+        requested=${#parallel_groups[@]}
+    fi
+    if ! is_positive_integer "$budget_kb"; then
+        echo "ERROR: SEEN_ACCEPTANCE_GROUP_BUDGET_KB must be a positive KiB value" >&2
+        exit 2
+    fi
+    case "$margin_kb" in
+        ''|*[!0-9]*)
+            echo "ERROR: SEEN_ACCEPTANCE_ADMISSION_MARGIN_KB must be a non-negative KiB value" >&2
+            exit 2
+            ;;
+    esac
+
+    if [ -z "$ACCEPTANCE_CGROUP_DIR" ] ||
+        [ ! -r "$ACCEPTANCE_CGROUP_DIR/memory.current" ] ||
+        [ ! -r "$ACCEPTANCE_CGROUP_DIR/memory.max" ]; then
+        serial_reason="the aggregate cgroup accounting is unreadable"
+    elif [ -n "${SEEN_MEMORY_GUARD_SCOPE_UNIT:-}" ] &&
+        [ "${ACCEPTANCE_CGROUP_DIR##*/}" != "$SEEN_MEMORY_GUARD_SCOPE_UNIT" ]; then
+        serial_reason="this process is not directly in the verified scope $SEEN_MEMORY_GUARD_SCOPE_UNIT"
+    else
+        IFS= read -r memory_max < "$ACCEPTANCE_CGROUP_DIR/memory.max" || true
+        pids_max=$ACCEPTANCE_SCOPE_PIDS_MAX
+        if ! is_positive_integer "$memory_max"; then
+            serial_reason="the aggregate memory.max is not finite"
+        elif ! is_positive_integer "$pids_max"; then
+            serial_reason="the aggregate pids.max is not finite"
+        else
+            memory_slots=$(((memory_max / 1024 - margin_kb) / budget_kb))
+            task_slots=$((pids_max / 24))
+        fi
+    fi
+    count=$requested
+    if [ -n "$serial_reason" ]; then
+        count=1
+    else
+        [ "$count" -le "${#parallel_groups[@]}" ] || count=${#parallel_groups[@]}
+        if [ "$memory_slots" -lt "$count" ]; then
+            count=$memory_slots
+            serial_reason="memory.max $memory_max B holds $memory_slots group budget(s) of $budget_kb KiB after a $margin_kb KiB margin"
+        fi
+        if [ "$task_slots" -lt "$count" ]; then
+            count=$task_slots
+            serial_reason="pids.max $pids_max holds $task_slots group(s) of 24 tasks; safe_rebuild.sh --regression-script raises it only when SEEN_ACCEPTANCE_PARALLEL is set"
+        fi
+    fi
+    if [ "$ACCEPTANCE_OBJECT_CACHE_SUPPORTED" != "1" ]; then
+        serial_reason="the compiler does not support the shared SEEN_OBJECT_CACHE_DIR"
+        count=1
+    fi
+    for tool in flock ps awk sha256sum; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            serial_reason="$tool is unavailable"
+            count=1
+        fi
+    done
+    if [ ! -f "$PARALLEL_SCHEDULER" ] || [ -L "$PARALLEL_SCHEDULER" ]; then
+        serial_reason="the parallel scheduler is missing: $PARALLEL_SCHEDULER"
+        count=1
+    fi
+    if [ -n "$serial_reason" ] && [ "$count" -lt 2 ]; then
+        echo "Stage-1 acceptance: running serially; parallel $requested requested but $serial_reason"
+        return 0
+    fi
+    if [ "$count" -lt 2 ]; then
+        return 0
+    fi
+
+    log_root="$REPO_ROOT/.seen/agent-tools/stage1-acceptance-logs"
+    mkdir -p -- "$log_root" || exit 1
+    seen_artifact_assert_no_symlink_components "$REPO_ROOT" \
+        ".seen/agent-tools/stage1-acceptance-logs" || exit 1
+    while IFS= read -r -d '' old_log; do
+        case "$old_log" in
+            "$log_root"/stage1-*) rm -rf -- "$old_log" ;;
+        esac
+    done < <(find -P "$log_root" -mindepth 1 -maxdepth 1 -type d \
+        -name 'stage1-*' -mtime +14 -print0 2>/dev/null)
+    log_dir=$(mktemp -d "$log_root/stage1-$TIER-$(date +%Y%m%dT%H%M%S).XXXXXX") ||
+        exit 1
+
+    compiler_sha256=$(sha256sum -- "$REAL_COMPILER") || exit 1
+    compiler_sha256=${compiler_sha256%% *}
+    receipt="$log_dir/preamble.receipt"
+    (
+        umask 077
+        printf 'compiler=%s\n' "$REAL_COMPILER"
+        printf 'compiler_sha256=%s\n' "$compiler_sha256"
+        printf 'capability=%s\n' "$compiler_capability"
+        printf 'version_line=%s\n' "$compiler_version_line"
+    ) > "$receipt" || exit 1
+
+    scheduler_args=(--log-dir "$log_dir" --parallel "$count"
+        --budget-kb "$budget_kb" --margin-kb "$margin_kb"
+        --cgroup-dir "$ACCEPTANCE_CGROUP_DIR"
+        --exclusive gpu-emitter,gpu-runtime)
+    if [ -n "${KEEPGOING_LOG:-}" ]; then
+        scheduler_args+=(--keepgoing-log "$KEEPGOING_LOG")
+    fi
+    for tool in "${parallel_groups[@]}"; do
+        scheduler_args+=(--group "$tool")
+    done
+    echo "Stage-1 acceptance: $count parallel groups inside $ACCEPTANCE_CGROUP_DIR; logs: $log_dir"
+    bash "$PARALLEL_SCHEDULER" "${scheduler_args[@]}" -- \
+        env -u SEEN_PROJECT_ARTIFACT_WRAPPER \
+            -u SEEN_PROJECT_ARTIFACT_NAMESPACE_ACTIVE \
+            SEEN_ACCEPTANCE_PARALLEL_CHILD=1 \
+            SEEN_ACCEPTANCE_PARALLEL=1 \
+            SEEN_ACCEPTANCE_PARENT_RECEIPT="$receipt" \
+            SEEN_OBJECT_CACHE_DIR="$ACCEPTANCE_OBJECT_CACHE_DIR" \
+            bash "$SELF_SCRIPT" --tier "$TIER" --compiler "$REAL_COMPILER" ||
+        scheduler_status=$?
+    case "$scheduler_status" in
+        0) echo "PASS: $TIER Stage-1 acceptance (parallel groups) against $REAL_COMPILER" ;;
+        3) echo "INCOMPLETE: $TIER Stage-1 acceptance (parallel groups) deferred envelope entries; logs: $log_dir" >&2 ;;
+        *) echo "ERROR: $TIER Stage-1 acceptance (parallel groups) failed with status $scheduler_status; logs: $log_dir" >&2 ;;
+    esac
+    exit "$scheduler_status"
+}
+if [ "$GROUP" = all ] && [ "${SEEN_ACCEPTANCE_PARALLEL_CHILD:-0}" != "1" ] &&
+    [ "${SEEN_ACCEPTANCE_PARALLEL:-1}" != "1" ]; then
+
+    acceptance_parallel_dispatch
+fi
+
+# core-1: release-blocking stabilization regressions.
+if acceptance_group_enabled core core-1; then
 # Run release-blocking stabilization regressions before the broader acceptance
 # corpus so a known compiler/runtime regression fails locally within minutes.
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_allocator_oom_exit.sh"
@@ -542,7 +927,7 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_d.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_e.sh"
-COMPILER="$REAL_COMPILER" \
+acceptance_envelope_entry env COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_f.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_b.sh"
@@ -557,8 +942,10 @@ COMPILER="$REAL_COMPILER" \
 fi
 if acceptance_group_enabled gpu-emitter; then
 python3 "$REPO_ROOT/tests/gpu_artifacts/toolchain_memory_contract.py"
-COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_a.sh"
-COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_b.sh"
+acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
+    bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_a.sh"
+acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
+    bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_b.sh"
 fi
 if acceptance_group_enabled gpu-runtime; then
 COMPILER="$REAL_COMPILER" \
@@ -569,9 +956,11 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_gpu_ir_e.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh"
-COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_c.sh"
+acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
+    bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_c.sh"
 fi
-if acceptance_group_enabled core; then
+# core-2: runtime, ownership and ABI contracts.
+if acceptance_group_enabled core core-2; then
 bash "$REPO_ROOT/tests/misc_root_tests/seen_asan_address_layout.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_fs_close_error.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_owned_call_consume.sh"
@@ -641,7 +1030,7 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_snapshots.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_map_snapshot_layout.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_typed_error_snapshot.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_value_objects.sh"
-bash "$REPO_ROOT/tests/misc_root_tests/seen_gpu_init_race.sh"
+acceptance_gpu_step bash "$REPO_ROOT/tests/misc_root_tests/seen_gpu_init_race.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_btreemap_ownership.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_native_hashmap_ownership.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_native_map_codegen_contract.sh"
@@ -662,7 +1051,7 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_default_constant_arguments_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_concise_syntax_contract.sh"
-SEEN_BIN="$REAL_COMPILER" \
+acceptance_gpu_step env SEEN_BIN="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_cuda_after_bounded_array_release.sh"
 fi
 if acceptance_group_enabled async; then
@@ -678,13 +1067,15 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_async_reac
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_async_streams_process_dns_contract.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_task_context_policy_contract.sh"
 # This entrypoint is fixed to two seconds; the manual 24-hour soak is separate.
-COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_async_stress_soak_slow.sh"
+acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
+    bash "$REPO_ROOT/tests/misc_root_tests/seen_async_stress_soak_slow.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_async_stress_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_open_issue_regressions.sh"
 
 fi
-if acceptance_group_enabled core; then
+# core-3: CLI, fixtures, canonical seen test, release modes and packaging.
+if acceptance_group_enabled core core-3; then
 if [ "$TIER" = "verify" ]; then
     COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_package_map_columns.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_unimported_extension_contract.sh"
@@ -728,8 +1119,11 @@ run_fixture test-instrumentation \
 run_fixture test-instrumentation-example \
     "$REPO_ROOT/compiler_seen/examples/test_instrumentation.seen"
 if [ "$TIER" = "verify" ]; then
-    COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_thread_admission.sh"
-    "$REPO_ROOT/scripts/run_test_instrumentation_acceptance.sh" "$REAL_COMPILER"
+    acceptance_envelope_entry acceptance_locked repo-seen-test \
+        env COMPILER="$REAL_COMPILER" \
+        bash "$REPO_ROOT/tests/misc_root_tests/seen_cli_thread_admission.sh"
+    acceptance_locked repo-seen-test \
+        "$REPO_ROOT/scripts/run_test_instrumentation_acceptance.sh" "$REAL_COMPILER"
 fi
 run_fixture test-assertions \
     "$REPO_ROOT/compiler_seen/tests/test_001c_assertions.seen"
@@ -809,7 +1203,8 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_safetensors_reader_ownership.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_reactor_contract.sh"
-COMPILER="$REAL_COMPILER" SEEN_PACKAGE_CLIENT_BIN="${SEEN_PACKAGE_CLIENT:?}" \
+acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
+    SEEN_PACKAGE_CLIENT_BIN="${SEEN_PACKAGE_CLIENT:?}" \
     "$REPO_ROOT/tests/misc_root_tests/seen_release_install_payload.sh"
 run_fixture qwen-project-prerequisites \
     "$REPO_ROOT/projects/seen_ml/qwen38/tests/prerequisites.seen"
@@ -817,7 +1212,8 @@ run_fixture secret-markers \
     "$REPO_ROOT/seen_std/tests/error/p0_secret_001_secret_markers.seen"
 
 test_runner_log="$ACCEPTANCE_ROOT/test-runner-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001B \
+if ! acceptance_locked repo-seen-test \
+    "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001B \
     --profile ci --jobs 1 --timeout 10m \
     --report json:.seen_cache/test/TEST-001B.json \
     --report junit:.seen_cache/test/TEST-001B.xml >"$test_runner_log" 2>&1; then
@@ -830,7 +1226,8 @@ grep -Fq 'test result: 1 passed; 0 failed' "$test_runner_log" || {
     exit 1
 }
 test_migration_log="$ACCEPTANCE_ROOT/test-migration-cli.log"
-if ! "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001F \
+if ! acceptance_locked repo-seen-test \
+    "$DIRECT_COMPILER" test "$REPO_ROOT" --filter TEST-001F \
     --profile ci --jobs 1 --timeout 10m \
     --report json:.seen_cache/test/TEST-001F.json \
     --report junit:.seen_cache/test/TEST-001F.xml \
@@ -850,7 +1247,7 @@ python3 "$REPO_ROOT/scripts/check_test_reporters.py" --format junit \
     --validate "$REPO_ROOT/.seen_cache/test/TEST-001F.xml" >/dev/null
 
 test_runner_invalid_status=0
-"$DIRECT_COMPILER" test "$REPO_ROOT" --jobs 2 \
+acceptance_locked repo-seen-test "$DIRECT_COMPILER" test "$REPO_ROOT" --jobs 2 \
     >"$ACCEPTANCE_ROOT/test-runner-invalid.log" 2>&1 ||
     test_runner_invalid_status=$?
 [ "$test_runner_invalid_status" -eq 2 ] || {
@@ -1025,13 +1422,18 @@ for regression in \
     seen_artifact_root.sh seen_compiler_artifact_root.sh \
     seen_build_installers_package_client.sh \
     seen_windows_package_client_freshness.sh seen_full_release_stamp.sh; do
-    COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
-        bash "$M/$regression"
+    regression_runner=()
+    if acceptance_regression_uses_gpu "$regression"; then
+        regression_runner=(acceptance_gpu_step)
+    fi
+    "${regression_runner[@]}" env COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" \
+        SEEN_JOBS=1 SEEN_OPT_JOBS=1 bash "$M/$regression"
 done
 # FEL-3140: two independent builders produce byte-identical native programs,
 # and the certifier rejects every tampered artifact, signature and root.
 if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
-    COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
+    acceptance_envelope_entry env COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" \
+        SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
         bash "$M/seen_program_reproducibility_runtime.sh"
 fi
 SEEN_OWNERSHIP_COMPILER="$REAL_COMPILER" COMPILER="$REAL_COMPILER" \
@@ -1039,7 +1441,8 @@ SEEN_OWNERSHIP_COMPILER="$REAL_COMPILER" COMPILER="$REAL_COMPILER" \
 
 # `seen test` with several selected tests, and the failing-test exit code.
 multi_log="$ACCEPTANCE_ROOT/seen-test-multi.log"
-"$DIRECT_COMPILER" test "$REPO_ROOT" --filter source_coverage --profile ci \
+acceptance_locked repo-seen-test \
+    "$DIRECT_COMPILER" test "$REPO_ROOT" --filter source_coverage --profile ci \
     --jobs 1 --timeout 10m >"$multi_log" 2>&1 || {
     echo "ERROR: multi-test seen test run failed: $multi_log" >&2
     cat "$multi_log" >&2
@@ -1052,7 +1455,8 @@ grep -Fq 'test result: 2 passed; 0 failed' "$multi_log" || {
 }
 failing_log="$ACCEPTANCE_ROOT/seen-test-failing.log"
 failing_status=0
-"$DIRECT_COMPILER" test "$REPO_ROOT" --filter runner_expected_failure \
+acceptance_locked repo-seen-test \
+    "$DIRECT_COMPILER" test "$REPO_ROOT" --filter runner_expected_failure \
     --include-ignored --profile ci --jobs 1 --timeout 10m \
     >"$failing_log" 2>&1 || failing_status=$?
 [ "$failing_status" -eq 1 ] &&
@@ -1063,4 +1467,8 @@ failing_status=0
 }
 fi
 
+if [ "$ACCEPTANCE_ENVELOPE_DEFERRED" -gt 0 ]; then
+    echo "INCOMPLETE: $TIER Stage-1 acceptance group $GROUP deferred $ACCEPTANCE_ENVELOPE_DEFERRED serial-envelope entries (pids.max $ACCEPTANCE_SCOPE_PIDS_MAX > 24); run them in a 24-task scope with SEEN_ACCEPTANCE_PARALLEL=1" >&2
+    exit 3
+fi
 echo "PASS: $TIER Stage-1 acceptance group $GROUP against $COMPILER"

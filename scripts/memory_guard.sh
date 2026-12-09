@@ -790,10 +790,22 @@ if [ -n "$TASKS_MAX" ] && ! is_positive_integer "$TASKS_MAX"; then
     echo "memory_guard: --tasks-max must be a positive integer" >&2
     exit 2
 fi
+# A focused regression scope may hold up to four concurrent acceptance groups
+# of 24 tasks each (safe_rebuild.sh sets SEEN_SCOPE_TASK_GROUPS). Every other
+# scope keeps the single-workload 24-task ceiling.
+SCOPE_TASK_GROUPS="${SEEN_SCOPE_TASK_GROUPS:-1}"
+case "$SCOPE_TASK_GROUPS" in
+    1|2|3|4) ;;
+    *)
+        echo "memory_guard: SEEN_SCOPE_TASK_GROUPS must be 1, 2, 3 or 4" >&2
+        exit 2
+        ;;
+esac
+SCOPE_TASKS_CEILING=$((24 * SCOPE_TASK_GROUPS))
 if [ "$REQUIRE_KERNEL_SCOPE" = "1" ] &&
-    { [ -z "$TASKS_MAX" ] || [ "$TASKS_MAX" -gt 24 ]; }; then
+    { [ -z "$TASKS_MAX" ] || [ "$TASKS_MAX" -gt "$SCOPE_TASKS_CEILING" ]; }; then
 
-    echo "memory_guard: a required kernel scope needs --tasks-max between 1 and 24" >&2
+    echo "memory_guard: a required kernel scope needs --tasks-max between 1 and $SCOPE_TASKS_CEILING" >&2
     exit 2
 fi
 if [ -n "$CGROUP_STOP_KB" ] && ! is_positive_integer "$CGROUP_STOP_KB"; then
@@ -870,6 +882,7 @@ verify_kernel_scope_limits() {
     local scope_unit=""
     local unit_control_group=""
     local unit_cgroup_dir=""
+    local allowed_pids_max=""
 
     cgroup_dir=$(detect_current_cgroup_dir || true)
     if [ -z "$cgroup_dir" ]; then
@@ -895,8 +908,17 @@ verify_kernel_scope_limits() {
         echo "memory_guard[$LABEL]: refusing to run; transient cgroup MemorySwapMax is not zero" >&2
         return 1
     fi
+    # A per-workload cap inside a multi-group scope admits the scope's
+    # group-scaled ceiling, never more than 24 tasks per group.
+    allowed_pids_max=$TASKS_MAX
+    if [ -n "$TASKS_MAX" ] && [ "$SCOPE_TASK_GROUPS" -gt 1 ]; then
+        allowed_pids_max=$((TASKS_MAX * SCOPE_TASK_GROUPS))
+        if [ "$allowed_pids_max" -gt "$SCOPE_TASKS_CEILING" ]; then
+            allowed_pids_max=$SCOPE_TASKS_CEILING
+        fi
+    fi
     if [ -n "$TASKS_MAX" ] &&
-        { ! is_positive_integer "$pids_max" || [ "$pids_max" -gt "$TASKS_MAX" ]; }; then
+        { ! is_positive_integer "$pids_max" || [ "$pids_max" -gt "$allowed_pids_max" ]; }; then
         echo "memory_guard[$LABEL]: refusing to run; transient cgroup TasksMax is not enforcing the requested cap" >&2
         return 1
     fi

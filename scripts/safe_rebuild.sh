@@ -202,6 +202,33 @@ if [ -n "$REGRESSION_SCRIPT" ]; then
     REBUILD_TIER=quick
 fi
 
+# Parallel Stage-1 acceptance groups (SEEN_ACCEPTANCE_PARALLEL) share one
+# aggregate scope. Only a focused regression run may scale that scope's task
+# ceiling: 24 tasks per concurrent group, at most four groups. Every workload
+# still sees the 24-task per-workload cap, memory.max is unchanged, and the
+# build tiers always keep a single group.
+SCOPE_TASK_GROUPS=1
+if [ -n "$REGRESSION_SCRIPT" ]; then
+    requested_acceptance_parallel=${SEEN_ACCEPTANCE_PARALLEL:-1}
+    case "$requested_acceptance_parallel" in
+        auto) SCOPE_TASK_GROUPS=4 ;;
+        ''|*[!0-9]*|0)
+            echo "ERROR: SEEN_ACCEPTANCE_PARALLEL must be a positive count or auto" >&2
+            exit 2
+            ;;
+        *)
+            SCOPE_TASK_GROUPS=$requested_acceptance_parallel
+            [ "$SCOPE_TASK_GROUPS" -le 4 ] 2>/dev/null || SCOPE_TASK_GROUPS=4
+            ;;
+    esac
+fi
+SEEN_SCOPE_TASK_GROUPS=$SCOPE_TASK_GROUPS
+export SEEN_SCOPE_TASK_GROUPS
+# The shared acceptance object cache belongs to acceptance and test compiles
+# only. Compiler self-builds keep their own caches; seen_stage1_acceptance.sh
+# sets SEEN_OBJECT_CACHE_DIR for the compiles it owns.
+unset SEEN_OBJECT_CACHE_DIR
+
 if [ ! -f "$ARTIFACT_ROOT_SCRIPT" ]; then
     echo -e "${RED:-}ERROR: missing artifact-root helper: $ARTIFACT_ROOT_SCRIPT${NC:-}" >&2
     exit 1
@@ -728,7 +755,7 @@ verify_rebuild_kernel_scope() {
         --available-reserve-kb "$MEMORY_GUARD_RESERVE_KB" \
         --vmem-limit-kb "$OPT_VMEM_KB" \
         --timeout-secs 5 \
-        --tasks-max "$MEMORY_GUARD_TASKS_MAX" \
+        --tasks-max "$MEMORY_GUARD_SCOPE_TASKS_MAX" \
         --cgroup-stop-kb "$MEMORY_GUARD_CGROUP_STOP_KB" \
         --kill-only \
         --metrics-file "$REBUILD_SCOPE_EVIDENCE_FILE" \
@@ -753,7 +780,7 @@ enter_rebuild_kernel_scope() {
         --rss-limit-kb "$MEMORY_GUARD_RSS_KB" \
         --available-reserve-kb "$MEMORY_GUARD_RESERVE_KB" \
         --vmem-limit-kb "$MAIN_COMPILER_VMEM_KB" \
-        --tasks-max "$MEMORY_GUARD_TASKS_MAX" \
+        --tasks-max "$MEMORY_GUARD_SCOPE_TASKS_MAX" \
         --cgroup-stop-kb "$MEMORY_GUARD_CGROUP_STOP_KB" \
         --kill-only \
         --metrics-file "$aggregate_metrics" \
@@ -2292,6 +2319,17 @@ if [ "${SEEN_LOW_MEMORY:-0}" = "1" ]; then
         echo -e "${YELLOW}Low-memory mode enabled: adaptive bounded worker tiers.${NC}"
     fi
     echo -e "${YELLOW}Detected system memory: $(format_bytes $((SYSTEM_MEMORY_KB * 1024))). Main compiler cap: $(format_bytes $((MAIN_COMPILER_VMEM_KB * 1024))). tracked allocation budget: $(format_bytes "$MAIN_COMPILER_MEMORY_LIMIT_BYTES"). opt cap: $(format_bytes $((OPT_VMEM_KB * 1024))).${NC}"
+fi
+
+# The aggregate scope holds SCOPE_TASK_GROUPS workloads of
+# MEMORY_GUARD_TASKS_MAX tasks each; SEEN_MEMORY_GUARD_TASKS_MAX stays the
+# per-workload cap exported to every command.
+MEMORY_GUARD_SCOPE_TASKS_MAX=""
+if [ -n "${MEMORY_GUARD_TASKS_MAX:-}" ]; then
+    MEMORY_GUARD_SCOPE_TASKS_MAX=$((MEMORY_GUARD_TASKS_MAX * SCOPE_TASK_GROUPS))
+    if [ "$SCOPE_TASK_GROUPS" -gt 1 ]; then
+        echo -e "${YELLOW}Parallel acceptance groups: scope task ceiling $MEMORY_GUARD_SCOPE_TASKS_MAX ($SCOPE_TASK_GROUPS x $MEMORY_GUARD_TASKS_MAX); memory cap unchanged.${NC}"
+    fi
 fi
 
 configure_adaptive_rebuild_workers
