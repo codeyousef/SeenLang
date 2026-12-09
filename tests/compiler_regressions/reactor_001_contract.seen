@@ -21,9 +21,12 @@ fun main() r: Int {
     let opened = Reactor.withCapacity(4)
     if opened.isErr() { return 2 }
     var reactor = opened.unwrap()
+    // Copy what is checked later: diagnostics borrows the reactor, and poll
+    // below needs it exclusively.
     let diagnostics = reactor.diagnostics()
-    if diagnostics.capacity != 4 or
-        diagnostics.backend == ReactorBackend.Unsupported { return 3 }
+    let capacity = diagnostics.capacity
+    let backend = diagnostics.backend
+    if capacity != 4 or backend == ReactorBackend.Unsupported { return 3 }
     let cancelled = reactor.poll(context(true, 1 as Int64), 1)
     if not cancelled.isErr() or
         cancelled.unwrapErr().code != "reactor.cancelled" { return 4 }
@@ -35,7 +38,7 @@ fun main() r: Int {
     if not tooLarge.isErr() or
         tooLarge.unwrapErr().code != "reactor.limit" { return 6 }
     let epoll = reactorBackendCapability(ReactorBackend.Epoll)
-    if diagnostics.backend == ReactorBackend.Epoll and epoll.isErr() { return 7 }
+    if backend == ReactorBackend.Epoll and epoll.isErr() { return 7 }
     let wake = reactor.wakeup()
     if wake.isErr() { return 8 }
     let polled = reactor.poll(context(false,
