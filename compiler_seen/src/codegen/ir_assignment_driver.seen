@@ -11,8 +11,10 @@ import codegen.ir_drop_glue.{emitDropHandle}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl}
-import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
+import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
+import codegen.ir_module_function_identity.{modulePhysicalClassNameForIdentityImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, registerBoxedTraitImplWithGlobalStateImpl}
+import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
 import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
 import codegen.ir_optimization.{getNextRegFn, narrowIsNullLiteralImpl}
@@ -306,6 +308,16 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
             getFeatureRegBoxImpl(), varType, valueSeenType, valueReg,
             valueExpr.kind, getGlobalStructNamesImpl())
         if assignedReg != valueReg { valueSeenType = varType }
+    }
+    if varType.startsWith("dyn ") and not valueSeenType.startsWith("dyn ") and
+        isClassTypeState(trimGenericTypeNameImpl(valueSeenType)) {
+        let traitName = varType.substring(4, varType.length()).trim()
+        let concreteName = modulePhysicalClassNameForIdentityImpl(
+            trimGenericTypeNameImpl(valueSeenType), getGlobalStructNamesImpl())
+        registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
+        assignedReg = emitDynTraitBoxImpl(output, getFeatureRegBoxImpl(),
+            assignedReg, concreteName, traitName)
+        valueSeenType = varType
     }
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
         llvmType, valueSeenType, assignedReg)

@@ -1,4 +1,5 @@
-import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
+import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, modulePhysicalClassNameForIdentityImpl}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
@@ -11,7 +12,7 @@ import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState, dropStringTakeValueState, dropStatementDeclaredWithVarState, dropCastIsHandleViewState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, registerBoxedTraitImplWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -115,6 +116,18 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         getGlobalStructNamesImpl())
     var storedValueType = initializerType
     if storedValueReg != valueReg {
+        storedValueType = varType
+    }
+    // `let x: dyn Trait = A{..}` boxes the concrete class handle into the
+    // trait's fat pointer {data, vtable}, matching dyn returns and arguments.
+    if varType.startsWith("dyn ") and not storedValueType.startsWith("dyn ") and
+        isClassTypeState(trimGenericTypeNameImpl(storedValueType)) {
+        let traitName = varType.substring(4, varType.length()).trim()
+        let concreteName = modulePhysicalClassNameForIdentityImpl(
+            trimGenericTypeNameImpl(storedValueType), getGlobalStructNamesImpl())
+        registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
+        storedValueReg = emitDynTraitBoxImpl(output, getFeatureRegBoxImpl(),
+            storedValueReg, concreteName, traitName)
         storedValueType = varType
     }
     storedValueReg = coerceLetInitializerValueForLlvmTargetState(output,

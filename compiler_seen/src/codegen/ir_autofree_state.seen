@@ -1,3 +1,4 @@
+import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
@@ -3592,8 +3593,14 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         (methodName == "intoOk" or methodName == "intoErr") and
         dropExprIsOwnerFieldPathState(receiverExpr, varNames) and
         genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner)
+    var implMethodSymbol = ""
+    if owner != "" {
+        implMethodSymbol = implMethodSymbolBoundImpl(owner, methodName)
+    }
+    let receiverConsumed = hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) or
+        (implMethodSymbol != "" and hasConventionMarkImpl("ownrecv!" + implMethodSymbol))
     if owner != "" and receiverExpr.kind != "None" and
-        (resultFieldMove or hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName)) {
+        (resultFieldMove or receiverConsumed) {
         // The method consumes its receiver: the caller gives it up.
         if not receiverIsNarrowedPayload or
             not dropMoveNarrowedPayloadState(output, receiverExpr, varNames) {
@@ -3604,7 +3611,8 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
         var argIdx = 0
         while argIdx < expr.arguments.length() {
             if not dropCallArgumentsPreparedState() and
-                dropCalleeOwnsArgumentState(owner + "_" + methodName, argIdx) {
+                (dropCalleeOwnsArgumentState(owner + "_" + methodName, argIdx) or
+                (implMethodSymbol != "" and dropCalleeOwnsArgumentState(implMethodSymbol, argIdx))) {
                 dropMoveOutOfExprCtxState(ctx, output, expr.arguments[argIdx],
                     varNames)
             }
