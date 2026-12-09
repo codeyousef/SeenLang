@@ -1809,9 +1809,17 @@ fun unreadableModule(path: String) r: FrontendResult {
 }
 
 // Helper to parse a module and return its program
+// Full-parse counters reported in the build trace ("parse totals").
+var g_parseModuleCalls: Int = 0
+var g_parseModuleMillis: Int = 0
+
 fun parseModule(path: String, lang: String) r: FrontendResult {
     if not exists(path) { return unreadableModule(path) }
-    return parseModuleSource(readText(path), path, lang)
+    let started = getTraceTimeSeconds()
+    let parsed = parseModuleSource(readText(path), path, lang)
+    g_parseModuleCalls = g_parseModuleCalls + 1
+    g_parseModuleMillis = g_parseModuleMillis + (getTraceTimeSeconds() - started)
+    return parsed
 }
 
 fun parseModuleSource(source: String, path: String, lang: String) r: FrontendResult {
@@ -16354,7 +16362,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             writeText(".seen_cache/registry.hash", registryHash)
             cacheValid = true
         }
-        buildTraceFinish("cache hashing", cacheHashStart, "ok",
+        buildTraceEmit("parse totals", "ok", g_parseModuleMillis,
+        "calls=" + g_parseModuleCalls.toString())
+    buildTraceFinish("cache hashing", cacheHashStart, "ok",
             "modules=" + modulePaths.length().toString() + " " +
             symbolInternerTraceDetail())
     }
