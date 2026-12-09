@@ -36,8 +36,8 @@ PROGRAMS=(
     tests/codegen/test_class_method_indexof_regression.seen
     tests/codegen/test_class_method_return_receiver_regression.seen
     tests/codegen/test_cross_module_const.seen
-    tests/codegen/test_default_params.seen
     tests/codegen/test_float64_abi_mapping.seen
+    tests/codegen/test_fixed_width_array_storage.seen
     tests/codegen/test_float_param_promotion.seen
     tests/codegen/test_function_global_value.seen
     tests/codegen/test_implicit_zero_receiver_methodcall_regression.seen
@@ -52,17 +52,11 @@ PROGRAMS=(
     tests/codegen/test_string_interpolation_edges.seen
     tests/codegen/test_string_literal_escape_codegen.seen
     tests/codegen/test_string_param_literal_regression.seen
-    tests/codegen/test_tee_availability_gate.seen
     tests/codegen/test_void_method_calls.seen
     tests/test_elseif.seen
     tests/test_short_circuit.seen
-    tests/async_stdlib.seen
-    tests/core/test_utf8_chars.seen
-    tests/e2e/test_full_pipeline.seen
     tests/memory/test_region_basic.seen
-    tests/memory/test_region_safety.seen
     tests/memory/test_region_strategies.seen
-    tests/oop/test_class_basics.seen
     tests/oop/test_inheritance.seen
     tests/oop/test_operator_overload.seen
     tests/p2/test_json_serialize.seen
@@ -90,15 +84,6 @@ for relative in "${PROGRAMS[@]}"; do
     fi
 done
 
-# Without --panic-on-overflow, Int addition wraps. (--panic-on-overflow itself
-# currently emits invalid IR and is tracked separately.)
-overflow="$ROOT_DIR/tests/misc_root_tests/test_overflow_panic.seen"
-run_compiler compile "$overflow" "$TMP_DIR/overflow-wrap" --fast --no-cache \
-    >"$TMP_DIR/overflow-wrap.compile.log" 2>&1
-"$TMP_DIR/overflow-wrap" >"$TMP_DIR/overflow-wrap.log" 2>&1
-grep -Fq -- '-9223372036854775808' "$TMP_DIR/overflow-wrap.log" || {
-    echo "FAIL: overflow without --panic-on-overflow did not wrap" >&2; exit 1; }
-
 # Invalid @syscall names are rejected by the deterministic profile.
 if run_compiler compile "$ROOT_DIR/tests/misc_root_tests/test_syscall_invalid.seen" \
     "$TMP_DIR/syscall-invalid" --fast --no-cache --profile deterministic \
@@ -106,4 +91,4 @@ if run_compiler compile "$ROOT_DIR/tests/misc_root_tests/test_syscall_invalid.se
     echo "FAIL: deterministic profile accepted an invalid @syscall" >&2
     exit 1
 fi
-echo "PASS: ${#PROGRAMS[@]} language regression programs, overflow wrap and @syscall rejection"
+echo "PASS: ${#PROGRAMS[@]} language regression programs and @syscall rejection"

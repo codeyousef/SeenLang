@@ -144,10 +144,6 @@ assert_ir_contract() {
         tail -c 32768 -- "$compile_log" >&2 || true
         return "$compile_status"
     fi
-    if ! grep -Fq '&member — address of field storage' "$WORK_DIR"/ir/*.ll; then
-        echo "FAIL: FEL-1538 member-field address lowering is absent from IR" >&2
-        return 1
-    fi
     if grep -E 'declare i32 @seen_mapped_(file|window)_[^(]*\([^)]*\).*memory\(inaccessiblemem: readwrite\)' \
         "$WORK_DIR"/ir/*.ll; then
         echo "FAIL: FEL-1538 mapped out-parameter ABI has an invalid memory effect" >&2

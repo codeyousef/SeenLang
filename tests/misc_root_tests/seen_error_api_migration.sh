@@ -7,8 +7,6 @@ FIXTURES="$ROOT_DIR/tests/fixtures/err-001c"
 
 fail() { echo "FAIL: ERR-001C contract: $*" >&2; exit 1; }
 
-python3 -m py_compile "$CHECK" \
-    "$ROOT_DIR/tests/runner/test_error_api_migration_unit.py" || fail "Python syntax"
 python3 "$ROOT_DIR/tests/runner/test_error_api_migration_unit.py" >/dev/null || fail "unit matrix"
 python3 "$CHECK" --validate "$FIXTURES/happy/contract.json" --root "$ROOT_DIR" \
     >/dev/null || fail "ERR-001C_happy"

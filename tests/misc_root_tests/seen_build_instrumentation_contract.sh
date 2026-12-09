@@ -8,9 +8,6 @@ CHECKER="$ROOT_DIR/scripts/check_build_instrumentation.py"
 
 fail() { echo "FAIL: build instrumentation contract: $*" >&2; exit 1; }
 
-python3 -m py_compile "$CHECKER" \
-    "$ROOT_DIR/tests/misc_root_tests/seen_build_instrumentation_unit.py" ||
-    fail "Python syntax"
 python3 "$ROOT_DIR/tests/misc_root_tests/seen_build_instrumentation_unit.py" \
     >/dev/null || fail "unit matrix"
 

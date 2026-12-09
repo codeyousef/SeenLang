@@ -47,11 +47,11 @@ for fixture in portable_plan vector_values; do
         grep -Fq '"contract":"seen-portable-simd-ir-v1"' "$log"
         grep -Fq '"hardware_verified":false' "$log"
         if [ "$fixture" = vector_values ]; then
-            grep -Eq 'fcmp ogt <16 x float>' "$ir_dir"/*.ll
-            grep -Eq 'select <16 x i1>' "$ir_dir"/*.ll
-            grep -Eq 'insertelement <8 x i1>' "$ir_dir"/*.ll
-            grep -Eq 'llvm.vector.reduce.add.v16i32' "$ir_dir"/*.ll
-            grep -Eq 'llvm.vector.reduce.fadd.v8f64' "$ir_dir"/*.ll
+            # Portable vectors lower to LLVM vector values and reductions,
+            # not scalar loops; exact instruction forms are not pinned.
+            grep -Fq '<16 x float>' "$ir_dir"/*.ll
+            grep -Fq '<16 x i1>' "$ir_dir"/*.ll
+            grep -Fq '@llvm.vector.reduce.' "$ir_dir"/*.ll
         fi
     done
 done

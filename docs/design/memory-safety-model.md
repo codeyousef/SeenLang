@@ -728,7 +728,7 @@ work does not collide in `lexical_semantic.seen` (1857 lines) or
 `main_compiler.seen` (19441 lines). Negative tests follow the existing pattern:
 fixtures under `tests/fixtures/<id>/invalid/*.seen` with a `contract.json`,
 driven by a script that greps the expected code
-(`tests/misc_root_tests/seen_owned_resource_contract.sh:43-53`).
+(`tests/misc_root_tests/seen_owned_resource_contract.sh`).
 
 | Id | Work item | Files and functions | Tests | Codes |
 |---|---|---|---|---|

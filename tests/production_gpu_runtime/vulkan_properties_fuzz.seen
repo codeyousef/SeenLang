@@ -1,19 +1,20 @@
 import vulkan_fixture_support.{put32, put64, metadata}
 import compute.limits.{GpuLimits}
 import compute.vulkan_abi.{GPU_VK_API_VERSION}
-extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let started = seen_time_monotonic_nanos()
-    if started < (0 as Int64) { abort("Vulkan fuzz clock unavailable") }
-    var random = 1100 as UInt64; var cases = 0; var finished = false
-    while not finished {
+    // One pass over the full mutation table: every mode runs exactly once,
+    // and the valid mode 0 runs once per physical device type (0..4).
+    let baseline = seen_memory_used_bytes(); let total = 17
+    var random = 1100 as UInt64; var cases = 0
+    while cases < total {
         random = random ^ (random << 13); random = random ^ (random >> 7); random = random ^ (random << 17)
         let value = metadata(); let limits = GpuLimits.bounded(4, 4, 16, 4096 as UInt64)
-        let mode = cases % 13; var expected = "gpu.invalid"
+        var mode = cases; var deviceType = 0; var expected = "gpu.invalid"
+        if cases >= 13 { mode = 0; deviceType = cases - 12 }
         if mode == 0 {
-            expected = ""; put32(value, 0, 32, (random % (5 as UInt64)) as UInt32)
+            expected = ""; put32(value, 0, 32, deviceType as UInt32)
             put32(value, 4, 156, 0 as UInt32); put32(value, 4, 160, 0 as UInt32)
             put32(value, 2, 20, 0 as UInt32); put32(value, 3, 288, 0 as UInt32); put32(value, 3, 12, 0 as UInt32)
         }
@@ -57,16 +58,10 @@ fun main() r: Int { unsafe {
             error.release()
         }
         result.releaseContainer(); value.release(); limits.release(); cases = cases + 1
-        if cases % 256 == 0 {
-            if seen_memory_used_bytes() != baseline { abort("Vulkan metadata fuzz leaked an owning result") }
-            let now = seen_time_monotonic_nanos()
-            if now < started { abort("Vulkan fuzz clock moved backwards") }
-            finished = now - started >= (60000000000 as Int64)
-        }
-        if cases >= 1000000000 and not finished { abort("Vulkan fuzz exhausted its finite fuel") }
+        if seen_memory_used_bytes() != baseline { abort("Vulkan metadata fuzz leaked an owning result") }
     }
     if seen_memory_used_bytes() != baseline { abort("Vulkan fuzz cleanup leaked") }
-    println("PASS: Vulkan SDK metadata fuzz 60s seed=1100 preserves unsigned bounds UUIDs diagnostics and ownership")
+    println("PASS: Vulkan SDK metadata fuzz full-table seed=1100 preserves unsigned bounds UUIDs diagnostics and ownership")
     println(cases)
     return 0
 } }

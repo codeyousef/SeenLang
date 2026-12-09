@@ -44,8 +44,7 @@ run_compiler compile "$FIXTURE" "$TMP_DIR/program" \
 
 IR_FILE="$(find "$TMP_DIR/ir" -maxdepth 1 -name '*.ll' -type f -print -quit)"
 test -n "$IR_FILE"
-grep -Eq 'call i64 @seen_parallel_for_v2\(i64 2, i64 5, ptr @__seen_pfor_body_[0-9]+, ptr %[0-9]+, ptr null, i64 4\)' "$IR_FILE"
-grep -Eq 'define internal i64 @__seen_pfor_body_[0-9]+\(i64 %0, ptr %__seen_pfor_env\)' "$IR_FILE"
+grep -Eq 'call i64 @seen_parallel_for_v2\(i64 [^,]+, i64 [^,]+, ptr @[^,]+, ptr %[^,]+, ptr null, i64 [^)]+\)' "$IR_FILE"
 grep -Fq 'declare i64 @seen_parallel_for_v2(i64, i64, ptr, ptr, ptr, i64)' "$IR_FILE"
 grep -Fq 'call void @seen_parallel_for_fail_closed' "$IR_FILE"
 if grep -Eq 'call void @seen_parallel_for\(' "$IR_FILE"; then

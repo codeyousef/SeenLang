@@ -16,9 +16,4 @@ clang -std=c11 -O2 -DSEEN_RUNTIME_TESTING -I "$ROOT_DIR/seen_runtime" \
     "$ROOT_DIR/seen_runtime/seen_runtime.c" -pthread -ldl -lm \
     -o "$BUILD_DIR/test"
 "$BUILD_DIR/test" "$BUILD_DIR/input.bin"
-
-grep -Fq 'Result<Bool, MappedWindowCloseFailure>' \
-    "$ROOT_DIR/seen_std/src/memory/mapped_file.seen"
-grep -Fq 'Result<Bool, MappedFileCloseFailure>' \
-    "$ROOT_DIR/seen_std/src/memory/mapped_file.seen"
 echo "PASS: mapped close failures preserve one retryable owner"

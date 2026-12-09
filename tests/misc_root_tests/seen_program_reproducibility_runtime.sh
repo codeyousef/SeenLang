@@ -17,7 +17,6 @@ fail() {
 test -x "$COMPILER" || fail "compiler is unavailable: $COMPILER"
 test -f "$PRODUCER" || fail "producer is unavailable"
 test -f "$CAPPED" && test ! -L "$CAPPED" || fail "capped entry is unavailable or unsafe"
-bash -n "$CAPPED" || fail capped-entry-syntax
 [ "${SEEN_LOW_MEMORY:-0}" = 1 ] && [ "${SEEN_JOBS:-0}" = 1 ] &&
     [ "${SEEN_OPT_JOBS:-0}" = 1 ] || {
     echo 'RESOURCE STOP: reproducibility evidence requires serial hard-scope settings' >&2
@@ -31,8 +30,6 @@ if [ "${SEEN_MEMORY_GUARD_IN_SCOPE:-0}" = 1 ]; then
     export SEEN_HARD_MEMORY_SCOPE_ACTIVE
 fi
 bash "$ROOT/scripts/run_in_hard_memory_scope.sh" --verify-only || exit 126
-python3 -m py_compile "$PRODUCER" "$ARTIFACT_CHECKER" \
-    "$REPRO_CHECKER" "$CERTIFIER" || fail syntax
 python3 "$PRODUCER" self-test || fail producer-self-test
 
 ARTIFACT_ROOT=${SEEN_ARTIFACT_ROOT:?verified project-local artifact root is required}

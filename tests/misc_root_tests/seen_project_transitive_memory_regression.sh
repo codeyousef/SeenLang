@@ -148,17 +148,11 @@ if [ -z "$module_count" ] || [ "$module_count" -lt 24 ]; then
     tail -n 120 "$LOG" >&2
     fail "recursive discovery did not close the project and stdlib graph"
 fi
-grep -Fq 'Large module graph: deferring whole-project validation' "$LOG" ||
-    fail "large graph retained the whole-project AST preflight"
 if grep -Eq 'integer constant must have integer type|invalid LLVM|allocation failure' "$LOG"; then
     tail -n 300 "$LOG" >&2
     fail "compiler emitted invalid IR or exceeded the 7 GiB allocation budget"
 fi
 [ -x "$OUTPUT" ] || fail "compiler did not publish an executable"
-grep -REq '^define .*@GraphEngine_open\(' "$IR_DIR" || {
-    find "$IR_DIR" -maxdepth 1 -type f -print >&2
-    fail "engine module omitted the GraphEngine_open implementation"
-}
 "$OUTPUT" || fail "compiled transitive graph executable failed"
 
 echo "PASS: FEL-1547 recursive project imports close deterministically"

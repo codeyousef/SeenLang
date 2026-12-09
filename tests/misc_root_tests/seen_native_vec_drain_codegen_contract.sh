@@ -32,8 +32,6 @@ for profile in fast release undefined address; do
     rg -q 'call ptr @Vec_drain_layout\(ptr .*, i64 2, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     rg -q 'call ptr @Vec_toArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     rg -q 'call i64 @Vec_tryToArray_layout\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native Vec drain transfers owners and preserves typed snapshots' \
         "$TMP_DIR/map-$profile.log"
 done

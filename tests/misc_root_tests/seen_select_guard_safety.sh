@@ -20,11 +20,20 @@ for profile in fast release undefined address; do
         rg -Fq 'PASS:' "$TMP_DIR/$name-$profile.log"
     done
 done
+# The runtime legs above already fail if a guarded call runs early (call
+# counts) or a guarded load runs out of bounds (bounds trap, ASan). The IR
+# check below asserts the same property structurally, without relying on
+# codegen comments: the guarded arms of `single`/`paired` must not be lowered
+# to the unconditional select-and-store transform, and in the effects fixture
+# every `tick` call must sit behind the guard branch, not in the entry block.
+# `scalarMax` has no side effects, so the select transform must still apply.
 python3 - "$TMP_DIR" <<'PY'
 from pathlib import Path
 import re
 import sys
 root = Path(sys.argv[1])
+SELECT_STORE = re.compile(
+    r"^\s*(%[\w.]+) = select i1 [^\n]*\n\s*store [^,\n]+ \1, ptr ", re.M)
 for name in ("effects", "memory"):
     source = "\n".join(p.read_text() for p in (root / f"{name}-fast-ir").glob("*.ll"))
     def body(function):
@@ -32,8 +41,14 @@ for name in ("effects", "memory"):
         assert match, f"missing function {function}"
         return match.group(1)
     for function in ("single", "paired"):
-        assert "branchless" not in body(function), f"unsafe speculation in {name}/{function}"
+        text = body(function)
+        assert "br i1 " in text, f"guard branch missing in {name}/{function}"
+        assert not SELECT_STORE.search(text), f"unsafe speculation in {name}/{function}"
+        if name == "effects":
+            entry = re.split(r"^\s*(?:br|ret|switch|unreachable)\b", text, maxsplit=1, flags=re.M)[0]
+            assert "@tick(" not in entry, f"guarded call hoisted into entry block of {function}"
+            assert "@tick(" in text, f"guarded call missing from {function}"
     if name == "effects":
-        assert "branchless max/min" in body("scalarMax"), "safe scalar selection was lost"
+        assert SELECT_STORE.search(body("scalarMax")), "safe scalar selection was lost"
 PY
 echo 'PASS: branch guards retain memory safety and effect ordering across build profiles'

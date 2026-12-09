@@ -82,6 +82,12 @@ esac
 # CORE-004E/F/G: reject malformed deterministic contracts before any bootstrap
 # or clean-checkout certification work. CORE-004E execution is deliberately
 # deferred to Stage-1 acceptance, where the verified fresh compiler is explicit.
+#
+# This is a syntax check only, for early failure before the bootstrap. It is
+# not coverage: almost every script below is executed later by Stage-1
+# acceptance or by this file. Two are never executed by CI and are only
+# syntax-checked here: seen_builder_view_contract.sh and the manual hardware
+# gate seen_p0_accel_gate_d.sh.
 bash -n \
     "$ROOT_DIR/tests/misc_root_tests/seen_rebuild_fixed_point.sh" \
     tests/misc_root_tests/seen_tee_stub_contract.sh \
@@ -371,14 +377,11 @@ python3 tests/misc_root_tests/core_004e_crash_witness_contract.py
 # FEL-3116: every @safe foreign declaration matches its C definition.
 python3 scripts/check_safe_foreign_declarations.py
 python3 scripts/lint/agent_rules.py "$ROOT_DIR"
-python3 scripts/check_compatibility_manifest.py \
-    releases/compatibility-manifest.json >/dev/null
 tests/misc_root_tests/seen_compatibility_manifest_contract.sh
 tests/misc_root_tests/seen_compatibility_manifest_runtime.sh
 tests/misc_root_tests/seen_build_instrumentation_contract.sh
 tests/misc_root_tests/seen_test_reporters_contract.sh
 tests/misc_root_tests/seen_error_api_migration.sh
-tests/misc_root_tests/seen_owned_resource_contract.sh
 tests/misc_root_tests/seen_mapped_close_ownership.sh
 tests/misc_root_tests/seen_test_instrumentation_contract.sh
 tests/misc_root_tests/seen_release_artifact_pins_contract.sh

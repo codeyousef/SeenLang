@@ -27,5 +27,5 @@ for profile in fast release undefined address; do
     fi
 done
 compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_layout_fuzz.seen"
-rg -Fq 'PASS: IO-002B layout fuzz 60s seed=1102 bounded maps and allocation baseline' "$TMP_DIR/fuzz-fast.log"
+rg -Fq 'PASS: IO-002B layout fuzz full-table seed=1102 bounded maps and allocation baseline' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: io_uring contracts; native platform classification retained in fixture evidence'

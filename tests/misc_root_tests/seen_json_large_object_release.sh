@@ -65,8 +65,3 @@ else
         bash "$CAPPED_ENTRY" "$SCOPE-asan" --compiler "$COMPILER" -- \
         "${ASAN_COMMAND[@]}"
 fi
-
-grep -Fq '@noinline' "$ROOT_DIR/seen_std/src/json/strict.seen" || {
-    echo "FAIL: strict JSON parser lost its release stack boundary" >&2
-    exit 1
-}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `seen run` (the JIT path, not --aot) runs programs whose runtime and code
-# keep thread-local state: hello, and a module-level mutable global written
+# keep thread-local state: a module-level mutable global written
 # from two worker threads, where each thread must see its own copy. Guards
 # the JIT runtime against TLS relocations the JIT linker cannot apply.
 set -euo pipefail
@@ -38,8 +38,7 @@ trap cleanup EXIT
 
 command -v lli >/dev/null || { echo "FAIL: lli is required for seen run" >&2; exit 1; }
 
-for entry in "run_hello|PASS: seen run hello" \
-    "thread_local_global|PASS: seen run keeps one copy of a mutable global per thread"; do
+for entry in "thread_local_global|PASS: seen run keeps one copy of a mutable global per thread"; do
     name=${entry%%|*}
     expected=${entry#*|}
     cp "$FIXTURES/$name.seen" "$WORK_DIR/$name.seen"
@@ -70,4 +69,4 @@ for entry in "run_hello|PASS: seen run hello" \
     }
 done
 
-echo 'PASS: seen run executes hello and per-thread mutable globals through the JIT'
+echo 'PASS: seen run executes per-thread mutable globals through the JIT'

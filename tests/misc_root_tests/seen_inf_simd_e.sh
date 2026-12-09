@@ -26,7 +26,7 @@ for profile in fast release undefined address; do
     rg -Fq 'PASS: proved tensor bounds and conservative loop execution' "$TMP_DIR/tensor-$profile.log"
 done
 compile_case fast metadata-fuzz "$ROOT_DIR/tests/inference_simd/bounds_proof_fuzz.seen"
-rg -Fq 'PASS: bounds proof AST and report metadata fuzz 60s seed=1101' "$TMP_DIR/metadata-fuzz-fast.log"
+rg -Fq 'PASS: bounds proof AST and report metadata fuzz full-table seed=1101' "$TMP_DIR/metadata-fuzz-fast.log"
 for profile in fast release; do
     flags=(--fast)
     if [ "$profile" = release ]; then flags=(--release --lto=thin); fi

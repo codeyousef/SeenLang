@@ -355,7 +355,7 @@ before it publishes a request. Absence of an adapter is unsupported, with no
 implicit fallback.
 
 `tests/misc_root_tests/seen_async_io_a.sh` runs the contract in fast, release,
-UBSan and ASan profiles plus a 60-second transition fuzz. It checks exactly-once
+UBSan and ASan profiles plus a seeded 4096-step transition fuzz. It checks exactly-once
 FIFO delivery, two simultaneously submitted requests, late acknowledgements,
 invalid transitions, aliases, checked geometry, bounded budgets, generation
 retirement and a repeated live-allocation baseline. Its machine-readable record
@@ -526,7 +526,8 @@ and preserves outstanding owners; it never fabricates acknowledgements or
 frees memory that might still be borrowed.
 
 `tests/misc_root_tests/seen_async_io_b.sh` runs mocked ring contracts in
-fast/release/UBSan/ASan, a 60-second layout fuzz, and real Linux positional
+fast/release/UBSan/ASan, a layout fuzz that overwrites each parameter word once,
+and real Linux positional
 writes/reads, cancellation races, eventfd leases and repeated cleanup when the
 host permits io_uring. The `seen-io-uring-v1` JSON record distinguishes
 `unsupported` from `verified` file-contract execution. Set
@@ -609,7 +610,8 @@ The `completion_bytes` helpers and borrow-only `ioQueuePreflight` are shared by
 the Linux/Windows adapters to keep byte encoding and admission in one place.
 
 `tests/misc_root_tests/seen_async_io_c.sh` runs Linux-hosted mocked contracts in
-fast/release/UBSan/ASan, a 60-second completion fuzz, and an explicit unsupported
+fast/release/UBSan/ASan, a completion fuzz that runs each mutation once, and an
+explicit unsupported
 native probe on other operating systems. `iocp_windows.seen` additionally tests
 real overlapped writes/reads, EOF, cancellation races and repeated cleanup on a
 Windows runner. Its `seen-io-iocp-v1` JSON distinguishes unsupported from verified
@@ -698,7 +700,7 @@ then destroys the pool, core, arrays and drain snapshot. Queued deadline expiry
 also becomes a terminal timeout without acquiring a worker/native borrow.
 
 `tests/misc_root_tests/seen_async_io_d.sh` adds fast/release/UBSan/ASan contracts,
-a 60-second worker fuzz, and a native macOS probe. Linux-hosted worker fixtures
+a worker fuzz that runs each mode once, and a native macOS probe. Linux-hosted worker fixtures
 use real fixed workers and atomics to prove two jobs are simultaneously running,
 partial progress survives cancellation, preparation views survive shutdown,
 invalid joined results fail explicitly and repeated lifecycle allocations return
@@ -761,8 +763,9 @@ its event wrapper. Typed errors are nonretryable by default: callers must use
 progress and their own idempotency/device policy before choosing another action.
 
 `tests/misc_root_tests/seen_async_io_e.sh` runs the cross-backend error matrix
-and adverse lifecycle in fast/release/UBSan/ASan plus 60 seconds of seeded mixed
-queued/preparing/submitted removal fuzz. Queue invariants are shared with the
+and adverse lifecycle in fast/release/UBSan/ASan plus a mixed
+queued/preparing/submitted removal fuzz that places every phase and
+cancellation combination in every slot. Queue invariants are shared with the
 ordinary transition fuzz. Coverage includes first-reason ordering, partial/EOF,
 zero-valued event evidence, blocked new admission, late/duplicate acknowledgements,
 retained budgets and repeated live-allocation baselines. `seen-io-adverse-v1`

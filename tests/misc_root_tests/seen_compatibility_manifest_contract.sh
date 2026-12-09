@@ -39,8 +39,8 @@ trap cleanup EXIT
 python3 -m json.tool "$SCHEMA" >/dev/null || fail "schema JSON"
 python3 "$ROOT_DIR/tests/misc_root_tests/seen_compatibility_manifest_unit.py" \
     >/dev/null || fail "validator unit coverage"
-python3 "$CHECKER" "$PRODUCTION" > "$TEST_ROOT/production.json" ||
-    fail "production manifest"
+# The production manifest is validated and compared with canonical generator
+# output once, by seen_compatibility_manifest_runtime.sh.
 python3 "$CHECKER" "$FIXTURES/happy/compatibility-manifest.json" \
     > "$TEST_ROOT/happy-a.json" || fail "CORE-002A_happy"
 python3 "$CHECKER" "$FIXTURES/happy/compatibility-manifest.json" \

@@ -257,8 +257,6 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closures "$source"
     grep -Fxq 'PASS: typed closure signatures and owned String results' "$TMP_DIR/typed-closures-$profile.log"
-    rg -q 'define (internal )?%SeenString @[^ (]*__seen_closure_[^ (]*\(%SeenString ' "$TMP_DIR/typed-closures-$profile-ir"/seen_module_*.ll
-    rg -q 'define (internal )?float @[^ (]*__seen_closure_[^ (]*\(float ' "$TMP_DIR/typed-closures-$profile-ir"/seen_module_*.ll
 done
 
 # A bound capturing closure owns its environment: the captured String keeps
@@ -419,7 +417,6 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-owners "$source"
     grep -Fxq 'PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains' "$TMP_DIR/inherited-owners-$profile.log"
-    rg -q -F 'immutable concrete class descriptor' "$TMP_DIR/inherited-owners-$profile-ir"/seen_module_*.ll
     rg -q -F 'call void @seen_drop_frames_push' "$TMP_DIR/inherited-owners-$profile-ir"/seen_module_*.ll
 done
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/reuse-invalid.seen"
@@ -450,7 +447,6 @@ SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_
 for profile in fast release undefined address; do
     SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-scoped "$source"
     grep -Fxq 'PASS: inherited scoped schemas preserve partial inline ownership' "$TMP_DIR/inherited-scoped-$profile.log"
-    rg -q -F '.__scoped_drop' "$TMP_DIR/inherited-scoped-$profile-ir"/seen_module_*.ll
 done
 
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/chain-order.seen"

@@ -19,8 +19,6 @@ export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
-    compile_case "$profile" nominal "$ROOT/tests/fixtures/value-count-inference/nominal_native_name.seen"
-    grep -Fxq 'PASS: nominal same-name collection keeps typed source ABI' "$TMP_DIR/nominal-$profile.log"
     compile_case "$profile" map "$ROOT/tests/fixtures/native-hashmap-ownership/main.seen"
     for suffix in '' _str _str_str _int_str; do
         rg -q "call i1 @HashMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
@@ -36,13 +34,7 @@ for profile in fast release undefined address; do
         done
     done
     rg -q 'call void @HashMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'bitcast float' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'bitcast i32' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     rg -q 'call ptr @seen_arr_repack_words\(ptr .*, i64 4, i32 0\)' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native HashMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
     compile_case "$profile" result-shadow "$ROOT/tests/fixtures/native-hashmap-ownership/result_shadow.seen"

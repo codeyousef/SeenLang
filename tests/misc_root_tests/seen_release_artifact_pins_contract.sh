@@ -4,7 +4,6 @@ ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 F="$ROOT/tests/fixtures/core-004b"; C="$ROOT/scripts/check_release_artifact_manifest.py"
 WORK="$ROOT/.seen/core-004b-contract"; fail(){ echo "FAIL: CORE-004B contract: $*" >&2; exit 1; }
 rm -rf "$WORK"; mkdir -p "$WORK/bin" "$WORK/artifacts"; trap 'rm -rf "$WORK"' EXIT
-python3 -m py_compile "$C" "$ROOT/tests/runner/test_release_artifact_manifest_unit.py" || fail syntax
 python3 "$ROOT/tests/runner/test_release_artifact_manifest_unit.py" >/dev/null || fail unit
 python3 "$C" --manifest "$F/happy/manifest.json" >"$WORK/canonical.json" || fail CORE-004B_happy
 cmp -s "$F/happy/manifest.json" "$WORK/canonical.json" || fail canonical

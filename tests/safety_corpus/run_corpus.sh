@@ -4,8 +4,10 @@
 # Compiles and runs every program under bugs/ and safe/ in Seen (three flag
 # modes) and Rust (rustc -O), classifies each result, and writes results.tsv
 # and results.md next to this script. results.md also compares the run with
-# baseline/results.tsv: the pre-safety compiler on the legacy_*.seen and
-# safe/*/legacy.seen sources, recorded at commit e6e15774.
+# baseline/results.tsv: the pre-safety compiler on the legacy sources,
+# recorded at commit e6e15774. The bug corpus legacy sources
+# (bugs/*/legacy_{main,control}.seen) live in git history at that commit;
+# safe/*/legacy.seen stays in the tree for the LOC column.
 #
 # Usage:  tests/safety_corpus/run_corpus.sh [--only NAME_SUBSTRING] [--out DIR]
 # Env:    SEEN   Seen compiler binary (required: explicit fresh integrated compiler)
@@ -236,8 +238,12 @@ for dir in "$SCRIPT_DIR"/bugs/*/; do
     # Controls: the same Seen program with the bug removed, built with
     # default flags and with the sanitized flags. A control must compile and
     # exit 0, otherwise the verdict on main.seen in that mode proves nothing.
+    # A `// NOBUG:` program has no bug to remove, so it has no control.
+    nobug=$(has_nobug "$dir/main.seen")
     control_stdout=""; control_ok=0
-    for entry in "control|" "control-sanitized|${SEEN_MODES[2]#*|}"; do
+    control_entries=("control|" "control-sanitized|${SEEN_MODES[2]#*|}")
+    [ "$nobug" -eq 1 ] && control_entries=()
+    for entry in ${control_entries[@]+"${control_entries[@]}"}; do
         cmode=${entry%%|*}; cflags=${entry#*|}
         # shellcheck disable=SC2086
         compile_seen "$rel/control.seen" "$WORK_REL/bugs/$name/seen-$cmode" $cflags
@@ -253,7 +259,6 @@ for dir in "$SCRIPT_DIR"/bugs/*/; do
         fi
     done
 
-    nobug=$(has_nobug "$dir/main.seen")
     for entry in "${SEEN_MODES[@]}"; do
         mode=${entry%%|*}; flags=${entry#*|}
         # shellcheck disable=SC2086
@@ -344,7 +349,7 @@ kloc() { # Kotlin LOC for a safe program, or -
     if [ -f "$BASE" ]; then
         echo "## Before and after"
         echo
-        echo "Baseline: the pre-safety 0.23.0-dev compiler (\`seen-fel3110-dev\`) on the legacy sources (\`bugs/*/legacy_*.seen\`, \`safe/*/legacy.seen\`), from \`baseline/results.tsv\`. Now: this run, on the rewritten sources."
+        echo "Baseline: the pre-safety 0.23.0-dev compiler (\`seen-fel3110-dev\`) on the legacy sources (\`bugs/*/legacy_*.seen\` at commit \`e6e15774\`, \`safe/*/legacy.seen\`), from \`baseline/results.tsv\`. Now: this run, on the rewritten sources."
         echo
         echo "| Corpus / language / mode | compile-rejected | runtime-trapped | silently-wrong | crashed | timeout | passed | compiler-error |"
         echo "|---|---|---|---|---|---|---|---|"
@@ -434,9 +439,9 @@ kloc() { # Kotlin LOC for a safe program, or -
     cat <<'NOTES'
 ## Notes on reading the tables
 
-- Each bug program contains one bug. `control.seen` is the same program without it. A Seen verdict only counts when the control is `passed` in that mode.
+- Each bug program contains one bug. `control.seen` is the same program without it. A Seen verdict only counts when the control is `passed` in that mode. A `// NOBUG:` program has no control (shown as `-`).
 - `silently-wrong` in the bug corpus means "undetected", not "visibly corrupted". Rows marked `(same output as control)` printed exactly what the bug-free control prints; the bug still executed.
-- The Seen sources follow the 0.23.0 rules: automatic drop, inferred parameter and receiver conventions, `T?` where null is meant, `Link<T>` for references that do not own, `unsafe` around raw APIs, concise class headers. The pre-safety sources are kept next to them as `legacy_main.seen`, `legacy_control.seen` and `safe/*/legacy.seen`; the baseline columns were measured on those.
+- The Seen sources follow the 0.23.0 rules: automatic drop, inferred parameter and receiver conventions, `T?` where null is meant, `Link<T>` for references that do not own, `unsafe` around raw APIs, concise class headers. The baseline columns were measured on the pre-safety sources: `safe/*/legacy.seen` (kept in the tree) and `bugs/*/legacy_main.seen` / `legacy_control.seen` (in git history at commit `e6e15774`).
 - Rust programs are unchanged: `main.rs` is the natural safe-Rust attempt, `workaround.rs` the idiomatic fix.
 - Seen `sanitized` mode instruments the C runtime only; class instances come from the runtime pool allocator, which AddressSanitizer does not see.
 - `checked` mode passes `--bounds-check --null-safety`, which are accepted no-ops now that both checks are on by default.
@@ -456,7 +461,7 @@ kloc() { # Kotlin LOC for a safe program, or -
 
 ### Safe corpus sources
 
-`safe/*/main.seen` uses the same concise sources as `seen_inferred/`, with
+`safe/*/main.seen` holds the concise (seen-inferred) sources, with
 parameter/receiver conventions, linkability and expected-type Link conversions
 inferred. The doubly linked list imports Pool explicitly because it is not part
 of the implicit prelude. No convention or linkability annotation is added to

@@ -25,5 +25,5 @@ for profile in fast release undefined address; do
     done
 done
 compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/completion_fuzz.seen"
-rg -Fq 'PASS: IO-002A transition fuzz 60s seed=1101 counters ownership and duplicate rejection' "$TMP_DIR/fuzz-fast.log"
+rg -Fq 'PASS: IO-002A transition fuzz 4096-step seed=1101 counters ownership and duplicate rejection' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: backend-neutral bounded completion I/O ownership and state contracts'

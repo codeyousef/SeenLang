@@ -89,9 +89,11 @@ import pathlib, sys
 s = pathlib.Path(sys.argv[1]).read_text()
 assert 'VERIFIED="$STAGE3_RECOVERY"' not in s
 assert 'Note: Stage2 != Stage3' not in s
-final = s.index('# Final fail-closed boundary')
+# The last, unconditional (top-level) fixed-point check precedes candidate
+# publication, verify acceptance and every production install.
+final = s.rindex('\nrequire_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?')
 assert final < s.index('if [ "$BOOTSTRAP_CANDIDATE_ONLY" = 1 ]; then', final)
 assert final < s.index('run_stage1_acceptance_checks "$VERIFIED" verify')
-assert s.index('require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?', final) < s.index('# Install production compiler')
+assert final < s.index('safe_rebuild_install_checkout_file "$VERIFIED"')
 PY
 echo 'fixed-point regression: PASS (mock-only)'

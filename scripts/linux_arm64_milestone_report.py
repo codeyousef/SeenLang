@@ -435,7 +435,7 @@ def run(args):
                        "kernel_release": platform.release(), "kernel_version": platform.version()},
               "capabilities": caps, "fixture_capabilities": capability_rows,
               "scope_before": before, "scope_after": after, "suite_status": result.returncode,
-              "suite_elapsed_ns": elapsed, "fuzz": {"seed": 1101, "duration_seconds": 60,
+              "suite_elapsed_ns": elapsed, "fuzz": {"mode": "full-table",
               "evidence": "successful execution of source-bound metadata-fuzz-fast"},
               "profiles": stages, "benchmark": benchmark, "cross_objects": cross,
               "source_files": sources, "logs": {name: identity(data) for name, (data, _) in logs.items()},

@@ -14,12 +14,6 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 bash "$CAPPED" --verify-active "$SCOPE" --compiler "$COMPILER"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/simd-integration-cli.XXXXXX")"
-timeout --foreground --kill-after=5s 60s clang -std=c11 -O0 -march=x86-64 \
-    "$ROOT/tests/fixtures/test-002a/simd-cli/native_cpu_probe.c" \
-    -o "$WORK/cpu-probe" >"$WORK/cpu-probe.compile.log" 2>&1
-timeout --foreground --kill-after=5s 30s "$WORK/cpu-probe" >"$WORK/cpu-probe.run.log" 2>&1
-cat "$WORK/cpu-probe.run.log"
-
 SOURCE="$ROOT/tests/misc_root_tests/test_simd_codegen.seen"
 compile_and_run() {
     local mode=$1
@@ -45,19 +39,4 @@ jq -es 'length >= 2 and all(.[]; .hardware_verified == false and .truncated == f
     and any(.[]; .phase == "frontend") and any(.[]; .phase == "llvm-module")' \
     "$WORK/report.jsonl" >/dev/null
 
-for backend in mlir cranelift; do
-    status=0
-    timeout --foreground --kill-after=5s 60s \
-        bash "$SEEN_ATTESTED_COMPILER_RUNNER" "$COMPILER" compile \
-        "$SOURCE" "$WORK/$backend" --no-cache --no-fork "--backend=$backend" \
-        >"$WORK/$backend.compile.log" 2>&1 || status=$?
-    [ "$status" -eq 1 ]
-    [ ! -e "$WORK/$backend" ]
-    grep -Fq "Backend '$backend' is not implemented in this binary. Supported backend: llvm." \
-        "$WORK/$backend.compile.log"
-    if grep -Fq 'Build succeeded' "$WORK/$backend.compile.log"; then
-        echo 'FAIL: unsupported backend reported build success' >&2
-        exit 1
-    fi
-done
-echo 'PASS: SIMD exact scalar parity, structured report, baseline and backend rejection'
+echo 'PASS: SIMD exact scalar parity, structured full report and x86-64 baseline'

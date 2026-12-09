@@ -47,5 +47,5 @@ if find "$TMP_DIR" -type f \( -name '*.spv' -o -name '*.glsl' -o -name '*.cu' -o
     echo 'rejected GPU source left a backend artifact' >&2; exit 1
 fi
 compile_case fast fuzz "$ROOT_DIR/tests/typed_gpu_compiler/ir_rejection_fuzz.seen"
-rg -Fq 'PASS: GPU-001E rejection fuzz 60s seed=1087 preserved diagnostics source positions and allocation baseline' "$TMP_DIR/fuzz-fast.log"
+rg -Fq 'PASS: GPU-001E rejection fuzz full-table seed=1087 preserved diagnostics source positions and allocation baseline' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: GPU rejection goldens and unsupported-body isolation'

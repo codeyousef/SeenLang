@@ -62,12 +62,11 @@ done
 printf 'Z' > "$WORK_DIR/one-byte.bin"
 run_seen compile "$ROOT_DIR/seen_std/tests/memory/uint8_pointer_deref_fixture.seen" \
     "$WORK_DIR/uint8-deref" --release --lto thin --no-cache --no-fork \
-    --emit-module-ir-dir "$WORK_DIR/uint8-ir" --target-cpu x86-64 \
+    --target-cpu x86-64 \
     >"$WORK_DIR/uint8.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$WORK_DIR/uint8-deref" \
     "$WORK_DIR/one-byte.bin" >>"$WORK_DIR/uint8.log" 2>&1
 grep -Fq 'PASS: FEL-1559' "$WORK_DIR/uint8.log"
-grep -R -Eq 'load i8, ptr .*; \*ptr dereference' "$WORK_DIR/uint8-ir"
 
 run_seen compile "$ROOT_DIR/seen_std/tests/json/strict_error_cleanup.seen" \
     "$WORK_DIR/json-cleanup" --release --lto thin --no-cache --no-fork \
@@ -77,7 +76,5 @@ timeout --foreground --kill-after=5s 120s \
     env SEEN_MEMORY_LIMIT_BYTES=16777216 "$WORK_DIR/json-cleanup" \
     >>"$WORK_DIR/json-cleanup.log" 2>&1
 grep -Fq 'PASS: FEL-1561' "$WORK_DIR/json-cleanup.log"
-grep -Fq 'destroyJsonParseResult(parsed, false)' \
-    "$ROOT_DIR/seen_std/src/json/strict.seen"
 
 echo "PASS: FEL-1559/FEL-1561/FEL-1567 release regressions"

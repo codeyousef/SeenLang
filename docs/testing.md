@@ -111,7 +111,7 @@ the full compiler, so an object-only frontend check cannot hide a broken link.
 `native-arm` runs on `ubuntu-24.04-arm`, verifies the source/candidate/ELF
 transport before execution, and creates fresh local serializer and kernel
 scope bindings. It executes the complete unchanged `seen_inf_simd_c.sh` suite:
-four native contract profiles, the 60-second seed-1101 capability fuzz,
+four native contract profiles, the full-table capability fuzz,
 all four cross-target object checks, and thirty paired performance samples.
 Native backend selection and the existing 1.05 median ceiling remain required.
 NEON/SVE classifications derive from actual OS/CPU capabilities; unsupported
@@ -515,7 +515,7 @@ small-budget case. They are tested negative inputs, not ignored unit tests.
 The compiler accepts AddressSanitizer and MemorySanitizer build flags, but they
 are not general runnable `seen test` profiles under the normal finite VMEM
 ceiling. The runner rejects those profile names instead of silently relaxing
-limits. Reviewed ASan contracts, including `test_sanitizers.sh`, use the separate
+limits. Reviewed ASan contracts use the separate
 generated-executable runner: its finite shadow allowance is read back while
 kernel RAM, zero-swap, task and timeout containment remain enforced. That narrow
 ASan admission does not qualify MemorySanitizer or ThreadSanitizer execution.

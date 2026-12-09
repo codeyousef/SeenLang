@@ -4,10 +4,11 @@
 Counts, per program and in total, for six versions of each program:
 
   seen-legacy    safe/<p>/legacy.seen      Seen as written before the safety rules (aliasing, manual free)
-  seen-measured  safe/<p>/main.seen        the version the corpus runner compiles: seen-inferred
-                                           plus what the current compiler still requires
+  seen-measured  safe/<p>/main.seen        the version the corpus runner compiles
   seen-explicit  seen_explicit/<p>/main.seen   new rules, every convention word written
-  seen-inferred  seen_inferred/<p>/main.seen   new rules with the ergonomics decisions
+  seen-inferred  safe/<p>/main.seen        new rules with the ergonomics decisions; the
+                                           measured sources are the inferred sources, so
+                                           this row reads the same files as seen-measured
   kotlin         kotlin/<p>/Main.kt           idiomatic Kotlin
   rust           safe/<p>/workaround.rs       the Rust version that compiles
 
@@ -29,8 +30,8 @@ Columns:
 Usage:
   conciseness.py [--corpus DIR] [--root DIR] [--format md|tsv]
 
---corpus holds safe/ (from the safety/corpus branch); --root holds kotlin/,
-seen_explicit/ and seen_inferred/. Both default to this script's directory.
+--corpus holds safe/ (from the safety/corpus branch); --root holds kotlin/
+and seen_explicit/. Both default to this script's directory.
 """
 
 import argparse
@@ -48,7 +49,7 @@ VERSIONS = [
     ("seen-legacy", "corpus", "safe/{p}/legacy.seen", "seen"),
     ("seen-measured", "corpus", "safe/{p}/main.seen", "seen"),
     ("seen-explicit", "root", "seen_explicit/{p}/main.seen", "seen"),
-    ("seen-inferred", "root", "seen_inferred/{p}/main.seen", "seen"),
+    ("seen-inferred", "corpus", "safe/{p}/main.seen", "seen"),
     ("kotlin", "root", "kotlin/{p}/Main.kt", "kotlin"),
     ("rust", "corpus", "safe/{p}/workaround.rs", "rust"),
 ]

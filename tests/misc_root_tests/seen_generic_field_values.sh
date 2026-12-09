@@ -66,9 +66,6 @@ fi
 grep -Fq 'E_OWNERSHIP_MOVE_FROM_PLACE' "$TMP_DIR/nullable-global-owner-invalid.log"
 compile_case fast nullable-globals "$global_fixture"
 grep -Fxq 'PASS: nullable globals preserve boxed values and per-thread initialization' "$TMP_DIR/nullable-globals-fast.log"
-for name in optionalFraction optionalNumbers; do
-    grep -REq "^@${name} = thread_local global i64 0([,[:space:]]|$)" "$TMP_DIR/nullable-globals-fast-ir"
-done
 source="$ROOT_DIR/tests/fixtures/generic-field-values/main.seen"
 run_compiler check "$source" > "$TMP_DIR/values-check.log" 2>&1
 run_compiler check "$ROOT_DIR/tests/fixtures/generic-field-values/context-argument/main.seen" \

@@ -5,7 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 LIBRARY="$ROOT_DIR/scripts/artifact_root.sh"
 WRAPPER="$ROOT_DIR/scripts/run_with_project_artifacts.sh"
 PREBUILD_GATES="$ROOT_DIR/scripts/seen_prebuild_gates.sh"
-STAGE1_ACCEPTANCE="$ROOT_DIR/scripts/seen_stage1_acceptance.sh"
 SAFE_REBUILD="$ROOT_DIR/scripts/safe_rebuild.sh"
 TEST_PARENT="$ROOT_DIR/.seen/agent-tools/tests"
 FIXTURE_ROOT="$TEST_PARENT/artifact-root"
@@ -135,13 +134,6 @@ case "$temporary_dir" in
     *) fail "temporary directory escaped its artifact scope: $temporary_dir" ;;
 esac
 [ -d "$temporary_dir" ] || fail "temporary directory was not created"
-
-for cache_guard in seen_artifact_assert_safe_relative_path \
-    seen_artifact_assert_no_symlink_components seen_artifact_canonical_dir; do
-
-    grep -Fq "$cache_guard" "$STAGE1_ACCEPTANCE" ||
-        fail "Stage-1 cache validation omitted $cache_guard"
-done
 
 if [ "$(uname -s)" = "Linux" ]; then
     forged_project_root="$FIXTURE_ROOT/forged-rebuild"

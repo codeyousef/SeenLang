@@ -620,7 +620,9 @@ Seen `Link<`/`link(`/`Pool<`, Rust `Rc`/`RefCell`/`Weak`/`Cell`/`.borrow()`/
 - `seen-explicit`: `tests/safety_corpus/seen_explicit/`, the same programs
   for the new rules as designed before this document (every convention word,
   `@linkable`, `link()`), written idiomatically (ranges, `+=`, void `main`).
-- `seen-inferred`: `tests/safety_corpus/seen_inferred/`, the same with E1-E8.
+- `seen-inferred`: the same with E1-E8. These sources are now the measured
+  corpus, `tests/safety_corpus/safe/<p>/main.seen`; the former
+  `seen_inferred/` copies were byte-identical and have been removed.
 - `kotlin`: `tests/safety_corpus/kotlin/`, idiomatic Kotlin, compiled with
   Kotlin 2.4.10 and checked by `kotlin/run_kotlin.sh` (10/10 print the
   expected checksum).

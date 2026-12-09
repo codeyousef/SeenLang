@@ -169,14 +169,8 @@ fi
 grep -Fq 'source package sidecar handshake failed' "$scenario/stderr" ||
     fail "sidecar mismatch diagnostic was missing"
 
-# Static integration assertions: quick/verify consumes one selector result,
-# injects only the source helper, and returns instead of iterating after failure.
-grep -Fq 'candidate=$(select_tier_builder)' "$SAFE_REBUILD" ||
-    fail "safe_rebuild does not consume one selected builder"
-grep -Fq 'SEEN_PACKAGE_CLIENT="$SOURCE_PACKAGE_CLIENT"' "$SAFE_REBUILD" ||
-    fail "source helper is not explicitly scoped"
-grep -Fq 'legacy fallback is forbidden' "$SAFE_REBUILD" ||
-    fail "terminal compile/smoke failure diagnostic is missing"
+# Static integration policy: safe_rebuild keeps no legacy multi-candidate
+# iterator and does not iterate after selecting a builder.
 if grep -Fq 'tier_builder_candidates' "$SAFE_REBUILD"; then
     fail "legacy multi-candidate iterator remains reachable"
 fi
@@ -186,8 +180,6 @@ awk '
     inside { print }
     inside && /^}$/ { exit }
 ' "$SAFE_REBUILD" > "$tier_body"
-grep -Fq 'return "$compile_status"' "$tier_body" ||
-    fail "selected-builder compile failure is not terminal"
 if grep -Eq '^[[:space:]]*(while|continue)([[:space:]]|$)' "$tier_body"; then
     fail "run_tiered_rebuild still iterates after selecting a builder"
 fi

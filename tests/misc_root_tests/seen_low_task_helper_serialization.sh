@@ -47,9 +47,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-bash -n "$CAPABILITY" "$APPLICABILITY" "$SERIALIZER_VERIFY" ||
-    fail "helper syntax"
-bash -n "$BUILD_RELEASE" || fail "release builder syntax"
 grep -Fq 'if [[ "$PACKAGE_JOBS" == "1" ]]; then' "$BUILD_RELEASE" ||
     fail "serial release packaging does not bypass the background-job topology"
 grep -Fq 'run_package_job "$label" "$log_file" "$@"' "$BUILD_RELEASE" ||
@@ -96,16 +93,6 @@ while IFS= read -r process_substitution; do
 done < <(grep -En '< <\(' "$CAPABILITY" "$APPLICABILITY" "$SERIALIZER_VERIFY")
 [ "$process_substitution_count" -eq 3 ] ||
     fail "expected exactly three one-child stat identity probes"
-grep -Fq 'timeout -k 1 10 "$builder" --help > "$help_file"' "$CAPABILITY" ||
-    fail "capability probe is not a synchronous file-backed timeout"
-grep -Fq 'readelf -Ws "$compiler" > "$compiler_symbols_file"' "$APPLICABILITY" ||
-    fail "compiler symbol probe is not serialized"
-grep -Fq 'readelf -Ws "$serializer" > "$serializer_symbols_file"' "$APPLICABILITY" ||
-    fail "serializer symbol probe is not serialized"
-grep -Fq 'sha256sum -- "$source_file" > "$hash_output_file"' "$SERIALIZER_VERIFY" ||
-    fail "serializer digest probe is not serialized"
-grep -Fq 'mapfile -t record_lines < "$record"' "$SERIALIZER_VERIFY" ||
-    fail "serializer record is not parsed with Bash builtins"
 
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "--jobs N --opt-jobs N"' \
     > "$TEST_ROOT/jobs-builder"

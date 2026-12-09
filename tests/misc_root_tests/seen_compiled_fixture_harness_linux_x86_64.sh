@@ -54,7 +54,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
     source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
     fail() { printf 'FAIL: compiled fixture metadata: %s\n' "$*" >&2; exit 1; }
 
-    compile_fixture fast probe "$ROOT_DIR/tests/fixtures/test-002a/fixture_metadata_probe.seen"
+    compile_fixture fast probe "$ROOT_DIR/tests/fixtures/compiled-fixture-policy/exit_status.seen"
 
     copy_probe() {
         local name=$1 suffix
@@ -65,8 +65,8 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
     }
 
     copy_probe clone
-    run_fixture fast clone
-    grep -Fxq 'PASS: fixture metadata actual executable' "$TMP_DIR/clone-fast.log"
+    run_fixture fast clone pass
+    grep -Fxq 'PASS: fixture status probe' "$TMP_DIR/clone-fast.log"
 
     for missing in log status; do
         name="missing-$missing"
@@ -94,17 +94,17 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
     [ "$status" -eq 127 ] || fail 'stale successful metadata hid a missing executable'
 
     status=0
-    compile_fixture fast rejected "$ROOT_DIR/tests/fixtures/test-002a/fixture_metadata_invalid.seen" || status=$?
+    compile_fixture fast rejected "$ROOT_DIR/tests/fixtures/compiled-fixture-policy/compile_error_rejected.seen" || status=$?
     [ "$status" -ne 0 ] || fail 'invalid source compiled successfully'
     [ ! -e "$TMP_DIR/rejected-fast" ] || fail 'failed compilation produced an executable'
-    grep -Fq 'missingFixtureMetadataValue' "$TMP_DIR/rejected-fast.compile.log"
+    grep -Fq 'unknown_fixture_status_symbol' "$TMP_DIR/rejected-fast.compile.log"
     compiled_status=$status
     status=0
     run_fixture fast rejected >"$TMP_DIR/rejected.rejection.log" 2>&1 || status=$?
     [ "$status" -eq "$compiled_status" ] || fail 'failed compile status was not preserved'
     [ ! -e "$TMP_DIR/rejected-fast.run.status" ] || fail 'rejected compilation reached execution'
 
-    run_fixture fast clone
-    grep -Fxq 'PASS: fixture metadata actual executable' "$TMP_DIR/clone-fast.log"
+    run_fixture fast clone pass
+    grep -Fxq 'PASS: fixture status probe' "$TMP_DIR/clone-fast.log"
     echo 'PASS: real compiled fixture clones preserve evidence and reject missing, malformed and stale metadata'
 )

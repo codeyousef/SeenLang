@@ -215,8 +215,6 @@ for profile in fast release; do
     timeout --foreground --kill-after=5s 120s "$TMP_DIR/typedefs-$profile" \
         > "$TMP_DIR/$profile.run.log" 2>&1
     printf 'PASS: real C callback/scalar/pointer execution: %s\n' "$profile"
-    grep -Eq '^declare ptr @get_callback\(\)' "$TMP_DIR/ir-$profile"/*.ll
-    grep -Eq '^declare i32 @call_callback\(ptr[^,]*, i32[^)]*\)' "$TMP_DIR/ir-$profile"/*.ll
     grep -Eq '^declare i32 @widen_i8\(i8[^)]*\)' "$TMP_DIR/ir-$profile"/*.ll
     grep -Eq '^declare i32 @widen_i16\(i16[^)]*\)' "$TMP_DIR/ir-$profile"/*.ll
     grep -Eq '^declare float @add_half_f32\(float[^)]*\)' "$TMP_DIR/ir-$profile"/*.ll

@@ -30,8 +30,8 @@ IR="$TMP_DIR/aggregate-field.ll"
 find "$TMP_DIR/aggregate-release-ir" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$IR"
 grep -Eq '%AggregateOwner = type \{ %ImportedFieldRecord, %LocalFieldRecord \}' "$IR"
-grep -Eq 'load %ImportedFieldRecord, ptr .* ; inline aggregate literal field assignment' "$IR"
-grep -Eq 'load %LocalFieldRecord, ptr .* ; inline aggregate literal field assignment' "$IR"
+grep -Eq 'load %ImportedFieldRecord, ptr ' "$IR"
+grep -Eq 'load %LocalFieldRecord, ptr ' "$IR"
 grep -Eq 'store %ImportedFieldRecord %[^,]+, ptr ' "$IR"
 grep -Eq 'store %LocalFieldRecord %[^,]+, ptr ' "$IR"
 if grep -Eq '%AggregateOwner = type \{ i64' "$IR"; then

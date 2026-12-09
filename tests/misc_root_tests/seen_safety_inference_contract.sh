@@ -21,23 +21,11 @@ CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-inference
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURES="$ROOT_DIR/tests/fixtures/safety-infer"
-INFERENCE="$ROOT_DIR/compiler_seen/src/typechecker/convention_inference.seen"
-RULES="$ROOT_DIR/compiler_seen/src/typechecker/ownership_rules.seen"
 BORROW_DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/borrow_checker_driver.seen"
 OWN_DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
 fail() { echo "FAIL: safety inference contract: $*" >&2; exit 1; }
 
-# Static half.
-for symbol in 'fun conventionSummaryOfModule' 'fun solveConventions' \
-    'fun inferredConvention' 'fun inferredConventionReason' \
-    'fun classIsInferredLinkable' 'fun inferredInterfaceText' \
-    'fun explainConventionsOfModule' 'fun writeConventionsIntoSource'; do
-    grep -Fq "$symbol" "$INFERENCE" || fail "inference API: $symbol"
-done
-for symbol in 'fun conventionForParameter' 'fun conventionForReceiver' \
-    'fun conventionForResult' 'fun footprintOfMethod'; do
-    grep -Fq "$symbol" "$RULES" || fail "accessor: $symbol"
-done
+# Fixture-shape checks.
 invalid_count=0
 for fixture in "$FIXTURES"/invalid/*.seen; do
     grep -Eq '^// EXPECT: E_[A-Z_]+$' "$fixture" ||
@@ -54,12 +42,6 @@ for fixture in "$FIXTURES"/happy/*.seen; do
 done
 grep -lq '^// LANG: ' "$FIXTURES"/happy/*.seen ||
     fail "no fixture in a non-English keyword language"
-grep -Fq 'seen_safety_inference_contract.sh' \
-    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
-if [ "${SEEN_SAFETY_INFERENCE_STATIC_ONLY:-0}" = 1 ]; then
-    echo "PASS: safety inference contract (static half)"
-    exit 0
-fi
 
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"

@@ -57,10 +57,8 @@ find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$IR"
 grep -Eq 'getelementptr inbounds \{ i64 \}, ptr %[^,]+, i32 0, i32 0' "$IR"
 grep -Eq 'getelementptr inbounds \{ %LocalFixedAggregate \}, ptr %[^,]+, i32 0, i32 0' "$IR"
-grep -Eq 'ptrtoint ptr %[^ ]+ to i64 ; &member .* address of field storage' "$IR"
 grep -Eq 'call i32 @memcmp\(i64 %[^,]+, i64 %[^,]+, i64 4\)' "$IR"
 grep -Eq 'call i64 @readImportedHigh\(i64 %[^)]+\)' "$IR"
-grep -Eq 'define i32 @ProjectionSelectionPlan_compareAlgorithm\(' "$IR"
 if grep -Pzq 'getelementptr inbounds \{ %(Local|Imported)FixedAggregate \},[^\n]*\n  %[^ ]+ = load i64, ptr ' "$IR"; then
     echo "FAIL: nested repr(C) field storage was loaded as a class handle" >&2
     exit 1

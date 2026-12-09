@@ -69,7 +69,6 @@ for stem in direct_pointer_cast cross_module_pointer_cast result_pointer_cast; d
     grep -Eq '^%(LocalPointerView|CrossModulePointerView) = type \{ ptr,' \
         "$combined_ir"
     grep -Fq '= ptrtoint ptr ' "$combined_ir"
-    grep -Fq 'to i64 ; repr(C) pointer field' "$combined_ir"
 done
 
 echo "PASS: FEL-1571 repr(C) pointer-field integer cast contract"

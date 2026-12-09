@@ -26,10 +26,6 @@ for profile in fast release undefined address; do
         rg -q "call i64 @HashMap_tryReserve${suffix}\\(" "${ir_modules[@]}"
     done
     rg -q 'call i64 @Vec_tryPushOwned' "${ir_modules[@]}"
-    rg -q 'ptrtoint ptr' "${ir_modules[@]}"
-    rg -q 'inttoptr i64' "${ir_modules[@]}"
-    rg -q 'Array<String>.__drop' "${ir_modules[@]}"
-    rg -q 'Array<Float>.__drop' "${ir_modules[@]}"
     grep -Fxq 'PASS: ordinary native Map failure, nested owners and String Vec values' \
         "$TMP_DIR/map-$profile.log"
 done

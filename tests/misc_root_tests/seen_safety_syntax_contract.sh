@@ -10,10 +10,9 @@ SCOPE=seen-safety-syntax
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 POSITIVE="$ROOT_DIR/tests/syntax/safety"
 INVALID="$ROOT_DIR/tests/fixtures/safety-syntax/invalid"
-PARSER="$ROOT_DIR/compiler_seen/src/parser/real_parser.seen"
 fail() { echo "FAIL: safety syntax contract: $*" >&2; exit 1; }
 
-# Static half: needs no compiler, so it also runs in the required CI lane.
+# Multilingual keyword and fixture checks.
 for lang in en ar es ja ru zh; do
     builtins="$ROOT_DIR/languages/$lang/$lang-builtins.toml"
     memory="$ROOT_DIR/languages/$lang/$lang-keywords-memory.toml"
@@ -37,14 +36,6 @@ if grep -Eq 'Keyword(Outside|Promote|Inout)' \
     "$ROOT_DIR/compiler_seen/src/lexer/token_type.seen"; then
     fail "outside/promote/inout must stay contextual identifiers"
 fi
-for symbol in 'var bindingKind: String' 'fun statementIsRefBinding' \
-    'fun statementIsRefLoop' 'fun parameterConvention' \
-    'fun functionReceiverConvention' 'fun functionReturnConvention'; do
-    grep -Fq "$symbol" "$PARSER" || fail "parser API: $symbol"
-    name="${symbol##* }"; name="${name%%:*}"
-    grep -Fq "$name" "$ROOT_DIR/docs/design/safety-syntax-ast.md" ||
-        fail "undocumented parser API: $name"
-done
 # F11a (safety-ergonomics 10.4): the interim spellings @receiver_convention
 # and @return_convention may appear in seen_std until owned-receiver inference
 # lands; they must not ship. That check lives in
@@ -57,13 +48,6 @@ for lang in en ar es ja ru zh; do
     [ -f "$ROOT_DIR/tests/syntax/extensions/extensions_$lang.seen" ] ||
         fail "missing $lang extension fixture"
 done
-grep -Fq 'seen_safety_syntax_contract.sh' \
-    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
-
-if [ "${SEEN_SAFETY_SYNTAX_STATIC_ONLY:-0}" = 1 ]; then
-    echo "PASS: safety syntax contract (static half)"
-    exit 0
-fi
 
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"

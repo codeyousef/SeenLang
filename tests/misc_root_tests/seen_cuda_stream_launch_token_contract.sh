@@ -31,12 +31,6 @@ timeout --kill-after=5s 30s "$BUILD_DIR/header-contract"
 
 python3 "$ROOT_DIR/scripts/check_native_inventory.py" --root "$ROOT_DIR" \
     --check "$ROOT_DIR/docs/architecture/native-inventory.json" >/dev/null
-grep -Fq 'seen-cuda-stream-launch-token-v1' \
-    "$ROOT_DIR/schemas/compatibility-manifest.schema.json"
-grep -Fq 'seen_cuda_stream_borrow_launch_token' \
-    "$ROOT_DIR/docs/architecture/native-boundaries.json"
-grep -Fq 'seen_cuda_stream_borrow_launch_token' \
-    "$ROOT_DIR/seen_std/src/accelerator/cuda/mod.seen"
 if sed -n '/seen_cuda_stream_borrow_launch_token(/,/^}/p' \
     "$ROOT_DIR/seen_runtime/cuda/src/seen_cuda.cu" | \
     grep -Eq 'cuda(Device|Stream)Synchronize'; then

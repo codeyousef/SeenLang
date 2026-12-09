@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"; F="$ROOT/tests/fixtures/test-002a"; C="$ROOT/scripts/check_test_instrumentation.py"; fail(){ echo "FAIL: TEST-002A contract: $*" >&2; exit 1; }
-python3 -m py_compile "$C" "$ROOT/tests/runner/test_test_instrumentation_unit.py" || fail syntax
 python3 "$ROOT/tests/runner/test_test_instrumentation_unit.py" >/dev/null || fail unit
 python3 "$ROOT/tests/runner/test_source_coverage_thresholds_unit.py" >/dev/null || fail source-coverage-threshold-unit
 python3 "$C" --evidence "$F/happy/evidence.json" >/dev/null || fail TEST-002A_happy

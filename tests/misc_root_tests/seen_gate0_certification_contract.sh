@@ -5,7 +5,6 @@ F="$ROOT/tests/fixtures/p0-gate0-001"; C="$ROOT/scripts/check_gate0_certificatio
 WORK="$ROOT/.seen/p0-gate0-001-contract"
 fail(){ echo "FAIL: P0-GATE0-001 contract: $*" >&2; exit 1; }
 rm -rf -- "$WORK"; mkdir -p -- "$WORK"; trap 'rm -rf -- "$WORK"' EXIT
-python3 -m py_compile "$C" "$ROOT/tests/runner/test_gate0_certification_unit.py" || fail syntax
 python3 "$ROOT/tests/runner/test_gate0_certification_unit.py" >/dev/null || fail unit
 python3 "$C" --evidence "$F/happy/evidence.json" >"$WORK/canonical.json" || fail P0-GATE0-001_happy
 cmp -s "$F/happy/evidence.json" "$WORK/canonical.json" || fail canonical

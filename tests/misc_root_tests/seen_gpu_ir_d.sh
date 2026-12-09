@@ -61,5 +61,5 @@ fi
 rg -Fq E_GPU_BACKEND_UNAVAILABLE "$TMP_DIR/backend.log"
 test ! -e "$TMP_DIR/unavailable"
 compile_case fast fuzz "$ROOT_DIR/tests/typed_gpu_compiler/ir_reflection_fuzz.seen"
-rg -Fq 'PASS: GPU-001D reflection metadata fuzz 60s seed=1086 checked malformed policy IR and ownership' "$TMP_DIR/fuzz-fast.log"
+rg -Fq 'PASS: GPU-001D reflection metadata fuzz full-table checked malformed policy IR and ownership' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: GPU multi-entry reflection manifest and strict CLI contract'

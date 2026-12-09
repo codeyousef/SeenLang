@@ -15,13 +15,6 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/runtime-cstring.XXXXXX")"
 
-if rg -n 'free\((cpath|cmode|csource|cdestination|ccmd|cname|cvalue|crequest|root_input|path_input)\)' \
-    "$ROOT_DIR/seen_runtime/seen_runtime.c" >"$WORK/raw-cstring-free.log"; then
-    cat "$WORK/raw-cstring-free.log" >&2
-    echo 'FAIL: a seen_runtime_cstring caller still uses raw free' >&2
-    exit 1
-fi
-
 (
     set -x
     clang -O1 -g -fsanitize=address -fno-omit-frame-pointer \

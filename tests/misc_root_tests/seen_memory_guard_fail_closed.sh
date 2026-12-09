@@ -89,19 +89,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-bash -n "$GUARD" || fail "memory_guard.sh syntax"
-bash -n "$CAPABILITY" || fail "builder capability helper syntax"
-bash -n "$APPLICABILITY" || fail "builder applicability helper syntax"
-bash -n "$SERIALIZER_VERIFY" || fail "serializer verification helper syntax"
-bash -n "$BOUNDED_TOOLCHAIN" || fail "bounded-toolchain helper syntax"
-bash -n "$SAFE_REBUILD" || fail "safe_rebuild.sh syntax"
-bash -n "$HARD_SCOPE" || fail "hard-memory-scope wrapper syntax"
-bash -n "$SERIAL_AUXILIARY" || fail "serial-auxiliary helper syntax"
-bash -n "$PACKAGE_BUILD" || fail "package-client build syntax"
-bash -n "$PREBUILD_GATES" || fail "prebuild gates syntax"
-bash -n "$RECOVERY_OPT" || fail "recovery optimizer syntax"
-bash -n "$SELFHOSTED_ABI_SMOKE" || fail "self-hosted ABI smoke syntax"
-
 # The aggregate pids budget is intentionally small. Prove that auxiliary
 # runtimes are pinned to one thread and that forged settings fail read-back.
 # shellcheck source=scripts/serial_auxiliary_env.sh

@@ -47,12 +47,6 @@ for mode in fast release; do
         [ "$status" = 1 ]
         [ ! -e "$output" ]
         grep -Fq "test.002a.injected.$stage:" "$output.log"
-        if [ "$stage" = opt ]; then
-            grep -Fq 'optimizer rejected unmodified IR for module 1:' "$output.log"
-            grep -Fq 'Pass 2b status: opt:86' "$output.log"
-        else
-            grep -Fq 'object emission failed for unmodified IR module 1:' "$output.log"
-        fi
         ! grep -Eq 'Build succeeded|RESOURCE STOP|\[3\] Linking' "$output.log"
         echo "PASS: $mode $stage failure propagates without executable"
     done

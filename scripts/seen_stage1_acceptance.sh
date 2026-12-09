@@ -1005,11 +1005,11 @@ for regression in \
     seen_build_modules_struct_arg.sh seen_companion_struct_literal_arg.sh \
     seen_return_class_get_helper.sh seen_string_equality_return_regression.sh \
     seen_unresolved_struct_literal_diagnostic.sh \
-    seen_checked_allocation_codegen.sh seen_comptime_fail_closed.sh \
+    seen_comptime_fail_closed.sh \
     seen_fix_ir_global_ctors.sh seen_native_runtime_flags.sh \
     seen_import_c_anonymous_records.sh seen_import_c_array_fallbacks.sh \
     seen_import_c_bitfields.sh seen_import_c_bitfields_64.sh \
-    seen_import_c_bootstrap_module.sh seen_import_c_enums.sh \
+    seen_import_c_enums.sh \
     seen_import_c_real_headers.sh seen_import_c_typedefs.sh \
     seen_import_c_unions.sh \
     seen_pkg_local_registry.sh seen_pkg_scoped_identity.sh \
@@ -1018,16 +1018,16 @@ for regression in \
     seen_pkg_prebuild_artifact_unqualified_string_helpers.sh \
     seen_pkg_prebuild_concurrent_temp_paths.sh \
     seen_package_run_preparation.sh \
-    test_pgo.sh test_incremental.sh test_sanitizers.sh \
+    test_pgo.sh test_incremental.sh \
     test_simd_flags_linux_x86_64.sh test_simd_integration_linux_x86_64.sh \
-    seen_simd_benchmark_metadata.sh seen_toolchain_driver_aliases_linux_x86_64.sh \
+    seen_toolchain_driver_aliases_linux_x86_64.sh \
     seen_gpu_runtime_wrapper_link.sh seen_vk_readback_shim.sh \
-    seen_artifact_root.sh seen_build_installers_package_client.sh \
+    seen_artifact_root.sh seen_compiler_artifact_root.sh \
+    seen_build_installers_package_client.sh \
     seen_windows_package_client_freshness.sh seen_full_release_stamp.sh; do
     COMPILER="$REAL_COMPILER" SEEN_BIN="$REAL_COMPILER" SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
         bash "$M/$regression"
 done
-SEEN_BIN="$REAL_COMPILER" bash "$REPO_ROOT/scripts/validate_determinism.sh"
 # FEL-3140: two independent builders produce byte-identical native programs,
 # and the certifier rejects every tampered artifact, signature and root.
 if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then

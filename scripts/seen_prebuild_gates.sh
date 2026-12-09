@@ -306,7 +306,6 @@ bash -n "$SCRIPT_DIR/artifact_root.sh" \
     "$REPO_ROOT/installer/linux/build-rpm.sh" \
     "$REPO_ROOT/installer/linux/build-appimage.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_artifact_root.sh" \
-    "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_fix_ir_stage2_patterns.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_bootstrap_source_view.sh" \
     "$REPO_ROOT/tests/misc_root_tests/seen_codegen_abi_preflight.sh" \
@@ -382,9 +381,6 @@ if rg -n 'binary="/tmp/|rm -rf /tmp/|rm -f /tmp/' \
     exit 1
 fi
 
-echo "Prebuild gates: human JSON and JUnit reporter contract..."
-bash "$REPO_ROOT/tests/misc_root_tests/seen_test_reporters_contract.sh"
-
 echo "Prebuild gates: fail-closed memory containment..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_capped_regression_rejections.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_focused_regression_entry_contract.sh"
@@ -398,9 +394,13 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_rc_header_sync.sh"
 echo "Prebuild gates: every diagnostic code a test expects exists in the compiler..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_diagnostic_code_catalog.sh"
 
-echo "Prebuild gates: project-local compiler artifact paths..."
-SEEN_ARTIFACT_STATIC_ONLY=1 \
-    bash "$REPO_ROOT/tests/misc_root_tests/seen_compiler_artifact_root.sh"
+echo "Prebuild gates: no hardcoded host temporary paths in the compiler driver..."
+# The compiler's artifact-root behaviour is exercised by
+# seen_compiler_artifact_root.sh in Stage-1 acceptance (regressions group).
+if rg -n '"/tmp(?:/|\\b)' "$REPO_ROOT/compiler_seen/src/main_compiler.seen"; then
+    echo "ERROR: compiler source still contains a hardcoded absolute temporary path" >&2
+    exit 1
+fi
 
 if [ "${SEEN_SKIP_CODEGEN_ABI_PREFLIGHT:-0}" != "1" ]; then
     echo "Prebuild gates: codegen ABI/import/cycle checks..."

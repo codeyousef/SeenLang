@@ -17,16 +17,16 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 }
 COMPILE_DIR="${SEEN_ARTIFACT_ROOT:?}/qwen-seen-contracts"
 mkdir -p "$COMPILE_DIR"
+# BASE-001 evidence probe for seen_qwen_g0_baseline.sh. The fixed-width array
+# storage regression runs in seen_language_regression_corpus.sh.
 compile_and_run() {
     local source=$1
     local output=$2
     bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$source" "$output" --fast --no-cache
     timeout --kill-after=5s 120s "$output"
 }
-compile_and_run "$ROOT_DIR/tests/codegen/test_fixed_width_array_storage.seen" \
-    "$COMPILE_DIR/fixed-width-array"
 compile_and_run "$ROOT_DIR/seen_std/tests/qwen_prerequisites.seen" \
     "$COMPILE_DIR/stdlib-prerequisites"
 compile_and_run "$ROOT_DIR/projects/seen_ml/qwen38/tests/prerequisites.seen" \
     "$COMPILE_DIR/project-prerequisites"
-echo "PASS: Qwen fixed-width, hash, JSON, Safetensors, lock, and artifact contracts"
+echo "PASS: Qwen hash, JSON, Safetensors, lock, and artifact contracts"

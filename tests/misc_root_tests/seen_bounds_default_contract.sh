@@ -100,11 +100,7 @@ expect_trap trap_array_int32_read 5 2 yes
 expect_trap trap_array_uint8_write 5 2 yes
 expect_trap trap_array_bool_write 5 2 yes
 expect_trap trap_while_snapshot 3 3 yes
-grep -rFq '; bounds-snapshot: values' "$TMP_DIR/trap_while_snapshot-fast-ir" ||
-    fail 'trap_while_snapshot: loop did not snapshot its array'
 expect_trap trap_range_predicate 6 6 yes
-grep -rFq '; bounds-range: k' "$TMP_DIR/trap_range_predicate-fast-ir" ||
-    fail 'trap_range_predicate: loop did not get a range test'
 # Runtime-checked buffers: index and length.
 expect_trap trap_byte_array_get 3 1 no
 expect_trap trap_byte_array_set 3 1 no

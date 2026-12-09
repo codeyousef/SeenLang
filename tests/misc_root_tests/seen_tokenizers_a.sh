@@ -46,5 +46,6 @@ for required in Seen.toml README.md LICENSE src/mod.seen src/unicode_tables.seen
         exit 1
     }
 done
-bash "$ROOT_DIR/tests/misc_root_tests/seen_tokenizers_b.sh"
+# SEEN-LIB-004B: byte BPE and special-token handling rely on UTF-8 indexing.
+bash "$ROOT_DIR/tests/misc_root_tests/seen_utf8_string_indexing.sh"
 echo "PASS: SEEN-LIB-004A strict tokenizer JSON and Unicode assets"

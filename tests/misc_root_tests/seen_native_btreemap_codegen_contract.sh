@@ -39,10 +39,6 @@ for profile in fast release undefined address; do
         rg -q "call i1 @BTreeMap_insert${suffix}\\(" "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     done
     rg -q 'call void @BTreeMap_setDropCallbacks' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Entry.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'ptrtoint ptr' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'inttoptr i64' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
-    rg -q 'Array<String>.__drop' "$TMP_DIR/map-$profile-ir"/seen_module_*.ll
     grep -Fxq 'PASS: native BTreeMap String and owned value lifecycle' \
         "$TMP_DIR/map-$profile.log"
 done

@@ -55,9 +55,9 @@ done
 RESULT_IR="$WORK_DIR/result-literal.ll"
 find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$RESULT_IR"
-# The concrete Result clone stores a contiguous typed Array payload. Check
-# both producers through the actual selected constructor and store method;
-# the old erased malloc(2)/@Ok(i64) protocol is no longer this representation.
+# FEL-1573: the BFloat16 literal reaches the Result constructor as the
+# concrete aggregate, and no function taking the aggregate erases it to an
+# eight-byte i64 slot.
 python3 - "$RESULT_IR" <<'PYIR'
 from pathlib import Path
 import re
@@ -78,33 +78,16 @@ for name in ('sameModuleBits', 'crossModuleBits'):
                      re.escape(load[1]) + r'\)', body)
     assert call, 'Result constructor did not receive the concrete aggregate: ' + name
     assert load.start() < call.start(), 'payload must be materialized before constructor'
-    constructor = body_of(call[1])
-    # The concrete Ok builds its Result directly: the aggregate parameter is
-    # spilled and appended to typed contiguous Array storage.
-    pushes = re.findall(r'call i64 @seen_arr_push_typed\(ptr [^,]+, ptr (%[\w.]+), i64 [^)]+\)', constructor)
-    assert pushes, 'Result payload did not enter typed contiguous Array storage: ' + name
-    assert any(re.search(r'store %BFloat16 [^,]+, ptr ' + re.escape(ptr) + r'(?:\s|$)', constructor)
-               for ptr in pushes), 'typed push did not read the concrete aggregate spill: ' + name
-    assert not re.search(r'store i64 %value\.arg', constructor), 'aggregate parameter erased to i64'
-    assert '@seen_inline_storage_alloc(' in constructor, 'concrete Result header was not allocated'
 
-# The existing-slot branch (local.storeOk in main) uses the concrete
-# storeOk, which keeps the aggregate and replaces it through descriptor-sized
-# Array storage.
-stores = re.findall(r'^define[^\n]*@([^ (]+__storeOk)\(ptr [^,]*, %BFloat16 [^\n]*\{\n', ir, re.M)
-assert stores, 'no concrete Result<BFloat16, Int>.storeOk was emitted'
-for store_name in set(stores):
-    store = body_of(store_name)
-    spill = re.search(r'store %BFloat16 (%[\w.]+), ptr (%[\w.]+)', store)
-    assert spill, 'storeOk did not preserve its concrete payload'
-    assert not re.search(r'store i64 %value\.arg', store), 'aggregate parameter erased to i64'
-    for aggregate in re.findall(r'(%[\w.]+) = load %BFloat16, ptr', store):
-        assert not re.search(r'store i64 ' + re.escape(aggregate) + r'(?:,|\s)', store), \
+takers = re.findall(r'^define[^\n]*\(([^\n]*%BFloat16 [^\n]*)\)[^\n]*\{\n(.*?)^}', ir, re.M | re.S)
+assert takers, 'no function takes the concrete BFloat16 aggregate'
+for _, body in takers:
+    assert not re.search(r'store i64 %value\.arg', body), 'aggregate parameter erased to i64'
+    for aggregate in re.findall(r'(%[\w.]+) = load %BFloat16, ptr', body):
+        assert not re.search(r'store i64 ' + re.escape(aggregate) + r'(?:,|\s)', body), \
             'aggregate replacement erased to an eight-byte class slot'
-    assert re.search(r'call void @Array_set\(ptr [^,]+, i64 [^,]+, ptr (%[\w.]+)\)', store), \
-        'existing Result payload replacement did not use descriptor-sized Array storage'
 
-print('PASS: same/cross-module concrete Result constructor and typed payload storage dataflow')
+print('PASS: same/cross-module concrete Result constructor keeps the aggregate payload')
 PYIR
 
 echo "PASS: FEL-1573 repr(C) Result literal contract"

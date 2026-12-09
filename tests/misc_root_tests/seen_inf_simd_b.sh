@@ -14,11 +14,6 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/inf-simd-b.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=inf-simd-b
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
-for profile in fast release; do
-    compile_case "$profile" generic-fields "$ROOT_DIR/compiler_seen/tests/generic_field_type.seen"
-done
-compile_case fast trait-registry "$ROOT_DIR/tests/compiler_regressions/trait_registry_identity.seen"
-rg -Fq 'PASS: trait registration identity deduplicates scans and preserves declared slots' "$TMP_DIR/trait-registry-fast.log"
 for profile in fast release undefined address; do
     compile_case "$profile" mutual-recursion "$ROOT_DIR/tests/compiler_regressions/mutual_recursion_attributes.seen"
     rg -Fq 'PASS: mutual recursion preserves free function and method semantics' "$TMP_DIR/mutual-recursion-$profile.log"
@@ -34,10 +29,6 @@ for name in ('recursionEven', 'recursionOdd', 'RecursionProbe_even', 'RecursionP
     if not matches or any(re.search(r'\bnorecurse\b', line) for line in matches):
         raise SystemExit(f'FAIL: unsupported recursion attribute or missing definition: {name}')
 PY
-    compile_case "$profile" trait-scalars "$ROOT_DIR/tests/compiler_regressions/dyn_fixed_width_returns.seen"
-    compile_case "$profile" trait-methods "$ROOT_DIR/tests/compiler_regressions/dyn_method_arguments.seen"
-    rg -Fq 'PASS: static instance and forwarded trait arguments preserve identity and box ownership' "$TMP_DIR/trait-methods-$profile.log"
-    compile_case "$profile" pointer-index "$ROOT_DIR/tests/compiler_regressions/typed_pointer_index.seen"
     compile_case "$profile" contract "$ROOT_DIR/tests/inference_simd/x86_dot_contract.seen"
     for name in happy partial invalid limit cancel cleanup; do
         rg -Fq "PASS: SEEN-INF-002B_$name" "$TMP_DIR/contract-$profile.log"

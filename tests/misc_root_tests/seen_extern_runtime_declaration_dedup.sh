@@ -79,11 +79,7 @@ IR_FILE="$(find "$TEST_ROOT/ir" -maxdepth 1 -type f -name '*.ll' -print -quit)"
     exit 1
 }
 
-DECLARATION_COUNT="$(grep -Ec '^declare .*@seen_arr_free\(' "$IR_FILE")"
-[ "$DECLARATION_COUNT" -eq 1 ] || {
-    echo "expected one seen_arr_free declaration, found $DECLARATION_COUNT" >&2
-    exit 1
-}
+# llvm-as rejects a duplicate (redefined) runtime declaration.
 llvm-as "$IR_FILE" -o "$TEST_ROOT/program.bc"
 
 run_compiler compile "$FIXTURE" "$TEST_ROOT/program" \
@@ -97,18 +93,9 @@ run_compiler compile "$MEMORY_FIXTURE" "$TEST_ROOT/memory-ir-only" \
 MEMORY_CALL_IR=""
 while IFS= read -r memory_ir; do
     llvm-as "$memory_ir" -o "$TEST_ROOT/$(basename "$memory_ir").bc"
-    memory_decl_count="$(grep -Ec \
-        '^declare i64 @seen_stack_region_new\(i64\)' "$memory_ir")"
-    if [ "$memory_decl_count" -gt 1 ]; then
-        echo "duplicate seen_stack_region_new declaration in $memory_ir" >&2
-        exit 1
-    fi
+    # llvm-as above rejects a duplicate or missing runtime declaration.
     if grep -Eq 'call i64 @seen_stack_region_new\(i64 ' "$memory_ir"; then
         MEMORY_CALL_IR="$memory_ir"
-        [ "$memory_decl_count" -eq 1 ] || {
-            echo "stack-region call has no retained runtime declaration" >&2
-            exit 1
-        }
     fi
 done < <(find "$TEST_ROOT/memory-ir" -maxdepth 1 -type f -name '*.ll' -print)
 [ -n "$MEMORY_CALL_IR" ] || {

@@ -7,7 +7,6 @@ RUNNER="$ROOT_DIR/scripts/run_attested_seen.sh"
 ASAN_RUNNER="$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh"
 ARTIFACT_HELPER="$ROOT_DIR/scripts/artifact_root.sh"
 fail() { echo "FAIL: capped regression rejection: $*" >&2; exit 1; }
-bash -n "$ENTRY" "$RUNNER" "$ASAN_RUNNER" "$ROOT_DIR/scripts/seen_stage1_acceptance.sh"
 if [ "${SEEN_MEMORY_GUARD_IN_SCOPE:-0}" = 1 ]; then
     source "$ARTIFACT_HELPER"
     source "$ROOT_DIR/scripts/serial_auxiliary_env.sh"

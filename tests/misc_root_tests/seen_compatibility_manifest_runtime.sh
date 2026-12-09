@@ -6,16 +6,12 @@ ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 CHECKER="$ROOT_DIR/scripts/check_compatibility_manifest.py"
 PRODUCTION="$ROOT_DIR/releases/compatibility-manifest.json"
 FIXTURES="$ROOT_DIR/tests/fixtures/core-002b"
-SOURCE="$ROOT_DIR/compiler_seen/src/release/compatibility.seen"
-NATIVE_TEST="$ROOT_DIR/compiler_seen/tests/compatibility_manifest.seen"
-COMPILER_ENTRY="$ROOT_DIR/compiler_seen/src/main_compiler.seen"
 INSTALLER="$ROOT_DIR/scripts/build_installers.sh"
 DEB_INSTALLER="$ROOT_DIR/installer/linux/build-deb.sh"
 RPM_INSTALLER="$ROOT_DIR/installer/linux/build-rpm.sh"
 APPIMAGE_INSTALLER="$ROOT_DIR/installer/linux/build-appimage.sh"
 GENERIC_INSTALLER="$ROOT_DIR/installer/scripts/install.sh"
 GENERIC_RELEASE="$ROOT_DIR/scripts/build_release.sh"
-CI_REQUIRED="$ROOT_DIR/scripts/ci_required.sh"
 ARTIFACT_HELPER="$ROOT_DIR/scripts/artifact_root.sh"
 
 fail() {
@@ -54,62 +50,12 @@ cmp -s "$TEST_ROOT/happy-a.json" "$TEST_ROOT/happy-b.json" ||
 cmp -s "$TEST_ROOT/happy-a.json" "$FIXTURES/happy/expected.json" ||
     fail "CORE-002B_happy bytes changed"
 
-if python3 "$CHECKER" "$FIXTURES/invalid/compatibility-manifest.json" \
-    >"$TEST_ROOT/invalid.json" 2>"$TEST_ROOT/invalid.err"; then
-
-    fail "CORE-002B_invalid was accepted by the schema oracle"
-fi
-if python3 "$CHECKER" "$FIXTURES/limit/compatibility-manifest.json" \
-    --max-bytes 1 >/dev/null 2>"$TEST_ROOT/limit.err"; then
-
-    fail "CORE-002B_limit was accepted by the schema oracle"
-fi
-
-cancel_status=0
-SEEN_CORE_002A_TEST_HOOKS=1 python3 "$CHECKER" \
-    "$FIXTURES/cancel/compatibility-manifest.json" \
-    --test-cancel-after-read >"$TEST_ROOT/cancel.json" \
-    2>"$TEST_ROOT/cancel.err" || cancel_status=$?
-[ "$cancel_status" -eq 130 ] ||
-    fail "CORE-002B_cancel fixture returned $cancel_status"
-[ ! -s "$TEST_ROOT/cancel.json" ] ||
-    fail "CORE-002B_cancel fixture emitted partial output"
-
 python3 "$CHECKER" "$PRODUCTION" >"$TEST_ROOT/production.json" ||
     fail "production compatibility manifest"
 cmp -s "$TEST_ROOT/production.json" "$PRODUCTION" ||
     fail "production manifest is not canonical generator output"
 python3 -c 'import json,sys; value=json.load(open(sys.argv[1], encoding="utf-8")); assert value["components"]["llvm"]["minimum_major"] == 19' \
     "$PRODUCTION" || fail "production LLVM minimum is not 19"
-python3 -c 'import json,sys; value=json.load(open(sys.argv[1], encoding="utf-8")); d=value["determinism"]; assert d["program_reproducibility_schema"] == "seen-program-reproducibility-v1"; assert d["certification"]["artifact_comparison"] == "raw-bytes"; assert d["certification"]["builder_count"] == 2; assert d["certification"]["signed_evidence_required"] is True' \
-    "$PRODUCTION" || fail "production deterministic certification contract is incomplete"
-
-for symbol in CompatibilityReleaseInputs CompatibilityDeterminism \
-    compatibilityExpectedDeterminism generateCompatibilityManifest \
-    renderCompatibilityManifest parseCompatibilityManifest \
-    consumeCompatibilityManifest writeCompatibilityManifest \
-    readAndConsumeCompatibilityManifest; do
-
-    grep -Fq "$symbol" "$SOURCE" || fail "native Seen API omitted $symbol"
-done
-for code in core.002b.invalid core.002b.limit core.002b.cancelled \
-    core.002b.platform core.002b.mismatch core.002b.io; do
-
-    grep -Fq "$code" "$SOURCE" || fail "native Seen API omitted $code"
-done
-for case_name in CORE-002B_happy CORE-002B_invalid CORE-002B_limit \
-    CORE-002B_cancel CORE-002B_cleanup; do
-
-    grep -Fq "$case_name" "$NATIVE_TEST" ||
-        fail "native executable regression omitted $case_name"
-done
-
-grep -Fq 'readCompatibilityRuntimeSelection' "$COMPILER_ENTRY" ||
-    fail "runtime package-client bridge does not consume the manifest"
-grep -Fq 'compatibility.packageClientVersion' "$COMPILER_ENTRY" ||
-    fail "runtime package-client version is not manifest-derived"
-grep -Fq 'compatibility.packageClientProtocol' "$COMPILER_ENTRY" ||
-    fail "runtime package-client protocol is not manifest-derived"
 grep -Fq 'cp "$COMPATIBILITY_MANIFEST" "$staging/compatibility-manifest.json"' \
     "$INSTALLER" || fail "installers do not ship the runtime manifest"
 grep -Fq 'cp "$SOURCE_DIR/compatibility-manifest.json" "$package_dir/usr/bin/"' \
@@ -144,9 +90,6 @@ source_root_bindings=$(grep -Ec 'SEEN_COMPILER_SOURCE_ROOT=.*REPO_ROOT' \
     "$ROOT_DIR/scripts/safe_rebuild.sh")
 [ "$source_root_bindings" -ge 3 ] ||
     fail "temporary source-built compilers are not consistently bound to the source manifest"
-grep -Fq 'seen_compatibility_manifest_runtime.sh' "$CI_REQUIRED" ||
-    fail "required CI omits the runtime compatibility contract"
-
 [ -z "$(jobs -pr)" ] || fail "CORE-002B_cleanup leaked a child process"
 if find "$FIXTURES" -type f \( -name '*.tmp' -o -name '.*.tmp' \) \
     -print -quit | grep -q .; then

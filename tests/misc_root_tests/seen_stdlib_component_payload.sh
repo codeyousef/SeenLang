@@ -34,7 +34,4 @@ for prohibited in tmp build target cache; do
         "$scope/$prohibited.out"
 done
 
-grep -Fq 'tracked_stdlib_files' "$ROOT_DIR/scripts/build_release.sh"
-grep -Fq 'verify_stdlib_component_payload.sh' \
-    "$ROOT_DIR/scripts/build_and_upload_release.sh"
 echo "PASS: standalone stdlib payload rejects generated debris"

@@ -32,5 +32,5 @@ for profile in fast release undefined address; do
     fi
 done
 SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/worker_fuzz.seen"
-rg -Fq 'PASS: IO-002D worker fuzz 60s seed=1104 cancellation progress and live allocations' "$TMP_DIR/fuzz-fast.log"
+rg -Fq 'PASS: IO-002D worker fuzz full-table seed=1104 cancellation progress and live allocations' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: bounded positional worker contracts; platform classification retained in fixture evidence'

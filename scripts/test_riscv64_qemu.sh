@@ -18,7 +18,6 @@ DEFAULT_SOURCES=(
   "$ROOT_DIR/seen_std/tests/str_basic.seen"
   "$ROOT_DIR/seen_std/tests/string_buffer_basic.seen"
   "$ROOT_DIR/seen_std/tests/hash_map_basic.seen"
-  "$ROOT_DIR/tests/memory/test_memory_basic_safety.seen"
 )
 
 usage() {

@@ -338,6 +338,7 @@ submission and transfer APIs are separate from these foundations.
 Run `bash tests/misc_root_tests/seen_gpu_runtime_c.sh` for the software
 regressions. They cover staging reuse, cancellation, saturation, stale tickets,
 exhausted counters, byte-borrow aliasing, native feature-chain faults, a
-60-second metadata fuzzer, ownership rejections and source coverage. The native
+timeline metadata fuzzer that runs each mutation once, ownership rejections and
+source coverage. The native
 fixtures explicitly use Mesa's software ICD. These Linux x86-64 results do not
 certify hardware, performance or other platforms.

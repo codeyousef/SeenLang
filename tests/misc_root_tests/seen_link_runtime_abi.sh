@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Link runtime ABI contract (work item R1): seen_link.c on its own and region
 # routing through the whole runtime, each under AddressSanitizer and
-# UndefinedBehaviorSanitizer, plus an informational micro-benchmark.
+# UndefinedBehaviorSanitizer. The informational micro-benchmarks are in
+# seen_link_bench_manual.sh, which CI does not run.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -85,16 +86,6 @@ for sanitizer in undefined address; do
     link_probe "$sanitizer"
     routing_probe "$sanitizer"
 done
-
-# 3. Micro-benchmark: reported, never gated (timings vary by host).
-clang -O3 -pthread -I "$RUNTIME_DIR" "$TEST_DIR/seen_link_bench.c" \
-    "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
-    -o "$WORK_DIR/bench" -lm -ldl >"$WORK_DIR/bench.compile.log" 2>&1
-timeout --foreground --kill-after=5s 300s "$WORK_DIR/bench"
-clang -O3 -pthread -I "$RUNTIME_DIR" "$TEST_DIR/seen_link_chase_bench.c" \
-    "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
-    -o "$WORK_DIR/chase" -lm -ldl >"$WORK_DIR/chase.compile.log" 2>&1
-timeout --foreground --kill-after=5s 300s "$WORK_DIR/chase"
 
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \

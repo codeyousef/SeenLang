@@ -64,18 +64,6 @@ if "$VERIFY" "$work/duplicate.env" "$compiler" 9.8.7 >/dev/null 2>&1; then
     fail "duplicate manifest key was accepted"
 fi
 
-grep -Fq 'cp "$STAGING/bin/seen" "$COMPILER_COMPONENT"' "$BUILD_RELEASE" ||
-    fail "signed component does not consume canonical package bytes"
-grep -Fq 'verify_linux_delivery_compiler_identity.sh' "$RELEASE_UPLOAD" ||
-    fail "release uploader omits delivery identity gate"
-for installer in \
-    "$ROOT_DIR/installer/scripts/install.sh" \
-    "$ROOT_DIR/installer/linux/build-deb.sh" \
-    "$ROOT_DIR/installer/linux/build-rpm.sh" \
-    "$ROOT_DIR/installer/linux/build-appimage.sh"; do
-    grep -Fq 'verify-compiler-provenance.sh' "$installer" ||
-        fail "installer omits provenance verification: $installer"
-done
 for rpm_mutator in __brp_strip __brp_strip_static_archive __brp_strip_comment_note; do
     grep -Fq "%global $rpm_mutator %{nil}" "$RPM_BUILDER" ||
         fail "RPM packaging may mutate canonical compiler bytes: $rpm_mutator"

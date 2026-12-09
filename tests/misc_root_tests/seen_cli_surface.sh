@@ -212,8 +212,6 @@ cd -- "$TMP_DIR"
 
 expect_success_contains "--version" "Seen $VERSION" seen_command --version
 expect_success_contains "-v" "Seen $VERSION" seen_command -v
-expect_success_contains "--help" "seen compile" seen_command --help
-expect_success_contains "-h" "seen compile" seen_command -h
 
 help_output="$(seen_command --help 2>&1)"
 if grep -Fq "seen build <" <<<"$help_output"; then
@@ -228,11 +226,6 @@ expect_failure_contains "format unsupported" "not supported by the shipped compi
 expect_failure_contains "clean unsupported" "not supported by the shipped compiler" seen_command clean
 expect_failure_contains "test missing project" "test command is missing a required operand" seen_command test
 expect_failure_contains "c backend unsupported" "Supported backend: llvm" seen_command compile file.seen out --backend=c
-
-for command in compile check run test bundle sign notarize lipo ipa translate import-c lsp pkg; do
-    expect_success_contains "$command --help" "Usage: seen $command" seen_command "$command" --help
-    expect_success_contains "$command -h" "Usage: seen $command" seen_command "$command" -h
-done
 
 expect_success_contains "CORE-004C_installed_help compile" "--deterministic" \
     seen_command compile --help

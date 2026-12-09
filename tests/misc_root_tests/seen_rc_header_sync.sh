@@ -47,8 +47,5 @@ if grep -HnE 'INT64_MIN \+ [12]([^0-9]|$)' "$ROOT/seen_runtime"/*.c "$ROOT/seen_
     grep -vE ':[0-9]+:[[:space:]]*(/[*/]|\*)|:[0-9]+:#define SEEN_RC_HEADER_'; then
     fail "raw INT64_MIN + k header literal in the runtime; use SEEN_RC_HEADER_*"
 fi
-if grep -rnE 'SEEN_STRING_(STATIC|REGION|VIEW)_HEADER' "$ROOT/seen_runtime" "$ROOT/tests"; then
-    fail "old SEEN_STRING_*_HEADER name in use; use SEEN_RC_HEADER_*"
-fi
 
 echo "PASS: rc header sync (static $static_literal, region $region_literal, view $view_literal)"

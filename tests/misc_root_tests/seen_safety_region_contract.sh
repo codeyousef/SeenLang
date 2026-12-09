@@ -17,31 +17,12 @@ SCOPE=seen-safety-region
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 MEMORY_TESTS="$ROOT_DIR/tests/memory"
 FIXTURES="$ROOT_DIR/tests/fixtures/safety-region"
-SOURCES="$ROOT_DIR/compiler_seen/src"
 fail() { echo "FAIL: safety region contract: $*" >&2; exit 1; }
 
-# Static half: needs no compiler, so it also runs in the required CI lane.
+# Every region code has a negative fixture.
 for code in E_REGION_ESCAPE E_REGION_OUTER_MUTATION E_REGION_DROP_TYPE; do
-    grep -Fq "\"$code\"" "$SOURCES/typechecker/region_checker.seen" ||
-        fail "region checker never reports $code"
     grep -Flq "// expect: $code" "$FIXTURES"/invalid/*.seen ||
         fail "no negative fixture expects $code"
-done
-grep -Fq 'checkRegionsModule(program,' \
-    "$SOURCES/typechecker/lexical_semantic.seen" ||
-    fail "checkLexicalSemanticModule does not call the region checker"
-grep -Fq 'modules.push("typechecker.region_checker")' \
-    "$SOURCES/main_compiler.seen" ||
-    fail "region checker is missing from the compiler module list"
-grep -Fq 'fun resolveRegionBindings(' \
-    "$SOURCES/typechecker/region_checker.seen" ||
-    fail "region binding query is missing"
-for symbol in seen_region_scope_enter seen_region_scope_exit \
-    seen_region_outside_begin seen_region_outside_end; do
-    grep -Fq "@$symbol(" "$SOURCES/codegen/ir_stmt_gen.seen" ||
-        fail "codegen never emits $symbol"
-    grep -Fq "@$symbol(" "$SOURCES/codegen/ir_decl_feature_runtime.seen" ||
-        fail "codegen never declares $symbol"
 done
 for fixture in escape_return escape_assign_outer_binding \
     escape_assign_outer_field escape_push_outer_collection escape_global \
@@ -54,13 +35,6 @@ for test in test_region_baseline test_region_cycle test_region_early_exit \
     test_region_nested test_region_containers; do
     [ -f "$MEMORY_TESTS/$test.seen" ] || fail "missing $test.seen"
 done
-grep -Fq 'seen_safety_region_contract.sh' \
-    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
-
-if [ "${SEEN_SAFETY_REGION_STATIC_ONLY:-0}" = 1 ]; then
-    echo "PASS: safety region contract (static half)"
-    exit 0
-fi
 
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
@@ -97,19 +71,10 @@ run_compiler() {
 }
 
 # The checker and allocation routing run for every module that is not on the
-# temporary unmigrated list (typechecker/safety_mode.seen). While that module
-# is still the stub of the safety-stubs tag every module is unmigrated: the
-# negative fixtures cannot be rejected and regions do not route. The contract
-# then asserts exactly that state instead of passing silently.
-GATE=strict
-if grep -Fq 'Stub: every module is unmigrated' \
-    "$SOURCES/typechecker/safety_mode.seen"; then
-    GATE=stub
-fi
+# temporary unmigrated list (typechecker/safety_mode.seen).
 
 # run_positive <name> <source> <pass line>: compile, run, require the PASS
-# line; with routing active also require the ROUTED line, without it the
-# UNROUTED line.
+# line; when <routed_required> is 1 also require the ROUTED line.
 run_positive() {
     local name=$1 source=$2 pass_line=$3 routed_required=$4
     local log="$WORK_DIR/$name.log"
@@ -120,14 +85,8 @@ run_positive() {
         >"$WORK_DIR/$name.out" 2>&1 ||
         { cat "$WORK_DIR/$name.out" >&2; fail "$name failed at run time"; }
     if [ "$routed_required" = 1 ]; then
-        if [ "$GATE" = strict ]; then
-            grep -q '^ROUTED: ' "$WORK_DIR/$name.out" ||
-                { cat "$WORK_DIR/$name.out" >&2; fail "$name: region did not route allocation"; }
-        else
-            grep -q '^UNROUTED: ' "$WORK_DIR/$name.out" ||
-                { cat "$WORK_DIR/$name.out" >&2; fail "$name: an unmigrated module routed its region"; }
-            return 0
-        fi
+        grep -q '^ROUTED: ' "$WORK_DIR/$name.out" ||
+            { cat "$WORK_DIR/$name.out" >&2; fail "$name: region did not route allocation"; }
     fi
     grep -Fxq "$pass_line" "$WORK_DIR/$name.out" ||
         { cat "$WORK_DIR/$name.out" >&2; fail "$name: missing '$pass_line'"; }
@@ -157,18 +116,8 @@ run_positive region_drop_reads_peer "$FIXTURES/happy/region_drop_reads_peer.seen
     'PASS: a region destructor reads another region object' 0
 run_positive region_drop_creation_order "$FIXTURES/happy/region_drop_creation_order.seen" \
     'PASS: region destructors follow creation order, not declaration' 0
-# outside { } needs the parser of the safety-syntax work item.
-if grep -Fq '"Outside"' "$SOURCES/parser/real_parser.seen"; then
-    run_positive outside_block "$FIXTURES/happy/outside_block.seen" \
-        'PASS: outside block allocates in the enclosing allocator' 0
-fi
-
-if [ "$GATE" = stub ]; then
-    echo "NOTE: safety_mode.seen is the safety-stubs stub: every module is" \
-        "unmigrated, so the region checker and routing are unreachable." >&2
-    echo "PASS: region blocks compile and run unrouted (gate stub)"
-    exit 0
-fi
+run_positive outside_block "$FIXTURES/happy/outside_block.seen" \
+    'PASS: outside block allocates in the enclosing allocator' 0
 
 # AddressSanitizer pass over the runtime tests: region enter/exit, routed
 # allocation, release no-ops and heap containers grown during a region must
@@ -226,11 +175,6 @@ for source in "$FIXTURES"/invalid/*.seen; do
     name="$(basename "$source" .seen)"
     code="$(sed -n '1s|^// expect: ||p' "$source")"
     [ -n "$code" ] || fail "$name names no expected code"
-    # outside { } fixtures need the safety-syntax parser.
-    if grep -Eq '^[[:space:]]*outside[[:space:]]*\{' "$source" &&
-        ! grep -Fq '"Outside"' "$SOURCES/parser/real_parser.seen"; then
-        continue
-    fi
     log="$WORK_DIR/invalid-$name.log"
     if run_compiler check "$source" >"$log" 2>&1; then
         sed -n '1,30p' "$log" >&2

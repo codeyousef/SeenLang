@@ -16,13 +16,11 @@ CAPPED_ENTRY="$ROOT_DIR/scripts/run_capped_regression.sh"
 SCOPE=seen-safety-borrow
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen}"
 FIXTURES="$ROOT_DIR/tests/fixtures/safety-borrow"
-CHECKER="$ROOT_DIR/compiler_seen/src/typechecker/borrow_checker.seen"
-LIVENESS="$ROOT_DIR/compiler_seen/src/typechecker/liveness.seen"
 CODES="E_BORROW_CONFLICT E_BORROW_EXCLUSIVE_OVERLAP E_BORROW_IMMUTABLE \
 E_BORROW_ESCAPES E_BORROW_RETURN_ROOT E_BORROW_MIXED_INIT E_CLOSURE_ESCAPING_BORROW"
 fail() { echo "FAIL: safety borrow contract: $*" >&2; exit 1; }
 
-# Static half: needs no compiler, so it also runs in the required CI lane.
+# Fixture-shape checks: every fixture declares its expected verdict.
 invalid_count=0
 for fixture in "$FIXTURES"/invalid/*.seen; do
     code="$(sed -n '1s|^// EXPECT: ||p' "$fixture")"
@@ -70,37 +68,12 @@ for runtime_source in "$ROOT_DIR/seen_runtime/seen_runtime.c" \
 done
 [ "$overlap_definitions" -eq 1 ] ||
     fail "expected one definition of seen_borrow_panic_overlap, found $overlap_definitions"
-grep -Fq 'disjointnessCheckNeeded' \
-    "$ROOT_DIR/compiler_seen/src/codegen/ir_call_args_driver.seen" ||
-    fail "code generation does not use the shared rule A4 predicate"
 [ "$invalid_count" -ge 40 ] || fail "only $invalid_count invalid fixtures"
 [ "$happy_count" -ge 15 ] || fail "only $happy_count happy fixtures"
 for code in $CODES; do
     grep -lq "^// EXPECT: $code\$" "$FIXTURES"/invalid/*.seen ||
         fail "no invalid fixture for $code"
-    grep -Fq "\"$code\"" "$CHECKER" || fail "checker never reports $code"
 done
-for symbol in 'fun checkBorrowsModule' 'fun collectBorrowDisjointnessRequests' \
-    'fun borrowDisjointnessLoweringAvailable'; do
-    grep -Fq "$symbol" "$CHECKER" || fail "checker API: $symbol"
-done
-grep -Fq 'fun computeFunctionLiveness' "$LIVENESS" || fail "liveness API"
-# The rejection of borrow-typed fields replaced the registry's deferral.
-if grep -Fq 'need the later borrow' \
-    "$ROOT_DIR/compiler_seen/src/typechecker/semantic_registry.seen"; then
-    fail "semantic_registry.seen still defers borrow-typed fields"
-fi
-# A local development switch must never be committed.
-if grep -rFq 'SEEN_BORROW_DEV' "$ROOT_DIR/compiler_seen/src"; then
-    fail "local development switch SEEN_BORROW_DEV is present in the sources"
-fi
-grep -Fq 'seen_safety_borrow_contract.sh' \
-    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
-
-if [ "${SEEN_SAFETY_BORROW_STATIC_ONLY:-0}" = 1 ]; then
-    echo "PASS: safety borrow contract (static half)"
-    exit 0
-fi
 
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"

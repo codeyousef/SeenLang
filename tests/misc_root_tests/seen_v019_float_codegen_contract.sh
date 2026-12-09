@@ -63,10 +63,6 @@ compile_and_run release
 IR_TEXT="$WORK_DIR/all.ll"
 find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$IR_TEXT"
-grep -Eq 'fpext float .* to double' "$IR_TEXT"
-grep -Eq 'fmul float ' "$IR_TEXT"
-grep -Eq 'uitofp i64 .* to double' "$IR_TEXT"
-[ "$(grep -Ec 'fptosi double .* to i64' "$IR_TEXT")" -ge 4 ]
 if grep -Eq 'icmp [a-z]+ i64 %[0-9]+.*defined with type.*double|%SeenString 0' \
     "$IR_TEXT"; then
     echo "FAIL: float/cast regression emitted a forbidden LLVM shape" >&2

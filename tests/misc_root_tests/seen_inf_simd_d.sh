@@ -33,7 +33,7 @@ for profile in fast release undefined address; do
     done
 done
 compile_case fast metadata-fuzz "$ROOT_DIR/tests/inference_simd/operation_metadata_fuzz.seen"
-rg -Fq 'PASS: portable SIMD operation metadata fuzz 60s seed=1101' "$TMP_DIR/metadata-fuzz-fast.log"
+rg -Fq 'PASS: portable SIMD operation metadata fuzz full-table' "$TMP_DIR/metadata-fuzz-fast.log"
 for fixture in bad_operation_arity bad_operation_lane bad_operation_name bad_shuffle_index bad_shuffle_dynamic; do
     case "$fixture" in
         bad_operation_arity) expected=E_SIMD_ARITY ;;

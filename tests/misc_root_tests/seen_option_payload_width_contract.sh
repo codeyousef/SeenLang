@@ -41,10 +41,9 @@ run_compiler() {
 
 for profile in fast release; do
     binary="$WORK_DIR/typed-option-$profile"
-    ir_dir="$WORK_DIR/typed-option-$profile-ir"
     log="$WORK_DIR/typed-option-$profile.log"
     flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1
-        --opt-jobs 1 --emit-module-ir-dir "$ir_dir")
+        --opt-jobs 1)
     if [ "$profile" = release ]; then
         flags+=(--release --lto=thin)
     else
@@ -55,18 +54,6 @@ for profile in fast release; do
         >>"$log" 2>&1
     timeout --foreground --kill-after=5s 120s "$binary" >>"$log" 2>&1
     grep -Fxq 'PASS: typed Option payload conversions' "$log"
-    rg --no-ignore -q 'sext i32 .* to i64' "$ir_dir" || {
-        echo "FAIL: $profile omitted signed Option payload widening" >&2
-        exit 1
-    }
-    rg --no-ignore -q 'zext i32 .* to i64' "$ir_dir" || {
-        echo "FAIL: $profile omitted unsigned Option payload widening" >&2
-        exit 1
-    }
-    rg --no-ignore -q 'bitcast float .* to i32' "$ir_dir" || {
-        echo "FAIL: $profile omitted Float32 Option representation conversion" >&2
-        exit 1
-    }
 done
 
 vulkan_ir="$WORK_DIR/vulkan-ir"

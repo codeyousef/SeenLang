@@ -72,9 +72,10 @@ The stress fixture performs 10,000 lifecycles with 22,500 native-call tokens,
 injected destruction failures and late completions. It checks the live
 allocation baseline after every cycle. Compile-negative fixtures reject owner
 use after transfer and admission to cross-worker queues.
-The metadata fuzzer mutates bounded ASCII, control and high-byte strings for
-60 seconds with seed 1100, comparing backend names against fixed identities and
-checking owned-result cleanup throughout the run.
+The metadata fuzzer runs one pass over its case table (seed 1100): an empty
+string, control and high-byte strings, and every fixed backend name, comparing
+backend names against fixed identities and checking owned-result cleanup after
+every case.
 
 `GpuDeviceInfo.kind` distinguishes discrete, integrated, virtual, software and
 other devices. `freeBytes` is optional: an absent value means the provider cannot
@@ -127,7 +128,7 @@ sizes and field offsets; metadata decoding and production ownership remain Seen.
 A test-only vendor interposer injects version, creation, device-count and queue-count
 faults while forwarding other calls to the reference driver. Each fault repeats
 16 times and must restore Seen allocations and provider identities. It is never
-linked into production. A separate 60-second seed-1100 parser fuzzer covers hostile counts, high-bit heap
+linked into production. A separate seed-1100 parser fuzzer runs each mutation once and covers hostile counts, high-bit heap
 sizes, malformed names, invalid native flags and unsigned UUID bytes, checking
 owned-result cleanup throughout. Source coverage requires at least 90% lines and
 90% branches for the metadata parser.

@@ -259,8 +259,8 @@ and program-build identities include both adapter source/header files.
 Run `bash tests/misc_root_tests/seen_inf_simd_c.sh` in the existing capped
 scope. It covers all vector-length boundaries, policies, all tails through 65
 elements and lane-legal alignments, scalar/native oracles, partial deadlines,
-clock failures, allocation stability, OS-state mocks and metadata fuzzing for
-60 seconds with seed 1101. Fast/release/UBSan/ASan are included. Cross-target
+clock failures, allocation stability, OS-state mocks and a metadata fuzz over
+every probe input (flags, vector-length class and byte count). Fast/release/UBSan/ASan are included. Cross-target
 IR and objects cover Linux arm64, macOS arm64, Windows x86-64 and macOS x86-64;
 each is recorded as compile-only and is never substituted for execution.
 Fixture JSON separates an executing host's verified software paths from
@@ -275,8 +275,8 @@ Scalar dot controls use `@no_vectorize` so LLVM cannot turn the reference loop
 into another SIMD candidate. The benchmark captures each candidate's variant
 before its paired scalar call, rejects mixed measured variants, and preserves
 all thirty candidate/control durations outside the timed interval. The
-test-only `seen_simd_benchmark_metadata.sh` probe checks that ordering; its mock
-provider is never hardware or performance evidence.
+test-only benchmark-metadata probe in `seen_inf_simd_c.sh` checks that ordering;
+its mock provider is never hardware or performance evidence.
 
 ### Portable memory and lane operations
 
@@ -346,7 +346,8 @@ regression environment. It checks all byte alignments, tail masks, null-address
 all-false masks, sentinel preservation, widening, saturation, a fused-rounding
 counterexample, dynamic/literal permutes, an independent packed-bit oracle,
 invalid aliases/ranges/policies, cancellation/deadlines, and stable live memory.
-It runs fast/release/UBSan/ASan plus 60-second metadata fuzzing (seed 1101).
+It runs fast/release/UBSan/ASan plus a metadata fuzz over every operation
+prefix and suffix in its table.
 The benchmark uses five warmups and thirty paired, alternating scalar controls;
 `SEEN_REQUIRE_SIMD_OPERATION_PERF=1` enables the designated-machine five-percent
 gate. Host observations and allocator peak do not constitute RSS or hardware
@@ -393,7 +394,7 @@ native symbols, retries, background work, or runtime owners in this feature.
 
 Run `bash tests/misc_root_tests/seen_inf_simd_e.sh` inside the repository's
 verified aggregate scope. The harness covers fast/release/UBSan/ASan execution,
-60 seconds of seeded AST fuzzing, stable live allocations, raw-IR proof and
+an AST fuzz that runs each mutation once, stable live allocations, raw-IR proof and
 retained-guard checks, negative bounds traps, and observed JSON decisions.
 Cross-platform execution and designated-machine performance remain separate
 verification steps; source/IR inspection alone is compile-only evidence.
@@ -449,8 +450,8 @@ all tails, 64 byte offsets, every store width, independently encoded golden
 expectations, all finite half encodings, all E4M3FN bytes, every MXFP4 exponent
 and E2M1 code, IQ3 codebook entries/sign parity, invalid geometry/aliasing,
 metadata, cancellation and deadlines. Fast/release/UBSan/ASan executions also
-check output sentinels and live allocations. A seeded 60-second metadata fuzz
-covers rejection paths. The bounded executable time limit is 900 seconds per
+check output sentinels and live allocations. A metadata fuzz covers rejection
+paths for every mode, format and vector width combination once. The bounded executable time limit is 900 seconds per
 case; compiler containment continues to use the aggregate project scope.
 
 The paired benchmark records seven formats and all three vector store widths,

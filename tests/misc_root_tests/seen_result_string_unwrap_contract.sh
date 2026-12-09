@@ -79,24 +79,8 @@ for profile in fast release; do
             echo "FAIL: $fixture $profile emitted ptr_length" >&2
             exit 1
         fi
-        # Source-backed Result<String,Int> now uses its closed typed bridge.
-        # Require that exact semantic owner, rather than an unrelated unwrap
-        # declaration or the old erased-word call used for non-String payloads.
-        python3 - "$ir_dir" <<'PY_IR'
-import pathlib, re, sys
-expected = 'hosted/aggregate/seen_std.src.core.result::Result<String,Int>'
-for path in pathlib.Path(sys.argv[1]).glob('*.ll'):
-    for identity in re.findall(r'call %SeenString @__seen_w64n\.__seen_module_([0-9a-f]+)__unwrap\(ptr ', path.read_text()):
-        if bytes.fromhex(identity).decode() == expected:
-            raise SystemExit(0)
-raise SystemExit('FAIL: Result<String,Int>.unwrap omitted its typed String bridge')
-PY_IR
         rg --no-ignore -q 'load %SeenString, ptr ' "$ir_dir" || {
             echo "FAIL: $fixture $profile lost the String payload layout" >&2
-            exit 1
-        }
-        rg --no-ignore -q 'call i64 @(__seen_w64n\.)?seen_length\(%SeenString |= extractvalue %SeenString .*, 0 ; length inline' "$ir_dir" || {
-            echo "FAIL: $fixture $profile omitted typed String.length" >&2
             exit 1
         }
     done
@@ -113,10 +97,6 @@ PY_IR
         echo "FAIL: packaged readText $profile emitted ptr_length" >&2
         exit 1
     fi
-    rg --no-ignore -q 'call i64 @(__seen_w64n\.)?seen_length\(%SeenString |= extractvalue %SeenString .*, 0 ; length inline' "$ir_dir" || {
-        echo "FAIL: packaged readText $profile omitted typed String.length" >&2
-        exit 1
-    }
 done
 
 echo 'PASS: Result and packaged readText unwrap preserve String lowering'

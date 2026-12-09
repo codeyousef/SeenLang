@@ -35,12 +35,19 @@ compile_case() {
     local source=$3
     local flags=(--fast)
     if [ "$profile" = release ]; then flags=(--release --lto=thin); fi
+    if [ "$profile" = undefined ] || [ "$profile" = address ]; then flags+=("--sanitize=$profile"); fi
     local log="$TMP_DIR/$name-$profile.log"
     bash "$ATTESTED_SEEN" "$COMPILER" compile \
         "$source" "$TMP_DIR/$name-$profile" \
         --no-cache --frozen --target-cpu=x86-64 --emit-module-ir-dir "$TMP_DIR/$name-$profile-ir" \
         "${flags[@]}" "${EXECUTOR_COMPILE_FLAGS[@]}" >"$log" 2>&1
-    timeout --foreground --kill-after=5s 120s "$TMP_DIR/$name-$profile" >>"$log" 2>&1
+    if [ "$profile" = address ]; then
+        timeout --foreground --kill-after=5s 120s bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+            --target-root "$TMP_DIR" --compile-log "$log" -- "$TMP_DIR/$name-$profile" >>"$log" 2>&1
+    else
+        UBSAN_OPTIONS=abort_on_error=1:halt_on_error=1:print_stacktrace=0 \
+            timeout --foreground --kill-after=5s 120s "$TMP_DIR/$name-$profile" >>"$log" 2>&1
+    fi
     local dispatch_status=0
     rg -n '@"?T_(run|release|onEvent)"?\(' "$TMP_DIR/$name-$profile-ir"/seen_module_*.ll >>"$log" || dispatch_status=$?
     if [ "$dispatch_status" -ne 1 ]; then
@@ -70,6 +77,28 @@ for profile in fast release; do
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
     compile_case "$profile" imported "$ROOT_DIR/tests/fixtures/async/cross_module.seen"
+done
+rg -Fq 'PASS: trait registration identity deduplicates scans and preserves declared slots' "$TMP_DIR/trait-registry-fast.log"
+
+# Compiler regressions with ownership or bounds behaviour also run under
+# UBSan and ASan. This script is their only home.
+for profile in undefined address; do
+    compile_case "$profile" fixed-width-array "$ROOT_DIR/tests/compiler_regressions/fixed_width_array_fill.seen"
+    compile_case "$profile" boolean-array "$ROOT_DIR/tests/compiler_regressions/boolean_array_literals.seen"
+    compile_case "$profile" pointer-index "$ROOT_DIR/tests/compiler_regressions/typed_pointer_index.seen"
+    compile_case "$profile" trait-scalars "$ROOT_DIR/tests/compiler_regressions/dyn_fixed_width_returns.seen"
+    compile_case "$profile" trait-methods "$ROOT_DIR/tests/compiler_regressions/dyn_method_arguments.seen"
+done
+for profile in fast release undefined address; do
+    rg -Fq 'PASS: Boolean array literals preserve values evaluation and ownership' "$TMP_DIR/boolean-array-$profile.log"
+    rg -Fq 'PASS: static instance and forwarded trait arguments preserve identity and box ownership' "$TMP_DIR/trait-methods-$profile.log"
+done
+for invalid in negative overflow; do
+    status=0
+    timeout --foreground --kill-after=5s 30s "$TMP_DIR/fixed-width-array-fast" "$invalid" > "$TMP_DIR/fixed-width-array-$invalid.log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ]; then echo "FAIL: invalid filled array length accepted: $invalid" >&2; exit 1; fi
+    case "$status" in 124|125|126|127|137|143) exit "$status" ;; esac
+    rg -Fq 'PANIC: index out of bounds:' "$TMP_DIR/fixed-width-array-$invalid.log"
 done
 
 

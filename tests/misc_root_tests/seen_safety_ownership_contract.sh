@@ -31,7 +31,7 @@ DRIVER_SOURCE="$ROOT_DIR/compiler_seen/tests/safety_ownership_driver.seen"
 MODULE=project.fixture
 fail() { echo "FAIL: safety ownership contract: $*" >&2; exit 1; }
 
-# Static half: needs no compiler, so it also runs in the required CI lane.
+# Fixture-shape checks.
 invalid_count=0
 for source in "$INVALID"/*.seen; do
     grep -Eq '^// EXPECT: E_[A-Z_]+$' "$source" ||
@@ -55,13 +55,6 @@ for source in "$UNRESOLVED"/*.seen; do
 done
 grep -lFxq '// EXPECT: E_OWNERSHIP_TYPE_UNRESOLVED' "$TYPES"/*.seen ||
     fail "no type fixture expects E_OWNERSHIP_TYPE_UNRESOLVED"
-grep -Fq 'seen_safety_ownership_contract.sh' \
-    "$ROOT_DIR/scripts/seen_stage1_acceptance.sh" || fail "Stage-1 wiring"
-
-if [ "${SEEN_SAFETY_OWNERSHIP_STATIC_ONLY:-0}" = 1 ]; then
-    echo "PASS: safety ownership contract (static half)"
-    exit 0
-fi
 
 if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"

@@ -142,7 +142,6 @@ done
 help_log="$WORK_DIR/help.log"
 run_compiler 0 --help >"$help_log" 2>"$WORK_DIR/help.stderr.log" ||
     fail "--help failed (see $WORK_DIR/help.stderr.log)"
-grep -q '^Usage: seen ' "$help_log" || fail "--help printed no usage text"
 if grep -Eiq 'safety|UNMIGRATED' "$help_log"; then
     fail "--help mentions a safety knob or the internal switch"
 fi

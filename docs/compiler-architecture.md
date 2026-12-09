@@ -443,7 +443,7 @@ The authoritative `.github/workflows/ci.yml` preserves the required check
    cross-built input, not evidence of native execution.
 4. `native-arm` (50 minutes, `ubuntu-24.04-arm`) verifies those inputs and runs
    the full native SIMD-C suite with real capability observations, four contract
-   profiles, 60-second fuzz, four cross-object targets and thirty paired samples.
+   profiles, the full-table capability fuzz, four cross-object targets and thirty paired samples.
    Native ASan additionally requires fresh pinned-runtime clean/fault/finite-limit
    controls under the unchanged finite virtual and aggregate kernel limits.
 5. `native-windows-inputs` (50 minutes) cross-builds the IOCP native and

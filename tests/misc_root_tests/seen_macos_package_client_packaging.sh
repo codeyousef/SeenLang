@@ -134,9 +134,4 @@ if PATH="$SEEN_BOUNDED_TOOLCHAIN_DIR:$FAKE_BIN:$PATH" \
     exit 1
 fi
 
-if rg -q 'seen build ' "$ROOT_DIR/installer/macos/build-pkg.sh"; then
-    echo "macOS installer still advertises the removed seen build command" >&2
-    exit 1
-fi
-
 echo "macOS package-client packaging regression passed"

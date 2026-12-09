@@ -4,7 +4,7 @@
 # User programs must stop with a message and a source location when a null
 # object handle is dereferenced (field access, method call, indexing), wrap on
 # integer overflow at the default -O3 pipeline, stop on division by zero, and
-# There is no opt-out: `--null-safety` is an accepted no-op and
+# There is no opt-out flag for null traps, and
 # `--panic-on-overflow` turns overflow into a trap. At compile time, null is
 # only a value of `T?`, a `T?` must be checked before use (smart casts, `?.`,
 # `?:`), and a local must be assigned on every path before it is read. The
@@ -150,12 +150,12 @@ refuse_out null_chain "after null chain"
 expect_trap null_chain \
     "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_chain.seen:12"
 
-# --- The old flag is an accepted no-op; the release pipeline traps too -----
-compile null_field null_field_flag --null-safety --release
-run null_field_flag
-expect_out null_field_flag "present balance: 40"
-refuse_out null_field_flag "after null field access"
-expect_trap null_field_flag \
+# --- The release pipeline traps too ---------------------------------------
+compile null_field null_field_release --release
+run null_field_release
+expect_out null_field_release "present balance: 40"
+refuse_out null_field_release "after null field access"
+expect_trap null_field_release \
     "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
 
 # --- Integer overflow wraps deterministically at -O3 ----------------------

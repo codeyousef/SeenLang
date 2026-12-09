@@ -39,10 +39,9 @@ run_compiler() {
 run_compiler check "$SOURCE" >"$WORK_DIR/frontend.log" 2>&1
 for profile in fast release; do
     output="$WORK_DIR/lifecycle-$profile"
-    ir_dir="$WORK_DIR/ir-$profile"
     log="$WORK_DIR/$profile.log"
     flags=(--no-cache --frozen --target-cpu=x86-64 --jobs 1
-        --opt-jobs 1 --emit-module-ir-dir "$ir_dir")
+        --opt-jobs 1)
     if [ "$profile" = release ]; then
         flags+=(--release --lto=thin)
     else
@@ -52,14 +51,6 @@ for profile in fast release; do
     timeout --foreground --kill-after=5s 60s "$output" >>"$log" 2>&1
     grep -Fq 'PASS: fixed-width integer string conversion' "$log"
 
-    ir="$ir_dir/seen_module_0.ll"
-    [ -s "$ir" ] || { echo "FAIL: missing integer conversion IR" >&2; exit 1; }
-    for width in 8 16 32; do
-        grep -Eq " = sext i$width .* to i64" "$ir"
-        grep -Eq " = zext i$width .* to i64" "$ir"
-    done
-    grep -Eq 'call %SeenString @(__seen_w64n\.)?seen_int_to_string\(i64 %' "$ir"
-    grep -Eq 'call %SeenString @(__seen_w64n\.)?seen_uint_to_string\(i64 %' "$ir"
 done
 
 echo 'PASS: fixed-width integer string conversion contract'

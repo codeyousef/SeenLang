@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The compiler itself places its work under SEEN_ARTIFACT_ROOT and rejects
+# roots that are not Git-ignored, traverse a symbolic link, or leave the project.
+# (seen_artifact_root.sh covers the shell wrappers; this covers the compiler.)
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 COMPILER="${COMPILER:-$ROOT_DIR/compiler_seen/target/seen-dev}"
 TEST_PARENT="$ROOT_DIR/.seen/agent-tools/tests"
@@ -22,51 +25,6 @@ safe_cleanup() {
     [ ! -L "$TEST_ROOT" ] || return 1
     rm -rf -- "$TEST_ROOT"
 }
-
-if rg -n '"/tmp(?:/|\\b)' "$ROOT_DIR/compiler_seen/src/main_compiler.seen";
-then
-    fail "compiler source still contains a hardcoded absolute temporary path"
-fi
-rg -q 'fun configureCompilerArtifactRoot' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler artifact-root resolver is missing"
-rg -q 'artifactPathIsGitIgnored' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler does not validate non-.seen overrides against Git ignore rules"
-rg -q 'artifactPathTraversesExistingSymlink' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler does not reject symlink components before creating its root"
-rg -q 'removeCompilerArtifactTree' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler recursive artifact cleanup is not root-guarded"
-rg -q 'compilerArtifactPath\("seen_ir_cache/' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler IR cache is not routed through the artifact root"
-rg -q 'compilerArtifactPath\("seen_thinlto_cache"\)' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler ThinLTO cache is not routed through the artifact root"
-for quoted_name in irCacheFile irCacheObj \
-    sanitizedRuntimeObj sanitizedTeeRuntimeObj rtTargetOut teeTargetOut \
-    targetRegionOut targetGpuOut targetHotReloadOut platformShimOut jitLib \
-    tmpX86 tmpArm tmpOut buildDir appDir; do
-    rg -q "mainCompilerShellQuote\\($quoted_name" \
-        "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-        fail "compiler artifact operand is not shell-quoted: $quoted_name"
-done
-rg -Fq 'storeCachedObjectAtomically(objFile, irCacheDest' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler IR cache destination bypasses the quoting atomic publisher"
-! rg -q 'compilerArtifactPath\("seen_pgo\.profdata"\)' \
-    "$ROOT_DIR/compiler_seen/src/main_compiler.seen" ||
-    fail "compiler still performs implicit raw-profile merging"
-rg -q 'canonical relative \.profdata path' \
-    "$ROOT_DIR/compiler_seen/src/release/release_optimization.seen" ||
-    fail "release policy does not require caller-supplied canonical profile data"
-
-if [ "${SEEN_ARTIFACT_STATIC_ONLY:-0}" = "1" ]; then
-    printf 'compiler artifact-root static checks passed\n'
-    exit 0
-fi
 
 [ -x "$COMPILER" ] || fail "fresh compiler is not executable: $COMPILER"
 mkdir -p -- "$TEST_PARENT"

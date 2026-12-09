@@ -35,11 +35,13 @@ assert events and all(not (event['phase'] == 'runtime object cache' and event['d
 PY
 done
 run_compiler check "$ROOT_DIR/tests/typed_gpu_compiler/frontend_happy.seen" --frozen >"$TMP_DIR/happy.log" 2>&1
-for specification in readonly_write:E_GPU_ACCESS writeonly_read:E_GPU_ACCESS host_call:E_GPU_UNSUPPORTED \
+for specification in readonly_write:E_GPU_ACCESS writeonly_read:E_GPU_ACCESS \
     bad_workgroup:E_GPU_WORKGROUP bad_width:E_GPU_RESOURCE class_method:E_GPU_SIGNATURE; do
     fixture=${specification%:*}; diagnostic=${specification#*:}
     expect_rejected "$fixture" "$diagnostic" check "$ROOT_DIR/tests/typed_gpu_compiler/frontend_$fixture.seen" --frozen
 done
+# A host call inside a kernel is rejected by `check` too, not only by `gpu emit`.
+expect_rejected host_call E_GPU_UNSUPPORTED check "$ROOT_DIR/tests/typed_gpu_compiler/rejection_host.seen" --frozen
 python3 - "$TMP_DIR/too-many-kernels.seen" <<'PY'
 import sys
 from pathlib import Path

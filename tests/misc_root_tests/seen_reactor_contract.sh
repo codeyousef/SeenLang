@@ -11,6 +11,8 @@ if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != 1 ]; then
     exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0"
 fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
+COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
+ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 [ "${SEEN_LOW_MEMORY:-0}" = 1 ] && [ "${SEEN_JOBS:-0}" = 1 ] &&
     [ "${SEEN_OPT_JOBS:-0}" = 1 ] || {
     echo "FAIL: reactor contract requires serial low-memory settings" >&2
@@ -65,5 +67,50 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
         -o "$WORK_DIR/reactor-abi-windows.o"
 fi
 
+# The Seen-level reactor surface (Reactor.withCapacity, wakeup, timers, owned
+# handles, poll batching, blocking pools, backend capability). Each program
+# returns nonzero on the first failed check.
+run_seen_case() {
+    local label=$1 source_file=$2
+    local output_file="$WORK_DIR/$label" log_file="$WORK_DIR/$label.log"
+    [ -f "$source_file" ] && [ ! -L "$source_file" ] || {
+        echo "FAIL: missing reactor test: $source_file" >&2
+        exit 1
+    }
+    bash "$ATTESTED_SEEN" "$COMPILER" compile "$source_file" "$output_file" \
+        --no-cache --target-cpu=x86-64 --jobs 1 --opt-jobs 1 --frozen \
+        >"$log_file" 2>&1 || {
+        echo "FAIL: $label did not compile" >&2
+        cat "$log_file" >&2
+        exit 1
+    }
+    timeout --foreground --kill-after=5s 60s "$output_file" >>"$log_file" 2>&1 || {
+        echo "FAIL: $label exited with a failed check" >&2
+        cat "$log_file" >&2
+        exit 1
+    }
+}
 
-echo "PASS: REACTOR-001A-H contract"
+run_seen_case reactor-001a "$ROOT_DIR/tests/compiler_regressions/reactor_001_contract.seen"
+rg -Fq "PASS: REACTOR-001A_happy" "$WORK_DIR/reactor-001a.log"
+for issue in b c d e f; do
+    upper="${issue^^}"
+    run_seen_case "reactor-001$issue" "$ROOT_DIR/seen_std/tests/reactor/reactor-001$issue.seen"
+    rg -Fq "PASS: REACTOR-001${upper}_happy" "$WORK_DIR/reactor-001$issue.log" || {
+        echo "FAIL: REACTOR-001$upper did not report its happy path" >&2
+        exit 1
+    }
+done
+# Kqueue and IOCP must report reactor.unsupported_platform where epoll exists.
+for issue in g h; do
+    upper="${issue^^}"
+    run_seen_case "reactor-001$issue" "$ROOT_DIR/seen_std/tests/reactor/reactor-001$issue.seen"
+    if [ "$(uname -s)" = Linux ]; then
+        rg -Fq "PASS: REACTOR-001$upper " "$WORK_DIR/reactor-001$issue.log" || {
+            echo "FAIL: REACTOR-001$upper did not check its backend on an epoll host" >&2
+            exit 1
+        }
+    fi
+done
+
+echo "PASS: REACTOR-001 C ABI probe and Seen reactor programs 001A-H"

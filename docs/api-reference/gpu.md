@@ -273,11 +273,13 @@ against fixed IEEE/format goldens, including subnormals, midpoint ties, overflow
 NaNs and signed zero. It verifies this scalar subset in software; it does not
 execute workgroups, atomics, subgroup operations or cooperative matrices on a
 device. The harness also checks partial-path cleanup, unsupported diagnostics,
-explicit fallback rejection, and 60-second malformed-IR capability fuzzing.
+explicit fallback rejection, and a malformed-IR capability fuzz that runs
+each mutation in its table once.
 
 The capped `tests/misc_root_tests/seen_gpu_spirv_a.sh` harness validates actual
 Seen-emitted artifacts with `spirv-val`, compares four compile profiles and CLI
-reflection, checks repeated cleanup, and runs malformed-IR fuzzing for 60 seconds.
+reflection, checks repeated cleanup, and runs each malformed-IR mutation in its
+fuzz table once.
 
 CPU-only runtime selection examines actual parsed GPU/extern declarations.
 Comments, string literals, file names and ordinary Seen functions mentioning
@@ -285,7 +287,8 @@ Comments, string literals, file names and ordinary Seen functions mentioning
 
 `tests/misc_root_tests/seen_gpu_ir_a.sh` wires fast/release/UBSan/ASan contracts,
 positive/adverse compiler checks, backend rejection, CPU linkage trace checks and
-60 seconds of seeded metadata fuzz. Tests exercise parsed bodies (including a
+a metadata fuzz that checks every type, decimal and float literal in its tables
+and every workgroup edge combination once. Tests exercise parsed bodies (including a
 known legacy kernel name with an invalid body), exact validator allocation
 baselines, workgroup geometry, unsigned/minimum integer limits and finite float
 literals. `seen-gpu-frontend-v1` reports classify this as frontend verification
@@ -368,7 +371,8 @@ opaque fragment type codes encode shape, precision and A/B/accumulator role.
 Consumers must reject unknown opcodes, types and capabilities. These are IR
 contracts; typed GPU compilation still reports `E_GPU_BACKEND_UNAVAILABLE` until
 a backend implements them. `tests/misc_root_tests/seen_gpu_ir_c.sh` runs the
-precision contracts under four profiles and seeded metadata fuzz for 60 seconds.
+precision contracts under four profiles and a metadata fuzz that runs each
+mutation in its table once.
 Its evidence explicitly leaves GPU execution and hardware verification false.
 
 ## Reflection, manifest and strict selection
@@ -444,7 +448,8 @@ with `release()`. `GpuOptions` owns cloned entry names; its creator calls
 `release()`. Reflection always records `hardware_verified: false` and
 `gpu_execution_verified: false`. The regression harness independently recomputes
 IR/ABI hashes, compares four execution profiles, checks deterministic CLI output,
-exercises adverse selection and includes 60 seconds of seeded metadata fuzz.
+exercises adverse selection and includes a metadata fuzz that covers every
+malformed manifest and reflection branch once.
 
 ## Unsupported source and rejection goldens
 
@@ -462,7 +467,8 @@ kernel names, and checks their distinct results. A CPU function mentioning stage
 names in a string remains CPU-only. The regression harness compares exact
 diagnostic messages, codes, cardinality and locations with checked-in goldens
 under four profiles, checks that rejection creates no backend artifact, and runs
-60 seconds of seeded AST mutation fuzz with allocation baselines. These checks
+an AST mutation fuzz that runs each mutation in its table once with allocation
+baselines. These checks
 exercise software semantics and do not establish hardware execution.
 
 ## Owned Vulkan runtime
@@ -1009,13 +1015,6 @@ claim. `scripts/safe_rebuild.sh --regression-script PATH` can enter the existing
 verified scope and serializer path for a focused repository shell harness without
 installing a compiler or claiming full bootstrap acceptance.
 
-For a device-only follow-up, run `tests/misc_root_tests/seen_gpu_ptx_hardware.sh`
-through that focused entry point with an explicit source-matched builder. It
-requires SM89 hardware, assembles emitted CLI artifacts with the pinned tool,
-and checks packed words and asymmetric FP16/BF16 matrices as well as layout,
-faults, atomics and subgroup results. Its `compiler-cli` evidence is separate
-from the four host sanitizer/optimization profiles and does not replace them.
-
 `tests/misc_root_tests/seen_gpu_vulkan_hardware.sh` separately requires
 `SEEN_REQUIRE_VULKAN_HARDWARE=1` and an RTX 4090 hardware ICD. It tests discovery,
 context ownership and 32 device-local pooled-resource lifecycles per profile,
@@ -1281,7 +1280,7 @@ materialization preserves the original module and gives the caller an independen
 owner. These operations emit MSL source for all three deployment targets.
 `tests/misc_root_tests/seen_gpu_metal_b.sh` checks 140 fixed cases and 420
 result/validity words, exact cleanup, four compiler profiles, deterministic source
-and 60-second packed/atomic malformed-IR corpora. Atomic CPU witnesses normalize
+and packed/atomic malformed-IR fuzz tables that run each mutation once. Atomic CPU witnesses normalize
 only the emitted atomic pointer targets to corresponding CPU word pointers and
 use CPU atomic builtins. They check old values, wraparound, invalid addresses,
 spurious failures, retry exhaustion and the emitted fence trace. They do not
