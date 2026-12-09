@@ -603,6 +603,9 @@ var g_resolveRealInputPathValues: Array<String> = Array<String>()
 var g_buildTracePathLoaded: Int = 0
 var g_buildTracePathCache: String = ""
 var g_compilerArtifactRoot: String = ""
+// SEEN_OBJECT_CACHE_DIR: an absolute directory shared by concurrent
+// compiles (test suites). Empty means the per-project .seen_cache.
+var g_objectCacheDir: String = ""
 var g_packageLockedCli: Int = 0
 var g_packageOfflineCli: Int = 0
 var g_packageFrozenCli: Int = 0
@@ -1232,16 +1235,54 @@ fun makeCarets(count: Int) r: String {
     return result
 }
 
-// Ensure .seen_cache/ directory exists
-fun ensureCacheDir() r: Void {
-    if not exists(".seen_cache") {
-        let result: CommandResult = runCommand("mkdir -p .seen_cache")
+// The source-level object cache directory: SEEN_OBJECT_CACHE_DIR when set,
+// otherwise the project's .seen_cache.
+fun sourceObjectCacheDir() r: String {
+    if g_objectCacheDir != "" { return g_objectCacheDir + "/source" }
+    return ".seen_cache"
+}
+
+// Validated SEEN_OBJECT_CACHE_DIR: absolute, no unsafe segment, no symlink.
+// Entries are written atomically and verified by content identity, so
+// concurrent compiles may share it.
+fun configureObjectCacheDir() r: Bool {
+    g_objectCacheDir = ""
+    let candidate = getOrDefault("SEEN_OBJECT_CACHE_DIR", "")
+    if candidate == "" { return true }
+    if not isAbsolutePath(candidate) or artifactPathHasUnsafeSegment(candidate) or
+        artifactPathTraversesExistingSymlink(candidate) {
+        println("Error: SEEN_OBJECT_CACHE_DIR must be an absolute path without '..' or symlinks: " + candidate)
+        return false
     }
+    if not ensureDirectory(candidate + "/source") or not ensureDirectory(candidate + "/ir") {
+        println("Error: could not create SEEN_OBJECT_CACHE_DIR: " + candidate)
+        return false
+    }
+    g_objectCacheDir = candidate
+    return true
+}
+
+// Ensure the source-level cache directory exists
+fun ensureCacheDir() r: Void {
+    let dir = sourceObjectCacheDir()
+    if not exists(dir) {
+        let _ = ensureDirectory(dir)
+    }
+}
+
+// IR content cache entry path (shared directory when configured).
+fun irCacheEntryPath(name: String) r: String {
+    if g_objectCacheDir != "" {
+        if name == "" { return g_objectCacheDir + "/ir" }
+        return g_objectCacheDir + "/ir/" + name
+    }
+    if name == "" { return compilerArtifactPath("seen_ir_cache") }
+    return compilerArtifactPath("seen_ir_cache/" + name)
 }
 
 // Ensure IR cache directory exists
 fun ensureIrCacheDir() r: Void {
-    let cacheDir = compilerArtifactPath("seen_ir_cache")
+    let cacheDir = irCacheEntryPath("")
     if cacheDir != "" {
         let _ = ensureDirectory(cacheDir)
     }
@@ -6500,6 +6541,12 @@ fun getLastSegment(path: String) r: String {
     return path.substring(lastSlash + 1, path.length())
 }
 
+var g_compilerRootResolved: Bool = false
+var g_compilerRootValue: String = ""
+var g_compilerLayoutRoot: String = ""
+var g_compilerLayoutInstalled: Bool = false
+var g_compilerLayoutResolved: Bool = false
+
 ///
 Compute compiler installation root from the binary's absolute path.
 Uses /proc/self/exe (Linux) to get the real path regardless of how the
@@ -6507,16 +6554,20 @@ binary was invoked (PATH lookup, symlink, relative path, etc.).
 Binary is at <root>/compiler_seen/target/seen, so root = 3 levels up.
 Falls back to args()[0] if /proc/self/exe is unavailable (e.g. macOS).
 ///
+// The root never changes during one compiler process; it is looked up for
+// every stdlib import, so resolve it once (each lookup spawned shells).
 fun getCompilerRoot() r: String {
-    let overrideRootResult: CommandResult = runCommand("printf '%s' \"$SEEN_COMPILER_SOURCE_ROOT\"")
-    if commandWasSuccessful(overrideRootResult) {
-        let overrideRoot = overrideRootResult.output.trim()
-        if overrideRoot != "" {
-            let validateOverrideResult: CommandResult = runCommand("test -d " + mainCompilerShellQuote(overrideRoot + "/compiler_seen/src"))
-            if commandWasSuccessful(validateOverrideResult) {
-                return overrideRoot
-            }
-        }
+    if not g_compilerRootResolved {
+        g_compilerRootValue = resolveCompilerRoot()
+        g_compilerRootResolved = true
+    }
+    return g_compilerRootValue
+}
+
+fun resolveCompilerRoot() r: String {
+    let overrideRoot = getOrDefault("SEEN_COMPILER_SOURCE_ROOT", "").trim()
+    if overrideRoot != "" and directoryExists(overrideRoot + "/compiler_seen/src") {
+        return overrideRoot
     }
 
     // Try /proc/$PPID/exe — $PPID is the compiler process (parent of the shell spawned by runCommand)
@@ -6576,8 +6627,14 @@ fun getCompilerRoot() r: String {
 
 fun compilerUsesInstalledLayout(root: String) r: Bool {
     if root == "" { return false }
-    return directoryExists(root + "/lib/seen/std") and
+    if g_compilerLayoutResolved and g_compilerLayoutRoot == root {
+        return g_compilerLayoutInstalled
+    }
+    g_compilerLayoutInstalled = directoryExists(root + "/lib/seen/std") and
         directoryExists(root + "/lib/seen/runtime")
+    g_compilerLayoutRoot = root
+    g_compilerLayoutResolved = true
+    return g_compilerLayoutInstalled
 }
 
 fun compilerStdlibBasePath() r: String {
@@ -15707,6 +15764,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             "|profile=" + hashString(loadFileContent(pgoPath))
     }
     var moduleCacheEnabled = useCache
+    if useCache and not configureObjectCacheDir() { return 1 }
     // Raw IR is an invocation output, not an object-cache product. A cache hit
     // (including generated test mains) must not bypass its generation/export.
     if g_stopAfterIr == 1 { moduleCacheEnabled = false }
@@ -16352,16 +16410,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             cacheSignature + "\n" + prebuiltPackageGraphSignatureForInput(resolvedInput),
             moduleDeclHashes, moduleCacheKeys)
         ensureCacheDir()
-        let cachedRegHash = loadFileContent(".seen_cache/registry.hash")
-        if cachedRegHash == registryHash {
-            cacheValid = true
-        } else {
-            // cache-v5 keys include the declaration hash, so stale objects are
-            // naturally bypassed without deleting otherwise useful warm cache
-            // entries from neighboring rebuild tiers or bootstrap overlays.
-            writeText(".seen_cache/registry.hash", registryHash)
-            cacheValid = true
-        }
+        // Per-module keys include declaration hashes and every entry is
+        // verified by content identity, so stale objects are bypassed
+        // without deleting useful warm entries. No shared state is written.
+        cacheValid = true
         buildTraceEmit("parse totals", "ok", g_parseModuleMillis,
         "calls=" + g_parseModuleCalls.toString())
     buildTraceFinish("cache hashing", cacheHashStart, "ok",
@@ -16461,7 +16513,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         if moduleCacheEnabled and cacheValid {
             let pathHash = sourceObjectCacheKey(cacheSignature,
                 moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-            let cachedObjFile = ".seen_cache/" + pathHash + ".o"
+            let cachedObjFile = sourceObjectCacheDir() + "/" + pathHash + ".o"
             let sourceCacheIdentity = sourceObjectCacheIdentity(
                 cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
             if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) {
@@ -16491,7 +16543,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash) + ":" + stableModuleCacheIdentity(path) + ":" +
                 hashString(irSource))
             ensureIrCacheDir()
-            let irCacheFile = compilerArtifactPath("seen_ir_cache/" +
+            let irCacheFile = irCacheEntryPath(
                 irCacheKey + ".o")
             let irCacheIdentity = "seen-ir-cache-record-v1\nkey=" +
                 irCacheKey + "\n" + cacheSignature
@@ -16500,7 +16552,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             }
         }
         if irCacheHit == 1 {
-            let irCacheFile = compilerArtifactPath("seen_ir_cache/" +
+            let irCacheFile = irCacheEntryPath(
                 irCacheKey + ".o")
             let irCacheObj = moduleTempPathInt(compileTempDir,
                 moduleIndex, ".o")
@@ -16520,7 +16572,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 ensureCacheDir()
                 let srcPathHash = sourceObjectCacheKey(cacheSignature,
                     moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-                let sourceCacheObject = ".seen_cache/" + srcPathHash + ".o"
+                let sourceCacheObject = sourceObjectCacheDir() + "/" + srcPathHash + ".o"
                 let _ = storeCachedObjectAtomically(irCacheObj,
                     sourceCacheObject, sourceObjectCacheIdentity(
                         cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path))
@@ -17199,7 +17251,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 let sourcePath = uncachedSrcPaths[ci]
                 let pathHash = sourceObjectCacheKey(cacheSignature,
                     moduleCacheKeyFor(modulePaths, moduleCacheKeys, sourcePath, registryHash), sourcePath)
-                let sourceCacheObject = ".seen_cache/" + pathHash + ".o"
+                let sourceCacheObject = sourceObjectCacheDir() + "/" + pathHash + ".o"
                 let _ = storeCachedObjectAtomically(objFile,
                     sourceCacheObject, sourceObjectCacheIdentity(
                         cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, sourcePath, registryHash), sourcePath))
@@ -17209,7 +17261,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             let irKey = uncachedIrKeys[ci]
             if irKey != "" {
                 ensureIrCacheDir()
-                let irCacheDest = compilerArtifactPath("seen_ir_cache/" +
+                let irCacheDest = irCacheEntryPath(
                     irKey + ".o")
                 let irCacheIdentity = "seen-ir-cache-record-v1\nkey=" +
                     irKey + "\n" + cacheSignature
