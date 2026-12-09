@@ -1532,6 +1532,13 @@ fun localUnifyCallArgument(env: LocalTypeEnv, parameter: TypeRef,
     let remaining = [1048576]
     let semanticParameter = localCallUnificationType(env, parameterCopy, 0, remaining)
     let semanticActual = localCallUnificationType(env, actualCopy, 0, remaining)
+    // Nullability is not a type argument: a T? value narrowed by a null test
+    // (`if x != null { f(x) }`) binds the same parameters as a T. The null
+    // checker, not generic binding, decides whether passing it is allowed.
+    if semanticActual.valid and semanticParameter.valid and
+        semanticActual.nullable and not semanticParameter.nullable {
+        semanticActual.nullable = false
+    }
     // Bindings already taken from a receiver or explicit type arguments keep
     // their spelling, which in a prepared concrete copy can name a physical
     // class (Vec<Option<X>> becomes Vec<physical Option<X>>). Compare them in
