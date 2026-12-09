@@ -1226,16 +1226,18 @@ class SemanticDeclarationRegistry {
         // by that name, which no import can bind.
         if name.startsWith("__seen_module_") {
             // A hosted function and a hosted class may share the encoded
-            // name: prefer the function, else keep the class row (a hosted
-            // Option<T> class must still resolve as a Source Option).
-            // Lowest Function row, else lowest row of any kind.
+            // name: prefer the function. A hosted class is visible by name
+            // only inside the module that hosts it (a hosted Option<T> class
+            // still resolves there as a Source Option); other modules reach
+            // it through the import row bound for their use, checked above.
             var hostedFunction = -1
             var hostedAny = -1
             var row = this.firstNamed(name)
             while row >= 0 {
                 if this.kinds[row] == "Function" and
                     (hostedFunction < 0 or row < hostedFunction) { hostedFunction = row }
-                if hostedAny < 0 or row < hostedAny { hostedAny = row }
+                if this.modules[row] == moduleName and
+                    (hostedAny < 0 or row < hostedAny) { hostedAny = row }
                 row = this.nextNamed(row, name)
             }
             if hostedFunction >= 0 { return hostedFunction }
