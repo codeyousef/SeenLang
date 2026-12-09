@@ -833,6 +833,34 @@ fun narrowPayloadTypeImpl(varType: String) r: String {
 // keeps ownership and its drop glue releases the String.
 fun narrowTextPayloadImpl(payload: String) r: Bool { return payload == "String" }
 
+// Data struct payloads narrowed into a slot of their own LLVM type, recorded
+// by the pre-scan (which can classify types) for the binder and value reads.
+var g_narrowDataPayloads: Array<String> = Array<String>()
+var g_narrowDataLlvmTypes: Array<String> = Array<String>()
+
+fun registerNarrowDataPayloadImpl(payload: String, llvmType: String) r: Void {
+    var i = 0
+    while i < g_narrowDataPayloads.length() {
+        if g_narrowDataPayloads[i] == payload {
+            g_narrowDataLlvmTypes[i] = llvmType
+            return
+        }
+        i = i + 1
+    }
+    g_narrowDataPayloads.push(payload)
+    g_narrowDataLlvmTypes.push(llvmType)
+}
+
+// LLVM type of a narrowed data payload's slot, "" for word and text slots.
+fun narrowDataPayloadLlvmTypeImpl(payload: String) r: String {
+    var i = 0
+    while i < g_narrowDataPayloads.length() {
+        if g_narrowDataPayloads[i] == payload { return g_narrowDataLlvmTypes[i] }
+        i = i + 1
+    }
+    return ""
+}
+
 fun narrowSlotSeenTypeImpl(payload: String) r: String {
     if narrowTextPayloadImpl(payload) { return "String" }
     return "Int"
@@ -873,13 +901,17 @@ fun narrowedSlotLlvmTypeWithGlobalStateImpl(slotReg: String) r: String {
 
 fun narrowedValueRegWithGlobalStateImpl(output: StringBuilder,
     regBox: Array<Int>, varNames: Array<String>, varRegs: Array<String>,
-    expr: ParserExpressionNode) r: String {
+    payloadType: String, expr: ParserExpressionNode) r: String {
 
     let idx = narrowedBindingIndexWithGlobalStateImpl(varNames, expr)
     if idx < 0 { return "" }
+    // A data payload's slot holds the struct value (narrowSlotTypeState).
+    var slotType = narrowDataPayloadLlvmTypeImpl(payloadType)
+    if slotType == "" {
+        slotType = narrowedSlotLlvmTypeWithGlobalStateImpl(varRegs[idx])
+    }
     let valueReg = getNextRegFn(regBox)
-    output.append("  " + valueReg + " = load " +
-        narrowedSlotLlvmTypeWithGlobalStateImpl(varRegs[idx]) + ", ptr " +
+    output.append("  " + valueReg + " = load " + slotType + ", ptr " +
         varRegs[idx] + "\n")
     return valueReg
 }
@@ -936,8 +968,8 @@ fun bindNarrowedNamesWithGlobalStateImpl(output: StringBuilder,
                     } else {
                         output.append("  " + valueReg +
                             " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                        let slotType = narrowedSlotLlvmTypeWithGlobalStateImpl(slotReg)
-                        if slotType.startsWith("%") {
+                        let slotType = narrowDataPayloadLlvmTypeImpl(payload)
+                        if slotType != "" {
                             // A data struct payload: the box holds the address
                             // of its inline storage; copy the value out.
                             let payloadPtr = getNextRegFn(regBox)
