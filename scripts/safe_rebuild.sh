@@ -3172,8 +3172,18 @@ run_tiered_rebuild() {
     if [ -n "${RELEASE_TARGET_CPU_FLAG:-}" ]; then
         compile_flags+=("$RELEASE_TARGET_CPU_FLAG")
     fi
+    # The fork serializer bounds a builder that cannot bound its own workers.
+    # A capability-proven builder given a memory-sized worker budget runs its
+    # workers concurrently inside the same hard cgroup instead.
+    local serializer_env=(LD_PRELOAD="$FORK_SERIALIZER_SO"
+        SEEN_FORK_SERIALIZER_TARGET="$builder_for_root"
+        SEEN_FORK_SERIALIZER_ROOT_PID=)
     if tier_builder_supports_jobs "$builder_for_root"; then
         compile_flags+=(--jobs "$SEEN_JOBS" --opt-jobs "$SEEN_OPT_JOBS")
+        if [ "$SEEN_JOBS" -gt 1 ] || [ "$SEEN_OPT_JOBS" -gt 1 ]; then
+            serializer_env=(-u LD_PRELOAD)
+            echo "    Builder bounds $SEEN_JOBS IR / $SEEN_OPT_JOBS optimizer workers itself; fork serializer not applied."
+        fi
     elif tier_builder_supports_no_fork "$builder_for_root"; then
         compile_flags+=(--no-fork)
     else
@@ -3182,7 +3192,7 @@ run_tiered_rebuild() {
 
     run_guarded_command_to_log_with_failure_watch "$label compile" "$TIER_TIMEOUT_SECS" "$MAIN_COMPILER_VMEM_KB" "$compile_log" \
         bash -c 'cd "$1" || exit 1; shift; exec "$@"' bash "$source_root" \
-        env \
+        env "${serializer_env[@]}" \
             SEEN_PACKAGE_CLIENT="$BUILDER_PACKAGE_CLIENT" \
             SEEN_COMPILER_SOURCE_ROOT="$source_root" \
             SEEN_LOW_MEMORY="${SEEN_LOW_MEMORY:-0}" \
@@ -3191,9 +3201,6 @@ run_tiered_rebuild() {
             SEEN_MEMORY_LIMIT_BYTES="${SEEN_MEMORY_LIMIT_BYTES:-}" \
             SEEN_JOBS="$SEEN_JOBS" \
             SEEN_OPT_JOBS="$SEEN_OPT_JOBS" \
-            LD_PRELOAD="$FORK_SERIALIZER_SO" \
-            SEEN_FORK_SERIALIZER_TARGET="$builder_for_root" \
-            SEEN_FORK_SERIALIZER_ROOT_PID= \
             "$builder_for_root" compile "$COMPILER_SOURCE" "$output_path" \
             "${compile_flags[@]}" || compile_status=$?
 
