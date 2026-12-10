@@ -905,6 +905,28 @@ fun moduleNameShadowsPreludeConstructorImpl(name: String) r: Bool {
         not canonical.contains("seen_std.src.core.result::")
 }
 
+// A hosted instance of a trusted prelude constructor (core.option Some,
+// core.result Ok/Err) still stores its argument in the new value, so callers
+// move owners into it exactly as for the source-spelled constructor.
+fun moduleCallIsHostedPreludeConstructorImpl(callee: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 or g_moduleNativeStdlibRoot == "" { return false }
+    if not callee.startsWith("__seen_module_") { return false }
+    let templates = ["seen_std.src.core.option::Some", "seen_std.src.core.result::Ok",
+        "seen_std.src.core.result::Err"]
+    var t = 0
+    while t < templates.length() {
+        let encoded = moduleFunctionNamespaceImpl("hosted/callback/" + templates[t] + "<")
+        if encoded.length() >= 2 and callee.startsWith(encoded.substring(0, encoded.length() - 1)) {
+            let index = g_moduleFunctionBindingRegistry.findCanonical(templates[t])
+            if index >= 0 and g_moduleFunctionBindingRegistry.files[index].startsWith(g_moduleNativeStdlibRoot + "/core/") {
+                return true
+            }
+        }
+        t = t + 1
+    }
+    return false
+}
+
 // Function-item replay respells a `Some(..)` call as its hosted instance
 // (hosted/callback/seen_std.src.core.option::Some<..>). That call runs the
 // trusted stdlib body and yields a fresh Source Option object, never the
