@@ -1610,6 +1610,16 @@ fun localCallResultBindingsComplete(result: TypeRef, names: Array<String>,
 fun localCallResultExpectation(formal: TypeRef, expectedIdentity: String,
     names: Array<String>, boundNames: Array<String>,
     boundValues: Array<TypeRef>) r: TypeRef {
+    // Explicit type arguments already fixing the result to the expected
+    // payload (`Some<Int>(1)` into `Option<Int>?`) construct that payload,
+    // not the nullable box around it.
+    if localCallResultBindingsComplete(formal, names, boundNames, 0) {
+        let fixed = typeRefSubstitute(formal, boundNames, boundValues)
+        if localImplicitNullableConstruction(expectedIdentity,
+            fixed.canonicalIdentity()) {
+            return parseTypeRef(localStripNullable(expectedIdentity), 0, 0, "")
+        }
+    }
     // A call producing the source Option (Some(x), None()) into an expected
     // `X?` produces the box itself: unify against Option<X>, not the
     // nullable spelling, so its type parameter binds to X.
