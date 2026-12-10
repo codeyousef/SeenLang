@@ -121,6 +121,8 @@ int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
  * end every Core view before unlock/wait and defer unlock on all exits. */
 int32_t seen_executor_core_lease_lock(int64_t wrapper, uint64_t bound,
     int64_t payload, int64_t deadline);
+int32_t seen_executor_core_lease_lock_required(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t deadline);
 int32_t seen_executor_core_lease_unlock(int64_t wrapper, uint64_t bound,
     int64_t payload);
 int64_t seen_executor_core_lease_locked_view(int64_t wrapper, uint64_t bound,

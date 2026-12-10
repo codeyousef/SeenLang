@@ -828,8 +828,25 @@ int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
     return seen_executor_core_release_bound(bound, guard, payload);
 }
 
+static int32_t seen_executor_core_lease_lock_impl(int64_t wrapper,
+    uint64_t bound, int64_t payload, int64_t deadline);
+
+/* Lease locks whose failure the caller reports (fault site lease_lock). */
 int32_t seen_executor_core_lease_lock(int64_t wrapper, uint64_t bound,
     int64_t payload, int64_t deadline) {
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_LEASE_LOCK))
+        return SEEN_SYNC_UNAVAILABLE;
+    return seen_executor_core_lease_lock_impl(wrapper, bound, payload, deadline);
+}
+
+/* The untimed entry the executor treats as infallible (enterState). */
+int32_t seen_executor_core_lease_lock_required(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t deadline) {
+    return seen_executor_core_lease_lock_impl(wrapper, bound, payload, deadline);
+}
+
+static int32_t seen_executor_core_lease_lock_impl(int64_t wrapper,
+    uint64_t bound, int64_t payload, int64_t deadline) {
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0)
         return SEEN_SYNC_UNAVAILABLE;
     SeenExecutorCoreLeaseSlot *lease =
@@ -1534,6 +1551,11 @@ int32_t seen_executor_core_guard_release(uint64_t *bound, int64_t guard,
     return SEEN_SYNC_UNSUPPORTED;
 }
 int32_t seen_executor_core_lease_lock(int64_t wrapper, uint64_t bound,
+    int64_t payload, int64_t deadline) {
+    (void)wrapper; (void)bound; (void)payload; (void)deadline;
+    return SEEN_SYNC_UNSUPPORTED;
+}
+int32_t seen_executor_core_lease_lock_required(int64_t wrapper, uint64_t bound,
     int64_t payload, int64_t deadline) {
     (void)wrapper; (void)bound; (void)payload; (void)deadline;
     return SEEN_SYNC_UNSUPPORTED;

@@ -30,14 +30,15 @@ enum {
 /* Test-only native fault injection. SEEN_TEST_SYNC_FAULT="site:n[,site:n]"
    makes the n-th (1-based) call at each named site fail as an unavailable
    native resource, so recovery paths can be exercised. Sites: mutex_create,
-   condition_create, mutex_lock, thread_create, thread_join. */
+   condition_create, mutex_lock, thread_create, thread_join, lease_lock. */
 enum {
     SEEN_SYNC_FAULT_MUTEX_CREATE = 0,
     SEEN_SYNC_FAULT_CONDITION_CREATE = 1,
     SEEN_SYNC_FAULT_MUTEX_LOCK = 2,
     SEEN_SYNC_FAULT_THREAD_CREATE = 3,
     SEEN_SYNC_FAULT_THREAD_JOIN = 4,
-    SEEN_SYNC_FAULT_SITES = 5
+    SEEN_SYNC_FAULT_LEASE_LOCK = 5,
+    SEEN_SYNC_FAULT_SITES = 6
 };
 int seen_sync_fault_inject(int site);
 /* The executor lease's own untimed lock, which fault injection never fails:

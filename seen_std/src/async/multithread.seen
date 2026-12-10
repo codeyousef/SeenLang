@@ -508,7 +508,16 @@ class MultithreadExecutor<T: Send + ExecutorJob> {
         // native worker count can never initiate a self-join destructor.
         this.disposed = true
         let core = take(this.core).intoSome()
-        if core.shutdown(true) != (0 as Int32) {
+        // Shutdown is idempotent and keeps every handle on failure, so a drop
+        // (which cannot report an error) retries a transient failure before
+        // treating it as fatal.
+        var attempts = 0
+        var stopped = core.shutdown(true)
+        while stopped != (0 as Int32) and attempts < 3 {
+            attempts = attempts + 1
+            stopped = core.shutdown(true)
+        }
+        if stopped != (0 as Int32) {
             abort("executor coordinator could not join its workers")
         }
         core.release()

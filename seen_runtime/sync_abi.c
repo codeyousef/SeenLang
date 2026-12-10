@@ -490,7 +490,7 @@ int32_t seen_sync_atomic_destroy(uint64_t *handle) {
 
 static const char *const seen_sync_fault_names[SEEN_SYNC_FAULT_SITES] = {
     "mutex_create", "condition_create", "mutex_lock", "thread_create",
-    "thread_join"
+    "thread_join", "lease_lock"
 };
 /* 0 unread, 1 reading, 2 no faults, 3 faults armed. */
 static atomic_int seen_sync_fault_state = 0;

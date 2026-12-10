@@ -3,11 +3,14 @@
 // Whatever fails, the executor must either finish the work or report an
 // AsyncError, and must leave no live thread, mutex or condition behind.
 import core.result.{Result}
+import core.option.{Option, Some, None}
 import core.error.{AsciiString}
 import core.operation_context.{OperationContext, OperationLimits}
 import async.structured.{AsyncError, AsyncLimits, AsyncOperationContext}
-import async.multithread.{MultithreadExecutor, ExecutorJoinHandle}
-import async.executor_core.{ExecutorLimits, ExecutorTaskContext}
+import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, spawnExecutorTask}
+import async.executor_core.{ExecutorLimits, ExecutorTaskContext, ExecutorOwnedJob}
+import async.task_diagnostics.{TaskBackend, TaskDiagnostic, TaskDiagnosticKind}
+import core.error.{RetryClass, RedactionClass}
 import env.env.{args, getOrDefault}
 
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -26,9 +29,67 @@ fun faultContext() r: AsyncOperationContext {
 
 @send
 class FaultProbe {
+    var mode: Int
     var number: Int
     var result: Int
     fun run(context: ExecutorTaskContext) r: Bool {
+        if this.mode == 2 {
+            // A failure diagnostic the joins must observe.
+            let causes = Array<String>()
+            let created = TaskDiagnostic.create(TaskDiagnosticKind.Failure, 1 as Int32,
+                TaskBackend.Native, "fault probe failure", causes, 1 as UInt64,
+                RetryClass.Never, RedactionClass.Public)
+            causes.free()
+            if created.isOkay() {
+                let recorded = context.failWith(created.intoOk())
+                if recorded.isErr() { recorded.intoErr().free() } else { recorded.releaseContainer() }
+            } else { created.intoErr().free() }
+            // A second failure keeps the first status.
+            context.fail(7 as Int32)
+            return false
+        }
+        if this.mode == 3 {
+            let fallback = context.recordFallback(TaskBackend.Scalar, "fault probe fallback")
+            if fallback.isErr() { fallback.intoErr().free() } else { fallback.releaseContainer() }
+        }
+        if this.mode >= 10 {
+            // Nested children deeper than the help depth stop helping.
+            let child = spawnExecutorTask<FaultProbe>(context,
+                ExecutorOwnedJob<FaultProbe>.own(FaultProbe{mode: this.mode - 1, number: 1, result: 0}))
+            if child.isOkay() {
+                let handle = child.intoOk()
+                let joined = handle.join(context.operation())
+                if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+                else { joined.intoErr().free() }
+                handle.free()
+            } else {
+                let failure = child.intoErr()
+                if failure.error.isSome() { failure.error.intoSome().free() }
+                failure.free()
+            }
+        }
+        if this.mode == 1 {
+            // A nested child runs through the same scheduler (and helping).
+            let child = spawnExecutorTask<FaultProbe>(context,
+                ExecutorOwnedJob<FaultProbe>.own(FaultProbe{mode: 0, number: 1, result: 0}))
+            if child.isOkay() {
+                let handle = child.intoOk()
+                let joined = handle.join(context.operation())
+                if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+                else { joined.intoErr().free() }
+                handle.free()
+            } else {
+                let failure = child.intoErr()
+                if failure.error.isSome() { failure.error.intoSome().free() }
+                failure.free()
+            }
+        }
+        // Task-side operations each take the state lock and may fail.
+        let checked = context.checkpoint()
+        if checked.isErr() { checked.intoErr().free() } else { checked.releaseContainer() }
+        let advanced = context.advanceProgress(1 as UInt64)
+        if advanced.isErr() { advanced.intoErr().free() } else { advanced.releaseContainer() }
+        if context.isCancelled() { return false }
         this.result = this.number * 2
         return true
     }
@@ -41,8 +102,23 @@ fun reportError(stage: String, error: AsyncError) r: Void {
     error.free()
 }
 
-// Runs a small workload: create, spawn two jobs, join them, shut down. Every
-// step may fail under injection; a failure must be an AsyncError.
+fun reportBool(stage: String, result: Result<Bool, AsyncError>) r: Void {
+    if result.isErr() { reportError(stage, result.intoErr()) } else { result.releaseContainer() }
+}
+
+fun spawnOrReport(pool: MultithreadExecutor<FaultProbe>, number: Int,
+    context: AsyncOperationContext) r: Option<ExecutorJoinHandle<FaultProbe>> {
+    let spawned = pool.spawn(FaultProbe{mode: 0, number: number, result: 0}, context)
+    if spawned.isOkay() { return Some<ExecutorJoinHandle<FaultProbe>>(spawned.intoOk()) }
+    let failure = spawned.intoErr()
+    if failure.error.isSome() { reportError("spawn", failure.error.intoSome()) }
+    failure.free()
+    return None<ExecutorJoinHandle<FaultProbe>>()
+}
+
+// Runs the executor's public surface: spawn, readiness, cancel, detailed and
+// plain joins, an owned spawn, close and a rejected late spawn. Every step
+// may fail under injection; each failure must be an AsyncError.
 fun workload(workers: Int) r: Void {
     let context = faultContext()
     let limits = ExecutorLimits{workers: workers, tasks: 4, queued: 4,
@@ -51,32 +127,148 @@ fun workload(workers: Int) r: Void {
     limits.free()
     if created.isErr() { reportError("create", created.intoErr()); return }
     let pool = created.intoOk()
-    let first = pool.spawn(FaultProbe{number: 3, result: 0}, context)
-    if first.isOkay() {
-        let handle = first.intoOk()
+    // An invalid (cancelled) context is rejected and returns the task.
+    let cancelled = faultContext()
+    cancelled.operation.cancellation = true
+    let refused = spawnOrReport(pool, 7, cancelled)
+    if refused.isSome() { abort("executor admitted a task with a cancelled context") } else { refused.free() }
+    let nested = pool.spawn(FaultProbe{mode: 1, number: 8, result: 0}, context)
+    if nested.isOkay() {
+        let handle = nested.intoOk()
         let joined = handle.join(context)
-        if joined.isOkay() {
-            let job = joined.intoOk()
-            if job.result != 6 { abort("executor fault returned a wrong job result") }
-            job.release(); job.free()
-        } else { reportError("join", joined.intoErr()) }
+        if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+        else { reportError("nested-join", joined.intoErr()) }
         handle.free()
     } else {
-        let failure = first.intoErr()
-        if failure.error.isSome() { reportError("spawn", failure.error.intoSome()) }
+        let failure = nested.intoErr()
+        if failure.error.isSome() { reportError("nested-spawn", failure.error.intoSome()) }
         failure.free()
     }
+    let failing = pool.spawn(FaultProbe{mode: 2, number: 9, result: 0}, context)
+    if failing.isOkay() {
+        let handle = failing.intoOk()
+        let report = handle.joinDetailed(context)
+        if report.isOkay() { report.intoOk().release() } else { reportError("failing-report", report.intoErr()) }
+        handle.free()
+    } else {
+        let failure = failing.intoErr()
+        if failure.error.isSome() { reportError("failing-spawn", failure.error.intoSome()) }
+        failure.free()
+    }
+    let failingPlain = pool.spawn(FaultProbe{mode: 2, number: 9, result: 0}, context)
+    if failingPlain.isOkay() {
+        let handle = failingPlain.intoOk()
+        let joined = handle.join(context)
+        if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+        else { reportError("failing-join", joined.intoErr()) }
+        handle.free()
+    } else {
+        let failure = failingPlain.intoErr()
+        if failure.error.isSome() { reportError("failing-plain-spawn", failure.error.intoSome()) }
+        failure.free()
+    }
+    let fallbackTask = pool.spawn(FaultProbe{mode: 3, number: 2, result: 0}, context)
+    if fallbackTask.isOkay() {
+        let handle = fallbackTask.intoOk()
+        let report = handle.joinDetailed(context)
+        if report.isOkay() { report.intoOk().release() } else { reportError("fallback-report", report.intoErr()) }
+        handle.free()
+    } else {
+        let failure = fallbackTask.intoErr()
+        if failure.error.isSome() { reportError("fallback-spawn", failure.error.intoSome()) }
+        failure.free()
+    }
+    let deep = pool.spawn(FaultProbe{mode: 16, number: 1, result: 0}, context)
+    if deep.isOkay() {
+        let handle = deep.intoOk()
+        let joined = handle.join(context)
+        if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+        else { reportError("deep-join", joined.intoErr()) }
+        handle.free()
+    } else {
+        let failure = deep.intoErr()
+        if failure.error.isSome() { reportError("deep-spawn", failure.error.intoSome()) }
+        failure.free()
+    }
+    let first = spawnOrReport(pool, 3, context)
+    let second = spawnOrReport(pool, 4, context)
+    if first.isSome() {
+        let handle = first.intoSome()
+        reportBool("ready", handle.isTerminal())
+        reportBool("closed", handle.isClosed())
+        let report = handle.joinDetailed(context)
+        if report.isOkay() {
+            let joined = report.intoOk()
+            let task = joined.takeTask()
+            if task.isOkay() {
+                let job = task.intoOk()
+                if job.result != 6 { abort("executor fault returned a wrong job result") }
+                job.release(); job.free()
+            } else { reportError("report", task.intoErr()) }
+            joined.release()
+        } else { reportError("join-detailed", report.intoErr()) }
+        handle.free()
+    } else { first.free() }
+    if second.isSome() {
+        let handle = second.intoSome()
+        reportBool("cancel", handle.cancel())
+        let joined = handle.join(context)
+        if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+        else { reportError("join", joined.intoErr()) }
+        handle.free()
+    } else { second.free() }
+    let owned = pool.spawnOwned(ExecutorOwnedJob<FaultProbe>.own(FaultProbe{mode: 0, number: 5, result: 0}), context)
+    if owned.isOkay() {
+        let handle = owned.intoOk()
+        let joined = handle.joinOwned(context)
+        if joined.isOkay() {
+            let job = joined.intoOk().take()
+            if job.result != 10 { abort("executor fault returned a wrong owned job result") }
+            job.release(); job.free()
+        } else { reportError("join-owned", joined.intoErr()) }
+        handle.free()
+    } else {
+        let failure = owned.intoErr()
+        if failure.error.isSome() { reportError("spawn-owned", failure.error.intoSome()) }
+        failure.free()
+    }
+    let closing = pool.close()
+    let closed = closing.isOkay()
+    reportBool("close", closing)
+    let late = spawnOrReport(pool, 6, context)
+    if late.isSome() {
+        // Admission after close is wrong; after a failed close it is normal work.
+        if closed { abort("executor admitted a task after close") }
+        let handle = late.intoSome()
+        let joined = handle.join(context)
+        if joined.isOkay() { let job = joined.intoOk(); job.release(); job.free() }
+        else { reportError("late-join", joined.intoErr()) }
+        handle.free()
+    } else { late.free() }
     var stopped = pool.shutdown(true)
     if stopped.isErr() {
         // A failed native join keeps every handle, so shutdown can retry.
         reportError("shutdown", stopped.intoErr())
         stopped = pool.shutdown(true)
-        if stopped.isErr() { abort("executor shutdown retry failed after a native join fault") }
+        if stopped.isErr() { abort("executor shutdown retry failed after a native fault") }
     }
     stopped.releaseContainer()
     let released = pool.release()
     if released.isErr() { reportError("release", released.intoErr()) }
-    else { released.releaseContainer() }
+    else {
+        released.releaseContainer()
+        // A released executor rejects work and keeps lifecycle calls idempotent.
+        let afterSpawn = spawnOrReport(pool, 11, context)
+        if afterSpawn.isSome() { abort("released executor admitted a task") } else { afterSpawn.free() }
+        let afterOwned = pool.spawnOwned(ExecutorOwnedJob<FaultProbe>.own(FaultProbe{mode: 0, number: 12, result: 0}), context)
+        if afterOwned.isOkay() { abort("released executor admitted an owned task") }
+        let ownedFailure = afterOwned.intoErr()
+        if ownedFailure.error.isSome() { ownedFailure.error.intoSome().free() }
+        ownedFailure.free()
+        reportBool("after-shutdown", pool.shutdown(false))
+        reportBool("after-close", pool.close())
+        reportBool("after-release", pool.release())
+    }
     pool.free()
 }
 

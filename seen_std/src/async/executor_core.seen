@@ -53,6 +53,8 @@ extern "C" fun seen_executor_core_set_condition(token: UInt64, wrapper: Int,
 // These synchronization operations mutate the lease's scoped lock state.
 extern "C" fun seen_executor_core_lease_lock(ref root: ExecutorCoreLease,
     token: UInt64, payload: Int, deadline: Int64) r: Int32
+extern "C" fun seen_executor_core_lease_lock_required(ref root: ExecutorCoreLease,
+    token: UInt64, payload: Int, deadline: Int64) r: Int32
 extern "C" fun seen_executor_core_lease_unlock(ref root: ExecutorCoreLease,
     token: UInt64, payload: Int) r: Int32
 extern "C" fun seen_executor_core_lease_locked_view(root: ExecutorCoreLease,
@@ -257,7 +259,9 @@ class ExecutorCoreLease {
     @unsafe
     fun workerLoop() r: Int { unsafe {
         while true {
-            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) { return 1 }
+            // A worker cannot report an error, and exiting would leave every
+            // waiter blocked; its lock is the required, untimed lease entry.
+            this.enterState("schedule its next task")
             var waiting = true
             var stopped = false
             var slot = -1
@@ -624,7 +628,10 @@ class ExecutorCoreLease {
     // rather than continue without synchronization.
     @unsafe
     fun enterState(operation: String) r: Void {
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+        let token = this.token
+        let address = this.payloadAddress
+        if seen_executor_core_lease_lock_required(this, token, address,
+            EXECUTOR_FOREVER) != (0 as Int32) {
             abort("executor could not " + operation)
         }
     }
@@ -1527,9 +1534,7 @@ fun executorParkOrHelpPolicyLocked(core: ExecutorCoreLease, context: AsyncOperat
     if next >= 0 {
         core.endState()
         core.execute(next, depth + 1)
-        if core.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("async synchronization helping could not reacquire executor")
-        }
+        core.enterState("reacquire its state after helping synchronization")
         return 0 as Int32
     }
     status = core.waitState(context.operation.monotonicDeadline)

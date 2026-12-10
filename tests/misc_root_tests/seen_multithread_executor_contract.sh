@@ -129,20 +129,25 @@ source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 export LLVM_PROFILE_FILE="$TMP_DIR/native-faults-base.profraw"
 SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast coverage-native-faults "$ROOT_DIR/tests/fixtures/async/executor_native_faults.seen"
 fault_profiles=("$TMP_DIR/native-faults-base.profraw")
-fault_sites=(mutex_create:1 mutex_create:2 condition_create:1 condition_create:2
-    thread_create:1 thread_create:2 thread_join:1 thread_join:2)
-for n in $(seq 1 40); do fault_sites+=("mutex_lock:$n"); done
-for fault in "${fault_sites[@]}"; do
-    profile="$TMP_DIR/native-faults-${fault/:/-}.profraw"
-    log="$TMP_DIR/native-faults-${fault/:/-}.log"
-    if ! LLVM_PROFILE_FILE="$profile" SEEN_TEST_SYNC_FAULT="$fault" \
-        timeout --foreground --kill-after=5s 60s "$TMP_DIR/coverage-native-faults-fast" 2 >"$log" 2>&1 ||
-        ! rg -Fxq "PASS: executor native fault $fault" "$log"; then
-        echo "FAIL: executor did not recover from native fault $fault" >&2
-        tail -n 20 "$log" >&2
-        exit 1
-    fi
-    fault_profiles+=("$profile")
+fault_sites=()
+for site in mutex_create condition_create thread_create thread_join; do
+    fault_sites+=("$site:1" "$site:2" "$site:3")
+done
+for n in $(seq 1 160); do fault_sites+=("mutex_lock:$n"); done
+for n in $(seq 1 250); do fault_sites+=("lease_lock:$n"); done
+for workers in 1 2; do
+    for fault in "${fault_sites[@]}"; do
+        profile="$TMP_DIR/native-faults-$workers-${fault/:/-}.profraw"
+        log="$TMP_DIR/native-faults-$workers-${fault/:/-}.log"
+        if ! LLVM_PROFILE_FILE="$profile" SEEN_TEST_SYNC_FAULT="$fault" \
+            timeout --foreground --kill-after=5s 60s "$TMP_DIR/coverage-native-faults-fast" "$workers" >"$log" 2>&1 ||
+            ! rg -Fxq "PASS: executor native fault $fault" "$log"; then
+            echo "FAIL: executor with $workers worker(s) did not recover from native fault $fault" >&2
+            tail -n 20 "$log" >&2
+            exit 1
+        fi
+        fault_profiles+=("$profile")
+    done
 done
 seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
     "${fault_profiles[@]}" -o "$TMP_DIR/native-faults.profdata"
