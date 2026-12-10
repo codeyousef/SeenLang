@@ -105,6 +105,11 @@ static int32_t seen_executor_thread_create_impl(int64_t entry, int64_t argument,
         pthread_attr_destroy(&attr);
         return SEEN_SYNC_LIMIT;
     }
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_THREAD_CREATE)) {
+        pthread_mutex_unlock(&seen_executor_registry);
+        pthread_attr_destroy(&attr);
+        return SEEN_SYNC_UNAVAILABLE;
+    }
     SeenExecutorThreadSlot *slot = &seen_executor_threads[index];
     ++slot->generation;
     slot->entry = (SeenExecutorEntry)(uintptr_t)entry;
@@ -1042,6 +1047,11 @@ int32_t seen_executor_thread_join(uint64_t *handle) {
     if (slot->joining) {
         pthread_mutex_unlock(&seen_executor_registry);
         return SEEN_SYNC_BUSY;
+    }
+    /* A failed native join keeps the handle and slot for a retry. */
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_THREAD_JOIN)) {
+        pthread_mutex_unlock(&seen_executor_registry);
+        return SEEN_SYNC_UNAVAILABLE;
     }
     slot->joining = 1;
     pthread_t thread = slot->thread;

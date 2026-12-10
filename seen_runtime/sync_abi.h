@@ -27,6 +27,20 @@ enum {
     SEEN_SYNC_SEQ_CST = 4
 };
 
+/* Test-only native fault injection. SEEN_TEST_SYNC_FAULT="site:n[,site:n]"
+   makes the n-th (1-based) call at each named site fail as an unavailable
+   native resource, so recovery paths can be exercised. Sites: mutex_create,
+   condition_create, mutex_lock, thread_create, thread_join. */
+enum {
+    SEEN_SYNC_FAULT_MUTEX_CREATE = 0,
+    SEEN_SYNC_FAULT_CONDITION_CREATE = 1,
+    SEEN_SYNC_FAULT_MUTEX_LOCK = 2,
+    SEEN_SYNC_FAULT_THREAD_CREATE = 3,
+    SEEN_SYNC_FAULT_THREAD_JOIN = 4,
+    SEEN_SYNC_FAULT_SITES = 5
+};
+int seen_sync_fault_inject(int site);
+
 int32_t seen_sync_atomic_create(int64_t initial, uint64_t *out_handle);
 int32_t seen_sync_atomic_load(uint64_t handle, int32_t order,
                               int64_t *out_value);

@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -487,7 +488,67 @@ int32_t seen_sync_atomic_destroy(uint64_t *handle) {
     return SEEN_SYNC_OK;
 }
 
+static const char *const seen_sync_fault_names[SEEN_SYNC_FAULT_SITES] = {
+    "mutex_create", "condition_create", "mutex_lock", "thread_create",
+    "thread_join"
+};
+/* 0 unread, 1 reading, 2 no faults, 3 faults armed. */
+static atomic_int seen_sync_fault_state = 0;
+static int64_t seen_sync_fault_targets[SEEN_SYNC_FAULT_SITES];
+static atomic_llong seen_sync_fault_calls[SEEN_SYNC_FAULT_SITES];
+
+static void seen_sync_fault_read(void) {
+    const char *spec = getenv("SEEN_TEST_SYNC_FAULT");
+    int armed = 0;
+    while (spec && *spec) {
+        const char *colon = strchr(spec, ':');
+        if (!colon) break;
+        size_t length = (size_t)(colon - spec);
+        char *end = NULL;
+        long long target = strtoll(colon + 1, &end, 10);
+        for (int site = 0; site < SEEN_SYNC_FAULT_SITES; ++site) {
+            if (strlen(seen_sync_fault_names[site]) == length &&
+                strncmp(seen_sync_fault_names[site], spec, length) == 0 &&
+                target > 0) {
+                seen_sync_fault_targets[site] = (int64_t)target;
+                armed = 1;
+            }
+        }
+        if (!end || *end != ',') break;
+        spec = end + 1;
+    }
+    atomic_store_explicit(&seen_sync_fault_state, armed ? 3 : 2,
+                          memory_order_release);
+}
+
+int seen_sync_fault_inject(int site) {
+    if (site < 0 || site >= SEEN_SYNC_FAULT_SITES) return 0;
+    int state = atomic_load_explicit(&seen_sync_fault_state,
+                                     memory_order_acquire);
+    if (state < 2) {
+        int expected = 0;
+        if (atomic_compare_exchange_strong_explicit(&seen_sync_fault_state,
+                &expected, 1, memory_order_acq_rel, memory_order_acquire)) {
+            seen_sync_fault_read();
+        }
+        while ((state = atomic_load_explicit(&seen_sync_fault_state,
+                    memory_order_acquire)) < 2) {
+#if defined(_WIN32)
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+    }
+    if (state != 3 || seen_sync_fault_targets[site] <= 0) return 0;
+    long long call = atomic_fetch_add_explicit(&seen_sync_fault_calls[site], 1,
+                                               memory_order_relaxed) + 1;
+    return call == seen_sync_fault_targets[site];
+}
+
 int32_t seen_sync_mutex_create(uint64_t *out_handle) {
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_MUTEX_CREATE))
+        return SEEN_SYNC_UNAVAILABLE;
     uint32_t index = 0;
     SeenSyncHandleSlot *slot = seen_sync_reserve_slot(
         SEEN_SYNC_HANDLE_MUTEX, out_handle, &index);
@@ -533,6 +594,8 @@ int32_t seen_sync_mutex_try_lock(uint64_t handle) {
 
 int32_t seen_sync_mutex_lock_until(uint64_t handle,
                                    int64_t deadline_nanoseconds) {
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_MUTEX_LOCK))
+        return SEEN_SYNC_UNAVAILABLE;
     if (deadline_nanoseconds == INT64_MAX) {
         uint32_t index = 0;
         SeenSyncMutex *value = (SeenSyncMutex *)seen_sync_acquire(handle,
@@ -623,6 +686,8 @@ int32_t seen_sync_mutex_destroy(uint64_t *handle) {
 }
 
 int32_t seen_sync_condition_create(uint64_t *out_handle) {
+    if (seen_sync_fault_inject(SEEN_SYNC_FAULT_CONDITION_CREATE))
+        return SEEN_SYNC_UNAVAILABLE;
     uint32_t index = 0;
     SeenSyncHandleSlot *slot = seen_sync_reserve_slot(
         SEEN_SYNC_HANDLE_CONDITION, out_handle, &index);
