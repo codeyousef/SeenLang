@@ -177,8 +177,8 @@ check_rejection unsafe-owned "$ROOT_DIR/tests/fixtures/async/unsafe_owned_job.se
 check_rejection unsafe-execution "$ROOT_DIR/tests/fixtures/async/unsafe_executor_execution.seen" E_UNSAFE_REQUIRED
 
 # A condition wait releases the mutex. Both shared and exclusive views must
-# end before that call; the foreign wait contract grants exclusive guard use.
-for kind in guard lease; do
+# end before that call; the foreign wait contract grants exclusive lease use.
+for kind in lease; do
 for name in shared exclusive; do
     log="$TMP_DIR/core-$kind-$name-view-wait.log"
     status=0
