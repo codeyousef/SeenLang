@@ -606,6 +606,9 @@ var g_compilerArtifactRoot: String = ""
 // SEEN_OBJECT_CACHE_DIR: an absolute directory shared by concurrent
 // compiles (test suites). Empty means the per-project .seen_cache.
 var g_objectCacheDir: String = ""
+// Runtime C objects are keyed by source, tool and flag identity and verified
+// by digest, so they use SEEN_OBJECT_CACHE_DIR even under --no-cache.
+var g_runtimeObjectCacheDir: String = ""
 var g_packageLockedCli: Int = 0
 var g_packageOfflineCli: Int = 0
 var g_packageFrozenCli: Int = 0
@@ -715,12 +718,23 @@ fun mainCompilerItemDeclaresMain(item: ItemNode) r: Bool {
     return mainCompilerIsMainFunctionName(item.function.name)
 }
 
+// One probe per tool per compiler process; cache keys ask for it repeatedly.
+var g_toolVersionNames: Array<String> = Array<String>()
+var g_toolVersionValues: Array<String> = Array<String>()
 fun buildToolVersionForCache(toolName: String) r: String {
+    var i = 0
+    while i < g_toolVersionNames.length() {
+        if g_toolVersionNames[i] == toolName { return g_toolVersionValues[i] }
+        i = i + 1
+    }
+    var version = ""
     let result: CommandResult = runCommand("sh -c 'command -v " + toolName + " >/dev/null 2>&1 && " + toolName + " --version 2>/dev/null | head -1 || true'")
     if commandWasSuccessful(result) {
-        return result.output.trim()
+        version = result.output.trim()
     }
-    return ""
+    g_toolVersionNames.push(toolName)
+    g_toolVersionValues.push(version)
+    return version
 }
 
 fun runtimeSourceContentForCache(relativePath: String) r: String {
@@ -928,14 +942,13 @@ fun runtimeObjectCachePath(name: String, signature: String) r: String {
     if name == "" or signature == "" {
         return ""
     }
-    let cacheRoot = compilerArtifactPath("runtime-objects")
-    if cacheRoot == "" or not ensureDirectory(cacheRoot) or
-        not compilerArtifactTreeIsSafe(cacheRoot) {
-
+    var cacheRoot = g_runtimeObjectCacheDir
+    if cacheRoot == "" { cacheRoot = compilerArtifactPath("runtime-objects") }
+    if cacheRoot == "" or not ensureDirectory(cacheRoot) {
         return ""
     }
     let dir = cacheRoot + "/" + signature
-    if not ensureDirectory(dir) or not compilerArtifactTreeIsSafe(dir) {
+    if not ensureDirectory(dir) or not runtimeObjectPathIsSafe(dir) {
         return ""
     }
     return dir + "/" + name + ".o"
@@ -945,7 +958,7 @@ fun compileRuntimeObjectAtomically(objectPath: String, signature: String,
     compileCommand: String) r: Bool {
 
     if objectPath == "" or signature == "" or compileCommand == "" or
-        not compilerArtifactTreeIsSafe(objectPath) {
+        not runtimeObjectPathIsSafe(objectPath) {
 
         return false
     }
@@ -956,7 +969,7 @@ fun compileRuntimeObjectAtomically(objectPath: String, signature: String,
         return false
     }
     let temporaryPath = temporaryResult.output.trim()
-    if temporaryPath == "" or not compilerArtifactTreeIsSafe(temporaryPath) {
+    if temporaryPath == "" or not runtimeObjectPathIsSafe(temporaryPath) {
         return false
     }
     let compileResult = runCommand(compileCommand + " -o " +
@@ -1260,6 +1273,34 @@ fun configureObjectCacheDir() r: Bool {
     }
     g_objectCacheDir = candidate
     return true
+}
+
+fun configureRuntimeObjectCacheDir() r: Bool {
+    g_runtimeObjectCacheDir = ""
+    let candidate = getOrDefault("SEEN_OBJECT_CACHE_DIR", "")
+    if candidate == "" { return true }
+    if not isAbsolutePath(candidate) or artifactPathHasUnsafeSegment(candidate) or
+        artifactPathTraversesExistingSymlink(candidate) {
+        println("Error: SEEN_OBJECT_CACHE_DIR must be an absolute path without '..' or symlinks: " + candidate)
+        return false
+    }
+    if not ensureDirectory(candidate + "/runtime") {
+        println("Error: could not create SEEN_OBJECT_CACHE_DIR: " + candidate)
+        return false
+    }
+    g_runtimeObjectCacheDir = candidate + "/runtime"
+    return true
+}
+
+fun runtimeObjectPathIsSafe(path: String) r: Bool {
+    if g_runtimeObjectCacheDir != "" and
+        artifactPathIsStrictlyInside(path, g_runtimeObjectCacheDir) {
+        if not exists(path) { return true }
+        let resolved = resolveRealInputPath(path)
+        return resolved != "" and artifactPathIsStrictlyInside(resolved,
+            g_runtimeObjectCacheDir)
+    }
+    return compilerArtifactTreeIsSafe(path)
 }
 
 // Ensure the source-level cache directory exists
@@ -2093,10 +2134,17 @@ fun trimPathCommandOutput(output: String) r: String {
     return ""
 }
 
+// fopen(dir + "/.") succeeds only for a directory on POSIX hosts; the shell
+// test remains the authority when the native probe says no.
+fun directoryExistsNative(path: String) r: Bool {
+    return path != "" and exists(path + "/.")
+}
+
 fun directoryExists(path: String) r: Bool {
     if path == "" {
         return false
     }
+    if directoryExistsNative(path) { return true }
     let result = runCommand("test -d " + mainCompilerShellQuote(path))
     return commandWasSuccessful(result)
 }
@@ -2105,6 +2153,7 @@ fun ensureDirectory(path: String) r: Bool {
     if path == "" {
         return false
     }
+    if directoryExistsNative(path) { return true }
     let result = runCommand("mkdir -p " + mainCompilerShellQuote(path))
     return commandWasSuccessful(result)
 }
@@ -14695,7 +14744,13 @@ fun isSupportedCrossTargetName(target: String) r: Bool {
         normalized == "android-arm64"
 }
 
+var g_hostTargetName: String = ""
 fun detectHostTargetName() r: String {
+    if g_hostTargetName == "" { g_hostTargetName = detectHostTargetNameUncached() }
+    return g_hostTargetName
+}
+
+fun detectHostTargetNameUncached() r: String {
     let unameS: CommandResult = runCommand("uname -s")
     let unameM: CommandResult = runCommand("uname -m")
     var os = "linux"
@@ -15805,6 +15860,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     }
     var moduleCacheEnabled = useCache
     if useCache and not configureObjectCacheDir() { return 1 }
+    if not configureRuntimeObjectCacheDir() { return 1 }
     // Raw IR is an invocation output, not an object-cache product. A cache hit
     // (including generated test mains) must not bypass its generation/export.
     if g_stopAfterIr == 1 { moduleCacheEnabled = false }
