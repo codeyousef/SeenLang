@@ -1371,13 +1371,30 @@ fun testLifecyclePropertyFailures() r: Void {
         sendArrayChecked.diagnostics[0].code == "E_PROPERTY_UNPROVEN",
         "mutable Array Send stays unproven before uniqueness analysis")
 
+    // Declared @send/@share generic classes are conditionally Send/Share
+    // (8993fafd3), while Copy (@trivially_copyable) on an unbounded generic
+    // field stays unproven before specialization.
+    let genericSendRegistry = SemanticDeclarationRegistry.new()
+    let genericSend = semanticClassProgram("GenericSendBox", "value", "T", "")
+    let sendParam = AnnotationNode.new("generic_parameter")
+    sendParam.arguments.push("T")
+    sendParam.arguments.push("")
+    genericSend.items[0].classNode.decorators.push(sendParam)
+    genericSend.items[0].classNode.decorators.push(AnnotationNode.new("send"))
+    let genericSendChecked = runLexicalSemanticPass(genericSend,
+        "generic_send_property", "generic-send-property.seen",
+        genericSendRegistry)
+    semanticExpect(genericSendChecked.success,
+        "declared @send generic class is conditionally Send")
+
     let genericRegistry = SemanticDeclarationRegistry.new()
     let generic = semanticClassProgram("GenericBox", "value", "T", "")
     let parameter = AnnotationNode.new("generic_parameter")
     parameter.arguments.push("T")
     parameter.arguments.push("")
     generic.items[0].classNode.decorators.push(parameter)
-    generic.items[0].classNode.decorators.push(AnnotationNode.new("send"))
+    generic.items[0].classNode.decorators.push(
+        AnnotationNode.new("trivially_copyable"))
     let genericChecked = runLexicalSemanticPass(generic, "generic_property",
         "generic-property.seen", genericRegistry)
     semanticExpect(not genericChecked.success and
