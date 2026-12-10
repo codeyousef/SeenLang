@@ -934,19 +934,61 @@ fun lowerStringAbi(ir: String, aarch64: Bool) r: String {
     return out.toString()
 }
 
+// A function value is either a function address or a capturing closure
+// record tagged with bit 0 (ir_call_low_level). LLVM may place a cold or
+// tiny function at an odd address, so every definition without an explicit
+// alignment gets `align 2`; the tag bit is then always clear for functions.
+fun alignFunctionDefinitionLineImpl(line: String) r: String {
+    if not line.startsWith("define ") { return line }
+    let sig = w64ParseHeader(line)
+    if sig.keyword != "define" { return line }
+    let rest = sig.rest
+    if not w64Trim(rest).endsWith("{") { return line }
+    if (rest + " ").contains(" align ") { return line }
+    var insertAt = rest.lastIndexOf("{")
+    let trailers = [" gc ", " prefix ", " prologue ", " personality ", " !"]
+    var t = 0
+    while t < trailers.length() {
+        let found = rest.indexOf(trailers[t], 0)
+        if found >= 0 and found < insertAt { insertAt = found }
+        t = t + 1
+    }
+    while insertAt > 0 and rest.byteAt(insertAt - 1) == 32 { insertAt = insertAt - 1 }
+    let head = line.substring(0, line.length() - rest.length())
+    return head + rest.substring(0, insertAt) + " align 2" +
+        rest.substring(insertAt, rest.length())
+}
+
+fun alignFunctionDefinitionsImpl(ir: String) r: String {
+    let out = StringBuilder.new()
+    var pos = 0
+    while pos < ir.length() {
+        var lineEnd = ir.indexOf("\n", pos)
+        var hasNewline = true
+        if lineEnd < 0 {
+            lineEnd = ir.length()
+            hasNewline = false
+        }
+        out.append(alignFunctionDefinitionLineImpl(ir.substring(pos, lineEnd)))
+        if hasNewline { out.append("\n") }
+        pos = lineEnd + 1
+    }
+    return out.toString()
+}
+
 // Write one module's IR, applying the target C ABI where LLVM does not.
 fun writeTargetModuleIrImpl(output: StringBuilder, path: String) r: Bool {
     let triple = getCodegenTargetTripleImpl()
     let text = quoteNonAsciiLlvmIdentifiersImpl(qualifyDuplicateModuleGlobalsImpl(
         moduleRuntimeNamedClassPrefixesImpl(output.toString())))
     if triple.contains("windows") or triple.contains("mingw") {
-        return writeText(path, lowerWin64AggregateAbi(text))
+        return writeText(path, alignFunctionDefinitionsImpl(lowerWin64AggregateAbi(text)))
     }
     if triple.startsWith("x86_64") {
-        return writeText(path, lowerSysVStringAbi(text))
+        return writeText(path, alignFunctionDefinitionsImpl(lowerSysVStringAbi(text)))
     }
     if triple.startsWith("aarch64") or triple.startsWith("arm64") {
-        return writeText(path, lowerAArch64StringAbi(text))
+        return writeText(path, alignFunctionDefinitionsImpl(lowerAArch64StringAbi(text)))
     }
     return writeText(path, text)
 }
