@@ -709,13 +709,28 @@ fi
 # version). Every group child re-enters this script in its own private
 # artifact namespace inside the SAME aggregate cgroup; no cgroup is created
 # and no limit is raised here. See scripts/parallel_acceptance_scheduler.sh.
-acceptance_parallel_groups() {
+acceptance_parallel_groups_all() {
     # Longest groups first so the slowest shard starts immediately.
     printf '%s\n' core-3
     if [ "$TIER" = "verify" ]; then
         printf '%s\n' regressions
     fi
     printf '%s\n' core-2 core-1 async io-simd gpu-runtime gpu-emitter
+}
+
+# SEEN_ACCEPTANCE_GROUPS (space-separated) runs only those parallel groups,
+# so a long acceptance can be split across separately bounded invocations.
+acceptance_parallel_groups() {
+    local group
+    if [ -z "${SEEN_ACCEPTANCE_GROUPS:-}" ]; then
+        acceptance_parallel_groups_all
+        return
+    fi
+    while IFS= read -r group; do
+        case " $SEEN_ACCEPTANCE_GROUPS " in
+            *" $group "*) printf '%s\n' "$group" ;;
+        esac
+    done < <(acceptance_parallel_groups_all)
 }
 
 acceptance_parallel_dispatch() {
