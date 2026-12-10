@@ -99,6 +99,15 @@ fun linkReceiverTypeState(expr: ParserExpressionNode,
 // so that its receiver is the checked dereference of `l`; every later
 // inference and lowering of the node then sees an ordinary class receiver.
 // A link's own methods keep the link as their receiver.
+// On a nullable Link (`Link<T>?`) the Option members belong to the nullable
+// layer, never to the dereferenced target class.
+fun linkNullableLayerMember(expr: ParserExpressionNode, receiverType: String) r: Bool {
+    if expr.kind != "MethodCall" or not receiverType.endsWith("?") { return false }
+    let name = expr.callee
+    return name == "intoSome" or name == "unwrap" or name == "expect" or
+        name == "unwrapOr" or name == "isSome" or name == "isNone"
+}
+
 fun normalizeLinkReceiverState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: Void {
@@ -115,7 +124,8 @@ fun normalizeLinkReceiverState(expr: ParserExpressionNode,
         let receiverType = inferExpressionTypeState(expr.operands[0], varNames,
             varTypes, stringConstants)
         if isLinkTypeName(receiverType) and
-            not linkWrapperMethodCall(expr, receiverType) {
+            not linkWrapperMethodCall(expr, receiverType) and
+            not linkNullableLayerMember(expr, receiverType) {
             // Move the receiver into its dereference node in place.
             let receiver = expr.operands.remove(0)
             expr.operands.insert(0, makeLinkDerefNode(receiver,
@@ -129,7 +139,8 @@ fun normalizeLinkReceiverState(expr: ParserExpressionNode,
     let receiverNode = makeLinkVariableNode(expr.literalValue)
     let namedType = inferVariableExprTypeLocalState(receiverNode, varNames,
         varTypes)
-    if isLinkTypeName(namedType) and not linkWrapperMethodCall(expr, namedType) {
+    if isLinkTypeName(namedType) and not linkWrapperMethodCall(expr, namedType) and
+        not linkNullableLayerMember(expr, namedType) {
         expr.literalValue = ""
         expr.operands.push(makeLinkDerefNode(receiverNode,
             linkTargetTypeName(namedType)))
