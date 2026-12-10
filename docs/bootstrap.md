@@ -81,9 +81,12 @@ host kernel pages before exporting allocation budgets. Caller-supplied limits
 remain upper bounds; the allocator budget is clamped to the admitted main limit,
 and no limit is rounded upward to make a receipt pass. Existing scopes retain
 their actual kernel limits and are verified rather than rewritten.
-The rebuild also forces `SEEN_JOBS=1`, `SEEN_OPT_JOBS=1`, and `TasksMax` no
-greater than 24 (24 per group for a focused regression that runs parallel
-acceptance groups; see below). `ulimit -v` and the userspace RSS observer run inside that
+Build tiers size `SEEN_JOBS`/`SEEN_OPT_JOBS` from the verified aggregate cap:
+one serial build (`SEEN_REBUILD_BASE_PEAK_KB`, default 13 GiB) plus
+`SEEN_REBUILD_JOB_PEAK_KB` (default 3 GiB) per further worker, at most half
+the CPUs, and the scope task ceiling grows by 24-task groups (at most four) to
+admit them. Regression scripts default to one worker. `TasksMax` stays 24 per
+workload. `ulimit -v` and the userspace RSS observer run inside that
 scope as early-warning and per-process defenses; neither replaces the cgroup.
 
 ### Parallel Stage-1 acceptance groups
@@ -281,8 +284,9 @@ scripts preserve warm caches unless `SEEN_BENCH_COLD_CACHE=1` is set.
 
 ## Worker Budgets
 
-The rebuild requires `SEEN_JOBS=1` and `SEEN_OPT_JOBS=1`; values other than one
-must be rejected. A candidate builder is usable only when capability discovery
+Rebuild workers are bounded by memory, not fixed at one: a requested
+`SEEN_JOBS`/`SEEN_OPT_JOBS` above the memory/CPU budget is clamped to it, and
+the cgroup cap with zero swap stays the hard bound. A candidate builder is usable only when capability discovery
 proves that it supports both `--jobs` and `--opt-jobs`, supports `--no-fork`, or
 is placed behind an explicit serializer that bounds its descendants. Passing a
 flag to a permissive legacy CLI is not proof that the flag was honored.

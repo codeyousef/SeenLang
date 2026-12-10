@@ -2034,16 +2034,64 @@ configure_adaptive_rebuild_workers() {
         echo -e "${RED}ERROR: SEEN_OPT_JOBS must be a positive integer.${NC}" >&2
         exit 1
     fi
-    if [ -n "${SEEN_JOBS:-}" ] && [ "$SEEN_JOBS" -ne 1 ]; then
-        echo -e "${RED}ERROR: hard-contained rebuilds require SEEN_JOBS=1.${NC}" >&2
+    # Workers are sized from the verified aggregate cap: one serial build
+    # (SEEN_REBUILD_BASE_PEAK_KB, measured near 12.3 GiB for the compiler)
+    # plus SEEN_REBUILD_JOB_PEAK_KB for each further IR/optimizer worker. Half
+    # the CPUs stay free for the desktop. The cgroup cap (swap 0) remains the
+    # hard bound, so a wrong estimate stops the build, never the host.
+    local base_kb=${SEEN_REBUILD_BASE_PEAK_KB:-13631488}
+    local job_kb=${SEEN_REBUILD_JOB_PEAK_KB:-3145728}
+    local cap_kb=${MEMORY_GUARD_RSS_KB:-0}
+    is_positive_integer "$base_kb" && is_positive_integer "$job_kb" || {
+        echo -e "${RED}ERROR: rebuild worker peak estimates must be positive KiB values.${NC}" >&2
         exit 1
+    }
+    is_positive_integer "$cap_kb" || cap_kb=0
+    local cpus
+    cpus=$(nproc 2>/dev/null || echo 2)
+    is_positive_integer "$cpus" || cpus=2
+    local cpu_jobs=$((cpus / 2))
+    [ "$cpu_jobs" -ge 1 ] || cpu_jobs=1
+    local memory_jobs=1
+    if [ "$cap_kb" -gt "$base_kb" ]; then
+        memory_jobs=$((1 + (cap_kb - base_kb) / job_kb))
     fi
-    if [ -n "${SEEN_OPT_JOBS:-}" ] && [ "$SEEN_OPT_JOBS" -ne 1 ]; then
-        echo -e "${RED}ERROR: hard-contained rebuilds require SEEN_OPT_JOBS=1.${NC}" >&2
-        exit 1
+    local max_jobs=$memory_jobs
+    [ "$max_jobs" -le "$cpu_jobs" ] || max_jobs=$cpu_jobs
+    # Four scope task groups of 24 bound the tree; a worker needs about four
+    # tasks (forked IR child, opt, llc, shell) beyond a 12-task serial base.
+    local task_jobs=$(((24 * 4 - 12) / 4))
+    [ "$max_jobs" -le "$task_jobs" ] || max_jobs=$task_jobs
+    # Regression scripts (acceptance) budget memory per group for serial
+    # compiles; only the build tiers default to the measured worker budget.
+    local default_jobs=$max_jobs
+    [ -z "${REGRESSION_SCRIPT:-}" ] || default_jobs=1
+    local jobs=${SEEN_JOBS:-$default_jobs}
+    local opt_jobs=${SEEN_OPT_JOBS:-$jobs}
+    if [ "$jobs" -gt "$max_jobs" ]; then
+        echo -e "${YELLOW}SEEN_JOBS=$jobs exceeds the memory/CPU budget; using $max_jobs.${NC}" >&2
+        jobs=$max_jobs
     fi
-    export SEEN_JOBS=1
-    export SEEN_OPT_JOBS=1
+    if [ "$opt_jobs" -gt "$max_jobs" ]; then
+        echo -e "${YELLOW}SEEN_OPT_JOBS=$opt_jobs exceeds the memory/CPU budget; using $max_jobs.${NC}" >&2
+        opt_jobs=$max_jobs
+    fi
+    export SEEN_JOBS=$jobs
+    export SEEN_OPT_JOBS=$opt_jobs
+    local widest=$jobs
+    [ "$opt_jobs" -le "$widest" ] || widest=$opt_jobs
+    local tasks_needed=$((12 + 4 * widest))
+    local groups=$(((tasks_needed + 23) / 24))
+    [ "$groups" -le 4 ] || groups=4
+    if [ "$groups" -gt "$SCOPE_TASK_GROUPS" ]; then
+        SCOPE_TASK_GROUPS=$groups
+        SEEN_SCOPE_TASK_GROUPS=$groups
+        export SEEN_SCOPE_TASK_GROUPS
+        if [ -n "${MEMORY_GUARD_TASKS_MAX:-}" ]; then
+            MEMORY_GUARD_SCOPE_TASKS_MAX=$((MEMORY_GUARD_TASKS_MAX * SCOPE_TASK_GROUPS))
+        fi
+    fi
+    echo "  Worker budget: SEEN_JOBS=$SEEN_JOBS SEEN_OPT_JOBS=$SEEN_OPT_JOBS (cap ${cap_kb} KiB, ${cpus} CPUs, scope tasks ${MEMORY_GUARD_SCOPE_TASKS_MAX:-unset})"
 
     if declare -F seen_build_trace_event >/dev/null 2>&1; then
         seen_build_trace_event "worker budget" "ok" "SEEN_JOBS=$SEEN_JOBS SEEN_OPT_JOBS=$SEEN_OPT_JOBS"
