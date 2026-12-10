@@ -13345,6 +13345,19 @@ fun addOwnershipIntrinsicPlaceDiagnostic(result: FrontendResult,
         message))
 }
 
+// Locals of the function being checked whose type the frontend check did not
+// infer (a function value taken out of an Option). Only the unresolved
+// free-call decision reads them.
+var g_unresolvedCheckUntypedLocals: Array<String> = Array<String>()
+fun unresolvedCheckNamesUntypedLocal(name: String) r: Bool {
+    var i = 0
+    while i < g_unresolvedCheckUntypedLocals.length() {
+        if g_unresolvedCheckUntypedLocals[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun addUnresolvedFreeCallDiagnostic(result: FrontendResult,
     modulePath: String, line: Int, callName: String) r: Void {
 
@@ -13940,7 +13953,8 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             intrinsicKind == 0 {
             addOwnershipIntrinsicPlaceDiagnostic(result, modulePath,
                 funcLine, expr.callee)
-        } else if not declaredResolvable and intrinsicKind == 0 {
+        } else if not declaredResolvable and intrinsicKind == 0 and
+            not unresolvedCheckNamesUntypedLocal(expr.callee) {
             if not sourceTextImportMentionsResolvableSymbol(modulePath,
                 stripCallGenericArguments(expr.callee)) {
                 addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
@@ -14084,6 +14098,11 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
         if boundType == "" and stmt.initializer.kind == "Closure" {
             boundType = "Int"
         }
+        if (boundType == "" or boundType == "Unknown") and stmt.variableName != "" {
+            // Not a type binding (other checks must keep treating it as
+            // unknown), but a call through this local is not unresolved.
+            g_unresolvedCheckUntypedLocals.push(stmt.variableName)
+        }
         addBoundType(boundNames, boundTypes, stmt.variableName, boundType)
         return
     }
@@ -14220,6 +14239,7 @@ fun checkUnresolvedFreeCallsInFunction(result: FrontendResult,
 
     let boundNames = Array<String>()
     let boundTypes = Array<String>()
+    g_unresolvedCheckUntypedLocals = Array<String>()
     if ownerClassName != "" {
         addBoundType(boundNames, boundTypes, "this", ownerClassName)
     }
