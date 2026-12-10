@@ -1560,6 +1560,9 @@ fun semNullBoxMember(result: LexicalSemanticResult, moduleName: String,
 
     if not semNullOptionMember(name) { return false }
     let payload = semNullPayload(receiverSpelled)
+    // Consuming extraction opens the outer layer when the payload is itself
+    // core Option, whose own intoSome would otherwise win (localOuterBoxCall).
+    if name == "intoSome" and semNullPayloadIsCoreOption(payload) { return true }
     if semNullFieldSpelled(result, moduleName, payload, name) != "" {
         return false
     }
@@ -1567,6 +1570,12 @@ fun semNullBoxMember(result: LexicalSemanticResult, moduleName: String,
         return false
     }
     return true
+}
+
+fun semNullPayloadIsCoreOption(payload: String) r: Bool {
+    return payload.startsWith("Option<") or
+        payload.startsWith("seen_std.src.core.option::Option<") or
+        payload.startsWith("__seen_module_686f737465642f6167677265676174652f7365656e5f7374642e7372632e636f72652e6f7074696f6e3a3a4f7074696f6e3c")
 }
 
 // `Node?` instead of the internal Option spelling or a module-qualified name.

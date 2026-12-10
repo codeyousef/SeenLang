@@ -530,11 +530,62 @@ fun localTypeIsNullable(identity: String) r: Bool {
 // An argument conversion constructs a new owning box, even when the
 // receiving parameter only borrows it. Identities are resolved before this
 // test so a user declaration named Option cannot acquire builtin semantics.
-fun localImplicitNullableConstruction(parameterType: String,
-    actualType: String) r: Bool {
-    if parameterType == "" or actualType == "" or actualType == "Unknown" {
+fun localHexDigit(code: Int) r: Int {
+    if code >= 48 and code <= 57 { return code - 48 }
+    if code >= 97 and code <= 102 { return code - 87 }
+    return -1
+}
+
+// Replaces each hosted core Option instance name (`__seen_module_<hex>_`,
+// the injective encoding of "hosted/aggregate/seen_std.src.core.option::
+// Option<...>") with the Source Option identity it encodes, so a local
+// annotated through the hosted name compares equal to its source spelling.
+fun localSourceOptionSpelling(identity: String) r: String {
+    let prefix = localSpecializedOptionPrefix()
+    if identity.indexOf(prefix, 0) < 0 { return identity }
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._<>,? -[]*&()"
+    var out = ""
+    var pos = 0
+    while pos < identity.length() {
+        let at = identity.indexOf("__seen_module_", pos)
+        if at < 0 { return out + identity.substring(pos, identity.length()) }
+        out = out + identity.substring(pos, at)
+        var cursor = at + 14
+        var decoded = ""
+        var valid = true
+        while cursor + 1 < identity.length() and localHexDigit(identity.byteAt(cursor)) >= 0 and
+            localHexDigit(identity.byteAt(cursor + 1)) >= 0 {
+            let code = localHexDigit(identity.byteAt(cursor)) * 16 + localHexDigit(identity.byteAt(cursor + 1))
+            var found = -1
+            var k = 0
+            while k < alphabet.length() and found < 0 {
+                if alphabet.byteAt(k) == code { found = k }
+                k = k + 1
+            }
+            if found < 0 { valid = false }
+            else { decoded = decoded + alphabet.substring(found, found + 1) }
+            cursor = cursor + 2
+        }
+        let marker = "hosted/aggregate/"
+        if valid and cursor < identity.length() and identity.byteAt(cursor) == 95 and
+            decoded.startsWith(marker + "seen_std.src.core.option::Option<") {
+            out = out + localSourceOptionSpelling(decoded.substring(marker.length(), decoded.length()))
+            pos = cursor + 1
+        } else {
+            out = out + identity.substring(at, at + 14)
+            pos = at + 14
+        }
+    }
+    return out
+}
+
+fun localImplicitNullableConstruction(parameterTypeSpelled: String,
+    actualTypeSpelled: String) r: Bool {
+    if parameterTypeSpelled == "" or actualTypeSpelled == "" or actualTypeSpelled == "Unknown" {
         return false
     }
+    let parameterType = localSourceOptionSpelling(parameterTypeSpelled)
+    let actualType = localSourceOptionSpelling(actualTypeSpelled)
     if not parameterType.endsWith("?") and
         not parameterType.startsWith("Option<") and
         not parameterType.startsWith("Optional<") and
@@ -1617,7 +1668,7 @@ fun localCallResultExpectation(formal: TypeRef, expectedIdentity: String,
         let fixed = typeRefSubstitute(formal, boundNames, boundValues)
         if localImplicitNullableConstruction(expectedIdentity,
             fixed.canonicalIdentity()) {
-            return parseTypeRef(localStripNullable(expectedIdentity), 0, 0, "")
+            return parseTypeRef(localStripNullable(localSourceOptionSpelling(expectedIdentity)), 0, 0, "")
         }
     }
     // A call producing the source Option (Some(x), None()) into an expected
