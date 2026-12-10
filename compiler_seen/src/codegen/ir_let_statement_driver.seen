@@ -15,7 +15,7 @@ import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingSta
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, registerBoxedTraitImplWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
+import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_stmt_dead_code.{shouldSkipDeadLiteralInitializerImpl}
 import codegen.ir_optimization.{safetyZeroInitImpl}
@@ -116,6 +116,12 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
             " initializer=" + initializerType + " kind=" + stmt.initializer.kind)
     }
     valueReg = prepareOwnedValueStoreState(output, varType, valueReg, false)
+    // A String boxed into a `T?` slot needs its own count in the box: claim
+    // a fresh temporary or retain a borrowed value (dropNoteLetBindingState
+    // then makes the binding own the box).
+    if initializerType == "String" and isTopLevelNullableTypeImpl(varType) {
+        valueReg = dropStringTakeValueState(output, stmt.initializer, valueReg)
+    }
     var storedValueReg = coerceOptionStoreValueCoreImpl(output,
         getFeatureRegBoxImpl(), varType, initializerType, valueReg, stmt.initializer.kind,
         getGlobalStructNamesImpl())
