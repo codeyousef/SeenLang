@@ -23,9 +23,11 @@ done
 COMPILER="$prefix/bin/seen"
 bash "$ROOT_DIR/scripts/run_capped_regression.sh" --verify-active "$SCOPE" --compiler "$COMPILER"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
+# A consumer project never sees the acceptance suite's shared object cache:
+# its runtime objects must land in the project's own artifact tree.
 run_installed() (
     cd -- "$project"
-    bash "$ATTESTED_SEEN" --consumer-context "$project" "$COMPILER" "$@"
+    env -u SEEN_OBJECT_CACHE_DIR bash "$ATTESTED_SEEN" --consumer-context "$project" "$COMPILER" "$@"
 )
 run_binary() {
     local binary=$1
