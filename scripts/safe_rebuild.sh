@@ -2035,12 +2035,13 @@ configure_adaptive_rebuild_workers() {
         exit 1
     fi
     # Workers are sized from the verified aggregate cap: one serial build
-    # (SEEN_REBUILD_BASE_PEAK_KB, measured near 12.3 GiB for the compiler)
+    # (SEEN_REBUILD_BASE_PEAK_KB, measured near 12.3 GiB for the compiler;
+    # five workers peaked at 14.1 GiB)
     # plus SEEN_REBUILD_JOB_PEAK_KB for each further IR/optimizer worker. Half
     # the CPUs stay free for the desktop. The cgroup cap (swap 0) remains the
     # hard bound, so a wrong estimate stops the build, never the host.
     local base_kb=${SEEN_REBUILD_BASE_PEAK_KB:-13631488}
-    local job_kb=${SEEN_REBUILD_JOB_PEAK_KB:-3145728}
+    local job_kb=${SEEN_REBUILD_JOB_PEAK_KB:-1572864}
     local cap_kb=${MEMORY_GUARD_RSS_KB:-0}
     is_positive_integer "$base_kb" && is_positive_integer "$job_kb" || {
         echo -e "${RED}ERROR: rebuild worker peak estimates must be positive KiB values.${NC}" >&2

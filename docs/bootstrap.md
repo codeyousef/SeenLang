@@ -83,7 +83,7 @@ and no limit is rounded upward to make a receipt pass. Existing scopes retain
 their actual kernel limits and are verified rather than rewritten.
 Build tiers size `SEEN_JOBS`/`SEEN_OPT_JOBS` from the verified aggregate cap:
 one serial build (`SEEN_REBUILD_BASE_PEAK_KB`, default 13 GiB) plus
-`SEEN_REBUILD_JOB_PEAK_KB` (default 3 GiB) per further worker, at most half
+`SEEN_REBUILD_JOB_PEAK_KB` (default 1.5 GiB; 5 workers measured 14.1 GiB against a 12.3 GiB serial peak) per further worker, at most half
 the CPUs, and the scope task ceiling grows by 24-task groups (at most four) to
 admit them. Regression scripts default to one worker. `TasksMax` stays 24 per
 workload. `ulimit -v` and the userspace RSS observer run inside that
