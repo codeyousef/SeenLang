@@ -1,0 +1,30 @@
+// Function types as generic arguments: an explicit `id<(Int) -> Int>(f)`
+// resolves its callee (the `>` of `->` closes no bracket), and a generic
+// instance that stores a function-typed T takes the value it stores, as
+// `Some<(Int) -> Int>(f)` does for any other T.
+import core.option.{Option, Some, None}
+
+fun check(condition: Bool, label: String) r: Void {
+    if not condition { abort("function type arguments: " + label) }
+}
+fun inc(a: Int) r: Int { return a + 1 }
+fun id<T>(x: T) r: T { return x }
+fun first<A, B>(a: A, b: B) r: A { return a }
+
+fun main() r: Int {
+    let cb: (Int) -> Int = inc
+    let same = id<(Int) -> Int>(cb)
+    check(same(1) == 2, "explicit function type argument")
+    let picked = first<(Int) -> Int, Int>(cb, 7)
+    check(picked(2) == 3, "function type before a second argument")
+    let boxed = Some<(Int) -> Int>(cb)
+    let unboxed = boxed.unwrap()
+    check(unboxed(3) == 4, "Some of a function value")
+    boxed.free()
+    let inferred = Some(cb)
+    let fallback = inferred.unwrapOr(cb)
+    check(fallback(4) == 5, "inferred Some of a function value")
+    inferred.free()
+    println("function type arguments ok")
+    return 0
+}

@@ -449,6 +449,9 @@ fun bcFlagClosureCapture() r: Int { return 128 }
 // A `let` bound to a closure that names no enclosing local: a plain code
 // pointer, which C code may call (FEL-3165).
 fun bcFlagPlainFunction() r: Int { return 256 }
+// A Copy-typed parameter under a borrow convention: a declared borrowed
+// result may be rooted in it, since the caller copies a Copy result out.
+fun bcFlagBorrowedValueParameter() r: Int { return 512 }
 
 // Rule A4 at run time. Code generation emits `if i == j { panic
 // borrow.overlap }` before a direct call to a module-local function whose
@@ -678,7 +681,9 @@ fun bcTypeArgument(typeName: String, index: Int) r: String {
     while i < core.length() - 1 {
         let ch = core.byteAt(i)
         if ch == 60 or ch == 40 or ch == 91 { depth = depth + 1 }
-        if ch == 62 or ch == 41 or ch == 93 { depth = depth - 1 }
+        // The '>' of a function type's `->` closes nothing.
+        let arrow = ch == 62 and i > 0 and core.byteAt(i - 1) == 45
+        if (ch == 62 and not arrow) or ch == 41 or ch == 93 { depth = depth - 1 }
         if ch == 44 and depth == 0 {
             if current == index {
                 return bcTypeCore(core.substring(start, i))
@@ -8310,7 +8315,8 @@ fun bcReturnRootAllowed(bc: BorrowCheck, place: String, depth: Int) r: Bool {
         if bc.hasReceiver and not resultMayBorrowParametersWithReceiver() {
             return false
         }
-        return bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3
+        return bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3 or
+            bcFlagSet(flags, bcFlagBorrowedValueParameter())
     }
     if bc.bKinds[binding] != 2 and bc.bKinds[binding] != 3 and
         not bcFlagSet(flags, bcFlagOwnedNullableHeader()) { return false }
@@ -10156,10 +10162,13 @@ fun bcCheckFunction(bc: BorrowCheck, function: FunctionNode,
             bc.currentColumn = parameter.column
             let kind = bcParameterKind(bc, convention, typeName)
             let parameterId = livenessParameterId(bc.liveness, parameter.name)
+            var parameterFlags = bcFlagParameter() + bcFlagInitialised()
+            if kind == 4 and convention == "borrow" {
+                parameterFlags = parameterFlags + bcFlagBorrowedValueParameter()
+            }
             let binding = bcDeclare(bc, parameter.name, kind,
                 parameter.isMutable or convention == "own", typeName,
-                parameterId, bcFlagParameter() + bcFlagInitialised(),
-                "parameter " + parameter.name)
+                parameterId, parameterFlags, "parameter " + parameter.name)
             if bcDeclaredNullableHasHeader(bc, bc.bDeclaredTypes[binding],
                 parameter.paramType.isNullable) {
                 var headerKind = 2

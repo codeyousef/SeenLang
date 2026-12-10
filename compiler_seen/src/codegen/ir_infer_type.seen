@@ -643,12 +643,14 @@ fun extractResultInnerType(resultType: String) r: String {
     var commaPos = -1
     var i = 0
     while i < resultType.length() {
-        let ch = resultType.byteAt(i)
-        if ch == 60 {
-            if ltPos < 0 { ltPos = i }
+        var ch = resultType.byteAt(i)
+        // A function type's `->` closes nothing; its parameter list nests.
+        if ch == 62 and i > 0 and resultType.byteAt(i - 1) == 45 { ch = 0 }
+        if ch == 60 or ch == 40 {
+            if ltPos < 0 and ch == 60 { ltPos = i }
             depth = depth + 1
         }
-        if ch == 62 {
+        if ch == 62 or ch == 41 {
             depth = depth - 1
         }
         if ch == 44 and depth == 1 and commaPos < 0 {
@@ -661,7 +663,10 @@ fun extractResultInnerType(resultType: String) r: String {
             return resultType.substring(ltPos + 1, commaPos)
         }
         // Result<T> without error type
-        let gtPos = resultType.indexOf(">", ltPos)
+        if resultType.endsWith(">") {
+            return resultType.substring(ltPos + 1, resultType.length() - 1)
+        }
+        let gtPos = resultType.lastIndexOf(">")
         if gtPos > ltPos {
             return resultType.substring(ltPos + 1, gtPos)
         }
@@ -682,7 +687,11 @@ fun extractResultErrorType(resultType: String) r: String {
     var gtPos = -1
     var i = 0
     while i < resultType.length() {
-        let ch = resultType.byteAt(i)
+        var ch = resultType.byteAt(i)
+        if ch == 62 and resultType.byteAt(i - 1) == 45 { ch = 0 }
+        if ch == 40 { ch = 60 }
+        if ch == 41 { ch = 1 }
+        if ch == 1 { depth = depth - 1 }
         if ch == 60 {
             depth = depth + 1
         } else {

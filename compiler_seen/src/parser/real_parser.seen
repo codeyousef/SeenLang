@@ -9011,6 +9011,17 @@ class RealParser {
                     wasMemberAccess = true
                 }
                 if not wasMemberAccess {
+                    // A call node names its callee. Calling the result of
+                    // another call, index or closure (`make()(1)`) would
+                    // otherwise keep only a name and drop that expression.
+                    let calleeKind = expr.kind
+                    if calleeKind == "Call" or calleeKind == "MethodCall" or
+                        calleeKind == "IndexAccess" or calleeKind == "Closure" or
+                        calleeKind == "SafeNavigation" {
+                        reportSafetySyntaxAtCurrent("E_CALL_RESULT_CALLEE",
+                            "cannot call the result of an expression directly; bind it " +
+                            "to a local first (`let f = make()` then `f(...)`)")
+                    }
                     // Regular function call - need a new node
                     let callExpr = ParserExpressionNode.new()
                     callExpr.kind = "Call"

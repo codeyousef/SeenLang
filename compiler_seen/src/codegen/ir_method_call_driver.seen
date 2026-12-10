@@ -15,7 +15,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropEnsureGlueState}
+import codegen.ir_autofree_state.{dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropEnsureGlueState, dropFunctionValueTypeState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -137,7 +137,10 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
         if dropSourceOptionIdentity(sourceType) != "" {
             return emitSourceOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
                 sourceWord, mapTypeState(payloadType), payloadBytes,
-                boxedPayload, isLinkTypeName(payloadType), isTopLevelNullableTypeImpl(payloadType))
+                // A function value, like a Link, is stored as its direct
+                // word in the Source Option's `T?` field, with no header.
+                boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType),
+                isTopLevelNullableTypeImpl(payloadType))
         }
         return emitOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
             sourceWord, mapTypeState(payloadType), payloadBytes,

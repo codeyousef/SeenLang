@@ -8,7 +8,7 @@ import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStruc
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl}
 import codegen.type_registry_core.{isClassTypeReg, getDataTypeSizeReg, findStructReg}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl, modulePhysicalClassCanonicalImpl}
 
 fun mapTypeState(seenType: String) r: String {
     if isTopLevelNullableTypeImpl(seenType) { return "i64" }
@@ -148,6 +148,12 @@ fun valueTypeDeclarationIndexState(typeName: String) r: Int {
         if canonical != "" { index = registry.findCanonical(canonical) }
     }
     if index < 0 { index = registry.lookupIndex(g_moduleFunctionOwner, typeName) }
+    if index < 0 {
+        // A generic instance hosted by another module stores a foreign type
+        // under its unique physical row name.
+        let declared = modulePhysicalClassCanonicalImpl(typeName)
+        if declared != "" { index = registry.findCanonical(declared) }
+    }
     return index
 }
 

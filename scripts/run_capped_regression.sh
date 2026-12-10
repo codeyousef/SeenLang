@@ -413,6 +413,10 @@ SEEN_ATTESTED_COMPILER_RUNNER=$ATTESTED_RUNNER
 export SEEN_CAPPED_REGRESSION_ACTIVE SEEN_CAPPED_REGRESSION_SCOPE
 export SEEN_CAPPED_REGRESSION_COMPILER SEEN_CAPPED_REGRESSION_TOOLCHAIN
 export SEEN_ATTESTED_COMPILER_RUNNER
+# A checkout compiler resolves its stdlib and keyword files from these. The
+# acceptance harness exports them; standalone regression runs need the same.
+export SEEN_COMPILER_SOURCE_ROOT="${SEEN_COMPILER_SOURCE_ROOT:-$REPO_ROOT}"
+export SEEN_DATA_PATH="${SEEN_DATA_PATH:-$REPO_ROOT/languages}"
 # Temporary (FEL-3125, design section 8): this repository's old-style suites
 # compile under the internal unmigrated switch. New memory-safety tests set it
 # to 0 themselves. The 0.23.0 release gate fails while this line exists.

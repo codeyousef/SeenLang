@@ -635,9 +635,16 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     (rawFieldReg == "0" or rawFieldReg == "null" or
                     (narrowPayloadTypeImpl(fieldValueSeenType) == "" and
                     not fieldValueSeenType.startsWith("Option"))) {
+                    // The box keeps the String: take a count for it, as the
+                    // assignment and argument boxing paths do (E6).
+                    var boxSource = rawFieldReg
+                    if dropGlueActive() and fieldValueSeenType == "String" and
+                        rawFieldReg != "0" and rawFieldReg != "null" {
+                        boxSource = dropStringTakeValueState(output, fieldValueExpr, rawFieldReg)
+                    }
                     let boxedReg = coerceOptionStoreValueCoreImpl(output,
                         getFeatureRegBoxImpl(), boxFieldSeenType,
-                        fieldValueSeenType, rawFieldReg, fieldValueExpr.kind,
+                        fieldValueSeenType, boxSource, fieldValueExpr.kind,
                         getGlobalStructNamesImpl())
                     if boxedReg != rawFieldReg {
                         fieldReg = boxedReg

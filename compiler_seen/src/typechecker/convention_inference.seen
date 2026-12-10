@@ -404,6 +404,12 @@ fun cwIsOwnerToken(w: ConventionWalk, token: String) r: Bool {
 fun cwRaise(w: ConventionWalk, slot: Int, demand: Int, reason: String)
     r: Void {
 
+    if has("SEEN_TRACE_CONVENTIONS") {
+        var value = -1
+        if slot >= 0 and slot < w.slotValues.length() { value = w.slotValues[slot] }
+        println("[trace:conv] raise " + w.functionCanonical + " slot=" + slot.toString() +
+            " demand=" + demand.toString() + " value=" + value.toString() + " " + reason)
+    }
     if slot < 0 or slot >= w.slotDemands.length() { return }
     if demand >= 2 and w.slotValues[slot] >= 1 { return }
     if demand == 1 and w.slotValues[slot] == 2 { return }
@@ -961,7 +967,10 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     if expression.kind == "Call" {
         var operation = ownershipDeclarationOperation(w.bc.registry,
             callee.canonical)
-        if callee.known == 0 and bcLookup(w.bc, expression.callee) < 0 {
+        // The builtin fallback callee of take/replace/swap has no canonical
+        // declaration; the call is still that operation.
+        if (callee.known == 0 or callee.canonical == "") and
+            bcLookup(w.bc, expression.callee) < 0 {
             operation = expression.callee
         }
         let intrinsic = ownershipIntrinsicCandidate(operation,
@@ -970,6 +979,11 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             let reason = cwAt(w, bcText(w.bc, expression, 0))
             cwEvalPlaceParts(w, expression.arguments[0])
             let firstPlace = bcPlace(w.bc, expression.arguments[0])
+            if has("SEEN_TRACE_CONVENTIONS") {
+                println("[trace:conv] operation " + w.functionCanonical + " intrinsic=" +
+                    intrinsic.toString() + " place=" + firstPlace + " slots=" +
+                    w.slotIndices.length().toString())
+            }
             cwWritePlace(w, firstPlace, reason)
             if intrinsic == 3 {
                 cwEvalPlaceParts(w, expression.arguments[1])
@@ -2191,6 +2205,15 @@ fun cwTerminalSummary(w: ConventionWalk, function: FunctionNode) r: Void {
 }
 
 // Walk one function and append its records.
+// A non-null function type (`(A) -> R`), whose value may own a closure
+// environment.
+fun cwFunctionValueType(typeName: String) r: Bool {
+    if not typeName.startsWith("(") and not typeName.startsWith("fn(") { return false }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "function" and not reference.nullable
+}
+
 fun cwFunction(w: ConventionWalk, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: Void {
 
@@ -2354,6 +2377,14 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.dWhole.push(1)
         }
     }
+    // A concrete generic instance's function-typed parameter is a
+    // substituted type parameter: it keeps the template's ownership slot, so
+    // `Some<(Int) -> Int>(cb)` stores the value it owns like any other T.
+    var concreteInstance = cwHasDecorator(function.decorators, "seen_concrete_callback")
+    if not concreteInstance and hasClass {
+        concreteInstance = w.bc.registry.concreteTypeSourceIdentity(
+            semanticCanonicalDeclaration(w.bc.moduleName, className)) != ""
+    }
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
@@ -2373,7 +2404,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 w.bc.bDeclaredTypes[binding], parameter.paramType.isNullable)
             if parameterConvention(parameter) == "" and
                 (parameterHeader or bcTypeCopy(w.bc, typeName) != 1 or ownershipValueNeedsCount(
-                    w.bc.registry, w.functionCanonical, typeName, 0)) {
+                    w.bc.registry, w.functionCanonical, typeName, 0) or
+                    (concreteInstance and cwFunctionValueType(typeName))) {
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
@@ -2451,6 +2483,35 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             f = f + 1
         }
     }
+    // The template method of a method of a concrete generic class.
+    var concreteTemplateMethod = ""
+    if hasClass and not cwHasDecorator(function.decorators, "seen_concrete_callback") {
+        let source = w.bc.registry.concreteTypeSourceIdentity(
+            semanticCanonicalDeclaration(w.bc.moduleName, className))
+        let open = source.indexOf("<", 0)
+        if open > 0 {
+            var methodName = function.name
+            let methodDot = methodName.lastIndexOf(".")
+            if methodDot >= 0 { methodName = methodName.substring(methodDot + 1, methodName.length()) }
+            // The demand key spells the template base as written; the
+            // instance lives in the template's module.
+            var templateClass = source.substring(0, open)
+            if not templateClass.contains("::") {
+                let resolved = w.bc.registry.resolveTypeBase(w.bc.moduleName, templateClass)
+                if resolved != "" and resolved.contains("::") {
+                    templateClass = resolved
+                } else {
+                    templateClass = semanticCanonicalDeclaration(w.bc.moduleName, templateClass)
+                }
+            }
+            concreteTemplateMethod = templateClass + "." + methodName
+            if has("SEEN_TRACE_CONVENTIONS") {
+                println("[trace:conv] instance " + w.functionCanonical + " template " +
+                    concreteTemplateMethod + " source " + source)
+            }
+            if concreteTemplateMethod == w.functionCanonical { concreteTemplateMethod = "" }
+        }
+    }
     var s = 0
     while s < w.slotIndices.length() {
         w.out.push("S\t" + w.functionCanonical + "\t" +
@@ -2466,6 +2527,16 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 "\t" + w.functionCanonical + "\t" + w.slotIndices[s].toString() +
                 "\tw\tborrow\tinstantiated as " +
                 conventionCalleeName(w.functionCanonical + "#0"))
+        }
+        if concreteTemplateMethod != "" {
+            // A method of a concrete generic class keeps at least its
+            // template method's demand: a call through a substituted closed
+            // spelling may not resolve, but the template body states what
+            // the method does with each parameter.
+            w.out.push("E\t" + w.functionCanonical + "\t" +
+                w.slotIndices[s].toString() + "\t" + concreteTemplateMethod + "\t" +
+                w.slotIndices[s].toString() + "\tw\tborrow\tinstance of " +
+                conventionCalleeName(concreteTemplateMethod + "#0"))
         }
         if inherited != "" {
             // Implementations and overrides share one convention with the
@@ -2549,8 +2620,12 @@ fun cwNoteLinkableArguments(w: ConventionWalk, spelling: String) r: Void {
                 var argIndex = 0
                 var j = i + 1
                 while j < spelling.length() and depth >= 0 {
-                    let c = spelling.byteAt(j)
-                    if c == 60 { depth = depth + 1 }
+                    var c = spelling.byteAt(j)
+                    // A function type's `->` and parameter list close
+                    // nothing and separate no arguments.
+                    if c == 62 and spelling.byteAt(j - 1) == 45 { c = 0 }
+                    if c == 60 or c == 40 { depth = depth + 1 }
+                    if c == 41 { depth = depth - 1 }
                     if c == 62 or (c == 44 and depth == 0) {
                         if depth == 0 {
                             if w.bc.registry.genericParameterHasLifecycleBoundAtForOwner(
@@ -2587,9 +2662,12 @@ fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
         var depth = 0
         var end = start + 5
         while end < spelling.length() and
-            not (depth == 0 and spelling.byteAt(end) == 62) {
+            not (depth == 0 and spelling.byteAt(end) == 62 and
+                spelling.byteAt(end - 1) != 45) {
             if spelling.byteAt(end) == 60 { depth = depth + 1 }
-            if spelling.byteAt(end) == 62 { depth = depth - 1 }
+            if spelling.byteAt(end) == 62 and spelling.byteAt(end - 1) != 45 {
+                depth = depth - 1
+            }
             end = end + 1
         }
         cwNoteLinkableSpelling(w, spelling.substring(start + 5, end))

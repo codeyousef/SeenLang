@@ -1,5 +1,6 @@
+import env.env.{has}
 import parser.real_parser.{parserGlobalTypeEnd}
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleMethodReceiverAliasImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleMethodReceiverAliasImpl, moduleCallIsHostedSomeInstanceImpl}
 import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import process.process.{processExit}
@@ -29,7 +30,7 @@ import codegen.ir_module_emit.{isRuntimeBackedStringCompatFunctionImpl}
 import codegen.ir_module_function_identity.{registerModuleFreeFunctionDeclarationImpl,
     registerModuleFreeFunctionNativeSymbolImpl, g_moduleFunctionOwner, moduleClosedTypeIdentityImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationImpl, genericAggregateStaticConstantDeclarationSymbolImpl}
-import typechecker.ownership_rules.{conventionTableSize, conventionTableWord}
+import typechecker.ownership_rules.{conventionTableSize, conventionTableWord, conventionTableReason}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 
 class DeclarationItemContext {
@@ -460,6 +461,15 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
             // accessor every checker and the call sites use.
             dropConvention = conventionForParameter(canonical, paramIdx,
                 dropConvention)
+        }
+        // Call sites move every owner into a hosted Some instance, as into
+        // the constructor it implements (dropCalleeIsConstructorState); the
+        // instance therefore owns its argument, whatever T's Copy class.
+        if moduleCallIsHostedSomeInstanceImpl(implFuncName) { dropConvention = "own" }
+        if has("SEEN_TRACE_CONVENTIONS") {
+            println("[trace:conv] codegen " + implFuncName + " canonical=" + canonical +
+                " param=" + paramIdx.toString() + " word=" + dropConvention + " reason=" +
+                conventionTableReason(canonical, paramIdx))
         }
         if dropGlueActive() and conventionTransfersOwnership(
             callerViewParameterConvention(dropConvention, false)) {

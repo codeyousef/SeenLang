@@ -58,6 +58,7 @@ PROGRAMS=(
     tests/codegen/test_string_literal_escape_codegen.seen
     tests/codegen/test_string_param_literal_regression.seen
     tests/codegen/test_string_ordering.seen
+    tests/codegen/test_function_type_arguments.seen
     tests/codegen/test_void_method_calls.seen
     tests/test_elseif.seen
     tests/test_short_circuit.seen

@@ -381,7 +381,21 @@ fun dropPhysicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
     let base = dropGenericBase(trimmed)
     if not base.contains("::") { return trimmed }
-    let row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+    var row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+    if row < 0 {
+        // A generic instance hosted by another module names a foreign type
+        // by its canonical identity, which that module recorded no row for.
+        // Its unique short row is the same layout.
+        let leaf = base.substring(base.lastIndexOf("::") + 2, base.length())
+        var found = -1
+        var count = 0
+        var i = 0
+        while i < g_dropStructNames.length() {
+            if g_dropStructNames[i] == leaf { found = i; count = count + 1 }
+            i = i + 1
+        }
+        if count == 1 { row = found }
+    }
     if row < 0 { return trimmed }
     return g_dropStructNames[row] + trimmed.substring(base.length(), trimmed.length())
 }
@@ -410,6 +424,9 @@ fun dropCanonicalType(typeName: String) r: String {
         let reference = parseTypeRef(trimmed, 0, 0, "")
         defer { reference.free() }
         if reference.valid and reference.nullable {
+            // A nullable function value is its direct word; null (untagged,
+            // zero) is already a no-op for the function value drop.
+            if reference.kind == "function" { return dropFunctionValueIdentity() }
             reference.nullable = false
             let payload = reference.canonical()
             if reference.kind == "named" {

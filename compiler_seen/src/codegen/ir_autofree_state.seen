@@ -1739,6 +1739,13 @@ fun dropSomeMovesPlainLocalState(ctx: CodegenLoweringContext,
     return inferLoweredExpressionType(ctx, argument).startsWith("dyn ")
 }
 
+fun dropFunctionValueTypeState(typeName: String) r: Bool {
+    if not typeName.startsWith("(") and not typeName.startsWith("fn(") { return false }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "function" and not reference.nullable
+}
+
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, varNames: Array<String>, varTypes: Array<String>, depth: Int) r: Bool {
     if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
@@ -1796,6 +1803,17 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     let argument = expr.arguments[0]
     let argumentType = inferLoweredExpressionType(ctx, argument)
     if ownershipTypeIsCopy(genericAggregateRegistryImpl(), g_moduleFunctionOwner, argumentType) == 1 { return false }
+    // A Link is a checked handle word: Some(link) copies it, so the header is
+    // an owner, never a view of the link's binding.
+    if isLinkTypeName(argumentType) { return false }
+    // A function value is taken by the Some instance (its substituted T is
+    // owned), so the header owns it rather than viewing its binding.
+    if dropFunctionValueTypeState(argumentType) { return false }
+    // A raw pointer is a Copy address word copied into the new header.
+    if argumentType.startsWith("*") { return false }
+    // A parameter this function owns moves into the header.
+    if (argument.kind == "Variable" or argument.kind == "VarExpr") and
+        dropIsOwnedParameterState(dropExprVariableName(argument), varNames) { return false }
     // `Some(view)` borrows that header, as the borrow checker reads it: it
     // takes neither the header nor the payload the header points at.
     let argumentOwner = dropOwnerEntryOfExprState(argument, varNames)
@@ -2460,11 +2478,32 @@ fun dropAcquireRepointedCopyParameterState(output: StringBuilder,
 // Common entry ownership applies equally to declared functions and checked
 // structural closures. The binding owns counts only for owning parameters;
 // a written Copy ref continues to denote the caller's actual count slot.
+// Parameters the function being lowered takes `own`, with their binding
+// index (a later shadowing local has another index).
+var g_dropOwnedParameterNames: Array<String> = Array<String>()
+var g_dropOwnedParameterIndices: Array<Int> = Array<Int>()
+
+fun dropIsOwnedParameterState(name: String, varNames: Array<String>) r: Bool {
+    let index = findActiveVariableIndexWithGlobalStateImpl(varNames, name)
+    var i = 0
+    while i < g_dropOwnedParameterNames.length() {
+        if g_dropOwnedParameterNames[i] == name and g_dropOwnedParameterIndices[i] == index {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 fun dropRegisterParameterBindingState(output: StringBuilder,
     name: String, word: String, owns: Bool, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>, repointed: Array<String>) r: Void {
     let index = findActiveVariableIndexWithGlobalStateImpl(varNames, name)
     if index < 0 or index >= varRegs.length() or index >= varTypes.length() { return }
+    if owns {
+        g_dropOwnedParameterNames.push(name)
+        g_dropOwnedParameterIndices.push(index)
+    }
     if owns {
         let kind = dropKindOfTypeState(varTypes[index])
         if (kind != 0 or varTypes[index] == "String") and varRegs[index].startsWith("%") and
@@ -2520,6 +2559,10 @@ fun dropRegisterOwnParamsState(output: StringBuilder,
     var receiverOffset = 0
     if fn.params[0].name == "this" or fn.params[0].name == "self" {
         receiverOffset = 1
+    }
+    while g_dropOwnedParameterNames.length() > 0 {
+        g_dropOwnedParameterNames.pop()
+        g_dropOwnedParameterIndices.pop()
     }
     let copyEffectWork = Array<Int>(); copyEffectWork.push(1000000)
     let copyCandidates = Array<String>()
@@ -3208,7 +3251,15 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
         return lowerExpression(ctx, placeExpr)
     }
     let placeType = inferLoweredExpressionType(ctx, placeExpr)
-    if not dropUsesMemberwiseCopyState(placeType) and
+    // A non-nullable value stored into a `T?` place is boxed by the store, so
+    // the place's old box is replaced whatever the value's own ownership.
+    let valueType = inferLoweredExpressionType(ctx, valueExpr)
+    // Links and function values are stored as their direct word, unboxed.
+    let boxesValue = isTopLevelNullableTypeImpl(placeType) and valueType != "" and
+        valueType != "Unknown" and not isTopLevelNullableTypeImpl(valueType) and
+        dropSourceOptionIdentity(valueType) == "" and not isLinkTypeName(valueType) and
+        not dropFunctionValueTypeState(valueType)
+    if not dropUsesMemberwiseCopyState(placeType) and not boxesValue and
         not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes, 0) {
         return ""
     }
@@ -3240,8 +3291,17 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
         emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
         return
     }
-    emitDropIfReplacedState(output, placeType, dropSlotLlvmType(kind, placeType),
-        oldValueReg, newValueReg)
+    let slotType = dropSlotLlvmType(kind, placeType)
+    if slotType == "ptr" and mapTypeState(placeType) == "i64" {
+        // A nullable function value place holds its direct word as i64.
+        let oldPointer = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + oldPointer + " = inttoptr i64 " + oldValueReg + " to ptr\n")
+        let newPointer = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + newPointer + " = inttoptr i64 " + newValueReg + " to ptr\n")
+        emitDropIfReplacedState(output, placeType, slotType, oldPointer, newPointer)
+        return
+    }
+    emitDropIfReplacedState(output, placeType, slotType, oldValueReg, newValueReg)
 }
 
 // Drop oldReg unless it is the same handle as newReg (self-assignment).
@@ -4274,7 +4334,28 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     if kind == "MethodCall" {
         if not dropStringMethodIsFresh(ctx, expr, varNames) { return }
     }
+    // A borrowed String result was acquired by dropStringAcquireBorrowedResultState.
+    if kind == "Call" and dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) { return }
     dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+}
+
+// A call declaring a borrowed result hands out a String that its argument
+// still owns; the borrow checker treats the Copy result as copied out. Take
+// the caller's own count now, before the arguments' temporaries end.
+fun dropStringAcquireBorrowedResultState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, valueReg: String,
+    varNames: Array<String>, varTypes: Array<String>) r: String {
+    if not dropStringSlotsReady() or not valueReg.startsWith("%") { return valueReg }
+    if expr.kind != "Call" { return valueReg }
+    let viaFunctionValue = dropFunctionValueReturnsBorrowState(expr, varNames, varTypes)
+    if not viaFunctionValue and
+        not dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) { return valueReg }
+    if inferLoweredExpressionType(ctx, expr) != "String" { return valueReg }
+    let owned = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + owned + " = call %SeenString @__seen_str_take(%SeenString " +
+        valueReg + ") ; acquire borrowed String result\n")
+    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), owned)
+    return owned
 }
 
 // The result register of the last borrowed `if` place selection

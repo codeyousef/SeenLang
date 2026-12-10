@@ -20,7 +20,7 @@ import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataType
 import codegen.ir_decl_registry.{LateUserDeclareState, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
 import codegen.ir_drop_glue.{dropTypeKind}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropFunctionValueTypeState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
 import str.string.{StringBuilder}
@@ -604,7 +604,10 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     if (methodName == "unwrap" or methodName == "Unwrap" or optionExpect) and
         receiverType.endsWith("?") and instanceTypeName == "Option" {
         let innerType = extractOptionInnerTypeImpl(receiverType, returnTypeStr)
-        if isLinkTypeName(innerType) {
+        // A nullable Link or function value is its direct word (null when
+        // absent), never a header.
+        let functionPayload = dropFunctionValueTypeState(innerType)
+        if isLinkTypeName(innerType) or functionPayload {
             var word = receiverReg
             if receiverLlvmType != "i64" {
                 word = getNextRegFn(regBox)
@@ -612,7 +615,15 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
             }
             if optionExpect {
                 emitOptionExpectCheckImpl(output, regBox, "i64", word, argRegs[0], true)
+                if functionPayload {
+                    let pointer = getNextRegFn(regBox)
+                    output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
+                    return pointer
+                }
                 return word
+            }
+            if functionPayload {
+                return emitOptionIntoSomeImpl(output, regBox, word, "ptr", 0, false, true)
             }
             return emitOptionIntoSomeImpl(output, regBox, word, "i64", 0, false, true)
         }

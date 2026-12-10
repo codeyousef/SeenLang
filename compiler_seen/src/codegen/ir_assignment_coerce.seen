@@ -9,7 +9,7 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLi
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl, emitSourceOptionAdoptNativeHeaderImpl}
 import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
-import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState}
+import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState, dropFunctionValueTypeState}
 import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropInlineStorageHasReferences, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -249,6 +249,19 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         if dropSourceOptionIdentity(sourceSeenType) != "" and
             not optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
             return emitSourceOptionAdoptNativeHeaderImpl(output, regBox, valueReg)
+        }
+        return valueReg
+    }
+    // A nullable function value is its direct word (null is zero), as the
+    // Source Option constructor stores it: never a header.
+    if isTopLevelNullableTypeImpl(targetSeenType) and
+        dropFunctionValueTypeState(targetSeenType.substring(0, targetSeenType.length() - 1)) and
+        dropSourceOptionIdentity(sourceSeenType) == "" {
+        if optionStoreValueIsNullCoreImpl(valueReg, valueKind) { return "0" }
+        if mapTypeState(sourceSeenType) == "ptr" {
+            let word = getNextRegFn(regBox)
+            output.append("  " + word + " = ptrtoint ptr " + valueReg + " to i64\n")
+            return word
         }
         return valueReg
     }
