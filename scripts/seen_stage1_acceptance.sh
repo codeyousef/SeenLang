@@ -855,6 +855,25 @@ if [ "$GROUP" = all ] && [ "${SEEN_ACCEPTANCE_PARALLEL_CHILD:-0}" != "1" ] &&
     acceptance_parallel_dispatch
 fi
 
+# Optional per-step wall time: every top-level step that takes at least 5s is
+# appended as "<seconds>s <group> <command>" so slow regressions are visible.
+if [ -n "${SEEN_ACCEPTANCE_TIMING_LOG:-}" ]; then
+    acceptance_step_started=$SECONDS
+    acceptance_step_command=""
+    acceptance_record_step() {
+        local now=$SECONDS
+        if [ -n "$acceptance_step_command" ] &&
+            [ $((now - acceptance_step_started)) -ge 5 ]; then
+            printf '%ss %s %s\n' "$((now - acceptance_step_started))" "$GROUP" \
+                "${acceptance_step_command//$REPO_ROOT\//}" \
+                >>"$SEEN_ACCEPTANCE_TIMING_LOG" || true
+        fi
+        acceptance_step_started=$now
+        acceptance_step_command=$BASH_COMMAND
+    }
+    trap acceptance_record_step DEBUG
+fi
+
 # core-1: release-blocking stabilization regressions.
 if acceptance_group_enabled core core-1; then
 # Run release-blocking stabilization regressions before the broader acceptance
