@@ -905,41 +905,6 @@ fun moduleNameShadowsPreludeConstructorImpl(name: String) r: Bool {
         not canonical.contains("seen_std.src.core.result::")
 }
 
-// A hosted instance of a trusted prelude constructor (core.option Some,
-// core.result Ok/Err) still stores its argument in the new value, so callers
-// move owners into it exactly as for the source-spelled constructor.
-// Encoded instance-name prefixes of the trusted constructors, built once:
-// this check runs for every call the drop pass inspects.
-var g_hostedPreludeConstructorTemplates: Array<String> = Array<String>()
-var g_hostedPreludeConstructorPrefixes: Array<String> = Array<String>()
-fun moduleCallIsHostedPreludeConstructorImpl(callee: String) r: Bool {
-    if g_moduleFunctionBindingsActive == 0 or g_moduleNativeStdlibRoot == "" { return false }
-    if not callee.startsWith("__seen_module_") { return false }
-    if g_hostedPreludeConstructorPrefixes.length() == 0 {
-        g_hostedPreludeConstructorTemplates.push("seen_std.src.core.option::Some")
-        g_hostedPreludeConstructorTemplates.push("seen_std.src.core.result::Ok")
-        g_hostedPreludeConstructorTemplates.push("seen_std.src.core.result::Err")
-        var k = 0
-        while k < g_hostedPreludeConstructorTemplates.length() {
-            let encoded = moduleFunctionNamespaceImpl("hosted/callback/" +
-                g_hostedPreludeConstructorTemplates[k] + "<")
-            g_hostedPreludeConstructorPrefixes.push(encoded.substring(0, encoded.length() - 1))
-            k = k + 1
-        }
-    }
-    var t = 0
-    while t < g_hostedPreludeConstructorPrefixes.length() {
-        if callee.startsWith(g_hostedPreludeConstructorPrefixes[t]) {
-            let index = g_moduleFunctionBindingRegistry.findCanonical(g_hostedPreludeConstructorTemplates[t])
-            if index >= 0 and g_moduleFunctionBindingRegistry.files[index].startsWith(g_moduleNativeStdlibRoot + "/core/") {
-                return true
-            }
-        }
-        t = t + 1
-    }
-    return false
-}
-
 // Function-item replay respells a `Some(..)` call as its hosted instance
 // (hosted/callback/seen_std.src.core.option::Some<..>). That call runs the
 // trusted stdlib body and yields a fresh Source Option object, never the
