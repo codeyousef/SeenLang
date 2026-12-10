@@ -210,9 +210,11 @@ fi
 if [ "$VERIFY_ONLY" = "1" ]; then
     if [ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" != "1" ] ||
         [ "${SEEN_LOW_MEMORY:-0}" != "1" ] ||
-        [ "${SEEN_JOBS:-0}" != "1" ] || [ "${SEEN_OPT_JOBS:-0}" != "1" ]; then
+        ! is_positive_integer "${SEEN_JOBS:-}" || ! is_positive_integer "${SEEN_OPT_JOBS:-}"; then
 
-        echo "ERROR: verify-only requires inherited serial low-memory execution settings" >&2
+        # Worker counts are sized from the verified cap (safe_rebuild.sh);
+        # the cgroup, not a worker count of one, bounds their memory.
+        echo "ERROR: verify-only requires inherited low-memory execution settings" >&2
         exit 126
     fi
     if ! is_positive_integer "${SEEN_MAIN_VMEM_KB:-}" ||
