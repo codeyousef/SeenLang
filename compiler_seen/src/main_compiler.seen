@@ -9913,6 +9913,24 @@ fun cachedObjectIsFresh(objectPath: String, inputIdentity: String) r: Bool {
         "\nobject_sha256=" + objectDigest
 }
 
+// A cached object keeps its module's raw IR beside it (<object>.ll), so an
+// invocation exporting module IR can use a cache hit and still publish every
+// module. An entry without IR is a miss for such an invocation.
+fun storeCachedModuleIr(llPath: String, objectPath: String) r: Void {
+    if llPath == "" or objectPath == "" or not exists(llPath) { return }
+    let text = readText(llPath)
+    if text == "" { return }
+    let _ = writeTextAtomically(objectPath + ".ll", text)
+}
+
+fun restoreCachedModuleIr(objectPath: String, tempDir: String,
+    moduleIndex: Int) r: Bool {
+    if not exists(objectPath + ".ll") { return false }
+    let text = readText(objectPath + ".ll")
+    if text == "" { return false }
+    return writeText(moduleTempPathInt(tempDir, moduleIndex, ".ll"), text)
+}
+
 fun storeCachedObjectAtomically(sourcePath: String, objectPath: String,
     inputIdentity: String) r: Bool {
 
@@ -16621,7 +16639,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             let cachedObjFile = sourceObjectCacheDir() + "/" + pathHash + ".o"
             let sourceCacheIdentity = sourceObjectCacheIdentity(
                 cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-            if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) {
+            if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) and
+                (g_emitModuleIrDir == "" or
+                    restoreCachedModuleIr(cachedObjFile, compileTempDir, moduleIndex)) {
                 printCompileProgress("Pass 2", "source cache hit",
                     moduleIndex + 1, modulePaths.length(), path)
                 objectFiles.push(cachedObjFile)
@@ -16652,7 +16672,9 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 irCacheKey + ".o")
             let irCacheIdentity = "seen-ir-cache-record-v1\nkey=" +
                 irCacheKey + "\n" + cacheSignature
-            if cachedObjectIsFresh(irCacheFile, irCacheIdentity) {
+            if cachedObjectIsFresh(irCacheFile, irCacheIdentity) and
+                (g_emitModuleIrDir == "" or
+                    restoreCachedModuleIr(irCacheFile, compileTempDir, moduleIndex)) {
                 irCacheHit = 1
             }
         }
@@ -16681,6 +16703,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 let _ = storeCachedObjectAtomically(irCacheObj,
                     sourceCacheObject, sourceObjectCacheIdentity(
                         cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path))
+                storeCachedModuleIr(irCacheFile + ".ll", sourceCacheObject)
             }
             moduleIndex = moduleIndex + 1
             continue
@@ -17360,6 +17383,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                 let _ = storeCachedObjectAtomically(objFile,
                     sourceCacheObject, sourceObjectCacheIdentity(
                         cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, sourcePath, registryHash), sourcePath))
+                storeCachedModuleIr(moduleTempPath(compileTempDir, midx, ".ll"), sourceCacheObject)
             }
 
             // IR cache: store post-opt .o for cross-stage reuse
@@ -17372,6 +17396,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
                     irKey + "\n" + cacheSignature
                 let _ = storeCachedObjectAtomically(objFile, irCacheDest,
                     irCacheIdentity)
+                storeCachedModuleIr(moduleTempPath(compileTempDir, midx, ".ll"), irCacheDest)
             }
 
             ci = ci + 1
