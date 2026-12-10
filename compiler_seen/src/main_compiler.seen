@@ -9918,17 +9918,20 @@ fun cachedObjectIsFresh(objectPath: String, inputIdentity: String) r: Bool {
 // module. An entry without IR is a miss for such an invocation.
 fun storeCachedModuleIr(llPath: String, objectPath: String) r: Void {
     if llPath == "" or objectPath == "" or not exists(llPath) { return }
-    let text = readText(llPath)
-    if text == "" { return }
-    let _ = writeTextAtomically(objectPath + ".ll", text)
+    // Copy on disk: module IR is large and must not enter this process's heap.
+    let target = objectPath + ".ll"
+    // The shell's pid keeps concurrent writers of one entry apart.
+    let temporary = mainCompilerShellQuote(target) + ".tmp.$$"
+    let _ = runCommand("cp -- " + mainCompilerShellQuote(llPath) + " " +
+        temporary + " && mv -f -- " + temporary + " " + mainCompilerShellQuote(target))
 }
 
 fun restoreCachedModuleIr(objectPath: String, tempDir: String,
     moduleIndex: Int) r: Bool {
     if not exists(objectPath + ".ll") { return false }
-    let text = readText(objectPath + ".ll")
-    if text == "" { return false }
-    return writeText(moduleTempPathInt(tempDir, moduleIndex, ".ll"), text)
+    let restored = runCommand("cp -- " + mainCompilerShellQuote(objectPath + ".ll") + " " +
+        mainCompilerShellQuote(moduleTempPathInt(tempDir, moduleIndex, ".ll")))
+    return commandWasSuccessful(restored)
 }
 
 fun storeCachedObjectAtomically(sourcePath: String, objectPath: String,
