@@ -3208,7 +3208,13 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
         return lowerExpression(ctx, placeExpr)
     }
     let placeType = inferLoweredExpressionType(ctx, placeExpr)
-    if not dropUsesMemberwiseCopyState(placeType) and
+    // A non-nullable value stored into a `T?` place is boxed by the store, so
+    // the place's old box is replaced whatever the value's own ownership.
+    let valueType = inferLoweredExpressionType(ctx, valueExpr)
+    let boxesValue = isTopLevelNullableTypeImpl(placeType) and valueType != "" and
+        valueType != "Unknown" and not isTopLevelNullableTypeImpl(valueType) and
+        dropSourceOptionIdentity(valueType) == ""
+    if not dropUsesMemberwiseCopyState(placeType) and not boxesValue and
         not dropValueReplacesOwnerState(ctx, valueExpr, varNames, varTypes, 0) {
         return ""
     }
