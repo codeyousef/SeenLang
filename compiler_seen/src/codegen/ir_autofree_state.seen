@@ -2232,6 +2232,22 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if dropStatementDeclaredWithVarState(stmt) {
         shape = dropOwningInitializerShapeState(ctx, stmt.initializer, varNames, varTypes, 0)
     }
+    // A plain value or a freshly produced String stored into a `T?` slot is
+    // boxed by the store (coerceOptionStoreValueCoreImpl): the binding owns
+    // that fresh box and its payload. Borrowed handles and places keep the
+    // ordinary shape rules.
+    if shape == 0 and isTopLevelNullableTypeImpl(varType) {
+        let initializerType = inferLoweredExpressionType(ctx, stmt.initializer)
+        let initializerKind = stmt.initializer.kind
+        let freshString = initializerType == "String" and
+            initializerKind != "Variable" and initializerKind != "VarExpr" and
+            initializerKind != "MemberAccess" and initializerKind != "IndexAccess"
+        let plainValue = initializerType != "" and initializerType != "Unknown" and
+            initializerType != "String" and dropKindOfTypeState(initializerType) == 0 and
+            not isTopLevelNullableTypeImpl(initializerType) and
+            dropSourceOptionIdentity(initializerType) == ""
+        if freshString or plainValue { shape = 1 }
+    }
     let kind = dropKindOfTypeState(varType)
     var owns = false
     if kind != 0 and llvmType == dropSlotLlvmType(kind, varType) and
