@@ -40,6 +40,10 @@ enum {
     SEEN_SYNC_FAULT_SITES = 5
 };
 int seen_sync_fault_inject(int site);
+/* The executor lease's own untimed lock, which fault injection never fails:
+   the executor treats its failure as corruption (ExecutorCoreLease.enterState). */
+int32_t seen_sync_mutex_lock_until_uninjected(uint64_t handle,
+                                              int64_t deadline_nanoseconds);
 
 int32_t seen_sync_atomic_create(int64_t initial, uint64_t *out_handle);
 int32_t seen_sync_atomic_load(uint64_t handle, int32_t order,

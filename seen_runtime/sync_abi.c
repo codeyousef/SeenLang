@@ -596,6 +596,11 @@ int32_t seen_sync_mutex_lock_until(uint64_t handle,
                                    int64_t deadline_nanoseconds) {
     if (seen_sync_fault_inject(SEEN_SYNC_FAULT_MUTEX_LOCK))
         return SEEN_SYNC_UNAVAILABLE;
+    return seen_sync_mutex_lock_until_uninjected(handle, deadline_nanoseconds);
+}
+
+int32_t seen_sync_mutex_lock_until_uninjected(uint64_t handle,
+                                              int64_t deadline_nanoseconds) {
     if (deadline_nanoseconds == INT64_MAX) {
         uint32_t index = 0;
         SeenSyncMutex *value = (SeenSyncMutex *)seen_sync_acquire(handle,

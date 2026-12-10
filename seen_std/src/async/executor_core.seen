@@ -154,9 +154,7 @@ class ExecutorCoreLease {
 
     @unsafe
     fun execute(slot: Int, depth: Int) r: Void { unsafe {
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not inspect a selected task")
-        }
+        this.enterState("inspect a selected task")
         var id = 0
         var operationAddress = 0
         var ticketAddress = 0
@@ -219,9 +217,7 @@ class ExecutorCoreLease {
             }
             context.release()
         }
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not publish task completion")
-        }
+        this.enterState("publish task completion")
         // Everything this worker frees on the common path is freed before
         // endState publishes completion: a coordinator that sees the task
         // terminal must not observe live bytes the worker still releases.
@@ -246,9 +242,7 @@ class ExecutorCoreLease {
     // their sole owner in the ticket until execution completes; terminal
     // tasks can be detached now. Destructors always run after unlocking.
     fun abandon(slot: Int, id: Int) r: Void { unsafe {
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not abandon a join owner")
-        }
+        this.enterState("abandon a join owner")
         var selected = None<ExecutorTicket>()
         if true {
             let state = this.lockedView()
@@ -539,9 +533,7 @@ class ExecutorCoreLease {
             let status = seen_executor_thread_create_bound(executorWorkerEntry, this,
                 this.token, this.payloadAddress, stackBytes, &handle)
             if status != (0 as Int32) { return status }
-            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-                abort("executor could not record its native worker")
-            }
+            this.enterState("record its native worker")
             if true {
                 let state = this.lockedView()
                 state.threads.push(handle)
@@ -581,16 +573,12 @@ class ExecutorCoreLease {
         if stopped { return 0 as Int32 }
         var i = 0
         while i < count {
-            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-                abort("executor could not read its join owner")
-            }
+            this.enterState("read its join owner")
             var handle = 0 as UInt64
             if true { let state = this.lockedView(); handle = state.threads[i] }
             this.endState()
             let status = seen_executor_thread_join(&handle)
-            if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-                abort("executor could not preserve its join owner")
-            }
+            this.enterState("preserve its join owner")
             if status == (0 as Int32) {
                 let state = this.lockedView(); state.threads[i] = handle
             }
@@ -598,9 +586,7 @@ class ExecutorCoreLease {
             if status != (0 as Int32) { return status }
             i = i + 1
         }
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not finish shutdown")
-        }
+        this.enterState("finish shutdown")
         if true { let state = this.lockedView(); state.stopped = true }
         this.endState()
         return 0 as Int32
@@ -623,9 +609,7 @@ class ExecutorCoreLease {
         if busy { return 6 as Int32 }
         let status = this.shutdown(true)
         if status != (0 as Int32) { return status }
-        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
-            abort("executor could not publish close")
-        }
+        this.enterState("publish close")
         if true { let state = this.lockedView(); state.closed = true }
         this.endState()
         // Physical state belongs to the shared control until its final lease.
@@ -643,6 +627,16 @@ class ExecutorCoreLease {
         let token = this.token
         let address = this.payloadAddress
         return seen_executor_core_lease_lock(this, token, address, deadline)
+    }
+    // Blocking entry to the lease's own mutex cannot fail while the lease is
+    // valid (an untimed lock of a normal mutex this executor created). A
+    // failure means the lease or runtime is corrupt, so the scheduler stops
+    // rather than continue without synchronization.
+    @unsafe
+    fun enterState(operation: String) r: Void {
+        if this.beginState(EXECUTOR_FOREVER) != (0 as Int32) {
+            abort("executor could not " + operation)
+        }
     }
     @unsafe
     fun endState() r: Void {

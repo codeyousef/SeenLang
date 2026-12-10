@@ -844,7 +844,7 @@ int32_t seen_executor_core_lease_lock(int64_t wrapper, uint64_t bound,
     lease->guard_thread = pthread_self();
     lease->guard_held = -1;
     pthread_mutex_unlock(&seen_executor_core_registry);
-    int32_t status = mutex ? seen_sync_mutex_lock_until(mutex, deadline)
+    int32_t status = mutex ? seen_sync_mutex_lock_until_uninjected(mutex, deadline)
                            : SEEN_SYNC_INVALID;
     if (pthread_mutex_lock(&seen_executor_core_registry) != 0) abort();
     lease = seen_executor_core_bound_slot(bound, wrapper, payload);
