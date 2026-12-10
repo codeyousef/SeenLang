@@ -1346,14 +1346,11 @@ fun getTraceTimeSeconds() r: Int { unsafe {
 } }
 
 fun readPositiveEnvInt(name: String) r: Int {
-    let result: CommandResult = runCommand("printf '%s' \"$" + name + "\"")
-    if commandWasSuccessful(result) {
-        let out = result.output.trim()
-        if out.length() > 0 {
-            let value = out.toInt()
-            if value > 0 {
-                return value
-            }
+    let out = getOrDefault(name, "").trim()
+    if out.length() > 0 {
+        let value = out.toInt()
+        if value > 0 {
+            return value
         }
     }
     return 0
@@ -1364,20 +1361,13 @@ fun buildTracePath() r: String {
         return g_buildTracePathCache
     }
     g_buildTracePathLoaded = 1
-    let direct: CommandResult = runCommand("printf '%s' \"$SEEN_TRACE_BUILD\"")
-    if commandWasSuccessful(direct) {
-        let path = direct.output.trim()
-        if path != "" {
-            g_buildTracePathCache = path
-            return g_buildTracePathCache
-        }
-    }
-    let alias: CommandResult = runCommand("printf '%s' \"$SEEN_BUILD_TRACE\"")
-    if commandWasSuccessful(alias) {
-        g_buildTracePathCache = alias.output.trim()
+    let path = getOrDefault("SEEN_TRACE_BUILD", "").trim()
+    if path != "" {
+        g_buildTracePathCache = path
         return g_buildTracePathCache
     }
-    return ""
+    g_buildTracePathCache = getOrDefault("SEEN_BUILD_TRACE", "").trim()
+    return g_buildTracePathCache
 }
 
 fun buildTraceJsonEscape(value: String) r: String {
@@ -9801,6 +9791,7 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
     }
     let aggregateDemands = genericAggregateDemandsImpl()
     let callbackDemands = genericFunctionItemDemandsImpl()
+    let traceCacheParts = readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 2
     var moduleIdx = 0
     while moduleIdx < modulePaths.length() {
         let stack = Array<Int>()
@@ -9852,6 +9843,18 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
         }
         sortCacheKeyParts(parts)
         sortCacheKeyParts(hosted)
+        if traceCacheParts {
+            var t = 0
+            while t < parts.length() {
+                println("    cache-part " + stableModuleCacheIdentity(modulePaths[moduleIdx]) + " dep " + parts[t])
+                t = t + 1
+            }
+            t = 0
+            while t < hosted.length() {
+                println("    cache-part " + stableModuleCacheIdentity(modulePaths[moduleIdx]) + " hosted " + hosted[t])
+                t = t + 1
+            }
+        }
         var input = "module-object-v6|" + baseSignature + "|" +
             stableModuleCacheIdentity(modulePaths[moduleIdx])
         dep = 0
@@ -9861,7 +9864,7 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
         keys.push(hashString(input))
         moduleIdx = moduleIdx + 1
     }
-    if g_compilerVerbose == 1 or readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 1 {
+    if g_compilerVerbose == 1 or readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") >= 1 {
         index = 0
         while index < modulePaths.length() {
             println("    cache-key " + keys[index] + " " + stableModuleCacheIdentity(modulePaths[index]) +
