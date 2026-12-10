@@ -1,0 +1,47 @@
+// String relational operators order by the whole byte sequence, not the
+// first byte, so sorting by `>` is independent of the input order.
+fun check(condition: Bool, label: String) r: Void {
+    if not condition { abort("string ordering: " + label) }
+}
+
+fun sortStrings(parts: Array<String>) r: Void {
+    var index = 1
+    while index < parts.length() {
+        let value = parts[index]
+        var scan = index - 1
+        while scan >= 0 and parts[scan] > value {
+            parts[scan + 1] = parts[scan]
+            scan = scan - 1
+        }
+        parts[scan + 1] = value
+        index = index + 1
+    }
+}
+
+fun main() r: Int {
+    let shortPath = "seen_std/src/io/file.seen"
+    let longPath = "seen_std/src/core/result.seen"
+    check(longPath < shortPath, "different lengths, shared first byte")
+    check(shortPath > longPath, "reverse of different lengths")
+    check(not (shortPath < longPath), "no false less-than")
+    check("abc" < "abd", "last byte decides")
+    check("abc" <= "abc" and "abc" >= "abc", "equal strings are both <= and >=")
+    check(not ("abc" < "abc"), "equal strings are not less")
+    check("ab" < "abc", "proper prefix orders first")
+    check("" < "a", "empty orders first")
+    check("b" > "abc", "first differing byte beats length")
+    let forward = ["io/file", "core/result", "core/option", "async/queue"]
+    let backward = ["async/queue", "core/option", "core/result", "io/file"]
+    sortStrings(forward)
+    sortStrings(backward)
+    var i = 0
+    while i < forward.length() {
+        check(forward[i] == backward[i], "sort independent of input order")
+        i = i + 1
+    }
+    check(forward[0] == "async/queue" and forward[3] == "io/file", "sorted order")
+    forward.free()
+    backward.free()
+    println("PASS: string ordering")
+    return 0
+}

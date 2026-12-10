@@ -6765,6 +6765,18 @@ bool seen_str_ne_ss(SeenString a, SeenString b) {
     return !seen_str_eq_ss(a, b);
 }
 
+// Byte-wise lexicographic order: negative, zero or positive. A proper prefix
+// orders before the longer string.
+int64_t seen_str_compare(SeenString a, SeenString b) {
+    int64_t shorter = a.len < b.len ? a.len : b.len;
+    if (shorter > 0) {
+        int order = memcmp(a.data, b.data, (size_t)shorter);
+        if (order != 0) return order < 0 ? -1 : 1;
+    }
+    if (a.len == b.len) return 0;
+    return a.len < b.len ? -1 : 1;
+}
+
 bool seen_arr_contains_str(SeenArray* arr, SeenString needle) {
     if (!arr) return false;
     for (int64_t i = 0; i < arr->len; i++) {
