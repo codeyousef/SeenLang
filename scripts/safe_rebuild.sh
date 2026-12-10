@@ -2048,7 +2048,9 @@ configure_adaptive_rebuild_workers() {
     }
     is_positive_integer "$cap_kb" || cap_kb=0
     local cpus
-    cpus=$(nproc 2>/dev/null || echo 2)
+    # nproc honours OMP_NUM_THREADS, which the serial auxiliary environment
+    # pins to 1; count the CPUs this process may actually run on.
+    cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null || echo 2)
     is_positive_integer "$cpus" || cpus=2
     local cpu_jobs=$((cpus / 2))
     [ "$cpu_jobs" -ge 1 ] || cpu_jobs=1
