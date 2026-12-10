@@ -9772,38 +9772,7 @@ fun pushModulesNamedInDemandKey(identities: Array<String>, key: String,
     }
 }
 
-// Runtime-backed stdlib modules (isCompilerRuntimeBackedStdlibPath) a module
-// imports, as "runtime-backed:<identity>:<source hash>" entries. Compiler-source
-// programs discover them only when the main file imports them, so their
-// presence must not change an importer's key; their source still does.
-fun runtimeBackedImportCacheParts(modulePath: String) r: String {
-    var parts = ""
-    let rawContent = readText(modulePath)
-    if rawContent == "" { return parts }
-    let content = stripTripleSlashBlockBodiesForRawScan(rawContent)
-    let sourceDir = getSourceDir(modulePath)
-    var lineStart = 0
-    var pos = 0
-    while pos <= content.length() {
-        if pos == content.length() or content.byteAt(pos) == 10 {
-            let importText = sourceImportBodyFromLine(content.substring(lineStart, pos))
-            if importText != "" {
-                let importPath = sourceTextImportPath(importText, sourceDir)
-                if importPath != "" and isCompilerRuntimeBackedStdlibPath(importPath) {
-                    var resolved = resolveRealInputPath(importPath)
-                    if resolved == "" { resolved = importPath }
-                    parts = parts + "runtime-backed:" + stableModuleCacheIdentity(resolved) +
-                        ":" + hashString(loadFileContent(resolved)) + "\n"
-                }
-            }
-            lineStart = pos + 1
-        }
-        pos = pos + 1
-    }
-    return parts
-}
-
-// Per-module object cache keys (cache-v7). A module's object depends on its
+// Per-module object cache keys (cache-v6). A module's object depends on its
 // own source, the interface fingerprints of every module it imports
 // (transitively, including the implicit prelude), and the generic instances
 // it hosts together with the interfaces of their argument types' modules.
@@ -9818,15 +9787,11 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
     let identities = Array<String>()
     let marks = Array<Int>()
     let implicitDeps = Array<Int>()
-    let runtimeBacked = Array<Bool>()
-    let runtimeBackedImports = Array<String>()
     var index = 0
     while index < modulePaths.length() {
         let identity = lexicalSemanticModuleIdentity(modulePaths[index])
         identities.push(identity)
         marks.push(-1)
-        runtimeBacked.push(isCompilerRuntimeBackedStdlibPath(modulePaths[index]))
-        runtimeBackedImports.push(runtimeBackedImportCacheParts(modulePaths[index]))
         if identity == "seen_std.src.core.option" or
             identity == "seen_std.src.core.result" or
             identity == "seen_std.src.core.prelude" {
@@ -9866,9 +9831,6 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
                 continue
             }
             marks[current] = moduleIdx
-            // A runtime-backed dependency is a leaf keyed by its source hash
-            // (runtimeBackedImportCacheParts), whether or not it was discovered.
-            if current != moduleIdx and runtimeBacked[current] { continue }
             if current < graph.edgeStarts.length() and current < graph.edgeCounts.length() {
                 let start = graph.edgeStarts[current]
                 var edge = 0
@@ -9884,24 +9846,13 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
         var dep = 0
         while dep < modulePaths.length() {
             if marks[dep] == moduleIdx {
-                if dep == moduleIdx or not runtimeBacked[dep] {
-                    parts.push(stableModuleCacheIdentity(modulePaths[dep]) + ":" + declHashes[dep])
-                }
-                let imported = runtimeBackedImports[dep]
-                var entryStart = 0
-                while entryStart < imported.length() {
-                    var entryEnd = imported.indexOf("\n", entryStart)
-                    if entryEnd < 0 { entryEnd = imported.length() }
-                    let entry = imported.substring(entryStart, entryEnd)
-                    if entry != "" and not cacheKeyPartsContain(parts, entry) { parts.push(entry) }
-                    entryStart = entryEnd + 1
-                }
+                parts.push(stableModuleCacheIdentity(modulePaths[dep]) + ":" + declHashes[dep])
             }
             dep = dep + 1
         }
         sortCacheKeyParts(parts)
         sortCacheKeyParts(hosted)
-        var input = "module-object-v7|" + baseSignature + "|" +
+        var input = "module-object-v6|" + baseSignature + "|" +
             stableModuleCacheIdentity(modulePaths[moduleIdx])
         dep = 0
         while dep < parts.length() { input = hashString(input + "\n" + parts[dep]); dep = dep + 1 }
@@ -9918,15 +9869,6 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
             index = index + 1
         }
     }
-}
-
-fun cacheKeyPartsContain(parts: Array<String>, entry: String) r: Bool {
-    var i = 0
-    while i < parts.length() {
-        if parts[i] == entry { return true }
-        i = i + 1
-    }
-    return false
 }
 
 // The per-module key for a path, or the project-wide key when absent.
