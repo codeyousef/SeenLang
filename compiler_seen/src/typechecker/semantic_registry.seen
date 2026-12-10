@@ -497,58 +497,39 @@ fun semanticIndexHash(text: String) r: Int {
 }
 
 // Rows of an append-only String column grouped by value, synchronised
-// lazily with the column. rows() returns matching rows in ascending order.
-class StringRowIndex {
-    var buckets: Array<Int>
-    var chain: Array<Int>
-    var indexed: Int
-
-    static fun new() r: StringRowIndex {
-        return StringRowIndex{buckets: Array<Int>(), chain: Array<Int>(), indexed: 0}
+// Lazily maintained bucket/chain index stored directly on
+// SemanticDeclarationRegistry (avoiding a nested pool-allocated wrapper whose
+// malloc'd arrays look unreachable to LeakSanitizer from a global registry).
+fun syncStringRowIndex(buckets: Array<Int>, chain: Array<Int>, indexed: Int,
+    column: Array<String>) r: Int {
+    let count = column.length()
+    if indexed == count and buckets.length() > 0 { return indexed }
+    var current = indexed
+    if buckets.length() < count * 2 or buckets.length() == 0 or current > count {
+        var capacity = 256
+        while capacity < count * 4 { capacity = capacity * 2 }
+        buckets.clear()
+        var b = 0
+        while b < capacity { buckets.push(-1); b = b + 1 }
+        chain.clear()
+        current = 0
     }
-
-    fun sync(column: Array<String>) r: Void {
-        let count = column.length()
-        if this.indexed == count and this.buckets.length() > 0 { return }
-        if this.buckets.length() < count * 2 or this.buckets.length() == 0 or
-            this.indexed > count {
-            var capacity = 256
-            while capacity < count * 4 { capacity = capacity * 2 }
-            this.buckets = Array<Int>()
-            var b = 0
-            while b < capacity { this.buckets.push(-1); b = b + 1 }
-            this.chain = Array<Int>()
-            this.indexed = 0
-        }
-        let capacity = this.buckets.length()
-        while this.indexed < count {
-            let row = this.indexed
-            let bucket = semanticIndexHash(column[row]) % capacity
-            this.chain.push(this.buckets[bucket])
-            this.buckets[bucket] = row
-            this.indexed = row + 1
-        }
+    let capacity = buckets.length()
+    while current < count {
+        let row = current
+        let bucket = semanticIndexHash(column[row]) % capacity
+        chain.push(buckets[bucket])
+        buckets[bucket] = row
+        current = row + 1
     }
+    return current
+}
 
-    // Allocation-free iteration (most compiler modules run without drops,
-    // so a per-lookup Array would never be freed). Matches come newest
-    // first: first(), then next() until it returns -1.
-    fun first(column: Array<String>, value: String) r: Int {
-        this.sync(column)
-        return this.advance(this.buckets[semanticIndexHash(value) % this.buckets.length()],
-            column, value)
-    }
-
-    fun next(row: Int, column: Array<String>, value: String) r: Int {
-        if row < 0 { return -1 }
-        return this.advance(this.chain[row], column, value)
-    }
-
-    fun advance(start: Int, column: Array<String>, value: String) r: Int {
-        var row = start
-        while row >= 0 and column[row] != value { row = this.chain[row] }
-        return row
-    }
+fun advanceStringRowIndex(chain: Array<Int>, start: Int,
+    column: Array<String>, value: String) r: Int {
+    var row = start
+    while row >= 0 and column[row] != value { row = chain[row] }
+    return row
 }
 
 class SemanticDeclarationRegistry {
@@ -614,8 +595,12 @@ class SemanticDeclarationRegistry {
     var nameBuckets: Array<Int>
     var nameNext: Array<Int>
     var indexedRows: Int
-    var importOwnerIndex: StringRowIndex
-    var decoratorOwnerIndex: StringRowIndex
+    var importOwnerBuckets: Array<Int>
+    var importOwnerChain: Array<Int>
+    var importOwnerIndexed: Int
+    var decoratorOwnerBuckets: Array<Int>
+    var decoratorOwnerChain: Array<Int>
+    var decoratorOwnerIndexed: Int
 
     static fun new() r: SemanticDeclarationRegistry {
         return SemanticDeclarationRegistry{
@@ -674,9 +659,44 @@ class SemanticDeclarationRegistry {
             nameBuckets: Array<Int>(),
             nameNext: Array<Int>(),
             indexedRows: 0,
-            importOwnerIndex: StringRowIndex.new(),
-            decoratorOwnerIndex: StringRowIndex.new()
+            importOwnerBuckets: Array<Int>(),
+            importOwnerChain: Array<Int>(),
+            importOwnerIndexed: 0,
+            decoratorOwnerBuckets: Array<Int>(),
+            decoratorOwnerChain: Array<Int>(),
+            decoratorOwnerIndexed: 0
         }
+    }
+
+    fun firstImportOwnerRow(moduleName: String) r: Int {
+        this.importOwnerIndexed = syncStringRowIndex(this.importOwnerBuckets,
+            this.importOwnerChain, this.importOwnerIndexed, this.importOwners)
+        let start = this.importOwnerBuckets[
+            semanticIndexHash(moduleName) % this.importOwnerBuckets.length()]
+        return advanceStringRowIndex(this.importOwnerChain, start,
+            this.importOwners, moduleName)
+    }
+
+    fun nextImportOwnerRow(row: Int, moduleName: String) r: Int {
+        if row < 0 { return -1 }
+        return advanceStringRowIndex(this.importOwnerChain,
+            this.importOwnerChain[row], this.importOwners, moduleName)
+    }
+
+    fun firstDecoratorOwnerRow(ownerCanonical: String) r: Int {
+        this.decoratorOwnerIndexed = syncStringRowIndex(
+            this.decoratorOwnerBuckets, this.decoratorOwnerChain,
+            this.decoratorOwnerIndexed, this.decoratorOwners)
+        let start = this.decoratorOwnerBuckets[
+            semanticIndexHash(ownerCanonical) % this.decoratorOwnerBuckets.length()]
+        return advanceStringRowIndex(this.decoratorOwnerChain, start,
+            this.decoratorOwners, ownerCanonical)
+    }
+
+    fun nextDecoratorOwnerRow(row: Int, ownerCanonical: String) r: Int {
+        if row < 0 { return -1 }
+        return advanceStringRowIndex(this.decoratorOwnerChain,
+            this.decoratorOwnerChain[row], this.decoratorOwners, ownerCanonical)
     }
 
     // Brings both indexes up to date with the rows appended so far, growing
@@ -1158,7 +1178,7 @@ class SemanticDeclarationRegistry {
     // is never an import, even when its spelling is unique in that domain.
     fun namedImportIndex(moduleName: String, name: String) r: Int {
         var importedMatch = -1
-        var ii = this.importOwnerIndex.first(this.importOwners, moduleName)
+        var ii = this.firstImportOwnerRow(moduleName)
         while ii >= 0 {
             if this.importAliases[ii] == name and
                 this.importTargetNames[ii] != "*" {
@@ -1177,7 +1197,7 @@ class SemanticDeclarationRegistry {
                     importedMatch = imported
                 }
             }
-            ii = this.importOwnerIndex.next(ii, this.importOwners, moduleName)
+            ii = this.nextImportOwnerRow(ii, moduleName)
         }
         return importedMatch
     }
@@ -1280,7 +1300,7 @@ class SemanticDeclarationRegistry {
     fun reexportedIndex(moduleName: String, name: String, depth: Int) r: Int {
         if depth > 16 { return -1 }
         var matched = -1
-        var ii = this.importOwnerIndex.first(this.importOwners, moduleName)
+        var ii = this.firstImportOwnerRow(moduleName)
         while ii >= 0 {
             if this.importPublic[ii] and this.importAliases[ii] == name and
                 this.importTargetNames[ii] != "*" {
@@ -1296,7 +1316,7 @@ class SemanticDeclarationRegistry {
                     matched = found
                 }
             }
-            ii = this.importOwnerIndex.next(ii, this.importOwners, moduleName)
+            ii = this.nextImportOwnerRow(ii, moduleName)
         }
         return matched
     }
@@ -1609,20 +1629,20 @@ class SemanticDeclarationRegistry {
     }
 
     fun hasDecorator(ownerCanonical: String, name: String) r: Bool {
-        var row = this.decoratorOwnerIndex.first(this.decoratorOwners, ownerCanonical)
+        var row = this.firstDecoratorOwnerRow(ownerCanonical)
         while row >= 0 {
             if this.decoratorNames[row] == name { return true }
-            row = this.decoratorOwnerIndex.next(row, this.decoratorOwners, ownerCanonical)
+            row = this.nextDecoratorOwnerRow(row, ownerCanonical)
         }
         return false
     }
 
     fun decoratorCount(ownerCanonical: String, name: String) r: Int {
         var count = 0
-        var row = this.decoratorOwnerIndex.first(this.decoratorOwners, ownerCanonical)
+        var row = this.firstDecoratorOwnerRow(ownerCanonical)
         while row >= 0 {
             if this.decoratorNames[row] == name { count = count + 1 }
-            row = this.decoratorOwnerIndex.next(row, this.decoratorOwners, ownerCanonical)
+            row = this.nextDecoratorOwnerRow(row, ownerCanonical)
         }
         return count
     }
@@ -1635,13 +1655,13 @@ class SemanticDeclarationRegistry {
     fun decoratorFirstArgument(ownerCanonical: String, name: String) r: String {
         // The lowest matching row wins, as in the former ascending scan.
         var best = -1
-        var i = this.decoratorOwnerIndex.first(this.decoratorOwners, ownerCanonical)
+        var i = this.firstDecoratorOwnerRow(ownerCanonical)
         while i >= 0 {
             if this.decoratorNames[i] == name and
                 this.decoratorArgumentCounts[i] > 0 and (best < 0 or i < best) {
                 best = i
             }
-            i = this.decoratorOwnerIndex.next(i, this.decoratorOwners, ownerCanonical)
+            i = this.nextDecoratorOwnerRow(i, ownerCanonical)
         }
         if best < 0 { return "" }
         return this.decoratorArguments[this.decoratorArgumentStarts[best]]
