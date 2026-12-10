@@ -4,7 +4,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpression
 import codegen.ir_drop_glue.{dropCurrentResultHeaderView, dropCurrentResultCopiesScalarNullable}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipExpressionName}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
-import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState, dropSnapshotNullableHeaderFromState, dropClaimProducedNullableHeaderState}
+import codegen.ir_autofree_state.{dropSnapshotNullableHeaderState, dropSnapshotNullableHeaderFromState, dropClaimProducedNullableHeaderState, dropOwnsNullableViewHeaderState}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
 // ir_return_statement_driver.seen - recursive return statement lowering.
 
@@ -242,8 +242,11 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
         descriptor = ownershipSourceNullableHeaderTypeFor(payload)
     }
     let actualType = inferLoweredExpressionType(ctx, returnValue)
-    let freshSome = returnValue.kind == "Call" and
+    let hostedSome = returnValue.kind == "Call" and
         moduleCallIsHostedSomeInstanceImpl(returnValue.callee)
+    let viewSome = hostedSome and
+        dropOwnsNullableViewHeaderState(ctx, returnValue, varNames, Array<String>())
+    let freshSome = hostedSome and not viewSome
     let source = lowerExpression(ctx, returnValue)
     var header: String = ""
     let absent = (returnValue.kind == "Literal" and returnValue.literalValue == "null" and
@@ -252,6 +255,11 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
             returnValue.variableName == "null")
     if absent {
         header = dropSnapshotNullableHeaderState(output, descriptor, "0")
+    } else if viewSome {
+        // `Some(borrowed)` was already lowered as a 24-byte native nullable
+        // view header, not a 16-byte hosted Source Option; adopt it directly.
+        dropClaimProducedNullableHeaderState(ctx, output, returnValue, source, varNames)
+        header = source
     } else if freshSome or (actualType != payload and
         genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "") {
         // `return Some(x)` yields a fresh Source Option object: a native
