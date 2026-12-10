@@ -196,7 +196,8 @@ done
 # Generic owned queue state must keep the actual payload destructor through
 # the native callback boundary, including physical inline Data and Strings.
 for profile in fast release undefined address; do
-    compile_case "$profile" owned-queue "$ROOT_DIR/tests/fixtures/async/shared_owned_queue.seen"
+    # It counts payload destructor calls, so it runs migrated (drops on).
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" owned-queue "$ROOT_DIR/tests/fixtures/async/shared_owned_queue.seen"
 done
 
 echo "PASS: fixed-worker typed execution in fast and release/ThinLTO"
