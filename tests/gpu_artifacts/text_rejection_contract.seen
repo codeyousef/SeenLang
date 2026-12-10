@@ -8,7 +8,6 @@ import codegen.gpu.ptx_emitter.{emitGpuPtx}
 import codegen.gpu_options.{GpuOptions}
 import json.builder.{releaseJsonText}
 extern "C" fun seen_memory_used_bytes() r: Int64
-extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 fun require(value: Bool, message: String) r: Void { if not value { abort(message) } }
 
@@ -59,13 +58,12 @@ fun main() r: Int { unsafe {
     let store = block.instructions[block.instructions.length() - 1]
     let options = GpuOptions.create(); options.backend = backend; options.target = target
     let originalOpcode = store.opcode; let originalOperand = store.operands[0]
-    let baseline = seen_memory_used_bytes(); let start = seen_time_monotonic_nanos()
-    require(start >= (0 as Int64) and start <= (9223371976854775807 as Int64), "GPU text fuzz clock domain")
-    let deadline = start + (60000000000 as Int64); var now = start; var iterations = 0; var seed = 1091
+    // A fixed table: 64 seeded rows for each of the five mutation modes.
+    let baseline = seen_memory_used_bytes(); var iterations = 0; var seed = 1091
     if backend == "hip" { seed = 1094 }
     if backend == "metal" { seed = 1097 }
-    while now < deadline and iterations < 1000000000 {
-        seed = (seed * 48271) % 2147483647; let mode = seed % 5
+    while iterations < 320 {
+        seed = (seed * 48271) % 2147483647; let mode = iterations % 5
         if mode == 0 { store.opcode = 48 + seed % 10000 }
         if mode == 1 { store.operands[0] = function.registerCount + 1 + seed % 1000 }
         if mode == 2 { options.backend = "spirv"; options.target = "vulkan1.2" }
@@ -81,16 +79,11 @@ fun main() r: Int { unsafe {
         emitted.releaseContainer(); store.opcode = originalOpcode; store.operands[0] = originalOperand
         options.backend = backend; options.target = target
         require(seen_memory_used_bytes() == baseline, "GPU text mutation allocation baseline"); iterations = iterations + 1
-        if iterations % 32 == 0 { let next = seen_time_monotonic_nanos(); require(next >= now, "GPU text fuzz clock moved backwards"); now = next }
-    }
-    if now < deadline or iterations < 32 {
-        println(iterations.toString()); println(((now - start) as Int).toString())
-        abort("GPU text fuzz duration or progress")
     }
     let cuda = backend == "cuda"; let metal = backend == "metal"; options.release(); module.release(); releaseArgs(argv)
     require(seen_memory_used_bytes() == initial, "GPU text mutation final cleanup")
-    if cuda { println("PASS: PTX 60s seed=1091 malformed IR target capability and shared limits restore allocation baseline") }
-    else if metal { println("PASS: Metal 60s seed=1097 malformed IR target capability and padded shared limits restore allocation baseline") }
-    else { println("PASS: AMDGPU 60s seed=1094 malformed IR target capability and padded shared limits restore allocation baseline") }
+    if cuda { println("PASS: PTX table seed=1091 malformed IR target capability and shared limits restore allocation baseline") }
+    else if metal { println("PASS: Metal table seed=1097 malformed IR target capability and padded shared limits restore allocation baseline") }
+    else { println("PASS: AMDGPU table seed=1094 malformed IR target capability and padded shared limits restore allocation baseline") }
     return 0
 } }

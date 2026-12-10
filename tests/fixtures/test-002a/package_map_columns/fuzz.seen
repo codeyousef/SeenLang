@@ -2,7 +2,6 @@ import support.{checkPackageMapRows, packageMapReferenceValid}
 import imports.package_map.{PackageMapColumns, decodePackageMapColumns}
 import str.string.{StringBuilder, destroyStringBuilder}
 import json.builder.{seen_string_builder_flatten_owned, seen_string_release_owned}
-import time.time.{seen_time_monotonic_nanos}
 
 fun main() r: Int { unsafe {
     checkPackageMapRows()
@@ -10,16 +9,28 @@ fun main() r: Int { unsafe {
     let builder = StringBuilder.new()
     let parsed = PackageMapColumns{firstTab: -1, secondTab: -1,
         thirdTab: -1, valid: false}
-    let start = seen_time_monotonic_nanos()
-    if start <= (0 as Int64) { abort("monotonic clock unavailable") }
-    let deadline = start + (60000000000 as Int64)
+    // Exhaustive lines of length 0..3 over the alphabet, then a fixed count
+    // of seeded lines up to 63 bytes.
+    let exhaustive = 1 + alphabet.length() + alphabet.length() * alphabet.length() +
+        alphabet.length() * alphabet.length() * alphabet.length()
+    let seeded = 65536
     var seed = 1101
     var cases = 0
-    while seen_time_monotonic_nanos() < deadline {
-        var batch = 0
-        while batch < 1024 {
-            builder.parts.clear()
-            builder.totalLength = 0
+    while cases < exhaustive + seeded {
+        builder.parts.clear()
+        builder.totalLength = 0
+        if cases < exhaustive {
+            var rest = cases
+            var width = 0
+            var span = 1
+            while rest >= span { rest = rest - span; width = width + 1; span = span * alphabet.length() }
+            var index = 0
+            while index < width {
+                builder.append(alphabet[rest % alphabet.length()])
+                rest = rest / alphabet.length()
+                index = index + 1
+            }
+        } else {
             seed = (seed * 48271) % 2147483647
             let length = seed % 64
             var index = 0
@@ -28,23 +39,22 @@ fun main() r: Int { unsafe {
                 builder.append(alphabet[seed % alphabet.length()])
                 index = index + 1
             }
-            let line = seen_string_builder_flatten_owned(builder.parts,
-                builder.totalLength)
-            decodePackageMapColumns(line, parsed)
-            if parsed.valid != packageMapReferenceValid(line) {
-                abort("package-map decoder disagrees with independent byte FSM")
-            }
-            if parsed.valid {
-                if line.byteAt(parsed.firstTab) != 9 or
-                    line.byteAt(parsed.secondTab) != 9 or
-                    line.byteAt(parsed.thirdTab) != 9 {
-                    abort("package-map decoder returned non-delimiter positions")
-                }
-            }
-            seen_string_release_owned(line)
-            cases = cases + 1
-            batch = batch + 1
         }
+        let line = seen_string_builder_flatten_owned(builder.parts,
+            builder.totalLength)
+        decodePackageMapColumns(line, parsed)
+        if parsed.valid != packageMapReferenceValid(line) {
+            abort("package-map decoder disagrees with independent byte FSM")
+        }
+        if parsed.valid {
+            if line.byteAt(parsed.firstTab) != 9 or
+                line.byteAt(parsed.secondTab) != 9 or
+                line.byteAt(parsed.thirdTab) != 9 {
+                abort("package-map decoder returned non-delimiter positions")
+            }
+        }
+        seen_string_release_owned(line)
+        cases = cases + 1
     }
     parsed.free()
     destroyStringBuilder(builder)
