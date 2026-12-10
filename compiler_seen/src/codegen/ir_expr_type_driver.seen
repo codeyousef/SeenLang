@@ -402,12 +402,9 @@ fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
     // A nullable's unwrap yields its payload. When that payload is itself a
     // Source Option (`Option<U>?` inside Option<Option<U>>), the registry
     // would answer the payload's own unwrap (U) and peel a second layer.
-    if receiverType.endsWith("?") and (expr.callee == "unwrap" or
-        expr.callee == "expect" or expr.callee == "unwrapOr" or
-        (expr.callee == "intoSome" and expr.arguments.length() <= 1)) {
-        let nullablePayload = receiverType.substring(0, receiverType.length() - 1)
-        if moduleSourceOptionIdentityImpl(nullablePayload) != "" { return nullablePayload }
-    }
+    let outerLayer = nullableSourceOptionLayerTypeImpl(receiverType,
+        expr.callee, expr.arguments.length())
+    if outerLayer != "" { return outerLayer }
     if methodInferPlan.shouldTryReceiverRegistry {
         let receiverRegistryType =
             tryInferReceiverRegistryMethodCallType(expr, receiverType)
@@ -1075,4 +1072,17 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
         }
     }
     return "Int"
+}
+
+// The payload a nullable's unwrap yields when that payload is itself a Source
+// Option (`Option<U>?`): the registry would answer the inner Option's own
+// unwrap (U) and peel a second layer. "" when the rule does not apply.
+fun nullableSourceOptionLayerTypeImpl(receiverType: String, callee: String,
+    argumentCount: Int) r: String {
+    if not receiverType.endsWith("?") { return "" }
+    if not (callee == "unwrap" or callee == "expect" or callee == "unwrapOr" or
+        (callee == "intoSome" and argumentCount <= 1)) { return "" }
+    let nullablePayload = receiverType.substring(0, receiverType.length() - 1)
+    if moduleSourceOptionIdentityImpl(nullablePayload) != "" { return nullablePayload }
+    return ""
 }
