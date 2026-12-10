@@ -14,7 +14,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
-import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl}
@@ -408,7 +408,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         let sourceHasNullableHeader = genericAggregateOwnedOptionPayloadImpl(
             argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
         if paramIsOption and (argIsNullLiteral or
-            ((not sourceHasNullableHeader or argType == parameterPayload) and argType != "" and argType != "Unknown" and argType != nullableParameterIdentity)) {
+            ((not sourceHasNullableHeader or nullableArgumentIsPayloadImpl(argType, parameterPayload)) and argType != "" and argType != "Unknown" and argType != nullableParameterIdentity)) {
             let payloadShape = dropInitializerShapeState(ctx, argExpr, varNames, varTypes)
             let borrowPayload = readOnlyNullableParameter and payloadShape != 1 and
                 not argIsNullLiteral and argType != "Any" and (mapTypeState(argType) == "i64" or
@@ -670,4 +670,15 @@ fun callArgumentCalleeIsExternImpl(funcName: String) r: Bool {
     if index < 0 { return false }
     let detail = g_moduleFunctionBindingRegistry.declarationDetails[index]
     return detail == "#extern" or detail == "#safe_extern"
+}
+
+// An argument whose type is the nullable parameter's payload needs the outer
+// header even when that payload is itself a Source Option. The two sides may
+// spell one Option through its source name or its hosted physical name.
+fun nullableArgumentIsPayloadImpl(argType: String, parameterPayload: String) r: Bool {
+    if argType == "" or parameterPayload == "" { return false }
+    if argType == parameterPayload { return true }
+    if dropCanonicalType(argType) == dropCanonicalType(parameterPayload) { return true }
+    let argOption = dropSourceOptionIdentity(argType)
+    return argOption != "" and argOption == dropSourceOptionIdentity(parameterPayload)
 }
