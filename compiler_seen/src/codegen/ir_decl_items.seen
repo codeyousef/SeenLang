@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{codegenStructNames, codegenFuncNames, codegenFuncRetTypes, codegenFloatParamFuncNames, codegenFloatParamParamIdxs}
 import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
 import env.env.{has}
 import parser.real_parser.{parserGlobalTypeEnd}
@@ -34,37 +35,27 @@ import codegen.ir_generic_aggregate.{genericAggregateTrustedDefaultDeclarationIm
 import typechecker.ownership_rules.{conventionTableSize, conventionTableWord, conventionTableReason}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 
+// The registry tables registration appends to (struct names, function
+// return types, float parameter metadata) are not held here: each has one
+// module global owner in ir_codegen_state, reached through its accessor.
 class DeclarationItemContext {
-    var structNames: Array<String>
     var typeAliasNames: String
     var typeAliasTargets: String
     var typeAliasCount: Int
     var reprCClassNames: String
-    var floatParamFuncNames: Array<String>
-    var floatParamParamIdxs: Array<Int>
-    var funcNames: Array<String>
-    var funcRetTypes: Array<String>
     var state: DeclarationPassState
     var defaultConstantNames: Array<String>
     var defaultConstantValues: Array<String>
 
-    static fun new(structNames: Array<String>, typeAliasNames: String,
-        typeAliasTargets: String, typeAliasCount: Int,
-        reprCClassNames: String, floatParamFuncNames: Array<String>,
-        floatParamParamIdxs: Array<Int>, funcNames: Array<String>,
-        funcRetTypes: Array<String>, state: DeclarationPassState)
-        r: DeclarationItemContext {
+    static fun new(typeAliasNames: String, typeAliasTargets: String,
+        typeAliasCount: Int, reprCClassNames: String,
+        state: DeclarationPassState) r: DeclarationItemContext {
 
         return DeclarationItemContext{
-            structNames: structNames,
             typeAliasNames: typeAliasNames,
             typeAliasTargets: typeAliasTargets,
             typeAliasCount: typeAliasCount,
             reprCClassNames: reprCClassNames,
-            floatParamFuncNames: floatParamFuncNames,
-            floatParamParamIdxs: floatParamParamIdxs,
-            funcNames: funcNames,
-            funcRetTypes: funcRetTypes,
             state: state,
             defaultConstantNames: Array<String>(),
             defaultConstantValues: Array<String>()
@@ -578,7 +569,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
         registerDeclaredDynParametersImpl(method, mangledName, receiverOffset)
         let methodRetTypeName = declarationFutureIdentityImpl(methodRetTypeNames[methodIdx])
         registerFloatParamMetadataImpl(mangledName, method.params,
-            ctx.floatParamFuncNames, ctx.floatParamParamIdxs)
+            codegenFloatParamFuncNames(), codegenFloatParamParamIdxs())
         registerFunctionParamDefaultMetadataIntoStateImpl(method, mangledName,
             ctx)
         registerFunctionBorrowMetadataIntoStateImpl(method, mangledName,
@@ -591,7 +582,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
             className + "." + method.name)
 
         var methodRetLlvm = mapDeclaredTypeImpl(methodRetTypeName,
-            ctx.structNames, ctx.typeAliasNames, ctx.typeAliasTargets,
+            codegenStructNames(), ctx.typeAliasNames, ctx.typeAliasTargets,
             ctx.typeAliasCount, ctx.state.enumTypeNames,
             ctx.reprCClassNames)
         if method.isAsync {
@@ -600,11 +591,11 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
         let methodSeenParamTypes = Array<String>()
         let methodLlvmParamTypes = Array<String>()
         collectDeclaredParamTypeInfoImpl(method.params, false, methodSeenParamTypes,
-            methodLlvmParamTypes, ctx.structNames, ctx.typeAliasNames,
+            methodLlvmParamTypes, codegenStructNames(), ctx.typeAliasNames,
             ctx.typeAliasTargets, ctx.typeAliasCount,
             ctx.state.enumTypeNames, ctx.reprCClassNames)
         registerFunctionStateImpl(mangledName, methodRetTypeName,
-            ctx.funcNames, ctx.funcRetTypes)
+            codegenFuncNames(), codegenFuncRetTypes())
         if method.isAsync {
             registerAsyncFunctionIntoStateImpl(mangledName, methodRetTypeName,
                 ctx.state)
@@ -633,7 +624,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
         return
     }
     registerModuleFreeFunctionDeclarationImpl(funcObj)
-    let declaredName = getDeclaredFunctionNameImpl(funcObj, ctx.structNames)
+    let declaredName = getDeclaredFunctionNameImpl(funcObj, codegenStructNames())
     var decoratorIndex = 0
     while decoratorIndex < funcObj.decorators.length() {
         let decorator = funcObj.decorators[decoratorIndex]
@@ -656,7 +647,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     if funcObj.params.length() > 0 {
         let first = funcObj.params[0]
         if first.name == "this" and
-            isClassTypeImpl(normalizeDeclaredTypeNodeImpl(first.paramType), ctx.structNames) == 1 {
+            isClassTypeImpl(normalizeDeclaredTypeNodeImpl(first.paramType), codegenStructNames()) == 1 {
 
             receiverOffset = 1
         }
@@ -666,7 +657,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     let isRuntimeStringCompat = isRuntimeBackedStringCompatFunctionImpl(
         declaredName)
     registerFloatParamMetadataImpl(declaredName, funcObj.params,
-        ctx.floatParamFuncNames, ctx.floatParamParamIdxs)
+        codegenFloatParamFuncNames(), codegenFloatParamParamIdxs())
     registerFunctionParamDefaultMetadataIntoStateImpl(funcObj, declaredName,
         ctx)
     registerFunctionBorrowMetadataIntoStateImpl(funcObj, declaredName,
@@ -677,7 +668,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     }
 
     let bodyStmtCount = funcObj.body.statements.length()
-    var declRetLlvm = mapDeclaredTypeImpl(funcRetTypeName, ctx.structNames,
+    var declRetLlvm = mapDeclaredTypeImpl(funcRetTypeName, codegenStructNames(),
         ctx.typeAliasNames, ctx.typeAliasTargets, ctx.typeAliasCount,
         ctx.state.enumTypeNames, ctx.reprCClassNames)
     if funcObj.isAsync {
@@ -686,14 +677,14 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     let declSeenParamTypes = Array<String>()
     let declLlvmParamTypes = Array<String>()
     collectDeclaredParamTypeInfoImpl(funcObj.params, funcObj.isExtern, declSeenParamTypes,
-        declLlvmParamTypes, ctx.structNames, ctx.typeAliasNames,
+        declLlvmParamTypes, codegenStructNames(), ctx.typeAliasNames,
         ctx.typeAliasTargets, ctx.typeAliasCount, ctx.state.enumTypeNames,
         ctx.reprCClassNames)
     registerForeignScalarAbiImpl(declaredName, funcObj.isExtern,
         funcRetTypeName, declRetLlvm, declSeenParamTypes, declLlvmParamTypes,
         ctx.typeAliasNames, ctx.typeAliasTargets, ctx.typeAliasCount)
-    registerFunctionStateImpl(declaredName, funcRetTypeName, ctx.funcNames,
-        ctx.funcRetTypes)
+    registerFunctionStateImpl(declaredName, funcRetTypeName, codegenFuncNames(),
+        codegenFuncRetTypes())
     if funcObj.isAsync {
         registerAsyncFunctionIntoStateImpl(declaredName, funcRetTypeName,
             ctx.state)

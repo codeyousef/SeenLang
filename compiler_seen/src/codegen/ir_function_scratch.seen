@@ -1,61 +1,34 @@
 // Function-local scratch state helpers.
 
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{CodegenState}
+import codegen.ir_codegen_state.{CodegenState, setCodegenPreAllocatedVars, setCodegenPreAllocatedTypes, setCodegenPreAllocatedRegs, setCodegenDeclOrdinalNames, setCodegenDeclOrdinalCounts, setCodegenActiveVarCount, codegenActiveVarCount, setCodegenNextReg, codegenNextReg, setCodegenBlockTerminated, codegenBlockTerminated, setCodegenCurrentFunctionReturnType, codegenCurrentFunctionReturnType, takeCodegenPreAllocatedVars, takeCodegenPreAllocatedTypes, takeCodegenPreAllocatedRegs, takeCodegenDeclOrdinalNames, takeCodegenDeclOrdinalCounts}
 import codegen.ir_function_snapshots.{NestedScratchStateSnapshot}
 import codegen.ir_link_gen.{linkPinNestedBegin, linkPinNestedEnd}
-
-fun snapshotNestedScratchStateImpl(state: CodegenState)
-    r: NestedScratchStateSnapshot {
-
-    let snapshot = NestedScratchStateSnapshot.new()
-    snapshot.output = state.output
-    snapshot.varNames = state.varNames
-    snapshot.varRegs = state.varRegs
-    snapshot.varTypes = state.varTypes
-    snapshot.preAllocatedVars = state.preAllocatedVars
-    snapshot.preAllocatedTypes = state.preAllocatedTypes
-    snapshot.preAllocatedRegs = state.preAllocatedRegs
-    snapshot.declOrdinalNames = state.declOrdinalNames
-    snapshot.declOrdinalCounts = state.declOrdinalCounts
-    snapshot.activeVarCount = state.activeVarCount
-    snapshot.nextReg = state.regBox[0]
-    snapshot.blockTerminated = state.blockTerminated
-    snapshot.currentFunctionReturnType = state.currentFunctionReturnType
-    return snapshot
-}
 
 fun resetLocalCodegenStateImpl(state: CodegenState) r: Void {
     state.varNames = Array<String>()
     state.varRegs = Array<String>()
     state.varTypes = Array<String>()
-    state.preAllocatedVars = Array<String>()
-    state.preAllocatedTypes = Array<String>()
-    state.preAllocatedRegs = Array<String>()
-    state.declOrdinalNames = Array<String>()
-    state.declOrdinalCounts = Array<Int>()
-    state.activeVarCount = 0
-    state.regBox[0] = 1
-    state.blockTerminated = 0
+    setCodegenPreAllocatedVars(Array<String>())
+    setCodegenPreAllocatedTypes(Array<String>())
+    setCodegenPreAllocatedRegs(Array<String>())
+    setCodegenDeclOrdinalNames(Array<String>())
+    setCodegenDeclOrdinalCounts(Array<Int>())
+    setCodegenActiveVarCount(0)
+    setCodegenNextReg(1)
+    setCodegenBlockTerminated(false)
 }
 
 fun clearActiveBindingsImpl(state: CodegenState) r: Void {
     state.varNames = Array<String>()
     state.varRegs = Array<String>()
     state.varTypes = Array<String>()
-    state.activeVarCount = 0
+    setCodegenActiveVarCount(0)
 }
 
-fun beginNestedScratchStateImpl(state: CodegenState, returnType: String) r: Void {
-    linkPinNestedBegin()
-    state.output = StringBuilder.new()
-    resetLocalCodegenStateImpl(state)
-    state.currentFunctionReturnType = returnType
-}
-
-// snapshotNestedScratchStateImpl followed by beginNestedScratchStateImpl,
-// as take and restore: each enclosing buffer moves into the snapshot and a
-// fresh one takes its place, so the state is only borrowed.
+// Saves the enclosing function's scratch and starts a nested one, as take
+// and restore: each enclosing buffer moves into the snapshot and a fresh one
+// takes its place, so the state is only borrowed.
 fun beginNestedScratchTakeStateImpl(state: CodegenState, returnType: String)
     r: NestedScratchStateSnapshot {
 
@@ -64,11 +37,6 @@ fun beginNestedScratchTakeStateImpl(state: CodegenState, returnType: String)
     let freshVarNames = Array<String>()
     let freshVarRegs = Array<String>()
     let freshVarTypes = Array<String>()
-    let freshPreAllocatedVars = Array<String>()
-    let freshPreAllocatedTypes = Array<String>()
-    let freshPreAllocatedRegs = Array<String>()
-    let freshDeclOrdinalNames = Array<String>()
-    let freshDeclOrdinalCounts = Array<Int>()
     snapshot.output = state.output
     state.output = freshOutput
     snapshot.varNames = state.varNames
@@ -77,26 +45,25 @@ fun beginNestedScratchTakeStateImpl(state: CodegenState, returnType: String)
     state.varRegs = freshVarRegs
     snapshot.varTypes = state.varTypes
     state.varTypes = freshVarTypes
-    snapshot.preAllocatedVars = state.preAllocatedVars
-    state.preAllocatedVars = freshPreAllocatedVars
-    snapshot.preAllocatedTypes = state.preAllocatedTypes
-    state.preAllocatedTypes = freshPreAllocatedTypes
-    snapshot.preAllocatedRegs = state.preAllocatedRegs
-    state.preAllocatedRegs = freshPreAllocatedRegs
-    snapshot.declOrdinalNames = state.declOrdinalNames
-    state.declOrdinalNames = freshDeclOrdinalNames
-    snapshot.declOrdinalCounts = state.declOrdinalCounts
-    state.declOrdinalCounts = freshDeclOrdinalCounts
-    snapshot.activeVarCount = state.activeVarCount
-    snapshot.nextReg = state.regBox[0]
-    snapshot.blockTerminated = state.blockTerminated
-    snapshot.currentFunctionReturnType = state.currentFunctionReturnType
+    snapshot.preAllocatedVars = takeCodegenPreAllocatedVars()
+    snapshot.preAllocatedTypes = takeCodegenPreAllocatedTypes()
+    snapshot.preAllocatedRegs = takeCodegenPreAllocatedRegs()
+    snapshot.declOrdinalNames = takeCodegenDeclOrdinalNames()
+    snapshot.declOrdinalCounts = takeCodegenDeclOrdinalCounts()
+    snapshot.activeVarCount = codegenActiveVarCount()
+    snapshot.nextReg = codegenNextReg()
+    if codegenBlockTerminated() {
+        snapshot.blockTerminated = 1
+    } else {
+        snapshot.blockTerminated = 0
+    }
+    snapshot.currentFunctionReturnType = codegenCurrentFunctionReturnType()
     linkPinNestedBegin()
     // The rest of resetLocalCodegenStateImpl: the tables are already fresh.
-    state.activeVarCount = 0
-    state.regBox[0] = 1
-    state.blockTerminated = 0
-    state.currentFunctionReturnType = returnType
+    setCodegenActiveVarCount(0)
+    setCodegenNextReg(1)
+    setCodegenBlockTerminated(false)
+    setCodegenCurrentFunctionReturnType(returnType)
     return snapshot
 }
 
@@ -107,15 +74,15 @@ fun restoreNestedScratchStateImpl(state: CodegenState,
     state.varNames = snapshot.varNames
     state.varRegs = snapshot.varRegs
     state.varTypes = snapshot.varTypes
-    state.preAllocatedVars = snapshot.preAllocatedVars
-    state.preAllocatedTypes = snapshot.preAllocatedTypes
-    state.preAllocatedRegs = snapshot.preAllocatedRegs
-    state.declOrdinalNames = snapshot.declOrdinalNames
-    state.declOrdinalCounts = snapshot.declOrdinalCounts
-    state.activeVarCount = snapshot.activeVarCount
-    state.regBox[0] = snapshot.nextReg
-    state.blockTerminated = snapshot.blockTerminated
-    state.currentFunctionReturnType = snapshot.currentFunctionReturnType
+    setCodegenPreAllocatedVars(snapshot.preAllocatedVars)
+    setCodegenPreAllocatedTypes(snapshot.preAllocatedTypes)
+    setCodegenPreAllocatedRegs(snapshot.preAllocatedRegs)
+    setCodegenDeclOrdinalNames(snapshot.declOrdinalNames)
+    setCodegenDeclOrdinalCounts(snapshot.declOrdinalCounts)
+    setCodegenActiveVarCount(snapshot.activeVarCount)
+    setCodegenNextReg(snapshot.nextReg)
+    setCodegenBlockTerminated(snapshot.blockTerminated > 0)
+    setCodegenCurrentFunctionReturnType(snapshot.currentFunctionReturnType)
     linkPinNestedEnd()
 }
 
