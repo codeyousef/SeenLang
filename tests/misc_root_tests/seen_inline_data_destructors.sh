@@ -29,12 +29,6 @@ run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPIL
 compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
-invalid="$ROOT/tests/fixtures/inline-data-destructors/region-invalid.seen"
-if run_compiler check "$invalid" >"$TMP_DIR/region-invalid.log" 2>&1; then
-    echo 'FAIL: region accepted a directly created Data value with user cleanup' >&2
-    exit 1
-fi
-grep -Fq 'error[E_REGION_DROP_TYPE]' "$TMP_DIR/region-invalid.log"
 invalid="$ROOT/tests/fixtures/inline-data-destructors/positional-reuse-invalid.seen"
 if run_compiler check "$invalid" >"$TMP_DIR/positional-reuse-invalid.log" 2>&1; then
     echo 'FAIL: positional Data construction copied a move-only Array owner' >&2
@@ -64,7 +58,7 @@ done
 for profile in fast release undefined address; do
     compile_case "$profile" copy-ref "$ROOT/tests/fixtures/copy-ref/main.seen"
     grep -Fxq 'PASS: explicit Copy ref preserves caller slots concrete widths and exact counts' "$TMP_DIR/copy-ref-$profile.log"
-    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics region-drop; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
             lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
@@ -75,6 +69,7 @@ for profile in fast release undefined address; do
             drain) expected='PASS: inline destructor drains clean suffixes on break return continue cancel resume' ;;
             positional) expected='PASS: positional Data constructors preserve defaults ownership rollback and exact counts' ;;
             copy-intrinsics) expected='PASS: Copy parameter intrinsics preserve caller values and exact counts' ;;
+            region-drop) expected='PASS: region Data destructors run once at exit in reverse order' ;;
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
     done

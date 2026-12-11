@@ -1055,6 +1055,26 @@ class SeenLexer {
                 continue
             }
 
+            // The same brace rules as the first scan: "{{" and "}}" are
+            // literal braces, and "{" opens an expression only before an
+            // identifier with a closing "}" ahead ("{ i64, ptr }" is text).
+            if ch == '{' and !inExpression and peekChar(1) == '{' {
+                currentPart = currentPart + "{"
+                advance()
+                advance()
+                continue
+            }
+            if ch == '}' and !inExpression {
+                if peekChar(1) == '}' { advance() }
+                currentPart = currentPart + "}"
+                advance()
+                continue
+            }
+            if ch == '{' and !inExpression and not interpolationOpensAtBrace() {
+                currentPart = currentPart + "{"
+                advance()
+                continue
+            }
             if ch == '{' and !inExpression {
                 // Start of interpolation expression
                 if currentPart.length() > 0 {
@@ -1102,6 +1122,22 @@ class SeenLexer {
         }
     }
     
+    // At a '{' inside a string: an identifier start follows and a '}' comes
+    // before the closing quote (the first scan's interpolation rule).
+    fun interpolationOpensAtBrace() r: Bool {
+        let next = peekChar(1)
+        if not (isAlpha(next) or next == '_') { return false }
+        var offset = 1
+        while offset <= 501 {
+            let scanned = peekChar(offset)
+            if scanned == '}' { return true }
+            if scanned == '"' { return false }
+            if this.position + offset >= this.source.length() { return false }
+            offset = offset + 1
+        }
+        return false
+    }
+
     fun parseInterpolationExpression() r: Void {
         ///
         Parse the expression inside {} - this is a mini-parser
