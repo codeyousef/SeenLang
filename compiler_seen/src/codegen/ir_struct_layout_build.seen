@@ -110,13 +110,20 @@ fun appendParentStructLayoutStateImpl(classNode: ClassNode,
     let parentState = captureParentClassRegistryStateImpl(
         state.inheritanceChildNames, state.inheritanceParentNames,
         state.inheritanceCount)
-    registerParentClassIntoStateImpl(classNode.name, classNode.parentName,
+    // A closed generic parent is recorded by its hosted physical row, whose
+    // methods carry the instance's actual types.
+    var recordedParent = classNode.parentName
+    let qualified = recordedParent.lastIndexOf("::")
+    if qualified >= 0 and recordedParent.substring(qualified + 2, recordedParent.length()).startsWith("__seen_module_") {
+        recordedParent = recordedParent.substring(qualified + 2, recordedParent.length())
+    }
+    registerParentClassIntoStateImpl(classNode.name, recordedParent,
         parentState)
     state.inheritanceChildNames = parentState.inheritanceChildNames
     state.inheritanceParentNames = parentState.inheritanceParentNames
     state.inheritanceCount = parentState.inheritanceCount
 
-    var parentIdx = findStructReg(classNode.parentName, structNames)
+    var parentIdx = findStructReg(recordedParent, structNames)
     let hierarchy = moduleClassUsesInheritanceDescriptorImpl(classNode.name)
     if hierarchy {
         let parentOwner = moduleClassInheritanceOwnerImpl(classNode.parentName)
