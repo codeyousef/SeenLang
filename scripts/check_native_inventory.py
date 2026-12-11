@@ -24,6 +24,7 @@ EXTERN = re.compile(
 BACKEND = re.compile(
     r"^\s*class\s+(?P<name>[A-Z][A-Za-z0-9]*)Backend(?:\s+extends\s+[A-Za-z0-9_]+)?\s*\{"
 )
+BACKEND_MARKER = re.compile(r"^\s*//\s*Backend implementation:\s*([a-z][a-z0-9_-]*)\s*$")
 SHIPPED_BACKEND = re.compile(r"Supported backend:\s*([a-z][a-z0-9_-]*)")
 
 
@@ -98,6 +99,9 @@ def build_inventory(
         except UnicodeDecodeError as error:
             fail(f"non-UTF-8 source: {relative}: {error}")
         for number, raw_line in enumerate(text.splitlines(), 1):
+            marker = BACKEND_MARKER.match(raw_line)
+            if marker:
+                backend_sources.setdefault(marker.group(1), set()).add(relative)
             line = raw_line.split("//", 1)[0]
             match = EXTERN.match(line)
             if match:

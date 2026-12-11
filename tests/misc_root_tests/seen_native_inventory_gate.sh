@@ -7,6 +7,7 @@ CHECKER="$ROOT_DIR/scripts/check_native_inventory.py"
 INVENTORY="$ROOT_DIR/docs/architecture/native-inventory.json"
 HAPPY="$ROOT_DIR/tests/fixtures/p0-arch-002/happy"
 INVALID="$ROOT_DIR/tests/fixtures/p0-arch-002/invalid"
+NO_IMPLEMENTATION="$ROOT_DIR/tests/fixtures/p0-arch-002/no-implementation"
 EXPECTED="$HAPPY/expected.json"
 ARTIFACT_HELPER="$ROOT_DIR/scripts/artifact_root.sh"
 
@@ -53,6 +54,12 @@ cmp -s "$TEST_ROOT/happy-a.json" "$EXPECTED" ||
 if python3 "$CHECKER" --root "$INVALID" > "$TEST_ROOT/invalid.json" 2>/dev/null; then
     fail "P0-ARCH-002_invalid was accepted"
 fi
+if python3 "$CHECKER" --root "$NO_IMPLEMENTATION" > "$TEST_ROOT/no-implementation.json" \
+    2> "$TEST_ROOT/no-implementation.err"; then
+    fail "P0-ARCH-002_no_implementation was accepted"
+fi
+grep -Fq "shipped backend lacks an implementation: llvm" "$TEST_ROOT/no-implementation.err" ||
+    fail "P0-ARCH-002_no_implementation failed for the wrong reason"
 if python3 "$CHECKER" --root "$HAPPY" --max-files 1 >/dev/null 2>&1; then
     fail "P0-ARCH-002_limit was accepted"
 fi
