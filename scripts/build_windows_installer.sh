@@ -195,20 +195,13 @@ if [ "$SKIP_COMPILE" = false ]; then
         echo "  Found existing seen.exe in target-windows/, reusing it."
         validate_existing_windows_manifest
         WINDOWS_EXE_REUSED=true
-    elif [ -d "$WIN_DIR" ] && ls "$WIN_DIR"/seen_module_*_win.s &>/dev/null; then
-        echo "  Found pre-built Windows assembly files, linking..."
-        bash "$SCRIPT_DIR/build_windows.sh" \
-            "$PROJECT_DIR/compiler_seen/src/main.seen" \
-            "$WIN_DIR/seen.exe"
-        write_windows_reuse_manifest
     else
-        echo "ERROR: Cannot cross-compile the full compiler as a single file."
+        echo "ERROR: No target-windows/seen.exe to reuse."
         echo ""
-        echo "The Seen compiler (50 modules) requires IR cache to build."
         echo "Options:"
-        echo "  1. Cross-compile individual .seen programs:"
-        echo "     bash scripts/build_windows.sh <source.seen> <output.exe>"
-        echo "  2. Place a pre-built seen.exe in target-windows/seen.exe"
+        echo "  1. Cross-compile the compiler entrypoint (main_compiler.seen):"
+        echo "     $0 $VERSION --force-compile"
+        echo "  2. Place a pre-built seen.exe with its reuse manifest in target-windows/"
         echo "  3. Use --skip-compile with an existing seen.exe"
         exit 1
     fi

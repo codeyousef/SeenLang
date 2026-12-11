@@ -109,10 +109,9 @@ frontend, cache, code-generation, or execution work. The checker consumes the
 effective profile directly. Deterministic execution uses the AOT compile path
 because the JIT path has no SIMD-policy input.
 
-The higher-level `compiler_seen/src/main.seen` wrapper is not a release CLI
-entrypoint and does not define this contract. The legacy `seen determinism`
-command and non-LLVM wrapper paths are rejected rather than treated as
-compatibility aliases.
+`main_compiler.seen` is the only compiler entrypoint. The legacy `seen
+determinism` command and non-LLVM backend requests are rejected rather than
+treated as compatibility aliases.
 
 ### Resolved deterministic effect graph
 
@@ -696,7 +695,6 @@ bound by the release manifest's `runtime-v15` compatibility identity.
 | Area | Purpose |
 |------|---------|
 | `compiler_seen/src/main_compiler.seen` | Shipped compiler CLI and bootstrap driver |
-| `compiler_seen/src/main.seen` | Higher-level CLI wrapper source, not the current release entrypoint |
 | `compiler_seen/src/bootstrap/` | Frontend orchestration and diagnostic compatibility |
 | `compiler_seen/src/lexer/` | Tokenization and multilingual keyword loading |
 | `compiler_seen/src/parser/` | AST construction |
