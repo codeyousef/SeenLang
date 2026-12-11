@@ -54,23 +54,25 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
     // A function starts without an errdefer result slot: the previous
     // function's slot register means nothing here.
     setFeatureErrdeferTempAllocaImpl("")
-    let output = dropBeginFunctionBodyState(ctx)
-    beginSourceCoverageFunction(output, implFuncName, fn.line, fn.column)
+    // The body is lowered into the shared state's output (its own buffer).
+    dropBeginFunctionBodyState(ctx)
+    beginSourceCoverageFunction(getSharedCodegenState().output, implFuncName,
+        fn.line, fn.column)
     lowerBlock(ctx, fn.body)
     endSourceCoverageFunction()
-    emitMainFunctionExitImpl(output, getBlockTerminatedWithGlobalStateImpl(),
-        mainReturnType)
-    dropFinishFunctionBodyState(ctx, entryOutput, output)
+    emitMainFunctionExitImpl(getSharedCodegenState().output,
+        getBlockTerminatedWithGlobalStateImpl(), mainReturnType)
+    dropFinishFunctionBodyState(ctx, entryOutput)
     getCurrentFunctionEmissionStateImpl().isMainFunc = 0
     return true
 }
 
-// The shared state's binding tables are disjoint fields of one state object;
-// pass them from one place.
-fun dropRegisterOwnParamsFromState(output: StringBuilder, fn: FunctionNode,
-    fnName: String, state: CodegenState) r: Void {
-    dropRegisterOwnParamsState(output, fn, fnName, state.varNames, state.varRegs,
-        state.varTypes)
+// The shared state's output and binding tables are disjoint fields of one
+// state object; pass them from one place.
+fun dropRegisterOwnParamsFromState(fn: FunctionNode, fnName: String,
+    state: CodegenState) r: Void {
+    dropRegisterOwnParamsState(state.output, fn, fnName, state.varNames,
+        state.varRegs, state.varTypes)
 }
 
 fun generateFunctionState(ctx: CodegenLoweringContext,
@@ -138,19 +140,21 @@ fun generateFunctionState(ctx: CodegenLoweringContext,
     // A function starts without an errdefer result slot: the previous
     // function's slot register means nothing here.
     setFeatureErrdeferTempAllocaImpl("")
-    let output = dropBeginFunctionBodyState(ctx)
-    dropRegisterOwnParamsFromState(output, fn, fnName, getSharedCodegenState())
-    beginSourceCoverageFunction(output, fnName, fn.line, fn.column)
+    // The body is lowered into the shared state's output (its own buffer).
+    dropBeginFunctionBodyState(ctx)
+    dropRegisterOwnParamsFromState(fn, fnName, getSharedCodegenState())
+    beginSourceCoverageFunction(getSharedCodegenState().output, fnName,
+        fn.line, fn.column)
     let unsafeBody = dropFunctionHasUnsafeBody(fn.decorators)
     if unsafeBody { dropUnsafeEnter() }
     lowerBlock(ctx, fn.body)
     if unsafeBody { dropUnsafeExit() }
     endSourceCoverageFunction()
     // own parameters still held when the body falls off its end.
-    dropFunctionFallthroughState(output,
+    dropFunctionFallthroughState(getSharedCodegenState().output,
         getBlockTerminatedWithGlobalStateImpl())
 
-    dropFinishFunctionBodyState(ctx, entryOutput, output)
+    dropFinishFunctionBodyState(ctx, entryOutput)
     syncLoweringState(ctx)
     var promiseDrop: String = ""
     if fn.isAsync { promiseDrop = dropAsyncPromiseCleanupSymbolState(getSharedCodegenState().currentFunctionReturnType) }

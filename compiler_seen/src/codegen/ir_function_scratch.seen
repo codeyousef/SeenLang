@@ -53,6 +53,53 @@ fun beginNestedScratchStateImpl(state: CodegenState, returnType: String) r: Void
     state.currentFunctionReturnType = returnType
 }
 
+// snapshotNestedScratchStateImpl followed by beginNestedScratchStateImpl,
+// as take and restore: each enclosing buffer moves into the snapshot and a
+// fresh one takes its place, so the state is only borrowed.
+fun beginNestedScratchTakeStateImpl(state: CodegenState, returnType: String)
+    r: NestedScratchStateSnapshot {
+
+    let snapshot = NestedScratchStateSnapshot.new()
+    let freshOutput = StringBuilder.new()
+    let freshVarNames = Array<String>()
+    let freshVarRegs = Array<String>()
+    let freshVarTypes = Array<String>()
+    let freshPreAllocatedVars = Array<String>()
+    let freshPreAllocatedTypes = Array<String>()
+    let freshPreAllocatedRegs = Array<String>()
+    let freshDeclOrdinalNames = Array<String>()
+    let freshDeclOrdinalCounts = Array<Int>()
+    snapshot.output = state.output
+    state.output = freshOutput
+    snapshot.varNames = state.varNames
+    state.varNames = freshVarNames
+    snapshot.varRegs = state.varRegs
+    state.varRegs = freshVarRegs
+    snapshot.varTypes = state.varTypes
+    state.varTypes = freshVarTypes
+    snapshot.preAllocatedVars = state.preAllocatedVars
+    state.preAllocatedVars = freshPreAllocatedVars
+    snapshot.preAllocatedTypes = state.preAllocatedTypes
+    state.preAllocatedTypes = freshPreAllocatedTypes
+    snapshot.preAllocatedRegs = state.preAllocatedRegs
+    state.preAllocatedRegs = freshPreAllocatedRegs
+    snapshot.declOrdinalNames = state.declOrdinalNames
+    state.declOrdinalNames = freshDeclOrdinalNames
+    snapshot.declOrdinalCounts = state.declOrdinalCounts
+    state.declOrdinalCounts = freshDeclOrdinalCounts
+    snapshot.activeVarCount = state.activeVarCount
+    snapshot.nextReg = state.regBox[0]
+    snapshot.blockTerminated = state.blockTerminated
+    snapshot.currentFunctionReturnType = state.currentFunctionReturnType
+    linkPinNestedBegin()
+    // The rest of resetLocalCodegenStateImpl: the tables are already fresh.
+    state.activeVarCount = 0
+    state.regBox[0] = 1
+    state.blockTerminated = 0
+    state.currentFunctionReturnType = returnType
+    return snapshot
+}
+
 fun restoreNestedScratchStateImpl(state: CodegenState,
     snapshot: NestedScratchStateSnapshot) r: Void {
 

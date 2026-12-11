@@ -12,7 +12,7 @@ import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{ownershipCastReadsAddress, conventionForResult}
-import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
+import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
@@ -38,7 +38,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, getClosureBlock, parameterConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{parserClosureCaptureNames}
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 extern "C" fun seen_string_release_owned(own value: String) r: Void
 import process.process.{processExit}
@@ -131,11 +131,12 @@ fun dropBindCurrentModuleState() r: Void {
         // glue calls the declared destructor (dropBindCResources).
         g_dropExcludedCache = "|" + reprC + "|" + enums + "|" +
             unions + "|" + children + "|" + parents + "|"
-        let names = getGlobalStructNamesImpl()
         var i = 0
-        while i < names.length() {
-            if dropHierarchyType(names[i]) {
-                let token = "|" + names[i] + "|"
+        while i < getGlobalStructNamesImpl().length() {
+            // A String read from the table is a copy: the check may grow it.
+            let name = getGlobalStructNamesImpl()[i]
+            if dropHierarchyType(name) {
+                let token = "|" + name + "|"
                 while g_dropExcludedCache.contains(token) {
                     g_dropExcludedCache = g_dropExcludedCache.replace(token, "|")
                 }
@@ -1531,11 +1532,12 @@ fun dropVariableExprNamed(name: String) r: ParserExpressionNode {
     return expr
 }
 
-// Receiver of a method call as an expression, or a node of kind "None".
-fun dropMethodReceiverExpr(expr: ParserExpressionNode)
+// Receiver of a method call written without an operand (`a.b.m()` keeps
+// the path in literalValue) as a fresh expression, or a node of kind "None".
+// A call with an operand uses expr.operands[0] itself.
+fun dropMethodNamedReceiverExpr(expr: ParserExpressionNode)
     r: ParserExpressionNode {
 
-    if expr.operands.length() > 0 { return expr.operands[0] }
     if expr.literalValue == "" { return ParserExpressionNode.new() }
     if expr.literalValue.contains(".") {
         return buildChainedPathExprImpl(expr.literalValue)
@@ -3736,8 +3738,22 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     terminated: Bool) r: Void {
 
     if not dropGlueActive() { return }
+    if expr.operands.length() > 0 {
+        dropAfterMethodCallOnState(ctx, output, expr, expr.operands[0],
+            varNames, varTypes, tempMark, terminated)
+        return
+    }
+    dropAfterMethodCallOnState(ctx, output, expr,
+        dropMethodNamedReceiverExpr(expr), varNames, varTypes, tempMark,
+        terminated)
+}
+
+fun dropAfterMethodCallOnState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    receiverExpr: ParserExpressionNode, varNames: Array<String>,
+    varTypes: Array<String>, tempMark: Int, terminated: Bool) r: Void {
+
     let methodName = expr.callee
-    let receiverExpr = dropMethodReceiverExpr(expr)
     var receiverType: String = ""
     if receiverExpr.kind != "None" {
         let receiverName = dropExprVariableName(receiverExpr)
@@ -4097,7 +4113,12 @@ fun dropAfterUserFreeState(output: StringBuilder, expr: ParserExpressionNode,
     varNames: Array<String>) r: Void {
 
     if not dropGlueActive() { return }
-    let receiverExpr = dropMethodReceiverExpr(expr)
+    if expr.operands.length() > 0 {
+        if expr.operands[0].kind == "None" { return }
+        dropMoveOutOfExprState(output, expr.operands[0], varNames)
+        return
+    }
+    let receiverExpr = dropMethodNamedReceiverExpr(expr)
     if receiverExpr.kind == "None" { return }
     dropMoveOutOfExprState(output, receiverExpr, varNames)
 }
@@ -4250,30 +4271,51 @@ fun dropGenericArgumentsState(typeName: String) r: Array<String> {
 
 // A discarded HashMap.remove(key) needs no Option box: lower it as
 // removeOrDefault(key, 0), which returns the removed value (or 0) directly;
-// the value is then dropped as a discarded owner. Returns the expression to
-// lower (the original when the rewrite does not apply).
-fun dropRewriteDiscardedRemoveState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode) r: ParserExpressionNode {
+// the value is then dropped as a discarded owner. True when the rewrite
+// applies; dropRewriteDiscardedRemoveState builds the call to lower.
+fun dropDiscardedRemoveRewritesState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
 
-    if not dropGlueActive() { return expr }
+    if not dropGlueActive() { return false }
     if expr.kind != "MethodCall" or expr.callee != "remove" or
         expr.arguments.length() != 1 {
-        return expr
+        return false
     }
-    let receiverExpr = dropMethodReceiverExpr(expr)
-    if receiverExpr.kind == "None" { return expr }
+    if expr.operands.length() > 0 {
+        return dropRemoveReceiverRewritesState(ctx, expr.operands[0])
+    }
+    return dropRemoveReceiverRewritesState(ctx,
+        dropMethodNamedReceiverExpr(expr))
+}
+
+fun dropRemoveReceiverRewritesState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode) r: Bool {
+
+    if receiverExpr.kind == "None" { return false }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
     let base = dropGenericBase(receiverType)
-    if base != "HashMap" and base != "Map" { return expr }
+    if base != "HashMap" and base != "Map" { return false }
     let typeArgs = dropGenericArgumentsState(receiverType)
     if typeArgs.length() != 2 or typeArgs[1] == "String" or
         typeArgs[1] == "Float" or receiverType.contains(", String>") or
         receiverType.contains(",String>") {
-        return expr
+        return false
     }
+    return true
+}
+
+// The removeOrDefault(key, 0) call for a discarded remove: a new node over
+// copies of the receiver and key trees (the statement keeps its own).
+fun dropRewriteDiscardedRemoveState(expr: ParserExpressionNode)
+    r: ParserExpressionNode {
+
     let rewritten = ParserExpressionNode.new()
     rewritten.kind = expr.kind
-    rewritten.operands = expr.operands
+    var operandIdx = 0
+    while operandIdx < expr.operands.length() {
+        rewritten.operands.push(disjointCopyExpression(expr.operands[operandIdx]))
+        operandIdx = operandIdx + 1
+    }
     rewritten.operator = expr.operator
     rewritten.literalValue = expr.literalValue
     rewritten.literalType = expr.literalType
@@ -4284,7 +4326,7 @@ fun dropRewriteDiscardedRemoveState(ctx: CodegenLoweringContext,
     zero.literalType = "Int"
     zero.literalValue = "0"
     let arguments = Array<ParserExpressionNode>()
-    arguments.push(expr.arguments[0])
+    arguments.push(disjointCopyExpression(expr.arguments[0]))
     arguments.push(zero)
     rewritten.arguments = arguments
     return rewritten
@@ -4331,28 +4373,52 @@ fun dropAsyncPromiseCleanupSymbolState(typeName: String) r: String {
 
 // Lower the body into its own buffer. All ownership producers, including
 // synthesized defaults, record their spill requests during this one pass.
-// Header/parameter allocas remain in entryOutput; finish appends the exact
-// fixed spills there before the body, without parsing or rewriting LLVM IR.
-fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: StringBuilder {
+// Header/parameter allocas remain in the entry buffer; finish appends the
+// exact fixed spills there before the body, without parsing or rewriting
+// LLVM IR. While the body is lowered the shared state's output is the body
+// buffer; the entry buffer waits here, innermost function last.
+var g_dropSavedEntryOutputs: Array<StringBuilder> = Array<StringBuilder>()
+
+// Take and restore: the entry buffer leaves the state, the body takes its place.
+fun dropInstallBodyOutput(state: CodegenState, saved: Array<StringBuilder>,
+    body: StringBuilder) r: Void {
+    saved.push(state.output)
+    state.output = body
+}
+
+// Take and restore: the body leaves the state, the saved entry buffer returns.
+fun dropRestoreEntryOutput(state: CodegenState, saved: Array<StringBuilder>,
+    finished: Array<StringBuilder>) r: Void {
+    finished.push(state.output)
+    state.output = saved.pop()
+}
+
+// The body is then lowered into getSharedCodegenState().output.
+fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
     syncLoweringState(ctx)
-    let body = StringBuilder.new()
-    getSharedCodegenState().output = body
+    dropInstallBodyOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
+        StringBuilder.new())
     writeBackLoweringState(ctx)
     dropBindCurrentModuleState()
     if dropGlueActive() { dropStringEnsureHelpersState() }
     dropBeginStringFunctionSlots()
-    return body
 }
+
+// entryOutput is the buffer the shared state's output was when the body
+// began; it is the state's output again afterwards.
 fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
-    entryOutput: StringBuilder, body: StringBuilder) r: Void {
+    entryOutput: StringBuilder) r: Void {
     emitDropStringFunctionSlots(entryOutput)
+    syncLoweringState(ctx)
+    let finished = Array<StringBuilder>()
+    dropRestoreEntryOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
+        finished)
+    let body = finished.pop()
     let contents = body.toString()
     entryOutput.append(contents)
     // append copies the bytes; flatten owns an independent buffer even when
     // this compiler module has automatic cleanup disabled during migration.
     unsafe { seen_string_release_owned(contents) }
-    syncLoweringState(ctx)
-    getSharedCodegenState().output = entryOutput
     writeBackLoweringState(ctx)
     unsafe { seen_sb_free_owned(body) }
 }
@@ -4659,17 +4725,21 @@ fun dropStringFieldOwnedState(ctx: CodegenLoweringContext,
     if not dropGlueActive() { return false }
     if placeExpr.kind != "MemberAccess" { return false }
     if inferLoweredExpressionType(ctx, placeExpr) != "String" { return false }
-    var receiverExpr = ParserExpressionNode.new()
     if placeExpr.operands.length() > 0 {
-        receiverExpr = placeExpr.operands[0]
-    } else {
-        if placeExpr.literalValue == "" { return false }
-        if placeExpr.literalValue.contains(".") {
-            receiverExpr = buildChainedPathExprImpl(placeExpr.literalValue)
-        } else {
-            receiverExpr = dropVariableExprNamed(placeExpr.literalValue)
-        }
+        return dropStringFieldReceiverOwnsState(ctx, placeExpr.operands[0])
     }
+    if placeExpr.literalValue == "" { return false }
+    if placeExpr.literalValue.contains(".") {
+        return dropStringFieldReceiverOwnsState(ctx,
+            buildChainedPathExprImpl(placeExpr.literalValue))
+    }
+    return dropStringFieldReceiverOwnsState(ctx,
+        dropVariableExprNamed(placeExpr.literalValue))
+}
+
+fun dropStringFieldReceiverOwnsState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode) r: Bool {
+
     if receiverExpr.kind == "None" or receiverExpr.kind == "" { return false }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
     return dropKindOfTypeState(receiverType) == 1
@@ -4775,7 +4845,15 @@ fun tryLowerCloneState(ctx: CodegenLoweringContext, output: StringBuilder,
     expr: ParserExpressionNode, varNames: Array<String>) r: String {
 
     if expr.callee != "clone" or expr.arguments.length() != 0 { return "" }
-    let receiverExpr = dropMethodReceiverExpr(expr)
+    if expr.operands.length() > 0 {
+        return tryLowerCloneOfState(ctx, output, expr.operands[0])
+    }
+    return tryLowerCloneOfState(ctx, output, dropMethodNamedReceiverExpr(expr))
+}
+
+fun tryLowerCloneOfState(ctx: CodegenLoweringContext, output: StringBuilder,
+    receiverExpr: ParserExpressionNode) r: String {
+
     if receiverExpr.kind == "None" { return "" }
     let receiverName = dropExprVariableName(receiverExpr)
     var receiverText = receiverName

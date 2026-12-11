@@ -5,10 +5,10 @@ import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
-import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsInlineUserCleanupState, dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropMoveOutOfExprState}
+import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsInlineUserCleanupState, dropUsesMemberwiseCopyState, dropOwnsInlineDataState, dropSamePlace, dropLoopEdgeState, dropExprIsPurePlace, dropBeginPlaceOverwriteState, dropFinishPlaceOverwriteState, dropBeginElementOverwriteState, dropFinishElementOverwriteState, dropMoveOutOfExprCtxState, dropDiscardedStatementValueState, dropDiscardedRemoveRewritesState, dropRewriteDiscardedRemoveState, dropStringStatementMarkState, dropStringStatementEndState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropMoveOutOfExprState}
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{applyStatementDriverFeatureStateImpl, appendFeatureGeneratedDefinitionImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureDistinctTypeNamesImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, getFeatureInsideUnsafeImpl, reserveFeatureParallelBodyIdImpl, getFeatureTryCatchEndLabelImpl, getFeatureTryCatchLabelImpl, getFeatureWarnUnusedResultImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_deadStoreSkipVars, g_inductionVarName, g_loopsOptimized, g_mlUnrollThreshold, g_mlVectorizeThreshold, g_reductionChainsDetected}
@@ -173,7 +173,20 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
     emitUnusedResultCallWarningImpl(output, stmt.expression, warnUnusedResult,
         state.tryCatchLabel, getGlobalFuncNamesImpl(),
         getGlobalFuncRetTypesImpl())
-    let discardedExpr = dropRewriteDiscardedRemoveState(ctx, stmt.expression)
+    if dropDiscardedRemoveRewritesState(ctx, stmt.expression) {
+        lowerDiscardedStatementExpressionState(ctx, output,
+            dropRewriteDiscardedRemoveState(stmt.expression), varNames, varTypes)
+    } else {
+        lowerDiscardedStatementExpressionState(ctx, output, stmt.expression,
+            varNames, varTypes)
+    }
+}
+
+// A statement's value used only for its side effects.
+fun lowerDiscardedStatementExpressionState(ctx: CodegenLoweringContext,
+    output: StringBuilder, discardedExpr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>) r: Void {
+
     let discardedValueReg = lowerExpression(ctx, discardedExpr)
     dropDiscardedStatementValueState(ctx, output, discardedExpr,
         discardedValueReg, varNames, varTypes,
@@ -293,48 +306,9 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     environmentType = environmentType + "}"
     let pforReturnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
     let savedNestedState = beginLoweringNestedScratch(ctx, pforReturnType)
-    let entryOutput = getSharedCodegenState().output
-
-    entryOutput.append("define internal i64 " + bodyFuncName +
-        "(i64 %0, ptr %__seen_pfor_env) nounwind {\n")
-    entryOutput.append("entry:\n")
-    let inductionSlot = "%pfor.index.addr"
-    entryOutput.append("  " + inductionSlot + " = alloca i64\n")
-    entryOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
-    let nestedOutput = dropBeginFunctionBodyState(ctx)
-    let nestedState = getSharedCodegenState()
-    let inductionBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
-    setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-        nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
-        inductionBoundedCount, stmt.variableName, inductionSlot, "Int"))
-
-    captureIndex = 0
-    while captureIndex < captureNames.length() and
-        captureIndex < captureRegs.length() {
-
-        let fieldPointer = getNextRegFn(getFeatureRegBoxImpl())
-        nestedOutput.append("  " + fieldPointer +
-            " = getelementptr inbounds " + environmentType +
-            ", ptr %__seen_pfor_env, i32 0, i32 " +
-            captureIndex.toString() + "\n")
-        // Bind directly to the parent-owned environment field. Loading into a
-        // worker-local alloca bitwise-duplicated move/drop values once per
-        // iteration; the environment is alive until every worker is joined.
-        let captureBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
-        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            nestedState.varNames, nestedState.varRegs, nestedState.varTypes,
-            captureBoundedCount, captureNames[captureIndex], fieldPointer,
-            captureTypes[captureIndex]))
-        captureIndex = captureIndex + 1
-    }
-    lowerBlock(ctx, stmt.loopBody)
-
-    if not isLoweringBlockTerminated(ctx) {
-        nestedOutput.append("  ret i64 0\n")
-    }
-    nestedOutput.append("}\n\n")
-    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
-    let definition = entryOutput.toString()
+    let definition = emitParallelForBodyFunctionState(ctx, stmt, bodyFuncName,
+        environmentType, captureNames, captureRegs, captureTypes,
+        getSharedCodegenState().output)
 
     unsafe { restoreLoweringNestedScratch(ctx, savedNestedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
@@ -611,8 +585,12 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
             setBlockTerminatedWithGlobalStateImpl(true)
         }
     }
-    if dispatchAction == 12 { generateDeferredStatement(stmt, false) }
-    if dispatchAction == 13 { generateDeferredStatement(stmt, true) }
+    if dispatchAction == 12 or dispatchAction == 13 {
+        // The defer registry keeps the statement's body (it is lowered again
+        // at every exit edge); no other action applies to it.
+        generateDeferredStatement(stmt, dispatchAction == 13)
+        return
+    }
     if dispatchAction == 14 and stmt.thenBranch.statements.length() > 0 {
         lowerBlock(ctx, stmt.thenBranch)
     }
@@ -637,4 +615,60 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     if dispatchAction == 22 {
         generateOutsideStatementState(ctx, output, stmt)
     }
+}
+
+// The worker function of a parallel for: its header goes to entryOutput (the
+// nested scratch's output), its body to the shared state's output between
+// dropBeginFunctionBodyState and dropFinishFunctionBodyState. Returns the
+// definition.
+fun emitParallelForBodyFunctionState(ctx: CodegenLoweringContext,
+    stmt: StatementNode, bodyFuncName: String, environmentType: String,
+    captureNames: Array<String>, captureRegs: Array<String>,
+    captureTypes: Array<String>, entryOutput: StringBuilder) r: String {
+
+    entryOutput.append("define internal i64 " + bodyFuncName +
+        "(i64 %0, ptr %__seen_pfor_env) nounwind {\n")
+    entryOutput.append("entry:\n")
+    let inductionSlot = "%pfor.index.addr"
+    entryOutput.append("  " + inductionSlot + " = alloca i64\n")
+    entryOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
+    dropBeginFunctionBodyState(ctx)
+    bindNestedFunctionVariableFromState(stmt.variableName, inductionSlot,
+        "Int", getSharedCodegenState())
+
+    var captureIndex = 0
+    while captureIndex < captureNames.length() and
+        captureIndex < captureRegs.length() {
+
+        let fieldPointer = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + fieldPointer +
+            " = getelementptr inbounds " + environmentType +
+            ", ptr %__seen_pfor_env, i32 0, i32 " +
+            captureIndex.toString() + "\n")
+        // Bind directly to the parent-owned environment field. Loading into a
+        // worker-local alloca bitwise-duplicated move/drop values once per
+        // iteration; the environment is alive until every worker is joined.
+        bindNestedFunctionVariableFromState(captureNames[captureIndex],
+            fieldPointer, captureTypes[captureIndex], getSharedCodegenState())
+        captureIndex = captureIndex + 1
+    }
+    lowerBlock(ctx, stmt.loopBody)
+
+    if not isLoweringBlockTerminated(ctx) {
+        getSharedCodegenState().output.append("  ret i64 0\n")
+    }
+    getSharedCodegenState().output.append("}\n\n")
+    dropFinishFunctionBodyState(ctx, entryOutput)
+    return entryOutput.toString()
+}
+
+// Bind a local of the nested function in the shared state's binding tables
+// (disjoint fields of one state object, passed from one place).
+fun bindNestedFunctionVariableFromState(name: String, reg: String,
+    seenType: String, state: CodegenState) r: Void {
+
+    let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(state.varNames)
+    setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
+        state.varNames, state.varRegs, state.varTypes,
+        boundedCount, name, reg, seenType))
 }

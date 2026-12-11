@@ -195,23 +195,24 @@ fun generateClassMethodBodyState(ctx: CodegenLoweringContext,
     // A function starts without an errdefer result slot: the previous
     // function's slot register means nothing here.
     setFeatureErrdeferTempAllocaImpl("")
-    let output = dropBeginFunctionBodyState(ctx)
+    // The body is lowered into the shared state's output (its own buffer).
+    dropBeginFunctionBodyState(ctx)
     if methodName == "new" and not methods[methodIdx].isStatic {
         let thisIndex = findActiveVariableIndexImpl(methodVarNames,
             getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
         if thisIndex >= 0 {
-            dropBeginConstructorState(output, className, methodVarRegs[thisIndex])
+            dropBeginConstructorState(getSharedCodegenState().output, className, methodVarRegs[thisIndex])
         }
     }
-    dropRegisterInlineDestructorReceiverState(output, methods[methodIdx], className,
+    dropRegisterInlineDestructorReceiverState(getSharedCodegenState().output, methods[methodIdx], className,
         methodVarNames, methodVarRegs, methodVarTypes)
     if privateDestructor {
-        dropBindClassDestructorFrameState(output, className, "%seen.drop.flags",
+        dropBindClassDestructorFrameState(getSharedCodegenState().output, className, "%seen.drop.flags",
             methodVarNames, methodVarRegs, methodVarTypes)
     }
-    dropRegisterOwnParamsState(output, methods[methodIdx], className + "_" + methodName,
+    dropRegisterOwnParamsState(getSharedCodegenState().output, methods[methodIdx], className + "_" + methodName,
         methodVarNames, methodVarRegs, methodVarTypes)
-    beginSourceCoverageFunction(output, className + "_" + methodName, methods[methodIdx].line, methods[methodIdx].column)
+    beginSourceCoverageFunction(getSharedCodegenState().output, className + "_" + methodName, methods[methodIdx].line, methods[methodIdx].column)
     dropSetInDestructor(methodName == "drop" and not methods[methodIdx].isStatic and
         dropHasCanonicalUserDestructorState(className))
     let unsafeBody = dropFunctionHasUnsafeBody(methods[methodIdx].decorators)
@@ -228,39 +229,39 @@ fun generateClassMethodBodyState(ctx: CodegenLoweringContext,
             getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames), "this")
         if thisIndex >= 0 {
             let result = dropVariableExprNamed("this")
-            generateReturnExpressionState(ctx, output, result, methodVarNames,
+            generateReturnExpressionState(ctx, getSharedCodegenState().output, result, methodVarNames,
                 methodVarRegs, stringConstants, getFeatureDeferCountImpl(),
                 getFeatureDeferExprsImpl(), getFeatureErrdeferCountImpl(),
                 getFeatureErrdeferExprsImpl(), getFeatureErrdeferTempAllocaImpl())
             result.free()
         }
     }
-    dropFunctionFallthroughState(output,
+    dropFunctionFallthroughState(getSharedCodegenState().output,
         getBlockTerminatedWithGlobalStateImpl())
     let returnActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(methodVarNames)
     setBlockTerminatedWithGlobalStateImpl(
-        tryEmitClassMethodConstructorReturnStateImpl(output,
+        tryEmitClassMethodConstructorReturnStateImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), methodVarNames, methodVarRegs, returnActiveCount,
         methodName, getBlockTerminatedWithGlobalStateImpl()))
     if methods[methodIdx].isAsync {
         if not getBlockTerminatedWithGlobalStateImpl() {
             if methodPromiseType != "void" {
-                output.append("  store " + methodPromiseType + " zeroinitializer, ptr " +
+                getSharedCodegenState().output.append("  store " + methodPromiseType + " zeroinitializer, ptr " +
                     getCurrentFunctionEmissionStateImpl().asyncPromise + "\n")
             }
-            output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncFinalLabel + "\n")
+            getSharedCodegenState().output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncFinalLabel + "\n")
         }
         let promiseDrop = dropAsyncPromiseCleanupSymbolState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
-        emitAsyncCoroutineEpilogueImpl(output, getFeatureRegBoxImpl(),
+        emitAsyncCoroutineEpilogueImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             getFeatureBlockBoxImpl(), getCurrentFunctionEmissionStateImpl().asyncCoroId,
             getCurrentFunctionEmissionStateImpl().asyncCoroHdl, getCurrentFunctionEmissionStateImpl().asyncFinalLabel,
             getCurrentFunctionEmissionStateImpl().asyncCleanupLabel, getCurrentFunctionEmissionStateImpl().asyncPromise,
             promiseDrop)
     } else {
-        emitClassMethodDefaultReturnStateImpl(output, returnType,
+        emitClassMethodDefaultReturnStateImpl(getSharedCodegenState().output, returnType,
             getBlockTerminatedWithGlobalStateImpl())
     }
-    output.append("}\n\n")
-    dropFinishFunctionBodyState(ctx, entryOutput, output)
+    getSharedCodegenState().output.append("}\n\n")
+    dropFinishFunctionBodyState(ctx, entryOutput)
 }
