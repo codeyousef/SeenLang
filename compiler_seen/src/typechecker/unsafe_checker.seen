@@ -27,15 +27,13 @@ import typechecker.local_types.{localPatternBindingCount,
 
 class UnsafeChecker {
     var env: LocalTypeEnv
-    var table: LocalTypeTable
     var functionOwner: String
     var depth: Int
     var diagnostics: Array<SemanticDiagnostic>
 
-    static fun new(env: LocalTypeEnv, table: LocalTypeTable) r: UnsafeChecker {
+    static fun new(env: LocalTypeEnv) r: UnsafeChecker {
         return UnsafeChecker{
             env: env,
-            table: table,
             functionOwner: "",
             depth: 0,
             diagnostics: Array<SemanticDiagnostic>()
@@ -50,7 +48,7 @@ fun unsafeIsRawPointerType(identity: String) r: Bool {
 
 // True when a cast to a raw pointer takes the address of an object rather
 // than converting a null, integer or pointer value.
-fun unsafeCastTakesObjectAddress(c: UnsafeChecker,
+fun unsafeCastTakesObjectAddress(c: UnsafeChecker, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: Bool {
 
     if expression.operands.length() == 0 { return false }
@@ -60,7 +58,7 @@ fun unsafeCastTakesObjectAddress(c: UnsafeChecker,
         ((source.kind == "Variable" or source.kind == "VarExpr") and
             source.variableName == "null") { return false }
     if source.kind == "Literal" and source.literalType == "Int" { return false }
-    let identity = localTypeOfExpression(c.env, source)
+    let identity = localTypeOfExpression(c.env, registry, source)
     if unsafeIsRawPointerType(identity) { return false }
     let base = localTypeBaseName(identity)
     if base == "Int" or base == "Int8" or base == "UInt8" or
@@ -82,14 +80,14 @@ fun unsafeReport(c: UnsafeChecker, operation: String, line: Int,
 }
 
 // Define one binding from the local type table.
-fun unsafeBind(c: UnsafeChecker, name: String, line: Int, column: Int)
+fun unsafeBind(c: UnsafeChecker, localTypes: LocalTypeTable, name: String, line: Int, column: Int)
     r: Void {
 
     if name == "" or name == "_" { return }
-    c.env.define(name, c.table.lookup(c.functionOwner, name, line, column))
+    c.env.define(name, localTypes.lookup(c.functionOwner, name, line, column))
 }
 
-fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
+fun unsafeCheckOperation(c: UnsafeChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     line: Int, column: Int) r: Void {
 
     if c.depth > 0 { return }
@@ -99,7 +97,7 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
         // `addr as *const T`): `null`, integers and other pointers convert
         // freely. Taking the address of an object hands out an untracked
         // alias of a checked value, like `&x`, so it needs `unsafe`.
-        if unsafeCastTakesObjectAddress(c, expression) {
+        if unsafeCastTakesObjectAddress(c, registry, expression) {
             unsafeReport(c, "a cast to a raw pointer", line, column)
         }
         return
@@ -108,16 +106,16 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
         expression.operands.length() > 0 {
         // Reading a class handle's address escapes every ownership and
         // borrow check (model 3.10); converting a number is safe.
-        let source = localTypeBaseName(localTypeOfExpression(c.env,
+        let source = localTypeBaseName(localTypeOfExpression(c.env, registry,
             expression.operands[0]))
         if source != "" {
-            var declaration = c.env.registry.findCanonical(source)
+            var declaration = registry.findCanonical(source)
             if declaration < 0 {
-                declaration = c.env.registry.lookupIndex(c.env.moduleName,
+                declaration = registry.lookupIndex(c.env.moduleName,
                     source)
             }
             if declaration >= 0 and
-                c.env.registry.kinds[declaration] == "Class" {
+                registry.kinds[declaration] == "Class" {
                 unsafeReport(c, "a cast of a class handle to an integer " +
                     "address", line, column)
             }
@@ -125,19 +123,19 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
         return
     }
     if kind == "Cast" and expression.operands.length() > 0 and
-        unsafeIsRawPointerType(localTypeOfExpression(c.env, expression.operands[0])) {
+        unsafeIsRawPointerType(localTypeOfExpression(c.env, registry, expression.operands[0])) {
         // Use the resolved target declaration, never a class-looking leaf.
         // Scalar casts and ordinary class upcasts are separate operations.
-        let target = localTypeBaseName(localTypeOfExpression(c.env, expression))
-        var declaration = c.env.registry.findCanonical(target)
-        if declaration < 0 { declaration = c.env.registry.lookupIndex(c.env.moduleName, target) }
-        if declaration >= 0 and c.env.registry.kinds[declaration] == "Class" {
+        let target = localTypeBaseName(localTypeOfExpression(c.env, registry, expression))
+        var declaration = registry.findCanonical(target)
+        if declaration < 0 { declaration = registry.lookupIndex(c.env.moduleName, target) }
+        if declaration >= 0 and registry.kinds[declaration] == "Class" {
             unsafeReport(c, "a cast from a raw pointer to a class handle", line, column)
         }
         return
     }
     if kind == "IndexAccess" and expression.operands.length() > 0 {
-        let indexed = localTypeOfExpression(c.env, expression.operands[0])
+        let indexed = localTypeOfExpression(c.env, registry, expression.operands[0])
         if unsafeIsRawPointerType(indexed) {
             unsafeReport(c, "indexing through a raw pointer of type '" +
                 indexed + "'", line, column)
@@ -147,9 +145,9 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
     if kind == "Binary" and expression.operands.length() > 1 and
         (expression.operator == "+" or expression.operator == "-") {
 
-        var pointerType = localTypeOfExpression(c.env, expression.operands[0])
+        var pointerType = localTypeOfExpression(c.env, registry, expression.operands[0])
         if not unsafeIsRawPointerType(pointerType) {
-            pointerType = localTypeOfExpression(c.env, expression.operands[1])
+            pointerType = localTypeOfExpression(c.env, registry, expression.operands[1])
         }
         if unsafeIsRawPointerType(pointerType) {
             unsafeReport(c, "arithmetic on a raw pointer of type '" +
@@ -158,13 +156,13 @@ fun unsafeCheckOperation(c: UnsafeChecker, expression: ParserExpressionNode,
     }
 }
 
-fun unsafeExpression(c: UnsafeChecker, expression: ParserExpressionNode,
+fun unsafeExpression(c: UnsafeChecker, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     line: Int, column: Int) r: Void {
 
     if expression.unsafeContext {
         expression.unsafeContext = false
         c.depth = c.depth + 1
-        unsafeExpression(c, expression, line, column)
+        unsafeExpression(c, localTypes, registry, expression, line, column)
         c.depth = c.depth - 1
         expression.unsafeContext = true
         return
@@ -174,18 +172,18 @@ fun unsafeExpression(c: UnsafeChecker, expression: ParserExpressionNode,
         kind == "VarExpr" or kind == "Variable" or kind == "Sentinel" {
         return
     }
-    unsafeCheckOperation(c, expression, line, column)
+    unsafeCheckOperation(c, registry, expression, line, column)
     if kind == "Closure" {
         c.env.beginScope()
         var parameterIndex = 0
         while parameterIndex < expression.arguments.length() {
-            unsafeBind(c, expression.arguments[parameterIndex].literalValue,
+            unsafeBind(c, localTypes, expression.arguments[parameterIndex].literalValue,
                 line, column)
             parameterIndex = parameterIndex + 1
         }
         var bodyIndex = 0
         while bodyIndex < expression.operands.length() {
-            unsafeExpression(c, expression.operands[bodyIndex], line, column)
+            unsafeExpression(c, localTypes, registry, expression.operands[bodyIndex], line, column)
             bodyIndex = bodyIndex + 1
         }
         c.env.endScope()
@@ -193,7 +191,7 @@ fun unsafeExpression(c: UnsafeChecker, expression: ParserExpressionNode,
     }
     if kind == "WhenExpression" {
         if expression.operands.length() > 0 {
-            unsafeExpression(c, expression.operands[0], line, column)
+            unsafeExpression(c, localTypes, registry, expression.operands[0], line, column)
         }
         var armIndex = 0
         while armIndex < expression.arguments.length() {
@@ -203,14 +201,14 @@ fun unsafeExpression(c: UnsafeChecker, expression: ParserExpressionNode,
                 c.env.beginScope()
                 var bindingIndex = 0
                 while bindingIndex < localPatternBindingCount(pattern) {
-                    unsafeBind(c, localPatternBindingName(pattern,
+                    unsafeBind(c, localTypes, localPatternBindingName(pattern,
                         bindingIndex), line, column)
                     bindingIndex = bindingIndex + 1
                 }
                 if arm.operands.length() > 2 {
-                    unsafeExpression(c, arm.operands[2], line, column)
+                    unsafeExpression(c, localTypes, registry, arm.operands[2], line, column)
                 }
-                unsafeExpression(c, arm.operands[1], line, column)
+                unsafeExpression(c, localTypes, registry, arm.operands[1], line, column)
                 c.env.endScope()
             }
             armIndex = armIndex + 1
@@ -219,17 +217,17 @@ fun unsafeExpression(c: UnsafeChecker, expression: ParserExpressionNode,
     }
     var i = 0
     while i < expression.operands.length() {
-        unsafeExpression(c, expression.operands[i], line, column)
+        unsafeExpression(c, localTypes, registry, expression.operands[i], line, column)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        unsafeExpression(c, expression.arguments[i], line, column)
+        unsafeExpression(c, localTypes, registry, expression.arguments[i], line, column)
         i = i + 1
     }
 }
 
-fun unsafeBlock(c: UnsafeChecker, block: BlockNode) r: Void {
+fun unsafeBlock(c: UnsafeChecker, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, block: BlockNode) r: Void {
     c.env.beginScope()
     var i = 0
     while i < block.statements.length() {
@@ -240,59 +238,59 @@ fun unsafeBlock(c: UnsafeChecker, block: BlockNode) r: Void {
         if kind == "Let" or kind == "Var" or kind == "UiState" or
             kind == "UiComputed" {
 
-            unsafeExpression(c, statement.initializer, line, column)
-            unsafeBind(c, statement.variableName, line, column)
+            unsafeExpression(c, localTypes, registry, statement.initializer, line, column)
+            unsafeBind(c, localTypes, statement.variableName, line, column)
         } else if kind == "Return" {
-            unsafeExpression(c, statement.returnValue, line, column)
+            unsafeExpression(c, localTypes, registry, statement.returnValue, line, column)
         } else if kind == "Assignment" {
-            unsafeExpression(c, statement.initializer, line, column)
+            unsafeExpression(c, localTypes, registry, statement.initializer, line, column)
         } else if kind == "If" {
-            unsafeExpression(c, statement.condition, line, column)
-            unsafeBlock(c, statement.thenBranch)
-            unsafeBlock(c, statement.elseBranch)
+            unsafeExpression(c, localTypes, registry, statement.condition, line, column)
+            unsafeBlock(c, localTypes, registry, statement.thenBranch)
+            unsafeBlock(c, localTypes, registry, statement.elseBranch)
         } else if kind == "While" {
-            unsafeExpression(c, statement.loopCondition, line, column)
-            unsafeBlock(c, statement.loopBody)
+            unsafeExpression(c, localTypes, registry, statement.loopCondition, line, column)
+            unsafeBlock(c, localTypes, registry, statement.loopBody)
         } else if kind == "ForIn" or kind == "ParallelFor" {
-            unsafeExpression(c, statement.expression, line, column)
+            unsafeExpression(c, localTypes, registry, statement.expression, line, column)
             c.env.beginScope()
-            unsafeBind(c, statement.variableName, line, column)
-            unsafeBlock(c, statement.loopBody)
+            unsafeBind(c, localTypes, statement.variableName, line, column)
+            unsafeBlock(c, localTypes, registry, statement.loopBody)
             c.env.endScope()
         } else if kind == "IfLet" {
-            unsafeExpression(c, statement.condition, line, column)
+            unsafeExpression(c, localTypes, registry, statement.condition, line, column)
             c.env.beginScope()
-            unsafeBind(c, statement.variableName, line, column)
-            unsafeBlock(c, statement.thenBranch)
+            unsafeBind(c, localTypes, statement.variableName, line, column)
+            unsafeBlock(c, localTypes, registry, statement.thenBranch)
             c.env.endScope()
-            unsafeBlock(c, statement.elseBranch)
+            unsafeBlock(c, localTypes, registry, statement.elseBranch)
         } else if kind == "TryCatch" {
-            unsafeBlock(c, statement.thenBranch)
+            unsafeBlock(c, localTypes, registry, statement.thenBranch)
             c.env.beginScope()
-            unsafeBind(c, statement.variableName, line, column)
-            unsafeBlock(c, statement.elseBranch)
+            unsafeBind(c, localTypes, statement.variableName, line, column)
+            unsafeBlock(c, localTypes, registry, statement.elseBranch)
             c.env.endScope()
         } else if kind == "Unsafe" {
             c.depth = c.depth + 1
-            unsafeBlock(c, statement.thenBranch)
+            unsafeBlock(c, localTypes, registry, statement.thenBranch)
             c.depth = c.depth - 1
         } else {
-            unsafeExpression(c, statement.expression, line, column)
-            unsafeExpression(c, statement.condition, line, column)
-            unsafeBlock(c, statement.thenBranch)
-            unsafeBlock(c, statement.elseBranch)
-            unsafeBlock(c, statement.loopBody)
+            unsafeExpression(c, localTypes, registry, statement.expression, line, column)
+            unsafeExpression(c, localTypes, registry, statement.condition, line, column)
+            unsafeBlock(c, localTypes, registry, statement.thenBranch)
+            unsafeBlock(c, localTypes, registry, statement.elseBranch)
+            unsafeBlock(c, localTypes, registry, statement.loopBody)
         }
         i = i + 1
     }
     c.env.endScope()
 }
 
-fun unsafeFunction(c: UnsafeChecker, function: FunctionNode,
+fun unsafeFunction(c: UnsafeChecker, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, function: FunctionNode,
     classCanonical: String) r: Void {
 
     if gpuFunctionStage(function) != 0 { return }
-    c.functionOwner = localBeginFunction(c.env, function, classCanonical)
+    c.functionOwner = localBeginFunction(c.env, registry, function, classCanonical)
     c.depth = 0
     if function.hasDecorator("unsafe") or
         function.hasDecorator("unsafe_body") {
@@ -302,10 +300,10 @@ fun unsafeFunction(c: UnsafeChecker, function: FunctionNode,
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
-        unsafeBind(c, parameter.name, parameter.line, parameter.column)
+        unsafeBind(c, localTypes, parameter.name, parameter.line, parameter.column)
         i = i + 1
     }
-    unsafeBlock(c, function.body)
+    unsafeBlock(c, localTypes, registry, function.body)
     c.env.endScope()
     c.depth = 0
 }
@@ -315,20 +313,20 @@ fun checkUnsafeModule(program: ProgramNode, moduleName: String,
     file: String, registry: SemanticDeclarationRegistry,
     localTypes: LocalTypeTable) r: Array<SemanticDiagnostic> {
 
-    let env = LocalTypeEnv.new(registry, moduleName, file)
+    let env = LocalTypeEnv.new(moduleName, file)
     localTypes.cursor = 0
-    let checker = UnsafeChecker.new(env, localTypes)
+    let checker = UnsafeChecker.new(env)
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
-            unsafeFunction(checker, item.function, "")
+            unsafeFunction(checker, localTypes, registry, item.function, "")
         } else if item.itemType == "Class" {
             let classCanonical = semanticCanonicalDeclaration(moduleName,
                 item.classNode.name)
             var methodIndex = 0
             while methodIndex < item.classNode.methods.length() {
-                unsafeFunction(checker, item.classNode.methods[methodIndex],
+                unsafeFunction(checker, localTypes, registry, item.classNode.methods[methodIndex],
                     classCanonical)
                 methodIndex = methodIndex + 1
             }

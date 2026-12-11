@@ -243,27 +243,27 @@ class ConventionWalk {
 // Value types (design E6) are copied where ownership would be needed, so
 // they are never inferred own: the shared kernel's predicate, the one the
 // ownership checker uses (String, and data structs of Copy or value fields).
-fun cwTypeIsValue(w: ConventionWalk, typeName: String) r: Int {
+fun cwTypeIsValue(w: ConventionWalk, registry: SemanticDeclarationRegistry, typeName: String) r: Int {
     if bcTypeBase(typeName) == "String" { return 1 }
     var identity = bcTypeCore(typeName)
-    if w.bc.registry.findCanonical(identity) < 0 {
-        let resolved = w.bc.registry.resolveTypeBase(w.bc.moduleName,
+    if registry.findCanonical(identity) < 0 {
+        let resolved = registry.resolveTypeBase(w.bc.moduleName,
             bcTypeBase(typeName))
         if resolved != "" { identity = resolved }
     }
-    if ownershipTypeIsValue(w.bc.registry, identity, 0) { return 1 }
+    if ownershipTypeIsValue(registry, identity, 0) { return 1 }
     return 0
 }
 
 // 0 ordinary owner, 1 implicitly copied Value, 2 resource-bearing Copy.
 // Kind 2 also prevents inferred ref from changing by-value source semantics.
-fun cwSlotValueKind(w: ConventionWalk, typeName: String) r: Int {
+fun cwSlotValueKind(w: ConventionWalk, registry: SemanticDeclarationRegistry, typeName: String) r: Int {
     // A data struct with its own drop is not a Value (E6): each copy is
     // destroyed once, so freeing or storing a parameter needs ownership.
-    if cwTypeHasUserDestructor(w, typeName) { return 0 }
-    if bcTypeCopy(w.bc, typeName) == 1 and ownershipValueNeedsCount(
-        w.bc.registry, w.functionCanonical, typeName, 0) { return 2 }
-    return cwTypeIsValue(w, typeName)
+    if cwTypeHasUserDestructor(w, registry, typeName) { return 0 }
+    if bcTypeCopy(w.bc, registry, typeName) == 1 and ownershipValueNeedsCount(
+        registry, w.functionCanonical, typeName, 0) { return 2 }
+    return cwTypeIsValue(w, registry, typeName)
 }
 
 fun cwBeginScope(w: ConventionWalk) r: Void {
@@ -355,11 +355,11 @@ fun cwTouch(w: ConventionWalk, place: String, write: Bool) r: Void {
     if write { cwAddName(w.fpWrites, field) } else { cwAddName(w.fpReads, field) }
 }
 
-fun cwTouchExpression(w: ConventionWalk, expression: ParserExpressionNode,
+fun cwTouchExpression(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode,
     write: Bool) r: Void {
 
     if not bcExpressionIsPlaceKind(expression) { return }
-    let place = bcPlace(w.bc, expression)
+    let place = bcPlace(w.bc, registry, program, expression)
     cwTouch(w, place, write)
 }
 
@@ -434,20 +434,20 @@ fun cwReceiverName(expression: ParserExpressionNode) r: String {
     return "this"
 }
 
-fun cwReceiverFieldMoveOfSlot(w: ConventionWalk,
+fun cwReceiverFieldMoveOfSlot(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode,
     expression: ParserExpressionNode) r: Bool {
     if cwReceiverIsOperand(expression) {
-        return cwFieldMoveOfSlot(w, expression.operands[0])
+        return cwFieldMoveOfSlot(w, registry, program, expression.operands[0])
     }
-    return cwFieldMoveOfSlot(w, bcNameExpressionLocal(cwReceiverName(expression)))
+    return cwFieldMoveOfSlot(w, registry, program, bcNameExpressionLocal(cwReceiverName(expression)))
 }
 
-fun cwReceiverTypeOf(w: ConventionWalk, expression: ParserExpressionNode)
+fun cwReceiverTypeOf(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode)
     r: String {
     if cwReceiverIsOperand(expression) {
-        return bcTypeOf(w.bc, expression.operands[0])
+        return bcTypeOf(w.bc, registry, program, expression.operands[0])
     }
-    return bcTypeOf(w.bc, bcNameExpressionLocal(cwReceiverName(expression)))
+    return bcTypeOf(w.bc, registry, program, bcNameExpressionLocal(cwReceiverName(expression)))
 }
 
 // Explicit free consumes a count even when copying the underlying Value is
@@ -495,12 +495,12 @@ fun cwPlaceSlot(w: ConventionWalk, place: String, wholeBox: Array<Int>)
     return w.dSlots[entry]
 }
 
-fun cwExpressionSlot(w: ConventionWalk, expression: ParserExpressionNode,
+fun cwExpressionSlot(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode,
     wholeBox: Array<Int>) r: Int {
 
     wholeBox[0] = 0
     if not bcExpressionIsPlaceKind(expression) { return -1 }
-    let place = bcPlace(w.bc, expression)
+    let place = bcPlace(w.bc, registry, program, expression)
     return cwPlaceSlot(w, place, wholeBox)
 }
 
@@ -527,10 +527,10 @@ fun cwIsFieldOfSlot(w: ConventionWalk, place: String) r: Bool {
 // A field move that moves the slot: a field path of the slot whose type is
 // owned (a Copy or value-type field is copied; an unresolved type is not
 // guessed owned).
-fun cwFieldMoveOfSlot(w: ConventionWalk, value: ParserExpressionNode)
+fun cwFieldMoveOfSlot(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, value: ParserExpressionNode)
     r: Bool {
 
-    let valuePlace = bcPlace(w.bc, value)
+    let valuePlace = bcPlace(w.bc, registry, program, value)
     if not cwIsFieldOfSlot(w, valuePlace) { return false }
     // Take and restore (finding D3): the next statement writes the field
     // back, which needs `ref`, not ownership of the slot.
@@ -538,56 +538,56 @@ fun cwFieldMoveOfSlot(w: ConventionWalk, value: ParserExpressionNode)
         ownershipFieldPathText(value) == g_cwTakeRestorePlace {
         return false
     }
-    let fieldType = bcTypeOf(w.bc, value)
+    let fieldType = bcTypeOf(w.bc, registry, program, value)
     if fieldType == "" { return false }
-    if cwTypeIsValue(w, fieldType) == 1 { return false }
-    return bcTypeCopy(w.bc, fieldType) == 0
+    if cwTypeIsValue(w, registry, fieldType) == 1 { return false }
+    return bcTypeCopy(w.bc, registry, fieldType) == 0
 }
 
 // The value of an expression is moved (returned owned, stored, passed to
 // `own`): a whole slot value needs ownership.
-fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
+fun cwMoveValue(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, value: ParserExpressionNode,
     reason: String) r: Void {
 
     let kind = value.kind
     if ownershipCastReadsAddress(value) {
         // Reading an address only reads the operand (ownership_rules).
-        cwEval(w, value.operands[0])
+        cwEval(w, registry, localTypes, program, value.operands[0])
         return
     }
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         value.operands.length() > 0 {
         // The ownership checker moves the operand of these.
-        cwMoveValue(w, value.operands[0], reason)
+        cwMoveValue(w, registry, localTypes, program, value.operands[0], reason)
         return
     }
     if kind == "IfExpression" and value.operands.length() > 2 {
-        cwEval(w, value.operands[0])
-        cwMoveValue(w, value.operands[1], reason)
-        cwMoveValue(w, value.operands[2], reason)
+        cwEval(w, registry, localTypes, program, value.operands[0])
+        cwMoveValue(w, registry, localTypes, program, value.operands[1], reason)
+        cwMoveValue(w, registry, localTypes, program, value.operands[2], reason)
         return
     }
     if kind == "WhenExpression" {
-        if value.operands.length() > 0 { cwEval(w, value.operands[0]) }
+        if value.operands.length() > 0 { cwEval(w, registry, localTypes, program, value.operands[0]) }
         var arm = 0
         while arm < value.arguments.length() {
             let armNode = value.arguments[arm]
-            if armNode.operands.length() > 2 { cwEval(w, armNode.operands[2]) }
+            if armNode.operands.length() > 2 { cwEval(w, registry, localTypes, program, armNode.operands[2]) }
             if armNode.operands.length() > 1 {
-                cwMoveValue(w, armNode.operands[1], reason)
+                cwMoveValue(w, registry, localTypes, program, armNode.operands[1], reason)
             }
             arm = arm + 1
         }
         return
     }
     if kind == "Closure" {
-        cwEscapingClosure(w, value, reason)
+        cwEscapingClosure(w, registry, value, reason)
         return
     }
-    cwTouchExpression(w, value, true)
+    cwTouchExpression(w, registry, program, value, true)
     let whole = Array<Int>()
     whole.push(0)
-    let slot = cwExpressionSlot(w, value, whole)
+    let slot = cwExpressionSlot(w, registry, program, value, whole)
     if slot >= 0 {
         if whole[0] == 1 and w.inReturn == 1 {
             // A whole fallback parameter may join a projected return. A
@@ -596,7 +596,7 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
             w.fieldReturnReasons.push(reason)
         } else if whole[0] == 1 {
             cwRaise(w, slot, 2, reason)
-        } else if cwFieldMoveOfSlot(w, value) {
+        } else if cwFieldMoveOfSlot(w, registry, program, value) {
             // Moving a field out of an owner consumes it (rule O7), so the
             // slot itself must be owned. Elements never leave this way (O6).
             if w.inReturn == 1 {
@@ -606,10 +606,10 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
                 cwRaise(w, slot, 2, reason)
             }
         }
-        cwEvalPlaceParts(w, value)
+        cwEvalPlaceParts(w, registry, localTypes, program, value)
         return
     }
-    cwEval(w, value)
+    cwEval(w, registry, localTypes, program, value)
 }
 
 
@@ -617,32 +617,32 @@ fun cwMoveValue(w: ConventionWalk, value: ParserExpressionNode,
 // (`resolve(c).result`, `make(c)[0]`) is evaluated like any expression, so
 // a `ref` or `own` argument of a call whose result is projected still
 // raises its slot (finding B3), as bcEvalPlaceParts evaluates it.
-fun cwEvalPlaceParts(w: ConventionWalk, expression: ParserExpressionNode)
+fun cwEvalPlaceParts(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode)
     r: Void {
 
     let kind = expression.kind
     if kind == "VarExpr" or kind == "Variable" { return }
     if kind == "IndexAccess" {
         if expression.operands.length() > 0 {
-            cwEvalPlaceParts(w, expression.operands[0])
+            cwEvalPlaceParts(w, registry, localTypes, program, expression.operands[0])
         }
         if expression.operands.length() > 1 {
-            cwEval(w, expression.operands[1])
+            cwEval(w, registry, localTypes, program, expression.operands[1])
         }
         return
     }
     if kind == "MemberAccess" or kind == "SafeNavigation" {
         if expression.operands.length() > 0 {
-            cwEvalPlaceParts(w, expression.operands[0])
+            cwEvalPlaceParts(w, registry, localTypes, program, expression.operands[0])
         }
         return
     }
-    cwEval(w, expression)
+    cwEval(w, registry, localTypes, program, expression)
 }
 
 // An escaping closure captures by move: every slot value it names is
 // owned by the closure.
-fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
+fun cwEscapingClosure(w: ConventionWalk, registry: SemanticDeclarationRegistry, closure: ParserExpressionNode,
     reason: String) r: Void {
 
     let names = Array<String>()
@@ -658,7 +658,7 @@ fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
             p = p + 1
         }
         if not isParameter {
-            let place = bcNamePlace(w.bc, names[i])
+            let place = bcNamePlace(w.bc, registry, names[i])
             if cwReceiverField(w, place) != "" { w.fpOpaque = 1 }
             let whole = Array<Int>()
             whole.push(0)
@@ -680,7 +680,7 @@ fun cwEscapingClosure(w: ConventionWalk, closure: ParserExpressionNode,
 
 // A closure passed to a borrowing parameter runs during the call: its body
 // is walked like the enclosing function, its parameters shadow outer names.
-fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode,
+fun cwInlineClosure(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, closure: ParserExpressionNode,
     expected: String) r: Void {
 
     let captures = Array<String>()
@@ -718,10 +718,10 @@ fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode,
     while parameter < closure.arguments.length() {
         let parameterName = closure.arguments[parameter].literalValue
         if parameterName != "" {
-            let identity = w.bc.localTypes.lookup(w.bc.functionCanonical,
+            let identity = localTypes.lookup(w.bc.functionCanonical,
                 parameterName, currentLine, currentColumn)
             let parameterId = livenessParameterId(w.bc.liveness, parameterName)
-            bcDeclare(w.bc, parameterName, 2, false, identity, parameterId,
+            bcDeclare(w.bc, localTypes, parameterName, 2, false, identity, parameterId,
                 bcFlagParameter() + bcFlagInitialised(), "closure parameter")
         }
         parameter = parameter + 1
@@ -731,13 +731,13 @@ fun cwInlineClosure(w: ConventionWalk, closure: ParserExpressionNode,
         let block = getClosureBlock(closure)
         var statement = 0
         while statement < block.statements.length() {
-            cwStatement(w, block.statements[statement])
+            cwStatement(w, registry, localTypes, program, block.statements[statement])
             statement = statement + 1
         }
     }
     w.bc.ordinal = w.bc.liveness.statementLines.length() - 1
     w.bc.currentOrdinal = w.bc.ordinal
-    if closure.operands.length() > 0 { cwReturn(w, closure.operands[0]) }
+    if closure.operands.length() > 0 { cwReturn(w, registry, localTypes, program, closure.operands[0]) }
     cwEndScope(w)
     cwEndScope(w)
     binding = 0
@@ -769,59 +769,59 @@ fun cwEdge(w: ConventionWalk, slot: Int, callee: String, calleeSlot: Int,
 
 // One value reaching a callee slot whose convention is `convention`
 // (constant) or, when `edgeCallee` is not "", the callee's inferred word.
-fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
+fun cwPassValue(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, value: ParserExpressionNode,
     convention: String, edgeCallee: String, edgeSlot: Int, reason: String,
     expected: String) r: Void {
 
     if ownershipCastReadsAddress(value) {
-        cwEval(w, value.operands[0])
+        cwEval(w, registry, localTypes, program, value.operands[0])
         return
     }
     if (value.kind == "Cast" or value.kind == "TryPropagate" or
         value.kind == "Await") and value.operands.length() > 0 {
-        cwPassValue(w, value.operands[0], convention, edgeCallee, edgeSlot,
+        cwPassValue(w, registry, localTypes, program, value.operands[0], convention, edgeCallee, edgeSlot,
             reason, expected)
         return
     }
     if value.kind == "Closure" {
         if convention == "borrow" and edgeCallee == "" {
-            cwInlineClosure(w, value, expected)
+            cwInlineClosure(w, registry, localTypes, program, value, expected)
         } else if edgeCallee != "" and convention == "borrow" {
             // A closure passed to an unwritten parameter: it is inferred
             // from the callee's body, which only calls it during the call
             // unless it keeps it, in which case the callee's slot is own.
-            cwInlineClosure(w, value, expected)
+            cwInlineClosure(w, registry, localTypes, program, value, expected)
         } else {
-            cwEscapingClosure(w, value, reason)
+            cwEscapingClosure(w, registry, value, reason)
         }
         return
     }
     if value.kind == "IfExpression" and value.operands.length() > 2 {
-        cwEval(w, value.operands[0])
-        cwPassValue(w, value.operands[1], convention, edgeCallee, edgeSlot,
+        cwEval(w, registry, localTypes, program, value.operands[0])
+        cwPassValue(w, registry, localTypes, program, value.operands[1], convention, edgeCallee, edgeSlot,
             reason, expected)
-        cwPassValue(w, value.operands[2], convention, edgeCallee, edgeSlot,
+        cwPassValue(w, registry, localTypes, program, value.operands[2], convention, edgeCallee, edgeSlot,
             reason, expected)
         return
     }
     if bcExpressionIsPlaceKind(value) {
         // An unwritten callee slot may still become ref or own.
-        let place = bcPlace(w.bc, value)
+        let place = bcPlace(w.bc, registry, program, value)
         cwTouch(w, place, edgeCallee != "" or
             convention == "ref" or convention == "own")
     }
     let whole = Array<Int>()
     whole.push(0)
-    let slot = cwExpressionSlot(w, value, whole)
+    let slot = cwExpressionSlot(w, registry, program, value, whole)
     if slot < 0 {
-        if not bcExpressionIsPlaceKind(value) { cwEval(w, value) }
-        else { cwEvalPlaceParts(w, value) }
+        if not bcExpressionIsPlaceKind(value) { cwEval(w, registry, localTypes, program, value) }
+        else { cwEvalPlaceParts(w, registry, localTypes, program, value) }
         return
     }
-    cwEvalPlaceParts(w, value)
+    cwEvalPlaceParts(w, registry, localTypes, program, value)
     // A field of the slot moves the slot with it (rule O7): `own` reaches the
     // slot as for the whole value; an element does not (O6).
-    let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, value)
+    let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, registry, program, value)
     if edgeCallee != "" {
         cwEdge(w, slot, edgeCallee, edgeSlot, movesSlot, convention, reason)
         return
@@ -835,14 +835,14 @@ fun cwPassValue(w: ConventionWalk, value: ParserExpressionNode,
 
 // True when the receiver or an argument of a call is rooted in a tracked
 // slot (or is a closure or conditional that may be).
-fun cwCallReachesSlot(w: ConventionWalk, expression: ParserExpressionNode,
+fun cwCallReachesSlot(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode,
     hasReceiver: Bool) r: Bool {
 
     if w.slotIndices.length() == 0 { return false }
     let whole = Array<Int>()
     whole.push(0)
     if hasReceiver {
-        let receiverPlace = bcReceiverPlace(w.bc, expression)
+        let receiverPlace = bcReceiverPlace(w.bc, registry, program, expression)
         if cwPlaceSlot(w, receiverPlace, whole) >= 0 { return true }
     }
     var i = 0
@@ -852,7 +852,7 @@ fun cwCallReachesSlot(w: ConventionWalk, expression: ParserExpressionNode,
             argument.kind == "Cast" {
             return true
         }
-        if cwExpressionSlot(w, argument, whole) >= 0 { return true }
+        if cwExpressionSlot(w, registry, program, argument, whole) >= 0 { return true }
         i = i + 1
     }
     return false
@@ -870,7 +870,7 @@ fun bcNameExpressionLocal(name: String) r: ParserExpressionNode {
 // infers `own` wherever that checker will move the argument: payload and
 // constructor calls (`Some`, `Ok`, `Err`, any capitalised callee), static
 // calls on an enum, and built-in methods that store their arguments.
-fun cwUndeclaredCallStores(w: ConventionWalk,
+fun cwUndeclaredCallStores(w: ConventionWalk, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
 
     if callee.canonical != "" { return false }
@@ -887,9 +887,9 @@ fun cwUndeclaredCallStores(w: ConventionWalk,
     if expression.literalValue != "" and
         bcLookup(w.bc, expression.literalValue) < 0 {
         // Type.method(...): an enum variant stores its payload.
-        let index = w.bc.registry.lookupIndex(w.bc.moduleName,
+        let index = registry.lookupIndex(w.bc.moduleName,
             bcTypeBase(expression.literalValue))
-        if index >= 0 and w.bc.registry.kinds[index] == "Enum" { return true }
+        if index >= 0 and registry.kinds[index] == "Enum" { return true }
     }
     let method = expression.callee
     return method == "send" or method == "offer" or method == "pushBack" or
@@ -898,7 +898,7 @@ fun cwUndeclaredCallStores(w: ConventionWalk,
 
 // Audited wrapper queries retain ownership of their payload. Inference must
 // not create a consuming edge into the wrapper's implementation body.
-fun cwBorrowsPayloadReceiver(w: ConventionWalk,
+fun cwBorrowsPayloadReceiver(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode,
     expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
 
     if callee.known == 1 {
@@ -914,10 +914,10 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk,
     if callee.result == "borrow" { return true }
     var receiverType = ""
     if expression.literalValue != "" {
-        receiverType = bcTypeOf(w.bc, bcNameExpressionLocal(
+        receiverType = bcTypeOf(w.bc, registry, program, bcNameExpressionLocal(
             expression.literalValue))
     } else if expression.operands.length() > 0 {
-        receiverType = bcTypeOf(w.bc, expression.operands[0])
+        receiverType = bcTypeOf(w.bc, registry, program, expression.operands[0])
     }
     return receiverType.endsWith("?") or receiverType.startsWith("Result<") or
         receiverType.startsWith("Option<") or receiverType.startsWith("Optional<")
@@ -928,18 +928,18 @@ fun cwBorrowsPayloadReceiver(w: ConventionWalk,
 // Recover only a direct address (through casts); stored raw pointers have the
 // caller's existing unsafe lifetime obligations. A const prototype proves a
 // read and must not upgrade a surrounding shared reference to exclusive.
-fun cwForeignAddressArgument(w: ConventionWalk, expression: ParserExpressionNode,
+fun cwForeignAddressArgument(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode,
     pointerKind: String, depth: Int) r: Bool {
     if depth > 128 { return false }
     if expression.kind == "Cast" and expression.operands.length() > 0 {
-        return cwForeignAddressArgument(w, expression.operands[0], pointerKind, depth + 1)
+        return cwForeignAddressArgument(w, registry, localTypes, program, expression.operands[0], pointerKind, depth + 1)
     }
     if expression.kind != "Unary" or expression.operator != "&" or
         expression.operands.length() != 1 { return false }
     let operand = expression.operands[0]
-    let place = bcPlace(w.bc, operand)
+    let place = bcPlace(w.bc, registry, program, operand)
     if place == "" { return false }
-    cwEvalPlaceParts(w, operand)
+    cwEvalPlaceParts(w, registry, localTypes, program, operand)
     if pointerKind == "pointer" {
         let reason = cwAt(w, "passes mutable address of " + bcDisplay(place))
         cwWritePlace(w, place, reason)
@@ -949,26 +949,26 @@ fun cwForeignAddressArgument(w: ConventionWalk, expression: ParserExpressionNode
     return true
 }
 
-fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
+fun cwCall(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode) r: Void {
     // link(x) makes the class of x a link target (E7); it only reads x.
     if expression.kind == "Call" and expression.callee == "link" and
         expression.arguments.length() == 1 and
         bcFindFunction(w.bc, "link") < 0 {
-        let linkedType = bcTypeOf(w.bc, expression.arguments[0])
-        cwNoteLinkableSpelling(w, linkedType)
-        cwEval(w, expression.arguments[0])
+        let linkedType = bcTypeOf(w.bc, registry, program, expression.arguments[0])
+        cwNoteLinkableSpelling(w, registry, linkedType)
+        cwEval(w, registry, localTypes, program, expression.arguments[0])
         return
     }
     // A generic instantiation written in an expression (`Pool<Item>.new()`).
     if expression.literalValue.contains("<") {
-        cwNoteLinkableArguments(w, expression.literalValue)
+        cwNoteLinkableArguments(w, registry, expression.literalValue)
     }
     if expression.callee.contains("<") {
-        cwNoteLinkableArguments(w, expression.callee)
+        cwNoteLinkableArguments(w, registry, expression.callee)
     }
-    let callee = bcResolveCall(w.bc, expression)
+    let callee = bcResolveCall(w.bc, registry, program, expression)
     if expression.kind == "Call" {
-        var operation = ownershipDeclarationOperation(w.bc.registry,
+        var operation = ownershipDeclarationOperation(registry,
             callee.canonical)
         // The builtin fallback callee of take/replace/swap has no canonical
         // declaration; the call is still that operation.
@@ -980,8 +980,8 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             expression.arguments.length())
         if intrinsic > 0 {
             let reason = cwAt(w, bcText(w.bc, expression, 0))
-            cwEvalPlaceParts(w, expression.arguments[0])
-            let firstPlace = bcPlace(w.bc, expression.arguments[0])
+            cwEvalPlaceParts(w, registry, localTypes, program, expression.arguments[0])
+            let firstPlace = bcPlace(w.bc, registry, program, expression.arguments[0])
             if has("SEEN_TRACE_CONVENTIONS") {
                 println("[trace:conv] operation " + w.functionCanonical + " intrinsic=" +
                     intrinsic.toString() + " place=" + firstPlace + " slots=" +
@@ -989,27 +989,27 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             }
             cwWritePlace(w, firstPlace, reason)
             if intrinsic == 3 {
-                cwEvalPlaceParts(w, expression.arguments[1])
-                let secondPlace = bcPlace(w.bc, expression.arguments[1])
+                cwEvalPlaceParts(w, registry, localTypes, program, expression.arguments[1])
+                let secondPlace = bcPlace(w.bc, registry, program, expression.arguments[1])
                 cwWritePlace(w, secondPlace, reason)
             } else if intrinsic == 2 {
-                cwMoveValue(w, expression.arguments[1], reason)
+                cwMoveValue(w, registry, localTypes, program, expression.arguments[1], reason)
             }
             return
         }
     }
     let nativeMap = nativeMapMethodContract(callee.canonical)
     let payloadQuery = expression.kind == "MethodCall" and
-        cwBorrowsPayloadReceiver(w, expression, callee)
+        cwBorrowsPayloadReceiver(w, registry, program, expression, callee)
     if payloadQuery and callee.declaredReceiver == "" {
         callee.receiver = "borrow"
         callee.declaredReceiver = "borrow"
     }
-    let hasReceiver = bcCallHasReceiver(w.bc, expression)
+    let hasReceiver = bcCallHasReceiver(w.bc, registry, program, expression)
     // The call's text only matters when it can become a reason: render it
     // only then (rendering every call is quadratic in nesting depth).
     var text = ""
-    if cwCallReachesSlot(w, expression, hasReceiver) {
+    if cwCallReachesSlot(w, registry, program, expression, hasReceiver) {
         text = cwAt(w, bcText(w.bc, expression, 0))
     }
     if callee.known == 0 {
@@ -1021,7 +1021,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         w.fpOpaque = 1
     }
     if hasReceiver {
-        let receiverPlace = bcReceiverPlace(w.bc, expression)
+        let receiverPlace = bcReceiverPlace(w.bc, registry, program, expression)
         let receiverField = cwReceiverField(w, receiverPlace)
         if receiverField == "*" {
             if callee.canonical != "" and callee.known == 1 {
@@ -1040,13 +1040,13 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         if receiverPlace == "" {
             if expression.kind == "MethodCall" and
                 expression.operands.length() > 0 {
-                cwEval(w, expression.operands[0])
+                cwEval(w, registry, localTypes, program, expression.operands[0])
             }
         } else {
             if expression.kind == "MethodCall" and
                 expression.literalValue == "" and
                 expression.operands.length() > 0 {
-                cwEvalPlaceParts(w, expression.operands[0])
+                cwEvalPlaceParts(w, registry, localTypes, program, expression.operands[0])
             }
             let whole = Array<Int>()
             whole.push(0)
@@ -1060,7 +1060,7 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                 let explicitFree = expression.callee == "free" and
                     callee.canonical == ""
                 let movesSlot = whole[0] == 1 or (not explicitFree and
-                    cwReceiverFieldMoveOfSlot(w, expression))
+                    cwReceiverFieldMoveOfSlot(w, registry, program, expression))
                 if callee.canonical != "" and nativeMap == "" and
                     callee.declaredReceiver == "" {
                     cwEdge(w, slot, callee.canonical, -1, movesSlot,
@@ -1072,9 +1072,9 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                     var needsCount = false
                     if expression.callee == "free" and callee.known == 2 and
                         callee.canonical == "" {
-                        let freedType = cwReceiverTypeOf(w, expression)
+                        let freedType = cwReceiverTypeOf(w, registry, program, expression)
                         needsCount = ownershipValueNeedsCount(
-                            w.bc.registry, w.functionCanonical, freedType, 0)
+                            registry, w.functionCanonical, freedType, 0)
                     }
                     if needsCount {
                         cwRaiseValueCount(w, slot, text)
@@ -1085,15 +1085,15 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     } else if expression.kind == "MethodCall" and
         expression.operands.length() > 0 and expression.literalValue == "" {
 
-        cwEval(w, expression.operands[0])
+        cwEval(w, registry, localTypes, program, expression.operands[0])
     }
-    let undeclaredStores = cwUndeclaredCallStores(w, expression, callee)
+    let undeclaredStores = cwUndeclaredCallStores(w, registry, expression, callee)
     var foreignPrototype = false
     if callee.known == 1 and callee.canonical != "" {
-        let index = w.bc.registry.findCanonical(callee.canonical)
+        let index = registry.findCanonical(callee.canonical)
         if index >= 0 {
-            foreignPrototype = w.bc.registry.declarationDetails[index].contains("#extern") or
-                w.bc.registry.declarationDetails[index].contains("#safe_extern")
+            foreignPrototype = registry.declarationDetails[index].contains("#extern") or
+                registry.declarationDetails[index].contains("#safe_extern")
         }
     }
     var i = 0
@@ -1115,27 +1115,27 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
             let parameter = parseTypeRef(callee.parameterTypeAt(i), 0, 0, "")
             if parameter.valid and (parameter.kind == "pointer" or
                 parameter.kind == "const_pointer") {
-                addressHandled = cwForeignAddressArgument(w, argument, parameter.kind, 0)
+                addressHandled = cwForeignAddressArgument(w, registry, localTypes, program, argument, parameter.kind, 0)
             }
         }
         if addressHandled {
             // The prototype's pointee access was applied above. The address
             // expression has no owner to move or ordinary convention edge.
-        } else if i == 0 and cwNullableConstructorBorrows(w, expression) {
-            cwPassValue(w, argument, "borrow", "", i, text,
+        } else if i == 0 and cwNullableConstructorBorrows(w, registry, program, expression) {
+            cwPassValue(w, registry, localTypes, program, argument, "borrow", "", i, text,
                 callee.parameterTypeAt(i))
         } else if i == 0 and expression.arguments.length() == 1 and
             ownershipIsNullableConstructor(callee.canonical) {
             // Some(x) stores its payload: a whole slot moves into the new
             // header. Decide it here, not through an edge to Some's body,
             // which a concrete generic body may reach without a summary.
-            cwPassValue(w, argument, "own", "", i, text,
+            cwPassValue(w, registry, localTypes, program, argument, "own", "", i, text,
                 callee.parameterTypeAt(i))
         } else {
-            let declaredIdentity = bcDeclaredExpressionIdentity(w.bc, argument, 0)
+            let declaredIdentity = bcDeclaredExpressionIdentity(w.bc, registry, program, argument, 0)
             var implicitBox = false
-            if not bcDeclaredNullableHasHeader(w.bc, declaredIdentity, false) {
-                let argumentType = bcTypeOf(w.bc, argument)
+            if not bcDeclaredNullableHasHeader(w.bc, registry, declaredIdentity, false) {
+                let argumentType = bcTypeOf(w.bc, registry, program, argument)
                 implicitBox = localImplicitNullableConstruction(
                     callee.parameterTypeAt(i), argumentType)
             }
@@ -1143,13 +1143,13 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                 // A read-only call needs only a temporary header view. A
                 // ref/own callee may overwrite or destroy payload storage, so
                 // its implicit box must own the original resource instead.
-                cwTouchExpression(w, argument, edgeCallee != "" or convention != "borrow")
+                cwTouchExpression(w, registry, program, argument, edgeCallee != "" or convention != "borrow")
                 let whole = Array<Int>()
                 whole.push(0)
-                let slot = cwExpressionSlot(w, argument, whole)
+                let slot = cwExpressionSlot(w, registry, program, argument, whole)
                 if slot >= 0 {
-                    cwEvalPlaceParts(w, argument)
-                    let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, argument)
+                    cwEvalPlaceParts(w, registry, localTypes, program, argument)
+                    let movesSlot = whole[0] == 1 or cwFieldMoveOfSlot(w, registry, program, argument)
                     if movesSlot and edgeCallee != "" {
                         w.out.push("E\t" + w.functionCanonical + "\t" +
                             w.slotIndices[slot].toString() + "\t" + edgeCallee +
@@ -1159,10 +1159,10 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                         cwRaise(w, slot, 2, text)
                     }
                 } else if not bcExpressionIsPlaceKind(argument) {
-                    cwEval(w, argument)
-                } else { cwEvalPlaceParts(w, argument) }
+                    cwEval(w, registry, localTypes, program, argument)
+                } else { cwEvalPlaceParts(w, registry, localTypes, program, argument) }
             } else {
-                cwPassValue(w, argument, convention, edgeCallee,
+                cwPassValue(w, registry, localTypes, program, argument, convention, edgeCallee,
                     i + callee.slotOffset, text, callee.parameterTypeAt(i))
             }
         }
@@ -1170,16 +1170,16 @@ fun cwCall(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     }
 }
 
-fun cwAssignment(w: ConventionWalk, expression: ParserExpressionNode)
+fun cwAssignment(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode)
     r: Void {
 
     let name = expression.variableName
     let binding = bcLookup(w.bc, name)
     let text = bcText(w.bc, expression, 0)
     if expression.operands.length() > 0 {
-        cwAssignedValue(w, name, binding, expression.operands[0])
+        cwAssignedValue(w, registry, localTypes, program, name, binding, expression.operands[0])
     } else {
-        cwAssignedValue(w, name, binding, ParserExpressionNode.new())
+        cwAssignedValue(w, registry, localTypes, program, name, binding, ParserExpressionNode.new())
     }
 }
 
@@ -1188,21 +1188,21 @@ fun cwAssignment(w: ConventionWalk, expression: ParserExpressionNode)
 var g_cwRefParameterTokens: String = ""
 
 // The value of an assignment to `name` (bcLookup binding, -1 for none).
-fun cwAssignedValue(w: ConventionWalk, name: String, binding: Int,
+fun cwAssignedValue(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, name: String, binding: Int,
     value: ParserExpressionNode) r: Void {
 
     if binding < 0 {
         // An implicit field of the receiver, or a global.
-        let place = bcNamePlace(w.bc, name)
+        let place = bcNamePlace(w.bc, registry, name)
         if place != "" and not place.startsWith("@") {
             let writeReason = cwAt(w, "writes " + bcDisplay(place))
             cwWritePlace(w, place, writeReason)
         }
         if place != "" {
             let storeReason = cwAt(w, "stored in " + name)
-            cwMoveValue(w, value, storeReason)
+            cwMoveValue(w, registry, localTypes, program, value, storeReason)
         } else {
-            cwEval(w, value)
+            cwEval(w, registry, localTypes, program, value)
         }
         return
     }
@@ -1211,42 +1211,42 @@ fun cwAssignedValue(w: ConventionWalk, name: String, binding: Int,
         // An owner variable owns what it is given.
         let ownerReason = cwAt(w, "assigned to " + name +
             ", a variable that owns its value")
-        cwMoveValue(w, value, ownerReason)
+        cwMoveValue(w, registry, localTypes, program, value, ownerReason)
         return
     }
     if g_cwRefParameterTokens.contains("|" + token + "|") {
         // `ref value: T` then `value = replacement` stores into the
         // caller's slot, which owns it afterwards.
         let throughReason = cwAt(w, "stored through " + name)
-        cwMoveValue(w, value, throughReason)
+        cwMoveValue(w, registry, localTypes, program, value, throughReason)
         return
     }
     // A parameter or a borrow binding is pointed elsewhere: no demand.
-    cwEval(w, value)
+    cwEval(w, registry, localTypes, program, value)
 }
 
-fun cwStore(w: ConventionWalk, target: ParserExpressionNode,
+fun cwStore(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, target: ParserExpressionNode,
     value: ParserExpressionNode, home: String) r: Void {
 
-    let place = bcPlace(w.bc, target)
-    cwEvalPlaceParts(w, target)
+    let place = bcPlace(w.bc, registry, program, target)
+    cwEvalPlaceParts(w, registry, localTypes, program, target)
     if cwReceiverField(w, place) == "*" { w.fpOpaque = 1 }
     if place != "" {
         let writeReason = cwAt(w, "writes " + bcDisplay(place))
         cwWritePlace(w, place, writeReason)
     } else if not bcExpressionIsPlaceKind(target) {
         // A place-shaped target's computed base was walked just above.
-        cwEval(w, target)
+        cwEval(w, registry, localTypes, program, target)
     }
     let storeReason = cwAt(w, "stored in " + home)
-    cwMoveValue(w, value, storeReason)
+    cwMoveValue(w, registry, localTypes, program, value, storeReason)
 }
 
-fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
+fun cwEval(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode) r: Void {
     // A generic struct literal (`Pool<Item>{...}`) instantiates its bounds.
     if expression.kind == "StructLiteral" and
         expression.literalType.contains("<") {
-        cwNoteLinkableArguments(w, expression.literalType)
+        cwNoteLinkableArguments(w, registry, expression.literalType)
     }
     let kind = expression.kind
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
@@ -1255,46 +1255,46 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         return
     }
     if bcExpressionIsPlaceKind(expression) {
-        cwEvalPlaceParts(w, expression)
-        let place = bcPlace(w.bc, expression)
+        cwEvalPlaceParts(w, registry, localTypes, program, expression)
+        let place = bcPlace(w.bc, registry, program, expression)
         if cwReceiverField(w, place) != "*" { cwTouch(w, place, false) }
         return
     }
     if kind == "Call" or kind == "MethodCall" {
-        cwCall(w, expression)
+        cwCall(w, registry, localTypes, program, expression)
         return
     }
     if kind == "Await" and expression.operands.length() > 0 {
         let awaitReason = cwAt(w, "consumed by await")
-        cwMoveValue(w, expression.operands[0], awaitReason)
+        cwMoveValue(w, registry, localTypes, program, expression.operands[0], awaitReason)
         return
     }
     if kind == "TryPropagate" and expression.operands.length() > 0 {
         let operand = expression.operands[0]
-        let operandType = bcTypeOf(w.bc, operand)
+        let operandType = bcTypeOf(w.bc, registry, program, operand)
         if operandType.startsWith("Result<") {
             // Err hands the whole wrapper to the caller; Ok takes its
             // payload and releases the wrapper. Both paths consume it.
             let propagateReason = cwAt(w, "propagates " +
                 bcText(w.bc, operand, 0))
-            cwMoveValue(w, operand, propagateReason)
+            cwMoveValue(w, registry, localTypes, program, operand, propagateReason)
         } else {
-            cwEval(w, operand)
+            cwEval(w, registry, localTypes, program, operand)
         }
         return
     }
     if kind == "Assignment" {
-        cwAssignment(w, expression)
+        cwAssignment(w, registry, localTypes, program, expression)
         return
     }
     if kind == "MemberAssignment" and expression.operands.length() > 1 {
         let home = bcText(w.bc, expression.operands[0], 0)
-        cwStore(w, expression.operands[0], expression.operands[1], home)
+        cwStore(w, registry, localTypes, program, expression.operands[0], expression.operands[1], home)
         return
     }
     if kind == "IndexAssignment" and expression.operands.length() > 1 {
         let home = bcText(w.bc, expression.operands[0], 0)
-        cwStore(w, expression.operands[0], expression.operands[1], home)
+        cwStore(w, registry, localTypes, program, expression.operands[0], expression.operands[1], home)
         return
     }
     if kind == "StructLiteral" {
@@ -1310,7 +1310,7 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
                 let fieldReason = cwAt(w, "stored in " +
                     "field " + field.variableName + " of a new " +
                     expression.literalType)
-                cwMoveValue(w, field.operands[0], fieldReason)
+                cwMoveValue(w, registry, localTypes, program, field.operands[0], fieldReason)
             }
             i = i + 1
         }
@@ -1326,7 +1326,7 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
         var i = 0
         while i < expression.arguments.length() {
             let elementReason = cwAt(w, "stored in an array literal")
-            cwMoveValue(w, expression.arguments[i], elementReason)
+            cwMoveValue(w, registry, localTypes, program, expression.arguments[i], elementReason)
             i = i + 1
         }
         w.inReturn = enclosingReturn
@@ -1334,23 +1334,23 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
     }
     if kind == "Closure" {
         let captureReason = cwAt(w, "captured by a closure")
-        cwEscapingClosure(w, expression, captureReason)
+        cwEscapingClosure(w, registry, expression, captureReason)
         return
     }
     if kind == "ReturnExpr" {
         if expression.operands.length() > 0 {
-            cwReturn(w, expression.operands[0])
+            cwReturn(w, registry, localTypes, program, expression.operands[0])
         }
         return
     }
     var i = 0
     while i < expression.operands.length() {
-        cwEval(w, expression.operands[i])
+        cwEval(w, registry, localTypes, program, expression.operands[i])
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        cwEval(w, expression.arguments[i])
+        cwEval(w, registry, localTypes, program, expression.arguments[i])
         i = i + 1
     }
 }
@@ -1358,9 +1358,9 @@ fun cwEval(w: ConventionWalk, expression: ParserExpressionNode) r: Void {
 // Symbolic global provenance for locals uses the borrow checker's scoped
 // loan storage. 'c:' is a proof obligation resolved by the return graph;
 // it is never published to a caller as an actual place.
-fun cwGlobalReturnInputs(w: ConventionWalk, value: ParserExpressionNode)
+fun cwGlobalReturnInputs(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, value: ParserExpressionNode)
     r: String {
-    let place = bcPlace(w.bc, value)
+    let place = bcPlace(w.bc, registry, program, value)
     if place.startsWith("@") { return bcRootOf(place) }
     if place != "" {
         let binding = bcPlaceBinding(w.bc, place)
@@ -1375,18 +1375,18 @@ fun cwGlobalReturnInputs(w: ConventionWalk, value: ParserExpressionNode)
         return result
     }
     if value.kind == "Call" or value.kind == "MethodCall" {
-        let callee = bcResolveCall(w.bc, value)
+        let callee = bcResolveCall(w.bc, registry, program, value)
         if callee.canonical != "" { return "c:" + callee.canonical }
     }
     if bcExpressionIsPlaceKind(value) and value.operands.length() > 0 {
-        return cwGlobalReturnInputs(w, value.operands[0])
+        return cwGlobalReturnInputs(w, registry, program, value.operands[0])
     }
     return ""
 }
 
-fun cwHoldGlobalInputs(w: ConventionWalk, binding: Int,
+fun cwHoldGlobalInputs(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, binding: Int,
     value: ParserExpressionNode) r: Void {
-    let inputs = conventionRecordRoots(cwGlobalReturnInputs(w, value))
+    let inputs = conventionRecordRoots(cwGlobalReturnInputs(w, registry, program, value))
     var i = 0
     while i < inputs.length() {
         bcPushLoan(w.bc, inputs[i], false, binding, 0, 0, "global result provenance")
@@ -1396,18 +1396,18 @@ fun cwHoldGlobalInputs(w: ConventionWalk, binding: Int,
 
 // Pre-solve parameters are provisionally borrowed. A whole unwritten slot
 // still transfers into Some; an existing projection/query supplies a view.
-fun cwNullableConstructorBorrows(w: ConventionWalk,
+fun cwNullableConstructorBorrows(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode,
     value: ParserExpressionNode) r: Bool {
     if value.kind != "Call" or value.arguments.length() != 1 { return false }
-    let callee = bcResolveCall(w.bc, value)
+    let callee = bcResolveCall(w.bc, registry, program, value)
     if not ownershipIsNullableConstructor(callee.canonical) { return false }
     let payload = value.arguments[0]
-    let payloadType = bcTypeOf(w.bc, payload)
-    if bcTypeCopy(w.bc, payloadType) == 1 { return false }
+    let payloadType = bcTypeOf(w.bc, registry, program, payload)
+    if bcTypeCopy(w.bc, registry, payloadType) == 1 { return false }
     let whole = [0]
-    let slot = cwExpressionSlot(w, payload, whole)
+    let slot = cwExpressionSlot(w, registry, program, payload, whole)
     if slot >= 0 { return whole[0] == 0 }
-    let place = bcPlace(w.bc, payload)
+    let place = bcPlace(w.bc, registry, program, payload)
     if place != "" {
         let binding = bcPlaceBinding(w.bc, place)
         if binding >= 0 and bcFlagSet(w.bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
@@ -1416,27 +1416,27 @@ fun cwNullableConstructorBorrows(w: ConventionWalk,
         return place != bcRootOf(place)
     }
     if payload.kind == "Call" or payload.kind == "MethodCall" {
-        let query = bcResolveCall(w.bc, payload)
+        let query = bcResolveCall(w.bc, registry, program, payload)
         return query.result == "borrow" or query.result == "ref"
     }
     return false
 }
 
-fun cwNullablePayloadPlace(w: ConventionWalk,
+fun cwNullablePayloadPlace(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode,
     value: ParserExpressionNode) r: String {
-    let place = bcPlace(w.bc, value)
+    let place = bcPlace(w.bc, registry, program, value)
     if place != "" { return place }
     if value.kind == "MethodCall" {
-        let callee = bcResolveCall(w.bc, value)
+        let callee = bcResolveCall(w.bc, registry, program, value)
         var borrowsReceiver = (callee.known == 2 and callee.result == "borrow") or
-            cwBorrowsPayloadReceiver(w, value, callee)
+            cwBorrowsPayloadReceiver(w, registry, program, value, callee)
         if not borrowsReceiver {
-            let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, value)
-            borrowsReceiver = ownershipNativeNullableLookupIn(w.bc.registry,
+            let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, value)
+            borrowsReceiver = ownershipNativeNullableLookupIn(registry,
                 w.bc.moduleName, receiverIdentity, value.callee)
         }
         if borrowsReceiver {
-            return bcReceiverPlace(w.bc, value)
+            return bcReceiverPlace(w.bc, registry, program, value)
         }
     }
     return ""
@@ -1455,20 +1455,20 @@ fun cwForwardedReturnPlace(w: ConventionWalk, place: String) r: String {
     return w.slotIndices[w.dSlots[entry]].toString()
 }
 
-fun cwForwardedReturnInputs(w: ConventionWalk, value: ParserExpressionNode,
+fun cwForwardedReturnInputs(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, value: ParserExpressionNode,
     callee: BorrowCallee) r: String {
     var roots = ""
-    if bcCallHasReceiver(w.bc, value) {
-        let receiverPlace = bcReceiverPlace(w.bc, value)
+    if bcCallHasReceiver(w.bc, registry, program, value) {
+        let receiverPlace = bcReceiverPlace(w.bc, registry, program, value)
         roots = cwForwardedReturnPlace(w, receiverPlace)
     }
     var a = 0
     while a < value.arguments.length() {
         let argument = value.arguments[a]
-        let argumentType = bcTypeOf(w.bc, argument)
-        if bcTypeCopy(w.bc, argumentType) != 1 {
+        let argumentType = bcTypeOf(w.bc, registry, program, argument)
+        if bcTypeCopy(w.bc, registry, argumentType) != 1 {
             if roots != "" { roots = roots + ";" }
-            let argumentPlace = bcPlace(w.bc, argument)
+            let argumentPlace = bcPlace(w.bc, registry, program, argument)
             roots = roots + cwForwardedReturnPlace(w, argumentPlace)
         }
         a = a + 1
@@ -1478,27 +1478,27 @@ fun cwForwardedReturnInputs(w: ConventionWalk, value: ParserExpressionNode,
 
 // `place.unwrap()` / `expect(...)` / `unwrapOr(...)` on a raw-nullable field
 // of a tracked owner: a consuming extraction of that field.
-fun cwConsumesNullableFieldOfSlot(w: ConventionWalk,
+fun cwConsumesNullableFieldOfSlot(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode,
     value: ParserExpressionNode) r: Bool {
     if value.kind != "MethodCall" or value.operands.length() == 0 { return false }
     if value.callee != "unwrap" and value.callee != "expect" and
         value.callee != "unwrapOr" { return false }
     let receiver = value.operands[0]
     if not bcExpressionIsPlaceKind(receiver) { return false }
-    let receiverPlace = bcPlace(w.bc, receiver)
+    let receiverPlace = bcPlace(w.bc, registry, program, receiver)
     if not cwIsFieldOfSlot(w, receiverPlace) { return false }
     // The declared identity keeps the raw `T?` spelling.
-    let declared = bcDeclaredMethodReceiverIdentity(w.bc, value)
+    let declared = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, value)
     if not declared.endsWith("?") { return false }
     // A Copy payload is copied out; only an owned payload moves the field.
     // The payload keeps its own nullability (T = Bool? makes T? a nested
     // raw nullable, which is not Copy), as the ownership checker sees it.
     let payload = declared.substring(0, declared.length() - 1)
-    return ownershipTypeIsCopy(w.bc.registry, w.functionCanonical, payload) != 1
+    return ownershipTypeIsCopy(registry, w.functionCanonical, payload) != 1
 }
 
 // Record one return path for result inference.
-fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
+fun cwNoteReturn(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
     // `return null` is compatible with returned places (section 10.1 rule
     // 1, F6b): the result is a borrowed nullable.
@@ -1513,28 +1513,28 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     // owner that is already own (a destructor's receiver) has the field
     // moved out, so the result is an owned value, not a projection; any
     // other owner keeps the borrowed getter.
-    if cwConsumesNullableFieldOfSlot(w, value) {
+    if cwConsumesNullableFieldOfSlot(w, registry, program, value) {
         let whole = Array<Int>()
         whole.push(0)
-        let slot = cwExpressionSlot(w, value.operands[0], whole)
+        let slot = cwExpressionSlot(w, registry, program, value.operands[0], whole)
         if slot >= 0 and slot < w.slotDemands.length() and
             w.slotDemands[slot] >= 2 {
             w.returnsProjection = 0
             return
         }
     }
-    if cwNullableConstructorBorrows(w, value) {
-        let payloadPlace = cwNullablePayloadPlace(w, value.arguments[0])
+    if cwNullableConstructorBorrows(w, registry, program, value) {
+        let payloadPlace = cwNullablePayloadPlace(w, registry, program, value.arguments[0])
         let payloadReason = cwAt(w, "returns a nullable payload view")
         cwNoteReturnedPlace(w, payloadPlace, true, payloadReason)
         if w.returnsProjection > 0 { w.returnsProjection = 3 }
         return
     }
     if value.kind == "MethodCall" {
-        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, value)
-        if ownershipNativeNullableLookupIn(w.bc.registry, w.bc.moduleName,
+        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, value)
+        if ownershipNativeNullableLookupIn(registry, w.bc.moduleName,
             receiverIdentity, value.callee) {
-            let viewPlace = bcReceiverPlace(w.bc, value)
+            let viewPlace = bcReceiverPlace(w.bc, registry, program, value)
             let viewReason = cwAt(w, "returns a native nullable payload view")
             cwNoteReturnedPlace(w, viewPlace, true, viewReason)
             if w.returnsProjection > 0 { w.returnsProjection = 3 }
@@ -1542,11 +1542,11 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         }
     }
     var query = BorrowCallee.new("")
-    if value.kind == "MethodCall" { query = bcResolveCall(w.bc, value) }
+    if value.kind == "MethodCall" { query = bcResolveCall(w.bc, registry, program, value) }
     if value.kind == "MethodCall" and query.declaredResult == "" and
-        cwBorrowsPayloadReceiver(w, value, query) {
+        cwBorrowsPayloadReceiver(w, registry, program, value, query) {
         if w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
-        let place = bcReceiverPlace(w.bc, value)
+        let place = bcReceiverPlace(w.bc, registry, program, value)
         let queryReason = cwAt(w, "returns " + bcText(w.bc, value, 0))
         cwNoteReturnedPlace(w, place, true, queryReason)
         // Either branch may supply a payload: keep both roots in the
@@ -1561,7 +1561,7 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
                 not bcExpressionIsPlaceKind(value.arguments[fallbackIndex]) {
                 w.returnsProjection = 0
             } else {
-                let fallbackPlace = bcPlace(w.bc, value.arguments[fallbackIndex])
+                let fallbackPlace = bcPlace(w.bc, registry, program, value.arguments[fallbackIndex])
                 let fallbackReason = cwAt(w, "returns a fallback payload")
                 cwNoteReturnedPlace(w, fallbackPlace, true, fallbackReason)
             }
@@ -1579,18 +1579,18 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     if value.kind == "MethodCall" and query.known == 2 and not fallbackQuery and
         query.result == "borrow" and query.declaredResult == "" {
         if w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
-        let accessorPlace = bcReceiverPlace(w.bc, value)
+        let accessorPlace = bcReceiverPlace(w.bc, registry, program, value)
         let accessorReason = cwAt(w, "returns " + bcText(w.bc, value, 0))
         cwNoteReturnedPlace(w, accessorPlace, true, accessorReason)
         return
     }
     var returned = value
     while bcExpressionIsPlaceKind(returned) and
-        bcPlace(w.bc, returned) == "" and returned.operands.length() > 0 {
+        bcPlace(w.bc, registry, program, returned) == "" and returned.operands.length() > 0 {
         returned = returned.operands[0]
     }
     if returned.kind == "Call" or returned.kind == "MethodCall" {
-        let resolved = bcResolveCall(w.bc, returned)
+        let resolved = bcResolveCall(w.bc, registry, program, returned)
         if cwForwardedCallIsFresh(returned, resolved) {
             // A copy or a declared owned result is a new value, as a struct
             // literal is: it cannot make the result a borrow, so a whole
@@ -1604,7 +1604,7 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             // Bool for Bool?) may be a forwarded header view; the solve
             // decides from the callee's own result word.
             w.returnsForwarded = true
-            w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, returned, resolved))
+            w.returnRoots = bcListAdd(w.returnRoots, cwForwardedReturnInputs(w, registry, program, returned, resolved))
             if w.returnReason == "" { w.returnReason = cwAt(w, "returns " + bcText(w.bc, returned, 0)) }
             return
         }
@@ -1613,7 +1613,7 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         w.returnsProjection = 0
         return
     }
-    let returnedPlace = bcPlace(w.bc, value)
+    let returnedPlace = bcPlace(w.bc, registry, program, value)
     let returnedBinding = bcPlaceBinding(w.bc, returnedPlace)
     if returnedBinding >= 0 and
         bcFlagSet(w.bc.bFlags[returnedBinding], bcFlagOwnedNullableHeader()) and
@@ -1622,8 +1622,8 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
     // nullable-T normalization returns `this.value`) is returned as a view of
     // that header, exactly as an owned nullable local is.
     if returnedPlace != bcRootOf(returnedPlace) and w.returnsProjection > 0 {
-        let declared = bcDeclaredExpressionIdentity(w.bc, value, 0)
-        if declared.endsWith("?") and bcDeclaredNullableHasHeader(w.bc, declared, true) {
+        let declared = bcDeclaredExpressionIdentity(w.bc, registry, program, value, 0)
+        if declared.endsWith("?") and bcDeclaredNullableHasHeader(w.bc, registry, declared, true) {
             w.returnsProjection = 3
         }
     }
@@ -1635,7 +1635,7 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
         not bcFlagSet(w.bc.bFlags[returnedBinding], bcFlagParameter()) and
         (w.bc.bFlags[returnedBinding] / 8) % 2 == 0 and
         w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
-    let shownPlace = bcPlace(w.bc, value)
+    let shownPlace = bcPlace(w.bc, registry, program, value)
     let returnedReason = cwAt(w, "returns " + bcDisplay(shownPlace))
     cwNoteReturnedPlace(w, returnedPlace, false, returnedReason)
 }
@@ -1724,49 +1724,49 @@ fun functionResultDeclared(w: ConventionWalk) r: String {
     return w.bc.returnConvention
 }
 
-fun cwReturn(w: ConventionWalk, value: ParserExpressionNode, direct: Bool = true) r: Void {
+fun cwReturn(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, value: ParserExpressionNode, direct: Bool = true) r: Void {
     if value.kind == "None" { return }
     if w.closureResult != "" {
         // Closure returns are callback effects, never an R proof about the
         // enclosing function. Owned callback results still demand captures.
         if w.closureResult == "borrow" or w.closureResult == "ref" {
-            cwEval(w, value)
+            cwEval(w, registry, localTypes, program, value)
         } else {
             let closureReason = cwAt(w, "returned by a closure")
-            cwMoveValue(w, value, closureReason)
+            cwMoveValue(w, registry, localTypes, program, value, closureReason)
         }
         return
     }
     if value.kind == "IfExpression" and value.operands.length() > 2 {
-        cwEval(w, value.operands[0])
-        cwReturn(w, value.operands[1], false)
-        cwReturn(w, value.operands[2], false)
+        cwEval(w, registry, localTypes, program, value.operands[0])
+        cwReturn(w, registry, localTypes, program, value.operands[1], false)
+        cwReturn(w, registry, localTypes, program, value.operands[2], false)
         return
     }
     let declared = functionResultDeclared(w)
     if direct and declared != "borrow" and declared != "ref" and
-        bcCopiesScalarNullableReturn(w.bc, value) {
+        bcCopiesScalarNullableReturn(w.bc, registry, value) {
         // An owned result copies the scalar nullable, so the source is only
         // read. It still counts as a returned place: a parameter returned
         // beside projections (a getter's fallback) joins a borrowed result's
         // roots, and a local or a lone parameter keeps the result owned.
-        cwNoteReturn(w, value)
-        cwEval(w, value)
+        cwNoteReturn(w, registry, program, value)
+        cwEval(w, registry, localTypes, program, value)
         return
     }
-    cwNoteReturn(w, value)
+    cwNoteReturn(w, registry, program, value)
     if declared != "" {
         // A written borrowed result: returning a place moves nothing.
-        cwEval(w, value)
+        cwEval(w, registry, localTypes, program, value)
         return
     }
     w.inReturn = 1
     var returned = "returns it"
-    if bcExpressionIsPlaceKind(value) and bcPlace(w.bc, value).contains(".") {
-        returned = "returns " + bcDisplay(bcPlace(w.bc, value))
+    if bcExpressionIsPlaceKind(value) and bcPlace(w.bc, registry, program, value).contains(".") {
+        returned = "returns " + bcDisplay(bcPlace(w.bc, registry, program, value))
     }
     let returnReason = cwAt(w, returned)
-    cwMoveValue(w, value, returnReason)
+    cwMoveValue(w, registry, localTypes, program, value, returnReason)
     w.inReturn = 0
 }
 
@@ -1774,20 +1774,20 @@ fun cwReturn(w: ConventionWalk, value: ParserExpressionNode, direct: Bool = true
 // A call result's borrowedness may be solved only after every worker has
 // contributed its R rows. Preserve its source roots as conditional capture
 // dependencies, rather than guessing that every call returns a borrow.
-fun cwAsyncCaptureSources(w: ConventionWalk, holder: Int,
+fun cwAsyncCaptureSources(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, holder: Int,
     value: ParserExpressionNode, chain: String, depth: Int) r: Void {
     if depth > 64 or w.bc.liveness.width == 0 { return }
-    let valueType = bcTypeOf(w.bc, value)
-    if bcTypeCopy(w.bc, valueType) == 1 { return }
+    let valueType = bcTypeOf(w.bc, registry, program, value)
+    if bcTypeCopy(w.bc, registry, valueType) == 1 { return }
     let whole = Array<Int>()
     whole.push(0)
-    let slot = cwExpressionSlot(w, value, whole)
+    let slot = cwExpressionSlot(w, registry, program, value, whole)
     if slot >= 0 {
         bcPushLoan(w.bc, chain + "\t" + slot.toString(), false, holder, 8, 0,
             "async result source")
         return
     }
-    let place = bcPlace(w.bc, value)
+    let place = bcPlace(w.bc, registry, program, value)
     if place != "" {
         let source = bcPlaceBinding(w.bc, place)
         let end = w.bc.lPaths.length()
@@ -1811,18 +1811,18 @@ fun cwAsyncCaptureSources(w: ConventionWalk, holder: Int,
         return
     }
     if value.kind == "Call" or value.kind == "MethodCall" {
-        let callee = bcResolveCall(w.bc, value)
+        let callee = bcResolveCall(w.bc, registry, program, value)
         if callee.canonical == "" or callee.result == "own" { return }
         var joined = chain
         if callee.declaredResult != "borrow" and callee.declaredResult != "ref" {
             if joined != "" { joined = joined + "," }
             joined = joined + callee.canonical
         }
-        if bcCallHasReceiver(w.bc, value) {
+        if bcCallHasReceiver(w.bc, registry, program, value) {
             if cwReceiverIsOperand(value) {
-                cwAsyncCaptureSources(w, holder, value.operands[0], joined, depth + 1)
+                cwAsyncCaptureSources(w, registry, program, holder, value.operands[0], joined, depth + 1)
             } else {
-                cwAsyncCaptureSources(w, holder,
+                cwAsyncCaptureSources(w, registry, program, holder,
                     bcNameExpressionLocal(cwReceiverName(value)), joined, depth + 1)
             }
         }
@@ -1830,29 +1830,29 @@ fun cwAsyncCaptureSources(w: ConventionWalk, holder: Int,
         while i < value.arguments.length() {
             let word = callee.conventionAt(i)
             if word == "borrow" or word == "ref" {
-                cwAsyncCaptureSources(w, holder, value.arguments[i], joined, depth + 1)
+                cwAsyncCaptureSources(w, registry, program, holder, value.arguments[i], joined, depth + 1)
             }
             i = i + 1
         }
         return
     }
     if bcExpressionIsPlaceKind(value) and value.operands.length() > 0 {
-        cwAsyncCaptureSources(w, holder, value.operands[0], chain, depth + 1)
+        cwAsyncCaptureSources(w, registry, program, holder, value.operands[0], chain, depth + 1)
     }
 }
 
 // Declare a local binding with its derivation from the initialiser.
-fun cwBind(w: ConventionWalk, statement: StatementNode,
+fun cwBind(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, statement: StatementNode,
     initializer: ParserExpressionNode) r: Void {
 
     let name = statement.variableName
-    let typeName = bcBindingType(w.bc, statement, initializer)
+    let typeName = bcBindingType(w.bc, registry, localTypes, program, statement, initializer)
     if initializer.kind == "Closure" {
         let captureReason = cwAt(w, "captured by a closure " +
             "bound to " + name)
-        cwEscapingClosure(w, initializer, captureReason)
+        cwEscapingClosure(w, registry, initializer, captureReason)
         if name != "" and name != "_" {
-            bcDeclare(w.bc, name, 4, statement.kind == "Var", typeName, -1,
+            bcDeclare(w.bc, localTypes, name, 4, statement.kind == "Var", typeName, -1,
                 bcFlagInitialised(), "closure")
         }
         return
@@ -1864,10 +1864,10 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     if shape == 2 or shape == 3 {
         let wholeBox = Array<Int>()
         wholeBox.push(0)
-        slot = cwExpressionSlot(w, initializer, wholeBox)
+        slot = cwExpressionSlot(w, registry, program, initializer, wholeBox)
         whole = wholeBox[0]
-        cwEvalPlaceParts(w, initializer)
-        let initPlace = bcPlace(w.bc, initializer)
+        cwEvalPlaceParts(w, registry, localTypes, program, initializer)
+        let initPlace = bcPlace(w.bc, registry, program, initializer)
         if cwReceiverField(w, initPlace) != "*" {
             cwTouch(w, initPlace, statement.bindingKind == "ref")
         }
@@ -1877,10 +1877,10 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
             cwRaise(w, slot, 1, refReason)
         }
     } else {
-        cwEval(w, initializer)
+        cwEval(w, registry, localTypes, program, initializer)
         if initializer.kind == "MethodCall" and
             builtinMethodReturnsBorrow(initializer.callee) {
-            let callee = bcResolveCall(w.bc, initializer)
+            let callee = bcResolveCall(w.bc, registry, program, initializer)
             let nativeQuery = nativeMapMethodContract(callee.canonical)
             // A temporary fallback has no root to derive from: such a
             // binding stays untracked, as before.
@@ -1891,7 +1891,7 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
                 nativeQuery == "getUnchecked" or placeFallback) {
                 let wholeBox = Array<Int>()
                 wholeBox.push(0)
-                let receiverPlace = bcReceiverPlace(w.bc, initializer)
+                let receiverPlace = bcReceiverPlace(w.bc, registry, program, initializer)
                 slot = cwPlaceSlot(w, receiverPlace, wholeBox)
                 whole = 0
                 // The native fallback query's payload is the receiver's
@@ -1899,8 +1899,9 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
                 // from both, as the returned call itself does.
                 if placeFallback {
                     let fallbackBox = [0]
-                    fallbackSlot = cwPlaceSlot(w,
-                        bcPlace(w.bc, initializer.arguments[1]), fallbackBox)
+                    let fallbackPlace = bcPlace(w.bc, registry, program,
+                        initializer.arguments[1])
+                    fallbackSlot = cwPlaceSlot(w, fallbackPlace, fallbackBox)
                     // A fallback that is no input (a local) cannot be
                     // returned as a borrow: leave the binding untracked.
                     if fallbackSlot < 0 { slot = -1 }
@@ -1908,15 +1909,15 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
             }
         }
     }
-    var headerView = cwNullableConstructorBorrows(w, initializer)
+    var headerView = cwNullableConstructorBorrows(w, registry, program, initializer)
     var headerPlace: String = ""
-    if headerView { headerPlace = cwNullablePayloadPlace(w, initializer.arguments[0]) }
+    if headerView { headerPlace = cwNullablePayloadPlace(w, registry, program, initializer.arguments[0]) }
     if initializer.kind == "MethodCall" {
-        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, initializer)
-        if ownershipNativeNullableLookupIn(w.bc.registry, w.bc.moduleName,
+        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, initializer)
+        if ownershipNativeNullableLookupIn(registry, w.bc.moduleName,
             receiverIdentity, initializer.callee) {
             headerView = true
-            headerPlace = bcReceiverPlace(w.bc, initializer)
+            headerPlace = bcReceiverPlace(w.bc, registry, program, initializer)
         }
     }
     if headerPlace != "" {
@@ -1927,19 +1928,19 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     if name == "" or name == "_" { return }
     // Resolve initializer roots before a same-name declaration shadows them.
     let holder = w.bc.bNames.length()
-    cwAsyncCaptureSources(w, holder, initializer, "", 0)
+    cwAsyncCaptureSources(w, registry, program, holder, initializer, "", 0)
     var bindingFlags = bcFlagInitialised()
     if headerView { bindingFlags = bindingFlags + bcFlagOwnedNullableHeader() }
     let declaredAt = w.bc.liveness.declaredAt(w.bc.currentOrdinal)
-    let binding = bcDeclare(w.bc, name, 2, statement.kind == "Var", typeName,
+    let binding = bcDeclare(w.bc, localTypes, name, 2, statement.kind == "Var", typeName,
         declaredAt, bindingFlags, "local")
     let token = w.bc.bTokens[binding]
-    if bcTypeCopy(w.bc, typeName) != 1 { cwHoldGlobalInputs(w, binding, initializer) }
-    if (shape == 2 or shape == 3) and bcTypeCopy(w.bc, typeName) != 1 {
-        let initializerPlace = bcPlace(w.bc, initializer)
+    if bcTypeCopy(w.bc, registry, typeName) != 1 { cwHoldGlobalInputs(w, registry, program, binding, initializer) }
+    if (shape == 2 or shape == 3) and bcTypeCopy(w.bc, registry, typeName) != 1 {
+        let initializerPlace = bcPlace(w.bc, registry, program, initializer)
         cwNoteReceiverBinding(w, token, initializerPlace)
     }
-    if slot >= 0 and (headerView or bcTypeCopy(w.bc, typeName) != 1) {
+    if slot >= 0 and (headerView or bcTypeCopy(w.bc, registry, typeName) != 1) {
         if fallbackSlot >= 0 and fallbackSlot != slot {
             // A co-root entry before the primary one (cwDerivedEntry finds
             // the primary; cwNoteReturnedPlace adds every co-root).
@@ -1958,15 +1959,15 @@ fun cwBind(w: ConventionWalk, statement: StatementNode,
     }
 }
 
-fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
+fun cwForLoop(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, statement: StatementNode) r: Void {
     let iterable = statement.expression
     let wholeBox = Array<Int>()
     wholeBox.push(0)
     var slot = -1
     if bcExpressionIsPlaceKind(iterable) {
-        slot = cwExpressionSlot(w, iterable, wholeBox)
-        cwEvalPlaceParts(w, iterable)
-        let iterablePlace = bcPlace(w.bc, iterable)
+        slot = cwExpressionSlot(w, registry, program, iterable, wholeBox)
+        cwEvalPlaceParts(w, registry, localTypes, program, iterable)
+        let iterablePlace = bcPlace(w.bc, registry, program, iterable)
         cwTouch(w, iterablePlace, statement.bindingKind == "ref")
         if slot >= 0 and statement.bindingKind == "ref" {
             let refReason = cwAt(w, "for ref " + statement.variableName +
@@ -1974,23 +1975,23 @@ fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
             cwRaise(w, slot, 1, refReason)
         }
     } else {
-        cwEval(w, iterable)
+        cwEval(w, registry, localTypes, program, iterable)
     }
-    var elementType = bcElementType(bcTypeOf(w.bc, iterable))
+    var elementType = bcElementType(bcTypeOf(w.bc, registry, program, iterable))
     if iterable.kind == "Range" { elementType = "Int" }
-    let binding = bcDeclare(w.bc, statement.variableName, 2, false,
+    let binding = bcDeclare(w.bc, localTypes, statement.variableName, 2, false,
         elementType, -1, bcFlagLoopVariable() + bcFlagInitialised(),
         "loop variable")
     if slot >= 0 and iterable.kind != "Range" and
-        bcTypeCopy(w.bc, elementType) != 1 {
+        bcTypeCopy(w.bc, registry, elementType) != 1 {
         w.dTokens.push(w.bc.bTokens[binding])
         w.dSlots.push(slot)
         w.dWhole.push(0)
     }
     if bcExpressionIsPlaceKind(iterable) and iterable.kind != "Range" and
-        bcTypeCopy(w.bc, elementType) != 1 {
+        bcTypeCopy(w.bc, registry, elementType) != 1 {
         let loopToken = w.bc.bTokens[binding]
-        let iterablePlace = bcPlace(w.bc, iterable)
+        let iterablePlace = bcPlace(w.bc, registry, program, iterable)
         cwNoteReceiverBinding(w, loopToken, iterablePlace)
     }
 }
@@ -1999,13 +2000,13 @@ fun cwForLoop(w: ConventionWalk, statement: StatementNode) r: Void {
 // statement of its block puts back (ownershipTakeRestoredPlace), or "".
 var g_cwTakeRestorePlace: String = ""
 
-fun cwBlock(w: ConventionWalk, block: BlockNode) r: Void {
+fun cwBlock(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode) r: Void {
     cwBeginScope(w)
     var i = 0
     while i < block.statements.length() {
         let savedTakeRestore = g_cwTakeRestorePlace
         g_cwTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
-        cwStatement(w, block.statements[i])
+        cwStatement(w, registry, localTypes, program, block.statements[i])
         g_cwTakeRestorePlace = savedTakeRestore
         i = i + 1
     }
@@ -2054,7 +2055,7 @@ fun cwSuspendCaptures(w: ConventionWalk) r: Void {
     }
 }
 
-fun cwStatement(w: ConventionWalk, statement: StatementNode) r: Void {
+fun cwStatement(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, statement: StatementNode) r: Void {
     let kind = statement.kind
     w.line = statement.line
     w.bc.currentLine = statement.line
@@ -2066,38 +2067,38 @@ fun cwStatement(w: ConventionWalk, statement: StatementNode) r: Void {
     }
     if kind == "Let" or kind == "Var" or kind == "UiState" or
         kind == "UiComputed" {
-        cwBind(w, statement, statement.initializer)
+        cwBind(w, registry, localTypes, program, statement, statement.initializer)
         cwBeginScope(w)
     } else if kind == "Return" {
-        cwReturn(w, statement.returnValue)
+        cwReturn(w, registry, localTypes, program, statement.returnValue)
         cwBeginScope(w)
     } else if kind == "While" {
-        cwEval(w, statement.loopCondition)
-        cwEval(w, statement.condition)
+        cwEval(w, registry, localTypes, program, statement.loopCondition)
+        cwEval(w, registry, localTypes, program, statement.condition)
         cwBeginScope(w)
     } else if kind == "ForIn" or kind == "ParallelFor" {
         cwBeginScope(w)
-        cwForLoop(w, statement)
+        cwForLoop(w, registry, localTypes, program, statement)
     } else if kind == "IfLet" {
         cwBeginScope(w)
-        cwBind(w, statement, statement.condition)
+        cwBind(w, registry, localTypes, program, statement, statement.condition)
     } else if kind == "TryCatch" {
         cwBeginScope(w)
         if statement.variableName != "" {
-            bcDeclare(w.bc, statement.variableName, 4, false, "", -1,
+            bcDeclare(w.bc, localTypes, statement.variableName, 4, false, "", -1,
                 bcFlagInitialised(), "catch")
         }
     } else {
-        cwEval(w, statement.initializer)
-        cwEval(w, statement.returnValue)
-        cwEval(w, statement.expression)
-        cwEval(w, statement.condition)
-        cwEval(w, statement.loopCondition)
+        cwEval(w, registry, localTypes, program, statement.initializer)
+        cwEval(w, registry, localTypes, program, statement.returnValue)
+        cwEval(w, registry, localTypes, program, statement.expression)
+        cwEval(w, registry, localTypes, program, statement.condition)
+        cwEval(w, registry, localTypes, program, statement.loopCondition)
         cwBeginScope(w)
     }
-    cwBlock(w, statement.thenBranch)
-    cwBlock(w, statement.elseBranch)
-    cwBlock(w, statement.loopBody)
+    cwBlock(w, registry, localTypes, program, statement.thenBranch)
+    cwBlock(w, registry, localTypes, program, statement.elseBranch)
+    cwBlock(w, registry, localTypes, program, statement.loopBody)
     cwEndScope(w)
 }
 
@@ -2125,10 +2126,9 @@ fun cwHasDecorator(decorators: Array<AnnotationNode>, name: String) r: Bool {
 
 // Canonical name of the declaration an implementation or override takes its
 // conventions from (design 1.5), or "".
-fun cwInheritedFrom(w: ConventionWalk, function: FunctionNode,
+fun cwInheritedFrom(w: ConventionWalk, registry: SemanticDeclarationRegistry, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: String {
 
-    let registry = w.bc.registry
     let traitName = cwDecoratorArgument(function.decorators, "impl_trait")
     if traitName != "" {
         var traitCanonical = registry.resolveTypeBase(w.bc.moduleName,
@@ -2172,35 +2172,35 @@ fun cwTerminalLocals(block: BlockNode, names: ConventionSolve) r: Bool {
     return returns
 }
 
-fun cwTerminalCall(w: ConventionWalk, expression: ParserExpressionNode,
+fun cwTerminalCall(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode,
     shadows: ConventionSolve) r: String {
     if expression.kind != "Call" { return "0" }
     if shadows.find(expression.callee) >= 0 { return "0" }
     if bcLookup(w.bc, expression.callee) >= 0 { return "0" }
-    let callee = bcResolveCall(w.bc, expression)
+    let callee = bcResolveCall(w.bc, registry, program, expression)
     if callee.canonical != "" {
-        if nativeFunctionNeverReturns(w.bc.registry, callee.canonical) { return "1" }
+        if nativeFunctionNeverReturns(registry, callee.canonical) { return "1" }
         return callee.canonical
     }
     if callee.known == 0 and unresolvedBuiltinNeverReturns(
-        w.bc.registry, w.bc.moduleName, expression.callee) {
+        registry, w.bc.moduleName, expression.callee) {
         return "1"
     }
     return "0"
 }
 
-fun cwTerminalBlock(w: ConventionWalk, block: BlockNode,
+fun cwTerminalBlock(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, block: BlockNode,
     shadows: ConventionSolve, tokens: Array<String>) r: Void {
     tokens.push("0")
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
         if statement.kind == "If" or statement.kind == "IfLet" {
-            cwTerminalBlock(w, statement.thenBranch, shadows, tokens)
-            cwTerminalBlock(w, statement.elseBranch, shadows, tokens)
+            cwTerminalBlock(w, registry, program, statement.thenBranch, shadows, tokens)
+            cwTerminalBlock(w, registry, program, statement.elseBranch, shadows, tokens)
             tokens.push("&")
         } else if statement.kind == "Expression" or statement.kind == "Expr" {
-            tokens.push(cwTerminalCall(w, statement.expression, shadows))
+            tokens.push(cwTerminalCall(w, registry, program, statement.expression, shadows))
         } else {
             // Only directly and unconditionally evaluated calls contribute.
             tokens.push("0")
@@ -2210,11 +2210,11 @@ fun cwTerminalBlock(w: ConventionWalk, block: BlockNode,
     }
 }
 
-fun cwTerminalSummary(w: ConventionWalk, function: FunctionNode) r: Void {
+fun cwTerminalSummary(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, function: FunctionNode) r: Void {
     let shadows = ConventionSolve.new()
     if cwTerminalLocals(function.body, shadows) { return }
     let tokens = Array<String>()
-    cwTerminalBlock(w, function.body, shadows, tokens)
+    cwTerminalBlock(w, registry, program, function.body, shadows, tokens)
     let record = StringBuilder.new()
     record.append("N\t" + w.functionCanonical)
     var i = 0
@@ -2239,15 +2239,15 @@ fun cwFunctionValueType(typeName: String) r: Bool {
 // A Copy data struct with its own `drop` (an inline destructor) still needs
 // an ownership slot: an explicit `free()` of the parameter must own the copy
 // it destroys, or the caller's copy would be dropped twice.
-fun cwTypeHasUserDestructor(w: ConventionWalk, typeName: String) r: Bool {
+fun cwTypeHasUserDestructor(w: ConventionWalk, registry: SemanticDeclarationRegistry, typeName: String) r: Bool {
     let core = bcTypeCore(typeName)
     if core == "" or core.endsWith("?") { return false }
-    let canonical = bcTypeDeclarationCanonical(w.bc, bcTypeBase(core))
+    let canonical = bcTypeDeclarationCanonical(w.bc, registry, bcTypeBase(core))
     if canonical == "" { return false }
-    return w.bc.registry.isLifecycleDestructor(canonical + ".drop")
+    return registry.isLifecycleDestructor(canonical + ".drop")
 }
 
-fun cwFunction(w: ConventionWalk, function: FunctionNode,
+fun cwFunction(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: Void {
 
     if function.isExtern { return }
@@ -2264,7 +2264,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         let separator = functionName.indexOf("_", 0)
         if separator > 0 {
             let receiverName = functionName.substring(0, separator)
-            if w.bc.registry.resolveTypeBase(w.bc.moduleName, receiverName) != "" {
+            if registry.resolveTypeBase(w.bc.moduleName, receiverName) != "" {
                 className = receiverName
             }
         }
@@ -2282,7 +2282,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         // A runtime-native short name (Vec, Option, Result) may also have
         // a real source declaration. Its generic parameters belong to that
         // canonical declaration, not the builtin compatibility spelling.
-        w.bc.ownerCanonical = bcTypeDeclarationCanonical(w.bc, className)
+        w.bc.ownerCanonical = bcTypeDeclarationCanonical(w.bc, registry, className)
         if w.bc.ownerCanonical == "" {
             w.bc.ownerCanonical = semanticCanonicalDeclaration(w.bc.moduleName,
                 className)
@@ -2299,7 +2299,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     // The coroutine promise owns the returned payload. A source result
     // projection must not publish a borrowed future or suppress its move.
     if function.isAsync { w.bc.returnConvention = "" }
-    w.bc.returnType = bcDeclaredValueType(w.bc, function.returnType.typeName,
+    w.bc.returnType = bcDeclaredValueType(w.bc, registry, function.returnType.typeName,
         function.returnType.isNullable)
     w.functionCanonical = w.bc.functionCanonical
     while w.bc.scopeStarts.length() > 0 { bcEndScope(w.bc) }
@@ -2350,7 +2350,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.bc.hasReceiver or (function.params.length() > 0 and
                 function.params[0].name == "this"))
     }
-    let inherited = cwInheritedFrom(w, function, classNode, hasClass)
+    let inherited = cwInheritedFrom(w, registry, function, classNode, hasClass)
     cwBeginScope(w)
     var typedReceiver = false
     if function.params.length() > 0 and function.params[0].name == "this" {
@@ -2359,7 +2359,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if w.bc.hasReceiver or typedReceiver {
         var receiverType = className
         if typedReceiver {
-            receiverType = bcDeclaredValueType(w.bc, function.params[0].paramType.typeName,
+            receiverType = bcDeclaredValueType(w.bc, registry, function.params[0].paramType.typeName,
                 function.params[0].paramType.isNullable)
         } else {
             var arguments = ""
@@ -2384,29 +2384,29 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             w.bc.currentColumn = function.params[0].column
         }
         let receiverId = livenessParameterId(w.bc.liveness, "this")
-        let receiver = bcDeclare(w.bc, "this", 2, false, receiverType,
+        let receiver = bcDeclare(w.bc, localTypes, "this", 2, false, receiverType,
             receiverId, receiverFlags, "the receiver")
         w.receiverToken = w.bc.bTokens[receiver]
         if typedReceiver { w.bc.hasReceiver = true }
         var receiverHeader = false
         if typedReceiver {
-            receiverHeader = bcDeclaredNullableHasHeader(w.bc,
+            receiverHeader = bcDeclaredNullableHasHeader(w.bc, registry,
                 w.bc.bDeclaredTypes[receiver], function.params[0].paramType.isNullable)
         }
         if functionReceiverConvention(function) == "" and
-            (receiverHeader or bcTypeCopy(w.bc, receiverType) != 1 or ownershipValueNeedsCount(
-                w.bc.registry, w.functionCanonical, receiverType, 0)) {
+            (receiverHeader or bcTypeCopy(w.bc, registry, receiverType) != 1 or ownershipValueNeedsCount(
+                registry, w.functionCanonical, receiverType, 0)) {
             w.slotIndices.push(-1)
             var receiverDemand = 0
             var receiverReason: String = ""
-            if w.bc.registry.isLifecycleDestructor(w.functionCanonical) {
+            if registry.isLifecycleDestructor(w.functionCanonical) {
                 receiverDemand = 2
                 receiverReason = "a canonical destructor consumes its receiver"
             }
             w.slotDemands.push(receiverDemand)
             w.slotReasons.push(receiverReason)
             if receiverHeader { w.slotValues.push(0) }
-            else { w.slotValues.push(cwSlotValueKind(w, receiverType)) }
+            else { w.slotValues.push(cwSlotValueKind(w, registry, receiverType)) }
             w.dTokens.push(w.bc.bTokens[receiver])
             w.dSlots.push(w.slotIndices.length() - 1)
             w.dWhole.push(1)
@@ -2417,7 +2417,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     // `Some<(Int) -> Int>(cb)` stores the value it owns like any other T.
     var concreteInstance = cwHasDecorator(function.decorators, "seen_concrete_callback")
     if not concreteInstance and hasClass {
-        concreteInstance = w.bc.registry.concreteTypeSourceIdentity(
+        concreteInstance = registry.concreteTypeSourceIdentity(
             semanticCanonicalDeclaration(w.bc.moduleName, className)) != ""
     }
     g_cwRefParameterTokens = ""
@@ -2425,12 +2425,12 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     while i < function.params.length() {
         let parameter = function.params[i]
         if parameter.name != "this" {
-            let typeName = bcDeclaredValueType(w.bc, parameter.paramType.typeName,
+            let typeName = bcDeclaredValueType(w.bc, registry, parameter.paramType.typeName,
                 parameter.paramType.isNullable)
             w.bc.currentLine = parameter.line
             w.bc.currentColumn = parameter.column
             let parameterId = livenessParameterId(w.bc.liveness, parameter.name)
-            let binding = bcDeclare(w.bc, parameter.name, 2,
+            let binding = bcDeclare(w.bc, localTypes, parameter.name, 2,
                 parameter.isMutable, typeName, parameterId,
                 bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
@@ -2440,18 +2440,18 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             }
             // Trivial Copy parameters need no ownership slot. Resource-bearing
             // Values retain a slot so explicit free can demand an owned count.
-            let parameterHeader = bcDeclaredNullableHasHeader(w.bc,
+            let parameterHeader = bcDeclaredNullableHasHeader(w.bc, registry,
                 w.bc.bDeclaredTypes[binding], parameter.paramType.isNullable)
             if parameterConvention(parameter) == "" and
-                (parameterHeader or bcTypeCopy(w.bc, typeName) != 1 or ownershipValueNeedsCount(
-                    w.bc.registry, w.functionCanonical, typeName, 0) or
-                    cwTypeHasUserDestructor(w, typeName) or
+                (parameterHeader or bcTypeCopy(w.bc, registry, typeName) != 1 or ownershipValueNeedsCount(
+                    registry, w.functionCanonical, typeName, 0) or
+                    cwTypeHasUserDestructor(w, registry, typeName) or
                     (concreteInstance and cwFunctionValueType(typeName))) {
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)
                 w.slotReasons.push("")
                 if parameterHeader { w.slotValues.push(0) }
-                else { w.slotValues.push(cwSlotValueKind(w, typeName)) }
+                else { w.slotValues.push(cwSlotValueKind(w, registry, typeName)) }
                 w.dTokens.push(w.bc.bTokens[binding])
                 w.dSlots.push(w.slotIndices.length() - 1)
                 w.dWhole.push(1)
@@ -2486,8 +2486,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     } else if hasBody {
         // Virtual dispatch may select a returning override; do not infer a
         // terminal contract from one class implementation.
-        if not hasClass { cwTerminalSummary(w, function) }
-        cwBlock(w, function.body)
+        if not hasClass { cwTerminalSummary(w, registry, program, function) }
+        cwBlock(w, registry, localTypes, program, function.body)
     }
     cwEndScope(w)
     if w.receiverToken != "" {
@@ -2512,9 +2512,9 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     let declaredReturnType = w.bc.returnType
     let resultBorrowCandidate = not function.isAsync and w.bc.returnConvention == "" and
         w.resultCandidate and w.returnCount > 0 and w.returnsProjection > 0 and
-        w.returnRoots != "" and (bcTypeCopy(w.bc, declaredReturnType) == 0 or
+        w.returnRoots != "" and (bcTypeCopy(w.bc, registry, declaredReturnType) == 0 or
             ((w.returnsProjection == 3 or w.returnsForwarded) and
-                cwNullableResultHeaderWord(w, function) != ""))
+                cwNullableResultHeaderWord(w, registry, function) != ""))
     if not resultBorrowCandidate and w.bc.returnConvention == "" {
         var f = 0
         while f < w.fieldReturnSlots.length() {
@@ -2527,7 +2527,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     // The template method of a method of a concrete generic class.
     var concreteTemplateMethod = ""
     if hasClass and not cwHasDecorator(function.decorators, "seen_concrete_callback") {
-        let source = w.bc.registry.concreteTypeSourceIdentity(
+        let source = registry.concreteTypeSourceIdentity(
             semanticCanonicalDeclaration(w.bc.moduleName, className))
         let open = source.indexOf("<", 0)
         if open > 0 {
@@ -2538,7 +2538,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             // instance lives in the template's module.
             var templateClass = source.substring(0, open)
             if not templateClass.contains("::") {
-                let resolved = w.bc.registry.resolveTypeBase(w.bc.moduleName, templateClass)
+                let resolved = registry.resolveTypeBase(w.bc.moduleName, templateClass)
                 if resolved != "" and resolved.contains("::") {
                     templateClass = resolved
                 } else {
@@ -2600,18 +2600,18 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     if not function.isAsync and w.bc.returnConvention != "own" and w.bc.returnConvention != "move" and
         w.resultCandidate and w.returnCount > 0 and
         w.returnsProjection > 0 and w.returnRoots != "" and
-        (bcTypeCopy(w.bc, resultType) == 0 or
+        (bcTypeCopy(w.bc, registry, resultType) == 0 or
             ((w.returnsProjection == 3 or w.returnsForwarded) and
-                cwNullableResultHeaderWord(w, function) != "")) {
+                cwNullableResultHeaderWord(w, registry, function) != "")) {
         w.out.push("R\t" + w.functionCanonical + "\t" + w.returnRoots +
             "\t" + w.returnReason + "\t" + functionReceiverConvention(function) +
             "\t" + w.returnsProjection.toString() + "\t" +
             functionReturnConvention(function) + "\t" +
-            cwNullableResultHeaderWord(w, function))
+            cwNullableResultHeaderWord(w, registry, function))
     }
 }
 
-fun cwNullableResultHeaderWord(w: ConventionWalk, function: FunctionNode) r: String {
+fun cwNullableResultHeaderWord(w: ConventionWalk, registry: SemanticDeclarationRegistry, function: FunctionNode) r: String {
     if functionReturnConvention(function) != "" { return "" }
     // The parser keeps `T?` as the spelling T plus isNullable.
     var spelling = function.returnType.typeName
@@ -2619,31 +2619,31 @@ fun cwNullableResultHeaderWord(w: ConventionWalk, function: FunctionNode) r: Str
         not spelling.endsWith("?") {
         spelling = spelling + "?"
     }
-    if bcDeclaredNullableHasHeader(w.bc, spelling,
+    if bcDeclaredNullableHasHeader(w.bc, registry, spelling,
         function.returnType.isNullable) { return "nullable-header" }
     return ""
 }
 
 // Record one linkable class from a type spelling's base name.
-fun cwNoteLinkableSpelling(w: ConventionWalk, spelling: String) r: Void {
+fun cwNoteLinkableSpelling(w: ConventionWalk, registry: SemanticDeclarationRegistry, spelling: String) r: Void {
     let base = bcTypeBase(spelling)
     if base == "" { return }
     // Types computed by the checker are already canonical; source spellings
     // are resolved from this module.
     var canonical = base
-    if w.bc.registry.findCanonical(base) < 0 {
-        canonical = w.bc.registry.resolveTypeBase(w.bc.moduleName, base)
+    if registry.findCanonical(base) < 0 {
+        canonical = registry.resolveTypeBase(w.bc.moduleName, base)
     }
     if canonical == "" { return }
     // Only a class with heap identity can be linked to; anything else used
     // as a target is rejected by E_LINK_TARGET, never made linkable.
-    if semanticLinkTargetObstacleIn(w.bc.registry, canonical) != "" { return }
+    if semanticLinkTargetObstacleIn(registry, canonical) != "" { return }
     w.out.push("L\t" + canonical)
 }
 
 // Type arguments given to generic parameters bounded `Linkable`
 // (`Pool<Item>`): those classes are link targets too (E7).
-fun cwNoteLinkableArguments(w: ConventionWalk, spelling: String) r: Void {
+fun cwNoteLinkableArguments(w: ConventionWalk, registry: SemanticDeclarationRegistry, spelling: String) r: Void {
     var i = 0
     while i < spelling.length() {
         if spelling.byteAt(i) == 60 {
@@ -2653,7 +2653,7 @@ fun cwNoteLinkableArguments(w: ConventionWalk, spelling: String) r: Void {
                 nameStart = nameStart - 1
             }
             let name = spelling.substring(nameStart, i)
-            let owner = w.bc.registry.resolveTypeBase(w.bc.moduleName, name)
+            let owner = registry.resolveTypeBase(w.bc.moduleName, name)
             if name != "" and name != "Link" and owner != "" {
                 // Walk the top-level arguments of this instantiation.
                 var depth = 0
@@ -2669,9 +2669,9 @@ fun cwNoteLinkableArguments(w: ConventionWalk, spelling: String) r: Void {
                     if c == 41 { depth = depth - 1 }
                     if c == 62 or (c == 44 and depth == 0) {
                         if depth == 0 {
-                            if w.bc.registry.genericParameterHasLifecycleBoundAtForOwner(
+                            if registry.genericParameterHasLifecycleBoundAtForOwner(
                                 owner, argIndex, "Linkable") {
-                                cwNoteLinkableSpelling(w,
+                                cwNoteLinkableSpelling(w, registry,
                                     spelling.substring(argStart, j))
                             }
                             argIndex = argIndex + 1
@@ -2693,9 +2693,9 @@ fun cwIdentifierByte(c: Int) r: Bool {
 }
 
 // Every class used as a link target in a type spelling (E7).
-fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
+fun cwNoteLinkTargets(w: ConventionWalk, registry: SemanticDeclarationRegistry, spelling: String) r: Void {
     if spelling.contains("<") {
-        cwNoteLinkableArguments(w, spelling)
+        cwNoteLinkableArguments(w, registry, spelling)
     }
     var start = spelling.indexOf("Link<", 0)
     while start >= 0 {
@@ -2711,33 +2711,33 @@ fun cwNoteLinkTargets(w: ConventionWalk, spelling: String) r: Void {
             }
             end = end + 1
         }
-        cwNoteLinkableSpelling(w, spelling.substring(start + 5, end))
+        cwNoteLinkableSpelling(w, registry, spelling.substring(start + 5, end))
         start = spelling.indexOf("Link<", start + 5)
     }
 }
 
-fun cwNoteLinkTargetsInBlock(w: ConventionWalk, block: BlockNode) r: Void {
+fun cwNoteLinkTargetsInBlock(w: ConventionWalk, registry: SemanticDeclarationRegistry, block: BlockNode) r: Void {
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
-        cwNoteLinkTargets(w, statement.variableType.typeName)
-        cwNoteLinkTargetsInBlock(w, statement.thenBranch)
-        cwNoteLinkTargetsInBlock(w, statement.elseBranch)
-        cwNoteLinkTargetsInBlock(w, statement.loopBody)
+        cwNoteLinkTargets(w, registry, statement.variableType.typeName)
+        cwNoteLinkTargetsInBlock(w, registry, statement.thenBranch)
+        cwNoteLinkTargetsInBlock(w, registry, statement.elseBranch)
+        cwNoteLinkTargetsInBlock(w, registry, statement.loopBody)
         i = i + 1
     }
 }
 
-fun cwNoteFunctionLinkTargets(w: ConventionWalk, function: FunctionNode)
+fun cwNoteFunctionLinkTargets(w: ConventionWalk, registry: SemanticDeclarationRegistry, function: FunctionNode)
     r: Void {
 
     var p = 0
     while p < function.params.length() {
-        cwNoteLinkTargets(w, function.params[p].paramType.typeName)
+        cwNoteLinkTargets(w, registry, function.params[p].paramType.typeName)
         p = p + 1
     }
-    cwNoteLinkTargets(w, function.returnType.typeName)
-    cwNoteLinkTargetsInBlock(w, function.body)
+    cwNoteLinkTargets(w, registry, function.returnType.typeName)
+    cwNoteLinkTargetsInBlock(w, registry, function.body)
 }
 
 // Summary of one module's functions (I1). Pure: it reads the AST, the
@@ -2746,16 +2746,16 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
     registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable)
     r: String {
 
-    let bc = BorrowCheck.new(registry, localTypes, moduleName, "")
+    let bc = BorrowCheck.new(moduleName, "")
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
             bc.functionNames.push(item.function.name)
-            bc.functionNodes.push(item.function)
+            bc.functionItems.push(i)
         } else if item.itemType == "Class" {
             bc.classNames.push(item.classNode.name)
-            bc.classNodes.push(item.classNode)
+            bc.classItems.push(i)
         }
         i = i + 1
     }
@@ -2765,27 +2765,27 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
-            cwFunction(w, item.function, noClass, false)
-            cwNoteFunctionLinkTargets(w, item.function)
+            cwFunction(w, registry, localTypes, program, item.function, noClass, false)
+            cwNoteFunctionLinkTargets(w, registry, item.function)
         } else if item.itemType == "Class" {
             var f = 0
             while f < item.classNode.fields.length() {
-                cwNoteLinkTargets(w,
+                cwNoteLinkTargets(w, registry,
                     item.classNode.fields[f].paramType.typeName)
                 f = f + 1
             }
             var m = 0
             while m < item.classNode.methods.length() {
-                cwFunction(w, item.classNode.methods[m], item.classNode,
+                cwFunction(w, registry, localTypes, program, item.classNode.methods[m], item.classNode,
                     true)
-                cwNoteFunctionLinkTargets(w, item.classNode.methods[m])
+                cwNoteFunctionLinkTargets(w, registry, item.classNode.methods[m])
                 m = m + 1
             }
         }
         i = i + 1
     }
-    // `bc` and `localTypes` now live in the walk.
-    bcGlobalEffectRecords(w.bc, program, w.out)
+    // `bc` now lives in the walk.
+    bcGlobalEffectRecords(w.bc, registry, localTypes, program, w.out)
     let text = StringBuilder.new()
     var r = 0
     while r < w.out.length() {
@@ -2794,8 +2794,8 @@ fun conventionSummaryOfModule(program: ProgramNode, moduleName: String,
         r = r + 1
     }
     r = 0
-    while r < w.bc.localTypes.constraintSummary.length() {
-        text.append(w.bc.localTypes.constraintSummary[r])
+    while r < localTypes.constraintSummary.length() {
+        text.append(localTypes.constraintSummary[r])
         text.append("\n")
         r = r + 1
     }
