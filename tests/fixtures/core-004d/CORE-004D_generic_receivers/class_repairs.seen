@@ -35,6 +35,12 @@ class PredicateHolder<T> {
     fun valueIsInt() r: Bool { return this.value is Int }
 }
 
+fun importedCell() r: Cell<Cell<String>> {
+    return Cell<Cell<String>>{tag: 41,
+        value: Cell<String>{tag: 53, value: "caller-owned", sentinel: 59},
+        sentinel: 43}
+}
+
 fun main() r: Int {
     let textBox = PredicateHolder<String>{value: "predicate"}
     if not textBox.valueMatches(41) or textBox.valueMatches(43) or
@@ -64,37 +70,33 @@ fun main() r: Int {
     // Its associated alias is metadata, never an inline self-owned field.
     let dependency = DependencyOuter<CallerRecord>{tag: 23,
         value: CallerRecord{value: 29}, sentinel: 31}
+    // copy() and nested() consume their receivers; check each before.
     let dependencyCopy = dependency.copy()
-    let dependencyBox = dependencyCopy.nested()
     if dependencyCopy.tag != 23 or dependencyCopy.sentinel != 31 or
         dependencyCopy.value.value != 29 { return 4 }
+    let dependencyBox = dependencyCopy.nested()
     if dependencyBox.tag != 23 or dependencyBox.sentinel != 31 or
         dependencyBox.get().value != 29 { return 5 }
 
     // Nested caller-owned generic arguments keep their lexical identity too.
     let imported = DependencyOuter<Cell<Cell<String>>>{tag: 37,
-        value: Cell<Cell<String>>{tag: 41,
-            value: Cell<String>{tag: 53, value: "caller-owned", sentinel: 59},
-            sentinel: 43}, sentinel: 47}
+        value: importedCell(), sentinel: 47}
     let importedCopy = imported.copy()
-    let importedBox = importedCopy.nested()
     if importedCopy.tag != 37 or importedCopy.sentinel != 47 { return 6 }
+    let importedBox = importedCopy.nested()
     if importedBox.value.tag != 41 or importedBox.value.sentinel != 43 or
         not importedBox.get().value.value.endsWith("owned") { return 7 }
     // Both occurrences must start from the original nested type tree.
-    let pair = imported.pair()
+    let original = DependencyOuter<Cell<Cell<String>>>{tag: 37,
+        value: importedCell(), sentinel: 47}
+    let pair = original.pair(importedCell())
     if pair.sentinel != 47 or pair.left.value.tag != 53 or
         pair.right.value.sentinel != 59 or
         not pair.left.value.value.startsWith("caller-") or
         not pair.right.value.value.endsWith("owned") { return 8 }
     pair.free()
     importedBox.free()
-    importedCopy.free()
-    imported.free()
     dependencyBox.free()
-    dependencyCopy.free()
-    dependency.free()
     copied.free()
-    source.free()
     return 0
 }
