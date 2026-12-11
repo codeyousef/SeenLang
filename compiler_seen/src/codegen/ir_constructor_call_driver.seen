@@ -614,6 +614,12 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
             abort("error[E_MISSING_FIELD]: Data construction requires an explicit field value or declared default")
         }
         var valueType = inferLoweredExpressionType(ctx, valueExpr)
+        // A default that names an earlier field of a generic Data struct
+        // (`second: T = first` as String) is typed by the erased parameter;
+        // the field's actual String type takes its own count.
+        if fieldType == "String" and valueType != "String" and not valueType.endsWith("?") {
+            valueType = "String"
+        }
         let savedArrayType = getPendingArrayLiteralTypeWithGlobalStateImpl()
         if valueExpr.kind == "ArrayLiteral" and
             (fieldType.startsWith("Array<") or fieldType.startsWith("List<")) {
@@ -704,7 +710,8 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
         if pendingKinds[index] == 1 {
             if pendingRegs[index] != "0" and pendingRegs[index] != "zeroinitializer" and
                 not dropStringClaimTemp(output, pendingRegs[index]) {
-                abort("error[E_VALUE_REFERENCE_TRACKING]: missing Data constructor String field")
+                abort("error[E_VALUE_REFERENCE_TRACKING]: missing Data constructor String field " +
+                    index.toString() + " of " + typeName + " (" + pendingRegs[index] + ")")
             }
         }
         if pendingKinds[index] == 2 {
