@@ -3550,7 +3550,13 @@ fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
 // (`Result<Int, Int>`): it cannot keep an argument's box alive.
 fun dropScalarWrapperResultState(resultType: String) r: Bool {
     if dropResultCannotBorrowState(resultType) { return true }
-    let reference = parseTypeRef(resultType, 0, 0, "")
+    var spelling = resultType
+    // A hosted generic instance is recorded under its physical row name.
+    if spelling.startsWith("__seen_module_") {
+        let canonical = modulePhysicalClassCanonicalImpl(spelling)
+        if canonical != "" { spelling = canonical }
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
     defer { reference.free() }
     if not reference.valid or reference.kind != "named" or reference.nullable { return false }
     let base = reference.base
