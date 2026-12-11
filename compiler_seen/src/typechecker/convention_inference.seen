@@ -94,7 +94,7 @@ import typechecker.ownership_rules.{ownershipIsNullableConstructor, ownershipNat
 import typechecker.borrow_checker.{bcPushLoan}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionResultOnlyGlobals}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
-import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope}
+import typechecker.borrow_checker.{bcDeclare, bcBeginScope, bcEndScope, bcRemoveLoans}
 import typechecker.borrow_checker.{bcLookup, bcPlace, bcPlaceBinding}
 import typechecker.borrow_checker.{bcRootOf, bcResolveCall, bcText}
 import typechecker.borrow_checker.{bcCallHasReceiver, bcReceiverPlace}
@@ -258,6 +258,9 @@ fun cwTypeIsValue(w: ConventionWalk, typeName: String) r: Int {
 // 0 ordinary owner, 1 implicitly copied Value, 2 resource-bearing Copy.
 // Kind 2 also prevents inferred ref from changing by-value source semantics.
 fun cwSlotValueKind(w: ConventionWalk, typeName: String) r: Int {
+    // A data struct with its own drop is not a Value (E6): each copy is
+    // destroyed once, so freeing or storing a parameter needs ownership.
+    if cwTypeHasUserDestructor(w, typeName) { return 0 }
     if bcTypeCopy(w.bc, typeName) == 1 and ownershipValueNeedsCount(
         w.bc.registry, w.functionCanonical, typeName, 0) { return 2 }
     return cwTypeIsValue(w, typeName)
@@ -1180,6 +1183,10 @@ fun cwAssignment(w: ConventionWalk, expression: ParserExpressionNode)
     }
 }
 
+// Binding tokens of the current function's explicit `ref` parameters
+// ("|token|..."). Assigning one writes the caller's slot: a store.
+var g_cwRefParameterTokens: String = ""
+
 // The value of an assignment to `name` (bcLookup binding, -1 for none).
 fun cwAssignedValue(w: ConventionWalk, name: String, binding: Int,
     value: ParserExpressionNode) r: Void {
@@ -1205,6 +1212,13 @@ fun cwAssignedValue(w: ConventionWalk, name: String, binding: Int,
         let ownerReason = cwAt(w, "assigned to " + name +
             ", a variable that owns its value")
         cwMoveValue(w, value, ownerReason)
+        return
+    }
+    if g_cwRefParameterTokens.contains("|" + token + "|") {
+        // `ref value: T` then `value = replacement` stores into the
+        // caller's slot, which owns it afterwards.
+        let throughReason = cwAt(w, "stored through " + name)
+        cwMoveValue(w, value, throughReason)
         return
     }
     // A parameter or a borrow binding is pointed elsewhere: no demand.
@@ -1613,6 +1627,14 @@ fun cwNoteReturn(w: ConventionWalk, value: ParserExpressionNode) r: Void {
             w.returnsProjection = 3
         }
     }
+    // A `let` alias (`let selected = box.child; return selected`) only
+    // reads what it points to: the result can be a shared borrow, never
+    // `ref`, whatever else the function writes through its parameters.
+    if returnedBinding >= 0 and returnedPlace == bcRootOf(returnedPlace) and
+        not w.bc.bMutable[returnedBinding] and
+        not bcFlagSet(w.bc.bFlags[returnedBinding], bcFlagParameter()) and
+        (w.bc.bFlags[returnedBinding] / 8) % 2 == 0 and
+        w.returnsProjection > 0 and w.returnsProjection < 2 { w.returnsProjection = 2 }
     let shownPlace = bcPlace(w.bc, value)
     let returnedReason = cwAt(w, "returns " + bcDisplay(shownPlace))
     cwNoteReturnedPlace(w, returnedPlace, false, returnedReason)
@@ -2214,6 +2236,17 @@ fun cwFunctionValueType(typeName: String) r: Bool {
     return reference.valid and reference.kind == "function" and not reference.nullable
 }
 
+// A Copy data struct with its own `drop` (an inline destructor) still needs
+// an ownership slot: an explicit `free()` of the parameter must own the copy
+// it destroys, or the caller's copy would be dropped twice.
+fun cwTypeHasUserDestructor(w: ConventionWalk, typeName: String) r: Bool {
+    let core = bcTypeCore(typeName)
+    if core == "" or core.endsWith("?") { return false }
+    let canonical = bcTypeDeclarationCanonical(w.bc, bcTypeBase(core))
+    if canonical == "" { return false }
+    return w.bc.registry.isLifecycleDestructor(canonical + ".drop")
+}
+
 fun cwFunction(w: ConventionWalk, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: Void {
 
@@ -2271,6 +2304,8 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
     w.functionCanonical = w.bc.functionCanonical
     while w.bc.scopeStarts.length() > 0 { bcEndScope(w.bc) }
     while w.scopeMarks.length() > 0 { cwEndScope(w) }
+    // Parameter-level async result sources belong to the previous function.
+    bcRemoveLoans(w.bc, 0, 8, 0)
     while w.slotIndices.length() > 0 {
         w.slotIndices.pop()
         w.slotDemands.pop()
@@ -2385,6 +2420,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
         concreteInstance = w.bc.registry.concreteTypeSourceIdentity(
             semanticCanonicalDeclaration(w.bc.moduleName, className)) != ""
     }
+    g_cwRefParameterTokens = ""
     var i = 0
     while i < function.params.length() {
         let parameter = function.params[i]
@@ -2398,6 +2434,10 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
                 parameter.isMutable, typeName, parameterId,
                 bcFlagParameter() + bcFlagInitialised(),
                 "parameter " + parameter.name)
+            if parameterConvention(parameter) == "ref" {
+                g_cwRefParameterTokens = g_cwRefParameterTokens + "|" +
+                    w.bc.bTokens[binding] + "|"
+            }
             // Trivial Copy parameters need no ownership slot. Resource-bearing
             // Values retain a slot so explicit free can demand an owned count.
             let parameterHeader = bcDeclaredNullableHasHeader(w.bc,
@@ -2405,6 +2445,7 @@ fun cwFunction(w: ConventionWalk, function: FunctionNode,
             if parameterConvention(parameter) == "" and
                 (parameterHeader or bcTypeCopy(w.bc, typeName) != 1 or ownershipValueNeedsCount(
                     w.bc.registry, w.functionCanonical, typeName, 0) or
+                    cwTypeHasUserDestructor(w, typeName) or
                     (concreteInstance and cwFunctionValueType(typeName))) {
                 w.slotIndices.push(i)
                 w.slotDemands.push(0)

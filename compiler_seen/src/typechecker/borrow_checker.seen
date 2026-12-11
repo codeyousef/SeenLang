@@ -864,7 +864,7 @@ fun bcRemoveLoans(bc: BorrowCheck, first: Int, kind: Int, owner: Int)
     let count = bc.lPaths.length()
     while read < count {
         var drop = bc.lKind[read] == kind
-        if drop and kind == 0 and bc.lHolder[read] < owner { drop = false }
+        if drop and (kind == 0 or kind == 8) and bc.lHolder[read] < owner { drop = false }
         if drop and kind == 2 and bc.lCall[read] != owner { drop = false }
         if not drop {
             if write != read {
@@ -888,6 +888,9 @@ fun bcEndScope(bc: BorrowCheck) r: Void {
     if bc.scopeStarts.length() == 0 { return }
     let start = bc.scopeStarts[bc.scopeStarts.length() - 1]
     bcRemoveLoans(bc, 0, 0, start)
+    // Async result sources (kind 8) die with their holder binding; a later
+    // binding reusing the index must not inherit them.
+    bcRemoveLoans(bc, 0, 8, start)
     while bc.bNames.length() > start {
         bc.bNames.pop()
         bc.bTokens.pop()
@@ -5441,7 +5444,12 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
             if exclusive {
                 description = "`ref` " + description
             }
-            bcPushLoan(bc, place, exclusive, -1, 2, serial, description)
+            // Two-phase: a `ref` argument only reserves its place while the
+            // later arguments are evaluated (`replace(text, text.length())`
+            // reads it into a fresh value); bcActivateRefArgumentLoans makes
+            // it exclusive before the call. Rule A2 still rejects another
+            // argument that borrows the same place.
+            bcPushLoan(bc, place, false, -1, 2, serial, description)
         }
         return
     }
@@ -5463,6 +5471,19 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
                     bcQuote(calleeDisplay))
         }
         i = i + 1
+    }
+}
+
+// Every argument of this call is evaluated: the reserved `ref` argument
+// loans become exclusive for the call itself.
+fun bcActivateRefArgumentLoans(bc: BorrowCheck, loanMark: Int, serial: Int) r: Void {
+    var loan = loanMark
+    while loan < bc.lPaths.length() {
+        if bc.lKind[loan] == 2 and bc.lCall[loan] == serial and
+            bc.lWhat[loan].startsWith("`ref` argument ") {
+            bc.lExclusive[loan] = 1
+        }
+        loan = loan + 1
     }
 }
 
@@ -7719,6 +7740,7 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             }
         }
     }
+    bcActivateRefArgumentLoans(bc, loanMark, serial)
     let guardedPairs = bcGuardedElementPairs(bc, expression, callee)
     bcCheckArgumentOverlaps(bc, holdMark, callee.display, guardedPairs)
     if inlineClosures > 0 {

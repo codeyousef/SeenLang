@@ -163,7 +163,10 @@ fun limitsAndInvalid(context: AsyncOperationContext) r: Bool {
         result: 0, releases: 0 as UInt64}), context))
     let rejected = ownProbe(ExecutorProbe{mode: 0, number: 2, result: 0,
         releases: 0 as UInt64})
-    let recovered = rejectedSpawn(pool.spawnOwned(rejected, context), "async.limit", 0 as UInt64)
+    // The unjoined first task still occupies the only slot. Once it is
+    // terminal, the rejection reports that one completed task as progress.
+    must(first.waitForTerminal(context))
+    let recovered = rejectedSpawn(pool.spawnOwned(rejected, context), "async.limit", 1 as UInt64)
     recovered.release()
     let value = must(first.join(context))
     value.release(); first.free()

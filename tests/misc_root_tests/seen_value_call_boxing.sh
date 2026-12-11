@@ -15,10 +15,24 @@ ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-call-boxing.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=value-call-boxing
 ATTESTED_SEEN="$ATTESTED"
-# Every compile here runs with the old-style test switch. Compiler code linked
-# into the open-receiver and boxing binaries reads the switch at run time, so
-# those two binaries run without it.
-run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+# Compiler tests (compiler_seen/tests) link compiler modules on the temporary
+# unmigrated list, so their compiles use the old-style test switch. Compiler
+# code linked into the open-receiver and boxing binaries reads the switch at
+# run time, so those two binaries run without it. Ordinary fixtures compile
+# without the switch: it turns drop mode off for every module, and they
+# assert exact destructor counts.
+run_compiler() {
+    local argument
+    for argument in "$@"; do
+        case "$argument" in
+            */compiler_seen/tests/*)
+                SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+                return
+                ;;
+        esac
+    done
+    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+}
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"

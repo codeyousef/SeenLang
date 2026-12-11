@@ -14,17 +14,17 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
-import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -248,6 +248,28 @@ fun callArgumentSameNumericDomainState(source: String, target: String) r: Bool {
     if sourceInteger and targetInteger { return true }
     return (source == "float" or source == "double") and
         (target == "float" or target == "double")
+}
+
+fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
+
+fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
+    dropBindCurrentModuleState()
+    let name = dynArgumentBoxReleaseName()
+    if not dropGlueWasEmitted(name) {
+        let definition = StringBuilder.new()
+        definition.append("define linkonce_odr void @\"" + name + "\"(i64 %h) nounwind {\nentry:\n")
+        definition.append("  %null = icmp eq i64 %h, 0\n")
+        definition.append("  br i1 %null, label %done, label %live\nlive:\n")
+        definition.append("  %p = inttoptr i64 %h to ptr\n")
+        definition.append("  call void @seen_pool_free(ptr %p, i64 16)\n")
+        definition.append("  br label %done\ndone:\n  ret void\n}\n\n")
+        appendFeatureGeneratedDefinitionImpl(definition.toString())
+        dropGlueMarkEmitted(name)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    // Without a statement temporary ledger (a global initializer) the box
+    // keeps its previous lifetime.
+    let parked = dropRegisterCleanupTemp(output, boxedReg, name)
 }
 
 fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
@@ -567,11 +589,21 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if reprCArgument and argExpr.kind == "StructLiteral" {
             literalBytes = getDataTypeSizeState(argType)
         }
+        let argCountBefore = argRegs.length()
         appendPreparedCallArgImpl(output, getFeatureRegBoxImpl(), funcName,
             argReg, argType, argLlvmType, preparedKind,
             reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
             getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
             getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
+        if enableDynBoxing and not argType.startsWith("dyn ") and dropGlueActive() and
+            argRegs.length() == argCountBefore + 1 and
+            lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
+            not dropCalleeOwnsArgumentState(funcName, argIdx) {
+            // The {data, vtable} box built for a borrowed `dyn Trait`
+            // parameter is this call's temporary: release only the box at
+            // the statement's end; the caller still owns the object.
+            parkDynArgumentBoxState(output, argRegs[argCountBefore])
+        }
 
         if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow and
             not borrowedPlaceSelection {

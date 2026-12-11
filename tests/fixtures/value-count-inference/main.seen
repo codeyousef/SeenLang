@@ -1,4 +1,5 @@
 extern "C" fun seen_memory_used_bytes() r: Int
+fun usedBytes() r: Int { unsafe { return seen_memory_used_bytes() } }
 var observedArguments: Int = 0
 class Label {
     let text: String
@@ -127,11 +128,13 @@ fun round(index: Int) r: Void {
     let map = HashMap<Int, Label>()
     let beforeCalls = observedArguments
     map.insert(1, observedLabel(label))
+    // forwardedMap returns its parameter, so the map moves into the
+    // temporary receiver, which is destroyed with both copies at the end of
+    // this statement; the caller's Label keeps its own count.
     forwardedMap(map).insert(2, observedLabel(label))
     if observedArguments != beforeCalls + 2 {
         abort("native collection argument was evaluated more than once")
     }
-    map.free()
     if label.text != "label-" + index.toString() {
         abort("native collection consumed caller Value count without copying")
     }
@@ -148,13 +151,13 @@ fun round(index: Int) r: Void {
 }
 fun main() r: Int {
     round(100)
-    let baseline = seen_memory_used_bytes()
+    let baseline = usedBytes()
     var index = 0
     while index < 50 {
         round(index)
         index = index + 1
     }
-    if seen_memory_used_bytes() != baseline {
+    if usedBytes() != baseline {
         abort("inferred owning Value counts did not return to allocation baseline")
     }
     println("PASS: annotation-free Value count sinks preserve caller copies")

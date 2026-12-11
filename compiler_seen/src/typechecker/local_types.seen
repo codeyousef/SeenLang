@@ -2851,6 +2851,13 @@ fun localTypeOfExpression(env: LocalTypeEnv, expression: ParserExpressionNode)
     }
     if kind == "IfExpression" {
         if expression.operands.length() < 3 { return "" }
+        // A branch that returns has no value; the other branch types it.
+        if expression.operands[1].kind == "ReturnExpr" {
+            return localTypeOfExpression(env, expression.operands[2])
+        }
+        if expression.operands[2].kind == "ReturnExpr" {
+            return localTypeOfExpression(env, expression.operands[1])
+        }
         let thenIdentity = localTypeOfExpression(env, expression.operands[1])
         let elseIdentity = localTypeOfExpression(env, expression.operands[2])
         if thenIdentity == "Null" {
@@ -3570,6 +3577,9 @@ fun localRequireCopyType(resolver: LocalTypeResolver, identity: String,
                 reference.base != "Any" and reference.base != "StringBuilder"))
         let index = env.registry.findCanonical(reference.base)
         if index >= 0 and env.registry.kinds[index] == "Enum" { representable = true }
+        // A Copy (immutable Value) class is one handle word; the snapshot
+        // retains a count for each element (mapSnapshotArrayImpl).
+        if index >= 0 and env.registry.kinds[index] == "Class" { representable = true }
         valid = representable and not reference.nullable
     }
     if not valid {
@@ -4055,6 +4065,8 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, declaration: Int,
         parameter = localParameterSpelling(parameters, i)
     }
     var resultSpelling = resolver.env.registry.callableReturnTypeName(declaration)
+    // An omitted result is spelled "Unknown" by the parser: it is Void.
+    if resultSpelling == "" or resultSpelling == "Unknown" { resultSpelling = "Void" }
     if resolver.env.registry.hasDecorator(canonical, "async") { resultSpelling = semanticFutureType(resultSpelling) }
     spelling = spelling + ") -> " + resultSpelling
     let formal = parseTypeRef(spelling, 0, 0, "")

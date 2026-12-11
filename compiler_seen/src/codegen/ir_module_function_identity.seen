@@ -442,6 +442,18 @@ fun modulePhysicalClassCanonicalImpl(physicalName: String) r: String {
     return g_modulePhysicalClassOwners[found]
 }
 
+// True when a physical class row may stand for `canonical`: no declaration
+// is recorded for it, or `canonical` is its only recorded declaration.
+fun modulePhysicalRowMayNameImpl(physicalName: String, canonical: String) r: Bool {
+    var i = 0
+    while i < g_modulePhysicalClassNames.length() {
+        if g_modulePhysicalClassNames[i] == physicalName and
+            g_modulePhysicalClassOwners[i] != canonical { return false }
+        i = i + 1
+    }
+    return true
+}
+
 fun registerModulePhysicalClassImpl(className: String) r: Void {
     recordModulePhysicalClassIdentityImpl(
         semanticCanonicalDeclaration(g_moduleFunctionOwner, className), className)
@@ -477,6 +489,19 @@ fun moduleTraitMetadataRowImpl(spelling: String, structNames: Array<String>) r: 
         g_moduleFunctionBindingRegistry.canonicalNames[declaration], structNames)
 }
 
+// True when `canonical` is a declaration of the module being lowered and no
+// renamed import there also claims its short name.
+fun moduleDeclaresCanonicalLocallyImpl(canonical: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 { return false }
+    let declaration = g_moduleFunctionBindingRegistry.findCanonical(canonical)
+    if declaration < 0 { return false }
+    if g_moduleFunctionBindingRegistry.modules[declaration] != g_moduleFunctionOwner { return false }
+    let visible = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner,
+        g_moduleFunctionBindingRegistry.names[declaration])
+    return visible >= 0 and
+        g_moduleFunctionBindingRegistry.canonicalNames[visible] == canonical
+}
+
 fun moduleRecordedPhysicalRowImpl(canonical: String,
     structNames: Array<String>) r: Int {
     var found = -1
@@ -486,12 +511,17 @@ fun moduleRecordedPhysicalRowImpl(canonical: String,
         i = i + 1
     }
     if found < 0 { return -1 }
-    i = 0
-    while i < g_modulePhysicalClassOwners.length() {
-        if i != found and g_modulePhysicalClassNames[i] == g_modulePhysicalClassNames[found] {
-            return -1
+    // Inside its own module a declaration owns its short row: another
+    // module's same-named class (a fixture's HashEntry beside the standard
+    // library's) is not visible there under that row.
+    if not moduleDeclaresCanonicalLocallyImpl(canonical) {
+        i = 0
+        while i < g_modulePhysicalClassOwners.length() {
+            if i != found and g_modulePhysicalClassNames[i] == g_modulePhysicalClassNames[found] {
+                return -1
+            }
+            i = i + 1
         }
-        i = i + 1
     }
     i = structNames.length() - 1
     while i >= 0 {
@@ -593,7 +623,7 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
         let reference = parseTypeRef(closed, 0, 0, "")
         if not reference.valid or reference.kind != "named" { return "" }
         receiverOwner = reference.base
-    } else if moduleRenamedImportTypeRowImpl(receiverType, structNames) != receiverType {
+    } else if moduleRenamedImportTypeRowQueryImpl(receiverType, structNames) != receiverType {
         // A renamed import of a generic class (`Gadget<Int>`, or `Gadget`
         // once erased) without a closed identity: its declaration still
         // owns the method, whatever the arguments are.
@@ -817,6 +847,20 @@ fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
 // in it and keeps its arguments, as a local generic class literal is spelled.
 fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
     r: String {
+    return moduleRenamedImportTypeRowCoreImpl(name, structNames, true)
+}
+
+// The same row as a query: a renamed import whose physical row another class
+// shares has no row here (static members resolve by canonical identity), so
+// the name is returned unchanged instead of rejecting the program. Only a
+// layout use (a struct literal) needs the strict form.
+fun moduleRenamedImportTypeRowQueryImpl(name: String, structNames: Array<String>)
+    r: String {
+    return moduleRenamedImportTypeRowCoreImpl(name, structNames, false)
+}
+
+fun moduleRenamedImportTypeRowCoreImpl(name: String, structNames: Array<String>,
+    strict: Bool) r: String {
     if g_moduleFunctionBindingsActive == 0 { return name }
     if name == "" or name.contains("::") { return name }
     if name.contains("<") {
@@ -831,7 +875,7 @@ fun moduleRenamedImportTypeRowImpl(name: String, structNames: Array<String>)
     let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
     let row = modulePhysicalClassRowImpl(canonical, structNames)
     if row < 0 {
-        if moduleClassPhysicalNameSharedImpl(canonical) {
+        if strict and moduleClassPhysicalNameSharedImpl(canonical) {
             abort("error[E_TYPE_LAYOUT_IDENTITY]: `" + name + "` names " +
                 canonical + ", whose physical class name another class " +
                 "shares; rename one of the classes")

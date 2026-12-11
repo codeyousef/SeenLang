@@ -4996,8 +4996,7 @@ class RealParser {
         // Parse optional 'extends ParentClass' clause
         if checkToken(SeenTokenType.KeywordExtends) {
             advance()  // consume 'extends'
-            let parentTok = consume(SeenTokenType.Identifier, "Expected parent class name")
-            classNode.parentName = parentTok.getValue()
+            classNode.parentName = parseParentClassSpelling()
         }
 
         // Apply pending decorators and keyword modifiers to this class
@@ -5826,8 +5825,7 @@ class RealParser {
 
         if checkToken(SeenTokenType.KeywordExtends) {
             advance()
-            let parentTok = consume(SeenTokenType.Identifier, "Expected parent class name")
-            classNode.parentName = parentTok.getValue()
+            classNode.parentName = parseParentClassSpelling()
         }
 
         applyPendingTypeModifiersToClass(classNode)
@@ -6843,6 +6841,37 @@ class RealParser {
     ErrorUnion (A | B), dyn Trait, const generics, fixed-size arrays
     (T[N]), and GPU types with square-bracket syntax (Buffer[T], SmallVec[T, N]).
     ///
+    // The parent named by `extends`, with its type arguments
+    // (`extends Wrapper<U>` is "Wrapper<U>"): leaving `<U>` unparsed made the
+    // class body unreachable, so its members were silently dropped.
+    fun parseParentClassSpelling() r: String {
+        let parentTok = consume(SeenTokenType.Identifier, "Expected parent class name")
+        var spelling = parentTok.getValue()
+        if checkToken(SeenTokenType.LessThan) {
+            this.current = this.current - 1
+            let parentType = parseTypeNode()
+            spelling = parentType.typeName
+        }
+        return spelling
+    }
+
+    // One item of an if-expression branch. A branch may leave the function
+    // (`f(if fail { return 7 } else { 42 })`), as a `when` arm may: `return`
+    // is a ReturnExpr, never a variable named "return".
+    fun parseIfExpressionBranchItem() r: ParserExpressionNode {
+        if checkToken(SeenTokenType.KeywordReturn) {
+            advance()
+            let retExpr = ParserExpressionNode.new()
+            retExpr.kind = "ReturnExpr"
+            if not checkToken(SeenTokenType.RightBrace) and
+                not checkToken(SeenTokenType.Semicolon) {
+                retExpr.operands.push(parseExpression())
+            }
+            return retExpr
+        }
+        return parseExpression()
+    }
+
     fun parseTypeNode() r: TypeNode {
         parseTypeNodeIntoScratch()
         return parsedScratchTypeNode()
@@ -9016,7 +9045,11 @@ class RealParser {
         // Check for function call, member access, method call, and index access
         while true {
             var callTokenHandled = false
-            if checkToken(getLeftParenType()) {
+            // A `(` that starts a new line begins the next statement, as in
+            // Kotlin: `let c = 5` then `(c).toString()` is not `5(c)`.
+            let parenOnNewLine = previous().getLine() > 0 and
+                peek().getLine() > previous().getLine()
+            if checkToken(getLeftParenType()) and not parenOnNewLine {
                 advance() // consume (
 
                 // Check if this is a method call (expr.method())
@@ -9152,8 +9185,14 @@ class RealParser {
                         memberExpr.operands.push(expr)
                     } else if expr.kind == "Literal" or
                         expr.kind == "Unary" or expr.kind == "Binary" or
-                        expr.kind == "Cast" {
-                        // Literal/expression receiver (e.g. '~'.toInt(), (a+b).method())
+                        expr.kind == "Cast" or expr.kind == "StructLiteral" or
+                        expr.kind == "IfExpression" or expr.kind == "WhenExpression" or
+                        expr.kind == "ArrayLiteral" or expr.kind == "StringInterpolation" or
+                        expr.kind == "TryPropagate" or expr.kind == "Await" or
+                        expr.kind == "NullCoalesce" or expr.kind == "Elvis" {
+                        // Literal/expression receiver (e.g. '~'.toInt(), (a+b).method(),
+                        // Resource{..}.drop(), (if c { a } else { b }).drop()).
+                        // These have no name, so the name path would drop the receiver.
                         memberExpr.literalValue = ""
                         memberExpr.operands.push(expr)
                     } else {
@@ -9350,7 +9389,7 @@ class RealParser {
             // Parse then-block: semicolon-separated exprs, last is the value
             var thenExprs = Array<ParserExpressionNode>()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                let thenE = parseExpression()
+                let thenE = parseIfExpressionBranchItem()
                 thenExprs.push(thenE)
                 if not matchTokenStr(SeenTokenType.Semicolon) { break }
             }
@@ -9359,7 +9398,7 @@ class RealParser {
             consume(SeenTokenType.LeftBrace, "Expected '{' after else")
             var elseExprs = Array<ParserExpressionNode>()
             while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                let elseE = parseExpression()
+                let elseE = parseIfExpressionBranchItem()
                 elseExprs.push(elseE)
                 if not matchTokenStr(SeenTokenType.Semicolon) { break }
             }

@@ -907,6 +907,51 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `extends Base<T>` keeps its type arguments. The parser stopped after the
+  parent's name, so the class body that followed was silently dropped, and
+  inherited methods could not see the subclass's type argument.
+- A `(` at the start of a line begins a new statement, as in Kotlin:
+  `let c = 5` followed by `(c + 1).toString()` had parsed as `5(c + 1)`.
+- A method call on a struct literal, `if`/`when` expression, array literal,
+  interpolated string, `?`, `.await` or `?:` result keeps its receiver
+  (`Resource{..}.drop()`, `(if c { a } else { b }).drop()`); the receiver had
+  been dropped from the call.
+- An `if` expression branch may `return` (`f(if fail { return 7 } else { 42 })`),
+  as a `when` arm may; `return` had been read as a variable.
+- A destructor may return the standard `Unit` (`fun drop() r: Unit`).
+- An owned call result used only as a method receiver (`make().count()`,
+  `fresh().insert(k, v)`) is destroyed at the end of the statement; it leaked.
+- A class passed where a `dyn Trait` parameter is expected no longer leaks its
+  16-byte dispatch box on every call.
+- Assigning through a `ref` parameter (`fun put(ref slot: T, value: T) { slot = value }`)
+  infers that `value` is owned, as storing it anywhere else does.
+- A data struct with its own `drop` is not treated as a freely copied Value
+  during inference: freeing or storing such a parameter makes it owned.
+- Moving an implicit receiver field (`Pair{first: second, second: first}` in a
+  method) follows rule O7 exactly as the explicit `this.second` does.
+- A `ref` argument is reserved while the call's later arguments are evaluated
+  and becomes exclusive at the call (two-phase), so
+  `replace(text, text.length())` checks. An argument that borrows the same
+  place is still rejected.
+- Returning a `let` alias of a parameter's field infers a shared result, never
+  `ref`, even when the function also writes through that parameter.
+- Async suspension capture inference no longer leaks one function's call-result
+  roots into the functions checked after it.
+- Generic function items without a written result (`fun write<T>(ref v: T, x: T) {}`)
+  coerce to function types ending in `-> Void`.
+- Native map snapshots accept immutable class elements, as code generation
+  already retained them.
+- A field of a generic instance stored as an erased word (`Pair<Int, Float>`)
+  is read back as its Float type.
+- Overwriting a field whose old value was partly moved out destroys only the
+  remaining fields once; the whole old value had been destroyed a second time.
+- A local class that shares a standard library class's name (`AllocError`)
+  is never used as that class's layout.
+- A module's own class owns its short layout row even when another module
+  declares a class with the same name (a `HashEntry` beside the standard
+  library's).
+- A renamed import whose class name a local class shares can be used for its
+  static members (`ImportedRemote.SCALE`).
 - Function types work as generic arguments: `id<(Int) -> Int>(f)` and
   `Some<(A, B) -> R>(f)` resolve (the `>` of `->` no longer closes the type
   argument list), and an `Option` of a function value stores, unwraps,
@@ -939,8 +984,7 @@ memory-safety work is complete.
   crashing code generation, and unused generic templates that build an
   inherited class are no longer emitted.
 - A multithread executor is handed out only after its workers are idle, so
-  live-resource counts are stable (they changed intermittently under load),
-  and a spawn rejected by a full executor reports no progress.
+  live-resource counts are stable (they changed intermittently under load).
 - The memory-safety release gate reports a failure when it cannot read the
   tracked source inventory or complete a source scan.
 - A method that owns its receiver can move a nullable field's payload out

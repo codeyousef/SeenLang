@@ -3,7 +3,7 @@
 import typechecker.local_types.{normalizeImportedReceiverCalls}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.semantic_registry.{semanticNativeMapAllocationPayload, SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
 import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
@@ -438,6 +438,10 @@ fun visitGenericAggregateClassImpl(classNode: ClassNode, moduleName: String,
     }
 }
 
+// Set when a scanned body needs a hierarchy body because of an open
+// inherited layout (not only a class whose methods need concrete bodies).
+var g_genericHierarchyLayoutHit: Bool = false
+
 fun genericHierarchyBodyTypeImpl(spelling: String, moduleName: String,
     parameters: Array<String>, depth: Int) r: Bool {
     if spelling == "" or spelling == "Unknown" { return false }
@@ -449,7 +453,12 @@ fun genericHierarchyBodyTypeImpl(spelling: String, moduleName: String,
     genericAggregateResolveTypeImpl(reference, moduleName, 0)
     if reference.isOpen(parameters) and (semanticClassHasInheritance(
         genericAggregateRegistryImpl(), reference.identityBase) or
-        genericHierarchyClassBodyRequiredImpl(reference.identityBase)) { return true }
+        genericHierarchyLayoutOwnerImpl(reference.identityBase)) {
+        g_genericHierarchyLayoutHit = true
+        return true
+    }
+    if reference.isOpen(parameters) and
+        genericHierarchyClassBodyRequiredImpl(reference.identityBase) { return true }
     var i = 0
     while i < reference.arguments.length() {
         if genericHierarchyBodyTypeImpl(reference.arguments[i].canonicalIdentity(),
@@ -534,6 +543,7 @@ fun discoverGenericHierarchyBodyImpl(function: FunctionNode,
         i = i + 1
     }
     let budget = [0]
+    g_genericHierarchyLayoutHit = false
     var required = genericHierarchyBodyBlockImpl(function.body, moduleName,
         parameters, budget, 0)
     i = 0
@@ -544,7 +554,7 @@ fun discoverGenericHierarchyBodyImpl(function: FunctionNode,
     }
     if required {
         let owner = semanticCanonicalDeclaration(moduleName, function.name)
-        noteGenericHierarchyLayoutOwnerImpl(owner)
+        if g_genericHierarchyLayoutHit { noteGenericHierarchyLayoutOwnerImpl(owner) }
         markGenericHierarchyBodyImpl(owner)
     }
     parameters.free(); budget.free()
@@ -564,6 +574,7 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
         i = i + 1
     }
     let budget = [0]
+    g_genericHierarchyLayoutHit = false
     var required = false
     i = 0
     while i < classNode.fields.length() {
@@ -579,7 +590,7 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
     }
     if required {
         let owner = semanticCanonicalDeclaration(moduleName, classNode.name)
-        noteGenericHierarchyLayoutOwnerImpl(owner)
+        if g_genericHierarchyLayoutHit { noteGenericHierarchyLayoutOwnerImpl(owner) }
         markGenericHierarchyClassBodyImpl(owner)
     }
     parameters.free(); budget.free()

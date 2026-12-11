@@ -26,6 +26,8 @@ import codegen.type_registry_core.{findStructReg}
 import codegen.ir_variable_gen.{emitImplicitThisPointerLoadImpl}
 import codegen.ir_link_gen.{linkLoweringActive}
 import codegen.ir_generic_aggregate.{genericAggregateStaticConstantSymbolImpl}
+import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl}
 
 fun generateFieldAccessState(output: StringBuilder, ptrReg: String,
     structType: String, fieldName: String) r: String {
@@ -60,7 +62,33 @@ fun generateBorrowedFieldAccessState(output: StringBuilder, ptrReg: String,
     return generateFieldAccessState(output, receiver, structType, fieldName)
 }
 
+// A generic field stored in an erased word (Pair<Int, Float> laid out as
+// { i64, i64 }) is read back in its instance type, as erased call results
+// are: the store side wrote the bit pattern (eraseFloatingWordImpl).
+fun reifyErasedGenericFieldState(output: StringBuilder, value: String,
+    structType: String, fieldName: String, llvmFieldType: String) r: String {
+    if llvmFieldType != "i64" or not structType.contains("<") or value == "" { return value }
+    let declared = getSeenFieldTypeState(structType, fieldName)
+    if declared == "" { return value }
+    let open = structType.indexOf("<")
+    let concrete = specializeGenericTypeImpl(structType,
+        structType.substring(0, open), declared)
+    if concrete == "" { return value }
+    let target = mapTypeState(concrete)
+    if target != "double" and target != "float" { return value }
+    return reifyErasedWordImpl(output, getFeatureRegBoxImpl(), target, value)
+}
+
 fun generateExpressionReceiverMemberAccessState(output: StringBuilder,
+    receiverReg: String, receiverType: String, fieldName: String) r: String {
+
+    let fieldLlvm = getFieldTypeState(receiverType, fieldName)
+    let loaded = generateExpressionReceiverMemberAccessCoreState(output,
+        receiverReg, receiverType, fieldName)
+    return reifyErasedGenericFieldState(output, loaded, receiverType, fieldName, fieldLlvm)
+}
+
+fun generateExpressionReceiverMemberAccessCoreState(output: StringBuilder,
     receiverReg: String, receiverType: String, fieldName: String) r: String {
 
     return emitPreparedExpressionReceiverMemberAccessImpl(output,
@@ -120,15 +148,17 @@ fun tryGenerateVariableReceiverMemberAccessState(output: StringBuilder,
         return ""
     }
     let varType = varTypes[idx]
-    return emitPreparedVariableReceiverMemberAccessImpl(output,
+    let fieldLlvm = getFieldTypeState(varType, fieldName)
+    let loaded = emitPreparedVariableReceiverMemberAccessImpl(output,
         getFeatureRegBoxImpl(), varRegs[idx], varType, fieldName,
-        getFieldTypeState(varType, fieldName), getGlobalStructNamesImpl(),
+        fieldLlvm, getGlobalStructNamesImpl(),
         getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
         getGlobalStructFieldTypesImpl(), getFeatureReprCClassNamesImpl(),
         getFeatureUnionTypesImpl(), getFeatureTypeAliasNamesImpl(),
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
         getFeatureEnumTypeNamesImpl(), getFeatureBitfieldCountImpl(),
         getFeatureBitfieldKeysImpl(), getFeatureBitfieldWidthsImpl())
+    return reifyErasedGenericFieldState(output, loaded, varType, fieldName, fieldLlvm)
 }
 
 fun tryGenerateModuleConstReceiverMemberAccessState(output: StringBuilder,

@@ -3465,6 +3465,35 @@ fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
 
 // Parameter conventions are looked up in the borrow table, where own and
 // move parameters are recorded as "|own!function:index|".
+// A fresh owned call result used only as a method receiver
+// (`make().count()`, `fresh().insert(k, v)`) is a statement temporary: it is
+// destroyed at the end of the statement unless the method consumes it.
+// Restricted to class and native collection receivers and to scalar or Void
+// results, which cannot borrow from the temporary.
+fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
+    resultType: String) r: Bool {
+    if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
+    if receiverType.startsWith("dyn ") { return false }
+    let kind = dropKindOfTypeState(receiverType)
+    if kind != 1 and kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
+    if methodName == "free" or methodName == "drop" or methodName.startsWith("into") or
+        methodName.startsWith("take") or methodName.startsWith("unwrap") or
+        methodName.startsWith("expect") { return false }
+    var owner = receiverType
+    if owner.contains("::") and not owner.contains("<") { owner = dropPhysicalType(owner) }
+    let genericStart = owner.indexOf("<")
+    if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    if hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) { return false }
+    let implMethodSymbol = implMethodSymbolBoundImpl(owner, methodName)
+    if implMethodSymbol != "" and hasConventionMarkImpl("ownrecv!" + implMethodSymbol) { return false }
+    return resultType == "" or resultType == "Void" or resultType == "Unit" or
+        resultType == "Int" or resultType == "Bool" or resultType == "Float" or
+        resultType == "Char" or resultType == "Int64" or resultType == "Int32" or
+        resultType == "UInt64" or resultType == "UInt32" or resultType == "UInt8" or
+        resultType == "Int8" or resultType == "Int16" or resultType == "UInt16" or
+        resultType == "Float32" or resultType == "Float64"
+}
+
 fun dropCalleeOwnsArgumentState(funcName: String, argIdx: Int) r: Bool {
     if funcName == "" { return false }
     if funcName == "HashMap_insertWithHash" and (argIdx == 0 or argIdx == 1) { return true }

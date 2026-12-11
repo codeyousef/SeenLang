@@ -75,7 +75,14 @@ fun queueFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     expectError(queue.put(1, ctx), "async.invalid", 0 as UInt64)
     if must(queue.take(ctx)) != 19 { abort("closed queue lost its owned item") }
     expectError(queue.take(ctx), "async.invalid", 0 as UInt64)
-    must(queue.close()); must(queue.release()); queue.free()
+    must(queue.close()); must(queue.release())
+    // A released handle is stale: no operation may reach the retired state.
+    if must(queue.release()) { abort("released queue retired twice") }
+    expectError(queue.size(), "async.invalid", 0 as UInt64)
+    expectError(queue.close(), "async.invalid", 0 as UInt64)
+    expectError(queue.put(2, ctx), "async.invalid", 0 as UInt64)
+    expectError(queue.take(ctx), "async.invalid", 0 as UInt64)
+    queue.free()
 }
 fun waitFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
@@ -90,7 +97,13 @@ fun waitFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     must(group.close())
     expectError(group.wait(ctx), "async.invalid", 0 as UInt64)
     expectError(group.done(), "async.invalid", 0 as UInt64)
-    must(group.close()); must(group.release()); group.free()
+    must(group.close()); must(group.release())
+    if must(group.release()) { abort("released wait group retired twice") }
+    expectError(group.done(), "async.invalid", 0 as UInt64)
+    expectError(group.cancel(), "async.invalid", 0 as UInt64)
+    expectError(group.wait(ctx), "async.invalid", 0 as UInt64)
+    expectError(group.close(), "async.invalid", 0 as UInt64)
+    group.free()
 }
 fun barrierFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {
@@ -100,7 +113,11 @@ fun barrierFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     if must(barrier.arrive(ctx)) != 0 { abort("single-party barrier generation changed") }
     expectError(barrier.arrive(ctx), "async.invalid", 0 as UInt64)
     must(barrier.close()); expectError(barrier.arrive(ctx), "async.invalid", 0 as UInt64)
-    must(barrier.close()); must(barrier.release()); barrier.free()
+    must(barrier.close()); must(barrier.release())
+    if must(barrier.release()) { abort("released barrier retired twice") }
+    expectError(barrier.arrive(ctx), "async.invalid", 0 as UInt64)
+    expectError(barrier.close(), "async.invalid", 0 as UInt64)
+    barrier.free()
     let partial = must(AsyncBarrier.create(core, 2))
     let deadline = context()
     unsafe { deadline.operation.monotonicDeadline = seen_time_monotonic_nanos() + (100000000 as Int64) }
@@ -123,7 +140,12 @@ fun reductionFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     must(reduction.close())
     expectError(reduction.submit(0, 1, ctx), "async.invalid", 2 as UInt64)
     expectError(reduction.finish(ctx), "async.cancelled", 0 as UInt64)
-    must(reduction.close()); must(reduction.release()); reduction.free()
+    must(reduction.close()); must(reduction.release())
+    if must(reduction.release()) { abort("released reduction retired twice") }
+    expectError(reduction.submit(0, 1, ctx), "async.invalid", 0 as UInt64)
+    expectError(reduction.finish(ctx), "async.invalid", 0 as UInt64)
+    expectError(reduction.close(), "async.invalid", 0 as UInt64)
+    reduction.free()
 }
 fun taskGroupFailures(core: ExecutorCoreLease, ctx: AsyncOperationContext,
     cancelled: AsyncOperationContext) r: Void {

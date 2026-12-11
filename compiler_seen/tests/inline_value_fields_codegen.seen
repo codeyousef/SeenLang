@@ -1062,7 +1062,7 @@ fun main() r: Int {
         classCleanupCode.contains("load i1, ptr " + classRoot) and
         classCleanupCode.contains("load i1, ptr " + classMoved) and
         classCleanupCode.contains("load i1, ptr " + classRemaining) and
-        classCleanupCode.contains("call void @\"PlainHolder.__projected_storage\"") and
+        classCleanupCode.contains("call void @\"PlainHolder.__projected_storage.__drop\"") and
         not classCleanupCode.contains("alloca"),
         "heap cleanup uses finite field flags while regional cleanup defers actual-address glue without capturing stack flags")
     let classOverwrite = StringBuilder.new()
@@ -1072,7 +1072,7 @@ fun main() r: Int {
     dropFinishInlineOverwrite(classOverwrite, partialRegs, "PlainHolder", classOverwriteToken)
     expectValueFields(classOverwrite.toString().contains("load i1, ptr " + classMoved) and
         classOverwrite.toString().contains("old place snapshot") and
-        classOverwrite.toString().contains("call void @\"PlainHolder.__projected_storage\"") and
+        classOverwrite.toString().contains("call void @\"PlainHolder.__projected_storage.__drop\"") and
         classOverwrite.toString().contains("@llvm.stackrestore") and
         not classOverwrite.toString().contains("@seen_inline_storage_alloc"),
         "overwritten class locals retain their old finite inline flags independently of the new handle")
@@ -1089,8 +1089,8 @@ fun main() r: Int {
     let heapCode = heapCleanup.toString()
     expectValueFields(heapCode.contains("load i1, ptr " + deadHeapChild) and
         heapCode.contains("load i1, ptr " + liveHeapChild) and
-        heapCode.contains("call void @\"HeapChild.__projected_storage\"") and
-        heapCode.contains("call void @\"HeapRoot.__projected_storage\"") and
+        heapCode.contains("call void @\"HeapChild.__projected_storage.__drop\"") and
+        heapCode.contains("call void @\"HeapRoot.__projected_storage.__drop\"") and
         heapCode.contains("store i64 0, ptr "),
         "owner scope must visit only planned heap edges and clear each intercepted child owner slot")
     let heapSnapshot = StringBuilder.new()
@@ -1098,7 +1098,7 @@ fun main() r: Int {
     dropFinishInlineOverwrite(heapSnapshot, partialRegs, "HeapRoot", heapToken)
     expectValueFields(heapSnapshot.toString().contains("old heap path snapshot") and
         heapSnapshot.toString().contains("load i1, ptr " + deadHeapChild) and
-        heapSnapshot.toString().contains("call void @\"HeapChild.__projected_storage\""),
+        heapSnapshot.toString().contains("call void @\"HeapChild.__projected_storage.__drop\""),
         "ancestor overwrite snapshots must preserve finite heap path flags beyond physical inline descendants")
     let completeZeroValue = StringBuilder.new()
     emitDropValue(completeZeroValue, partialRegs, "UserMark", "%initialized.zero")
