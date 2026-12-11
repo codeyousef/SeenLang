@@ -1,5 +1,3 @@
-import codegen.ir_module_function_identity.{moduleInheritedGenericResultImpl}
-import codegen.ir_codegen_feature_state.{lookupClassParentWithFeatureStateImpl}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -633,22 +631,6 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     if not shouldUseScalarFallback {
         registeredMethodReturnType = getMethodReturnTypeState(
             instanceTypeName, methodName)
-        // A method inherited from a closed generic parent
-        // (`Named extends Wrapper<String>`) returns what that parent's
-        // physical row declares (`String`), as the inherited thunk does; the
-        // child row knows only the open spelling `T`, or nothing.
-        var parentRow = lookupClassParentWithFeatureStateImpl(instanceTypeName)
-        var parentDepth = 0
-        while parentRow != "" and parentDepth < 16 and
-            (registeredMethodReturnType == "" or
-            moduleInheritedGenericResultImpl(instanceTypeName, registeredMethodReturnType)) {
-            if parentRow.startsWith("__seen_module_") {
-                let parentResult = getMethodReturnTypeState(parentRow, methodName)
-                if parentResult != "" { registeredMethodReturnType = parentResult }
-            }
-            parentRow = lookupClassParentWithFeatureStateImpl(parentRow)
-            parentDepth = parentDepth + 1
-        }
     }
     if not shouldUseScalarFallback and
         (registeredMethodReturnType == "" or

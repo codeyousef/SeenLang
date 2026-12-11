@@ -1,5 +1,5 @@
 import codegen.ir_generic_aggregate.{genericAggregateNativeBTreeEntryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateNativeVecSnapshotImpl}
-import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl}
+import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl, moduleInheritedGenericResultImpl}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl}
@@ -219,7 +219,30 @@ fun shadowedCollectionMethodReturnTypeState(receiverType: String,
     return declared
 }
 
+// Declared result of a method, including one inherited from a closed generic
+// parent (`Named extends Wrapper<String>` returns what the parent's physical
+// row declares, `String`, as the inherited thunk does; the child row knows
+// only the open spelling `T`, or nothing). Call lowering and expression
+// typing both read this, so they agree on the call's type.
 fun getMethodReturnTypeState(structName: String, methodName: String)
+    r: String {
+
+    var result = getMethodReturnTypeDirectState(structName, methodName)
+    var parentRow = lookupClassParentWithFeatureStateImpl(structName)
+    var parentDepth = 0
+    while parentRow != "" and parentDepth < 16 and
+        (result == "" or moduleInheritedGenericResultImpl(structName, result)) {
+        if parentRow.startsWith("__seen_module_") {
+            let parentResult = getMethodReturnTypeDirectState(parentRow, methodName)
+            if parentResult != "" { result = parentResult }
+        }
+        parentRow = lookupClassParentWithFeatureStateImpl(parentRow)
+        parentDepth = parentDepth + 1
+    }
+    return result
+}
+
+fun getMethodReturnTypeDirectState(structName: String, methodName: String)
     r: String {
 
     // Dynamic dispatch and expression inference must consult the same trait
