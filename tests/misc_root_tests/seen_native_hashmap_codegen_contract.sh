@@ -40,6 +40,8 @@ for profile in fast release undefined address; do
         "$TMP_DIR/map-$profile.log"
     compile_case "$profile" result-shadow "$ROOT/tests/fixtures/native-hashmap-ownership/result_shadow.seen"
     grep -Fxq 'PASS: native and nominal Result ownership' "$TMP_DIR/result-shadow-$profile.log"
+    compile_case "$profile" remove-class "$ROOT/tests/fixtures/native-hashmap-ownership/remove_class_values.seen"
+    grep -Fxq 'PASS: HashMap class value removal ownership' "$TMP_DIR/remove-class-$profile.log"
 done
 compile_case fast split "$ROOT/tests/fixtures/native-hashmap-ownership/split/main.seen"
 grep -Fxq 'PASS: split-module native map reserve' "$TMP_DIR/split-fast.log"
@@ -53,6 +55,16 @@ run_compiler compile "$ROOT/tests/fixtures/native-hashmap-ownership/forged_heade
 case "$status" in
     0) echo 'FAIL: raw HashMap header construction accepted' >&2; exit 1 ;;
     1) grep -Fq 'error[E_NATIVE_COLLECTION_CONSTRUCTION]' "$TMP_DIR/forged-header.log" ;;
+    *) exit "$status" ;;
+esac
+status=0
+run_compiler compile "$ROOT/tests/fixtures/native-hashmap-ownership/remove_default_reuse.seen" \
+    "$TMP_DIR/remove-default-reuse" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen \
+    >"$TMP_DIR/remove-default-reuse.log" 2>&1 || status=$?
+case "$status" in
+    0) echo 'FAIL: removeOrDefault default reused after its move' >&2; exit 1 ;;
+    1) grep -Fq "error[E_OWNERSHIP_USE_AFTER_MOVE]: 'sentinel' is used after it was moved" \
+        "$TMP_DIR/remove-default-reuse.log" ;;
     *) exit "$status" ;;
 esac
 echo 'PASS: native HashMap ownership in fast/release/UBSan/ASan'
