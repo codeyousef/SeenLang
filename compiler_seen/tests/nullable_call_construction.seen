@@ -126,9 +126,10 @@ fun nullablePhysicalAbiForms() r: Void {
         localStripNullable("((Int) -> String?)?") == "(Int) -> String?" and
         localStripNullable("(*Payload?)?") == "*Payload?",
         "reference rules preserve nullable children independently of an outer wrapper")
-    let structuralEnv = LocalTypeEnv.new(SemanticDeclarationRegistry.new(), "forms", "")
-    requireNullableConstruction(localMethodReceiverIdentity(structuralEnv, "(Int) -> String?") == "(Int) -> String?" and
-        localMethodReceiverIdentity(structuralEnv, "(*Payload?)?") == "*Payload?" and
+    let structuralEnvRegistry = SemanticDeclarationRegistry.new()
+    let structuralEnv = LocalTypeEnv.new("forms", "")
+    requireNullableConstruction(localMethodReceiverIdentity(structuralEnv, structuralEnvRegistry, "(Int) -> String?") == "(Int) -> String?" and
+        localMethodReceiverIdentity(structuralEnv, structuralEnvRegistry, "(*Payload?)?") == "*Payload?" and
         localLinkDeref("*Link<Payload>?") == "*Link<Payload>?" and
         localLinkDeref("Link<Payload>?") == "Payload",
         "receiver lookup does not unwrap a callback result or pointer child")
@@ -227,12 +228,12 @@ fun nullableSyntaxIdentityForms() r: Void {
     let declarations = collectLexicalSemanticModule(parsed.program, "forms", "nullable-forms.seen", registry)
     requireNullableConstruction(declarations.diagnostics.length() == 0,
         "nullable identity declarations must collect")
-    let env = LocalTypeEnv.new(registry, "forms", "nullable-forms.seen")
-    requireNullableConstruction(localResolveSpelling(env, "Payload", true, "forms", "", "") == "forms::Payload?" and
-        localResolveSpelling(env, "Option<Payload>", false, "forms", "", "") == "forms::Option<forms::Payload>" and
-        localResolveSpelling(env, "Option<Payload>", true, "forms", "", "") == "forms::Option<forms::Payload>?" and
-        localResolveSpelling(env, "Link<Payload>", true, "forms", "", "") == "Link<forms::Payload>?" and
-        localResolveSpelling(env, "Option<Link<Payload>>", false, "forms", "", "") == "forms::Option<Link<forms::Payload>>",
+    let env = LocalTypeEnv.new("forms", "nullable-forms.seen")
+    requireNullableConstruction(localResolveSpelling(env, registry, "Payload", true, "forms", "", "") == "forms::Payload?" and
+        localResolveSpelling(env, registry, "Option<Payload>", false, "forms", "", "") == "forms::Option<forms::Payload>" and
+        localResolveSpelling(env, registry, "Option<Payload>", true, "forms", "", "") == "forms::Option<forms::Payload>?" and
+        localResolveSpelling(env, registry, "Link<Payload>", true, "forms", "", "") == "Link<forms::Payload>?" and
+        localResolveSpelling(env, registry, "Option<Link<Payload>>", false, "forms", "", "") == "forms::Option<Link<forms::Payload>>",
         "canonical resolution must preserve raw, Source, nested nullable and Link identities")
 }
 
@@ -327,14 +328,14 @@ fun main() r: Int {
         not localImplicitNullableConstruction("m::Payload?", "Unknown"),
         "unresolved and nonnullable types cannot invent construction")
     let registry = SemanticDeclarationRegistry.new()
-    let env = LocalTypeEnv.new(registry, "m", "nullable-identity.seen")
+    let env = LocalTypeEnv.new("m", "nullable-identity.seen")
     let canonicalOption = "seen_std.src.core.option::Option<m::Payload>"
     requireNullableConstruction(localTypeIsNullable(canonicalOption) and
         not localTypeIsNullable("m::Option<Int>"),
         "trusted canonical Option queries must preserve nominal shadow identity")
-    requireNullableConstruction(localMethodReceiverIdentity(env, canonicalOption) == canonicalOption and
-        localMethodReceiverIdentity(env, "m::Payload?") == "m::Payload" and
-        localMethodReceiverIdentity(env, "m::Option<Int>") == "m::Option<Int>",
+    requireNullableConstruction(localMethodReceiverIdentity(env, registry, canonicalOption) == canonicalOption and
+        localMethodReceiverIdentity(env, registry, "m::Payload?") == "m::Payload" and
+        localMethodReceiverIdentity(env, registry, "m::Option<Int>") == "m::Option<Int>",
         "explicit wrapper methods resolve against their own declaration")
     let wrappedLink = "seen_std.src.core.option::Option<Link<m::Payload>>"
     requireNullableConstruction(localLinkDeref(wrappedLink) == wrappedLink and

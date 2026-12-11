@@ -22,30 +22,30 @@ fun main() r: Int {
     let moduleName = "link_argument_probe"
     setModuleUnmigrated(moduleName, true)
     let registry = SemanticDeclarationRegistry.new()
-    let result = LexicalSemanticResult.new(registry)
+    let result = LexicalSemanticResult.new()
     let bindings = ScopedBindings.new()
     bindings.define("target", "m::Entry", false, "probe.seen", 1, 1)
     let call = linkCall()
-    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result,
+    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result, registry,
         moduleName, call, bindings, 0), "builtin link must only read its target")
 
     bindings.beginScope()
     bindings.define("link", "(own:m::Entry)->Int", false, "probe.seen", 2, 1)
-    requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(result, registry,
         moduleName, call, bindings, 0), "local function-value shadow keeps ownership")
-    requireLinkArgument(semanticExpressionBindingIdentity(result, call,
+    requireLinkArgument(semanticExpressionBindingIdentity(result, registry, call,
         bindings, moduleName) == "Int", "local function-value shadow keeps its result type")
     bindings.endScope()
 
     registry.registerDeclaration(moduleName, "link", "Function",
         moduleName + "::link", "probe.seen", 3, 1)
     registry.registerParameterOwnership(moduleName + "::link", 0, "own")
-    requireLinkArgument(semanticCallArgumentTransfersOwnership(result,
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(result, registry,
         moduleName, call, bindings, 0), "declared same-name function keeps ownership")
 
     bindings.beginScope()
     bindings.define("link", "(m::Entry)->Bool", false, "probe.seen", 4, 1)
-    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result,
+    requireLinkArgument(not semanticCallArgumentTransfersOwnership(result, registry,
         moduleName, call, bindings, 0), "local borrowing signature shadows a declared owning function")
     bindings.endScope()
 
@@ -54,8 +54,8 @@ fun main() r: Int {
         "other::consume", "other.seen", 1, 1)
     importedRegistry.registerParameterOwnership("other::consume", 0, "own")
     importedRegistry.registerImport(moduleName, "link", "other", "consume")
-    let imported = LexicalSemanticResult.new(importedRegistry)
-    requireLinkArgument(semanticCallArgumentTransfersOwnership(imported,
+    let imported = LexicalSemanticResult.new()
+    requireLinkArgument(semanticCallArgumentTransfersOwnership(imported, importedRegistry,
         moduleName, call, bindings, 0), "imported alias keeps declared ownership")
     println("PASS: intrinsic link borrows without overriding declared shadows")
     return 0

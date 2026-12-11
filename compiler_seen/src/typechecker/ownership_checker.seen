@@ -2,7 +2,7 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.local_types.{localTypeIsRawNullable}
-import parser.real_parser.{closureHasBlock, getClosureBlock}
+import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureBlockId, parserClosureBlockAt}
 import parser.real_parser.{parserClosureCaptureNames}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
@@ -100,7 +100,6 @@ class OwnSnapshot {
 
 class OwnChecker {
     var env: LocalTypeEnv
-    var table: LocalTypeTable
     // Bindings holding region-allocated values (design R2): they alias
     // freely and are never moved or dropped one by one. Escapes out of the
     // region are the region checker's job.
@@ -145,10 +144,21 @@ class OwnChecker {
     var continueDepths: Array<Int>
     var unsafeDepth: Int
     // Lexical scope depth, and the pending `defer` statements with the
-    // depth of the block that registered each one.
+    // depth of the block that registered each one. A pending statement is
+    // addressed by its path from the walk root (see statementPath) and
+    // read back from the AST owner when it runs; no node is kept here.
+    // deferRoots: closure block id, or -1 for the function body.
     var scopeDepth: Int
-    var deferStatements: Array<StatementNode>
+    var deferPathValues: Array<Int>
+    var deferPathStarts: Array<Int>
+    var deferPathCounts: Array<Int>
+    var deferRoots: Array<Int>
     var deferDepths: Array<Int>
+    // Path of the statement being checked from the walk root: statement
+    // index, then branch (then 0, else 1, loop 2) and index of each nested
+    // block. pathRoot is the closure block id, or -1 for the function body.
+    var statementPath: Array<Int>
+    var pathRoot: Int
     var loopScopeDepths: Array<Int>
     var tryDepth: Int
     var tryMoved: Array<Int>
@@ -173,11 +183,10 @@ class OwnChecker {
     var whyKeys: Array<String>
     var whyTexts: Array<String>
 
-    static fun new(env: LocalTypeEnv, table: LocalTypeTable,
+    static fun new(env: LocalTypeEnv,
         regions: RegionBindingTable) r: OwnChecker {
         return OwnChecker{
             env: env,
-            table: table,
             regions: regions,
             diagnostics: Array<SemanticDiagnostic>(),
             functionOwner: "",
@@ -202,8 +211,13 @@ class OwnChecker {
             continueDepths: Array<Int>(),
             unsafeDepth: 0,
             scopeDepth: 0,
-            deferStatements: Array<StatementNode>(),
+            deferPathValues: Array<Int>(),
+            deferPathStarts: Array<Int>(),
+            deferPathCounts: Array<Int>(),
+            deferRoots: Array<Int>(),
             deferDepths: Array<Int>(),
+            statementPath: Array<Int>(),
+            pathRoot: -1,
             loopScopeDepths: Array<Int>(),
             tryDepth: 0,
             tryMoved: Array<Int>(),
@@ -391,7 +405,7 @@ fun ownFieldsFirstEntry(fields: String) r: String {
 
 // 1 Copy, 0 owned, -1 unresolved identity. A resolved identity whose Copy
 // property cannot be proved (a generic parameter) is owned.
-fun ownCopyState(c: OwnChecker, identity: String) r: Int {
+fun ownCopyState(c: OwnChecker, registry: SemanticDeclarationRegistry, identity: String) r: Int {
     if identity == "" or identity == "Unknown" { return -1 }
     if identity == "Null" or identity == "Range" { return 1 }
     var i = c.copyKeys.length() - 1
@@ -400,7 +414,7 @@ fun ownCopyState(c: OwnChecker, identity: String) r: Int {
         i = i - 1
     }
     var state = 0
-    if ownershipTypeIsCopy(c.env.registry, c.functionOwner, identity) == 1 {
+    if ownershipTypeIsCopy(registry, c.functionOwner, identity) == 1 {
         state = 1
     }
     // A generic identity depends on the function; do not cache it.
@@ -413,41 +427,41 @@ fun ownCopyState(c: OwnChecker, identity: String) r: Int {
 
 // Binding kind of a non-initialised owner of this type: 1 owned type,
 // 0 Copy or unresolved.
-fun ownTrackedKind(c: OwnChecker, identity: String) r: Int {
-    if ownCopyState(c, identity) == 0 { return 1 }
+fun ownTrackedKind(c: OwnChecker, registry: SemanticDeclarationRegistry, identity: String) r: Int {
+    if ownCopyState(c, registry, identity) == 0 { return 1 }
     return 0
 }
 
 // True when the class of this identity declares its own drop behaviour.
-fun ownTypeHasUserDrop(c: OwnChecker, identity: String) r: Bool {
+fun ownTypeHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry, identity: String) r: Bool {
     let base = localTypeBaseName(localStripNullable(identity))
     if base == "" { return false }
     if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
         return false
     }
-    if c.env.registry.instanceMethodIndex(base, "drop") >= 0 { return true }
-    return c.env.registry.hasDecorator(base, "c_resource")
+    if registry.instanceMethodIndex(base, "drop") >= 0 { return true }
+    return registry.hasDecorator(base, "c_resource")
 }
 
 // Casts and local owner moves preserve physical allocation provenance. A
 // function's nominal return type alone is never an exact-allocation proof.
-fun ownActualAllocationType(c: OwnChecker, expression: ParserExpressionNode,
+fun ownActualAllocationType(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     depth: Int) r: String {
     if depth > 64 { return "" }
     if ownershipCastReadsAddress(expression) { return "" }
     if expression.kind == "Cast" and expression.operands.length() > 0 {
-        return ownActualAllocationType(c, expression.operands[0], depth + 1)
+        return ownActualAllocationType(c, registry, expression.operands[0], depth + 1)
     }
     if expression.kind == "VarExpr" or expression.kind == "Variable" {
         let index = c.env.lookupIndex(ownExpressionName(expression))
         if index >= 0 and index < c.actualTypes.length() { return c.actualTypes[index] }
         return ""
     }
-    if expression.kind == "StructLiteral" { return localTypeOfExpression(c.env, expression) }
+    if expression.kind == "StructLiteral" { return localTypeOfExpression(c.env, registry, expression) }
     if expression.kind == "Call" and c.env.lookupIndex(expression.callee) < 0 {
-        let declaration = c.env.lookupName(expression.callee)
-        if declaration >= 0 and c.env.registry.kinds[declaration] == "Class" {
-            return localTypeOfExpression(c.env, expression)
+        let declaration = c.env.lookupName(registry, expression.callee)
+        if declaration >= 0 and registry.kinds[declaration] == "Class" {
+            return localTypeOfExpression(c.env, registry, expression)
         }
     }
     return ""
@@ -456,14 +470,13 @@ fun ownActualAllocationType(c: OwnChecker, expression: ParserExpressionNode,
 // An erased base owner may dispatch a descendant's user destructor. Follow
 // exact declared parent edges; same-name classes in another module cannot
 // contribute a destructor to this hierarchy.
-fun ownUnknownAllocationHasUserDrop(c: OwnChecker, identity: String) r: Bool {
+fun ownUnknownAllocationHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry, identity: String) r: Bool {
     let base = localTypeBaseName(localStripNullable(identity))
-    if ownTypeHasUserDrop(c, base) { return true }
-    let registry = c.env.registry
+    if ownTypeHasUserDrop(c, registry, base) { return true }
     if not semanticClassHasInheritance(registry, base) { return false }
     var candidate = 0
     while candidate < registry.canonicalNames.length() {
-        if registry.kinds[candidate] == "Class" and ownTypeHasUserDrop(c, registry.canonicalNames[candidate]) {
+        if registry.kinds[candidate] == "Class" and ownTypeHasUserDrop(c, registry, registry.canonicalNames[candidate]) {
             var owner = registry.canonicalNames[candidate]
             var depth = 0
             while owner != "" and depth <= registry.canonicalNames.length() {
@@ -490,16 +503,16 @@ fun ownUnknownAllocationHasUserDrop(c: OwnChecker, identity: String) r: Bool {
     }
     return false
 }
-fun ownReceiverHasUserDrop(c: OwnChecker, node: ParserExpressionNode,
+fun ownReceiverHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry, node: ParserExpressionNode,
     receiverIdentity: String) r: Bool {
     var actual = ""
-    if node.operands.length() > 0 { actual = ownActualAllocationType(c, node.operands[0], 0) }
+    if node.operands.length() > 0 { actual = ownActualAllocationType(c, registry, node.operands[0], 0) }
     else {
         let index = c.env.lookupIndex(node.literalValue)
         if index >= 0 and index < c.actualTypes.length() { actual = c.actualTypes[index] }
     }
-    if actual != "" { return ownTypeHasUserDrop(c, actual) }
-    return ownUnknownAllocationHasUserDrop(c, receiverIdentity)
+    if actual != "" { return ownTypeHasUserDrop(c, registry, actual) }
+    return ownUnknownAllocationHasUserDrop(c, registry, receiverIdentity)
 }
 
 // ---- Binding scopes and states ----
@@ -972,37 +985,37 @@ fun ownUseFieldPath(c: OwnChecker, index: Int, name: String, path: String,
 
 // What a root name denotes: 1 a local binding, 2 a field of the receiver
 // written without `this`, 3 a global, 0 not a place (type or module name).
-fun ownRootClass(c: OwnChecker, name: String) r: Int {
+fun ownRootClass(c: OwnChecker, registry: SemanticDeclarationRegistry, name: String) r: Int {
     if name == "" { return 0 }
     if c.env.lookupIndex(name) >= 0 { return 1 }
-    if c.env.hasInstanceField(name) { return 2 }
-    let index = c.env.lookupName(name)
-    if index >= 0 and c.env.registry.kinds[index] == "Global" { return 3 }
+    if c.env.hasInstanceField(registry, name) { return 2 }
+    let index = c.env.lookupName(registry, name)
+    if index >= 0 and registry.kinds[index] == "Global" { return 3 }
     return 0
 }
 
 // True when a class on the field path of a place declares its own drop.
-fun ownPathHasUserDrop(c: OwnChecker, expression: ParserExpressionNode)
+fun ownPathHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode)
     r: Bool {
 
-    return ownPathHasUserDropAt(c, expression, 0)
+    return ownPathHasUserDropAt(c, registry, expression, 0)
 }
 
 // One field step of ownPathHasUserDrop, then the step below it (at most 64).
-fun ownPathHasUserDropAt(c: OwnChecker, node: ParserExpressionNode,
+fun ownPathHasUserDropAt(c: OwnChecker, registry: SemanticDeclarationRegistry, node: ParserExpressionNode,
     depth: Int) r: Bool {
 
     if node.kind != "MemberAccess" or depth >= 64 { return false }
-    let receiverIdentity = localReceiverType(c.env, node)
+    let receiverIdentity = localReceiverType(c.env, registry, node)
     // A class's own destructor may take its fields apart: that is how
     // it releases them. Anywhere else a partial move out of a class
     // with a user-written destructor would leave the destructor running
     // on a value with missing fields.
-    if ownReceiverHasUserDrop(c, node, receiverIdentity) and
+    if ownReceiverHasUserDrop(c, registry, node, receiverIdentity) and
         not (ownInsideDestructorOf(c, receiverIdentity) and
             ownFieldReceiverIsThis(node)) { return true }
     if node.literalValue == "" and node.operands.length() > 0 {
-        return ownPathHasUserDropAt(c, node.operands[0], depth + 1)
+        return ownPathHasUserDropAt(c, registry, node.operands[0], depth + 1)
     }
     return false
 }
@@ -1051,14 +1064,14 @@ fun ownIsRegionRooted(c: OwnChecker, expression: ParserExpressionNode)
 
 // True when an expression is a place rooted in a binding, a field of the
 // receiver or a global.
-fun ownExpressionIsPlace(c: OwnChecker, expression: ParserExpressionNode)
+fun ownExpressionIsPlace(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode)
     r: Bool {
 
     let saved = c.placeFieldOnly
     let root = ownPlaceRootName(c, expression)
     c.placeFieldOnly = saved
     if root == "" { return false }
-    return ownRootClass(c, root) != 0
+    return ownRootClass(c, registry, root) != 0
 }
 
 // Builtin and library accessors that return an element their container
@@ -1070,18 +1083,18 @@ fun ownAccessorName(name: String) r: Bool {
 }
 
 // True when a method call's receiver is not owned by the caller.
-fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
+fun ownReceiverIsBorrowed(c: OwnChecker, registry: SemanticDeclarationRegistry, call: ParserExpressionNode)
     r: Bool {
 
     if call.literalValue != "" {
         let index = c.env.lookupIndex(call.literalValue)
         if index >= 0 { return c.kinds[index] == 2 or c.borrowSources[index] == "@nullable_header" }
-        let rootClass = ownRootClass(c, call.literalValue)
+        let rootClass = ownRootClass(c, registry, call.literalValue)
         return rootClass == 2 or rootClass == 3
     }
     if call.operands.length() == 0 { return false }
     let base = call.operands[0]
-    if ownExpressionIsPlace(c, base) {
+    if ownExpressionIsPlace(c, registry, base) {
         // A field of an owner local is owned through it: consuming it is a
         // partial move of that local, not a move out of a borrow.
         let saved = c.placeFieldOnly
@@ -1090,23 +1103,22 @@ fun ownReceiverIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
         c.placeFieldOnly = saved
         let rootIndex = c.env.lookupIndex(root)
         if rootIndex >= 0 and c.kinds[rootIndex] == 1 and fieldOnly == 1 and
-            not ownPathHasUserDrop(c, base) {
+            not ownPathHasUserDrop(c, registry, base) {
             return false
         }
         return true
     }
-    return ownIsBorrowedValue(c, base)
+    return ownIsBorrowedValue(c, registry, base)
 }
 
 // Builtin queries have no source declaration. A declared query is audited
 // only in the two core modules, and written conventions always take priority.
-fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
+fun ownCallIsPayloadQuery(c: OwnChecker, registry: SemanticDeclarationRegistry, call: ParserExpressionNode,
     receiverIdentity: String, declarationIndex: Int) r: Bool {
     if not ownBuiltinMethodBorrowsPayload(call.callee) { return false }
     if not localTypeIsNullable(receiverIdentity) and
         not localTypeIsResult(receiverIdentity) { return false }
     if declarationIndex < 0 { return true }
-    let registry = c.env.registry
     let moduleName = registry.modules[declarationIndex]
     if moduleName != "seen_std.src.core.option" and
         moduleName != "seen_std.src.core.result" { return false }
@@ -1132,32 +1144,32 @@ fun ownCallIsPayloadQuery(c: OwnChecker, call: ParserExpressionNode,
 }
 
 // True when a method call returns a value its receiver keeps owning.
-fun ownOwnsNullableViewHeader(c: OwnChecker,
+fun ownOwnsNullableViewHeader(c: OwnChecker, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: Bool {
-    return ownOwnsNullableViewHeaderImpl(c, expression, 0)
+    return ownOwnsNullableViewHeaderImpl(c, registry, expression, 0)
 }
 
 // The arm initializerArmAt(expression, arm) selects, reached as a place of
 // `expression`: the walk below may rewrite it (imported receiver calls).
-fun ownArmOwnsNullableViewHeader(c: OwnChecker,
+fun ownArmOwnsNullableViewHeader(c: OwnChecker, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, arm: Int, depth: Int) r: Bool {
     if expression.kind == "IfExpression" {
-        return ownArmValueOwnsNullableViewHeader(c, expression.operands[arm + 1], depth)
+        return ownArmValueOwnsNullableViewHeader(c, registry, expression.operands[arm + 1], depth)
     }
     var armNode = expression.arguments[arm]
     if armNode.operands.length() > 1 {
-        return ownArmValueOwnsNullableViewHeader(c, armNode.operands[1], depth)
+        return ownArmValueOwnsNullableViewHeader(c, registry, armNode.operands[1], depth)
     }
-    return ownArmValueOwnsNullableViewHeader(c, armNode, depth)
+    return ownArmValueOwnsNullableViewHeader(c, registry, armNode, depth)
 }
 
-fun ownArmValueOwnsNullableViewHeader(c: OwnChecker,
+fun ownArmValueOwnsNullableViewHeader(c: OwnChecker, registry: SemanticDeclarationRegistry,
     value: ParserExpressionNode, depth: Int) r: Bool {
     return not initializerArmDiverges(value) and
-        ownOwnsNullableViewHeaderImpl(c, value, depth + 1)
+        ownOwnsNullableViewHeaderImpl(c, registry, value, depth + 1)
 }
 
-fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
+fun ownOwnsNullableViewHeaderImpl(c: OwnChecker, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, depth: Int) r: Bool {
     if ownershipCastReadsAddress(expression) { return false }
 
@@ -1170,7 +1182,7 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
         var operand = 0
         if viewKind == "Elvis" or viewKind == "NullCoalesce" { operand = 1 }
         while operand < expression.operands.length() {
-            if ownOwnsNullableViewHeaderImpl(c, expression.operands[operand], depth + 1) { return true }
+            if ownOwnsNullableViewHeaderImpl(c, registry, expression.operands[operand], depth + 1) { return true }
             operand = operand + 1
         }
     }
@@ -1178,7 +1190,7 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
         var arm = 0
         let count = initializerArmCount(expression)
         while arm < count {
-            if ownArmOwnsNullableViewHeader(c, expression, arm, depth) { return true }
+            if ownArmOwnsNullableViewHeader(c, registry, expression, arm, depth) { return true }
             arm = arm + 1
         }
     }
@@ -1189,70 +1201,70 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker,
             c.borrowSources[index] == "@nullable_header"
     }
     if expression.kind != "Call" and expression.kind != "MethodCall" { return false }
-    let declaration = localCalleeIndex(c.env, expression)
+    let declaration = localCalleeIndex(c.env, registry, expression)
     var canonical = ""
-    if declaration >= 0 { canonical = c.env.registry.canonicalNames[declaration] }
+    if declaration >= 0 { canonical = registry.canonicalNames[declaration] }
     if functionResultHasBorrowedNullablePayload(canonical) { return true }
     if expression.kind == "MethodCall" {
-        let lookupReceiver = localReceiverType(c.env, expression)
-        if ownershipNativeNullableLookupIn(c.env.registry, c.env.moduleName,
+        let lookupReceiver = localReceiverType(c.env, registry, expression)
+        if ownershipNativeNullableLookupIn(registry, c.env.moduleName,
             lookupReceiver, expression.callee) { return true }
     }
     if not ownershipIsNullableConstructor(canonical) or
         expression.arguments.length() != 1 { return false }
-    let argumentType = localTypeOfExpression(c.env, expression.arguments[0])
-    return ownCopyState(c, argumentType) != 1 and
-        ownIsBorrowedValue(c, expression.arguments[0])
+    let argumentType = localTypeOfExpression(c.env, registry, expression.arguments[0])
+    return ownCopyState(c, registry, argumentType) != 1 and
+        ownIsBorrowedValue(c, registry, expression.arguments[0])
 }
 
-fun ownCallResultIsBorrowed(c: OwnChecker, call: ParserExpressionNode)
+fun ownCallResultIsBorrowed(c: OwnChecker, registry: SemanticDeclarationRegistry, call: ParserExpressionNode)
     r: Bool {
 
-    if ownOwnsNullableViewHeader(c, call) { return false }
-    let receiverIdentity = localReceiverType(c.env, call)
+    if ownOwnsNullableViewHeader(c, registry, call) { return false }
+    let receiverIdentity = localReceiverType(c.env, registry, call)
     let receiverKind = c.env.receiverKind
-    let declarationIndex = localCalleeIndex(c.env, call)
+    let declarationIndex = localCalleeIndex(c.env, registry, call)
     // Audited wrapper queries keep their payload even when an unmigrated
     // library body has a provisional consuming convention.
-    if ownCallIsPayloadQuery(c, call, receiverIdentity, declarationIndex) {
+    if ownCallIsPayloadQuery(c, registry, call, receiverIdentity, declarationIndex) {
         return true
     }
     if receiverKind != 0 {
-        return localCallableReturnsBorrow(c.env, declarationIndex)
+        return localCallableReturnsBorrow(c.env, registry, declarationIndex)
     }
     if declarationIndex >= 0 {
-        let calleeModule = c.env.registry.modules[declarationIndex]
+        let calleeModule = registry.modules[declarationIndex]
         if calleeModule == c.env.moduleName or
             not moduleOnUnmigratedList(calleeModule) {
             // A checked callee says what it returns: its body cannot hand
             // out a stored element as an owner (E_OWNERSHIP_MOVE_FROM_PLACE).
-            return localCallableReturnsBorrow(c.env, declarationIndex)
+            return localCallableReturnsBorrow(c.env, registry, declarationIndex)
         }
     }
     // Builtin or not yet migrated callee: classify by the operation.
     if ownAccessorName(call.callee) { return true }
-    return localCallableReturnsBorrow(c.env, declarationIndex)
+    return localCallableReturnsBorrow(c.env, registry, declarationIndex)
 }
 
 // True when the value of an expression is stored in, or borrowed from,
 // something the expression does not own: a borrow binding, a place, an
 // element, or the result of an accessor or borrowed-result call. Such a
 // value can be read but never moved or freed by this function.
-fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
+fun ownIsBorrowedValue(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode)
     r: Bool {
     if ownershipCastReadsAddress(expression) { return false }
 
 
     let kind = expression.kind
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeIsResult(localPropagatedType(c.env, expression.operands[0])) {
+        localTypeIsResult(localPropagatedType(c.env, registry, expression.operands[0])) {
         return false
     }
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         let index = c.env.lookupIndex(name)
         if index >= 0 { return c.kinds[index] == 2 or c.borrowSources[index] == "@nullable_header" }
-        let rootClass = ownRootClass(c, name)
+        let rootClass = ownRootClass(c, registry, name)
         return rootClass == 2 or rootClass == 3
     }
     if (kind == "MemberAccess" or kind == "SafeNavigation" or
@@ -1261,57 +1273,57 @@ fun ownIsBorrowedValue(c: OwnChecker, expression: ParserExpressionNode)
     }
     if kind == "MemberAccess" or kind == "SafeNavigation" {
         if expression.literalValue != "" {
-            return ownRootClass(c, expression.literalValue) != 0
+            return ownRootClass(c, registry, expression.literalValue) != 0
         }
         if expression.operands.length() == 0 { return false }
         let base = expression.operands[0]
-        if ownExpressionIsPlace(c, base) { return true }
+        if ownExpressionIsPlace(c, registry, base) { return true }
         // A field read through a payload extraction (`r.unwrapErr().code`)
         // leaves the optional or result intact (ownMethodCall does not
         // consume it there), so the field stays owned by it.
         if base.kind == "MethodCall" and
             ownBuiltinMethodBorrowsPayload(base.callee) and
             c.env.lookupIndex(base.callee) < 0 and
-            localCalleeIndex(c.env, base) < 0 { return true }
-        return ownIsBorrowedValue(c, base)
+            localCalleeIndex(c.env, registry, base) < 0 { return true }
+        return ownIsBorrowedValue(c, registry, base)
     }
     if kind == "IndexAccess" { return true }
-    if kind == "MethodCall" { return ownCallResultIsBorrowed(c, expression) }
+    if kind == "MethodCall" { return ownCallResultIsBorrowed(c, registry, expression) }
     if kind == "Call" {
-        let callee = localCalleeIndex(c.env, expression)
-        return localCallableReturnsBorrow(c.env, callee)
+        let callee = localCalleeIndex(c.env, registry, expression)
+        return localCallableReturnsBorrow(c.env, registry, callee)
     }
     if kind == "Await" { return false }
     if kind == "Cast" and expression.operands.length() > 0 {
-        let operandType = localTypeOfExpression(c.env, expression.operands[0])
+        let operandType = localTypeOfExpression(c.env, registry, expression.operands[0])
         if ownershipCastIsHandleView(expression, operandType) { return true }
     }
     if (kind == "Cast" or kind == "TryPropagate") and
         expression.operands.length() > 0 {
-        return ownIsBorrowedValue(c, expression.operands[0])
+        return ownIsBorrowedValue(c, registry, expression.operands[0])
     }
     if (kind == "Elvis" or kind == "NullCoalesce") and
         expression.operands.length() > 1 {
-        return ownIsBorrowedValue(c, expression.operands[0]) or
-            ownIsBorrowedValue(c, expression.operands[1])
+        return ownIsBorrowedValue(c, registry, expression.operands[0]) or
+            ownIsBorrowedValue(c, registry, expression.operands[1])
     }
     return false
 }
 
 // A borrowed value of an owned type is required as an owner.
-fun ownCheckBorrowedConsumed(c: OwnChecker, expression: ParserExpressionNode,
+fun ownCheckBorrowedConsumed(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     context: String) r: Void {
 
     // Consuming extraction from a raw-nullable field of an owned value
     // (`this.value.unwrap()` with an own receiver) moves that field out
     // (rule O7); the result is an owned value, not a view.
-    if ownConsumesNullableFieldOfOwner(c, expression) {
-        ownConsumePlace(c, expression.operands[0], context)
+    if ownConsumesNullableFieldOfOwner(c, registry, expression) {
+        ownConsumePlace(c, rootFunction, localTypes, registry, expression.operands[0], context)
         return
     }
-    if not ownIsBorrowedValue(c, expression) { return }
-    let consumedType = localTypeOfExpression(c.env, expression)
-    if ownCopyState(c, consumedType) != 0 {
+    if not ownIsBorrowedValue(c, registry, expression) { return }
+    let consumedType = localTypeOfExpression(c.env, registry, expression)
+    if ownCopyState(c, registry, consumedType) != 0 {
         return
     }
     let placeText = ownPlaceText(expression)
@@ -1320,7 +1332,7 @@ fun ownCheckBorrowedConsumed(c: OwnChecker, expression: ParserExpressionNode,
         "a value its container keeps owning", context, hint)
 }
 
-fun ownConsumesNullableFieldOfOwner(c: OwnChecker,
+fun ownConsumesNullableFieldOfOwner(c: OwnChecker, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: Bool {
     if expression.kind != "MethodCall" or expression.operands.length() == 0 {
         return false
@@ -1329,10 +1341,10 @@ fun ownConsumesNullableFieldOfOwner(c: OwnChecker,
         expression.callee != "unwrapOr" { return false }
     let receiver = expression.operands[0]
     if receiver.kind != "MemberAccess" { return false }
-    let fieldType = localTypeOfExpression(c.env, receiver)
+    let fieldType = localTypeOfExpression(c.env, registry, receiver)
     if not fieldType.endsWith("?") { return false }
     // A Copy payload is copied out; only an owned payload moves the field.
-    if ownCopyState(c, fieldType.substring(0, fieldType.length() - 1)) == 1 {
+    if ownCopyState(c, registry, fieldType.substring(0, fieldType.length() - 1)) == 1 {
         return false
     }
     // Fields never consume implicitly (O6): only a receiver that is already
@@ -1359,14 +1371,14 @@ fun ownReportMoveFromPlace(c: OwnChecker, placeText: String, what: String,
 // a parameter it consumes must be `own` in the type, or the caller would
 // keep using what the callee consumed; a parameter the type passes `own`
 // must be consumed, or nothing would drop it.
-fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
+fun ownFunctionValue(c: OwnChecker, registry: SemanticDeclarationRegistry, name: String) r: Void {
     if name == "" or name == "null" or name == "this" { return }
-    if c.env.hasInstanceField(name) { return }
-    let index = c.env.lookupName(name)
+    if c.env.hasInstanceField(registry, name) { return }
+    let index = c.env.lookupName(registry, name)
     if index < 0 { return }
-    let kind = c.env.registry.kinds[index]
+    let kind = registry.kinds[index]
     if kind != "Function" and kind != "Method" { return }
-    let list = c.env.registry.callableParameterTypeList(index)
+    let list = registry.callableParameterTypeList(index)
     let expectedCount = functionTypeParameterCount(c.expectedFunctionType)
     if expectedCount >= 0 {
         var actualCount = 0
@@ -1382,14 +1394,14 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
         if spelling == "" {
             more = false
         } else {
-            let consumes = localArgumentTransfers(c.env, index,
+            let consumes = localArgumentTransfers(c.env, registry, index,
                 parameterIndex)
             let typeOwns = functionTypeParameterConvention(
                 c.expectedFunctionType, parameterIndex) == "own"
             if consumes != typeOwns {
-                let calleeModule = c.env.registry.modules[index]
-                let calleeCanonical = c.env.registry.canonicalNames[index]
-                let identity = localResolveSpelling(c.env, spelling, false,
+                let calleeModule = registry.modules[index]
+                let calleeCanonical = registry.canonicalNames[index]
+                let identity = localResolveSpelling(c.env, registry, spelling, false,
                     calleeModule, calleeCanonical, "")
                 // A generic parameter is instantiated by the expected type
                 // (`(ref Int8, Int8) -> Void` for `<T>(ref v: T, x: T)`): for
@@ -1399,8 +1411,8 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
                 else if expectedIdentity.startsWith("move:") { expectedIdentity = expectedIdentity.substring(5, expectedIdentity.length()) }
                 else if expectedIdentity.startsWith("borrow:") { expectedIdentity = expectedIdentity.substring(7, expectedIdentity.length()) }
                 let expectedCopy = expectedIdentity != "" and not expectedIdentity.startsWith("ref:") and
-                    ownCopyState(c, expectedIdentity) == 1
-                if ownCopyState(c, identity) != 1 and not expectedCopy {
+                    ownCopyState(c, registry, expectedIdentity) == 1
+                if ownCopyState(c, registry, identity) != 1 and not expectedCopy {
                     let position = parameterIndex + 1
                     if consumes {
                         var expected = "no function type is expected " +
@@ -1438,7 +1450,7 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
 
 // Ownership of a plain name is required. `identity` is the name's type when
 // the caller already knows it, or "".
-fun ownConsumeName(c: OwnChecker, name: String, identity: String,
+fun ownConsumeName(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, name: String, identity: String,
     context: String) r: Void {
 
     if name == "" or name == "null" { return }
@@ -1460,9 +1472,9 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
         }
         return
     }
-    let rootClass = ownRootClass(c, name)
+    let rootClass = ownRootClass(c, registry, name)
     if rootClass != 2 and rootClass != 3 {
-        ownFunctionValue(c, name)
+        ownFunctionValue(c, registry, name)
         return
     }
     if rootClass == 2 {
@@ -1474,11 +1486,11 @@ fun ownConsumeName(c: OwnChecker, name: String, identity: String,
             place.kind = "MemberAccess"
             place.literalValue = "this"
             place.variableName = name
-            ownConsumePlace(c, place, context)
+            ownConsumePlace(c, rootFunction, localTypes, registry, place, context)
             return
         }
     }
-    let copyState = ownCopyState(c, identity)
+    let copyState = ownCopyState(c, registry, identity)
     // A function value in a field or global may own a closure environment.
     if copyState == 1 and not ownFunctionValueType(identity) { return }
     if copyState < 0 {
@@ -1508,26 +1520,26 @@ fun ownKeepsDestructorFields(c: OwnChecker, root: String) r: Bool {
 }
 
 // Ownership of a field, element or safe-navigation path is required.
-fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
+fun ownConsumePlace(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     context: String) r: Void {
 
-    ownRead(c, expression)
+    ownRead(c, rootFunction, localTypes, registry, expression)
     let root = ownPlaceRootName(c, expression)
     let fieldOnly = c.placeFieldOnly
     if root == "" {
         // A projection of a computed value: owned only when that value is.
-        ownCheckBorrowedConsumed(c, expression, context)
+        ownCheckBorrowedConsumed(c, rootFunction, localTypes, registry, expression, context)
         return
     }
-    let rootClass = ownRootClass(c, root)
+    let rootClass = ownRootClass(c, registry, root)
     if rootClass == 0 { return }
     if rootClass == 1 and c.origins[c.env.lookupIndex(root)] == 5 {
         // Region-bound values alias freely (design R2).
         return
     }
     let placeText = ownPlaceText(expression)
-    let placeIdentity = localTypeOfExpression(c.env, expression)
-    let copyState = ownCopyState(c, placeIdentity)
+    let placeIdentity = localTypeOfExpression(c.env, registry, expression)
+    let copyState = ownCopyState(c, registry, placeIdentity)
     if copyState == 1 and not ownFunctionValueType(placeIdentity) { return }
     if copyState < 0 {
         ownReport(c, "E_OWNERSHIP_TYPE_UNRESOLVED", "type", placeText,
@@ -1537,7 +1549,7 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     }
     if rootClass == 1 and fieldOnly == 1 and g_ownTakeRestorePlace != "" and
         ownershipFieldPathText(expression) == g_ownTakeRestorePlace and
-        not ownPathHasUserDrop(c, expression) {
+        not ownPathHasUserDrop(c, registry, expression) {
         // Take and restore (finding D3): the next statement puts a value
         // back before anything can observe the empty field, so the owner
         // is neither consumed (O7) nor left with a hole (O6). Codegen
@@ -1547,7 +1559,7 @@ fun ownConsumePlace(c: OwnChecker, expression: ParserExpressionNode,
     if rootClass == 1 {
         let index = c.env.lookupIndex(root)
         if index >= 0 and c.kinds[index] == 1 and fieldOnly == 1 and
-            not ownPathHasUserDrop(c, expression) {
+            not ownPathHasUserDrop(c, registry, expression) {
 
             // O7 consumes the whole local. Only the destructor receiver
             // keeps field state so its body may release the remaining fields.
@@ -1628,20 +1640,20 @@ fun ownBuiltinMethodConsumesReceiver(methodName: String) r: Bool {
     return methodName == "intoOk" or methodName == "intoErr"
 }
 
-fun ownArguments(c: OwnChecker, call: ParserExpressionNode,
+fun ownArguments(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode,
     declarationIndex: Int, storeAll: Bool, calleeText: String) r: Void {
 
-    ownArgumentsTyped(c, call, declarationIndex, storeAll, calleeText, "")
+    ownArgumentsTyped(c, rootFunction, localTypes, registry, call, declarationIndex, storeAll, calleeText, "")
 }
 
 // functionType is the type of the function value being called, or "".
-fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
+fun ownArgumentsTyped(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode,
     declarationIndex: Int, storeAll: Bool, calleeText: String,
     functionType: String) r: Void {
 
     var parameterTypes = ""
     if declarationIndex >= 0 {
-        parameterTypes = c.env.registry.callableParameterTypeList(
+        parameterTypes = registry.callableParameterTypeList(
             declarationIndex)
     }
     let savedExpected = c.expectedFunctionType
@@ -1653,7 +1665,7 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
         var parameterType = ""
         if declarationIndex >= 0 {
             parameterType = localParameterSpelling(parameterTypes, i +
-                c.env.registry.callableReceiverOffset(declarationIndex))
+                registry.callableReceiverOffset(declarationIndex))
         } else if functionType != "" {
             parameterType = ownFunctionTypeParameter(functionType, i)
         }
@@ -1662,18 +1674,18 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
         }
         var closureEscapes = storeAll
         if declarationIndex >= 0 {
-            closureEscapes = localArgumentTransfers(c.env, declarationIndex, i)
+            closureEscapes = localArgumentTransfers(c.env, registry, declarationIndex, i)
         } else if functionType != "" {
             closureEscapes = functionTypeParameterConvention(functionType, i) == "own"
         }
         if argument.kind == "Closure" and closureEscapes {
-            ownEscapingClosure(c, argument)
+            ownEscapingClosure(c, rootFunction, localTypes, registry, argument)
         } else if argument.kind == "Closure" {
-            ownClosure(c, argument)
+            ownClosure(c, rootFunction, localTypes, registry, argument)
         } else {
             var transfers = storeAll
             if declarationIndex >= 0 {
-                transfers = localArgumentTransfers(c.env, declarationIndex,
+                transfers = localArgumentTransfers(c.env, registry, declarationIndex,
                     i)
             } else if functionType != "" {
                 transfers = functionTypeParameterConvention(functionType,
@@ -1681,29 +1693,29 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
             }
             var expectedIdentity = parameterType
             if declarationIndex >= 0 {
-                let calleeModule = c.env.registry.modules[declarationIndex]
-                let calleeOwner = c.env.registry.canonicalNames[declarationIndex]
-                expectedIdentity = localResolveSpelling(c.env, parameterType, false,
+                let calleeModule = registry.modules[declarationIndex]
+                let calleeOwner = registry.canonicalNames[declarationIndex]
+                expectedIdentity = localResolveSpelling(c.env, registry, parameterType, false,
                     calleeModule, calleeOwner, "")
             }
             if localImplicitNullableConstruction(expectedIdentity,
-                localTypeOfExpression(c.env, argument)) {
+                localTypeOfExpression(c.env, registry, argument)) {
                 var readOnly = false
                 if declarationIndex >= 0 {
-                    readOnly = localArgumentIsReadOnly(c.env, declarationIndex, i)
+                    readOnly = localArgumentIsReadOnly(c.env, registry, declarationIndex, i)
                 } else if functionType != "" {
                     readOnly = functionTypeParameterConvention(functionType, i) == "borrow"
                 }
                 transfers = not readOnly
             }
             if i == 0 and declarationIndex >= 0 and
-                ownershipIsNullableConstructor(c.env.registry.canonicalNames[declarationIndex]) and
-                ownOwnsNullableViewHeader(c, call) { transfers = false }
+                ownershipIsNullableConstructor(registry.canonicalNames[declarationIndex]) and
+                ownOwnsNullableViewHeader(c, registry, call) { transfers = false }
             if transfers {
                 // An inferred `own`: say which line of the callee keeps it.
                 if declarationIndex >= 0 {
                     let calleeCanonical =
-                        c.env.registry.canonicalNames[declarationIndex]
+                        registry.canonicalNames[declarationIndex]
                     let reason = conventionTableReason(calleeCanonical, i)
                     if reason != "" and
                         conventionTableWord(calleeCanonical, i) == "own" {
@@ -1713,11 +1725,11 @@ fun ownArgumentsTyped(c: OwnChecker, call: ParserExpressionNode,
                 }
                 // `argument` ends above: ownOwnsNullableViewHeader may
                 // rewrite `call`, so the argument is reached through it.
-                ownConsume(c, call.arguments[i], "passed to '" + calleeText +
+                ownConsume(c, rootFunction, localTypes, registry, call.arguments[i], "passed to '" + calleeText +
                     "', which takes ownership")
                 c.currentWhy = ""
             } else {
-                ownRead(c, call.arguments[i])
+                ownRead(c, rootFunction, localTypes, registry, call.arguments[i])
             }
         }
         i = i + 1
@@ -1741,35 +1753,35 @@ fun ownFunctionTypeParameter(functionType: String, index: Int) r: String {
     return parameter
 }
 
-fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
+fun ownCall(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode) r: Void {
     let name = call.callee
-    ownCheckDefaultValue(c, call)
+    ownCheckDefaultValue(c, registry, call)
     let localIndex = c.env.lookupIndex(name)
     if localIndex >= 0 {
         // A function value: its type says how each argument is passed;
         // a parameter without a convention borrows.
         ownUse(c, localIndex, name, false)
         let functionType = c.env.types[localIndex]
-        ownArgumentsTyped(c, call, -1, false, name, functionType)
+        ownArgumentsTyped(c, rootFunction, localTypes, registry, call, -1, false, name, functionType)
         return
     }
     let intrinsic = ownershipIntrinsicCandidate(
-        localCallOperation(c.env, call), call.arguments.length())
+        localCallOperation(c.env, registry, call), call.arguments.length())
     if intrinsic > 0 {
-        ownIntrinsic(c, call, intrinsic)
+        ownIntrinsic(c, rootFunction, localTypes, registry, call, intrinsic)
         return
     }
-    let declarationIndex = localCalleeIndex(c.env, call)
+    let declarationIndex = localCalleeIndex(c.env, registry, call)
     if declarationIndex >= 0 {
-        ownArguments(c, call, declarationIndex, false, name)
-        if functionNeverReturns(c.env.registry,
-            c.env.registry.canonicalNames[declarationIndex]) {
+        ownArguments(c, rootFunction, localTypes, registry, call, declarationIndex, false, name)
+        if functionNeverReturns(registry,
+            registry.canonicalNames[declarationIndex]) {
             c.dead = 1
         }
         return
     }
-    if unresolvedBuiltinNeverReturns(c.env.registry, c.env.moduleName, name) {
-        ownArguments(c, call, -1, false, name)
+    if unresolvedBuiltinNeverReturns(registry, c.env.moduleName, name) {
+        ownArguments(c, rootFunction, localTypes, registry, call, -1, false, name)
         c.dead = 1
         return
     }
@@ -1786,41 +1798,41 @@ fun ownCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             let argumentIndex = c.env.lookupIndex(argumentName)
             ownFreeBinding(c, argumentName, argumentIndex)
         } else {
-            ownFreePlace(c, argument)
+            ownFreePlace(c, rootFunction, localTypes, registry, argument)
         }
         return
     }
     var storeAll = false
     if name == "Some" or name == "Ok" or name == "Err" or
         localStartsUppercase(name) { storeAll = true }
-    ownArguments(c, call, -1, storeAll, name)
+    ownArguments(c, rootFunction, localTypes, registry, call, -1, storeAll, name)
 }
 
 
 // A place the operations may read and write twice: a binding, field or
 // element path whose index expressions are names or literals.
-fun ownIsPurePlace(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
+fun ownIsPurePlace(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode) r: Bool {
     let kind = expression.kind
     if kind == "VarExpr" or kind == "Variable" {
         let name = ownExpressionName(expression)
         if name == "" or name == "null" { return false }
         if c.env.lookupIndex(name) >= 0 { return true }
-        let rootClass = ownRootClass(c, name)
+        let rootClass = ownRootClass(c, registry, name)
         return rootClass == 2 or rootClass == 3
     }
     if kind == "MemberAccess" {
         if expression.literalValue != "" {
-            return ownRootClass(c, expression.literalValue) != 0
+            return ownRootClass(c, registry, expression.literalValue) != 0
         }
         if expression.operands.length() == 0 { return false }
-        return ownIsPurePlace(c, expression.operands[0])
+        return ownIsPurePlace(c, registry, expression.operands[0])
     }
     if kind == "IndexAccess" {
         if expression.operands.length() < 2 { return false }
         let index = expression.operands[1]
         if index.kind != "Literal" and index.kind != "VarExpr" and
             index.kind != "Variable" { return false }
-        return ownIsPurePlace(c, expression.operands[0])
+        return ownIsPurePlace(c, registry, expression.operands[0])
     }
     return false
 }
@@ -1848,15 +1860,15 @@ fun ownIntrinsicPlaceOwner(c: OwnChecker, place: ParserExpressionNode,
 // value) moves the old value out and stores the new one; swap(a, b)
 // exchanges two places. The places stay valid, so nothing is moved from
 // the caller's point of view except replace's new value.
-fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
+fun ownIntrinsic(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode, kind: Int)
     r: Void {
 
     var operation = "take"
     if kind == 2 { operation = "replace" }
     if kind == 3 { operation = "swap" }
     let place = call.arguments[0]
-    var placesValid = ownIsPurePlace(c, place)
-    if kind == 3 and not ownIsPurePlace(c, call.arguments[1]) {
+    var placesValid = ownIsPurePlace(c, registry, place)
+    if kind == 3 and not ownIsPurePlace(c, registry, call.arguments[1]) {
         placesValid = false
     }
     if not placesValid {
@@ -1866,7 +1878,7 @@ fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
             "container to a local first")
         var argumentIndex = 0
         while argumentIndex < call.arguments.length() {
-            ownRead(c, call.arguments[argumentIndex])
+            ownRead(c, rootFunction, localTypes, registry, call.arguments[argumentIndex])
             argumentIndex = argumentIndex + 1
         }
         return
@@ -1877,14 +1889,14 @@ fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
     }
     if not ownsPlaces {
         var i = 0
-        while i < call.arguments.length() { ownRead(c, call.arguments[i]); i = i + 1 }
+        while i < call.arguments.length() { ownRead(c, rootFunction, localTypes, registry, call.arguments[i]); i = i + 1 }
         return
     }
-    ownRead(c, place)
+    ownRead(c, rootFunction, localTypes, registry, place)
     if kind == 1 {
-        let identity = localTypeOfExpression(c.env, place)
+        let identity = localTypeOfExpression(c.env, registry, place)
         if identity != "" and not localTypeIsNullable(identity) and
-            ownCopyState(c, identity) == 0 {
+            ownCopyState(c, registry, identity) == 0 {
 
             let placeText = ownPlaceText(place)
             ownReport(c, "E_OWNERSHIP_TAKE_NOT_NULLABLE", "intrinsic",
@@ -1895,11 +1907,11 @@ fun ownIntrinsic(c: OwnChecker, call: ParserExpressionNode, kind: Int)
         return
     }
     if kind == 2 {
-        ownConsume(c, call.arguments[1], "stored by replace into '" +
+        ownConsume(c, rootFunction, localTypes, registry, call.arguments[1], "stored by replace into '" +
             ownPlaceText(place) + "'")
         return
     }
-    ownRead(c, call.arguments[1])
+    ownRead(c, rootFunction, localTypes, registry, call.arguments[1])
 }
 
 // `.free()` (or drop) on a bound name.
@@ -1921,7 +1933,7 @@ fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
 }
 
 // `.free()` (or drop) on anything that is not a bound name.
-fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
+fun ownFreePlace(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, receiver: ParserExpressionNode) r: Void {
     // Freeing a field path whose parts were already freed releases the rest
     // of it once (`this.a.b.free(); this.a.free()`).
     let freedPath = ownFieldPath(receiver)
@@ -1934,14 +1946,14 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
     if freedIndex >= 0 {
         ownUseFieldPath(c, freedIndex, freedRoot, freedPath, true)
     } else {
-        ownRead(c, receiver)
+        ownRead(c, rootFunction, localTypes, registry, receiver)
     }
     let root = ownPlaceRootName(c, receiver)
     let fieldOnly = c.placeFieldOnly
     if root != "" and fieldOnly == 1 {
         let rootIndex = c.env.lookupIndex(root)
         if rootIndex >= 0 and c.kinds[rootIndex] == 1 and
-            not ownPathHasUserDrop(c, receiver) {
+            not ownPathHasUserDrop(c, registry, receiver) {
             var field = ownFieldPath(receiver)
             if field == "" { field = ownFirstField(receiver) }
             if field != "" {
@@ -1951,9 +1963,9 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
         }
     }
     if root == "" {
-        if c.unsafeDepth == 0 and ownIsBorrowedValue(c, receiver) {
-            let freedType = localTypeOfExpression(c.env, receiver)
-            if ownCopyState(c, freedType) == 0 {
+        if c.unsafeDepth == 0 and ownIsBorrowedValue(c, registry, receiver) {
+            let freedType = localTypeOfExpression(c.env, registry, receiver)
+            if ownCopyState(c, registry, freedType) == 0 {
                 let text = ownPlaceText(receiver)
                 ownReport(c, "E_DROP_NOT_OWNER", "drop", text,
                     "'" + text + "' cannot be freed here: its container still " +
@@ -1962,10 +1974,10 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
         }
         return
     }
-    if ownRootClass(c, root) == 0 { return }
+    if ownRootClass(c, registry, root) == 0 { return }
     if c.unsafeDepth > 0 { return }
-    let receiverType = localTypeOfExpression(c.env, receiver)
-    if ownCopyState(c, receiverType) == 1 {
+    let receiverType = localTypeOfExpression(c.env, registry, receiver)
+    if ownCopyState(c, registry, receiverType) == 1 {
         return
     }
     let placeText = ownPlaceText(receiver)
@@ -1974,7 +1986,7 @@ fun ownFreePlace(c: OwnChecker, receiver: ParserExpressionNode) r: Void {
         "container, and only the owner may free a value")
 }
 
-fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
+fun ownMethodCall(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode) r: Void {
     let methodName = call.callee
     let projected = c.projecting
     c.projecting = 0
@@ -2001,7 +2013,7 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         if simple and receiverIndex >= 0 {
             ownFreeBinding(c, call.literalValue, receiverIndex)
         } else if simple {
-            let rootClass = ownRootClass(c, call.literalValue)
+            let rootClass = ownRootClass(c, registry, call.literalValue)
             let thisIndex = c.env.lookupIndex("this")
             if rootClass == 2 and thisIndex >= 0 and
                 c.kinds[thisIndex] == 1 {
@@ -2011,8 +2023,8 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
                 return
             }
             if (rootClass == 2 or rootClass == 3) and c.unsafeDepth == 0 {
-                let fieldIdentity = localReceiverType(c.env, call)
-                if ownCopyState(c, fieldIdentity) != 1 {
+                let fieldIdentity = localReceiverType(c.env, registry, call)
+                if ownCopyState(c, registry, fieldIdentity) != 1 {
                     ownReport(c, "E_DROP_NOT_OWNER", "drop",
                         call.literalValue, "'" + call.literalValue +
                         "' cannot be freed here: it is owned by its " +
@@ -2020,16 +2032,16 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
                 }
             }
         } else if call.operands.length() > 0 {
-            ownFreePlace(c, call.operands[0])
+            ownFreePlace(c, rootFunction, localTypes, registry, call.operands[0])
         }
         return
     }
 
-    let receiverIdentity = localReceiverType(c.env, call)
+    let receiverIdentity = localReceiverType(c.env, registry, call)
     let receiverKind = c.env.receiverKind
-    let declarationIndex = localCalleeIndex(c.env, call)
+    let declarationIndex = localCalleeIndex(c.env, registry, call)
 
-    let consumingNullable = ownershipConsumingNullablePayload(c.env.registry,
+    let consumingNullable = ownershipConsumingNullablePayload(registry,
         c.env.moduleName, receiverIdentity, methodName) != ""
     if consumingNullable {
         var view = false
@@ -2037,9 +2049,9 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             let receiver = ParserExpressionNode.new()
             receiver.kind = "VarExpr"
             receiver.variableName = call.literalValue
-            view = ownOwnsNullableViewHeader(c, receiver)
+            view = ownOwnsNullableViewHeader(c, registry, receiver)
         } else if call.operands.length() > 0 {
-            view = ownOwnsNullableViewHeader(c, call.operands[0])
+            view = ownOwnsNullableViewHeader(c, registry, call.operands[0])
         }
         if view {
             ownReport(c, "E_OWNERSHIP_MOVE_FROM_PLACE", "place", methodName,
@@ -2048,38 +2060,38 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         }
     }
     var consumesReceiver = consumingNullable
-    let wrapperQuery = ownCallIsPayloadQuery(c, call, receiverIdentity,
+    let wrapperQuery = ownCallIsPayloadQuery(c, registry, call, receiverIdentity,
         declarationIndex)
     if receiverKind == 0 and not wrapperQuery and not consumingNullable {
         if declarationIndex >= 0 {
-            consumesReceiver = localCallableConsumesReceiver(c.env,
+            consumesReceiver = localCallableConsumesReceiver(c.env, registry,
                 declarationIndex)
         } else if (localTypeIsNullable(receiverIdentity) or
             localTypeIsResult(receiverIdentity)) and
             ownBuiltinMethodConsumesReceiver(methodName) and
-            not ownReceiverIsBorrowed(c, call) and projected == 0 {
+            not ownReceiverIsBorrowed(c, registry, call) and projected == 0 {
             // Taking an owned payload out consumes the optional or result.
             // Unwrapping a borrowed one yields a borrow of its payload; a
             // Copy payload is copied out and leaves it intact; and a
             // payload only read through (`r.unwrapErr().code`) is borrowed.
-            let payloadType = localTypeOfExpression(c.env, call)
-            if ownCopyState(c, payloadType) != 1 { consumesReceiver = true }
+            let payloadType = localTypeOfExpression(c.env, registry, call)
+            if ownCopyState(c, registry, payloadType) != 1 { consumesReceiver = true }
         }
     }
     if simple {
         if consumesReceiver {
-            ownConsumeName(c, call.literalValue, receiverIdentity,
+            ownConsumeName(c, rootFunction, localTypes, registry, call.literalValue, receiverIdentity,
                 "consumed by '." + methodName + "()'")
         } else if receiverIndex >= 0 {
             ownUse(c, receiverIndex, call.literalValue, false)
         }
     } else if call.operands.length() > 0 {
         if consumesReceiver {
-            ownConsume(c, call.operands[0], "consumed by '." + methodName +
+            ownConsume(c, rootFunction, localTypes, registry, call.operands[0], "consumed by '." + methodName +
                 "()'")
         } else {
             c.projecting = 1
-            ownRead(c, call.operands[0])
+            ownRead(c, rootFunction, localTypes, registry, call.operands[0])
             c.projecting = 0
         }
     }
@@ -2087,11 +2099,11 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
     if wrapperQuery {
         // A default value may be returned as a borrow too. Queries keep
         // neither their receiver nor their fallback argument.
-        ownArguments(c, call, -1, false, methodName)
+        ownArguments(c, rootFunction, localTypes, registry, call, -1, false, methodName)
         return
     }
     if declarationIndex >= 0 {
-        ownArguments(c, call, declarationIndex, false, methodName)
+        ownArguments(c, rootFunction, localTypes, registry, call, declarationIndex, false, methodName)
         return
     }
     var storeAll = false
@@ -2099,8 +2111,8 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
         let staticBase = localTypeBaseName(receiverIdentity)
         var isEnum = false
         if staticBase != "" {
-            let ownerIndex = c.env.findCanonical(staticBase)
-            if ownerIndex >= 0 and c.env.registry.kinds[ownerIndex] == "Enum" {
+            let ownerIndex = c.env.findCanonical(registry, staticBase)
+            if ownerIndex >= 0 and registry.kinds[ownerIndex] == "Enum" {
                 isEnum = true
             }
         }
@@ -2117,7 +2129,7 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             return
         }
     }
-    ownArguments(c, call, -1, storeAll, methodName)
+    ownArguments(c, rootFunction, localTypes, registry, call, -1, storeAll, methodName)
 }
 
 // ---- Expressions ----
@@ -2161,14 +2173,14 @@ fun ownClosureCapturedBindings(c: OwnChecker, closure: ParserExpressionNode,
 
 // A closure that names no enclosing local or instance field, or a named
 // function: a plain code pointer that can be copied freely.
-fun ownIsPlainFunctionValue(c: OwnChecker, expression: ParserExpressionNode) r: Bool {
+fun ownIsPlainFunctionValue(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode) r: Bool {
     if expression.kind == "Closure" {
         let found = Array<String>()
         defer { found.free() }
         parserClosureCaptureNames(expression, found)
         var i = 0
         while i < found.length() {
-            if c.env.lookupIndex(found[i]) >= 0 or c.env.hasInstanceField(found[i]) {
+            if c.env.lookupIndex(found[i]) >= 0 or c.env.hasInstanceField(registry, found[i]) {
                 return false
             }
             i = i + 1
@@ -2178,10 +2190,10 @@ fun ownIsPlainFunctionValue(c: OwnChecker, expression: ParserExpressionNode) r: 
     if expression.kind != "VarExpr" and expression.kind != "Variable" { return false }
     let name = ownExpressionName(expression)
     if name == "" or name == "this" or c.env.lookupIndex(name) >= 0 or
-        c.env.hasInstanceField(name) { return false }
-    let index = c.env.lookupName(name)
+        c.env.hasInstanceField(registry, name) { return false }
+    let index = c.env.lookupName(registry, name)
     if index < 0 { return false }
-    let kind = c.env.registry.kinds[index]
+    let kind = registry.kinds[index]
     return kind == "Function" or kind == "Method"
 }
 
@@ -2189,8 +2201,8 @@ fun ownIsPlainFunctionValue(c: OwnChecker, expression: ParserExpressionNode) r: 
 // environment. Codegen moves each captured owner into it (and copies Copy
 // values and Strings), so the owner is moved here. A borrow capture is the
 // reference check's E_CLOSURE_ESCAPING_BORROW.
-fun ownEscapingClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
-    ownClosure(c, closure)
+fun ownEscapingClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, closure: ParserExpressionNode) r: Void {
+    ownClosure(c, rootFunction, localTypes, registry, closure)
     let names = Array<String>()
     defer { names.free() }
     ownClosureCapturedBindings(c, closure, names)
@@ -2237,24 +2249,24 @@ fun ownEscapingClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
 // visible here.
 
 // The declaration whose function fields carry Send/Share, or "".
-fun ownThreadDeclaredOwner(c: OwnChecker, identity: String) r: String {
+fun ownThreadDeclaredOwner(c: OwnChecker, registry: SemanticDeclarationRegistry, identity: String) r: String {
     if identity == "" { return "" }
     var owner = identity
     if owner.endsWith("?") { owner = owner.substring(0, owner.length() - 1) }
-    if c.env.registry.functionFieldOwnerIsThreadDeclared(owner) { return owner }
+    if registry.functionFieldOwnerIsThreadDeclared(owner) { return owner }
     let genericStart = owner.indexOf("<", 0)
     if genericStart > 0 {
         let base = owner.substring(0, genericStart)
-        if c.env.registry.functionFieldOwnerIsThreadDeclared(base) { return base }
+        if registry.functionFieldOwnerIsThreadDeclared(base) { return base }
     }
     return ""
 }
 
-fun ownReportThreadCapture(c: OwnChecker, owner: String, fieldText: String,
+fun ownReportThreadCapture(c: OwnChecker, registry: SemanticDeclarationRegistry, owner: String, fieldText: String,
     name: String, identity: String, property: String) r: Void {
     var code = "E_CAPTURE_SEND"
     if property == "Share" { code = "E_CAPTURE_SHARE" }
-    if identity.startsWith("Link<") or c.env.registry.isLinkableDeclaration(identity) {
+    if identity.startsWith("Link<") or registry.isLinkableDeclaration(identity) {
         code = "E_LINK_SEND"
     }
     ownReport(c, code, "thread-capture", name,
@@ -2265,13 +2277,13 @@ fun ownReportThreadCapture(c: OwnChecker, owner: String, fieldText: String,
         "(copy the data it needs into a `@send` class first)")
 }
 
-fun ownCheckThreadFunctionValue(c: OwnChecker, value: ParserExpressionNode,
+fun ownCheckThreadFunctionValue(c: OwnChecker, registry: SemanticDeclarationRegistry, value: ParserExpressionNode,
     ownerIdentity: String, fieldText: String) r: Void {
-    let owner = ownThreadDeclaredOwner(c, ownerIdentity)
+    let owner = ownThreadDeclaredOwner(c, registry, ownerIdentity)
     if owner == "" { return }
-    var needsShare = c.env.registry.hasDecorator(owner, "share")
-    let source = c.env.registry.concreteTypeSourceIdentity(owner)
-    if source != "" and c.env.registry.hasDecorator(source, "share") { needsShare = true }
+    var needsShare = registry.hasDecorator(owner, "share")
+    let source = registry.concreteTypeSourceIdentity(owner)
+    if source != "" and registry.hasDecorator(source, "share") { needsShare = true }
     if value.kind == "Closure" {
         let names = Array<String>()
         defer { names.free() }
@@ -2283,7 +2295,7 @@ fun ownCheckThreadFunctionValue(c: OwnChecker, value: ParserExpressionNode,
         var f = 0
         while f < found.length() {
             if found[f] == "this" { receiverCaptured = true }
-            if c.env.lookupIndex(found[f]) < 0 and c.env.hasInstanceField(found[f]) {
+            if c.env.lookupIndex(found[f]) < 0 and c.env.hasInstanceField(registry, found[f]) {
                 // An implicit instance field captures the receiver.
                 receiverCaptured = true
             }
@@ -2303,20 +2315,20 @@ fun ownCheckThreadFunctionValue(c: OwnChecker, value: ParserExpressionNode,
             let index = c.env.lookupIndex(names[i])
             if index >= 0 {
                 let identity = c.env.types[index]
-                if c.env.registry.lifecycleIdentityPropertyState(c.functionOwner,
+                if registry.lifecycleIdentityPropertyState(c.functionOwner,
                     identity, "Send") != 1 {
-                    ownReportThreadCapture(c, owner, fieldText, names[i], identity, "Send")
-                } else if needsShare and c.env.registry.lifecycleIdentityPropertyState(
+                    ownReportThreadCapture(c, registry, owner, fieldText, names[i], identity, "Send")
+                } else if needsShare and registry.lifecycleIdentityPropertyState(
                     c.functionOwner, identity, "Share") != 1 {
-                    ownReportThreadCapture(c, owner, fieldText, names[i], identity, "Share")
+                    ownReportThreadCapture(c, registry, owner, fieldText, names[i], identity, "Share")
                 }
             }
             i = i + 1
         }
         return
     }
-    if not ownFunctionValueType(localTypeOfExpression(c.env, value)) { return }
-    if ownIsPlainFunctionValue(c, value) { return }
+    if not ownFunctionValueType(localTypeOfExpression(c.env, registry, value)) { return }
+    if ownIsPlainFunctionValue(c, registry, value) { return }
     let name = ownExpressionName(value)
     if name != "" {
         let index = c.env.lookupIndex(name)
@@ -2330,11 +2342,17 @@ fun ownCheckThreadFunctionValue(c: OwnChecker, value: ParserExpressionNode,
         "initializer, or pass a named function")
 }
 
-fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
+fun ownClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, closure: ParserExpressionNode) r: Void {
     // Move control-flow containers into a bounded nested frame. A return or
     // defer inside the callback must never leave or run the caller's frame.
-    let savedDefers = replace(c.deferStatements, Array<StatementNode>())
+    let savedDeferValues = replace(c.deferPathValues, Array<Int>())
+    let savedDeferStarts = replace(c.deferPathStarts, Array<Int>())
+    let savedDeferCounts = replace(c.deferPathCounts, Array<Int>())
+    let savedDeferRoots = replace(c.deferRoots, Array<Int>())
     let savedDeferDepths = replace(c.deferDepths, Array<Int>())
+    let savedPath = replace(c.statementPath, Array<Int>())
+    let savedPathRoot = c.pathRoot
+    c.pathRoot = parserClosureBlockId(closure)
     let savedBreaks = replace(c.breakSnapshots, Array<OwnSnapshot>())
     let savedBreakDepths = replace(c.breakDepths, Array<Int>())
     let savedContinues = replace(c.continueSnapshots, Array<OwnSnapshot>())
@@ -2373,10 +2391,10 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
         while parameterIndex < closure.arguments.length() {
             let name = closure.arguments[parameterIndex].literalValue
             if name != "" and name != "_" {
-                let identity = c.table.lookup(c.functionOwner, name, line,
+                let identity = localTypes.lookup(c.functionOwner, name, line,
                     column)
                 var kind = 0
-                if ownCopyState(c, identity) == 0 or ownFunctionValueType(identity) {
+                if ownCopyState(c, registry, identity) == 0 or ownFunctionValueType(identity) {
                     kind = 2
                     if functionTypeParameterConvention(expected,
                         parameterIndex) == "own" { kind = 1 }
@@ -2390,15 +2408,17 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
             let block = getClosureBlock(closure)
             var statement = 0
             while statement < block.statements.length() {
-                ownStatement(c, block.statements[statement])
+                c.statementPath.push(statement)
+                ownStatement(c, rootFunction, localTypes, registry, block.statements[statement])
+                c.statementPath.pop()
                 statement = statement + 1
             }
         }
         if closure.operands.length() > 0 {
-            if c.returnsBorrow != 0 { ownRead(c, closure.operands[0]) }
-            else { ownConsume(c, closure.operands[0], "returned by a closure") }
+            if c.returnsBorrow != 0 { ownRead(c, rootFunction, localTypes, registry, closure.operands[0]) }
+            else { ownConsume(c, rootFunction, localTypes, registry, closure.operands[0], "returned by a closure") }
         }
-        ownRunDefers(c, 0)
+        ownRunDefers(c, rootFunction, localTypes, registry, 0)
         // Dead Return paths still feed a later callback invocation. Join
         // them before dropping local bindings, then project to outer slots.
         var returns = replace(c.closureReturns, Array<OwnSnapshot>())
@@ -2410,10 +2430,7 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
         c.closureReturns = returns
         ownEndScope(c)
         ownEndScope(c)
-        while c.deferStatements.length() > 0 {
-            c.deferStatements.pop()
-            c.deferDepths.pop()
-        }
+        while c.deferDepths.length() > 0 { ownPopDefer(c) }
         let back = ownSnapshot(c)
         let next = ownLoopHead(entry, back)
         changed = not ownSnapshotsEqual(next, head)
@@ -2421,8 +2438,13 @@ fun ownClosure(c: OwnChecker, closure: ParserExpressionNode) r: Void {
     }
     ownRestore(c, head)
     ownSettleLoopStates(c)
-    c.deferStatements = savedDefers
+    c.deferPathValues = savedDeferValues
+    c.deferPathStarts = savedDeferStarts
+    c.deferPathCounts = savedDeferCounts
+    c.deferRoots = savedDeferRoots
     c.deferDepths = savedDeferDepths
+    c.statementPath = savedPath
+    c.pathRoot = savedPathRoot
     c.breakSnapshots = savedBreaks
     c.breakDepths = savedBreakDepths
     c.continueSnapshots = savedContinues
@@ -2453,53 +2475,53 @@ fun ownMergeKinds(left: Int, right: Int) r: Int {
 // Evaluate one value expression. mode 0 reads it, mode 1 requires its
 // ownership, mode 2 treats it as a let/var initialiser and returns the
 // binding kind (1 owner, 2 borrow, 0 untracked).
-fun ownValue(c: OwnChecker, expression: ParserExpressionNode, mode: Int,
+fun ownValue(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode, mode: Int,
     declaredWithVar: Bool, context: String) r: Int {
 
     if mode == 1 {
-        ownConsume(c, expression, context)
+        ownConsume(c, rootFunction, localTypes, registry, expression, context)
         return 0
     }
     if mode == 2 {
-        return ownInitializer(c, expression, declaredWithVar)
+        return ownInitializer(c, rootFunction, localTypes, registry, expression, declaredWithVar)
     }
-    ownRead(c, expression)
+    ownRead(c, rootFunction, localTypes, registry, expression)
     return 0
 }
 
-fun ownIfExpression(c: OwnChecker, expression: ParserExpressionNode,
+fun ownIfExpression(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     mode: Int, declaredWithVar: Bool, context: String) r: Int {
 
     if expression.operands.length() < 3 { return 0 }
-    ownRead(c, expression.operands[0])
+    ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
     let entry = ownSnapshot(c)
     var i = 0
     while i < expression.arguments.length() and
         expression.arguments[i].kind != "Sentinel" {
 
-        ownRead(c, expression.arguments[i])
+        ownRead(c, rootFunction, localTypes, registry, expression.arguments[i])
         i = i + 1
     }
-    let thenKind = ownValue(c, expression.operands[1], mode, declaredWithVar,
+    let thenKind = ownValue(c, rootFunction, localTypes, registry, expression.operands[1], mode, declaredWithVar,
         context)
     let thenState = ownSnapshot(c)
     ownRestore(c, entry)
     i = i + 1
     while i < expression.arguments.length() {
-        ownRead(c, expression.arguments[i])
+        ownRead(c, rootFunction, localTypes, registry, expression.arguments[i])
         i = i + 1
     }
-    let elseKind = ownValue(c, expression.operands[2], mode, declaredWithVar,
+    let elseKind = ownValue(c, rootFunction, localTypes, registry, expression.operands[2], mode, declaredWithVar,
         context)
     ownJoin(c, thenState)
     return ownMergeKinds(thenKind, elseKind)
 }
 
-fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
+fun ownWhenExpression(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     mode: Int, declaredWithVar: Bool, context: String) r: Int {
 
     if expression.operands.length() > 0 {
-        ownRead(c, expression.operands[0])
+        ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
     }
     let entry = ownSnapshot(c)
     var merged = ownSnapshot(c)
@@ -2518,20 +2540,20 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
             while bindingIndex < bindingCount {
                 let name = localPatternBindingName(pattern, bindingIndex)
                 if name != "" and name != "_" {
-                    let identity = c.table.lookup(c.functionOwner, name,
+                    let identity = localTypes.lookup(c.functionOwner, name,
                         c.line, c.column)
                     var bindingKind = 0
-                    if ownCopyState(c, identity) == 0 { bindingKind = 2 }
+                    if ownCopyState(c, registry, identity) == 0 { bindingKind = 2 }
                     ownDefine(c, name, identity, bindingKind, 4)
                 }
                 bindingIndex = bindingIndex + 1
             }
-            if arm.operands.length() > 2 { ownRead(c, arm.operands[2]) }
+            if arm.operands.length() > 2 { ownRead(c, rootFunction, localTypes, registry, arm.operands[2]) }
             let body = arm.operands[1]
             if body.kind == "ReturnExpr" {
-                ownRead(c, body)
+                ownRead(c, rootFunction, localTypes, registry, body)
             } else {
-                let armKind = ownValue(c, body, mode, declaredWithVar,
+                let armKind = ownValue(c, rootFunction, localTypes, registry, body, mode, declaredWithVar,
                     context)
                 if armCount == 0 {
                     kind = armKind
@@ -2557,25 +2579,29 @@ fun ownWhenExpression(c: OwnChecker, expression: ParserExpressionNode,
 }
 
 // Evaluate an expression whose value is read, not moved.
-fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
+// An expression written in an `unsafe` context is evaluated one unsafe
+// level deeper; the tree itself is never changed.
+fun ownRead(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode) r: Void {
     if expression.unsafeContext {
-        expression.unsafeContext = false
         c.unsafeDepth = c.unsafeDepth + 1
-        ownRead(c, expression)
+        ownReadValue(c, rootFunction, localTypes, registry, expression)
         c.unsafeDepth = c.unsafeDepth - 1
-        expression.unsafeContext = true
         return
     }
+    ownReadValue(c, rootFunction, localTypes, registry, expression)
+}
+
+fun ownReadValue(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode) r: Void {
     let kind = expression.kind
     if kind == "Await" and expression.operands.length() > 0 {
-        ownConsume(c, expression.operands[0], "consumed by await")
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[0], "consumed by await")
         return
     }
     if kind == "TryPropagate" and expression.operands.length() > 0 and
-        localTypeIsResult(localPropagatedType(c.env, expression.operands[0])) {
+        localTypeIsResult(localPropagatedType(c.env, registry, expression.operands[0])) {
         // Either edge consumes the wrapper: Err transfers it to the caller,
         // while Ok moves its payload out and releases the container.
-        ownConsume(c, expression.operands[0], "propagated with '?'")
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[0], "propagated with '?'")
         return
     }
     // Only the method call directly under a field read or a non-consuming
@@ -2590,7 +2616,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         if index >= 0 {
             ownUse(c, index, name, false)
         } else {
-            ownFunctionValue(c, name)
+            ownFunctionValue(c, registry, name)
         }
         return
     }
@@ -2612,34 +2638,34 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             }
         } else if expression.operands.length() > 0 {
             c.projecting = 1
-            ownRead(c, expression.operands[0])
+            ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
             c.projecting = 0
         }
         return
     }
     if kind == "MethodCall" {
         c.projecting = projected
-        let terminalIndex = localCalleeIndex(c.env, expression)
-        ownMethodCall(c, expression)
-        if terminalIndex >= 0 and functionNeverReturns(c.env.registry,
-            c.env.registry.canonicalNames[terminalIndex]) { c.dead = 1 }
+        let terminalIndex = localCalleeIndex(c.env, registry, expression)
+        ownMethodCall(c, rootFunction, localTypes, registry, expression)
+        if terminalIndex >= 0 and functionNeverReturns(registry,
+            registry.canonicalNames[terminalIndex]) { c.dead = 1 }
         return
     }
     if kind == "Call" {
-        ownCall(c, expression)
+        ownCall(c, rootFunction, localTypes, registry, expression)
         return
     }
     if kind == "StructLiteral" {
         if expression.arguments.length() == 0 { return }
         let context = "stored in a field of a new " + expression.literalType
-        let literalIdentity = localTypeOfExpression(c.env, expression)
+        let literalIdentity = localTypeOfExpression(c.env, registry, expression)
         var fieldIndex = 0
         while fieldIndex < expression.arguments.length() {
             let field = expression.arguments[fieldIndex]
             if field.operands.length() > 0 {
-                ownCheckThreadFunctionValue(c, field.operands[0], literalIdentity,
+                ownCheckThreadFunctionValue(c, registry, field.operands[0], literalIdentity,
                     expression.literalType + "." + field.variableName)
-                ownConsume(c, field.operands[0], context)
+                ownConsume(c, rootFunction, localTypes, registry, field.operands[0], context)
             }
             fieldIndex = fieldIndex + 1
         }
@@ -2648,7 +2674,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "ArrayLiteral" {
         var elementIndex = 0
         while elementIndex < expression.arguments.length() {
-            ownConsume(c, expression.arguments[elementIndex],
+            ownConsume(c, rootFunction, localTypes, registry, expression.arguments[elementIndex],
                 "stored in an array literal")
             elementIndex = elementIndex + 1
         }
@@ -2658,10 +2684,10 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         let target = expression.variableName
         let targetIndex = c.env.lookupIndex(target)
         var assignedActual = ""
-        if expression.operands.length() > 0 { assignedActual = ownActualAllocationType(c, expression.operands[0], 0) }
+        if expression.operands.length() > 0 { assignedActual = ownActualAllocationType(c, registry, expression.operands[0], 0) }
         if expression.operands.length() > 0 and targetIndex < 0 {
             var targetPath = target
-            if ownRootClass(c, target) == 2 { targetPath = "this." + target }
+            if ownRootClass(c, registry, target) == 2 { targetPath = "this." + target }
             if ownIsWriteBack(c, targetPath, expression.operands[0]) {
                 return
             }
@@ -2671,13 +2697,13 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             // Rebinding a `var` that borrows a place: to another place it
             // keeps borrowing; a new owner would have nobody to drop it.
             let value = expression.operands[0]
-            ownRead(c, value)
-            if ownExpressionIsPlace(c, value) {
-                c.borrowSources[targetIndex] = ownSourcePath(c, value)
+            ownRead(c, rootFunction, localTypes, registry, value)
+            if ownExpressionIsPlace(c, registry, value) {
+                c.borrowSources[targetIndex] = ownSourcePath(c, registry, value)
             } else {
-                let valueType = localTypeOfExpression(c.env, value)
-                if ownCopyState(c, valueType) == 0 and
-                    not ownIsBorrowedValue(c, value) {
+                let valueType = localTypeOfExpression(c.env, registry, value)
+                if ownCopyState(c, registry, valueType) == 0 and
+                    not ownIsBorrowedValue(c, registry, value) {
                     let source = c.borrowSources[targetIndex]
                     ownReportMoveFromPlace(c, target,
                         "a 'var' bound to '" + source +
@@ -2688,17 +2714,17 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
             return
         }
         if expression.operands.length() > 0 and targetIndex < 0 and
-            c.env.hasInstanceField(target) {
+            c.env.hasInstanceField(registry, target) {
             let classOwner = c.env.classOwner
-            ownCheckThreadFunctionValue(c, expression.operands[0], classOwner,
+            ownCheckThreadFunctionValue(c, registry, expression.operands[0], classOwner,
                 "this." + target)
         }
         if expression.operands.length() > 0 {
             if targetIndex >= 0 and c.kinds[targetIndex] != 1 {
                 // Rebinding a borrow or writing a Copy value moves nothing.
-                ownRead(c, expression.operands[0])
+                ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
             } else {
-                ownConsume(c, expression.operands[0], "assigned to '" +
+                ownConsume(c, rootFunction, localTypes, registry, expression.operands[0], "assigned to '" +
                     target + "'")
             }
         }
@@ -2713,13 +2739,13 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
     if kind == "MemberAssignment" or kind == "IndexAssignment" {
         if expression.operands.length() < 2 { return }
         let target = expression.operands[0]
-        let targetPath = ownSourcePath(c, target)
+        let targetPath = ownSourcePath(c, registry, target)
         if ownIsWriteBack(c, targetPath, expression.operands[1]) {
             // Writing a `var` borrow back to the place it borrows stores
             // the same value: nothing moves.
             var targetOperand = 0
             while targetOperand < target.operands.length() {
-                ownRead(c, target.operands[targetOperand])
+                ownRead(c, rootFunction, localTypes, registry, target.operands[targetOperand])
                 targetOperand = targetOperand + 1
             }
             return
@@ -2730,12 +2756,12 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
                 let receiverIndex = c.env.lookupIndex(target.literalValue)
                 if receiverIndex >= 0 { receiverIdentity = c.env.types[receiverIndex] }
             } else if target.operands.length() > 0 {
-                receiverIdentity = localTypeOfExpression(c.env, target.operands[0])
+                receiverIdentity = localTypeOfExpression(c.env, registry, target.operands[0])
             }
-            ownCheckThreadFunctionValue(c, expression.operands[1], receiverIdentity,
+            ownCheckThreadFunctionValue(c, registry, expression.operands[1], receiverIdentity,
                 ownPlaceText(target))
         }
-        ownConsume(c, expression.operands[1], "stored in '" +
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[1], "stored in '" +
             ownPlaceText(target) + "'")
         if target.kind == "MemberAccess" and target.literalValue != "" {
             let index = c.env.lookupIndex(target.literalValue)
@@ -2752,25 +2778,25 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         } else {
             var targetOperand = 0
             while targetOperand < target.operands.length() {
-                ownRead(c, target.operands[targetOperand])
+                ownRead(c, rootFunction, localTypes, registry, target.operands[targetOperand])
                 targetOperand = targetOperand + 1
             }
         }
         return
     }
     if kind == "IfExpression" {
-        let _ = ownIfExpression(c, expression, 0, false, "")
+        let _ = ownIfExpression(c, rootFunction, localTypes, registry, expression, 0, false, "")
         return
     }
     if kind == "WhenExpression" {
-        let _ = ownWhenExpression(c, expression, 0, false, "")
+        let _ = ownWhenExpression(c, rootFunction, localTypes, registry, expression, 0, false, "")
         return
     }
     if kind == "ReturnExpr" {
         if expression.operands.length() > 0 {
-            ownReturnValue(c, expression.operands[0])
+            ownReturnValue(c, rootFunction, localTypes, registry, expression.operands[0])
         }
-        ownRunDefers(c, 0)
+        ownRunDefers(c, rootFunction, localTypes, registry, 0)
         if c.closureDepth > 0 and c.dead == 0 {
             c.closureReturns.push(ownSnapshot(c))
         }
@@ -2778,7 +2804,7 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
         return
     }
     if kind == "Closure" {
-        ownEscapingClosure(c, expression)
+        ownEscapingClosure(c, rootFunction, localTypes, registry, expression)
         return
     }
     if kind == "Elvis" or kind == "NullCoalesce" or
@@ -2787,45 +2813,49 @@ fun ownRead(c: OwnChecker, expression: ParserExpressionNode) r: Void {
 
         // The right operand runs only on some paths.
         if expression.operands.length() > 0 {
-            ownRead(c, expression.operands[0])
+            ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
         }
         if expression.operands.length() > 1 {
             let before = ownSnapshot(c)
-            ownRead(c, expression.operands[1])
+            ownRead(c, rootFunction, localTypes, registry, expression.operands[1])
             ownJoin(c, before)
         }
         return
     }
     var i = 0
     while i < expression.operands.length() {
-        ownRead(c, expression.operands[i])
+        ownRead(c, rootFunction, localTypes, registry, expression.operands[i])
         i = i + 1
     }
     if kind == "StringInterpolation" { return }
     i = 0
     while i < expression.arguments.length() {
-        ownRead(c, expression.arguments[i])
+        ownRead(c, rootFunction, localTypes, registry, expression.arguments[i])
         i = i + 1
     }
 }
 
 // Evaluate an expression in a position that requires ownership of its
 // value (design O2): a moved owner becomes unusable.
-fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
+fun ownConsume(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     context: String) r: Void {
 
     if expression.unsafeContext {
-        expression.unsafeContext = false
         c.unsafeDepth = c.unsafeDepth + 1
-        ownConsume(c, expression, context)
+        ownConsumeValue(c, rootFunction, localTypes, registry, expression, context)
         c.unsafeDepth = c.unsafeDepth - 1
-        expression.unsafeContext = true
         return
     }
-    if ownOwnsNullableViewHeader(c, expression) {
+    ownConsumeValue(c, rootFunction, localTypes, registry, expression, context)
+}
+
+fun ownConsumeValue(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
+    context: String) r: Void {
+
+    if ownOwnsNullableViewHeader(c, registry, expression) {
         ownReportMoveFromPlace(c, ownPlaceText(expression),
             "a nullable header whose payload remains borrowed", context, ownMoveHint(0))
-        ownRead(c, expression)
+        ownRead(c, rootFunction, localTypes, registry, expression)
         return
     }
     let kind = expression.kind
@@ -2833,49 +2863,49 @@ fun ownConsume(c: OwnChecker, expression: ParserExpressionNode,
         let name = ownExpressionName(expression)
         var identity = ""
         if c.env.lookupIndex(name) < 0 {
-            identity = localTypeOfExpression(c.env, expression)
+            identity = localTypeOfExpression(c.env, registry, expression)
         }
-        ownConsumeName(c, name, identity, context)
+        ownConsumeName(c, rootFunction, localTypes, registry, name, identity, context)
         return
     }
     if kind == "MemberAccess" or kind == "IndexAccess" or
         kind == "SafeNavigation" {
 
-        ownConsumePlace(c, expression, context)
+        ownConsumePlace(c, rootFunction, localTypes, registry, expression, context)
         return
     }
     if kind == "IfExpression" {
-        let _ = ownIfExpression(c, expression, 1, false, context)
+        let _ = ownIfExpression(c, rootFunction, localTypes, registry, expression, 1, false, context)
         return
     }
     if kind == "WhenExpression" {
-        let _ = ownWhenExpression(c, expression, 1, false, context)
+        let _ = ownWhenExpression(c, rootFunction, localTypes, registry, expression, 1, false, context)
         return
     }
     if ownershipCastReadsAddress(expression) {
         // Reading an address neither moves nor consumes the operand.
-        ownRead(c, expression.operands[0])
+        ownRead(c, rootFunction, localTypes, registry, expression.operands[0])
         return
     }
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         expression.operands.length() > 0 {
 
-        ownConsume(c, expression.operands[0], context)
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[0], context)
         return
     }
     if (kind == "Elvis" or kind == "NullCoalesce") and
         expression.operands.length() > 1 {
 
-        ownConsume(c, expression.operands[0], context)
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[0], context)
         let before = ownSnapshot(c)
-        ownConsume(c, expression.operands[1], context)
+        ownConsume(c, rootFunction, localTypes, registry, expression.operands[1], context)
         ownJoin(c, before)
         return
     }
-    ownRead(c, expression)
+    ownRead(c, rootFunction, localTypes, registry, expression)
     if kind == "Call" or kind == "MethodCall" {
         // An accessor result or a borrowed result is not an owner.
-        ownCheckBorrowedConsumed(c, expression, context)
+        ownCheckBorrowedConsumed(c, rootFunction, localTypes, registry, expression, context)
     }
 }
 
@@ -2894,37 +2924,41 @@ fun ownIsWriteBack(c: OwnChecker, targetPath: String,
 
 // Normalised path of a place for comparing a `var` borrow with the place
 // it is written back to: a receiver field written without `this` gets it.
-fun ownSourcePath(c: OwnChecker, place: ParserExpressionNode) r: String {
+fun ownSourcePath(c: OwnChecker, registry: SemanticDeclarationRegistry, place: ParserExpressionNode) r: String {
     let text = ownPlaceText(place)
     let saved = c.placeFieldOnly
     let root = ownPlaceRootName(c, place)
     c.placeFieldOnly = saved
-    if root != "" and ownRootClass(c, root) == 2 { return "this." + text }
+    if root != "" and ownRootClass(c, registry, root) == 2 { return "this." + text }
     return text
 }
 
 
 // Evaluate a let/var initialiser of an owned type and return the kind of
 // the new binding from design table 3.9: 1 owner, 2 borrow, 0 untracked.
-fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
+fun ownInitializer(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
     if initializer.unsafeContext {
-        initializer.unsafeContext = false
         c.unsafeDepth = c.unsafeDepth + 1
-        let initialized = ownInitializer(c, initializer, declaredWithVar)
+        let initialized = ownInitializerValue(c, rootFunction, localTypes, registry, initializer, declaredWithVar)
         c.unsafeDepth = c.unsafeDepth - 1
-        initializer.unsafeContext = true
         return initialized
     }
+    return ownInitializerValue(c, rootFunction, localTypes, registry, initializer, declaredWithVar)
+}
+
+fun ownInitializerValue(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, initializer: ParserExpressionNode,
+    declaredWithVar: Bool) r: Int {
+
     let kind = initializer.kind
     if kind == "Await" and initializer.operands.length() > 0 {
-        ownConsume(c, initializer.operands[0], "consumed by await")
+        ownConsume(c, rootFunction, localTypes, registry, initializer.operands[0], "consumed by await")
         return 1
     }
     if kind == "TryPropagate" and initializer.operands.length() > 0 and
-        localTypeIsResult(localPropagatedType(c.env, initializer.operands[0])) {
-        ownConsume(c, initializer.operands[0], "propagated with '?'")
+        localTypeIsResult(localPropagatedType(c.env, registry, initializer.operands[0])) {
+        ownConsume(c, rootFunction, localTypes, registry, initializer.operands[0], "propagated with '?'")
         return 1
     }
     let shape = initializerShape(initializer)
@@ -2938,7 +2972,7 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
                 // A closure body borrows its captures (it may run again), so
                 // naming a captured owner binds a borrow of it (table 3.9).
                 if declaredWithVar {
-                    c.pendingSource = ownSourcePath(c, initializer)
+                    c.pendingSource = ownSourcePath(c, registry, initializer)
                 }
                 return 2
             }
@@ -2949,10 +2983,10 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
             return c.kinds[index]
         }
         if name == "null" { return 1 }
-        let rootClass = ownRootClass(c, name)
+        let rootClass = ownRootClass(c, registry, name)
         if rootClass == 2 or rootClass == 3 {
             if declaredWithVar {
-                c.pendingSource = ownSourcePath(c, initializer)
+                c.pendingSource = ownSourcePath(c, registry, initializer)
             }
             return 2
         }
@@ -2971,59 +3005,59 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
             if moveRoot != "" and moveRootIndex >= 0 and
                 c.kinds[moveRootIndex] == 1 and moveFieldOnly == 1 and
                 c.origins[moveRootIndex] != 5 and
-                not ownPathHasUserDrop(c, initializer) {
-                ownConsumePlace(c, initializer, "bound with 'var'")
+                not ownPathHasUserDrop(c, registry, initializer) {
+                ownConsumePlace(c, rootFunction, localTypes, registry, initializer, "bound with 'var'")
                 return 1
             }
         }
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         let root = ownPlaceRootName(c, initializer)
         var borrowed = false
         if root != "" {
-            borrowed = ownRootClass(c, root) != 0
+            borrowed = ownRootClass(c, registry, root) != 0
         } else {
             // A projection of a computed value (`a.get(0).child`).
-            borrowed = ownIsBorrowedValue(c, initializer)
+            borrowed = ownIsBorrowedValue(c, registry, initializer)
         }
         if not borrowed { return 1 }
         if declaredWithVar {
-            c.pendingSource = ownSourcePath(c, initializer)
+            c.pendingSource = ownSourcePath(c, registry, initializer)
         }
         return 2
     }
     if shape == 4 {
         if kind == "IfExpression" {
-            return ownIfExpression(c, initializer, 2, declaredWithVar, "")
+            return ownIfExpression(c, rootFunction, localTypes, registry, initializer, 2, declaredWithVar, "")
         }
-        return ownWhenExpression(c, initializer, 2, declaredWithVar, "")
+        return ownWhenExpression(c, rootFunction, localTypes, registry, initializer, 2, declaredWithVar, "")
     }
     if shape == 1 {
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         if kind == "Call" or kind == "MethodCall" {
             // An accessor (`items.get(0)`) or a borrowed result binds a
             // borrow of what the container keeps owning (design 3.9).
-            if ownIsBorrowedValue(c, initializer) {
+            if ownIsBorrowedValue(c, registry, initializer) {
                 return 2
             }
         }
         return 1
     }
     if ownershipCastReadsAddress(initializer) {
-        ownRead(c, initializer.operands[0])
+        ownRead(c, rootFunction, localTypes, registry, initializer.operands[0])
         return 0
     }
     if kind == "Cast" and initializer.operands.length() > 0 {
-        let operandType = localTypeOfExpression(c.env, initializer.operands[0])
+        let operandType = localTypeOfExpression(c.env, registry, initializer.operands[0])
         if ownershipCastIsHandleView(initializer, operandType) {
             // A handle view of an address word borrows storage owned elsewhere.
-            ownRead(c, initializer)
+            ownRead(c, rootFunction, localTypes, registry, initializer)
             return 2
         }
     }
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         initializer.operands.length() > 0 {
 
-        return ownInitializer(c, initializer.operands[0], declaredWithVar)
+        return ownInitializer(c, rootFunction, localTypes, registry, initializer.operands[0], declaredWithVar)
     }
     if (kind == "Elvis" or kind == "NullCoalesce") and
         initializer.operands.length() > 1 {
@@ -3036,39 +3070,113 @@ fun ownInitializer(c: OwnChecker, initializer: ParserExpressionNode,
             c.borrowSources[foundIndex] == "@nullable_header" {
             // A header binding yields only its borrowed payload here; its
             // box stays with the binding.
-            ownRead(c, found)
+            ownRead(c, rootFunction, localTypes, registry, found)
             leftKind = 2
         } else {
-            leftKind = ownInitializer(c, found, declaredWithVar)
+            leftKind = ownInitializer(c, rootFunction, localTypes, registry, found, declaredWithVar)
         }
         let before = ownSnapshot(c)
-        let rightKind = ownInitializer(c, initializer.operands[1],
+        let rightKind = ownInitializer(c, rootFunction, localTypes, registry, initializer.operands[1],
             declaredWithVar)
         ownJoin(c, before)
         return ownMergeKinds(leftKind, rightKind)
     }
-    ownRead(c, initializer)
+    ownRead(c, rootFunction, localTypes, registry, initializer)
     return 1
 }
 
 // ---- Statements ----
 
+// Register the `defer` or `errdefer` statement being checked by its path.
+fun ownPushDefer(c: OwnChecker) r: Void {
+    c.deferPathStarts.push(c.deferPathValues.length())
+    c.deferPathCounts.push(c.statementPath.length())
+    var i = 0
+    while i < c.statementPath.length() {
+        c.deferPathValues.push(c.statementPath[i])
+        i = i + 1
+    }
+    c.deferRoots.push(c.pathRoot)
+    c.deferDepths.push(c.scopeDepth)
+}
+
+// Drop the innermost pending deferred statement.
+fun ownPopDefer(c: OwnChecker) r: Void {
+    let start = c.deferPathStarts.pop()
+    c.deferPathCounts.pop()
+    c.deferRoots.pop()
+    c.deferDepths.pop()
+    while c.deferPathValues.length() > start { c.deferPathValues.pop() }
+}
+
+// Check a nested block of the statement being checked; `branch` names the
+// field (then 0, else 1, loop 2) in the statement path.
+fun ownChildBlock(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, block: BlockNode, branch: Int) r: Void {
+    c.statementPath.push(branch)
+    ownBlock(c, rootFunction, localTypes, registry, block)
+    c.statementPath.pop()
+}
+
+// Check the body of pending deferred statement `index` when it is of `kind`
+// ("Defer" or "Errdefer"), reading it from the AST owner by its path.
+fun ownRunDeferred(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, index: Int, kind: String) r: Void {
+    let savedPath = replace(c.statementPath, Array<Int>())
+    let savedRoot = c.pathRoot
+    let rootBlock = c.deferRoots[index]
+    c.pathRoot = rootBlock
+    if rootBlock >= 0 {
+        ownRunDeferredPath(c, rootFunction, localTypes, registry, index,
+            parserClosureBlockAt(rootBlock), 0, kind)
+    } else {
+        ownRunDeferredPath(c, rootFunction, localTypes, registry, index,
+            rootFunction.body, 0, kind)
+    }
+    c.statementPath = savedPath
+    c.pathRoot = savedRoot
+}
+
+fun ownRunDeferredPath(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, index: Int,
+    block: BlockNode, offset: Int, kind: String) r: Void {
+    let start = c.deferPathStarts[index]
+    let count = c.deferPathCounts[index]
+    let position = c.deferPathValues[start + offset]
+    c.statementPath.push(position)
+    if offset + 1 >= count {
+        let deferred = block.statements[position]
+        if deferred.kind == kind {
+            if kind == "Defer" {
+                c.line = deferred.line
+                c.column = deferred.column
+            }
+            ownRead(c, rootFunction, localTypes, registry, deferred.expression)
+            ownChildBlock(c, rootFunction, localTypes, registry, deferred.thenBranch, 0)
+        }
+        return
+    }
+    let branch = c.deferPathValues[start + offset + 1]
+    c.statementPath.push(branch)
+    if branch == 0 {
+        ownRunDeferredPath(c, rootFunction, localTypes, registry, index,
+            block.statements[position].thenBranch, offset + 2, kind)
+    } else if branch == 1 {
+        ownRunDeferredPath(c, rootFunction, localTypes, registry, index,
+            block.statements[position].elseBranch, offset + 2, kind)
+    } else {
+        ownRunDeferredPath(c, rootFunction, localTypes, registry, index,
+            block.statements[position].loopBody, offset + 2, kind)
+    }
+}
+
 // Check the bodies of the pending `defer` statements registered by blocks
 // deeper than `aboveDepth`, innermost first, at a point where they run:
 // the end of their block, or a return, break or continue that leaves it.
-fun ownRunDefers(c: OwnChecker, aboveDepth: Int) r: Void {
+fun ownRunDefers(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, aboveDepth: Int) r: Void {
     if c.dead != 0 { return }
     let line = c.line
     let column = c.column
-    var i = c.deferStatements.length() - 1
+    var i = c.deferDepths.length() - 1
     while i >= 0 and c.deferDepths[i] > aboveDepth {
-        let deferred = c.deferStatements[i]
-        if deferred.kind == "Defer" {
-            c.line = deferred.line
-            c.column = deferred.column
-            ownRead(c, deferred.expression)
-            ownBlock(c, deferred.thenBranch)
-        }
+        ownRunDeferred(c, rootFunction, localTypes, registry, i, "Defer")
         i = i - 1
     }
     c.line = line
@@ -3092,15 +3200,15 @@ fun ownJoinLoopEdges(c: OwnChecker, snapshots: Array<OwnSnapshot>,
 // consuming iteration that moves every element out and leaves the
 // container empty (design 10.2). A migrated container's own drain method
 // says what it returns through its signature instead.
-fun ownIsDrainIteration(c: OwnChecker, iterable: ParserExpressionNode)
+fun ownIsDrainIteration(c: OwnChecker, registry: SemanticDeclarationRegistry, iterable: ParserExpressionNode)
     r: Bool {
 
     if iterable.kind != "MethodCall" or iterable.callee != "drain" or
         iterable.arguments.length() != 0 { return false }
     let env = c.env
-    let declarationIndex = localCalleeIndex(env, iterable)
+    let declarationIndex = localCalleeIndex(env, registry, iterable)
     if declarationIndex < 0 { return true }
-    let calleeModule = env.registry.modules[declarationIndex]
+    let calleeModule = registry.modules[declarationIndex]
     return calleeModule != env.moduleName and
         moduleOnUnmigratedList(calleeModule)
 }
@@ -3108,13 +3216,13 @@ fun ownIsDrainIteration(c: OwnChecker, iterable: ParserExpressionNode)
 // `__default<T>()` creates a value nobody constructed. For a Copy T that is
 // a zero value; for any other T it is a fake owner that drop would free, so
 // it needs `unsafe` (design 10.2).
-fun ownCheckDefaultValue(c: OwnChecker, call: ParserExpressionNode) r: Void {
+fun ownCheckDefaultValue(c: OwnChecker, registry: SemanticDeclarationRegistry, call: ParserExpressionNode) r: Void {
     if call.callee != "__default" and not call.callee.startsWith("__default<") {
         return
     }
     if c.unsafeDepth > 0 { return }
-    let identity = localTypeOfExpression(c.env, call)
-    if ownCopyState(c, identity) == 1 { return }
+    let identity = localTypeOfExpression(c.env, registry, call)
+    if ownCopyState(c, registry, identity) == 1 { return }
     var shown = identity
     if shown == "" { shown = "an unresolved type" }
     ownReport(c, "E_UNSAFE_REQUIRED", "default", call.callee,
@@ -3123,7 +3231,7 @@ fun ownCheckDefaultValue(c: OwnChecker, call: ParserExpressionNode) r: Void {
         "nullable slot, construct a real value, or wrap the call in unsafe")
 }
 
-fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
+fun ownLoop(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, statement: StatementNode, isFor: Bool) r: Void {
     let entry = ownSnapshot(c)
     var head = ownSnapshot(c)
     // Assigned by every pass below; the loop runs at least once.
@@ -3140,7 +3248,7 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
         ownRestore(c, head)
         c.line = statement.line
         c.column = statement.column
-        if not isFor { ownRead(c, statement.loopCondition) }
+        if not isFor { ownRead(c, rootFunction, localTypes, registry, statement.loopCondition) }
         let conditionExit = ownSnapshot(c)
         if conditionIsTrue { conditionExit.dead = 1 }
         if isFor {
@@ -3148,7 +3256,7 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
             if statement.variableName != "" and
                 statement.variableName != "_" {
 
-                let identity = c.table.lookup(c.functionOwner,
+                let identity = localTypes.lookup(c.functionOwner,
                     statement.variableName, statement.line, statement.column)
                 var kind = 0
                 var origin = 2
@@ -3157,20 +3265,20 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
                     statement.variableName, statement.line,
                     statement.column) {
                     origin = 5
-                } else if ownCopyState(c, identity) == 0 {
+                } else if ownCopyState(c, registry, identity) == 0 {
                     // `for x in a.drain()` moves each element out: the loop
                     // variable owns it. Any other loop borrows its element.
                     kind = 2
-                    if ownIsDrainIteration(c, statement.expression) {
+                    if ownIsDrainIteration(c, registry, statement.expression) {
                         kind = 1
                     }
                 }
                 ownDefine(c, statement.variableName, identity, kind, origin)
             }
-            ownBlock(c, statement.loopBody)
+            ownChildBlock(c, rootFunction, localTypes, registry, statement.loopBody, 2)
             ownEndScope(c)
         } else {
-            ownBlock(c, statement.loopBody)
+            ownChildBlock(c, rootFunction, localTypes, registry, statement.loopBody, 2)
         }
         var continues = replace(c.continueSnapshots, Array<OwnSnapshot>())
         var continueDepths = replace(c.continueDepths, Array<Int>())
@@ -3199,15 +3307,15 @@ fun ownLoop(c: OwnChecker, statement: StatementNode, isFor: Bool) r: Void {
     ownSettleLoopStates(c)
 }
 
-fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
+fun ownLetStatement(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, statement: StatementNode) r: Void {
     let name = statement.variableName
     let initializer = statement.initializer
     let hasInitializer = initializer.kind != "None" and initializer.kind != ""
     if name == "" or name == "_" {
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         return
     }
-    let identity = c.table.lookup(c.functionOwner, name, statement.line,
+    let identity = localTypes.lookup(c.functionOwner, name, statement.line,
         statement.column)
     // A named function bound as a value must fit the annotated type.
     let savedExpected = c.expectedFunctionType
@@ -3215,53 +3323,53 @@ fun ownLetStatement(c: OwnChecker, statement: StatementNode) r: Void {
     if functionTypeIsFunction(statement.variableType.typeName) {
         c.expectedFunctionType = statement.variableType.typeName
     }
-    ownLetStatementBody(c, statement, name, identity, hasInitializer)
+    ownLetStatementBody(c, rootFunction, localTypes, registry, statement, name, identity, hasInitializer)
     c.expectedFunctionType = savedExpected
 }
 
-fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
+fun ownLetStatementBody(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, statement: StatementNode,
     name: String, identity: String, hasInitializer: Bool) r: Void {
     let initializer = statement.initializer
     if semanticFuturePayload(identity) == "" and
         c.regions.isRegionBound(c.functionOwner, name, statement.line,
             statement.column) {
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         ownDefine(c, name, identity, 0, 5)
         return
     }
-    let actualType = if hasInitializer { ownActualAllocationType(c, initializer, 0) } else { "" }
+    let actualType = if hasInitializer { ownActualAllocationType(c, registry, initializer, 0) } else { "" }
     var kind = 0
     c.pendingSource = ""
-    let headerView = hasInitializer and ownOwnsNullableViewHeader(c, initializer)
+    let headerView = hasInitializer and ownOwnsNullableViewHeader(c, registry, initializer)
     if headerView {
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         kind = 1
     } else if statement.bindingKind == "ref" and hasInitializer and
-        ownCopyState(c, identity) == 0 {
+        ownCopyState(c, registry, identity) == 0 {
         // `ref x = owner` binds an exclusive borrow (design O5): the source
         // keeps ownership; the reference check owns exclusivity.
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
         kind = 2
     } else if ownFunctionValueType(identity) {
         let functionVar = statement.kind == "Var" or statement.kind == "UiState"
-        if hasInitializer and not functionVar and ownIsPlainFunctionValue(c, initializer) {
-            ownRead(c, initializer)
+        if hasInitializer and not functionVar and ownIsPlainFunctionValue(c, registry, initializer) {
+            ownRead(c, rootFunction, localTypes, registry, initializer)
         } else if hasInitializer {
-            kind = ownInitializer(c, initializer, functionVar)
+            kind = ownInitializer(c, rootFunction, localTypes, registry, initializer, functionVar)
             // A reassignable function binding may later hold an environment.
             if functionVar and kind == 0 { kind = 1 }
         } else {
             kind = 1
         }
-    } else if ownCopyState(c, identity) == 0 {
+    } else if ownCopyState(c, registry, identity) == 0 {
         if hasInitializer {
-            kind = ownInitializer(c, initializer,
+            kind = ownInitializer(c, rootFunction, localTypes, registry, initializer,
                 statement.kind == "Var" or statement.kind == "UiState")
         } else {
             kind = 1
         }
     } else {
-        ownRead(c, initializer)
+        ownRead(c, rootFunction, localTypes, registry, initializer)
     }
     ownDefine(c, name, identity, kind, 0)
     if headerView { c.borrowSources[c.borrowSources.length() - 1] = "@nullable_header" }
@@ -3274,45 +3382,45 @@ fun ownLetStatementBody(c: OwnChecker, statement: StatementNode,
     c.pendingSource = ""
 }
 
-fun ownReturnValue(c: OwnChecker, value: ParserExpressionNode) r: Void {
-    if c.returnsBorrow != 0 { ownRead(c, value); return }
+fun ownReturnValue(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, value: ParserExpressionNode) r: Void {
+    if c.returnsBorrow != 0 { ownRead(c, rootFunction, localTypes, registry, value); return }
     if c.copiesScalarNullableReturns and c.closureDepth == 0 {
         let name = ownExpressionName(value)
         if name != "" {
             let binding = c.env.lookupIndex(name)
-            if binding >= 0 and ownershipScalarNullableReturn(c.env.registry,
+            if binding >= 0 and ownershipScalarNullableReturn(registry,
                 c.functionOwner, c.env.types[binding]) {
-                ownRead(c, value)
+                ownRead(c, rootFunction, localTypes, registry, value)
                 return
             }
         }
     }
-    ownConsume(c, value, "returned")
+    ownConsume(c, rootFunction, localTypes, registry, value, "returned")
 }
 
-fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
+fun ownStatement(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, statement: StatementNode) r: Void {
     let kind = statement.kind
     c.line = statement.line
     c.column = statement.column
     if kind == "Let" or kind == "Var" or kind == "UiState" or
         kind == "UiComputed" {
 
-        ownLetStatement(c, statement)
+        ownLetStatement(c, rootFunction, localTypes, registry, statement)
         return
     }
     if kind == "Assignment" {
         // Startup and worker initializers use StatementNode.initializer instead
         // of an assignment expression. A raw nullable global owns its header.
-        let target = c.env.lookupName(statement.variableName)
-        if target >= 0 and c.env.registry.kinds[target] == "Global" and
-            localTypeIsRawNullable(c.env.registry.typeIdentities[target]) {
-            ownConsume(c, statement.initializer, "stored in global '" + statement.variableName + "'")
+        let target = c.env.lookupName(registry, statement.variableName)
+        if target >= 0 and registry.kinds[target] == "Global" and
+            localTypeIsRawNullable(registry.typeIdentities[target]) {
+            ownConsume(c, rootFunction, localTypes, registry, statement.initializer, "stored in global '" + statement.variableName + "'")
         }
         return
     }
     if kind == "Return" {
-        ownReturnValue(c, statement.returnValue)
-        ownRunDefers(c, 0)
+        ownReturnValue(c, rootFunction, localTypes, registry, statement.returnValue)
+        ownRunDefers(c, rootFunction, localTypes, registry, 0)
         if c.closureDepth > 0 and c.dead == 0 {
             c.closureReturns.push(ownSnapshot(c))
         }
@@ -3322,34 +3430,33 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
     if kind == "Defer" or kind == "Errdefer" {
         // The body runs when the enclosing block is left, not here. An
         // errdefer body is checked only where the function throws.
-        c.deferStatements.push(statement)
-        c.deferDepths.push(c.scopeDepth)
+        ownPushDefer(c)
         return
     }
     if kind == "If" or kind == "ComptimeIf" {
-        ownRead(c, statement.condition)
+        ownRead(c, rootFunction, localTypes, registry, statement.condition)
         let entry = ownSnapshot(c)
-        ownBlock(c, statement.thenBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.thenBranch, 0)
         let thenState = ownSnapshot(c)
         ownRestore(c, entry)
-        ownBlock(c, statement.elseBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.elseBranch, 1)
         ownJoin(c, thenState)
         return
     }
     if kind == "IfLet" {
-        let identity = c.table.lookup(c.functionOwner,
+        let identity = localTypes.lookup(c.functionOwner,
             statement.variableName, statement.line, statement.column)
         var bindingKind = 0
         var bindingOrigin = 4
         if semanticFuturePayload(identity) == "" and
             c.regions.isRegionBound(c.functionOwner, statement.variableName,
                 statement.line, statement.column) {
-            ownRead(c, statement.condition)
+            ownRead(c, rootFunction, localTypes, registry, statement.condition)
             bindingOrigin = 5
-        } else if ownCopyState(c, identity) == 0 {
-            bindingKind = ownInitializer(c, statement.condition, false)
+        } else if ownCopyState(c, registry, identity) == 0 {
+            bindingKind = ownInitializer(c, rootFunction, localTypes, registry, statement.condition, false)
         } else {
-            ownRead(c, statement.condition)
+            ownRead(c, rootFunction, localTypes, registry, statement.condition)
         }
         let entry = ownSnapshot(c)
         ownBeginScope(c)
@@ -3357,27 +3464,27 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
             ownDefine(c, statement.variableName, identity, bindingKind,
                 bindingOrigin)
         }
-        ownBlock(c, statement.thenBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.thenBranch, 0)
         ownEndScope(c)
         let thenState = ownSnapshot(c)
         ownRestore(c, entry)
-        ownBlock(c, statement.elseBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.elseBranch, 1)
         ownJoin(c, thenState)
         return
     }
     if kind == "While" {
-        ownLoop(c, statement, false)
+        ownLoop(c, rootFunction, localTypes, registry, statement, false)
         return
     }
     if kind == "ForIn" or kind == "ParallelFor" {
-        ownRead(c, statement.expression)
-        ownLoop(c, statement, true)
+        ownRead(c, rootFunction, localTypes, registry, statement.expression)
+        ownLoop(c, rootFunction, localTypes, registry, statement, true)
         return
     }
     if kind == "Break" {
         if c.loopDepth > 0 {
             let loopScope = c.loopScopeDepths[c.loopScopeDepths.length() - 1]
-            ownRunDefers(c, loopScope)
+            ownRunDefers(c, rootFunction, localTypes, registry, loopScope)
             c.breakSnapshots.push(ownSnapshot(c))
             c.breakDepths.push(c.loopDepth)
         }
@@ -3387,7 +3494,7 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
     if kind == "Continue" {
         if c.loopDepth > 0 {
             let loopScope = c.loopScopeDepths[c.loopScopeDepths.length() - 1]
-            ownRunDefers(c, loopScope)
+            ownRunDefers(c, rootFunction, localTypes, registry, loopScope)
             c.continueSnapshots.push(ownSnapshot(c))
             c.continueDepths.push(c.loopDepth)
         }
@@ -3395,17 +3502,13 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         return
     }
     if kind == "Throw" {
-        ownConsume(c, statement.expression, "thrown")
-        var errdeferIndex = c.deferStatements.length() - 1
+        ownConsume(c, rootFunction, localTypes, registry, statement.expression, "thrown")
+        var errdeferIndex = c.deferDepths.length() - 1
         while errdeferIndex >= 0 {
-            let deferred = c.deferStatements[errdeferIndex]
-            if deferred.kind == "Errdefer" {
-                ownRead(c, deferred.expression)
-                ownBlock(c, deferred.thenBranch)
-            }
+            ownRunDeferred(c, rootFunction, localTypes, registry, errdeferIndex, "Errdefer")
             errdeferIndex = errdeferIndex - 1
         }
-        ownRunDefers(c, 0)
+        ownRunDefers(c, rootFunction, localTypes, registry, 0)
         c.dead = 1
         return
     }
@@ -3413,7 +3516,7 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         let entry = ownSnapshot(c)
         let movedStart = c.tryMoved.length()
         c.tryDepth = c.tryDepth + 1
-        ownBlock(c, statement.thenBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.thenBranch, 0)
         c.tryDepth = c.tryDepth - 1
         let tryEnd = ownSnapshot(c)
         // The handler can start after any statement of the try block.
@@ -3433,28 +3536,28 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
         }
         ownBeginScope(c)
         if statement.variableName != "" {
-            let identity = c.table.lookup(c.functionOwner,
+            let identity = localTypes.lookup(c.functionOwner,
                 statement.variableName, statement.line, statement.column)
             var catchKind = 0
-            if ownCopyState(c, identity) == 0 { catchKind = 2 }
+            if ownCopyState(c, registry, identity) == 0 { catchKind = 2 }
             ownDefine(c, statement.variableName, identity, catchKind, 4)
         }
-        ownBlock(c, statement.elseBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.elseBranch, 1)
         ownEndScope(c)
         ownJoin(c, tryEnd)
         return
     }
     if kind == "Unsafe" {
         c.unsafeDepth = c.unsafeDepth + 1
-        ownBlock(c, statement.thenBranch)
+        ownChildBlock(c, rootFunction, localTypes, registry, statement.thenBranch, 0)
         c.unsafeDepth = c.unsafeDepth - 1
         return
     }
-    ownRead(c, statement.expression)
-    ownRead(c, statement.condition)
-    ownBlock(c, statement.thenBranch)
-    ownBlock(c, statement.elseBranch)
-    ownBlock(c, statement.loopBody)
+    ownRead(c, rootFunction, localTypes, registry, statement.expression)
+    ownRead(c, rootFunction, localTypes, registry, statement.condition)
+    ownChildBlock(c, rootFunction, localTypes, registry, statement.thenBranch, 0)
+    ownChildBlock(c, rootFunction, localTypes, registry, statement.elseBranch, 1)
+    ownChildBlock(c, rootFunction, localTypes, registry, statement.loopBody, 2)
 }
 
 // The field path a statement of the block being walked moves out and the
@@ -3462,24 +3565,25 @@ fun ownStatement(c: OwnChecker, statement: StatementNode) r: Void {
 // only while that statement is checked.
 var g_ownTakeRestorePlace: String = ""
 
-fun ownBlock(c: OwnChecker, block: BlockNode) r: Void {
+fun ownBlock(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, block: BlockNode) r: Void {
     ownBeginScope(c)
     var i = 0
     while i < block.statements.length() {
         let savedTakeRestore = g_ownTakeRestorePlace
         g_ownTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
-        ownStatement(c, block.statements[i])
+        c.statementPath.push(i)
+        ownStatement(c, rootFunction, localTypes, registry, block.statements[i])
+        c.statementPath.pop()
         g_ownTakeRestorePlace = savedTakeRestore
         i = i + 1
     }
     // Deferred bodies of this block run at its end, innermost first.
     let enclosingDepth = c.scopeDepth - 1
-    ownRunDefers(c, enclosingDepth)
+    ownRunDefers(c, rootFunction, localTypes, registry, enclosingDepth)
     while c.deferDepths.length() > 0 and
         c.deferDepths[c.deferDepths.length() - 1] >= c.scopeDepth {
 
-        c.deferDepths.pop()
-        c.deferStatements.pop()
+        ownPopDefer(c)
     }
     ownEndScope(c)
 }
@@ -3507,11 +3611,11 @@ fun ownDecoratorConvention(registry: SemanticDeclarationRegistry,
     return ""
 }
 
-fun ownFunction(c: OwnChecker, function: FunctionNode,
+fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, function: FunctionNode,
     classCanonical: String) r: Void {
 
     if gpuFunctionStage(function) != 0 { return }
-    c.functionOwner = localBeginFunction(c.env, function, classCanonical)
+    c.functionOwner = localBeginFunction(c.env, registry, function, classCanonical)
     while c.kinds.length() > 0 {
         c.kinds.pop()
         c.origins.pop()
@@ -3532,10 +3636,9 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         c.continueSnapshots.pop()
     }
     while c.tryMoved.length() > 0 { c.tryMoved.pop() }
-    while c.deferDepths.length() > 0 {
-        c.deferDepths.pop()
-        c.deferStatements.pop()
-    }
+    while c.deferDepths.length() > 0 { ownPopDefer(c) }
+    while c.statementPath.length() > 0 { c.statementPath.pop() }
+    c.pathRoot = -1
     while c.loopScopeDepths.length() > 0 { c.loopScopeDepths.pop() }
     c.scopeDepth = 0
     c.dead = 0
@@ -3555,7 +3658,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     c.returnsBorrow = 0
     let returnName = function.returnType.typeName
     let resultConvention = conventionForResult(c.functionOwner,
-        ownDecoratorConvention(c.env.registry, c.functionOwner,
+        ownDecoratorConvention(registry, c.functionOwner,
             "return_convention"))
     if returnName.startsWith("borrow:") or returnName.startsWith("ref:") or
         resultConvention == "borrow" or resultConvention == "ref" {
@@ -3566,16 +3669,16 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     let thisType = c.env.thisType
     if thisType != "" {
         var receiverKind = 0
-        if ownCopyState(c, thisType) == 0 {
+        if ownCopyState(c, registry, thisType) == 0 {
             receiverKind = 2
             let receiverConvention = conventionForReceiver(c.functionOwner,
-                ownDecoratorConvention(c.env.registry, c.functionOwner,
+                ownDecoratorConvention(registry, c.functionOwner,
                     "receiver_convention"))
             if receiverConvention == "own" or receiverConvention == "move" {
                 receiverKind = 1
             }
             // A user-written destructor consumes the value it destroys.
-            if c.env.registry.isLifecycleDestructor(c.functionOwner) {
+            if registry.isLifecycleDestructor(c.functionOwner) {
                 receiverKind = 1
             }
         }
@@ -3585,10 +3688,10 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
     while i < function.params.length() {
         let parameter = function.params[i]
         if parameter.name != "" {
-            let identity = c.table.lookup(c.functionOwner, parameter.name,
+            let identity = localTypes.lookup(c.functionOwner, parameter.name,
                 parameter.line, parameter.column)
             var kind = 0
-            if ownCopyState(c, identity) == 0 or ownFunctionValueType(identity) {
+            if ownCopyState(c, registry, identity) == 0 or ownFunctionValueType(identity) {
                 // Written word, else inferred, else `borrow`.
                 let convention = conventionForParameter(c.functionOwner, i,
                     ownParameterConvention(parameter.paramType.typeName))
@@ -3604,7 +3707,7 @@ fun ownFunction(c: OwnChecker, function: FunctionNode,
         }
         i = i + 1
     }
-    ownBlock(c, function.body)
+    ownBlock(c, function, localTypes, registry, function.body)
     ownEndScope(c)
 }
 
@@ -3614,20 +3717,20 @@ fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     localTypes: LocalTypeTable) r: Array<SemanticDiagnostic> {
 
     localTypes.cursor = 0
-    let env = LocalTypeEnv.new(registry, moduleName, file)
-    let checker = OwnChecker.new(env, localTypes,
+    let env = LocalTypeEnv.new(moduleName, file)
+    let checker = OwnChecker.new(env,
         resolveRegionBindings(program, moduleName, file, registry))
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
-            ownFunction(checker, item.function, "")
+            ownFunction(checker, localTypes, registry, item.function, "")
         } else if item.itemType == "Class" {
             let classCanonical = semanticCanonicalDeclaration(moduleName,
                 item.classNode.name)
             var methodIndex = 0
             while methodIndex < item.classNode.methods.length() {
-                ownFunction(checker, item.classNode.methods[methodIndex],
+                ownFunction(checker, localTypes, registry, item.classNode.methods[methodIndex],
                     classCanonical)
                 methodIndex = methodIndex + 1
             }

@@ -471,25 +471,25 @@ fun canonicalOptionStorageFields() r: Bool {
     let moduleName = "seen_std.src.core.option"
     registerGenericAggregateDeclarationImpl(parsed.program, moduleName, "seen_std/src/core/option.seen")
     let registry = genericAggregateRegistryImpl()
-    let env = LocalTypeEnv.new(registry, moduleName, "seen_std/src/core/option.seen")
+    let env = LocalTypeEnv.new(moduleName, "seen_std/src/core/option.seen")
     let owner = moduleName + "::Option"
-    let genericThis = localThisType(env, owner, owner + ".Replace")
-    if localFieldType(env, genericThis, "hasValue") != "Bool" { return false }
+    let genericThis = localThisType(env, registry, owner, owner + ".Replace")
+    if localFieldType(env, registry, genericThis, "hasValue") != "Bool" { return false }
     // Option's storage slot `value: T?` is a raw nullable payload (null when
     // empty), not a nested Source Option: it reads as T?, substituted.
-    if localFieldType(env, genericThis, "value") != "generic:" + owner + "::T?" { return false }
-    if localFieldType(env, owner + "<Int>", "value") != "Int?" { return false }
-    if localFieldType(env, owner + "<Link<Int>>", "value") != "Link<Int>?" { return false }
-    if localFieldType(env, "Link<" + owner + "<Int>>", "hasValue") != "Bool" { return false }
+    if localFieldType(env, registry, genericThis, "value") != "generic:" + owner + "::T?" { return false }
+    if localFieldType(env, registry, owner + "<Int>", "value") != "Int?" { return false }
+    if localFieldType(env, registry, owner + "<Link<Int>>", "value") != "Link<Int>?" { return false }
+    if localFieldType(env, registry, "Link<" + owner + "<Int>>", "hasValue") != "Bool" { return false }
     let checked = resolveLocalTypes(parsed.program, moduleName, "seen_std/src/core/option.seen", registry)
     if checked.diagnostics.length() != 0 { return false }
     // A user class with the same leaf keeps its exact nominal storage types.
     let user = run_frontend("class Payload { var value: Int } class Option<T> { var hasValue: Int; var value: T }", "compiler_seen/src/user_option.seen")
     if not user.success { return false }
     registerGenericAggregateDeclarationImpl(user.program, "user_option", "user_option.seen")
-    let userEnv = LocalTypeEnv.new(registry, "user_option", "user_option.seen")
-    return localFieldType(userEnv, "user_option::Option<user_option::Payload>", "value") == "user_option::Payload" and
-        localFieldType(userEnv, "user_option::Option<Int>", "hasValue") == "Int"
+    let userEnv = LocalTypeEnv.new("user_option", "user_option.seen")
+    return localFieldType(userEnv, registry, "user_option::Option<user_option::Payload>", "value") == "user_option::Payload" and
+        localFieldType(userEnv, registry, "user_option::Option<Int>", "hasValue") == "Int"
 }
 
 // This is the exact canonical receiver and explicit Some call shape used
@@ -532,16 +532,16 @@ fun canonicalResultStoragePopTypes() r: Bool {
     registerGenericAggregateDeclarationImpl(parsed.program, moduleName,
         "seen_std/src/core/result.seen")
     let registry = genericAggregateRegistryImpl()
-    let env = LocalTypeEnv.new(registry, moduleName, "seen_std/src/core/result.seen")
+    let env = LocalTypeEnv.new(moduleName, "seen_std/src/core/result.seen")
     let owner = moduleName + "::Result"
-    let thisType = localThisType(env, owner, owner + ".intoOk")
-    if localFieldType(env, thisType, "okStorage") !=
+    let thisType = localThisType(env, registry, owner, owner + ".intoOk")
+    if localFieldType(env, registry, thisType, "okStorage") !=
         "Array<generic:" + owner + "::T>" { return false }
-    if localFieldType(env, thisType, "errStorage") !=
+    if localFieldType(env, registry, thisType, "errStorage") !=
         "Array<generic:" + owner + "::E>" { return false }
-    if localFieldType(env, owner + "<Int,String>", "okStorage") !=
+    if localFieldType(env, registry, owner + "<Int,String>", "okStorage") !=
         "Array<Int>" { return false }
-    if localFieldType(env, owner + "<Int,String>", "errStorage") !=
+    if localFieldType(env, registry, owner + "<Int,String>", "errStorage") !=
         "Array<String>" { return false }
     let table = resolveLocalTypes(parsed.program, moduleName,
         "seen_std/src/core/result.seen", registry)
@@ -600,13 +600,13 @@ fun foreignResultStorageActualIdentity() r: Bool {
     let checked = resolveLocalTypes(template.program, moduleName,
         "seen_std/src/core/result.seen", registry)
     if checked.diagnostics.length() != 0 { return false }
-    let env = LocalTypeEnv.new(registry, moduleName, "seen_std/src/core/result.seen")
+    let env = LocalTypeEnv.new(moduleName, "seen_std/src/core/result.seen")
     // A same-leaf type in the template module must remain a different type.
     let shadow = run_frontend("class Payload { var value: String }", "seen_std/src/core/result.seen")
     if not shadow.success { return false }
     registerGenericAggregateDeclarationImpl(shadow.program, moduleName,
         "seen_std/src/core/result.seen")
-    return localFieldType(env, moduleName + "::Storage", "errStorage") ==
+    return localFieldType(env, registry, moduleName + "::Storage", "errStorage") ==
         "Array<caller.payload::Payload>"
 }
 
@@ -788,9 +788,10 @@ fun hostedAggregateConsumerBindings() r: Bool {
     if rewriteGenericAggregateSpellingImpl(arbitrary, "consumer", false) != arbitrary or
         g_genericAggregateRegistry.lookupIndex("consumer", arbitrary) >= 0 or
         g_genericAggregateRegistry.importOwners.length() != afterCollision { return false }
-    let unknown = LexicalSemanticResult.new(SemanticDeclarationRegistry.new())
+    let unknownRegistry = SemanticDeclarationRegistry.new()
+    let unknown = LexicalSemanticResult.new()
     let genericNames = Array<String>()
-    if resolveSemanticType(unknown, arbitrary, "hosted-consumer.seen", 1, 1,
+    if resolveSemanticType(unknown, unknownRegistry, arbitrary, "hosted-consumer.seen", 1, 1,
         "consumer", genericNames) != "" or unknown.success { return false }
     resetGenericAggregateSpecializationImpl()
     return true

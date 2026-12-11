@@ -5,7 +5,7 @@ import parser.real_parser.{parserGlobalType}
 import parser.real_parser.{ProgramNode, FunctionNode, StatementNode, ParserExpressionNode, BlockNode, ClassNode}
 import parser.real_parser.{conventionDecoratorValue, genericParameterCount, genericParameterNameAt}
 import parser.real_parser.{functionImplMethodName, functionDecoratorArgument}
-import typechecker.semantic_registry.{semanticWholeModuleImportIndex}
+import typechecker.semantic_registry.{semanticWholeModuleImportIndex, SemanticDeclarationRegistry}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefEraseCallArguments, typeRefSubstitute}
 
 // Known nondeterministic types from stdlib require annotation in
@@ -159,6 +159,17 @@ class DeterminismError {
 
 fun determinismGraphMaxDeclarations() r: Int { return 16384 }
 fun determinismGraphMaxEdges() r: Int { return 65536 }
+
+// An independent copy of integer rows (see determinismCopyStrings).
+fun determinismCopyInts(rows: Array<Int>) r: Array<Int> {
+    let copy = Array<Int>()
+    var i = 0
+    while i < rows.length() {
+        copy.push(rows[i])
+        i = i + 1
+    }
+    return copy
+}
 fun determinismGraphMaxEffects() r: Int { return 65536 }
 fun determinismGraphMaxDiagnostics() r: Int { return 32 }
 fun determinismGraphMaxPropagationRounds() r: Int { return 128 }
@@ -418,6 +429,8 @@ class DeterminismEffectGraph {
     var edgeColumns: Array<Int>
 
     var limitReported: Int
+    // False when fromRegistry rejected the type metadata (see its comment).
+    var typeMetadataAccepted: Bool
 
     static fun new() r: DeterminismEffectGraph {
         return DeterminismEffectGraph.withWholeModuleImports(Array<Int>(), Array<Int>())
@@ -480,7 +493,8 @@ class DeterminismEffectGraph {
             edgeFiles: Array<String>(),
             edgeLines: Array<Int>(),
             edgeColumns: Array<Int>(),
-            limitReported: 0
+            limitReported: 0,
+            typeMetadataAccepted: true
         }
     }
 
@@ -502,6 +516,38 @@ class DeterminismEffectGraph {
         this.registryImportTargetNames = importTargetNames
         this.registryAggregateModules = aggregateModules
         this.registryAggregateDomains = aggregateDomains
+    }
+
+    // Fill the graph from the shared registry, which stays with its owner:
+    // the graph keeps its own copies of the rows it reads (string rows share
+    // their text through reference counts). typeMetadataAccepted is false,
+    // with a limit diagnostic, when the type metadata exceeds the limits.
+    static fun fromRegistry(registry: SemanticDeclarationRegistry,
+        stdlibRoot: String) r: DeterminismEffectGraph {
+
+        let graph = DeterminismEffectGraph.withWholeModuleImports(
+            determinismCopyInts(registry.wholeModuleImportRows),
+            determinismCopyInts(registry.publicDeclarations))
+        graph.setResolvedRegistry(determinismCopyStrings(registry.modules),
+            determinismCopyStrings(registry.names),
+            determinismCopyStrings(registry.canonicalNames),
+            determinismCopyStrings(registry.kinds),
+            determinismCopyStrings(registry.typeIdentities),
+            determinismCopyStrings(registry.importOwners),
+            determinismCopyStrings(registry.importAliases),
+            determinismCopyStrings(registry.importTargetModules),
+            determinismCopyStrings(registry.importTargetNames),
+            determinismCopyStrings(registry.aggregateModules),
+            determinismCopyStrings(registry.aggregateDomains))
+        graph.typeMetadataAccepted = graph.setResolvedTypeMetadata(
+            determinismCopyStrings(registry.lifecycleFieldOwners),
+            determinismCopyStrings(registry.lifecycleFieldModules),
+            determinismCopyStrings(registry.lifecycleFieldNames),
+            determinismCopyStrings(registry.lifecycleFieldTypeNames),
+            determinismCopyStrings(registry.genericOwners),
+            determinismCopyStrings(registry.genericNames),
+            determinismCopyStrings(registry.files), stdlibRoot)
+        return graph
     }
 
     fun setResolvedTypeMetadata(fieldOwners: Array<String>,

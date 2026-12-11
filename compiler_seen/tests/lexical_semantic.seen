@@ -376,11 +376,11 @@ fun testFailClosedTypes() r: Void {
         "unknown type preserves source file")
 
     let genericRegistry = SemanticDeclarationRegistry.new()
-    let genericResult = LexicalSemanticResult.new(genericRegistry)
+    let genericResult = LexicalSemanticResult.new()
     let genericNames = Array<String>()
     genericNames.push("T")
     genericRegistry.registerGenericParameter("generic::root", "T", "")
-    let identity = requireConcreteSemanticType(genericResult, "Option<T>",
+    let identity = requireConcreteSemanticType(genericResult, genericRegistry, "Option<T>",
         "generic.seen", 8, 12, "generic", "generic::root", genericNames)
     semanticExpect(identity == "", "open generic has no lowering identity")
     semanticExpect(not genericResult.success,
@@ -428,10 +428,10 @@ fun testGenericDefinitionsRemainSymbolic() r: Void {
     semanticExpect(registry.genericParameterModifier("generics::id", "U") ==
         "comptime", "structured generic modifier is preserved")
 
-    let demand = LexicalSemanticResult.new(registry)
+    let demand = LexicalSemanticResult.new()
     let names = Array<String>()
     names.push("T")
-    let concrete = requireConcreteSemanticType(demand, "Box<T>",
+    let concrete = requireConcreteSemanticType(demand, registry, "Box<T>",
         "root.seen", 9, 4, "generics", "generics::Box", names)
     semanticExpect(concrete == "" and not demand.success,
         "unspecialized generic concrete demand fails")
@@ -463,35 +463,35 @@ fun testUserDefinedGenericTypeArity() r: Void {
     registry.registerImport("consumer", "Bundle", "types", "Bundle")
     let noGenerics = Array<String>()
 
-    let fixed = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(fixed, "Envelope<Int>", "use.seen",
+    let fixed = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(fixed, registry, "Envelope<Int>", "use.seen",
         5, 7, "consumer", noGenerics) == "types::Envelope<Int>" and
         fixed.success, "user generic accepts its declared arity")
-    let aliased = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(aliased, "Parcel<String>", "use.seen",
+    let aliased = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(aliased, registry, "Parcel<String>", "use.seen",
         6, 7, "consumer", noGenerics) == "types::Envelope<String>" and
         aliased.success, "import alias uses canonical declaration arity")
 
-    let canonical = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(canonical, "types::Envelope<types::Plain>",
+    let canonical = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(canonical, registry, "types::Envelope<types::Plain>",
         "clone.seen", 7, 9, "template_module", noGenerics) ==
         "types::Envelope<types::Plain>" and canonical.success,
         "prepared clone types resolve exact canonical owner and foreign actual declarations")
-    let canonicalMissing = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(canonicalMissing,
+    let canonicalMissing = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(canonicalMissing, registry,
         "missing::Envelope<types::Plain>", "clone.seen", 8, 9,
         "consumer", noGenerics) == "" and
         canonicalMissing.diagnostics[0].code == "E_TYPE_UNKNOWN",
         "an unknown canonical owner cannot borrow an imported same-name declaration")
-    let canonicalArity = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(canonicalArity,
+    let canonicalArity = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(canonicalArity, registry,
         "types::Envelope<Int,String>", "clone.seen", 9, 9,
         "template_module", noGenerics) == "" and
         canonicalArity.diagnostics[0].code == "E_TYPE_ARITY",
         "canonical clone spellings retain actual declared generic arity validation")
 
-    let missing = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(missing, "Envelope", "use.seen", 11,
+    let missing = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(missing, registry, "Envelope", "use.seen", 11,
         13, "consumer", noGenerics) == "" and not missing.success,
         "missing user generic argument fails")
     semanticExpect(missing.diagnostics.length() == 1 and
@@ -501,13 +501,13 @@ fun testUserDefinedGenericTypeArity() r: Void {
         missing.diagnostics[0].location.column == 13,
         "user generic arity diagnostic preserves source coordinates")
 
-    let surplus = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(surplus, "Envelope<Int,String>",
+    let surplus = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(surplus, registry, "Envelope<Int,String>",
         "use.seen", 12, 3, "consumer", noGenerics) == "" and
         surplus.diagnostics[0].code == "E_TYPE_ARITY",
         "surplus user generic argument fails")
-    let nongeneric = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(nongeneric, "Plain<Int>", "use.seen",
+    let nongeneric = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(nongeneric, registry, "Plain<Int>", "use.seen",
         13, 3, "consumer", noGenerics) == "" and
         nongeneric.diagnostics[0].code == "E_TYPE_ARITY",
         "type arguments on a non-generic declaration fail")
@@ -517,43 +517,43 @@ fun testUserDefinedGenericTypeArity() r: Void {
         "const" and registry.genericParameterModifierAtForOwner(
         "types::Matrix", 2) == "comptime",
         "const and comptime generic parameters occupy arity slots")
-    let qualified = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(qualified, "Matrix<Int,4,8>",
+    let qualified = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(qualified, registry, "Matrix<Int,4,8>",
         "use.seen", 14, 3, "consumer", noGenerics) ==
         "types::Matrix<Int,4,8>" and qualified.success,
         "const and comptime arguments satisfy user generic arity")
-    let qualifiedMissing = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(qualifiedMissing, "Matrix<Int,4>",
+    let qualifiedMissing = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(qualifiedMissing, registry, "Matrix<Int,4>",
         "use.seen", 14, 9, "consumer", noGenerics) == "" and
         qualifiedMissing.diagnostics[0].code == "E_TYPE_ARITY",
         "missing const or comptime argument fails user generic arity")
 
     semanticExpect(registry.hasFinalVariadicGenericParameter("types::Bundle"),
         "final variadic generic metadata is queryable")
-    let variadicMinimum = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(variadicMinimum, "Bundle<Int>",
+    let variadicMinimum = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(variadicMinimum, registry, "Bundle<Int>",
         "use.seen", 15, 3, "consumer", noGenerics) ==
         "types::Bundle<Int>" and variadicMinimum.success,
         "final variadic generic accepts its fixed minimum")
-    let variadic = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(variadic, "Bundle<Int,String,Bool>",
+    let variadic = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(variadic, registry, "Bundle<Int,String,Bool>",
         "use.seen", 15, 3, "consumer", noGenerics) ==
         "types::Bundle<Int,String,Bool>" and variadic.success,
         "final variadic generic accepts surplus arguments")
-    let variadicMissing = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(variadicMissing, "Bundle", "use.seen",
+    let variadicMissing = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(variadicMissing, registry, "Bundle", "use.seen",
         16, 3, "consumer", noGenerics) == "" and
         variadicMissing.diagnostics[0].code == "E_TYPE_ARITY",
         "final variadic generic still requires fixed parameters")
 
     semanticExpect(registry.registerDeclaration("consumer", "Box", "Class",
         "consumer::Box", "use.seen", 20, 1), "register shadowing Box")
-    let shadowed = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(shadowed, "Box", "use.seen", 21,
+    let shadowed = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(shadowed, registry, "Box", "use.seen", 21,
         3, "consumer", noGenerics) == "consumer::Box" and shadowed.success,
         "local class shadows builtin generic name in its module")
-    let unshadowed = LexicalSemanticResult.new(registry)
-    semanticExpect(resolveSemanticType(unshadowed, "Box<Int>", "types.seen", 21,
+    let unshadowed = LexicalSemanticResult.new()
+    semanticExpect(resolveSemanticType(unshadowed, registry, "Box<Int>", "types.seen", 21,
         3, "types", noGenerics) == "Box<Int>" and unshadowed.success,
         "builtin generic names resolve normally when not shadowed locally")
 }
@@ -1853,7 +1853,7 @@ fun testDeclaredOptionLiteralNullIdentity() r: Void {
     let literal = ParserExpressionNode.new()
     literal.kind = "StructLiteral"
     literal.literalType = "Option<Int>"
-    let identity = semNullTypeOf(collected, literal, bindings, "wrapper")
+    let identity = semNullTypeOf(collected, registry, literal, bindings, "wrapper")
     semanticExpect(identity == "wrapper::Option<Int>",
         "an explicit declared Option literal retains its nominal identity")
     semanticExpect(not semNullIsNullable(identity),
@@ -1867,10 +1867,10 @@ fun testDeclaredOptionLiteralNullIdentity() r: Void {
     let call = ParserExpressionNode.new()
     call.kind = "Call"
     call.callee = "snapshot"
-    semanticExpect(semNullTypeOf(late, call, bindings, "late") == "late::Option<Int>",
+    semanticExpect(semNullTypeOf(late, lateRegistry, call, bindings, "late") == "late::Option<Int>",
         "a signature collected before its wrapper must resolve in its declaring module")
     let defined = bindings.define("optional", "Int?", false, "wrapper.seen", 1, 1)
-    semanticExpect(defined and semNullIsNullable(semNullTypeOf(collected,
+    semanticExpect(defined and semNullIsNullable(semNullTypeOf(collected, registry,
         semanticVariable("optional"), bindings, "wrapper")),
         "genuine nullable sugar remains nullable beside a declared Option")
 }

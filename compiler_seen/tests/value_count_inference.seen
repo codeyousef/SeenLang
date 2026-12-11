@@ -7,7 +7,7 @@ import typechecker.convention_inference.{inferredSnapshotText}
 import bootstrap.frontend.{run_frontend, run_frontend_declarations}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
-import typechecker.local_types.{resolveLocalTypes, LocalTypeEnv, localArgumentIsReadOnly, LocalTypeTable}
+import typechecker.local_types.{resolveLocalTypes, LocalTypeEnv, localArgumentIsReadOnly}
 import typechecker.convention_inference.{inferConventionsForModule, inferredConvention, solveConventions}
 import typechecker.ownership_rules.{ownershipValueNeedsCount}
 fun requireCountInference(condition: Bool, message: String) r: Void {
@@ -157,9 +157,8 @@ fun checkCalleeCacheLookupOwnership() r: Void {
         "cachetest", "callee-cache.seen", registry)
     requireCountInference(collected.diagnostics.length() == 0,
         "callee cache declaration must collect")
-    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
-        "cachetest", "callee-cache.seen")
-    let first = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "first")
+    let checker = BorrowCheck.new("cachetest", "callee-cache.seen")
+    let first = bcCalleeFromRegistry(checker, registry, "readCachedItem", 1, false, "first")
     requireCountInference(first.known == 1 and first.parameters[0] == "borrow",
         "foreign borrowed parameter contract must resolve")
     let declaredType = first.parameterTypes[0]
@@ -167,14 +166,14 @@ fun checkCalleeCacheLookupOwnership() r: Void {
     first.declaredParameters[0] = "own"; first.declaredRef[0] = 1
     first.returnType = "Wrong"
     freeCalleeMetadataForTest(first)
-    let second = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "second")
+    let second = bcCalleeFromRegistry(checker, registry, "readCachedItem", 1, false, "second")
     requireCountInference(second.parameters[0] == "borrow" and
         second.parameterTypes[0] == declaredType and second.declaredParameters[0] == "borrow" and
         second.declaredRef[0] == 0 and second.returnType == "Int" and second.display == "second",
         "mutating and releasing the miss result must not change a later cache hit")
     second.parameters[0] = "ref"; second.parameterTypes.push("Extra")
     freeCalleeMetadataForTest(second)
-    let third = bcCalleeFromRegistry(checker, "readCachedItem", 1, false, "third")
+    let third = bcCalleeFromRegistry(checker, registry, "readCachedItem", 1, false, "third")
     requireCountInference(third.parameters[0] == "borrow" and
         third.parameterTypes.length() == 1 and third.parameterTypes[0] == declaredType,
         "mutating and releasing a hit result must not change the next hit")
@@ -368,11 +367,11 @@ fun main() r: Int {
         inferredConvention("m::constructGenericFailure", 0) == "own" and
         inferredConvention("m::readFailure", 0) == "borrow",
         "constructor and array stores own their elements inside returned calls; direct field queries remain borrowed")
-    let argumentEnv = LocalTypeEnv.new(registry, "m", "value-counts.seen")
-    requireCountInference(localArgumentIsReadOnly(argumentEnv,
+    let argumentEnv = LocalTypeEnv.new("m", "value-counts.seen")
+    requireCountInference(localArgumentIsReadOnly(argumentEnv, registry,
         registry.findCanonical("m::read"), 0) and
-        not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::release"), 0) and
-        not localArgumentIsReadOnly(argumentEnv, registry.findCanonical("m::mutateResource"), 0),
+        not localArgumentIsReadOnly(argumentEnv, registry, registry.findCanonical("m::release"), 0) and
+        not localArgumentIsReadOnly(argumentEnv, registry, registry.findCanonical("m::mutateResource"), 0),
         "cached call signatures preserve borrow/ref/own for nullable payload ownership")
     let pathFrontend = run_frontend_declarations("data struct Packet(text: String, tag: Int) { fun drop() {} }\nclass Part { var pair: Packet }\nclass Tracked { var child: Part; var mark: Packet; fun drop() { this.child.pair.free(); if true { let child: Part = this.child; child.pair.free() }; this.mark.drop() } }\nclass Empty { fun drop() {} }\nclass Ordinary { fun read() r: Int { return 7 } }\n", "destructor-paths.seen", "en")
     requireCountInference(pathFrontend.success, "destructor path source must parse")

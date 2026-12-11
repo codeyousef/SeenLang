@@ -63,7 +63,7 @@ fun main() r: Int {
         i = i + 1
     }
     requirePointerType(found == 5, "all function and field-based native addresses must resolve")
-    let env = LocalTypeEnv.new(registry, "m", "native-pointer-types.seen")
+    let env = LocalTypeEnv.new("m", "native-pointer-types.seen")
     requirePointerType(localBuiltinMethodTypeUncached(env, "String", "toCString") == "Int" and
         localBuiltinMethodTypeUncached(env, "m::String", "toCString") == "" and
         localBuiltinMethodTypeUncached(env, "m::CString", "toCString") == "",
@@ -74,7 +74,7 @@ fun main() r: Int {
     requirePointerType(invalidExpression.kind == "Unary" and
         invalidExpression.operands[0].kind == "Cast" and invalidExpression.operands[0].literalValue == "Int",
         "a parenthesized integer cast must remain inside dereference and stay invalid")
-    requirePointerType(localTypeOfExpression(env, invalidExpression) == "",
+    requirePointerType(localTypeOfExpression(env, registry, invalidExpression) == "",
         "type resolution must not invent a pointee for an integer operand")
     requirePointerType(bcElementType("*const UInt8") == "UInt8" and
         bcElementType("*UInt16") == "UInt16" and
@@ -99,10 +99,9 @@ fun main() r: Int {
         "pointer-index-borrows.seen", pointerRegistry, pointerTypes)
     requirePointerType(pointerDiagnostics.length() == 0,
         "scalar index loads are copies whose arithmetic updates need no loan")
-    let pointerCheck = BorrowCheck.new(pointerRegistry, pointerTypes,
-        "p", "pointer-index-borrows.seen")
-    requirePointerType(bcTypeCopy(pointerCheck, bcElementType("*p::View")) != 1 and
-        bcTypeCopy(pointerCheck, bcElementType("*T")) != 1,
+    let pointerCheck = BorrowCheck.new("p", "pointer-index-borrows.seen")
+    requirePointerType(bcTypeCopy(pointerCheck, pointerRegistry, bcElementType("*p::View")) != 1 and
+        bcTypeCopy(pointerCheck, pointerRegistry, bcElementType("*T")) != 1,
         "non-Copy and unproved generic pointees never gain a scalar Copy proof")
     requirePointerBorrowCode("class Entry { var seed: Int }\nfun invalid(values: *Entry) r: Void { unsafe { var chosen = values[0]; chosen = Entry{{seed: 1}}; println(chosen.seed) } }\n",
         "E_BORROW_MIXED_INIT")
