@@ -15,6 +15,7 @@ import codegen.ir_optimization.{getNextRegFn, pipeGet}
 import codegen.ir_field_registry.{mapRegistryFieldTypeImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_codegen_feature_state.{lookupClassParentWithFeatureStateImpl}
 
 class GeneratedClassDecoratorSnapshot {
     var decoratorFlags: Array<Int>
@@ -248,55 +249,74 @@ fun emitInheritedClassMethodThunksImpl(output: StringBuilder,
     if classNode.hasDecorator("generic_parameter") and not classNode.name.startsWith("__seen_module_") {
         return
     }
-    var parentRow = classNode.parentName
+    // Every ancestor row contributes the methods it declares itself: a
+    // grandparent's method reaches `Leaf` through `Mid<String>`, whose row
+    // lists only what Mid declares. The nearest declaring ancestor wins.
+    let covered = Array<String>()
+    var childMethodIdx = 0
+    while childMethodIdx < classNode.methods.length() {
+        covered.push(classNode.methods[childMethodIdx].name)
+        childMethodIdx = childMethodIdx + 1
+    }
+    var parentRow = inheritedThunkParentRowImpl(classNode.parentName)
+    var depth = 0
+    while parentRow != "" and depth < 16 {
+        let parentIdx = findStructReg(parentRow, structNames)
+        if parentIdx < 0 {
+            return
+        }
+        let parentMethodList = structMethodNames[parentIdx]
+        let parentRetTypes = structMethodRetTypes[parentIdx]
+        let parentMethodCount = countCommaFieldsImpl(parentMethodList)
+        var parentMethodIdx = 0
+        while parentMethodIdx < parentMethodCount {
+            let parentMethodName = commaGetImpl(parentMethodList, parentMethodIdx)
+            let parentRetType: String = pipeGet(parentRetTypes, parentMethodIdx)
+            var seenBefore = false
+            var coveredIdx = 0
+            while coveredIdx < covered.length() {
+                if covered[coveredIdx] == parentMethodName { seenBefore = true }
+                coveredIdx = coveredIdx + 1
+            }
+            if not seenBefore {
+                covered.push(parentMethodName)
+                let llvmRet = mapRegistryFieldTypeImpl(parentRetType,
+                    reprCClassNames, structNames, typeAliasNames,
+                    typeAliasTargets, typeAliasCount, enumTypeNames)
+                let thunkName = classNode.name + "_" + parentMethodName
+                // The declaring ancestor's physical row (a hosted instance
+                // for a closed generic parent) names its method symbol.
+                let parentFuncName = structNames[parentIdx] + "_" + parentMethodName
+                output.append("define " + llvmRet + " @" +
+                    quoteIdentIfNeededImpl(thunkName) + "(ptr %this) {\n")
+                output.append("entry:\n")
+                if llvmRet == "void" {
+                    output.append("  call void @" +
+                        quoteIdentIfNeededImpl(parentFuncName) + "(ptr %this)\n")
+                    output.append("  ret void\n")
+                } else {
+                    let callReg = getNextRegFn(regBox)
+                    output.append("  " + callReg + " = call " + llvmRet + " @" +
+                        quoteIdentIfNeededImpl(parentFuncName) + "(ptr %this)\n")
+                    output.append("  ret " + llvmRet + " " + callReg + "\n")
+                }
+                output.append("}\n\n")
+            }
+            parentMethodIdx = parentMethodIdx + 1
+        }
+        parentRow = inheritedThunkParentRowImpl(
+            lookupClassParentWithFeatureStateImpl(structNames[parentIdx]))
+        depth = depth + 1
+    }
+}
+
+// Physical row of a recorded parent spelling: a hosted instance row keeps
+// only its `__seen_module_...` name, never the canonical module prefix.
+fun inheritedThunkParentRowImpl(parentName: String) r: String {
+    var parentRow = parentName
     let qualified = parentRow.lastIndexOf("::")
     if qualified >= 0 and parentRow.substring(qualified + 2, parentRow.length()).startsWith("__seen_module_") {
         parentRow = parentRow.substring(qualified + 2, parentRow.length())
     }
-    let parentIdx = findStructReg(parentRow, structNames)
-    if parentIdx < 0 {
-        return
-    }
-
-    let parentMethodList = structMethodNames[parentIdx]
-    let parentRetTypes = structMethodRetTypes[parentIdx]
-    let parentMethodCount = countCommaFieldsImpl(parentMethodList)
-    var parentMethodIdx = 0
-    while parentMethodIdx < parentMethodCount {
-        let parentMethodName = commaGetImpl(parentMethodList, parentMethodIdx)
-        let parentRetType: String = pipeGet(parentRetTypes, parentMethodIdx)
-        var childHasMethod = 0
-        var childMethodIdx = 0
-        while childMethodIdx < classNode.methods.length() {
-            let childMethod = classNode.methods[childMethodIdx]
-            if childMethod.name == parentMethodName {
-                childHasMethod = 1
-            }
-            childMethodIdx = childMethodIdx + 1
-        }
-        if childHasMethod == 0 {
-            let llvmRet = mapRegistryFieldTypeImpl(parentRetType,
-                reprCClassNames, structNames, typeAliasNames,
-                typeAliasTargets, typeAliasCount, enumTypeNames)
-            let thunkName = classNode.name + "_" + parentMethodName
-            // The parent's physical row (a hosted instance for a closed
-            // generic parent) names its method symbols.
-            let parentFuncName = structNames[parentIdx] + "_" + parentMethodName
-            output.append("define " + llvmRet + " @" +
-                quoteIdentIfNeededImpl(thunkName) + "(ptr %this) {\n")
-            output.append("entry:\n")
-            if llvmRet == "void" {
-                output.append("  call void @" +
-                    quoteIdentIfNeededImpl(parentFuncName) + "(ptr %this)\n")
-                output.append("  ret void\n")
-            } else {
-                let callReg = getNextRegFn(regBox)
-                output.append("  " + callReg + " = call " + llvmRet + " @" +
-                    quoteIdentIfNeededImpl(parentFuncName) + "(ptr %this)\n")
-                output.append("  ret " + llvmRet + " " + callReg + "\n")
-            }
-            output.append("}\n\n")
-        }
-        parentMethodIdx = parentMethodIdx + 1
-    }
+    return parentRow
 }
