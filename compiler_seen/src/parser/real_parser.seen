@@ -2395,6 +2395,13 @@ class RealParser {
                         if matchTokenStr(SeenTokenType.KeywordPub) { continue }
                         if matchTokenStr(SeenTokenType.KeywordStatic) { continue }
                         if matchTokenStr(SeenTokenType.KeywordOverride) { continue }
+                        // FEL-3116: an impl method may be `unsafe fun`.
+                        if checkToken(SeenTokenType.KeywordUnsafe) and
+                            peekAt(1).getType() == getKeywordFunType() {
+                            advance()
+                            this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                            continue
+                        }
 
                         // Each method is keyed by (target, trait, name); see
                         // keyLastImplMethod.
@@ -3989,6 +3996,12 @@ class RealParser {
                 if matchTokenStr(SeenTokenType.KeywordPub) { continue }
                 if matchTokenStr(SeenTokenType.KeywordStatic) { continue }
                 if matchTokenStr(SeenTokenType.KeywordOverride) { continue }
+                if checkToken(SeenTokenType.KeywordUnsafe) and
+                    peekAt(1).getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                    continue
+                }
                 if matchTokenStr(SeenTokenType.KeywordAsync) {
                     this.pendingDecorators.push(AnnotationNode.new("async"))
                     continue
@@ -5056,6 +5069,15 @@ class RealParser {
                         classIntoTokenHandled = true
                     }
                 }
+                // FEL-3116: 'unsafe fun' inside a class or trait body marks the
+                // method @unsafe exactly as at top level; it was skipped here.
+                if not classIntoTokenHandled and checkToken(SeenTokenType.KeywordUnsafe) {
+                    let unsafeMethodPeek = peekAt(1)
+                    if unsafeMethodPeek.getType() == getKeywordFunType() {
+                        advance()
+                        this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                    }
+                }
                 // Check for 'static' method prefix
                 if not classIntoTokenHandled {
                     if matchTokenStr(SeenTokenType.KeywordStatic) {
@@ -5848,6 +5870,12 @@ class RealParser {
                     }
                 }
 
+                // FEL-3116: `unsafe fun` members, as in the full class parse.
+                if not handled and checkToken(SeenTokenType.KeywordUnsafe) and
+                    peekAt(1).getType() == getKeywordFunType() {
+                    advance()
+                    this.pendingDecorators.push(AnnotationNode.new("unsafe"))
+                }
                 if not handled {
                     if matchTokenStr(SeenTokenType.KeywordStatic) {
                         if checkToken(SeenTokenType.KeywordLet) or

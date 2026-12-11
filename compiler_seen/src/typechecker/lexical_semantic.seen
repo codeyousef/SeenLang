@@ -3310,9 +3310,21 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult,
             if receiver == "" { receiver = expression.literalValue }
         }
         if receiver == "" or receiver == "Unknown" { return }
+        // A receiver typed by the enclosing function's own type parameter
+        // (`value: T`) calls the method its bound declares, unsafe included.
+        if not receiver.startsWith("generic:") and g_semanticCurrentFunction != "" and
+            result.registry.isGenericParameter(g_semanticCurrentFunction, receiver) {
+            receiver = "generic:" + g_semanticCurrentFunction + "::" + receiver
+        }
         if receiver.startsWith("generic:") {
             boundDeclaration = semanticBoundMethodIndex(result.registry,
                 receiver, "", expression.callee)
+        }
+        // A call through `dyn Trait` runs the trait's declared method.
+        if receiver.startsWith("dyn ") {
+            let traitName = receiver.substring(4, receiver.length()).trim()
+            boundDeclaration = result.registry.lookupCallableIndex(moduleName,
+                traitName + "." + expression.callee)
         }
         if boundDeclaration < 0 {
             let valueType = semanticDefaultParameterType(receiver)
