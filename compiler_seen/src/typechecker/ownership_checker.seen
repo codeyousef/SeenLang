@@ -53,7 +53,7 @@ import typechecker.ownership_rules.{conventionForReceiver}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{functionNeverReturns}
 import typechecker.ownership_rules.{unresolvedBuiltinNeverReturns}
-import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy, builtinMethodReturnsBorrow}
+import typechecker.ownership_rules.{initializerShape, ownershipTypeIsCopy, builtinMethodReturnsBorrow, builtinMapMethodTakesDefault}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{functionTypeIsFunction}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
@@ -2108,6 +2108,14 @@ fun ownMethodCall(c: OwnChecker, call: ParserExpressionNode) r: Void {
             methodName == "from" { storeAll = true }
     } else if receiverKind == 0 {
         storeAll = ownBuiltinMethodStoresArguments(methodName)
+        if call.arguments.length() == 2 and builtinMapMethodTakesDefault(
+            localTypeBaseName(receiverIdentity), methodName, 1) {
+            // The key is read; the default moves into the map call.
+            ownRead(c, call.arguments[0])
+            ownConsume(c, call.arguments[1], "passed to '" + methodName +
+                "', which takes ownership of its default")
+            return
+        }
     }
     ownArguments(c, call, -1, storeAll, methodName)
 }

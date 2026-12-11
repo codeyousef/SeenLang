@@ -1,0 +1,80 @@
+// removeOrDefault on HashMap<Int, Class> takes its default by move: the
+// runtime drops it when the key is found and returns it when it is not.
+// A default bound to a local used to stay owned by that local too, so the
+// local and the runtime (or the result) both freed it: the pool aborted
+// when the map, the result or the local dropped.
+extern "C" fun seen_memory_used_bytes() r: Int
+fun nativeMemoryUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+var drops: Int = 0
+class Entry {
+    let id: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun expectDrops(expected: Int, what: String) r: Void {
+    if drops != expected {
+        println("FAIL: " + what + " drops=" + drops.toString() +
+            " expected=" + expected.toString())
+        abort("HashMap class value drop count")
+    }
+}
+// The removed value is used, then dropped when this function returns.
+fun takeWithLocalDefault(map: HashMap<Int,Entry>, key: Int) r: Int {
+    let fallback = Entry{id: -1}
+    let got = map.removeOrDefault(key, fallback)
+    return got.id
+}
+fun scenario() r: Void {
+    let start = drops
+    let map = HashMap<Int,Entry>(16)
+    map.insert(1, Entry{id: 10})
+    map.insert(2, Entry{id: 20})
+    map.insert(3, Entry{id: 30})
+    map.insert(4, Entry{id: 40})
+    expectDrops(start, "insert")
+    // Found: the runtime drops the default, the result drops on return.
+    if takeWithLocalDefault(map, 1) != 10 { abort("removed value lost") }
+    expectDrops(start + 2, "remove with local default")
+    // Found and discarded: default and removed value both drop.
+    map.removeOrDefault(2, Entry{id: -2})
+    expectDrops(start + 4, "remove discarded")
+    // Missing: the default comes back as the owned result.
+    if takeWithLocalDefault(map, 99) != -1 { abort("missing key default lost") }
+    expectDrops(start + 5, "missing key default")
+    // Overwrite drops the replaced value only.
+    map.insert(3, Entry{id: 33})
+    expectDrops(start + 6, "insert overwrite")
+    if map.size() != 2 { abort("HashMap size after removals") }
+    let probe = Entry{id: 0}
+    if map.getOrDefault(3, probe).id != 33 { abort("overwrite lost value") }
+    probe.free()
+    expectDrops(start + 7, "probe free")
+}
+// A String default is retained by the runtime, never moved: its local
+// stays usable after the call.
+fun stringValues() r: Void {
+    let names = HashMap<Int,String>(16)
+    names.insert(1, "one-" + (1).toString())
+    let fallback = "none-" + (0).toString()
+    let first = names.removeOrDefault(1, fallback)
+    let second = names.removeOrDefault(1, fallback)
+    if first != "one-1" or second != "none-0" or fallback != "none-0" {
+        abort("HashMap String default ownership")
+    }
+}
+fun main() r: Int {
+    scenario()
+    stringValues()
+    // Map drop at scenario end releases the two remaining entries.
+    expectDrops(9, "map drop")
+    let baseline = nativeMemoryUsed()
+    var i = 0
+    while i < 20 {
+        scenario()
+        stringValues()
+        i = i + 1
+    }
+    expectDrops(9 * 21, "repeated scenarios")
+    if nativeMemoryUsed() != baseline { abort("HashMap class value allocation imbalance") }
+    println("PASS: HashMap class value removal ownership")
+    return 0
+}
