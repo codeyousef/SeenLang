@@ -4,7 +4,7 @@ Executes macro functions at compile time to transform AST nodes
 ///
 
 import parser.real_parser.{FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode}
-import macro.ast_node.{AstNode, ParamInfo, FieldInfo}
+import macro.ast_node.{AstNode, ParamInfo, FieldInfo, cloneAstNode}
 
 // Value types that can exist at compile time
 class ComptimeValue {
@@ -450,59 +450,89 @@ class ComptimeInterpreter {
         return interpretBuiltin(funcName, args)
     }
 
-    // Interpret member access (e.g., target.name)
-    fun interpretMemberAccess(expr: ParserExpressionNode) r: ComptimeValue {
-        // Get the object - parser stores receiver in literalValue or operands[0]
-        var obj = ComptimeValue.new()
-        obj.kind = "Error"
-
-        // First try literalValue
+    // Find the receiver of a member access or method call, in the search
+    // order literalValue, operands[0], variableName. A variable receiver is
+    // used in place (Array.push changes the variable); any other receiver
+    // expression is evaluated into `value`.
+    fun findReceiver(expr: ParserExpressionNode) r: ComptimeReceiver {
         if expr.literalValue != "" {
-            let tryObj = getVariable(expr.literalValue)
-            if tryObj.kind != "Error" {
-                obj = tryObj
+            let literalIndex = findVariable(expr.literalValue)
+            if literalIndex >= 0 {
+                return ComptimeReceiver.variable(literalIndex)
             }
         }
 
-        // If not found and operands has elements, evaluate operands[0]
-        if obj.kind == "Error" {
-            if expr.operands.length() > 0 {
-                let tryObj2 = interpretExpression(expr.operands[0])
+        if expr.operands.length() > 0 {
+            let operand = expr.operands[0]
+            if operand.kind == "Variable" or operand.kind == "VarExpr" {
+                // The node accounting interpretExpression does for a variable
+                this.nodesProcessed = this.nodesProcessed + 1
+                if this.nodesProcessed <= this.nodeLimit {
+                    var operandName = operand.variableName
+                    if operandName == "" {
+                        operandName = operand.literalValue
+                    }
+                    let operandIndex = findVariable(operandName)
+                    if operandIndex >= 0 {
+                        return ComptimeReceiver.variable(operandIndex)
+                    }
+                }
+            } else {
+                let tryObj2 = interpretExpression(operand)
                 if tryObj2.kind != "Error" {
-                    obj = tryObj2
+                    return ComptimeReceiver.evaluated(tryObj2)
                 }
             }
         }
 
-        // Fallback to variableName
-        if obj.kind == "Error" {
-            if expr.variableName != "" {
-                obj = getVariable(expr.variableName)
+        if expr.variableName != "" {
+            let nameIndex = findVariable(expr.variableName)
+            if nameIndex >= 0 {
+                return ComptimeReceiver.variable(nameIndex)
             }
         }
+        return ComptimeReceiver.evaluated(ComptimeValue.error(""))
+    }
 
-        if obj.kind == "Error" {
+    // Interpret member access (e.g., target.name)
+    fun interpretMemberAccess(expr: ParserExpressionNode) r: ComptimeValue {
+        // Get the object - parser stores receiver in literalValue or operands[0]
+        let receiver = findReceiver(expr)
+        let memberName = expr.callee
+        if receiver.index >= 0 {
+            let held = this.variables[receiver.index].value
+            if held.kind == "AstNode" {
+                return interpretAstNodeMember(held.astValue, memberName, Array<ComptimeValue>())
+            }
+            if held.kind == "String" {
+                return interpretStringMember(held.stringValue, memberName, Array<ComptimeValue>())
+            }
+            if held.kind == "Array" {
+                return comptimeArrayMember(this.variables[receiver.index].value.arrayValue, memberName, Array<ComptimeValue>())
+            }
+            return ComptimeValue.error("Cannot access member '" + memberName + "' on " + held.kind)
+        }
+
+        if receiver.value.kind == "Error" {
             return ComptimeValue.error("Undefined variable for member access: " + expr.literalValue + "/" + expr.variableName)
         }
 
-        let memberName = expr.callee
-
         // AstNode member access
-        if obj.kind == "AstNode" {
-            return interpretAstNodeMember(obj.astValue, memberName, Array<ComptimeValue>())
+        if receiver.value.kind == "AstNode" {
+            return interpretAstNodeMember(receiver.value.astValue, memberName, Array<ComptimeValue>())
         }
 
         // String member access
-        if obj.kind == "String" {
-            return interpretStringMember(obj.stringValue, memberName, Array<ComptimeValue>())
+        if receiver.value.kind == "String" {
+            return interpretStringMember(receiver.value.stringValue, memberName, Array<ComptimeValue>())
         }
 
         // Array member access
-        if obj.kind == "Array" {
-            return interpretArrayMember(obj.arrayValue, memberName, Array<ComptimeValue>())
+        if receiver.value.kind == "Array" {
+            return comptimeArrayMember(receiver.value.arrayValue, memberName, Array<ComptimeValue>())
         }
 
-        return ComptimeValue.error("Cannot access member '" + memberName + "' on " + obj.kind)
+        return ComptimeValue.error("Cannot access member '" + memberName + "' on " + receiver.value.kind)
     }
 
     // Interpret method call (e.g., target.name())
@@ -513,54 +543,27 @@ class ComptimeInterpreter {
         ///
         if expr.literalValue == "AstNode" {
             // Static AstNode method call - route to builtins
-            let methodName = expr.callee
+            let staticName = expr.callee
             // Evaluate arguments
-            var args = Array<ComptimeValue>()
+            var staticArgs = Array<ComptimeValue>()
             var ai = 0
             while ai < expr.arguments.length() {
-                let argValue = interpretExpression(expr.arguments[ai])
-                if argValue.kind == "Error" {
-                    return argValue
+                let staticArg = interpretExpression(expr.arguments[ai])
+                if staticArg.kind == "Error" {
+                    return staticArg
                 }
-                args.push(argValue)
+                staticArgs.push(staticArg)
                 ai = ai + 1
             }
-            return interpretBuiltin("AstNode." + methodName, args)
+            return interpretBuiltin("AstNode." + staticName, staticArgs)
         }
 
         ///
         Get the object - parser stores receiver in literalValue for simple cases,
         in operands[0] for chained cases
         ///
-        var obj = ComptimeValue.new()
-        obj.kind = "Error"
-
-        // First try literalValue (simple case: target.method())
-        if expr.literalValue != "" {
-            let tryObj = getVariable(expr.literalValue)
-            if tryObj.kind != "Error" {
-                obj = tryObj
-            }
-        }
-
-        // If not found and operands has elements, evaluate operands[0] (chained case)
-        if obj.kind == "Error" {
-            if expr.operands.length() > 0 {
-                let tryObj2 = interpretExpression(expr.operands[0])
-                if tryObj2.kind != "Error" {
-                    obj = tryObj2
-                }
-            }
-        }
-
-        // Fallback to variableName
-        if obj.kind == "Error" {
-            if expr.variableName != "" {
-                obj = getVariable(expr.variableName)
-            }
-        }
-
-        if obj.kind == "Error" {
+        let receiver = findReceiver(expr)
+        if receiver.index < 0 and receiver.value.kind == "Error" {
             return ComptimeValue.error("Undefined variable for method call: " + expr.literalValue + "/" + expr.variableName)
         }
 
@@ -578,22 +581,36 @@ class ComptimeInterpreter {
             i = i + 1
         }
 
+        if receiver.index >= 0 {
+            let held = this.variables[receiver.index].value
+            if held.kind == "AstNode" {
+                return interpretAstNodeMember(held.astValue, methodName, args)
+            }
+            if held.kind == "String" {
+                return interpretStringMember(held.stringValue, methodName, args)
+            }
+            if held.kind == "Array" {
+                return comptimeArrayMember(this.variables[receiver.index].value.arrayValue, methodName, args)
+            }
+            return ComptimeValue.error("Cannot call method '" + methodName + "' on " + held.kind)
+        }
+
         // AstNode methods
-        if obj.kind == "AstNode" {
-            return interpretAstNodeMember(obj.astValue, methodName, args)
+        if receiver.value.kind == "AstNode" {
+            return interpretAstNodeMember(receiver.value.astValue, methodName, args)
         }
 
         // String methods
-        if obj.kind == "String" {
-            return interpretStringMember(obj.stringValue, methodName, args)
+        if receiver.value.kind == "String" {
+            return interpretStringMember(receiver.value.stringValue, methodName, args)
         }
 
         // Array methods
-        if obj.kind == "Array" {
-            return interpretArrayMember(obj.arrayValue, methodName, args)
+        if receiver.value.kind == "Array" {
+            return comptimeArrayMember(receiver.value.arrayValue, methodName, args)
         }
 
-        return ComptimeValue.error("Cannot call method '" + methodName + "' on " + obj.kind)
+        return ComptimeValue.error("Cannot call method '" + methodName + "' on " + receiver.value.kind)
     }
 
     // Interpret AstNode method/property access
@@ -685,25 +702,11 @@ class ComptimeInterpreter {
         }
 
         if memberName == "body" {
-            let bodyStmts = ast.body()
-            var result = Array<ComptimeValue>()
-            var i = 0
-            while i < bodyStmts.length() {
-                result.push(ComptimeValue.fromAst(bodyStmts[i]))
-                i = i + 1
-            }
-            return ComptimeValue.fromArray(result)
+            return comptimeAstArray(ast.body())
         }
 
         if memberName == "methods" {
-            let methods = ast.methods()
-            var result = Array<ComptimeValue>()
-            var i = 0
-            while i < methods.length() {
-                result.push(ComptimeValue.fromAst(methods[i]))
-                i = i + 1
-            }
-            return ComptimeValue.fromArray(result)
+            return comptimeAstArray(ast.methods())
         }
 
         if memberName == "fields" {
@@ -747,21 +750,6 @@ class ComptimeInterpreter {
             return ComptimeValue.fromBool(s.endsWith(args[0].stringValue))
         }
         return ComptimeValue.error("Unknown String member: " + memberName)
-    }
-
-    // Interpret Array method access
-    fun interpretArrayMember(arr: Array<ComptimeValue>, memberName: String, args: Array<ComptimeValue>) r: ComptimeValue {
-        if memberName == "length" {
-            return ComptimeValue.fromInt(arr.length())
-        }
-        if memberName == "push" {
-            if args.length() < 1 {
-                return ComptimeValue.error("push requires 1 argument")
-            }
-            arr.push(args[0])
-            return ComptimeValue.voidValue()
-        }
-        return ComptimeValue.error("Unknown Array member: " + memberName)
     }
 
     // Interpret built-in functions
@@ -861,13 +849,23 @@ class ComptimeInterpreter {
         this.variables.push(v)
     }
 
-    fun getVariable(name: String) r: ComptimeValue {
+    // Index of the variable `name`, or -1.
+    fun findVariable(name: String) r: Int {
         var i = 0
         while i < this.variables.length() {
             if this.variables[i].name == name {
-                return this.variables[i].value
+                return i
             }
             i = i + 1
+        }
+        return -1
+    }
+
+    // An independent copy of the variable's value.
+    fun getVariable(name: String) r: ComptimeValue {
+        let index = findVariable(name)
+        if index >= 0 {
+            return cloneComptimeValue(this.variables[index].value)
         }
         return ComptimeValue.error("Undefined variable: " + name)
     }
@@ -881,6 +879,70 @@ class ComptimeVariable {
     static fun new(name: String, value: ComptimeValue) r: ComptimeVariable {
         return ComptimeVariable{ name: name, value: value }
     }
+}
+
+// Receiver of a member access: a variable, used in place, or an evaluated value.
+class ComptimeReceiver {
+    var index: Int
+    var value: ComptimeValue
+
+    static fun variable(index: Int) r: ComptimeReceiver {
+        return ComptimeReceiver{ index: index, value: ComptimeValue.new() }
+    }
+
+    static fun evaluated(value: ComptimeValue) r: ComptimeReceiver {
+        return ComptimeReceiver{ index: -1, value: value }
+    }
+}
+
+// An independent deep copy of a compile-time value.
+fun cloneComptimeValue(value: ComptimeValue) r: ComptimeValue {
+    let copy = ComptimeValue.new()
+    copy.kind = value.kind
+    copy.intValue = value.intValue
+    copy.stringValue = value.stringValue
+    copy.boolValue = value.boolValue
+    copy.astValue = cloneAstNode(value.astValue)
+    var i = 0
+    while i < value.arrayValue.length() {
+        copy.arrayValue.push(cloneComptimeValue(value.arrayValue[i]))
+        i = i + 1
+    }
+    copy.errorMessage = value.errorMessage
+    return copy
+}
+
+// Moves each node into a compile-time value, keeping their order.
+fun comptimeAstArray(nodes: Array<AstNode>) r: ComptimeValue {
+    var left = 0
+    var right = nodes.length() - 1
+    while left < right {
+        nodes.swap(left, right)
+        left = left + 1
+        right = right - 1
+    }
+    var result = Array<ComptimeValue>()
+    while nodes.length() > 0 {
+        let node = nodes.pop()
+        result.push(ComptimeValue.fromAst(node))
+    }
+    nodes.free()
+    return ComptimeValue.fromArray(result)
+}
+
+// Interpret Array method access. The array is changed in place by push.
+fun comptimeArrayMember(arr: Array<ComptimeValue>, memberName: String, args: Array<ComptimeValue>) r: ComptimeValue {
+    if memberName == "length" {
+        return ComptimeValue.fromInt(arr.length())
+    }
+    if memberName == "push" {
+        if args.length() < 1 {
+            return ComptimeValue.error("push requires 1 argument")
+        }
+        arr.push(cloneComptimeValue(args[0]))
+        return ComptimeValue.voidValue()
+    }
+    return ComptimeValue.error("Unknown Array member: " + memberName)
 }
 
 // Parse an integer literal string to Int

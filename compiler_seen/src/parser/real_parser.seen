@@ -802,9 +802,14 @@ fun getUiSlotName(expr: ParserExpressionNode, index: Int) r: String {
     return ""
 }
 
+// Returned by the slot and closure block lookups when no block is
+// registered. Like a registered block it stays owned by the registry: the
+// lookups return a borrow, which callers read or normalize in place.
+var g_missingParserBlock: BlockNode = BlockNode.new()
+
 fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
     if not expr.literalType.startsWith("__ui_slots:") {
-        return BlockNode.new()
+        return g_missingParserBlock
     }
     var found = 0
     var i = 0
@@ -817,7 +822,7 @@ fun getUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
         }
         i = i + 1
     }
-    return BlockNode.new()
+    return g_missingParserBlock
 }
 
 // Array-builder lowering consumes its registered body exactly once. Other
@@ -879,7 +884,7 @@ fun parserClosureBlockId(expr: ParserExpressionNode) r: Int {
 }
 
 fun parserClosureBlockAt(index: Int) r: BlockNode {
-    if index < 0 or index >= g_closureBlocks.length() { return BlockNode.new() }
+    if index < 0 or index >= g_closureBlocks.length() { return g_missingParserBlock }
     return g_closureBlocks[index]
 }
 
@@ -1057,6 +1062,135 @@ class ClassNode {
         return false
     }
 }
+// ========== Independent AST copies ==========
+// A parser AST node has one owner. Code that needs a node it does not own
+// (macro expansion, GPU lowering of a borrowed program) copies it here.
+
+fun cloneParserType(typeNode: TypeNode) r: TypeNode {
+    return TypeNode{ typeName: typeNode.typeName, isNullable: typeNode.isNullable }
+}
+
+fun cloneParserAnnotation(annotation: AnnotationNode) r: AnnotationNode {
+    let copy = AnnotationNode.new(annotation.name)
+    var i = 0
+    while i < annotation.arguments.length() {
+        copy.arguments.push(annotation.arguments[i])
+        i = i + 1
+    }
+    return copy
+}
+
+fun cloneParserParam(param: ParamNode) r: ParamNode {
+    let copy = ParamNode.new()
+    copy.name = param.name
+    copy.paramType = cloneParserType(param.paramType)
+    copy.isMutable = param.isMutable
+    copy.line = param.line
+    copy.column = param.column
+    return copy
+}
+
+fun cloneParserExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
+    let copy = ParserExpressionNode.new()
+    copy.kind = expr.kind
+    copy.operator = expr.operator
+    copy.literalValue = expr.literalValue
+    copy.literalType = expr.literalType
+    copy.variableName = expr.variableName
+    copy.callee = expr.callee
+    copy.unsafeContext = expr.unsafeContext
+    var i = 0
+    while i < expr.operands.length() {
+        copy.operands.push(cloneParserExpression(expr.operands[i]))
+        i = i + 1
+    }
+    var j = 0
+    while j < expr.arguments.length() {
+        copy.arguments.push(cloneParserExpression(expr.arguments[j]))
+        j = j + 1
+    }
+    return copy
+}
+
+fun cloneParserBlock(block: BlockNode) r: BlockNode {
+    let copy = BlockNode.new()
+    var i = 0
+    while i < block.statements.length() {
+        copy.statements.push(cloneParserStatement(block.statements[i]))
+        i = i + 1
+    }
+    return copy
+}
+
+fun cloneParserStatement(stmt: StatementNode) r: StatementNode {
+    let copy = StatementNode.new()
+    copy.kind = stmt.kind
+    copy.variableName = stmt.variableName
+    copy.variableType = cloneParserType(stmt.variableType)
+    copy.initializer = cloneParserExpression(stmt.initializer)
+    copy.returnValue = cloneParserExpression(stmt.returnValue)
+    copy.expression = cloneParserExpression(stmt.expression)
+    copy.condition = cloneParserExpression(stmt.condition)
+    copy.thenBranch = cloneParserBlock(stmt.thenBranch)
+    copy.elseBranch = cloneParserBlock(stmt.elseBranch)
+    copy.loopCondition = cloneParserExpression(stmt.loopCondition)
+    copy.loopBody = cloneParserBlock(stmt.loopBody)
+    copy.line = stmt.line
+    copy.column = stmt.column
+    copy.bindingKind = stmt.bindingKind
+    return copy
+}
+
+fun cloneParserFunction(fn: FunctionNode) r: FunctionNode {
+    let copy = FunctionNode.new()
+    copy.name = fn.name
+    var i = 0
+    while i < fn.params.length() {
+        copy.params.push(cloneParserParam(fn.params[i]))
+        i = i + 1
+    }
+    copy.returnType = cloneParserType(fn.returnType)
+    copy.body = cloneParserBlock(fn.body)
+    copy.isAsync = fn.isAsync
+    copy.isInline = fn.isInline
+    copy.isStatic = fn.isStatic
+    copy.isExtern = fn.isExtern
+    copy.isDeterministic = fn.isDeterministic
+    copy.isNondeterministic = fn.isNondeterministic
+    var j = 0
+    while j < fn.decorators.length() {
+        copy.decorators.push(cloneParserAnnotation(fn.decorators[j]))
+        j = j + 1
+    }
+    copy.line = fn.line
+    copy.column = fn.column
+    copy.isOverride = fn.isOverride
+    return copy
+}
+
+fun cloneParserClass(cls: ClassNode) r: ClassNode {
+    let copy = ClassNode.new()
+    copy.name = cls.name
+    var i = 0
+    while i < cls.fields.length() {
+        copy.fields.push(cloneParserParam(cls.fields[i]))
+        i = i + 1
+    }
+    var j = 0
+    while j < cls.methods.length() {
+        copy.methods.push(cloneParserFunction(cls.methods[j]))
+        j = j + 1
+    }
+    var k = 0
+    while k < cls.decorators.length() {
+        copy.decorators.push(cloneParserAnnotation(cls.decorators[k]))
+        k = k + 1
+    }
+    copy.isNondeterministic = cls.isNondeterministic
+    copy.parentName = cls.parentName
+    return copy
+}
+
 data ImportPathInfo { text: String; segments: Array<String> }
 // Use the canonical Token from lexer.interfaces for type consistency
 
@@ -2193,11 +2327,7 @@ class RealParser {
                     // Emit as a class with no fields and a @type_alias decorator
                     let typeAliasClass = ClassNode.new()
                     typeAliasClass.name = typeAliasName
-                    var typeAliasGeneric = 0
-                    while typeAliasGeneric < typeAliasGenerics.length() {
-                        typeAliasClass.decorators.push(typeAliasGenerics[typeAliasGeneric])
-                        typeAliasGeneric = typeAliasGeneric + 1
-                    }
+                    appendOwnedParserAnnotations(typeAliasClass.decorators, typeAliasGenerics)
                     let typeAliasAnn = AnnotationNode.new("type_alias")
                     typeAliasAnn.addArgument(typeAliasTargetSpelling)
                     typeAliasClass.decorators.push(typeAliasAnn)
@@ -3192,8 +3322,13 @@ class RealParser {
         var i = 0
         while i < this.currentProgram.items.length() {
             let item = this.currentProgram.items[i]
-            if item.itemType == "Function" {
-                resolveImplicitReceiverTypeParametersOf(item.function, typeNames)
+            // Only receiver type arguments can declare implicit parameters.
+            // The function is taken out of its item while it is rewritten
+            // (nothing below reads this.currentProgram) and then put back.
+            if item.itemType == "Function" and item.function.hasDecorator("receiver_type_argument") {
+                let function = replace(this.currentProgram.items[i].function, FunctionNode.new())
+                resolveImplicitReceiverTypeParametersOf(function, typeNames)
+                this.currentProgram.items[i].function = function
             }
             i = i + 1
         }
@@ -3409,11 +3544,7 @@ class RealParser {
             let aliasTargetSpelling = parserDeclaredTypeSpelling(aliasTarget)
             let aliasClass = ClassNode.new()
             aliasClass.name = aliasName
-            var aliasGeneric = 0
-            while aliasGeneric < aliasGenerics.length() {
-                aliasClass.decorators.push(aliasGenerics[aliasGeneric])
-                aliasGeneric = aliasGeneric + 1
-            }
+            appendOwnedParserAnnotations(aliasClass.decorators, aliasGenerics)
             if isDistinct {
                 let distinctAnn = AnnotationNode.new("distinct")
                 distinctAnn.addArgument(aliasTargetSpelling)
@@ -8092,25 +8223,25 @@ class RealParser {
     // `target op= value` becomes `target = target op value` for a variable,
     // a field (p.y += 1) or an element (a[i] += 1). Fields and elements used
     // to drop the update silently. The receiver and index of the target are
-    // evaluated twice, once to read and once to write.
+    // evaluated twice, once to read and once to write. For a field or an
+    // element the read is a copy of the written place; a statement re-copies
+    // it after binding the place's side effects (hoistCompoundAssignmentTemps).
     fun makeCompoundAssignment(target: ParserExpressionNode, op: String,
         value: ParserExpressionNode) r: ParserExpressionNode {
 
         let binaryExpr = ParserExpressionNode.new()
         binaryExpr.kind = "Binary"
         binaryExpr.operator = op
-        binaryExpr.operands.push(target)
-        binaryExpr.operands.push(value)
         let assign = ParserExpressionNode.new()
         assign.operator = "compound"
-        if target.kind == "MemberAccess" {
-            assign.kind = "MemberAssignment"
-            assign.operands.push(target)
-            assign.operands.push(binaryExpr)
-            return assign
-        }
-        if target.kind == "IndexAccess" {
-            assign.kind = "IndexAssignment"
+        if target.kind == "MemberAccess" or target.kind == "IndexAccess" {
+            if target.kind == "MemberAccess" {
+                assign.kind = "MemberAssignment"
+            } else {
+                assign.kind = "IndexAssignment"
+            }
+            binaryExpr.operands.push(cloneParserExpression(target))
+            binaryExpr.operands.push(value)
             assign.operands.push(target)
             assign.operands.push(binaryExpr)
             return assign
@@ -8118,15 +8249,17 @@ class RealParser {
         assign.kind = "Assignment"
         assign.operator = ""
         assign.variableName = getVariableExprName(target)
+        binaryExpr.operands.push(target)
+        binaryExpr.operands.push(value)
         assign.operands.push(binaryExpr)
         return assign
     }
 
     // Evaluate side effects in a compound-assignment target once: a call in
     // the receiver chain and a non-trivial index are bound to `let`
-    // temporaries before the statement. The target node is shared by the
-    // read and the write, so rewriting it in place updates both. Field
-    // reads and element places themselves are not copied.
+    // temporaries before the statement. The written target is rewritten in
+    // place; hoistCompoundAssignmentTemps then re-copies it as the read.
+    // Field reads and element places themselves are not copied.
     fun stabilizeCompoundTargetInto(node: ParserExpressionNode, line: Int,
         column: Int) r: Void {
 
@@ -8192,6 +8325,12 @@ class RealParser {
         if assignExpr.operands.length() > 0 {
             stabilizeCompoundTargetInto(assignExpr.operands[0],
                 this.lastStatement.line, this.lastStatement.column)
+        }
+        // The read in `target op value` is a copy of the target taken before
+        // its side effects were bound; copy the rewritten target again.
+        if assignExpr.operands.length() > 1 and assignExpr.operands[1].kind == "Binary" and
+            assignExpr.operands[1].operands.length() > 0 {
+            assignExpr.operands[1].operands[0] = cloneParserExpression(assignExpr.operands[0])
         }
     }
 

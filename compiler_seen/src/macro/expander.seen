@@ -3,7 +3,8 @@ MacroExpander - Transforms AST by expanding user-defined macros
 This is the main entry point for the macro expansion phase
 ///
 
-import parser.real_parser.{ProgramNode, ItemNode, FunctionNode, ClassNode, AnnotationNode}
+import parser.real_parser.{ProgramNode, ItemNode, FunctionNode, ClassNode, AnnotationNode, ImportSymbolNode, EnumNode,
+    cloneParserFunction, cloneParserClass, cloneParserAnnotation}
 import macro.registry.{MacroRegistry}
 import macro.interpreter.{ComptimeInterpreter, ComptimeValue}
 import macro.ast_node.{AstNode}
@@ -60,7 +61,8 @@ class MacroExpander {
             return result
         }
 
-        // Pass 2: Expand macro usages in functions and classes
+        // Pass 2: Expand macro usages in functions and classes. The
+        // transformed program is an independent copy of the input.
         let transformedProgram = transformProgram(program)
 
         // Copy errors to result
@@ -70,7 +72,13 @@ class MacroExpander {
             i = i + 1
         }
 
-        result.program = transformedProgram
+        // A failed expansion hands back the original program unchanged, so
+        // the caller can keep compiling the source as written.
+        if result.hasErrors() {
+            result.program = program
+        } else {
+            result.program = transformedProgram
+        }
         return result
     }
 
@@ -87,7 +95,7 @@ class MacroExpander {
                         this.errors.push("Macro '" + fn.name + "' must have exactly one parameter (target: AstNode)")
                     } else {
                         // Register the macro
-                        this.registry.register(fn.name, fn)
+                        this.registry.register(fn.name, cloneParserFunction(fn))
                     }
                 }
             }
@@ -122,7 +130,7 @@ class MacroExpander {
                 newProgram.items.push(expandedItem)
             // Keep other items unchanged
             } else {
-                newProgram.items.push(item)
+                newProgram.items.push(cloneItem(item))
             }
 
             i = i + 1
@@ -133,7 +141,7 @@ class MacroExpander {
 
     // Expand macros on a function item
     fun expandFunctionItem(item: ItemNode) r: ItemNode {
-        var currentFunction = item.function
+        var currentFunction: FunctionNode = cloneParserFunction(item.function)
 
         // Check each decorator to see if it's a user-defined macro
         var j = 0
@@ -151,7 +159,7 @@ class MacroExpander {
                 let macroFn = this.registry.lookup(decorator.name)
 
                 // Execute the macro
-                let target = AstNode.fromFunction(currentFunction)
+                let target = AstNode.fromFunction(cloneParserFunction(currentFunction))
                 let result = this.interpreter.evaluate(macroFn, target)
 
                 if result.isError() {
@@ -188,7 +196,7 @@ class MacroExpander {
 
     // Expand macros on a class item
     fun expandClassItem(item: ItemNode) r: ItemNode {
-        var currentClass = item.classNode
+        var currentClass: ClassNode = cloneParserClass(item.classNode)
 
         // Check each decorator to see if it's a user-defined macro
         var j = 0
@@ -206,7 +214,7 @@ class MacroExpander {
                 let macroFn = this.registry.lookup(decorator.name)
 
                 // Execute the macro
-                let target = AstNode.fromClass(currentClass)
+                let target = AstNode.fromClass(cloneParserClass(currentClass))
                 let result = this.interpreter.evaluate(macroFn, target)
 
                 if result.isError() {
@@ -275,10 +283,10 @@ class MacroExpander {
         let newDecorators = Array<AnnotationNode>()
         var i = 0
         while i < fn.decorators.length() {
-            let decorator = fn.decorators[i]
+            let decorator: AnnotationNode = fn.decorators[i]
             // Keep only built-in decorators
             if isBuiltinDecorator(decorator.name) {
-                newDecorators.push(decorator)
+                newDecorators.push(cloneParserAnnotation(decorator))
             }
             i = i + 1
         }
@@ -291,10 +299,10 @@ class MacroExpander {
         let newDecorators = Array<AnnotationNode>()
         var i = 0
         while i < cls.decorators.length() {
-            let decorator = cls.decorators[i]
+            let decorator: AnnotationNode = cls.decorators[i]
             // Keep only built-in decorators
             if isBuiltinDecorator(decorator.name) {
-                newDecorators.push(decorator)
+                newDecorators.push(cloneParserAnnotation(decorator))
             }
             i = i + 1
         }
@@ -306,6 +314,44 @@ class MacroExpander {
     fun getErrors() r: Array<String> {
         return this.errors
     }
+}
+
+// Independent copy of a program item that macro expansion keeps unchanged.
+fun cloneItem(item: ItemNode) r: ItemNode {
+    let copy = ItemNode.new()
+    copy.itemType = item.itemType
+    copy.name = item.name
+    copy.visibility = item.visibility
+    var i = 0
+    while i < item.importPath.length() {
+        copy.importPath.push(item.importPath[i])
+        i = i + 1
+    }
+    var j = 0
+    while j < item.importSymbols.length() {
+        let symbol = item.importSymbols[j]
+        let symbolCopy = ImportSymbolNode.new()
+        symbolCopy.name = symbol.name
+        symbolCopy.alias = symbol.alias
+        symbolCopy.line = symbol.line
+        symbolCopy.column = symbol.column
+        copy.importSymbols.push(symbolCopy)
+        j = j + 1
+    }
+    copy.function = cloneParserFunction(item.function)
+    copy.classNode = cloneParserClass(item.classNode)
+    let enumCopy = EnumNode.new()
+    enumCopy.name = item.enumNode.name
+    var k = 0
+    while k < item.enumNode.variants.length() {
+        enumCopy.variants.push(item.enumNode.variants[k])
+        k = k + 1
+    }
+    copy.enumNode = enumCopy
+    copy.line = item.line
+    copy.column = item.column
+    copy.globalIsPublic = item.globalIsPublic
+    return copy
 }
 
 fun newMacroExpanderCompat() r: MacroExpander {

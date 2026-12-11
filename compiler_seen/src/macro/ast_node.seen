@@ -3,7 +3,9 @@ AstNode API for User-Defined Macros
 Provides a safe wrapper for AST manipulation in compile-time macros
 ///
 
-import parser.real_parser.{FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode}
+import parser.real_parser.{FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode,
+    cloneParserFunction, cloneParserClass, cloneParserStatement, cloneParserExpression, cloneParserBlock, cloneParserParam,
+    cloneParserAnnotation, cloneParserType}
 
 // Parameter information for macros
 class ParamInfo {
@@ -145,7 +147,7 @@ class AstNode {
             let stmts = fnBody.statements
             var i = 0
             while i < stmts.length() {
-                result.push(AstNode.fromStatement(stmts[i]))
+                result.push(AstNode.fromStatement(cloneParserStatement(stmts[i])))
                 i = i + 1
             }
         }
@@ -153,7 +155,7 @@ class AstNode {
             let blkStmts = this.blockNode.statements
             var i = 0
             while i < blkStmts.length() {
-                result.push(AstNode.fromStatement(blkStmts[i]))
+                result.push(AstNode.fromStatement(cloneParserStatement(blkStmts[i])))
                 i = i + 1
             }
         }
@@ -194,7 +196,7 @@ class AstNode {
         if this.hasClass {
             var i = 0
             while i < this.classNode.methods.length() {
-                result.push(AstNode.fromFunction(this.classNode.methods[i]))
+                result.push(AstNode.fromFunction(cloneParserFunction(this.classNode.methods[i])))
                 i = i + 1
             }
         }
@@ -290,7 +292,7 @@ class AstNode {
         let stmt = StatementNode.new()
         stmt.kind = "Return"
         if expr.hasExpression {
-            stmt.returnValue = expr.expressionNode
+            stmt.returnValue = cloneParserExpression(expr.expressionNode)
         }
         return AstNode.fromStatement(stmt)
     }
@@ -335,7 +337,7 @@ class AstNode {
             newCls.name = newName
             return AstNode.fromClass(newCls)
         }
-        return self
+        return cloneAstNode(this)
     }
 
     // Create a copy with new body statements
@@ -346,13 +348,13 @@ class AstNode {
             var i = 0
             while i < stmts.length() {
                 if stmts[i].hasStatement {
-                    newFn.body.statements.push(stmts[i].statementNode)
+                    newFn.body.statements.push(cloneParserStatement(stmts[i].statementNode))
                 }
                 i = i + 1
             }
             return AstNode.fromFunction(newFn)
         }
-        return self
+        return cloneAstNode(this)
     }
 
     // Wrap function body with before/after statements
@@ -363,7 +365,7 @@ class AstNode {
 
             // Add before statement
             if before.hasStatement {
-                newBody.statements.push(before.statementNode)
+                newBody.statements.push(cloneParserStatement(before.statementNode))
             }
 
             // Add original body statements
@@ -371,29 +373,29 @@ class AstNode {
             let origStmts = fnBody.statements
             var i = 0
             while i < origStmts.length() {
-                newBody.statements.push(origStmts[i])
+                newBody.statements.push(cloneParserStatement(origStmts[i]))
                 i = i + 1
             }
 
             // Add after statement
             if after.hasStatement {
-                newBody.statements.push(after.statementNode)
+                newBody.statements.push(cloneParserStatement(after.statementNode))
             }
 
             newFn.body = newBody
             return AstNode.fromFunction(newFn)
         }
-        return self
+        return cloneAstNode(this)
     }
 
     // Add a method to a class
     fun addMethod(method: AstNode) r: AstNode {
         if this.hasClass and method.hasFunction {
             let newCls = copyClass(this.classNode)
-            newCls.methods.push(method.functionNode)
+            newCls.methods.push(cloneParserFunction(method.functionNode))
             return AstNode.fromClass(newCls)
         }
-        return self
+        return cloneAstNode(this)
     }
 
     // Add a field to a class
@@ -407,7 +409,7 @@ class AstNode {
             newCls.fields.push(field)
             return AstNode.fromClass(newCls)
         }
-        return self
+        return cloneAstNode(this)
     }
 
     // ========== Conversion Methods ==========
@@ -415,7 +417,7 @@ class AstNode {
     // Convert back to FunctionNode
     fun toFunction() r: FunctionNode {
         if this.hasFunction {
-            return this.functionNode
+            return cloneParserFunction(this.functionNode)
         }
         return FunctionNode.new()
     }
@@ -423,7 +425,7 @@ class AstNode {
     // Convert back to ClassNode
     fun toClass() r: ClassNode {
         if this.hasClass {
-            return this.classNode
+            return cloneParserClass(this.classNode)
         }
         return ClassNode.new()
     }
@@ -431,7 +433,7 @@ class AstNode {
     // Convert back to StatementNode
     fun toStatement() r: StatementNode {
         if this.hasStatement {
-            return this.statementNode
+            return cloneParserStatement(this.statementNode)
         }
         return StatementNode.new()
     }
@@ -443,7 +445,7 @@ class AstNode {
 fun copyFunction(fn: FunctionNode) r: FunctionNode {
     let newFn = FunctionNode.new()
     newFn.name = fn.name
-    newFn.returnType = fn.returnType
+    newFn.returnType = cloneParserType(fn.returnType)
     newFn.isAsync = fn.isAsync
     newFn.isInline = fn.isInline
     newFn.isStatic = fn.isStatic
@@ -454,12 +456,12 @@ fun copyFunction(fn: FunctionNode) r: FunctionNode {
     newFn.column = fn.column
     var i = 0
     while i < fn.params.length() {
-        newFn.params.push(fn.params[i])
+        newFn.params.push(cloneParserParam(fn.params[i]))
         i = i + 1
     }
     var j = 0
     while j < fn.decorators.length() {
-        newFn.decorators.push(fn.decorators[j])
+        newFn.decorators.push(cloneParserAnnotation(fn.decorators[j]))
         j = j + 1
     }
     newFn.body = copyBlock(fn.body)
@@ -468,13 +470,7 @@ fun copyFunction(fn: FunctionNode) r: FunctionNode {
 
 // Deep copy a BlockNode
 fun copyBlock(blk: BlockNode) r: BlockNode {
-    let newBlk = BlockNode.new()
-    var i = 0
-    while i < blk.statements.length() {
-        newBlk.statements.push(blk.statements[i])
-        i = i + 1
-    }
-    return newBlk
+    return cloneParserBlock(blk)
 }
 
 // Deep copy a ClassNode
@@ -484,18 +480,37 @@ fun copyClass(cls: ClassNode) r: ClassNode {
     newCls.isNondeterministic = cls.isNondeterministic
     var i = 0
     while i < cls.fields.length() {
-        newCls.fields.push(cls.fields[i])
+        newCls.fields.push(cloneParserParam(cls.fields[i]))
         i = i + 1
     }
     var j = 0
     while j < cls.methods.length() {
-        newCls.methods.push(cls.methods[j])
+        newCls.methods.push(cloneParserFunction(cls.methods[j]))
         j = j + 1
     }
     var k = 0
     while k < cls.decorators.length() {
-        newCls.decorators.push(cls.decorators[k])
+        newCls.decorators.push(cloneParserAnnotation(cls.decorators[k]))
         k = k + 1
     }
     return newCls
+}
+
+// Every field of the macro value, with independent AST copies.
+fun cloneAstNode(node: AstNode) r: AstNode {
+    return AstNode{
+        nodeType: node.nodeType,
+        functionNode: cloneParserFunction(node.functionNode),
+        classNode: cloneParserClass(node.classNode),
+        statementNode: cloneParserStatement(node.statementNode),
+        expressionNode: cloneParserExpression(node.expressionNode),
+        blockNode: cloneParserBlock(node.blockNode),
+        errorMessage: node.errorMessage,
+        hasFunction: node.hasFunction,
+        hasClass: node.hasClass,
+        hasStatement: node.hasStatement,
+        hasExpression: node.hasExpression,
+        hasBlock: node.hasBlock,
+        isError: node.isError
+    }
 }

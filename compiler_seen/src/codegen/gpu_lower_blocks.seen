@@ -54,8 +54,8 @@ fun gpuLowerLocal(context: GpuLowerContext, statement: StatementNode, depth: Int
     var slot = -1
     if statement.kind == "Var" {
         if gpuMatrixTypeValid(inferred) { context.error("E_GPU_TYPE", "cooperative fragments are immutable SSA values"); return }
-        if context.function.localCount >= 4096 { context.error("E_GPU_LIMIT", "GPU mutable local ceiling exceeded"); return }
-        slot = context.function.localCount; context.function.localCount = slot + 1
+        if context.module.functions[context.functionIndex].localCount >= 4096 { context.error("E_GPU_LIMIT", "GPU mutable local ceiling exceeded"); return }
+        slot = context.module.functions[context.functionIndex].localCount; context.module.functions[context.functionIndex].localCount = slot + 1
         let op = context.operation(GPU_IR_LOCAL_INIT, inferred); op.immediate = slot; op.operands.push(value); context.emit(op)
     }
     context.define(statement.variableName, value, slot)
@@ -64,7 +64,7 @@ fun gpuLowerBranch(context: GpuLowerContext, statement: StatementNode, depth: In
     let condition = gpuLowerExpression(context, statement.condition, depth + 1)
     if not context.validation.valid { return }
     if context.typeOf(condition) != 1 { context.error("E_GPU_TYPE", "GPU branch condition requires Bool"); return }
-    let parent = context.blockIndex; let position = context.function.blocks[parent].instructions.length()
+    let parent = context.blockIndex; let position = context.module.functions[context.functionIndex].blocks[parent].instructions.length()
     let line = context.line; let column = context.column
     let branch = context.operation(GPU_IR_IF, 0); branch.operands.push(condition)
     branch.leftBlock = context.childBlock(parent, position); branch.rightBlock = context.childBlock(parent, position)
@@ -74,7 +74,7 @@ fun gpuLowerBranch(context: GpuLowerContext, statement: StatementNode, depth: In
     context.blockIndex = parent; context.line = line; context.column = column; context.emit(branch)
 }
 fun gpuLowerWhile(context: GpuLowerContext, statement: StatementNode, depth: Int) r: Void {
-    let parent = context.blockIndex; let position = context.function.blocks[parent].instructions.length()
+    let parent = context.blockIndex; let position = context.module.functions[context.functionIndex].blocks[parent].instructions.length()
     let line = context.line; let column = context.column
     let loopOp = context.operation(GPU_IR_WHILE, 0)
     loopOp.leftBlock = context.childBlock(parent, position); loopOp.rightBlock = context.childBlock(parent, position)
@@ -95,7 +95,7 @@ fun gpuLowerFor(context: GpuLowerContext, statement: StatementNode, depth: Int) 
     if not context.validation.valid { return }
     let typeCode = context.typeOf(first)
     if (typeCode != 2 and typeCode != 3) or typeCode != context.typeOf(last) { context.error("E_GPU_TYPE", "GPU range endpoints require matching fixed-width integers"); return }
-    let parent = context.blockIndex; let position = context.function.blocks[parent].instructions.length()
+    let parent = context.blockIndex; let position = context.module.functions[context.functionIndex].blocks[parent].instructions.length()
     let line = context.line; let column = context.column
     let loopOp = context.operation(GPU_IR_FOR, 0); loopOp.operands.push(first); loopOp.operands.push(last)
     loopOp.leftBlock = context.childBlock(parent, position)
@@ -123,8 +123,8 @@ fun gpuLowerStatements(context: GpuLowerContext, block: BlockNode, depth: Int) r
         } else if statement.kind == "Return" {
             var value = 0
             if statement.returnValue.kind != "None" { value = gpuLowerExpression(context, statement.returnValue, depth + 1) }
-            if context.validation.valid and ((context.function.returnType == 0 and value != 0) or
-                (context.function.returnType != 0 and (value == 0 or context.typeOf(value) != context.function.returnType))) {
+            if context.validation.valid and ((context.module.functions[context.functionIndex].returnType == 0 and value != 0) or
+                (context.module.functions[context.functionIndex].returnType != 0 and (value == 0 or context.typeOf(value) != context.module.functions[context.functionIndex].returnType))) {
                 context.error("E_GPU_TYPE", "GPU return value differs from the declared result type"); return
             }
             let op = context.operation(GPU_IR_RETURN, 0); if value != 0 { op.operands.push(value) }; context.emit(op)
