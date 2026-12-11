@@ -1,6 +1,6 @@
 /// Two-pass parsed-AST lowering first fixes concrete signatures, then lowers
 /// every selected body. No source name supplies a body or suppresses an error.
-import parser.real_parser.{ProgramNode, FunctionNode, genericParameterCount}
+import parser.real_parser.{ProgramNode, FunctionNode, genericParameterCount, cloneParserFunction}
 import core.result.{Result, Ok, Err}
 import codegen.gpu_ir_model.{GpuIrModule, GpuIrFunction, GpuIrBlock, GpuIrDiagnostic, GpuIrValidation}
 import codegen.gpu_ir_ops.{GPU_IR_PARAM}
@@ -15,10 +15,12 @@ import typechecker.gpu_types.{gpuValueType, gpuTypeResource}
 import typechecker.gpu_workgroup.{gpuParseWorkgroup}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 
-fun gpuLowerSignature(source: FunctionNode, validation: GpuIrValidation, index: Int) r: Result<GpuIrFunction, GpuIrValidation> {
+// Every failure is recorded in `validation`, which stays with the caller; the
+// error value is the rejected function's index.
+fun gpuLowerSignature(source: FunctionNode, validation: GpuIrValidation, index: Int) r: Result<GpuIrFunction, Int> {
     if source.decorators.length() > 16 {
         validation.reject("E_GPU_LIMIT", "GPU decorator count exceeds its ceiling", index, -1, -1)
-        return Err<GpuIrFunction, GpuIrValidation>(validation)
+        return Err<GpuIrFunction, Int>(index)
     }
     let stage = gpuFunctionStage(source); var returnType = 0
     let rawReturn = source.returnType.typeName
@@ -28,19 +30,19 @@ fun gpuLowerSignature(source: FunctionNode, validation: GpuIrValidation, index: 
         source.returnType.isNullable or (stage != 1 and stage != 2) or
         (stage == 1 and returnType != 0) or (rawReturn != "" and rawReturn != "Unknown" and rawReturn != "Void" and not gpuIrValueTypeValid(returnType)) {
         validation.reject("E_GPU_SIGNATURE", "GPU definitions require bounded concrete synchronous signatures", index, -1, -1)
-        return Err<GpuIrFunction, GpuIrValidation>(validation)
+        return Err<GpuIrFunction, Int>(index)
     }
     if gpuPrecisionCallOpcode(source.name) != 0 or gpuIrBuiltinCode(source.name) != 0 or gpuIrIntrinsicCode(source.name) != 0 or gpuValueType(source.name) != 0 or
         gpuLowerSubgroupOperation(source.name) != 0 or gpuLowerAtomicOperation(source.name) != 0 or source.name == "atomicLoad" or
         source.name == "atomicStore" or source.name == "atomicCompareExchange" or source.name == "barrier" or
         source.name == "memoryBarrier" or source.name == "sharedBuffer" {
         validation.reject("E_GPU_BINDING", "GPU function identity collides with a reserved builtin", index, -1, -1)
-        return Err<GpuIrFunction, GpuIrValidation>(validation)
+        return Err<GpuIrFunction, Int>(index)
     }
     let created = GpuIrFunction.create(source.name, stage == 1, returnType)
     if created.isErr() {
         let error: GpuIrDiagnostic = created.intoErr(); validation.reject(error.code, error.message, index, -1, -1)
-        error.free(); return Err<GpuIrFunction, GpuIrValidation>(validation)
+        error.free(); return Err<GpuIrFunction, Int>(index)
     }
     let function: GpuIrFunction = created.intoOk(); function.line = source.line
     var annotations = 0; var i = 0
@@ -69,14 +71,14 @@ fun gpuLowerSignature(source: FunctionNode, validation: GpuIrValidation, index: 
         } else { function.parameterTypes.push(typeCode) }
         i = i + 1
     }
-    if not validation.valid { function.release(); return Err<GpuIrFunction, GpuIrValidation>(validation) }
-    return Ok<GpuIrFunction, GpuIrValidation>(function)
+    if not validation.valid { function.release(); return Err<GpuIrFunction, Int>(index) }
+    return Ok<GpuIrFunction, Int>(function)
 }
 fun gpuLowerFunction(context: GpuLowerContext, source: FunctionNode) r: Void {
-    context.function.blocks.push(GpuIrBlock.create(-1, -1)); var i = 0
+    context.module.functions[context.functionIndex].blocks.push(GpuIrBlock.create(-1, -1)); var i = 0
     while i < source.params.length() and context.validation.valid {
         let parameter = source.params[i]; context.line = parameter.line; context.column = parameter.column
-        let op = context.operation(GPU_IR_PARAM, context.function.parameterTypes[i]); op.immediate = i
+        let op = context.operation(GPU_IR_PARAM, context.module.functions[context.functionIndex].parameterTypes[i]); op.immediate = i
         let identity = context.emit(op); context.define(parameter.name, identity, -1); i = i + 1
     }
     gpuLowerBlock(context, source.body, 0)
@@ -97,13 +99,11 @@ fun gpuIrAttachLocations(borrow module: GpuIrModule, validation: GpuIrValidation
         i = i + 1
     }
 }
-fun gpuPopulateLowering(borrow module: GpuIrModule, sources: Array<FunctionNode>, validation: GpuIrValidation) r: Void {
-    let budget = Array<Int>(); budget.push(0); budget.push(0); var i = 0
-    while i < sources.length() and validation.valid {
-        let context = gpuCreateLowerContext(module, module.functions[i], validation, i, budget)
-        gpuLowerFunction(context, sources[i]); context.release(); i = i + 1
+fun gpuPopulateLowering(context: GpuLowerContext, sources: Array<FunctionNode>) r: Void {
+    var i = 0
+    while i < sources.length() and context.validation.valid {
+        context.beginFunction(i); gpuLowerFunction(context, sources[i]); i = i + 1
     }
-    budget.free()
 }
 
 fun lowerGpuFunctions(sources: Array<FunctionNode>, path: String) r: Result<GpuIrModule, GpuIrValidation> {
@@ -118,11 +118,17 @@ fun lowerGpuFunctions(sources: Array<FunctionNode>, path: String) r: Result<GpuI
         let signature = gpuLowerSignature(sources[i], validation, i)
         if signature.isOkay() { module.functions.push(signature.intoOk()) } else { signature.releaseContainer() }; i = i + 1
     }
-    gpuPopulateLowering(module, sources, validation)
-    if not validation.valid { gpuIrAttachLocations(module, validation); module.release(); return Err<GpuIrModule, GpuIrValidation>(validation) }
-    validation.release(); let verified = verifyGpuIr(module)
-    if not verified.valid { gpuIrAttachLocations(module, verified); module.release(); return Err<GpuIrModule, GpuIrValidation>(verified) }
-    verified.release(); return Ok<GpuIrModule, GpuIrValidation>(module)
+    // The context owns the module and diagnostics while bodies are lowered.
+    let context = gpuCreateLowerContext(module, validation)
+    gpuPopulateLowering(context, sources)
+    context.budget.free(); context.registerTypes.free(); context.names.free(); context.registers.free(); context.slots.free()
+    var lowered = context.module
+    var diagnostics = context.validation
+    context.free()
+    if not diagnostics.valid { gpuIrAttachLocations(lowered, diagnostics); lowered.release(); return Err<GpuIrModule, GpuIrValidation>(diagnostics) }
+    diagnostics.release(); let verified = verifyGpuIr(lowered)
+    if not verified.valid { gpuIrAttachLocations(lowered, verified); lowered.release(); return Err<GpuIrModule, GpuIrValidation>(verified) }
+    verified.release(); return Ok<GpuIrModule, GpuIrValidation>(lowered)
 }
 fun lowerGpuProgram(program: ProgramNode, path: String) r: Result<GpuIrModule, GpuIrValidation> {
     let validation = GpuIrValidation.create(); let sources = Array<FunctionNode>(); var i = 0
@@ -130,7 +136,7 @@ fun lowerGpuProgram(program: ProgramNode, path: String) r: Result<GpuIrModule, G
         let item = program.items[i]
         if item.itemType == "Function" and gpuFunctionStage(item.function) != 0 {
             if sources.length() >= 256 { validation.reject("E_GPU_LIMIT", "GPU function ceiling exceeded", -1, -1, -1) }
-            else { sources.push(item.function) }
+            else { sources.push(cloneParserFunction(item.function)) }
         } else if item.itemType == "Class" {
             var method = 0
             while method < item.classNode.methods.length() {

@@ -1,6 +1,8 @@
-/// A lowering context owns only numeric tables and borrowed source bindings.
-/// Its module/function/diagnostics outlive it. Emission transfers instructions
-/// to the function; a failed emission releases its untransferred instruction.
+/// A lowering context owns the module being lowered, its diagnostics and the
+/// numeric tables for the whole lowering; the caller takes the module and the
+/// diagnostics back when it finishes. The function being lowered is
+/// module.functions[functionIndex]. Emission transfers instructions to that
+/// function; a failed emission releases its untransferred instruction.
 import codegen.gpu_ir_model.{GpuIrModule, GpuIrFunction, GpuIrInstruction, GpuIrBlock, GpuIrValidation}
 import codegen.gpu_ir_ops.{gpuIrHasResult, GPU_IR_LOCAL_LOAD}
 import codegen.gpu_ir_requirements.{gpuIrInstructionCapabilities, gpuIrInstructionNeedsFaultBuffer}
@@ -10,7 +12,6 @@ import codegen.gpu_ir_value_rules.{gpuIrBuiltinCode}
 
 class GpuLowerContext {
     var module: GpuIrModule
-    var function: GpuIrFunction
     var validation: GpuIrValidation
     var functionIndex: Int
     var budget: Array<Int>
@@ -38,9 +39,9 @@ class GpuLowerContext {
         this.budget[1] = this.budget[1] + 1; return true
     }
     fun nextRegister(typeCode: Int) r: Int {
-        if this.function.registerCount >= 65536 { this.error("E_GPU_LIMIT", "GPU register ceiling exceeded"); return 0 }
-        this.function.registerCount = this.function.registerCount + 1; this.registerTypes.push(typeCode)
-        return this.function.registerCount
+        if this.module.functions[this.functionIndex].registerCount >= 65536 { this.error("E_GPU_LIMIT", "GPU register ceiling exceeded"); return 0 }
+        this.module.functions[this.functionIndex].registerCount = this.module.functions[this.functionIndex].registerCount + 1; this.registerTypes.push(typeCode)
+        return this.module.functions[this.functionIndex].registerCount
     }
     fun operation(opcode: Int, typeCode: Int) r: GpuIrInstruction {
         var result = 0
@@ -61,7 +62,7 @@ class GpuLowerContext {
         op.line = this.line; op.column = this.column
         this.module.requiredCapabilities = this.module.requiredCapabilities | gpuIrInstructionCapabilities(op.opcode, op.typeCode, op.immediate, op.memoryScope, op.memorySpaces)
         if gpuIrInstructionNeedsFaultBuffer(op.opcode, op.immediate) { this.module.requiresFaultBuffer = true }
-        let result = op.result; this.function.blocks[this.blockIndex].instructions.push(op)
+        let result = op.result; this.module.functions[this.functionIndex].blocks[this.blockIndex].instructions.push(op)
         this.budget[0] = this.budget[0] + 1; return result
     }
     fun typeOf(identity: Int) r: Int {
@@ -92,18 +93,24 @@ class GpuLowerContext {
         while this.names.length() > length { this.names.pop(); this.registers.pop(); this.slots.pop() }
     }
     fun childBlock(parent: Int, parentInstruction: Int) r: Int {
-        if this.function.blocks.length() >= 4096 { this.error("E_GPU_LIMIT", "GPU region ceiling exceeded"); return -1 }
-        let index = this.function.blocks.length(); this.function.blocks.push(GpuIrBlock.create(parent, parentInstruction)); return index
+        if this.module.functions[this.functionIndex].blocks.length() >= 4096 { this.error("E_GPU_LIMIT", "GPU region ceiling exceeded"); return -1 }
+        let index = this.module.functions[this.functionIndex].blocks.length(); this.module.functions[this.functionIndex].blocks.push(GpuIrBlock.create(parent, parentInstruction)); return index
     }
-    fun release() r: Void {
-        this.registerTypes.free(); this.names.free(); this.registers.free(); this.slots.free(); this.free()
+    // Starts lowering module.functions[index] with empty per-function tables.
+    // The node and instruction budget is shared by every function.
+    fun beginFunction(index: Int) r: Void {
+        this.functionIndex = index
+        this.registerTypes.clear(); this.registerTypes.push(0)
+        this.names.clear(); this.registers.clear(); this.slots.clear()
+        this.scopeStart = 0; this.blockIndex = 0; this.sharedBytes = 0
+        this.line = this.module.functions[index].line; this.column = 0
     }
 }
 
-fun gpuCreateLowerContext(borrow module: GpuIrModule, borrow function: GpuIrFunction, validation: GpuIrValidation,
-    functionIndex: Int, budget: Array<Int>) r: GpuLowerContext {
+fun gpuCreateLowerContext(module: GpuIrModule, validation: GpuIrValidation) r: GpuLowerContext {
+    let budget = Array<Int>(); budget.push(0); budget.push(0)
     let types = Array<Int>(); types.push(0)
-    return GpuLowerContext{module: module, function: function, validation: validation, functionIndex: functionIndex,
+    return GpuLowerContext{module: module, validation: validation, functionIndex: 0,
         budget: budget, registerTypes: types, names: Array<String>(), registers: Array<Int>(), slots: Array<Int>(),
-        scopeStart: 0, blockIndex: 0, sharedBytes: 0, line: function.line, column: 0}
+        scopeStart: 0, blockIndex: 0, sharedBytes: 0, line: 0, column: 0}
 }
