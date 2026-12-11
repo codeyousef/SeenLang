@@ -7,7 +7,6 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_type_mapping.{isClassTypeImpl, isDataTypeImpl, isClassHandleLikeTypeImpl, getFixedWidthScalarLlvmTypeImpl, normalizeDeclaredTypePartsImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, releaseTypedLiteralStorageImpl, emitBorrowedNullableHeaderSnapshotCoreImpl, emitSourceOptionHeaderImpl, emitSourceOptionAdoptNativeHeaderImpl}
-import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropRegisterInlineValueTempState, dropKindOfTypeState, dropEnsureGlueState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropRegisterInlineOwnerTempState, dropFunctionValueTypeState}
 import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropInlineStorageHasReferences, dropOverwriteSuppressed, dropValueAliasGroupTemp, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueClaimGroupTemp, dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp}
@@ -295,11 +294,14 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         }
         return emitSourceOptionHeaderImpl(output, regBox, inner, present)
     }
-    // FEL-3121: one representation rule for `T?`. A null literal stored into
-    // a `T?` slot becomes a None box, whatever type inference gave the
-    // literal; reads also treat a zero handle as null.
+    // FEL-3121: one representation rule for `T?`, whatever type inference
+    // gave the literal. A null literal stored into a raw `T?` slot is the
+    // zero handle, which
+    // every reader, unwrap and drop treats as null (as take() leaves it). A
+    // None box would cost an allocation, and inside a region it is regional
+    // and outlived by a slot declared outside.
     if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
-        return emitNoneConstructorImpl(output, regBox)
+        return "0"
     }
     if dropSourceOptionIdentity(sourceSeenType) != "" and
         dropSourceOptionIdentity(innerType) == "" {

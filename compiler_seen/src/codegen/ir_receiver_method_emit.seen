@@ -346,19 +346,17 @@ fun emitOptionMethodImpl(output: StringBuilder, regBox: Array<Int>, blockLabelBo
     let optPtrReg = getNextRegFn(regBox)
     output.append("  " + optPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
 
+    // A zero handle is null as well as a None header (a slot an ownership
+    // transfer cleared): read the tag only through the null-aware helper.
     if methodName == "isSome" or methodName == "IsSome" {
-        let hasValuePtrReg = getNextRegFn(regBox)
-        output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + optPtrReg + ", i32 0, i32 0\n")
         let resultReg = getNextRegFn(regBox)
-        output.append("  " + resultReg + " = load i1, ptr " + hasValuePtrReg + "\n")
+        output.append("  " + resultReg + " = call i1 @__seen_opt_has(i64 " + receiverReg + ")\n")
         return resultReg
     }
 
     if methodName == "isNone" or methodName == "IsNone" {
-        let hasValuePtrReg = getNextRegFn(regBox)
-        output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + optPtrReg + ", i32 0, i32 0\n")
         let hasValueReg = getNextRegFn(regBox)
-        output.append("  " + hasValueReg + " = load i1, ptr " + hasValuePtrReg + "\n")
+        output.append("  " + hasValueReg + " = call i1 @__seen_opt_has(i64 " + receiverReg + ")\n")
         let resultReg = getNextRegFn(regBox)
         output.append("  " + resultReg + " = xor i1 " + hasValueReg + ", true\n")
         return resultReg
@@ -382,10 +380,8 @@ fun emitOptionMethodImpl(output: StringBuilder, regBox: Array<Int>, blockLabelBo
         if innerType == "String" { storageType = "%SeenString" }
         if innerType == "Bool" { storageType = "i1" }
         if innerType == "Float" { storageType = "double" }
-        let hasValuePtrReg = getNextRegFn(regBox)
-        output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + optPtrReg + ", i32 0, i32 0\n")
         let hasValueReg = getNextRegFn(regBox)
-        output.append("  " + hasValueReg + " = load i1, ptr " + hasValuePtrReg + "\n")
+        output.append("  " + hasValueReg + " = call i1 @__seen_opt_has(i64 " + receiverReg + ")\n")
         let someLabel = getNextBlockFn(blockLabelBox)
         let noneLabel = getNextBlockFn(blockLabelBox)
         let mergeLabel = getNextBlockFn(blockLabelBox)
