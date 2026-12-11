@@ -49,13 +49,14 @@ fail() {
     exit 1
 }
 
-# Fixtures under strict/ and the p2 test follow all 0.23 rules; the others are
-# pre-0.23 programs that exercise the run-time traps, compiled under the
+# Every fixture follows the 0.23 rules except the null_* trap programs: they
+# dereference null through a non-nullable type, which the rules reject before
+# the run-time trap can be reached, so they still compile under the
 # repository's temporary unmigrated-test switch (FEL-3125).
 migration_switch() {
     case "$1" in
-        strict/*|../../p2/*) echo 0 ;;
-        *) echo 1 ;;
+        null_*) echo 1 ;;
+        *) echo 0 ;;
     esac
 }
 
@@ -202,7 +203,7 @@ OVERFLOW_PANIC_TEST="$ROOT_DIR/tests/misc_root_tests/test_overflow_panic.seen"
 for mode in trap wrap; do
     flags=()
     [ "$mode" = trap ] && flags=(--panic-on-overflow)
-    SEEN_INTERNAL_UNMIGRATED_TESTS=1 timeout --foreground --kill-after=10s 600s \
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=00s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$OVERFLOW_PANIC_TEST" \
         "$WORK_DIR/audit_overflow_$mode" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "${flags[@]}" \
         >"$WORK_DIR/audit_overflow_$mode.compile.log" 2>&1 ||
