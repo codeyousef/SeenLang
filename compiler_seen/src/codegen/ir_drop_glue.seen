@@ -370,6 +370,7 @@ fun dropTrustedRuntimeOwner(owner: String, base: String) r: Bool {
     if owner == "seen_std.src.str.string::StringBuilder" { return base == "StringBuilder" }
     if owner == "seen_std.src.collections.map::Map" { return base == "Map" }
     if owner == "seen_std.src.collections.hash_map::HashMap" { return base == "HashMap" }
+    if owner == "seen_std.src.collections.string_hash_map::StringHashMap" { return base == "StringHashMap" }
     if owner == "seen_std.src.collections.btree_map::BTreeMap" { return base == "BTreeMap" }
     if owner == "seen_std.src.collections.vec::Vec" { return base == "Vec" }
     if owner == "seen_std.src.collections.linked_list::LinkedList" { return base == "LinkedList" }
@@ -845,6 +846,19 @@ fun dropRuntimeCollectionBase(typeName: String) r: String {
 
 fun dropHashMapArguments(typeName: String) r: Array<String> {
     let canonical = dropCanonicalType(typeName)
+    // The trusted StringHashMap<V> is the native String-keyed hashed map.
+    if canonical.startsWith("StringHashMap<") and dropSpellingIsSafe(canonical) {
+        let owner = moduleSourceDeclarationOwnerImpl("StringHashMap")
+        if owner != "" and not dropTrustedRuntimeOwner(owner, "StringHashMap") {
+            return Array<String>()
+        }
+        let values = dropGenericArguments(canonical)
+        if values.length() != 1 { return Array<String>() }
+        let args = Array<String>()
+        args.push("String")
+        args.push(values[0])
+        return args
+    }
     if (not canonical.startsWith("HashMap<") and
         not canonical.startsWith("Map<")) or
         not dropSpellingIsSafe(canonical) {
@@ -2962,8 +2976,14 @@ fun dropAppendHashMapGlue(output: StringBuilder, typeName: String,
 // "", "_str", "_str_str" or "_int_str": the runtime variant the map
 // constructors choose from the same spelling tests.
 fun dropMapVariantSuffix(typeName: String) r: String {
-    let stringKey = dropSpellingHasStringKey(typeName)
-    let stringValue = dropSpellingHasStringValue(typeName)
+    // Read the normalized (key, value) pair: StringHashMap<V> spells only V.
+    let args = dropHashMapArguments(typeName)
+    var stringKey = dropSpellingHasStringKey(typeName)
+    var stringValue = dropSpellingHasStringValue(typeName)
+    if args.length() == 2 {
+        stringKey = args[0] == "String"
+        stringValue = args[1] == "String"
+    }
     if stringKey and stringValue { return "_str_str" }
     if stringKey { return "_str" }
     if stringValue { return "_int_str" }

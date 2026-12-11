@@ -44,6 +44,8 @@ typedef struct SeenExecutorThreadSlot {
     uint32_t generation;
     int occupied;
     int joining;
+    /* A leased worker has bound its own core lease (start handshake). */
+    int bound;
 } SeenExecutorThreadSlot;
 
 static SeenExecutorThreadSlot seen_executor_threads[SEEN_EXECUTOR_THREAD_SLOTS];
@@ -52,6 +54,27 @@ static _Atomic uint64_t seen_executor_thread_count;
 static _Thread_local uint64_t seen_executor_owner;
 static _Thread_local int64_t seen_executor_task;
 static _Thread_local uint64_t seen_executor_worker_core;
+/* Creation returns only after a leased worker bound its lease, so the live
+ * lease and allocation counts are settled when the executor is handed out. */
+static pthread_mutex_t seen_executor_start_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t seen_executor_start_signal = PTHREAD_COND_INITIALIZER;
+static _Thread_local SeenExecutorThreadSlot *seen_executor_current_slot;
+
+static void seen_executor_await_started(const uint64_t *handle) {
+    SeenExecutorThreadSlot *slot = &seen_executor_threads[(uint32_t)*handle - 1];
+    if (pthread_mutex_lock(&seen_executor_start_lock) != 0) abort();
+    while (!slot->bound)
+        pthread_cond_wait(&seen_executor_start_signal, &seen_executor_start_lock);
+    pthread_mutex_unlock(&seen_executor_start_lock);
+}
+
+static void seen_executor_mark_started(SeenExecutorThreadSlot *slot) {
+    if (!slot) return;
+    if (pthread_mutex_lock(&seen_executor_start_lock) != 0) abort();
+    slot->bound = 1;
+    pthread_cond_broadcast(&seen_executor_start_signal);
+    pthread_mutex_unlock(&seen_executor_start_lock);
+}
 
 /* Defined by seen_runtime.c (FEL-3116 thread-local globals); weak so this
  * file still links on its own in native ABI tests. */
@@ -63,7 +86,11 @@ static void *seen_executor_os_entry(void *raw) {
     /* The slot is immutable between successful create and successful join. */
     seen_executor_owner = (uint64_t)slot->argument;
     seen_executor_worker_core = slot->core_lease;
+    seen_executor_current_slot = slot;
     (void)slot->entry(slot->argument);
+    /* An entry that never bound still releases a waiting creator. */
+    seen_executor_mark_started(slot);
+    seen_executor_current_slot = NULL;
     seen_executor_worker_core = 0;
     seen_executor_owner = 0;
     if (slot->core_lease != 0 &&
@@ -117,6 +144,7 @@ static int32_t seen_executor_thread_create_impl(int64_t entry, int64_t argument,
     slot->core_lease = core_lease;
     slot->occupied = 1;
     slot->joining = 0;
+    slot->bound = core_lease == 0;
     int result = pthread_create(&slot->thread, &attr, seen_executor_os_entry,
                                 slot);
     pthread_attr_destroy(&attr);
@@ -899,6 +927,10 @@ int64_t seen_executor_core_lease_locked_view(int64_t wrapper, uint64_t bound,
 }
 int32_t seen_executor_core_lease_wait(int64_t wrapper, uint64_t bound,
     int64_t payload, int64_t deadline) {
+    /* A worker's first idle wait completes its start: its lease, view and
+     * scheduling allocations exist, so its creator may hand out the pool. */
+    if (seen_executor_current_slot && !seen_executor_current_slot->bound)
+        seen_executor_mark_started(seen_executor_current_slot);
     return seen_executor_core_guard_wait(wrapper, bound, payload, deadline);
 }
 int32_t seen_executor_core_lease_notify(int64_t wrapper, uint64_t bound,
@@ -930,6 +962,7 @@ int32_t seen_executor_thread_create_bound(int64_t entry, int64_t wrapper,
         stack_bytes, out_handle);
     if (status != SEEN_SYNC_OK && seen_executor_core_release(&owned) != SEEN_SYNC_OK)
         abort();
+    if (status == SEEN_SYNC_OK) seen_executor_await_started(out_handle);
     return status;
 }
 int32_t seen_executor_core_bind_worker(int64_t wrapper, int64_t payload,
@@ -1042,6 +1075,7 @@ int32_t seen_executor_thread_create_leased(int64_t entry, uint64_t lease,
                                                   stack_bytes, out_handle);
     if (status != SEEN_SYNC_OK &&
         seen_executor_core_release(&worker) != SEEN_SYNC_OK) abort();
+    if (status == SEEN_SYNC_OK) seen_executor_await_started(out_handle);
     return status;
 }
 

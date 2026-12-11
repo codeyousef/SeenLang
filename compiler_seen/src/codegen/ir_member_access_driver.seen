@@ -10,7 +10,8 @@ import codegen.ir_field_layout.{generateFieldAccessImpl, generateFieldAccessPtrI
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getSeenFieldTypeState}
 import codegen.ir_enum_ctor_gen.{allocateEnumConstructorObjectImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
-import codegen.ir_optimization.{pipeGet, parseIntManual}
+import codegen.ir_optimization.{pipeGet, parseIntManual, getNextRegFn}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access.{emitSimdSwizzleMemberAccessImpl, inferSimdSwizzleMemberTypeImpl, prepareBorrowedMemberReceiverImpl}
@@ -494,8 +495,21 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
 
     if memberRoute.shouldUseExpressionReceiver {
         let receiverExpr = expr.operands[0]
-        let receiverReg = lowerExpression(ctx, receiverExpr)
-        let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+        var receiverReg = lowerExpression(ctx, receiverExpr)
+        var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+        // A field read through a `T?` receiver (this.outcome.progress) lives
+        // in the payload of its Some box, as for member writes: never read
+        // the box's own words with the payload's layout.
+        if isTopLevelNullableTypeImpl(receiverType) {
+            let payloadType = receiverType.substring(0, receiverType.length() - 1)
+            if getFieldInfoState(payloadType, fieldName) >= 0 {
+                let payload = getNextRegFn(getFeatureRegBoxImpl())
+                output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
+                    receiverReg + ")\n")
+                receiverReg = payload
+                receiverType = payloadType
+            }
+        }
         return generateExpressionReceiverMemberAccessState(output,
             receiverReg, receiverType, fieldName)
     }

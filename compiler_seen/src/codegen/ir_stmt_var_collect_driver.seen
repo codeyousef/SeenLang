@@ -217,16 +217,20 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
             varNames, varTypes))
         var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
             ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0))
+        // A data struct payload has no usable box form: a narrowed local's
+        // whole value (`let v: Small = some`, `check(some)`) is the struct,
+        // so it always gets its slot, migrated or not.
+        let dataLocal = isDataTypeState(payload) and name.indexOf(".", 0) < 0
         if eligible and not smartCasts {
             // Field paths keep the previous lowering: their rewrite reads
             // every use from the slot, not only payload members.
-            eligible = name.indexOf(".", 0) < 0 and isClassTypeState(payload)
+            eligible = name.indexOf(".", 0) < 0 and (isClassTypeState(payload) or dataLocal)
         }
         if eligible {
             resetNarrowPayloadRewritesImpl()
             let _ = narrowRewriteStatementsImpl(region, start, name,
                 narrowReceiverNameImpl(name), narrowPayloadMembersState(payload))
-            if smartCasts or narrowPayloadRewritesImpl() > 0 {
+            if smartCasts or dataLocal or narrowPayloadRewritesImpl() > 0 {
                 appendCollectedDeclarationWithGlobalStateImpl(
                     narrowSlotNameImpl(name, line, column, tag),
                     narrowSlotTypeState(payload))
