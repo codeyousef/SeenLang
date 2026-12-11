@@ -28,6 +28,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
+import parser.real_parser.{cloneParserExpression}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -2650,49 +2651,97 @@ fun localPropagatedType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry
 // parameter matches this value. A real method, field, trait implementation
 // or native operation keeps precedence. Moving the receiver into argument
 // zero lets normal calls own evaluation order, defaults and conventions.
-fun localNormalizeImportedReceiver(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
-    expression: ParserExpressionNode) r: Void {
+// Index into env.importedReceiverNames of the function a receiver-syntax
+// call binds to, or -1. Read-only: only the explicit normalisation pass
+// (normalizeImportedReceiverCalls) rewrites the tree.
+fun localImportedReceiverTarget(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Int {
     let name = expression.callee
     var i = 0
     while i < env.importedReceiverNames.length() {
         if env.importedReceiverNames[i] == name { break }
         i = i + 1
     }
-    if i == env.importedReceiverNames.length() { return }
+    if i == env.importedReceiverNames.length() { return -1 }
     if name == "free" or name == "drop" or name == "clone" or
-        name == "toString" or name == "equals" { return }
+        name == "toString" or name == "equals" { return -1 }
     let receiverType = localReceiverType(env, registry, expression)
-    if env.receiverKind != 0 or receiverType == "" { return }
+    if env.receiverKind != 0 or receiverType == "" { return -1 }
     if localCalleeIndex(env, registry, expression) != -1 or
-        localTypeOfCall(env, registry, expression) != "" { return }
+        localTypeOfCall(env, registry, expression) != "" { return -1 }
     let receiverBase = localTypeBaseName(localMethodReceiverIdentity(env, registry, receiverType))
     if registry.hasVisibleInstanceField(receiverBase, name) or
         registry.implMethodIndex(env.moduleName, receiverBase, name,
-            env.functionOwner) != -1 or registry.hasSynthesizedMethod(receiverBase, name) { return }
+            env.functionOwner) != -1 or registry.hasSynthesizedMethod(receiverBase, name) { return -1 }
     let declaration = env.importedReceiverTargets[i]
     let owner = registry.canonicalNames[declaration]
     let formal = parseTypeRef(localParameterSpelling(
         registry.callableParameterTypeList(declaration), 0), 0, 0, "")
     let declaredModule = registry.modules[declaration]
     if not localResolveTypeRef(env, registry, formal, declaredModule,
-        owner, "") { return }
+        owner, "") { return -1 }
     let actual = parseTypeRef(receiverType, 0, 0, "")
     let ownerNames = localGenericNames(env, registry, owner)
     if not localUnifyCallArgument(env, registry, formal, actual, ownerNames,
-        Array<String>(), Array<TypeRef>(), 0) { return }
+        Array<String>(), Array<TypeRef>(), 0) { return -1 }
+    if expression.operands.length() == 1 { return i }
+    if expression.operands.length() == 0 and expression.literalValue != "" { return i }
+    return -1
+}
+
+// The callee spelling a normalised call carries.
+fun localImportedReceiverCallee(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, target: Int) r: String {
+    if env.keepImportSpelling { return expression.callee }
+    return registry.canonicalNames[env.importedReceiverTargets[target]]
+}
+
+// The normalisation itself, run only by the explicit pass's tree walk.
+fun localNormalizeImportedReceiver(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Void {
+    let target = localImportedReceiverTarget(env, registry, expression)
+    if target < 0 { return }
+    let callee = localImportedReceiverCallee(env, registry, expression, target)
     if expression.operands.length() == 1 {
         let receiverArgument = expression.operands.pop()
         prependCallArgument(expression, receiverArgument)
-    } else if expression.operands.length() == 0 and expression.literalValue != "" {
+    } else {
         let receiver = ParserExpressionNode.new()
         receiver.kind = "VarExpr"
         receiver.variableName = expression.literalValue
         prependCallArgument(expression, receiver)
-    } else { return }
+    }
     expression.kind = "Call"
-    if not env.keepImportSpelling { expression.callee = owner }
+    expression.callee = callee
     expression.variableName = ""
     expression.literalValue = ""
+}
+
+// Type of the call the normalisation pass makes of `expression`, asked
+// before the walk reaches it (a receiver chain, an expected argument type).
+// The call is built from copies so the type query never changes the tree.
+fun localImportedReceiverCallType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, target: Int) r: String {
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.operator = expression.operator
+    call.literalType = expression.literalType
+    call.unsafeContext = expression.unsafeContext
+    call.callee = localImportedReceiverCallee(env, registry, expression, target)
+    if expression.operands.length() == 1 {
+        call.arguments.push(cloneParserExpression(expression.operands[0]))
+    } else {
+        let receiver = ParserExpressionNode.new()
+        receiver.kind = "VarExpr"
+        receiver.variableName = expression.literalValue
+        call.arguments.push(receiver)
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        call.arguments.push(cloneParserExpression(expression.arguments[i]))
+        i = i + 1
+    }
+    return localTypeOfExpression(env, registry, call)
 }
 
 // Type identity of an expression, or "" when it cannot be resolved. The
@@ -2702,7 +2751,10 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     r: String {
 
     if expression.kind == "MethodCall" and env.importedReceiverNames.length() > 0 {
-        localNormalizeImportedReceiver(env, registry, expression)
+        let importedTarget = localImportedReceiverTarget(env, registry, expression)
+        if importedTarget >= 0 {
+            return localImportedReceiverCallType(env, registry, expression, importedTarget)
+        }
     }
     let kind = expression.kind
     if kind == "Literal" {
