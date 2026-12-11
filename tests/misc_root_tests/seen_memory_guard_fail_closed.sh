@@ -725,8 +725,12 @@ grep -Fq '[[ "$VMEM_KB" -gt 2097152 ]]' "$PACKAGE_BUILD" ||
     fail "package-client helper accepts a cap above 2 GiB"
 grep -Fq 'unset SEEN_MEMORY_GUARD_METRICS_FILE SEEN_MEMORY_GUARD_SUCCESS_METRICS_FILE' "$HARD_SCOPE" ||
     fail "direct hard-scope wrapper forwards arbitrary metrics paths"
-grep -Fq '[ "${SEEN_JOBS:-0}" != "1" ]' "$HARD_SCOPE" ||
-    fail "verify-only does not require serial compiler workers"
+# Worker counts are sized from the verified cap (777f40519); verify-only
+# still requires inherited positive counts for both worker pools.
+grep -Fq '! is_positive_integer "${SEEN_JOBS:-}"' "$HARD_SCOPE" ||
+    fail "verify-only does not require inherited compiler worker counts"
+grep -Fq '! is_positive_integer "${SEEN_OPT_JOBS:-}"' "$HARD_SCOPE" ||
+    fail "verify-only does not require inherited optimizer worker counts"
 grep -Fq '[ "$SEEN_OPT_VMEM_KB" -gt 2097152 ]' "$HARD_SCOPE" ||
     fail "verify-only does not recheck the 2 GiB optimizer ceiling"
 grep -Fq 'seen_serial_auxiliary_verify "$REPO_ROOT" "$SEEN_ARTIFACT_ROOT"' \
