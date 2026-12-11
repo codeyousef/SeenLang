@@ -8,6 +8,12 @@ fun require(ok: Bool) r: Void {
     if not ok { abort("portable SIMD contract failed") }
 }
 
+// PortableSimdInstruction owns its shape, so every instruction gets its own copy.
+fun shapeCopy(shape: PortableVectorShape) r: PortableVectorShape {
+    return PortableVectorShape{lane: shape.lane, laneBits: shape.laneBits, lanes: shape.lanes,
+        widthBits: shape.widthBits, packedBits: shape.packedBits}
+}
+
 fun x86(osState: Bool) r: SimdCapabilities {
     return SimdCapabilities{architecture: "x86_64", sse2: true, avx2: true,
         avx512: true, neon: false, sve: false, osVectorState: osState, sveBits: 0}
@@ -55,11 +61,12 @@ fun geometryAndTails() r: Void { unsafe {
                 require(observed == active)
                 var alignment = 1
                 while alignment <= shape.alignmentBytes() {
-                    let instruction = PortableSimdInstruction.create(shape,
+                    let instruction = PortableSimdInstruction.create(shapeCopy(shape),
                         PortableSimdOperation.Select, shape.lanes, alignment, active)
                     require(instruction.isOkay())
-                    instruction.unwrap().free()
-                    instruction.releaseContainer()
+                    let created = instruction.intoOk()
+                    created.shape.free()
+                    created.free()
                     alignment = alignment * 2
                 }
                 active = active + 1
@@ -87,31 +94,25 @@ fun dispatchPlans() r: Void { unsafe {
         let native = planPortableSimd(shape, capable, "auto", false, false)
         require(native.isOkay())
         require(native.unwrap().variant == "avx512" and not native.unwrap().fallbackUsed)
-        native.unwrap().free()
-        native.releaseContainer()
+        native.intoOk().free()
         let scalar = planPortableSimd(shape, capable, "auto", true, true)
         require(scalar.isOkay())
         require(scalar.unwrap().scalar and scalar.unwrap().fallbackUsed and
             scalar.unwrap().reason == "deterministic-scalar")
-        scalar.unwrap().free()
-        scalar.releaseContainer()
+        scalar.intoOk().free()
         let fallback = planPortableSimd(shape, disabled, "auto", true, false)
         require(fallback.isOkay() and fallback.unwrap().scalar)
-        fallback.unwrap().free()
-        fallback.releaseContainer()
+        fallback.intoOk().free()
         let denied = planPortableSimd(shape, disabled, "avx512", false, false)
         require(denied.isErr())
         require(denied.unwrapErr().code == "simd.unsupported_capability")
-        denied.unwrapErr().free()
-        denied.releaseContainer()
+        denied.intoErr().free()
         let armPlan = planPortableSimd(shape, sve, "sve", false, false)
         require(armPlan.isOkay() and armPlan.unwrap().variant == "sve")
-        armPlan.unwrap().free()
-        armPlan.releaseContainer()
+        armPlan.intoOk().free()
         let armDenied = planPortableSimd(shape, neon, "neon", false, false)
         require(armDenied.isErr())
-        armDenied.unwrapErr().free()
-        armDenied.releaseContainer()
+        armDenied.intoErr().free()
         round = round + 1
     }
     require(seen_memory_used_bytes() == memory)
@@ -151,10 +152,10 @@ fun adverseGeometry() r: Void {
     tail.intoErr().free()
     let shapeResult = PortableVectorShape.create("Int32", 128, 0)
     let shape = shapeResult.intoOk()
-    let badMask = PortableSimdInstruction.create(shape, PortableSimdOperation.Select, 8, 1, 4)
+    let badMask = PortableSimdInstruction.create(shapeCopy(shape), PortableSimdOperation.Select, 8, 1, 4)
     require(badMask.isErr() and badMask.unwrapErr().code == "simd.invalid_mask")
     badMask.intoErr().free()
-    let badAlign = PortableSimdInstruction.create(shape, PortableSimdOperation.Load, 0, 3, 4)
+    let badAlign = PortableSimdInstruction.create(shapeCopy(shape), PortableSimdOperation.Load, 0, 3, 4)
     require(badAlign.isErr() and badAlign.unwrapErr().code == "simd.invalid_alignment")
     badAlign.intoErr().free()
     let badCaps = x86(true)

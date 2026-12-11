@@ -1,4 +1,4 @@
-import core.option.{Option}
+import core.option.{Option, Some, None}
 import io.completion_types.{IoQueueLimits, IoRequest, IoRegistration, IoRejectedSubmission, IoCompletion, IoSubmissionView}
 import io.completion_queue.{IoQueue}
 import async.structured.{AsyncOperationContext}
@@ -70,7 +70,10 @@ fun main() r: Int { unsafe {
     let expiry: IoQueue = ioMust(IoQueue.create(expiryLimits)); expiryLimits.free()
     let timed: IoRegistration = ioMust(expiry.reserve(ioFixtureRequest(context)))
     let issued: IoSubmissionView = ioMust(expiry.submission(timed.token)); issued.free(); ioMust(expiry.submitted(timed.token))
-    expiry.entries[expiry.slot(timed.token)].unwrap().context.operation.monotonicDeadline = 0 as Int64
+    let expiringSlot = expiry.slot(timed.token)
+    let expiring = replace(expiry.entries[expiringSlot], None<IoRequest>()).intoSome()
+    expiring.context.operation.monotonicDeadline = 0 as Int64
+    let vacated = replace(expiry.entries[expiringSlot], Some<IoRequest>(expiring)); vacated.free()
     let timedAction = expiry.nextCancellation(); ioRequire(timedAction.isSome()); timedAction.intoSome().free()
     ioMust(expiry.cancel(timed.token))
     ioMust(expiry.complete(timed.token, 5 as UInt64, 0 as Int32, 0 as Int64))

@@ -12,17 +12,18 @@ import fixture_support.{ioMust, ioRequire, ioErrorIs, ioContext, ioTake}
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
 
-fun uringAwait(borrow queue: LinuxUringQueue) r: Void { unsafe {
+fun uringAwait(queue: LinuxUringQueue) r: Void { unsafe {
     let start = seen_time_monotonic_nanos()
     ioRequire(start >= (0 as Int64) and start <= (9223372031854775807 as Int64))
     let deadline = start + (5000000000 as Int64); var now = start
     while queue.core.nativeActive != 0 or queue.cancellationOutstanding != 0 or queue.pendingSubmissions() != (0 as UInt64) {
         let cancellation = queue.publishCancellation()
-        if cancellation.isErr() { ioRequire(cancellation.unwrapErr().code == "async.limit"); cancellation.unwrapErr().free() }
-        cancellation.releaseContainer()
+        if cancellation.isErr() { ioRequire(cancellation.unwrapErr().code == "async.limit"); cancellation.intoErr().free() }
+        else { cancellation.releaseContainer() }
         let flushed = queue.flush()
-        if flushed.isErr() { ioRequire(queue.lastNativeResult == (-4 as Int64)); flushed.unwrapErr().free() }
-        flushed.releaseContainer(); ioMust(queue.reap(queue.core.capacity * 2))
+        if flushed.isErr() { ioRequire(queue.lastNativeResult == (-4 as Int64)); flushed.intoErr().free() }
+        else { flushed.releaseContainer() }
+        ioMust(queue.reap(queue.core.capacity * 2))
         let next = seen_time_monotonic_nanos(); ioRequire(next >= now and next < deadline); now = next
     }
 } }
@@ -30,11 +31,11 @@ fun uringNativeRequest(borrow file: File, context: AsyncOperationContext, block:
     let descriptor = ioMust(uringFileHandle(file))
     let buffer: OwnedBuffer<UInt8> = ioMust(OwnedBuffer<UInt8>.allocate(4096 as UInt64, 1 as UInt64, 4096 as UInt64))
     var i = 0
-    while i < 4096 { buffer.data[i] = 0 as UInt8; if write { buffer.data[i] = ((i + block * 17) % 256) as UInt8 }; i = i + 1 }
+    unsafe { while i < 4096 { buffer.data[i] = 0 as UInt8; if write { buffer.data[i] = ((i + block * 17) % 256) as UInt8 }; i = i + 1 } }
     var operation = IoOperation.Read; if write { operation = IoOperation.Write }
     return IoRequest.create(descriptor, buffer, operation, (block * 4096) as Int64, 4096 as UInt64, context)
 }
-fun uringNativeRound(borrow queue: LinuxUringQueue, borrow file: File, context: AsyncOperationContext, write: Bool, cancel: Bool) r: Void {
+fun uringNativeRound(queue: LinuxUringQueue, borrow file: File, context: AsyncOperationContext, write: Bool, cancel: Bool) r: Void {
     let first: IoRegistration = ioMust(queue.reserve(uringNativeRequest(file, context, 0, write)))
     let second: IoRegistration = ioMust(queue.reserve(uringNativeRequest(file, context, 1, write)))
     ioMust(queue.submit(first.token)); ioMust(queue.submit(second.token))
@@ -47,15 +48,16 @@ fun uringNativeRound(borrow queue: LinuxUringQueue, borrow file: File, context: 
         let outcome = completion.outcome()
         if cancel {
             ioRequire(outcome.isErr() and outcome.unwrapErr().code == "async.cancelled")
-            ioRequire(outcome.unwrapErr().progress <= (4096 as UInt64)); outcome.unwrapErr().free()
+            ioRequire(outcome.unwrapErr().progress <= (4096 as UInt64)); outcome.intoErr().free()
         } else {
             ioRequire(outcome.isOkay() and outcome.unwrap() == (4096 as UInt64) and not completion.partial())
             if not write {
                 let block = (completion.request.fileOffset / (4096 as Int64)) as Int; var i = 0
-                while i < 4096 { ioRequire(completion.request.resources.buffer.data[i] == (((i + block * 17) % 256) as UInt8)); i = i + 1 }
+                unsafe { while i < 4096 { ioRequire(completion.request.resources.buffer.data[i] == (((i + block * 17) % 256) as UInt8)); i = i + 1 } }
             }
+            outcome.releaseContainer()
         }
-        outcome.releaseContainer(); ioMust(completion.release()); delivered = delivered + 1
+        ioMust(completion.release()); delivered = delivered + 1
     }
     first.free(); second.free(); ioRequire(queue.core.active == 0 and queue.core.ownedBytes == (0 as UInt64))
 }
