@@ -16,18 +16,14 @@ Seen facilities used, and what they imply (see README.md):
   1. `Array<Rec>` of `class Rec`. Seen has no contiguous array-of-struct:
      Array<Class> (and Array<data struct>) is an array of 8-byte pointers to
      individually heap-allocated objects (24-byte slots from the runtime pool
-     allocator), so this phase costs 32 bytes/record instead of 24. Objects
-     are released one by one with `rec.free()`, then `recs.free()`.
+     allocator), so this phase costs 32 bytes/record instead of 24.
+     `recs.free()` drops the array and every record in it.
      Array has no reserve/withCapacity for class elements, so it grows by push.
   2. the built-in `HashMap<Int, Int>(capacityHint)` (runtime open-addressing
-     table). `map.free()` compiles but only releases the 48-byte header: the
-     runtime has no destructor for the key/value/state arrays, so this memory
-     is NOT returned (visible in rss_after_hashmap_free_kb).
-  3. `Array<String>` built with `"item-" + i.toString()`. The language has
-     no String destructor (`s.free()` is silently ignored), so this program
-     calls the runtime's `seen_string_release_owned` (the same C entry point
-     the standard library's json.builder uses) for the temporary and for
-     every element. Without those calls every string would leak.
+     table), released with `map.free()`.
+  3. `Array<String>` built with `"item-" + i.toString()` (the temporary
+     digits string is dropped automatically); `strs.free()` drops every
+     string.
 RSS is read from /proc/self/statm through libc open/read/close FFI.
 ///
 
@@ -37,7 +33,6 @@ extern fun open(path: Int, flags: Int) r: Int
 extern fun read(fd: Int, buf: Int, n: Int) r: Int
 extern fun close(fd: Int) r: Int
 extern fun calloc(n: Int, sz: Int) r: Int
-extern fun seen_string_release_owned(own value: String) r: Void
 
 class Rec {
     var a: Int
@@ -50,15 +45,16 @@ class Prime {
 }
 
 // Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+// The libc calls are extern, so they run inside `unsafe`.
 fun rssKb(path: Int, buf: Int) r: Int {
-    let fd = open(path, 0)
-    if fd < 0 {
-        return 0 - 1
-    }
-    let n = read(fd, buf, 255)
-    close(fd)
     var pages = 0
     unsafe {
+        let fd = open(path, 0)
+        if fd < 0 {
+            return 0 - 1
+        }
+        let n = read(fd, buf, 255)
+        close(fd)
         var i = 0
         while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
             i = i + 1
@@ -94,12 +90,7 @@ fun structsPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
         sum = (sum + rec.a + rec.b + (rec.c * 4.0).toInt()) % modulus
         i = i + 1
     }
-    i = 0
-    while i < n {
-        let rec = recs[i]
-        rec.free()
-        i = i + 1
-    }
+    // Dropping the array drops every record, in index order.
     recs.free()
     println("Metric rss_after_structs_free_kb: " + rssKb(statmPath, statmBuf).toString())
     return sum
@@ -132,9 +123,7 @@ fun stringsPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
     let strs = Array<String>()
     var i = 0
     while i < n {
-        let digits = i.toString()
-        strs.push("item-" + digits)
-        seen_string_release_owned(digits)
+        strs.push("item-" + i.toString())
         i = i + 1
     }
     let built = rssKb(statmPath, statmBuf)
@@ -147,19 +136,18 @@ fun stringsPhase(statmPath: Int, statmBuf: Int, n: Int, modulus: Int) r: Int {
         sum = (sum * 31 + s.length() + s.byteAt(s.length() - 1)) % modulus
         i = i + 1
     }
-    i = 0
-    while i < n {
-        seen_string_release_owned(strs[i])
-        i = i + 1
-    }
+    // Dropping the array drops every string.
     strs.free()
     println("Metric rss_after_strings_free_kb: " + rssKb(statmPath, statmBuf).toString())
     return sum
 }
 
 fun main() {
-    let statmPath = str_to_cstr("/proc/self/statm")
-    let statmBuf = calloc(1, 256)
+    let statmPath: Int = str_to_cstr("/proc/self/statm")
+    var statmBuf = 0
+    unsafe {
+        statmBuf = calloc(1, 256)
+    }
     let modulus = 1000000007
 
     // Optional argument: structs | hashmap | strings (default: all three).

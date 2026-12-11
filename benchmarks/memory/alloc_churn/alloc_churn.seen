@@ -8,8 +8,9 @@ Workload (identical in the Seen, Rust, C++ and Zig versions):
   * finally fold and free every live object.
 
 Seen facilities used: a `class` instance per object (heap-allocated by the
-runtime's size-class pool allocator, 32-byte slot), released with the explicit
-`obj.free()`; the table is an `Array<Node>` (array of object pointers).
+runtime's size-class pool allocator, 32-byte slot); storing a new object into
+a table slot drops the old one, and dropping the table drops the rest. The
+table is an `Array<Node>` (array of object pointers).
 RSS is read from /proc/self/statm through libc open/read/close FFI.
 ///
 
@@ -30,15 +31,16 @@ class Prime {
 }
 
 // Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+// The libc calls are extern, so they run inside `unsafe`.
 fun rssKb(path: Int, buf: Int) r: Int {
-    let fd = open(path, 0)
-    if fd < 0 {
-        return 0 - 1
-    }
-    let n = read(fd, buf, 255)
-    close(fd)
     var pages = 0
     unsafe {
+        let fd = open(path, 0)
+        if fd < 0 {
+            return 0 - 1
+        }
+        let n = read(fd, buf, 255)
+        close(fd)
         var i = 0
         while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
             i = i + 1
@@ -58,8 +60,11 @@ fun rssKb(path: Int, buf: Int) r: Int {
 }
 
 fun main() {
-    let statmPath = str_to_cstr("/proc/self/statm")
-    let statmBuf = calloc(1, 256)
+    let statmPath: Int = str_to_cstr("/proc/self/statm")
+    var statmBuf = 0
+    unsafe {
+        statmBuf = calloc(1, 256)
+    }
     let slots = 100000
     let steps = 20000000
     let modulus = 1000000007
@@ -92,7 +97,7 @@ fun main() {
         let old = table[slot]
         checksum = (checksum * 31 + old.id + old.a % 1000 + old.b + (old.w * 2.0).toInt()) % modulus
         let nb = old.b + 1
-        old.free()
+        // Storing into the slot drops the object it held.
         table[slot] = Node { id: step, a: rng, b: nb, w: (rng % 1000).toFloat() * 0.5 }
         step = step + 1
     }
@@ -102,9 +107,9 @@ fun main() {
     while i < slots {
         let node = table[i]
         checksum = (checksum * 31 + node.id + node.b) % modulus
-        node.free()
         i = i + 1
     }
+    // Dropping the table drops every live object.
     table.free()
     println("Metric rss_after_free_kb: " + rssKb(statmPath, statmBuf).toString())
     println("Checksum: " + checksum.toString())

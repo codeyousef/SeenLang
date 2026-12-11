@@ -19,8 +19,8 @@ open-addressing table, linear probing with tombstones), `class Entry`
 instances from the runtime pool allocator released with `entry.free()`, and
 an `Array<Int>` ring. Looking up / removing a class value uses
 getOrDefault / removeOrDefault with one shared sentinel object.
-`map.free()` only releases the map header (the runtime has no destructor for
-the table storage). RSS is read from /proc/self/statm through libc FFI.
+`map.free()` releases the table. RSS is read from /proc/self/statm through
+libc FFI.
 ///
 
 extern fun open(path: Int, flags: Int) r: Int
@@ -39,15 +39,16 @@ class Prime {
 }
 
 // Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+// The libc calls are extern, so they run inside `unsafe`.
 fun rssKb(path: Int, buf: Int) r: Int {
-    let fd = open(path, 0)
-    if fd < 0 {
-        return 0 - 1
-    }
-    let n = read(fd, buf, 255)
-    close(fd)
     var pages = 0
     unsafe {
+        let fd = open(path, 0)
+        if fd < 0 {
+            return 0 - 1
+        }
+        let n = read(fd, buf, 255)
+        close(fd)
         var i = 0
         while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
             i = i + 1
@@ -67,8 +68,11 @@ fun rssKb(path: Int, buf: Int) r: Int {
 }
 
 fun main() {
-    let statmPath = str_to_cstr("/proc/self/statm")
-    let statmBuf = calloc(1, 256)
+    let statmPath: Int = str_to_cstr("/proc/self/statm")
+    var statmBuf = 0
+    unsafe {
+        statmBuf = calloc(1, 256)
+    }
     let cap = 100000
     let rounds = 50
     let perRound = 200000
