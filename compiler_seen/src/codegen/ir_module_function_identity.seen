@@ -762,6 +762,14 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
     let suffix = "." + method
     if not canonical.endsWith(suffix) { return "" }
     let owner = canonical.substring(0, canonical.length() - suffix.length())
+    // A method inherited from a generic parent (`Named extends Wrapper<String>`)
+    // is reached through the receiver's own thunk, which forwards to the
+    // closed parent instance; the open template's erased body has other types.
+    if owner != receiverOwner and
+        g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner) > 0 {
+        let receiverRow = modulePhysicalClassRowImpl(receiverOwner, structNames)
+        if receiverRow >= 0 { return structNames[receiverRow] + "_" + method }
+    }
     let row = modulePhysicalClassRowImpl(owner, structNames)
     if row < 0 { return "" }
     return structNames[row] + "_" + method
