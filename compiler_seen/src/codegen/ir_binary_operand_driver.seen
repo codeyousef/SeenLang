@@ -41,27 +41,74 @@ fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     }
 }
 
-fun collectStringConcatPiecesState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, pieces: Array<ParserExpressionNode>,
-    pieceTypes: Array<String>, forceFlatten: Bool) r: Void {
+// A piece of a flattened concatenation is a leaf of the `+` tree walked in
+// source order. The pieces are not collected as nodes: the first walk
+// records every piece's type (before anything is lowered), the second walk
+// lowers each piece in the same order and folds it into the result.
+fun stringConcatPieceFlattensState(expr: ParserExpressionNode,
+    forceFlatten: Bool) r: Bool {
 
     if expr.kind == "Binary" and expr.operator == "+" and
         expr.operands.length() >= 2 {
 
-        var shouldFlatten = forceFlatten
-        if not shouldFlatten {
-            shouldFlatten = exprHasStringConcatMarkerImpl(expr)
-        }
-        if shouldFlatten {
-            collectStringConcatPiecesState(ctx, expr.operands[0], pieces,
-                pieceTypes, false)
-            collectStringConcatPiecesState(ctx, expr.operands[1], pieces,
-                pieceTypes, false)
-            return
-        }
+        if forceFlatten { return true }
+        return exprHasStringConcatMarkerImpl(expr)
     }
-    pieces.push(expr)
+    return false
+}
+
+fun collectStringConcatPieceTypesState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, pieceTypes: Array<String>,
+    forceFlatten: Bool) r: Void {
+
+    if stringConcatPieceFlattensState(expr, forceFlatten) {
+        collectStringConcatPieceTypesState(ctx, expr.operands[0], pieceTypes,
+            false)
+        collectStringConcatPieceTypesState(ctx, expr.operands[1], pieceTypes,
+            false)
+        return
+    }
     pieceTypes.push(inferLoweredExpressionType(ctx, expr))
+}
+
+// cursor[0] is the index of the next piece; resultBox[0] the folded value.
+fun emitStringConcatPiecesState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode, forceFlatten: Bool,
+    pieceTypes: Array<String>, cursor: Array<Int>, resultBox: Array<String>,
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+
+    if stringConcatPieceFlattensState(expr, forceFlatten) {
+        emitStringConcatPiecesState(ctx, output, expr.operands[0], false,
+            pieceTypes, cursor, resultBox, varNames, varRegs, varTypes,
+            stringConstants)
+        emitStringConcatPiecesState(ctx, output, expr.operands[1], false,
+            pieceTypes, cursor, resultBox, varNames, varRegs, varTypes,
+            stringConstants)
+        return
+    }
+    let pieceIdx = cursor[0]
+    let pieceReg = lowerBinaryOperandState(ctx, output, expr,
+        varNames, varRegs, varTypes, stringConstants)
+    let pieceStrReg = coerceStringConcatPieceRegImpl(output,
+        getFeatureRegBoxImpl(), pieceReg, pieceTypes[pieceIdx])
+    if pieceStrReg != pieceReg {
+        // A converted piece is a fresh String (E6).
+        dropStringNoteFreshPieceState(output, pieceStrReg)
+    }
+    if pieceIdx == 0 {
+        resultBox[0] = pieceStrReg
+    } else {
+        if pieceIdx > 1 {
+            dropStringNoteFreshPieceState(output, resultBox[0])
+        }
+        let concatReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + concatReg +
+            " = call %SeenString @seen_str_concat_ss(%SeenString " +
+            resultBox[0] + ", %SeenString " + pieceStrReg + ")\n")
+        resultBox[0] = concatReg
+    }
+    cursor[0] = pieceIdx + 1
 }
 
 fun generateFlattenedStringConcatState(ctx: CodegenLoweringContext,
@@ -69,37 +116,16 @@ fun generateFlattenedStringConcatState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>) r: String {
 
-    var pieces = Array<ParserExpressionNode>()
     var pieceTypes = Array<String>()
-    collectStringConcatPiecesState(ctx, expr, pieces, pieceTypes, true)
-    if pieces.length() == 0 {
+    collectStringConcatPieceTypesState(ctx, expr, pieceTypes, true)
+    if pieceTypes.length() == 0 {
         return ""
     }
-
-    var pieceIdx = 0
-    var resultReg: String = ""
-    while pieceIdx < pieces.length() {
-        let pieceReg = lowerBinaryOperandState(ctx, output, pieces[pieceIdx],
-            varNames, varRegs, varTypes, stringConstants)
-        let pieceStrReg = coerceStringConcatPieceRegImpl(output,
-            getFeatureRegBoxImpl(), pieceReg, pieceTypes[pieceIdx])
-        if pieceStrReg != pieceReg {
-            // A converted piece is a fresh String (E6).
-            dropStringNoteFreshPieceState(output, pieceStrReg)
-        }
-        if pieceIdx == 0 {
-            resultReg = pieceStrReg
-        } else {
-            if pieceIdx > 1 {
-                dropStringNoteFreshPieceState(output, resultReg)
-            }
-            let concatReg = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + concatReg +
-                " = call %SeenString @seen_str_concat_ss(%SeenString " +
-                resultReg + ", %SeenString " + pieceStrReg + ")\n")
-            resultReg = concatReg
-        }
-        pieceIdx = pieceIdx + 1
-    }
-    return resultReg
+    var cursor = Array<Int>()
+    cursor.push(0)
+    var resultBox = Array<String>()
+    resultBox.push("")
+    emitStringConcatPiecesState(ctx, output, expr, true, pieceTypes, cursor,
+        resultBox, varNames, varRegs, varTypes, stringConstants)
+    return resultBox[0]
 }

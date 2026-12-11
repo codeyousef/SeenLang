@@ -396,17 +396,27 @@ fun generateAssignmentExprState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
     r: Void {
 
-    let varName = expr.variableName
+    generateNamedAssignmentState(ctx, output, expr.variableName,
+        expr.operands[0], varNames, varRegs, varTypes)
+}
+
+// `varName = value`, from its parts (an assignment node or an ownership
+// operation's place and value).
+fun generateNamedAssignmentState(ctx: CodegenLoweringContext,
+    output: StringBuilder, varName: String, value: ParserExpressionNode,
+    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    r: Void {
+
     let idx = findActiveVariableIndexImpl(varNames,
         getBoundedActiveVarCountWithGlobalStateImpl(varNames), varName)
 
     if idx < 0 {
         tryGenerateFallbackAssignmentTargetState(ctx, output, varName,
-            expr.operands[0], varNames, varRegs, varTypes)
+            value, varNames, varRegs, varTypes)
         return
     }
 
-    emitLocalVariableAssignmentState(ctx, output, idx, expr.operands[0],
+    emitLocalVariableAssignmentState(ctx, output, idx, value,
         varNames, varRegs, varTypes)
 }
 
@@ -445,13 +455,26 @@ fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
     let scopedClass = dropScopedClassExprPlaceState(fieldType, place, varNames)
     if not dropUsesMemberwiseCopyState(fieldType) and not physicalOwner and not scopedClass { return false }
     if (physicalOwner or scopedClass) and dropSameInlinePlaceState(place, value) { return true }
-    var receiver = ParserExpressionNode.new()
-    if place.operands.length() > 0 { receiver = place.operands[0] }
-    else {
-        var name = place.literalValue
-        if name == "" { name = "this" }
-        receiver = buildChainedPathExprImpl(name)
+    if place.operands.length() > 0 {
+        return assignMemberwiseValueFieldThroughState(ctx, output, place,
+            place.operands[0], value, valueReg, fieldType, physicalOwner,
+            scopedClass, varNames, varRegs, varTypes)
     }
+    // A receiver written as a path (or the implicit `this`) gets its own node.
+    var name = place.literalValue
+    if name == "" { name = "this" }
+    return assignMemberwiseValueFieldThroughState(ctx, output, place,
+        buildChainedPathExprImpl(name), value, valueReg, fieldType,
+        physicalOwner, scopedClass, varNames, varRegs, varTypes)
+}
+
+fun assignMemberwiseValueFieldThroughState(ctx: CodegenLoweringContext,
+    output: StringBuilder, place: ParserExpressionNode,
+    receiver: ParserExpressionNode, value: ParserExpressionNode,
+    valueReg: String, fieldType: String, physicalOwner: Bool,
+    scopedClass: Bool, varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>) r: Bool {
+
     let receiverType = inferLoweredExpressionType(ctx, receiver)
     let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
         varNames, varRegs, varTypes, 0)
@@ -493,21 +516,29 @@ fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
     r: Void {
 
+    generateMemberAssignmentPartsState(ctx, output, expr.operands[0],
+        expr.operands[1], varNames, varRegs, varTypes)
+}
+
+// `memberAccess = value`, from its parts.
+fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
+    output: StringBuilder, memberAccess: ParserExpressionNode,
+    value: ParserExpressionNode, varNames: Array<String>,
+    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+
     if linkLoweringActive() {
         // Inference rewrites a link receiver into its checked dereference.
         // Writing an owned field through a link needs an unborrowed target
         // (L3); Copy fields need the generation check only.
-        let linkTargetFieldType = inferLoweredExpressionType(ctx, expr.operands[0])
-        if expr.operands[0].operands.length() > 0 and
-            isLinkDerefNode(expr.operands[0].operands[0]) and
+        let linkTargetFieldType = inferLoweredExpressionType(ctx, memberAccess)
+        if memberAccess.operands.length() > 0 and
+            isLinkDerefNode(memberAccess.operands[0]) and
             not linkFieldTypeIsCopy(linkTargetFieldType) {
-            if expr.operands[0].operands[0].operator == "" {
-                expr.operands[0].operands[0].operator = "excl"
+            if memberAccess.operands[0].operator == "" {
+                memberAccess.operands[0].operator = "excl"
             }
         }
     }
-    let memberAccess = expr.operands[0]
-    let value = expr.operands[1]
     let receiverName = memberAccess.literalValue
     let fieldName = memberAccess.variableName
 
@@ -605,32 +636,21 @@ fun emitOwnershipIntrinsicStoreState(ctx: CodegenLoweringContext,
     varRegs: Array<String>, varTypes: Array<String>) r: Void {
 
     if place.kind == "VarExpr" or place.kind == "Variable" {
-        let assign = ParserExpressionNode.new()
-        assign.kind = "Assignment"
-        assign.variableName = place.variableName
-        if assign.variableName == "" {
-            assign.variableName = place.literalValue
+        var targetName = place.variableName
+        if targetName == "" {
+            targetName = place.literalValue
         }
-        assign.operands.push(value)
-        generateAssignmentExprState(ctx, output, assign, varNames, varRegs,
-            varTypes)
+        generateNamedAssignmentState(ctx, output, targetName, value,
+            varNames, varRegs, varTypes)
         return
     }
     if place.kind == "MemberAccess" {
-        let memberAssign = ParserExpressionNode.new()
-        memberAssign.kind = "MemberAssignment"
-        memberAssign.operands.push(place)
-        memberAssign.operands.push(value)
-        generateMemberAssignmentState(ctx, output, memberAssign, varNames,
-            varRegs, varTypes)
+        generateMemberAssignmentPartsState(ctx, output, place, value,
+            varNames, varRegs, varTypes)
         return
     }
-    let indexAssign = ParserExpressionNode.new()
-    indexAssign.kind = "IndexAssignment"
-    indexAssign.operands.push(place)
-    indexAssign.operands.push(value)
-    let indexResult = generateIndexAssignmentState(ctx, output, indexAssign,
-        getFeatureBoundsCheckEnabledImpl(),
+    let indexResult = generateIndexAssignmentPartsState(ctx, output, place,
+        value, getFeatureBoundsCheckEnabledImpl(),
         getFeatureBoundsCheckLabelCountImpl(), varNames)
     setFeatureBoundsCheckLabelCountImpl(indexResult.boundsCheckLabelCount)
 }
@@ -888,8 +908,17 @@ fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
     boundsCheckEnabled: Int, boundsCheckLabelCount: Int, varNames: Array<String>)
     r: AssignmentDriverResult {
 
-    let indexAccess = expr.operands[0]
-    let value = expr.operands[1]
+    return generateIndexAssignmentPartsState(ctx, output, expr.operands[0],
+        expr.operands[1], boundsCheckEnabled, boundsCheckLabelCount, varNames)
+}
+
+// `indexAccess = value`, from its parts.
+fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
+    output: StringBuilder, indexAccess: ParserExpressionNode,
+    value: ParserExpressionNode, boundsCheckEnabled: Int,
+    boundsCheckLabelCount: Int, varNames: Array<String>)
+    r: AssignmentDriverResult {
+
     let array = indexAccess.operands[0]
     let index = indexAccess.operands[1]
 

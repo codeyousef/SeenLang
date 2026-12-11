@@ -14,7 +14,8 @@ import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import typechecker.ownership_rules.{disjointCopyExpression}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
@@ -55,15 +56,28 @@ fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
 // cleanup) as a `when` arm's, then the branch block is terminated.
 fun emitIfExpressionReturnState(ctx: CodegenLoweringContext,
     output: StringBuilder, branchExpr: ParserExpressionNode) r: Void {
-    var returnValue = ParserExpressionNode.new()
-    if branchExpr.operands.length() > 0 { returnValue = branchExpr.operands[0] }
-    let state = getSharedCodegenState()
+    // A bare `return` has no value: an empty node stands for it.
+    if branchExpr.operands.length() > 0 {
+        emitIfExpressionReturnValueFromState(ctx, output,
+            branchExpr.operands[0], getSharedCodegenState())
+    } else {
+        emitIfExpressionReturnValueFromState(ctx, output,
+            ParserExpressionNode.new(), getSharedCodegenState())
+    }
+    setBlockTerminatedWithGlobalStateImpl(true)
+}
+
+// The shared state's binding tables are disjoint fields of one state object;
+// pass them from one place.
+fun emitIfExpressionReturnValueFromState(ctx: CodegenLoweringContext,
+    output: StringBuilder, returnValue: ParserExpressionNode,
+    state: CodegenState) r: Void {
+
     generateReturnExpressionState(ctx, output, returnValue,
         state.varNames, state.varRegs, state.stringConstants,
         getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
         getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
         getFeatureErrdeferTempAllocaImpl())
-    setBlockTerminatedWithGlobalStateImpl(true)
 }
 
 fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
@@ -99,9 +113,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, expr: ParserExpressionNode,
     owningResult: Bool) r: String {
 
+    // The arms are read through expr.operands[1] and [2] at each use: an arm
+    // that returns is lowered through an exclusive borrow, and expr itself is
+    // read between the arms.
     let condExpr = expr.operands[0]
-    let thenExpr = expr.operands[1]
-    let elseExpr = expr.operands[2]
 
     let condReg = lowerExpression(ctx, condExpr)
     let condExprType = normalizeIfConditionTypeImpl(condExpr,
@@ -118,10 +133,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     output.append("  br i1 " + condBool + ", label %" + thenLabel +
         ", label %" + elseLabel + "\n")
 
-    let thenReturns = thenExpr.kind == "ReturnExpr"
-    let elseReturns = elseExpr.kind == "ReturnExpr"
-    var resultType = inferLoweredExpressionType(ctx, thenExpr)
-    if thenReturns { resultType = inferLoweredExpressionType(ctx, elseExpr) }
+    let thenReturns = expr.operands[1].kind == "ReturnExpr"
+    let elseReturns = expr.operands[2].kind == "ReturnExpr"
+    var resultType = inferLoweredExpressionType(ctx, expr.operands[1])
+    if thenReturns { resultType = inferLoweredExpressionType(ctx, expr.operands[2]) }
     // Consume the flag here so nested expressions inside the arms are not
     // treated as the borrowed selection.
     let borrowedSelection = setIfBorrowedPlaceSelectionImpl(false) and
@@ -134,10 +149,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     var ifSideIdx = emitIfExpressionSideEffectsState(ctx, expr, 0, true)
     var thenReg = ""
     var thenPhiLabel = ""
-    if thenReturns { emitIfExpressionReturnState(ctx, output, thenExpr) }
+    if thenReturns { emitIfExpressionReturnState(ctx, output, expr.operands[1]) }
     else {
         let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-            thenExpr, "if.expr.then", mergeLabel, owning))
+            expr.operands[1], "if.expr.then", mergeLabel, owning))
         thenReg = thenInfo[0]
         thenPhiLabel = thenInfo[1]
     }
@@ -147,10 +162,10 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     emitIfExpressionSideEffectsState(ctx, expr, ifSideIdx, false)
     var elseReg = ""
     var elsePhiLabel = ""
-    if elseReturns { emitIfExpressionReturnState(ctx, output, elseExpr) }
+    if elseReturns { emitIfExpressionReturnState(ctx, output, expr.operands[2]) }
     else {
         let elseInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-            elseExpr, "if.expr.else", mergeLabel, owning))
+            expr.operands[2], "if.expr.else", mergeLabel, owning))
         elseReg = elseInfo[0]
         elsePhiLabel = elseInfo[1]
     }
@@ -315,8 +330,10 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
     let elseLabel = branchLabels[1]
     let endLabel = branchLabels[2]
 
+    // The member access gets its own copy of the receiver tree (the node
+    // stays in this expression).
     let memberExpr = buildSafeNavigationMemberExprImpl(expr.variableName,
-        expr.operands[0])
+        disjointCopyExpression(expr.operands[0]))
     let memberReg = generateMemberAccessState(ctx, output, memberExpr,
         varNames, varRegs, varTypes, enumVariantNames, enumVariantParent,
         enumVariantTags, enumVariantFieldCounts, enumVariantCount)

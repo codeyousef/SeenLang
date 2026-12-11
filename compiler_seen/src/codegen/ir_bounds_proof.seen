@@ -5,6 +5,7 @@ import codegen.ir_type_mapping.{isFixedWidthScalarNameImpl}
 import codegen.ir_variable_gen.{findActiveVariableTypeImpl, getExprVariableNameImpl}
 import simd.ir_types.{seen_string_release_owned}
 import codegen.ir_call_runtime_plan.{isMathRuntimeCallPlanImpl}
+import typechecker.ownership_rules.{disjointCopyExpression}
 
 class BoundsProofPlan {
     var arrayName: String
@@ -371,13 +372,13 @@ fun rangeInductionTerm(borrow expression: ParserExpressionNode, result: AffineIn
     if expression.kind == "Binary" and expression.operator == "*" and expression.operands.length() == 2 {
         if rangeIsInduction(expression.operands[0], induction) and
             rangeInvariant(expression.operands[1], scan, induction, names, types, active, 0) {
-            result.stride = expression.operands[1]
+            result.stride = disjointCopyExpression(expression.operands[1])
             result.hasStride = 1
             return true
         }
         if rangeIsInduction(expression.operands[1], induction) and
             rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
-            result.stride = expression.operands[0]
+            result.stride = disjointCopyExpression(expression.operands[0])
             result.hasStride = 1
             return true
         }
@@ -402,7 +403,7 @@ fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshot
     if expression.kind == "Binary" and expression.operator == "+" and expression.operands.length() == 2 {
         if rangeInductionTerm(expression.operands[0], result, scan, induction, names, types, active) and
             rangeInvariant(expression.operands[1], scan, induction, names, types, active, 0) {
-            result.offset = expression.operands[1]
+            result.offset = disjointCopyExpression(expression.operands[1])
             result.hasOffset = 1
             result.ok = 1
             return result
@@ -410,7 +411,7 @@ fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshot
         result.hasStride = 0
         if rangeInductionTerm(expression.operands[1], result, scan, induction, names, types, active) and
             rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
-            result.offset = expression.operands[0]
+            result.offset = disjointCopyExpression(expression.operands[0])
             result.hasOffset = 1
             result.ok = 1
             return result
@@ -508,7 +509,7 @@ fun planLoopRangePredicates(borrow statement: StatementNode, plan: LoopSnapshotP
     if snapshotCount(scan.assigned, induction) != 1 { return }
     if not rangeInvariant(condition.operands[1], scan, induction, names, types, active, 0) { return }
     plan.induction = induction
-    plan.rangeEnd = condition.operands[1]
+    plan.rangeEnd = disjointCopyExpression(condition.operands[1])
     rangeCollectStatements(body, plan, scan, names, types, active, 0)
     // The test pays off only when it can remove every check of an innermost
     // loop; otherwise unswitching just duplicates code.

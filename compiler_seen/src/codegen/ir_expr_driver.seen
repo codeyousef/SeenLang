@@ -428,13 +428,12 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
     return "0"
 }
 
-// Receiver of a method call as an expression, or a node of kind "None".
-fun linkMethodReceiverExprState(expr: ParserExpressionNode)
+// Receiver of a method call written without an operand (`name.m()` keeps the
+// name in literalValue): a fresh variable node, or a node of kind "None".
+// A call with an operand uses expr.operands[0] itself.
+fun linkMethodNamedReceiverExprState(expr: ParserExpressionNode)
     r: ParserExpressionNode {
 
-    if expr.operands.length() > 0 {
-        return expr.operands[0]
-    }
     if linkIsSimpleReceiverName(expr.literalValue) {
         return makeLinkVariableNode(expr.literalValue)
     }
@@ -482,27 +481,20 @@ fun pinLinkFieldArgumentsState(ctx: CodegenLoweringContext,
     }
 }
 
-fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+// The link-specific forms of a method call on a known receiver (isAlive, and
+// free of a link or of a linkable object). "" when none applies.
+fun generateLinkReceiverSpecialCallState(ctx: CodegenLoweringContext,
+    output: StringBuilder, callee: String, argumentCount: Int,
+    receiverExpr: ParserExpressionNode, receiverType: String) r: String {
 
-    normalizeLinkReceiverState(expr, varNames, varTypes, stringConstants)
-    let receiverExpr = linkMethodReceiverExprState(expr)
-    if receiverExpr.kind == "None" {
-        return generateMethodCallState(ctx, output, expr, varNames, varRegs,
-            varTypes, stringConstants)
-    }
-    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-
-    if expr.callee == "isAlive" and expr.arguments.length() == 0 and
+    if callee == "isAlive" and argumentCount == 0 and
         isLinkTypeName(receiverType) {
         let aliveLinkReg = linkValueAsI64State(output,
             lowerExpression(ctx, receiverExpr), receiverType)
         return emitLinkIsAlive(output, getFeatureRegBoxImpl(), aliveLinkReg)
     }
 
-    if expr.callee == "free" and expr.arguments.length() == 0 {
+    if callee == "free" and argumentCount == 0 {
         if isLinkDerefNode(receiverExpr) {
             // A link does not own its target. The semantic pass reports
             // E_LINK_NOT_OWNER where it knows the type; this undeclared
@@ -518,31 +510,64 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
             return "0"
         }
     }
+    return ""
+}
+
+fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
+    output: StringBuilder, expr: ParserExpressionNode,
+    varNames: Array<String>, varRegs: Array<String>,
+    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+
+    normalizeLinkReceiverState(expr, varNames, varTypes, stringConstants)
+    if expr.operands.length() == 0 {
+        // A named receiver: nothing in the AST to pin through.
+        let namedReceiver = linkMethodNamedReceiverExprState(expr)
+        if namedReceiver.kind == "None" {
+            return generateMethodCallState(ctx, output, expr, varNames,
+                varRegs, varTypes, stringConstants)
+        }
+        let namedType = inferLoweredExpressionType(ctx, namedReceiver)
+        let namedSpecial = generateLinkReceiverSpecialCallState(ctx, output,
+            expr.callee, expr.arguments.length(), namedReceiver, namedType)
+        if namedSpecial != "" { return namedSpecial }
+        let namedPinDepth = linkPinDepth()
+        pinLinkFieldArgumentsState(ctx, expr.arguments)
+        let namedCallReg = generateMethodCallState(ctx, output, expr,
+            varNames, varRegs, varTypes, stringConstants)
+        emitLinkPinReleasesDownTo(output, namedPinDepth, false)
+        return namedCallReg
+    }
+    if expr.operands[0].kind == "None" {
+        return generateMethodCallState(ctx, output, expr, varNames, varRegs,
+            varTypes, stringConstants)
+    }
+    let receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+    let special = generateLinkReceiverSpecialCallState(ctx, output,
+        expr.callee, expr.arguments.length(), expr.operands[0], receiverType)
+    if special != "" { return special }
 
     // A borrow through a link that spans a call (L3): pin the object the
     // receiver was reached through for the duration of a user method, and
     // require an unborrowed target before a collection is mutated in place.
     let pinDepth = linkPinDepth()
     pinLinkFieldArgumentsState(ctx, expr.arguments)
-    if expr.operands.length() > 0 {
-        if linkTypeIsUserClassState(receiverType) {
-            let receiverIdentity = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
-            var receiverMode: String = "refpin"
-            if receiverIdentity != "" and
-                hasConventionMarkImpl("borrowrecv!" + receiverIdentity) {
-                receiverMode = "pin"
-            }
-            if receiverIdentity != "" and
-                hasConventionMarkImpl("ownedrecv!" + receiverIdentity) and
-                isLinkDerefNode(receiverExpr) {
-                output.append("  call void @seen_error_link_receiver_cannot_supply_owner()\n")
-                return "0"
-            }
-            linkMarkReceiverSpine(receiverExpr, receiverMode)
-        } else if linkTypeIsMutableCollectionState(receiverType) and
-            linkBuiltinMethodMutates(expr.callee) {
-            linkMarkReceiverSpine(receiverExpr, "excl")
+    if linkTypeIsUserClassState(receiverType) {
+        let receiverIdentity = moduleReceiverMethodIdentityImpl(receiverType, expr.callee)
+        var receiverMode: String = "refpin"
+        if receiverIdentity != "" and
+            hasConventionMarkImpl("borrowrecv!" + receiverIdentity) {
+            receiverMode = "pin"
         }
+        if receiverIdentity != "" and
+            hasConventionMarkImpl("ownedrecv!" + receiverIdentity) and
+            isLinkDerefNode(expr.operands[0]) {
+            output.append("  call void @seen_error_link_receiver_cannot_supply_owner()\n")
+            return "0"
+        }
+        linkMarkReceiverSpine(expr.operands[0], receiverMode)
+    } else if linkTypeIsMutableCollectionState(receiverType) and
+        linkBuiltinMethodMutates(expr.callee) {
+        linkMarkReceiverSpine(expr.operands[0], "excl")
     }
     let callReg = generateMethodCallState(ctx, output, expr, varNames,
         varRegs, varTypes, stringConstants)
