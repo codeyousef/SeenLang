@@ -1,6 +1,6 @@
 import trace.{traceGen}
 import typechecker.ownership_rules.{ownershipOperationDecorator}
-import codegen.ir_module_function_identity.{installModuleCopyParameterRegistryImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, resetModuleFunctionBindingRegistryImpl}
 /// Concrete aggregate arguments cannot use the word-erased class ABI. This
 /// lowering-only pass gives such source classes ordinary concrete identities;
 /// constructors, fields, methods and cleanup then use the existing class path.
@@ -68,7 +68,8 @@ var g_genericAggregateClassOwners: Array<String> = Array<String>()
 var g_genericAggregateStaticOwners: Array<String> = Array<String>()
 var g_genericAggregateStaticNames: Array<String> = Array<String>()
 
-var g_genericAggregateRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
+// The declaration registry is g_moduleFunctionBindingRegistry, owned by
+// ir_module_function_identity (one owner for lowering and specialization).
 var g_genericAggregateDemands: Array<GenericAggregateDemand> = Array<GenericAggregateDemand>()
 var g_genericAggregateOpenParameters: Array<String> = Array<String>()
 // Compile-time ? edges. Each edge enters the queue at most once; a new
@@ -111,8 +112,7 @@ fun setGenericAggregateTrustedStdlibRootImpl(root: String) r: Void {
 }
 
 fun resetGenericAggregateSpecializationImpl() r: Void {
-    g_genericAggregateRegistry = SemanticDeclarationRegistry.new()
-    installModuleCopyParameterRegistryImpl(g_genericAggregateRegistry)
+    resetModuleFunctionBindingRegistryImpl()
     g_genericAggregateDemands = Array<GenericAggregateDemand>()
     g_genericAggregateOpenParameters = Array<String>()
     g_genericAggregateFunctions = Array<GenericAggregateFunctionDefinition>()
@@ -204,15 +204,15 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
     count: Int) r: String {
 
     if index < 0 or index >= count { return "" }
-    var declarationIndex = g_genericAggregateRegistry.findCanonical(declaration)
+    var declarationIndex = g_moduleFunctionBindingRegistry.findCanonical(declaration)
     if declarationIndex < 0 {
         let owner = moduleSourceDeclarationOwnerImpl(declaration)
         if owner != "" {
-            declarationIndex = g_genericAggregateRegistry.findCanonical(owner)
+            declarationIndex = g_moduleFunctionBindingRegistry.findCanonical(owner)
         }
     }
     if declarationIndex < 0 {
-        declarationIndex = g_genericAggregateRegistry.lookupIndex(
+        declarationIndex = g_moduleFunctionBindingRegistry.lookupIndex(
             g_moduleFunctionOwner, declaration)
     }
     if declarationIndex < 0 {
@@ -222,10 +222,10 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
         // same-named classes remain unresolved rather than borrowing metadata.
         var candidate = -1
         var c = 0
-        while c < g_genericAggregateRegistry.names.length() {
-            if g_genericAggregateRegistry.names[c] == declaration and
-                (g_genericAggregateRegistry.kinds[c] == "Class" or
-                    g_genericAggregateRegistry.kinds[c] == "Struct") {
+        while c < g_moduleFunctionBindingRegistry.names.length() {
+            if g_moduleFunctionBindingRegistry.names[c] == declaration and
+                (g_moduleFunctionBindingRegistry.kinds[c] == "Class" or
+                    g_moduleFunctionBindingRegistry.kinds[c] == "Struct") {
                 if candidate >= 0 { return "" }
                 candidate = c
             }
@@ -234,18 +234,18 @@ fun genericAggregateClassParameterNameImpl(declaration: String, index: Int,
         declarationIndex = candidate
     }
     if declarationIndex < 0 or
-        (g_genericAggregateRegistry.kinds[declarationIndex] != "Class" and
-            g_genericAggregateRegistry.kinds[declarationIndex] != "Struct") {
+        (g_moduleFunctionBindingRegistry.kinds[declarationIndex] != "Class" and
+            g_moduleFunctionBindingRegistry.kinds[declarationIndex] != "Struct") {
         return ""
     }
-    let owner = g_genericAggregateRegistry.canonicalNames[declarationIndex]
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[declarationIndex]
     var declaredCount = 0
     var result = ""
     var i = 0
-    while i < g_genericAggregateRegistry.genericOwners.length() {
-        if g_genericAggregateRegistry.genericOwners[i] == owner {
+    while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+        if g_moduleFunctionBindingRegistry.genericOwners[i] == owner {
             if declaredCount == index {
-                result = g_genericAggregateRegistry.genericNames[i]
+                result = g_moduleFunctionBindingRegistry.genericNames[i]
             }
             declaredCount = declaredCount + 1
         }
@@ -269,12 +269,12 @@ fun genericAggregateStaticConstantDeclarationSymbolImpl(className: String,
 fun genericAggregateFieldDefaultInputsImpl(declaration: String,
     fieldName: String) r: Array<String> {
     let inputs = Array<String>()
-    var index = g_genericAggregateRegistry.findCanonical(declaration)
+    var index = g_moduleFunctionBindingRegistry.findCanonical(declaration)
     if index < 0 {
         let source = moduleSourceDeclarationOwnerImpl(declaration)
-        if source != "" { index = g_genericAggregateRegistry.findCanonical(source) }
+        if source != "" { index = g_moduleFunctionBindingRegistry.findCanonical(source) }
     }
-    if index < 0 { index = g_genericAggregateRegistry.lookupIndex(g_moduleFunctionOwner, declaration) }
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, declaration) }
     // A closed instance (`Pair<Int>`) takes its defaults from the generic
     // declaration.
     let opening = declaration.indexOf("<", 0)
@@ -285,23 +285,23 @@ fun genericAggregateFieldDefaultInputsImpl(declaration: String,
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] field default declaration metadata is missing: " + declaration)
         return inputs
     }
-    let owner = g_genericAggregateRegistry.canonicalNames[index]
-    let helper = g_genericAggregateRegistry.findCanonical(owner + ".__seen_default_" + fieldName)
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let helper = g_moduleFunctionBindingRegistry.findCanonical(owner + ".__seen_default_" + fieldName)
     if helper < 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] field default signature is missing: " + owner + "." + fieldName)
         return inputs
     }
     var found = false
     var row = 0
-    while row < g_genericAggregateRegistry.lifecycleFieldOwners.length() and not found {
-        if g_genericAggregateRegistry.lifecycleFieldOwners[row] == owner {
-            let name = g_genericAggregateRegistry.lifecycleFieldNames[row]
+    while row < g_moduleFunctionBindingRegistry.lifecycleFieldOwners.length() and not found {
+        if g_moduleFunctionBindingRegistry.lifecycleFieldOwners[row] == owner {
+            let name = g_moduleFunctionBindingRegistry.lifecycleFieldNames[row]
             if name == fieldName { found = true }
             else if not name.startsWith("@") { inputs.push(name) }
         }
         row = row + 1
     }
-    let types = g_genericAggregateRegistry.callableParameterTypeList(helper)
+    let types = g_moduleFunctionBindingRegistry.callableParameterTypeList(helper)
     var count = 0
     while localParameterSpelling(types, count) != "" { count = count + 1 }
     if not found or count != inputs.length() {
@@ -315,19 +315,19 @@ fun genericAggregateFieldDefaultInputsImpl(declaration: String,
 fun genericAggregateStaticConstantSymbolImpl(declaration: String,
     member: String) r: String {
 
-    var index = g_genericAggregateRegistry.findCanonical(declaration)
+    var index = g_moduleFunctionBindingRegistry.findCanonical(declaration)
     if index < 0 {
         let sourceOwner = moduleSourceDeclarationOwnerImpl(declaration)
         if sourceOwner != "" {
-            index = g_genericAggregateRegistry.findCanonical(sourceOwner)
+            index = g_moduleFunctionBindingRegistry.findCanonical(sourceOwner)
         }
     }
     if index < 0 {
-        index = g_genericAggregateRegistry.lookupIndex(g_moduleFunctionOwner,
+        index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner,
             declaration)
     }
     if index < 0 { return "" }
-    let owner = g_genericAggregateRegistry.canonicalNames[index]
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
     var c = 0
     while c < g_genericAggregateStaticOwners.length() {
         if g_genericAggregateStaticOwners[c] == owner and
@@ -427,7 +427,7 @@ fun loadGenericAggregateFunctionBodyImpl(file: String, name: String, owner: Stri
 }
 
 fun genericAggregateRegistryImpl() r: SemanticDeclarationRegistry {
-    return g_genericAggregateRegistry
+    return g_moduleFunctionBindingRegistry
 }
 
 // Resolve runtime collection identity in the caller's scope before any
@@ -441,22 +441,22 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
     var base = spelling
     let genericStart = base.indexOf("<")
     if genericStart > 0 { base = base.substring(0, genericStart) }
-    var index = g_genericAggregateRegistry.findCanonical(base)
-    if index < 0 { index = g_genericAggregateRegistry.lookupIndex(moduleName, base) }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, base) }
     if index == -2 { return "" }
     if index >= 0 {
-        let kind = g_genericAggregateRegistry.kinds[index]
+        let kind = g_moduleFunctionBindingRegistry.kinds[index]
         if kind == "Alias" or kind == "TypeAlias" {
-            if g_genericAggregateRegistry.decoratorFirstArgument(
-                g_genericAggregateRegistry.canonicalNames[index], "distinct") != "" { return "" }
+            if g_moduleFunctionBindingRegistry.decoratorFirstArgument(
+                g_moduleFunctionBindingRegistry.canonicalNames[index], "distinct") != "" { return "" }
             // Keep the two String values, not a registry-row borrow, while
             // recursive alias resolution may access the registry again.
-            let aliasTarget: String = g_genericAggregateRegistry.declarationDetails[index]
-            let aliasModule: String = g_genericAggregateRegistry.modules[index]
+            let aliasTarget: String = g_moduleFunctionBindingRegistry.declarationDetails[index]
+            let aliasModule: String = g_moduleFunctionBindingRegistry.modules[index]
             return genericAggregateNativeCollectionBaseAtImpl(
                 aliasTarget, aliasModule, depth + 1)
         }
-        let name = g_genericAggregateRegistry.names[index]
+        let name = g_moduleFunctionBindingRegistry.names[index]
         var fileName = ""
         if name == "Vec" { fileName = "vec" }
         else if name == "Map" { fileName = "map" }
@@ -465,9 +465,9 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
         else if name == "StringHashMap" { fileName = "string_hash_map" }
         else if name == "LinkedList" { fileName = "linked_list" }
         if fileName == "" {
-            if g_genericAggregateRegistry.declarationDetails[index].contains("#concrete-source:") {
-                let source = g_genericAggregateRegistry.concreteTypeSourceIdentity(
-                    g_genericAggregateRegistry.canonicalNames[index])
+            if g_moduleFunctionBindingRegistry.declarationDetails[index].contains("#concrete-source:") {
+                let source = g_moduleFunctionBindingRegistry.concreteTypeSourceIdentity(
+                    g_moduleFunctionBindingRegistry.canonicalNames[index])
                 if source != "" {
                     let closedFamily = genericAggregateNativeCollectionBaseAtImpl(source,
                         genericAggregateRegistryImpl().modules[index], depth + 1)
@@ -477,9 +477,9 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
             return ""
         }
         if g_genericAggregateTrustedStdlibRoot == "" { return "" }
-        if g_genericAggregateRegistry.canonicalNames[index] ==
+        if g_moduleFunctionBindingRegistry.canonicalNames[index] ==
             "seen_std.src.collections." + fileName + "::" + name and
-            g_genericAggregateRegistry.files[index] ==
+            g_moduleFunctionBindingRegistry.files[index] ==
             g_genericAggregateTrustedStdlibRoot + "/collections/" + fileName + ".seen" {
             return name
         }
@@ -533,7 +533,7 @@ fun genericAggregateClosedNativeShapeImpl(shape: TypeRef, family: String) r: Str
 fun genericAggregateNativeBTreeEntryImpl(receiver: String,
     moduleName: String, discover: Bool) r: String {
     let shape = genericAggregateNativeReturnShapeImpl(receiver, moduleName, "BTreeMap")
-    if shape == "" or g_genericAggregateRegistry.findCanonical(
+    if shape == "" or g_moduleFunctionBindingRegistry.findCanonical(
         "seen_std.src.collections.btree_map::BTreeEntry") < 0 { return "" }
     let entry = "seen_std.src.collections.btree_map::BTreeEntry" + shape.substring(8, shape.length())
     return rewriteGenericAggregateSpellingImpl(entry, moduleName, discover)
@@ -617,9 +617,9 @@ fun recordGenericAggregateFunctionUseImpl(reference: TypeRef,
     moduleName: String) r: Int {
     var owner = reference.identityBase
     if owner == "" {
-        let declaration = g_genericAggregateRegistry.lookupIndex(moduleName, reference.base)
+        let declaration = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base)
         if declaration < 0 { return -1 }
-        owner = g_genericAggregateRegistry.canonicalNames[declaration]
+        owner = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
     }
     var definition = -1
     var i = 0
@@ -682,7 +682,7 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
                     g_genericAggregateStaticNames.push(method.name)
                 }
                 if method.name == "drop" or method.name == "free" {
-                    g_genericAggregateRegistry.registerDecorator(canonical,
+                    g_moduleFunctionBindingRegistry.registerDecorator(canonical,
                         "value_ineligible", Array<String>())
                 }
                 methodIndex = methodIndex + 1
@@ -693,7 +693,7 @@ fun registerGenericAggregateDeclarationImpl(program: ProgramNode,
             while d < item.classNode.decorators.length() {
                 let decorator = item.classNode.decorators[d]
                 if decorator.name == "type_alias" and decorator.arguments.length() > 0 {
-                    g_genericAggregateRegistry.setDeclarationDetail(canonical, decorator.arguments[0])
+                    g_moduleFunctionBindingRegistry.setDeclarationDetail(canonical, decorator.arguments[0])
                 }
                 d = d + 1
             }
@@ -735,7 +735,7 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
     if not openParameter and typeRef.kind == "named" and
         (typeRef.base == "Result" or typeRef.base == "Option" or
             typeRef.base == "Optional") and typeRef.identityBase == "" {
-        var declared = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        var declared = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base)
         if declared == -1 and g_genericAggregateTrustedStdlibRoot != "" and
             typeRef.base != "Optional" {
             // No declaration or import of that name in this module: the
@@ -743,11 +743,11 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
             // does for the module's own code (framework.hotreload has none).
             var preludeOwner = "seen_std.src.core.option::Option"
             if typeRef.base == "Result" { preludeOwner = "seen_std.src.core.result::Result" }
-            declared = g_genericAggregateRegistry.findCanonical(preludeOwner)
+            declared = g_moduleFunctionBindingRegistry.findCanonical(preludeOwner)
         }
         if declared >= 0 {
             index = declared
-            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[declared]
+            typeRef.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[declared]
         }
     }
     // A builtin family name (HashSet) that the module binds to a declared
@@ -759,9 +759,9 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         typeRef.identityBase == "" and typeRef.base != "Result" and
         typeRef.base != "Option" and typeRef.base != "Optional" and
         semanticBuiltinGenericArity(typeRef.base) > 0 {
-        let boundClass = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
-        if boundClass >= 0 and g_genericAggregateRegistry.kinds[boundClass] == "Class" {
-            let boundCanonical = g_genericAggregateRegistry.canonicalNames[boundClass]
+        let boundClass = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base)
+        if boundClass >= 0 and g_moduleFunctionBindingRegistry.kinds[boundClass] == "Class" {
+            let boundCanonical = g_moduleFunctionBindingRegistry.canonicalNames[boundClass]
             let isStd = boundCanonical.startsWith("seen_std.")
             let isStdNative = genericAggregateNativeLoweredFamilyImpl(typeRef.base) and isStd
             if not isStd or
@@ -776,16 +776,16 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         semanticBuiltinGenericArity(typeRef.base) < 0 {
         if typeRef.identityBase == "" {
             if typeRef.base.contains("::") {
-                index = g_genericAggregateRegistry.findCanonical(typeRef.base)
+                index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.base)
             } else {
-                index = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+                index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base)
             }
         } else {
-            index = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+            index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase)
         }
         if index >= 0 {
-            typeRef.identityBase = g_genericAggregateRegistry.canonicalNames[index]
-            typeRef.base = g_genericAggregateRegistry.names[index]
+            typeRef.identityBase = g_moduleFunctionBindingRegistry.canonicalNames[index]
+            typeRef.base = g_moduleFunctionBindingRegistry.names[index]
         }
     }
     var i = 0
@@ -794,14 +794,14 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
             depth + 1)
         i = i + 1
     }
-    if index >= 0 and (g_genericAggregateRegistry.kinds[index] == "Alias" or
-        g_genericAggregateRegistry.kinds[index] == "TypeAlias") {
-        let target = parseTypeRef(g_genericAggregateRegistry.declarationDetails[index], 0, 0, "")
+    if index >= 0 and (g_moduleFunctionBindingRegistry.kinds[index] == "Alias" or
+        g_moduleFunctionBindingRegistry.kinds[index] == "TypeAlias") {
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
         let names = Array<String>()
         i = 0
-        while i < g_genericAggregateRegistry.genericOwners.length() {
-            if g_genericAggregateRegistry.genericOwners[i] == typeRef.identityBase {
-                names.push(g_genericAggregateRegistry.genericNames[i])
+        while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+            if g_moduleFunctionBindingRegistry.genericOwners[i] == typeRef.identityBase {
+                names.push(g_moduleFunctionBindingRegistry.genericNames[i])
             }
             i = i + 1
         }
@@ -842,33 +842,33 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
     }
     var index = -1
     if typeRef.identityBase != "" {
-        index = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+        index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase)
     } else {
-        index = g_genericAggregateRegistry.lookupIndex(moduleName, typeRef.base)
+        index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base)
     }
     if index < 0 {
         var demandIndex = 0
         while demandIndex < g_genericAggregateDemands.length() {
             let demand = g_genericAggregateDemands[demandIndex]
             if demand.name == typeRef.base {
-                index = g_genericAggregateRegistry.lookupIndex(demand.owner,
+                index = g_moduleFunctionBindingRegistry.lookupIndex(demand.owner,
                     demand.declaration)
             }
             demandIndex = demandIndex + 1
         }
     }
     if index < 0 { return false }
-    let owner = g_genericAggregateRegistry.canonicalNames[index]
-    if g_genericAggregateRegistry.hasDecorator(owner, "type_alias") {
-        let target = parseTypeRef(g_genericAggregateRegistry.declarationDetails[index], 0, 0, "")
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    if g_moduleFunctionBindingRegistry.hasDecorator(owner, "type_alias") {
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
         genericAggregateResolveTypeImpl(target,
             genericAggregateRegistryImpl().modules[index], depth + 1)
         return genericAggregateValueTypeImpl(target,
             genericAggregateRegistryImpl().modules[index], depth + 1)
     }
-    return g_genericAggregateRegistry.hasDecorator(owner, "data") or
-        g_genericAggregateRegistry.hasDecorator(owner, "struct") or
-        g_genericAggregateRegistry.hasDecorator(owner, "repr")
+    return g_moduleFunctionBindingRegistry.hasDecorator(owner, "data") or
+        g_moduleFunctionBindingRegistry.hasDecorator(owner, "struct") or
+        g_moduleFunctionBindingRegistry.hasDecorator(owner, "repr")
 }
 
 // A concrete ABI or ownership operation must see the actual type. Scalar,
@@ -1166,14 +1166,14 @@ fun genericAggregateTrustedDefaultImpl(reference: TypeRef,
     }
     var index = -1
     if reference.identityBase != "" {
-        index = g_genericAggregateRegistry.findCanonical(reference.identityBase)
+        index = g_moduleFunctionBindingRegistry.findCanonical(reference.identityBase)
     } else {
-        index = g_genericAggregateRegistry.lookupIndex(moduleName, reference.base)
+        index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base)
     }
-    if index < 0 or g_genericAggregateRegistry.kinds[index] != "Function" { return false }
-    let owner = g_genericAggregateRegistry.canonicalNames[index]
-    let module = g_genericAggregateRegistry.modules[index]
-    let file = g_genericAggregateRegistry.files[index]
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" { return false }
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let module = g_moduleFunctionBindingRegistry.modules[index]
+    let file = g_moduleFunctionBindingRegistry.files[index]
     if not ((module == "seen_std.src.core.option" and
         file == g_genericAggregateTrustedStdlibRoot + "/core/option.seen") or
         (module == "seen_std.src.collections.vec" and
@@ -1187,7 +1187,7 @@ fun genericAggregateTrustedDefaultImpl(reference: TypeRef,
         let definition = g_genericAggregateFunctions[i]
         if definition.owner == owner {
             return definition.name == "__default" and
-                g_genericAggregateRegistry.declarationDetails[index].contains("extern") and
+                g_moduleFunctionBindingRegistry.declarationDetails[index].contains("extern") and
                 definition.parameterNames.length() == 0 and
                 genericAggregateFunctionGenericCountImpl(definition) == 1 and
                 genericAggregateFunctionReturnTypeImpl(definition) ==
@@ -1202,14 +1202,14 @@ fun genericAggregateTrustedDefaultImpl(reference: TypeRef,
 /// the ordinary unboxed generic-function ABI. Spelling alone is not authority.
 fun genericAggregateTrustedBoxedResultImpl(definition: GenericAggregateFunctionDefinition) r: Bool {
     if g_genericAggregateTrustedStdlibRoot == "" { return false }
-    let index = g_genericAggregateRegistry.findCanonical(definition.owner)
-    if index < 0 or g_genericAggregateRegistry.kinds[index] != "Function" or
-        g_genericAggregateRegistry.modules[index] != "seen_std.src.core.result" or
-        g_genericAggregateRegistry.files[index] !=
+    let index = g_moduleFunctionBindingRegistry.findCanonical(definition.owner)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" or
+        g_moduleFunctionBindingRegistry.modules[index] != "seen_std.src.core.result" or
+        g_moduleFunctionBindingRegistry.files[index] !=
             g_genericAggregateTrustedStdlibRoot + "/core/result.seen" {
         return false
     }
-    if g_genericAggregateRegistry.declarationDetails[index].contains("extern") or
+    if g_moduleFunctionBindingRegistry.declarationDetails[index].contains("extern") or
         definition.parameterNames.length() != 1 or
         genericAggregateFunctionGenericCountImpl(definition) != 2 { return false }
     var payload = 0
@@ -1254,8 +1254,8 @@ fun genericAggregateMetaBuiltinAllowedImpl(callee: String,
     }
     var owner = moduleSourceDeclarationOwnerImpl(name)
     if owner == "" {
-        let index = g_genericAggregateRegistry.lookupIndex(g_moduleFunctionOwner, name)
-        if index >= 0 { owner = g_genericAggregateRegistry.canonicalNames[index] }
+        let index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, name)
+        if index >= 0 { owner = g_moduleFunctionBindingRegistry.canonicalNames[index] }
     }
     if owner == "" { return true }
     let reference = TypeRef.new()
@@ -1290,7 +1290,7 @@ fun genericAggregateClosedTypeImpl(typeRef: TypeRef, depth: Int) r: Bool {
     // type exactly like a resolved reference does.
     let canonicalSpelling = typeRef.kind == "named" and typeRef.identityBase == "" and
         typeRef.base.contains("::") and
-        g_genericAggregateRegistry.findCanonical(typeRef.base) >= 0
+        g_moduleFunctionBindingRegistry.findCanonical(typeRef.base) >= 0
     if typeRef.kind == "named" and typeRef.identityBase == "" and
         not canonicalSpelling and
         not semanticIsBuiltinType(typeRef.base) and
@@ -1353,10 +1353,10 @@ fun genericAggregateSourceIdentityArgumentImpl(reference: TypeRef,
     if reference.kind == "named" {
         var canonical = reference.identityBase
         if canonical == "" {
-            let index = g_genericAggregateRegistry.lookupIndex(moduleName, reference.base)
-            if index >= 0 { canonical = g_genericAggregateRegistry.canonicalNames[index] }
+            let index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, reference.base)
+            if index >= 0 { canonical = g_moduleFunctionBindingRegistry.canonicalNames[index] }
         }
-        let source = g_genericAggregateRegistry.concreteTypeSourceIdentity(canonical)
+        let source = g_moduleFunctionBindingRegistry.concreteTypeSourceIdentity(canonical)
         if source != "" {
             let original = parseTypeRef(source, 0, 0, "")
             if not original.valid or original.kind != "named" {
@@ -1408,9 +1408,9 @@ fun genericAggregateRecordClassDemandImpl(typeRef: TypeRef,
         // Preserve argument evaluation order: namespace first, then the
         // three String metadata values, then construction and append.
         let demandNamespace = moduleFunctionNamespaceImpl("hosted/aggregate/" + key)
-        let demandModule: String = g_genericAggregateRegistry.modules[declarationIndex]
-        let demandFile: String = g_genericAggregateRegistry.files[declarationIndex]
-        let demandName: String = g_genericAggregateRegistry.names[declarationIndex]
+        let demandModule: String = g_moduleFunctionBindingRegistry.modules[declarationIndex]
+        let demandFile: String = g_moduleFunctionBindingRegistry.files[declarationIndex]
+        let demandName: String = g_moduleFunctionBindingRegistry.names[declarationIndex]
         let preparedDemand = newGenericAggregateDemandImpl(key,
             demandNamespace, demandModule, demandFile, demandName, arguments)
         g_genericAggregateDemands.push(preparedDemand)
@@ -1475,7 +1475,7 @@ fun bindGenericAggregateClassUseImpl(demandIndex: Int, moduleName: String) r: Bo
     }
     if not present {
         noteGenericAggregateRewriteImpl()
-        g_genericAggregateRegistry.registerImport(moduleName, demand.name, demand.owner, demand.name)
+        g_moduleFunctionBindingRegistry.registerImport(moduleName, demand.name, demand.owner, demand.name)
     }
     return true
 }
@@ -1505,9 +1505,9 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     typeRef.nullable = nullable
     typeRef.ownership = ownership
     let closed = genericAggregateClosedTypeImpl(typeRef, 0)
-    let declarationIndex = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+    let declarationIndex = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase)
     if discover and closed and declarationIndex >= 0 and
-        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        g_moduleFunctionBindingRegistry.kinds[declarationIndex] == "Class" and
         typeRef.arguments.length() > 0 {
         noteGenericHierarchyClosedClassImpl(typeRef.identityBase, key)
     }
@@ -1515,11 +1515,11 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     // template cannot describe e.g. GenericLeaf<Int> and GenericLeaf<String>
     // with one callback even when both payloads occupy machine words.
     if closed and declarationIndex >= 0 and
-        (semanticClassHasInheritance(g_genericAggregateRegistry,
-            g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
+        (semanticClassHasInheritance(g_moduleFunctionBindingRegistry,
+            g_moduleFunctionBindingRegistry.canonicalNames[declarationIndex]) or
          genericHierarchyClassBodyRequiredImpl(
-            g_genericAggregateRegistry.canonicalNames[declarationIndex]) or
-         localDeclarationNeedsConcreteRefAbi(g_genericAggregateRegistry, declarationIndex)) {
+            g_moduleFunctionBindingRegistry.canonicalNames[declarationIndex]) or
+         localDeclarationNeedsConcreteRefAbi(g_moduleFunctionBindingRegistry, declarationIndex)) {
         aggregateArgument = true
         if demandReason == "" { demandReason = "its declaration needs a concrete layout or body" }
     }
@@ -1531,7 +1531,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     }
     let trustedDefault = genericAggregateTrustedDefaultImpl(typeRef, moduleName)
     let concreteFunction = genericAggregateFunctionNeedsConcreteImpl(typeRef, moduleName) and
-        declarationIndex >= 0 and g_genericAggregateRegistry.kinds[declarationIndex] == "Function" and
+        declarationIndex >= 0 and g_moduleFunctionBindingRegistry.kinds[declarationIndex] == "Function" and
         not trustedDefault and
         not localGenericForeignHandleAbi(genericAggregateRegistryImpl(), declarationIndex)
     var runtimeFamily = genericAggregateRuntimeTypeImpl(typeRef.base)
@@ -1552,16 +1552,16 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     let trustedNativeCollection = runtimeFamily and
         genericAggregateNativeCollectionBaseImpl(typeRef.base, moduleName) != ""
     if closed and declarationIndex >= 0 and not trustedNativeCollection and
-        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
+        g_moduleFunctionBindingRegistry.kinds[declarationIndex] == "Class" and
         genericHierarchyClassBodyRequiredImpl(
-            g_genericAggregateRegistry.canonicalNames[declarationIndex]) {
+            g_moduleFunctionBindingRegistry.canonicalNames[declarationIndex]) {
         runtimeFamily = false
     }
     // A closed use of a user class that shadows a builtin family name (Box)
     // is specialized like any other declared class, not as the native family.
     if closed and declarationIndex >= 0 and
-        g_genericAggregateRegistry.kinds[declarationIndex] == "Class" and
-        not g_genericAggregateRegistry.canonicalNames[declarationIndex].startsWith("seen_std.") {
+        g_moduleFunctionBindingRegistry.kinds[declarationIndex] == "Class" and
+        not g_moduleFunctionBindingRegistry.canonicalNames[declarationIndex].startsWith("seen_std.") {
         runtimeFamily = false
     }
     if declarationIndex >= 0 and typeRef.base == "Result" {
@@ -1574,7 +1574,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     var functionUse = -1
     if typeRef.kind == "named" and aggregateArgument and declarationIndex >= 0 and
         not runtimeFamily and not trustedDefault and not concreteFunction {
-        if g_genericAggregateRegistry.kinds[declarationIndex] == "Function" {
+        if g_moduleFunctionBindingRegistry.kinds[declarationIndex] == "Function" {
             functionUse = recordGenericAggregateFunctionUseImpl(typeRef, moduleName)
         }
     }
@@ -1584,24 +1584,24 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         return
     }
-    let index = g_genericAggregateRegistry.findCanonical(typeRef.identityBase)
+    let index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase)
     if index < 0 {
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         return
     }
-    let owner = g_genericAggregateRegistry.canonicalNames[index]
-    let parameterCount = g_genericAggregateRegistry.genericParameterCountForOwner(owner)
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    let parameterCount = g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner)
     if parameterCount == 0 {
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         return
     }
-    if g_genericAggregateRegistry.kinds[index] == "Function" {
+    if g_moduleFunctionBindingRegistry.kinds[index] == "Function" {
         rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
         if trustedDefault { return }
         // An @ownership_operation call (core.raw_owner's adoptRawOwner<T>
         // spells its type argument) keeps its spelling: codegen lowers it,
         // so there is no specialization demand to prepare.
-        if g_genericAggregateRegistry.hasDecorator(owner, ownershipOperationDecorator()) { return }
+        if g_moduleFunctionBindingRegistry.hasDecorator(owner, ownershipOperationDecorator()) { return }
         if concreteFunction {
             if not discover {
                 var found = false
@@ -1625,7 +1625,7 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     if not closed {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] partially open aggregate instantiation requires unsupported specialization: " + owner)
     }
-    if g_genericAggregateRegistry.hasDecorator(owner, "trait") {
+    if g_moduleFunctionBindingRegistry.hasDecorator(owner, "trait") {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] aggregate generic trait specialization is not supported: " + owner)
     }
     if parameterCount != typeRef.arguments.length() {
@@ -1655,9 +1655,9 @@ fun rewriteGenericAggregateSpellingImpl(spelling: String,
             spelling.substring(defaultIndex, spelling.length())
     }
     if not spelling.contains("<") {
-        let index = g_genericAggregateRegistry.lookupIndex(moduleName, spelling)
+        let index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, spelling)
         if index < 0 { return spelling }
-        if g_genericAggregateRegistry.kinds[index] != "Alias" { return spelling }
+        if g_moduleFunctionBindingRegistry.kinds[index] != "Alias" { return spelling }
     }
     let typeRef = parseTypeRef(spelling, 0, 0, "")
     if not typeRef.valid { return spelling }
