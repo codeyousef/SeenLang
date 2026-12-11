@@ -60,7 +60,7 @@ import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlo
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
-import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, ownershipCastIsHandleView}
+import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, builtinMapMethodTakesDefault, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
@@ -3770,6 +3770,16 @@ fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
                     dropMoveOutOfExprCtxState(ctx, output, argument, varNames)
                 }
                 argIndex = argIndex + 1
+            }
+        }
+        if expr.arguments.length() == 2 and
+            not dropCallArgumentsPreparedState() and
+            builtinMapMethodTakesDefault(storeBase, methodName, 1) {
+            let mapTypes = dropGenericArgumentsState(receiverType)
+            if mapTypes.length() == 2 and mapTypes[1] != "String" {
+                // The runtime consumes a non-String default.
+                dropMoveOutOfExprCtxState(ctx, output, expr.arguments[1],
+                    varNames)
             }
         }
         // A built-in container may keep what it was given.
