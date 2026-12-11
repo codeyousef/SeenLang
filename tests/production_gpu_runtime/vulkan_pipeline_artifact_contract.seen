@@ -103,7 +103,7 @@ fun main() r: Int { unsafe {
     let emittedShared = GpuVulkanArtifact.parse(binary, reflection, "sharedProbe")
     if emittedShared.isErr() { println(emittedShared.unwrapErr().code); println(emittedShared.unwrapErr().message); abort("actual emitted Workgroup storage was rejected") }
     if emittedShared.unwrap().sharedBytes != 16 or emittedShared.unwrap().x != 4 { abort("actual shared entry physical storage disagrees with reflection") }
-    emittedShared.unwrap().release(); emittedShared.releaseContainer()
+    emittedShared.intoOk().release()
     artifactReject(GpuVulkanArtifact.parse(binary, reflection, "missing")); artifactReject(GpuVulkanArtifact.parse("", reflection, "foundation"))
     let malformed = ["", "null", "[]", "{}", "{", "{\"schema\":1}", "{\"schema\":\"seen-gpu-reflection-v1\",\"schema\":1}"]
     var i = 0; while i < malformed.length() { artifactReject(GpuVulkanArtifact.parse(binary, malformed[i], "foundation")); i = i + 1 }; malformed.free()
@@ -132,9 +132,9 @@ fun main() r: Int { unsafe {
     artifactReject(GpuVulkanArtifact.parse(shared, reflection, "foundation"))
     let acceptedShared = GpuVulkanArtifact.parse(shared, reflectedShared, "foundation")
     if acceptedShared.isErr() { println(acceptedShared.unwrapErr().code); println(acceptedShared.unwrapErr().message); abort("matching physical shared allocation rejected") }
-    acceptedShared.unwrap().release(); acceptedShared.releaseContainer()
+    acceptedShared.intoOk().release()
     let unrelatedShared = GpuVulkanArtifact.parse(shared, reflectedShared, "increment")
-    if unrelatedShared.isErr() { abort("unrelated entry inherited foundation shared allocation") }; unrelatedShared.unwrap().release(); unrelatedShared.releaseContainer()
+    if unrelatedShared.isErr() { abort("unrelated entry inherited foundation shared allocation") }; unrelatedShared.intoOk().release()
     seen_string_release_owned(shared)
     let hiddenShared = artifactShared(binary, 4, 0, false); artifactReject(GpuVulkanArtifact.parse(hiddenShared, reflection, "foundation")); seen_string_release_owned(hiddenShared)
     let lengths = [5, 4294967295]; i = 0
@@ -156,9 +156,9 @@ fun main() r: Int { unsafe {
     let encoded = gpuVkCacheEncode("actual-device:driver:artifact:layout", payload); if encoded.isErr() { abort("cache envelope construction failed") }; let envelope = encoded.intoOk()
     let decoded = gpuVkCacheDecode("actual-device:driver:artifact:layout", envelope); if decoded.isErr() { abort("cache envelope roundtrip failed") }; let bytes = decoded.intoOk()
     i = 0; while i < bytes.length() { if bytes[i] != payload[i] { abort("cache envelope changed payload") }; i = i + 1 }; bytes.free()
-    let foreign = gpuVkCacheDecode("another-device:driver:artifact:layout", envelope); if foreign.isOkay() { abort("foreign cache identity accepted") }; foreign.unwrapErr().release(); foreign.releaseContainer()
+    let foreign = gpuVkCacheDecode("another-device:driver:artifact:layout", envelope); if foreign.isOkay() { abort("foreign cache identity accepted") }; foreign.intoErr().release()
     i = 0; while i < envelope.length() { let previous = envelope[i]; envelope[i] = previous ^ 1; let corrupt = gpuVkCacheDecode("actual-device:driver:artifact:layout", envelope)
-        if corrupt.isOkay() { abort("corrupted cache envelope accepted") }; corrupt.unwrapErr().release(); corrupt.releaseContainer(); envelope[i] = previous; i = i + 1
+        if corrupt.isOkay() { abort("corrupted cache envelope accepted") }; corrupt.intoErr().release(); envelope[i] = previous; i = i + 1
     }; payload.free(); envelope.free()
     if arguments[3] == "fuzz" {
         var seed = 1101; var cases = 0; let start = seen_time_monotonic_nanos()

@@ -53,11 +53,11 @@ fun main() r: Int { unsafe {
     let timed: IoRegistration = ioMust(timedQueue.core.reserve(ioFixtureRequest(timedContext))); iocpMockSubmit(timedQueue, timed.token)
     let slot = timedQueue.core.slot(timed.token)
     timedQueue.core.entries[slot].unwrap().context.operation.monotonicDeadline = 0 as Int64
-    let action = timedQueue.core.nextCancellation(); ioRequire(action.isSome()); action.unwrap().free(); action.free()
+    let action = timedQueue.core.nextCancellation(); ioRequire(action.isSome()); action.intoSome().free()
     ioMust(timedQueue.acceptCompletion(timed.token, timedQueue.record(slot) as UInt64, 3 as UInt64, 995 as UInt32))
     let expired = ioTake(timedQueue.core); let outcome = expired.outcome(); ioRequire(outcome.isErr())
     ioRequire(outcome.unwrapErr().code == "async.timeout" and outcome.unwrapErr().progress == (3 as UInt64))
-    outcome.unwrapErr().free(); outcome.releaseContainer(); ioMust(expired.release()); timed.free()
+    outcome.intoErr().free(); ioMust(expired.release()); timed.free()
     ioMust(timedQueue.release()); executorReleaseContext(timedContext)
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 1000 { iocpRound(); ioRequire(seen_memory_used_bytes() == baseline); i = i + 1 }
