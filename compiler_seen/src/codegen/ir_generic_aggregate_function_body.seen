@@ -2,7 +2,7 @@
 /// below are analysis-owned; the retained parser AST is borrowed and never edited.
 import parser.real_parser.{BlockNode, ParserExpressionNode, ItemNode}
 import typechecker.local_types.{localGenericForeignHandleAbi}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefNullableSpelling}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefNullableSpelling, typeRefSubstitute}
 import codegen.ir_generic_aggregate.{GenericAggregateFunctionDefinition, GenericAggregateFunctionUse, g_genericAggregateFunctions, g_genericAggregateFunctionUses, g_genericAggregateClassOwners, genericAggregateRegistryImpl, recordGenericAggregateFunctionUseImpl, genericAggregateValueTypeImpl, genericAggregateRuntimeTypeImpl, genericAggregateTrustedDefaultImpl, genericAggregateTrustedBoxedResultImpl, genericAggregateResolveTypeImpl, genericAggregateFunctionGenericCountImpl, genericAggregateParameterNameImpl, genericAggregateFunctionParameterTypeImpl, genericAggregateFunctionReturnTypeImpl, genericAggregateFunctionDefinitionAtImpl, genericAggregateFunctionUseAtImpl, loadGenericAggregateFunctionBodyImpl}
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionBeforeTypeImpl, genericAggregateFunctionAfterTypeImpl, genericAggregateFunctionValueAbiImpl, genericAggregateFunctionValueCompatibleImpl, validateGenericAggregateFunctionAbiImpl}
 import codegen.ir_method_call_type_table.{inferMethodCallTypeTableImpl}
@@ -65,13 +65,17 @@ fun validateGenericAggregateInferredCallImpl(owner: String,
             names.free(); values.free(); visited.free()
             return false
         }
+        // The recorded use copies the arguments; the probe owns them here.
         let reference = TypeRef.new()
         reference.base = definition.name
         reference.identityBase = owner
         reference.arguments = values
         recordGenericAggregateFunctionUseImpl(reference, definition.moduleName)
+        reference.free()
+    } else {
+        values.free()
     }
-    names.free(); values.free(); visited.free()
+    names.free(); visited.free()
     if aggregateUse { return validateGenericAggregateFunctionUsesImpl() }
     return true
 }
@@ -79,6 +83,31 @@ fun validateGenericAggregateInferredCallImpl(owner: String,
 class GenericAggregateBodyType {
     var before: TypeRef
     var after: TypeRef
+}
+
+/// Analysis values are independent descriptors: a value read from a binding,
+/// an argument slot or an operand is a deep copy, never an alias of its owner.
+fun genericAggregateBodyCopyTypeRefImpl(reference: TypeRef) r: TypeRef {
+    let noNames = Array<String>()
+    let noValues = Array<TypeRef>()
+    let copy = typeRefSubstitute(reference, noNames, noValues)
+    noNames.free(); noValues.free()
+    return copy
+}
+
+fun genericAggregateBodyCopyImpl(value: GenericAggregateBodyType) r: GenericAggregateBodyType {
+    return GenericAggregateBodyType{before: genericAggregateBodyCopyTypeRefImpl(value.before),
+        after: genericAggregateBodyCopyTypeRefImpl(value.after)}
+}
+
+fun genericAggregateBodyCopyArgumentsImpl(arguments: Array<TypeRef>) r: Array<TypeRef> {
+    let copies = Array<TypeRef>()
+    var i = 0
+    while i < arguments.length() {
+        copies.push(genericAggregateBodyCopyTypeRefImpl(arguments[i]))
+        i = i + 1
+    }
+    return copies
 }
 
 class GenericAggregateBodyProof {
@@ -200,7 +229,7 @@ fun genericAggregateBodyLookupImpl(proof: GenericAggregateBodyProof,
     name: String) r: GenericAggregateBodyType {
     var i = proof.names.length() - 1
     while i >= 0 {
-        if proof.names[i] == name { return proof.types[i] }
+        if proof.names[i] == name { return genericAggregateBodyCopyImpl(proof.types[i]) }
         i = i - 1
     }
     return genericAggregateBodyUnknownImpl()
@@ -228,8 +257,9 @@ fun genericAggregateBodyArgumentImpl(value: GenericAggregateBodyType,
     index: Int) r: GenericAggregateBodyType {
     if index < 0 or index >= value.before.arguments.length() or
         index >= value.after.arguments.length() { return genericAggregateBodyUnknownImpl() }
-    return GenericAggregateBodyType{before: value.before.arguments[index],
-        after: value.after.arguments[index]}
+    return GenericAggregateBodyType{
+        before: genericAggregateBodyCopyTypeRefImpl(value.before.arguments[index]),
+        after: genericAggregateBodyCopyTypeRefImpl(value.after.arguments[index])}
 }
 
 /// Storage is checked at the live payload boundary, not by searching type text.
@@ -315,8 +345,10 @@ fun genericAggregateBodyMemberTypeImpl(proof: GenericAggregateBodyProof,
     let definition = GenericAggregateFunctionDefinition{owner: owner,
         moduleName: registry.modules[registryIndex], name: registry.names[registryIndex],
         file: registry.files[registryIndex], parameterNames: Array<String>(), hasBody: false}
-    let beforeUse = GenericAggregateFunctionUse{key: "", definition: -1, arguments: receiver.before.arguments, validated: false}
-    let afterUse = GenericAggregateFunctionUse{key: "", definition: -1, arguments: receiver.after.arguments, validated: false}
+    let beforeUse = GenericAggregateFunctionUse{key: "", definition: -1,
+        arguments: genericAggregateBodyCopyArgumentsImpl(receiver.before.arguments), validated: false}
+    let afterUse = GenericAggregateFunctionUse{key: "", definition: -1,
+        arguments: genericAggregateBodyCopyArgumentsImpl(receiver.after.arguments), validated: false}
     return GenericAggregateBodyType{
         before: genericAggregateFunctionAfterTypeImpl(definition, beforeUse, spelling),
         after: genericAggregateFunctionAfterTypeImpl(definition, afterUse, spelling)}
@@ -352,7 +384,7 @@ fun genericAggregateBodyInferImpl(proof: GenericAggregateBodyProof,
     var p = 0
     while p < names.length() {
         if pattern.identityBase == "generic:" + names[p] and pattern.arguments.length() == 0 {
-            if values[p].base == "Unknown" { values[p] = actual }
+            if values[p].base == "Unknown" { values[p] = genericAggregateBodyCopyTypeRefImpl(actual) }
             else if values[p].canonicalIdentity() != actual.canonicalIdentity() {
                 genericAggregateBodyFailImpl(proof, "conflicting inferred generic argument: " + names[p])
             }
@@ -373,31 +405,35 @@ fun genericAggregateBodyCallImpl(proof: GenericAggregateBodyProof,
     depth: Int) r: GenericAggregateBodyType {
     let index = genericAggregateBodyFunctionIndexImpl(reference.before, genericAggregateFunctionDefinitionAtImpl(proof.definitionIndex).moduleName)
     if index < 0 { return genericAggregateBodyUnknownImpl() }
-    let definition = g_genericAggregateFunctions[index]
-    let count = genericAggregateFunctionGenericCountImpl(definition)
+    // Inference below can reach the definition table again, so hold only
+    // value snapshots of the definition, never a borrow of its row.
+    let definitionOwner: String = g_genericAggregateFunctions[index].owner
+    let definitionName: String = g_genericAggregateFunctions[index].name
+    let definitionModule: String = g_genericAggregateFunctions[index].moduleName
+    let count = genericAggregateFunctionGenericCountImpl(genericAggregateFunctionDefinitionAtImpl(index))
     if count == 0 {
-        let spelling = genericAggregateFunctionReturnTypeImpl(definition)
-        let result = genericAggregateFunctionBeforeTypeImpl(definition, spelling)
-        return GenericAggregateBodyType{before: result, after: result}
+        let spelling = genericAggregateFunctionReturnTypeImpl(genericAggregateFunctionDefinitionAtImpl(index))
+        let result = genericAggregateFunctionBeforeTypeImpl(genericAggregateFunctionDefinitionAtImpl(index), spelling)
+        return GenericAggregateBodyType{before: genericAggregateBodyCopyTypeRefImpl(result), after: result}
     }
     let names = Array<String>()
     let beforeArguments = Array<TypeRef>()
     let afterArguments = Array<TypeRef>()
     var p = 0
     while p < count {
-        names.push(genericAggregateParameterNameImpl(definition.owner, p))
+        names.push(genericAggregateParameterNameImpl(definitionOwner, p))
         beforeArguments.push(TypeRef.new()); afterArguments.push(TypeRef.new())
         if p < reference.before.arguments.length() and p < reference.after.arguments.length() {
-            beforeArguments[p] = reference.before.arguments[p]
-            afterArguments[p] = reference.after.arguments[p]
+            beforeArguments[p] = genericAggregateBodyCopyTypeRefImpl(reference.before.arguments[p])
+            afterArguments[p] = genericAggregateBodyCopyTypeRefImpl(reference.after.arguments[p])
         }
         p = p + 1
     }
     p = 0
     while reference.before.arguments.length() == 0 and
-        p < definition.parameterNames.length() and p < arguments.length() {
-        let formal = genericAggregateFunctionBeforeTypeImpl(definition,
-            genericAggregateFunctionParameterTypeImpl(definition, p))
+        p < genericAggregateFunctionDefinitionAtImpl(index).parameterNames.length() and p < arguments.length() {
+        let formal = genericAggregateFunctionBeforeTypeImpl(genericAggregateFunctionDefinitionAtImpl(index),
+            genericAggregateFunctionParameterTypeImpl(genericAggregateFunctionDefinitionAtImpl(index), p))
         if genericAggregateBodyKnownImpl(arguments[p]) {
             genericAggregateBodyInferImpl(proof, formal, arguments[p].before, names, beforeArguments, depth + 1)
             genericAggregateBodyInferImpl(proof, formal, arguments[p].after, names, afterArguments, depth + 1)
@@ -407,42 +443,47 @@ fun genericAggregateBodyCallImpl(proof: GenericAggregateBodyProof,
     p = 0
     while p < count {
         if beforeArguments[p].base == "Unknown" or afterArguments[p].base == "Unknown" {
-            genericAggregateBodyFailImpl(proof, "cannot infer forwarded generic argument for " + definition.owner)
+            genericAggregateBodyFailImpl(proof, "cannot infer forwarded generic argument for " + definitionOwner)
             return genericAggregateBodyUnknownImpl()
         }
         p = p + 1
     }
-    let beforeUse = GenericAggregateFunctionUse{key: "", definition: index, arguments: beforeArguments, validated: false}
-    let afterUse = GenericAggregateFunctionUse{key: "", definition: index, arguments: afterArguments, validated: false}
     // Scalar/handle uses retain the existing bit-preserving word adapters.
     // Only a transitive aggregate argument needs the additional erasure proof.
     var aggregateUse = false
     p = 0
     while p < afterArguments.length() {
-        if genericAggregateValueTypeImpl(afterArguments[p], definition.moduleName, 0) {
+        if genericAggregateValueTypeImpl(afterArguments[p], definitionModule, 0) {
             aggregateUse = true
         }
         p = p + 1
     }
+    // The uses own the inferred arguments from here on.
+    let beforeUse = GenericAggregateFunctionUse{key: "", definition: index, arguments: beforeArguments, validated: false}
+    let afterUse = GenericAggregateFunctionUse{key: "", definition: index, arguments: afterArguments, validated: false}
     if aggregateUse {
+        // The recorded use copies the arguments, so lend afterUse's for the
+        // call and put them back.
         let forwarded = TypeRef.new()
-        forwarded.base = definition.name
-        forwarded.identityBase = definition.owner
-        forwarded.arguments = afterArguments
-        recordGenericAggregateFunctionUseImpl(forwarded, definition.moduleName)
+        forwarded.base = definitionName
+        forwarded.identityBase = definitionOwner
+        forwarded.arguments = replace(afterUse.arguments, Array<TypeRef>())
+        recordGenericAggregateFunctionUseImpl(forwarded, definitionModule)
+        afterUse.arguments = replace(forwarded.arguments, Array<TypeRef>())
+        forwarded.free()
         // Also check the open forwarding boundary immediately. The queued
         // concrete use later proves the transitive body, including recursion.
-        if not validateGenericAggregateFunctionAbiImpl(definition, beforeUse) or
-            not validateGenericAggregateFunctionAbiImpl(definition, afterUse) {
+        if not validateGenericAggregateFunctionAbiImpl(genericAggregateFunctionDefinitionAtImpl(index), beforeUse) or
+            not validateGenericAggregateFunctionAbiImpl(genericAggregateFunctionDefinitionAtImpl(index), afterUse) {
             proof.valid = false
             return genericAggregateBodyUnknownImpl()
         }
     }
-    let spelling = genericAggregateFunctionReturnTypeImpl(definition)
+    let spelling = genericAggregateFunctionReturnTypeImpl(genericAggregateFunctionDefinitionAtImpl(index))
     let result = GenericAggregateBodyType{
-        before: genericAggregateFunctionAfterTypeImpl(definition, beforeUse, spelling),
-        after: genericAggregateFunctionAfterTypeImpl(definition, afterUse, spelling)}
-    names.free(); beforeArguments.free(); afterArguments.free()
+        before: genericAggregateFunctionAfterTypeImpl(genericAggregateFunctionDefinitionAtImpl(index), beforeUse, spelling),
+        after: genericAggregateFunctionAfterTypeImpl(genericAggregateFunctionDefinitionAtImpl(index), afterUse, spelling)}
+    names.free()
     beforeUse.free(); afterUse.free()
     return result
 }
@@ -460,7 +501,7 @@ fun genericAggregateBodyConstructorImpl(proof: GenericAggregateBodyProof,
             if name == "Err" { payloadIndex = 1 }
             payload = genericAggregateBodyArgumentImpl(expected, payloadIndex)
             if not genericAggregateBodyKnownImpl(payload) and arguments.length() > 0 {
-                payload = arguments[0]
+                payload = genericAggregateBodyCopyImpl(arguments[0])
             }
         }
         if name != "None" {
@@ -472,7 +513,7 @@ fun genericAggregateBodyConstructorImpl(proof: GenericAggregateBodyProof,
         }
         // The runtime variant has the enclosing handle's ABI. Only its live
         // payload is stored; Err's Ok label and None's payload label are dead.
-        if genericAggregateBodyKnownImpl(expected) { return expected }
+        if genericAggregateBodyKnownImpl(expected) { return genericAggregateBodyCopyImpl(expected) }
         let before = TypeRef.new(); let after = TypeRef.new()
         before.base = "Option"; after.base = "Option"
         if name == "Err" or name == "Ok" { before.base = "Result"; after.base = "Result" }
@@ -483,7 +524,7 @@ fun genericAggregateBodyConstructorImpl(proof: GenericAggregateBodyProof,
             var label = genericAggregateBodyArgumentImpl(reference, p)
             if not genericAggregateBodyKnownImpl(label) and
                 ((p == 1 and name == "Err") or (p == 0 and (name == "Ok" or name == "Some"))) {
-                label = payload
+                label = genericAggregateBodyCopyImpl(payload)
             }
             before.arguments.push(label.before); after.arguments.push(label.after)
             p = p + 1
@@ -491,7 +532,7 @@ fun genericAggregateBodyConstructorImpl(proof: GenericAggregateBodyProof,
         return GenericAggregateBodyType{before: before, after: after}
     }
     genericAggregateBodyStorageImpl(proof, reference, "dependent constructor storage: " + name)
-    return reference
+    return genericAggregateBodyCopyImpl(reference)
 }
 
 fun genericAggregateBodyWhenImpl(proof: GenericAggregateBodyProof,
@@ -517,7 +558,7 @@ fun genericAggregateBodyWhenImpl(proof: GenericAggregateBodyProof,
         }
         let pattern = arm.operands[0]
         if pattern.variableName == "Variable" {
-            genericAggregateBodyBindImpl(proof, pattern.callee, subject)
+            genericAggregateBodyBindImpl(proof, pattern.callee, genericAggregateBodyCopyImpl(subject))
         }
         var f = 0
         while f < pattern.operands.length() {
@@ -573,7 +614,7 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
     while i < expression.operands.length() {
         var operandExpected = genericAggregateBodyUnknownImpl()
         if kind == "ReturnExpr" or kind == "Elvis" or kind == "NullCoalesce" or
-            (kind == "IfExpression" and i > 0) { operandExpected = expected }
+            (kind == "IfExpression" and i > 0) { operandExpected = genericAggregateBodyCopyImpl(expected) }
         operands.push(genericAggregateBodyExpressionImpl(proof, expression.operands[i],
             operandExpected, depth + 1))
         i = i + 1
@@ -600,11 +641,12 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
         result = genericAggregateBodyTypeImpl(proof, expression.literalType)
         genericAggregateBodyStorageImpl(proof, result, "dependent struct materialization")
     } else if kind == "ArrayLiteral" {
-        result = expected
+        result = genericAggregateBodyCopyImpl(expected)
         if not genericAggregateBodyKnownImpl(result) and arguments.length() > 0 {
             let before = TypeRef.new(); let after = TypeRef.new()
             before.base = "Array"; after.base = "Array"
-            before.arguments.push(arguments[0].before); after.arguments.push(arguments[0].after)
+            before.arguments.push(genericAggregateBodyCopyTypeRefImpl(arguments[0].before))
+            after.arguments.push(genericAggregateBodyCopyTypeRefImpl(arguments[0].after))
             result = GenericAggregateBodyType{before: before, after: after}
         }
         genericAggregateBodyStorageImpl(proof, result, "dependent array literal storage")
@@ -624,8 +666,8 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
             callable.after.arguments.length() > 0 {
             genericAggregateBodyCheckImpl(proof, callable, "callback invocation changes its native signature")
             result = GenericAggregateBodyType{
-                before: callable.before.arguments[callable.before.arguments.length() - 1],
-                after: callable.after.arguments[callable.after.arguments.length() - 1]}
+                before: genericAggregateBodyCopyTypeRefImpl(callable.before.arguments[callable.before.arguments.length() - 1]),
+                after: genericAggregateBodyCopyTypeRefImpl(callable.after.arguments[callable.after.arguments.length() - 1])}
         } else if genericAggregateBodyKnownImpl(callable) and genericAggregateBodyChangedImpl(callable) {
             genericAggregateBodyFailImpl(proof, "dependent callable lacks an erased invocation signature")
         } else if reference.before.base == "Err" or reference.before.base == "Ok" or
@@ -633,13 +675,13 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
             result = genericAggregateBodyConstructorImpl(proof, reference, expected, arguments)
         } else if genericAggregateTrustedDefaultImpl(reference.before, genericAggregateFunctionDefinitionAtImpl(proof.definitionIndex).moduleName) {
             result = genericAggregateBodyArgumentImpl(reference, 0)
-            if not genericAggregateBodyKnownImpl(result) { result = expected }
+            if not genericAggregateBodyKnownImpl(result) { result = genericAggregateBodyCopyImpl(expected) }
             genericAggregateBodyCheckImpl(proof, result, "dependent compiler default value ABI")
         } else if functionIndex >= 0 {
             result = genericAggregateBodyCallImpl(proof, reference, arguments, depth + 1)
         } else if reference.before.base == "__default" or reference.before.base == "transmute" {
             result = genericAggregateBodyArgumentImpl(reference, 0)
-            if not genericAggregateBodyKnownImpl(result) { result = expected }
+            if not genericAggregateBodyKnownImpl(result) { result = genericAggregateBodyCopyImpl(expected) }
             genericAggregateBodyCheckImpl(proof, result, "dependent default/meta value ABI")
         } else if reference.before.base == "stackAlloc" {
             let stored = genericAggregateBodyArgumentImpl(reference, 0)
@@ -679,7 +721,7 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
         }
     } else if kind == "MethodCall" or kind == "MemberAccess" or kind == "SafeNavigation" {
         var receiver = genericAggregateBodyUnknownImpl()
-        if operands.length() > 0 { receiver = operands[0] }
+        if operands.length() > 0 { receiver = genericAggregateBodyCopyImpl(operands[0]) }
         else {
             receiver = genericAggregateBodyLookupImpl(proof, expression.literalValue)
             if not genericAggregateBodyKnownImpl(receiver) {
@@ -754,7 +796,7 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
     } else if kind == "Assignment" {
         result = genericAggregateBodyLookupImpl(proof, expression.variableName)
         genericAggregateBodyCheckImpl(proof, result, "assignment target changes representation")
-        if not genericAggregateBodyKnownImpl(result) and operands.length() > 0 { result = operands[0] }
+        if not genericAggregateBodyKnownImpl(result) and operands.length() > 0 { result = genericAggregateBodyCopyImpl(operands[0]) }
     } else if kind == "Binary" {
         i = 0
         while i < operands.length() {
@@ -762,7 +804,7 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
                 "dependent operator requires concrete value semantics")
             i = i + 1
         }
-        if operands.length() > 0 { result = operands[0] }
+        if operands.length() > 0 { result = genericAggregateBodyCopyImpl(operands[0]) }
         if expression.operator == "==" or expression.operator == "!=" or expression.operator == "<" or
             expression.operator == ">" or expression.operator == "<=" or expression.operator == ">=" or
             expression.operator == "and" or expression.operator == "or" { result = genericAggregateBodyTypeImpl(proof, "Bool") }
@@ -777,10 +819,10 @@ fun genericAggregateBodyExpressionImpl(proof: GenericAggregateBodyProof,
                 i = i + 1
             }
         }
-        if operands.length() > 0 { result = operands[0] }
-    } else if kind == "IfExpression" and operands.length() > 1 { result = operands[1] }
+        if operands.length() > 0 { result = genericAggregateBodyCopyImpl(operands[0]) }
+    } else if kind == "IfExpression" and operands.length() > 1 { result = genericAggregateBodyCopyImpl(operands[1]) }
     else if kind == "Elvis" or kind == "NullCoalesce" {
-        if operands.length() > 0 { result = operands[0] }
+        if operands.length() > 0 { result = genericAggregateBodyCopyImpl(operands[0]) }
     }
     genericAggregateBodyCheckImpl(proof, result, "expression value changes representation: " + kind)
     operands.free(); arguments.free()
@@ -811,8 +853,9 @@ fun genericAggregateBodyBlockImpl(proof: GenericAggregateBodyProof,
             genericAggregateBodyBindImpl(proof, statement.variableName, local)
         }
         var returnSpelling = genericAggregateFunctionReturnTypeImpl(genericAggregateFunctionDefinitionAtImpl(proof.definitionIndex))
+        let returnExpected = genericAggregateBodyTypeImpl(proof, returnSpelling)
         genericAggregateBodyExpressionImpl(proof, statement.returnValue,
-            genericAggregateBodyTypeImpl(proof, returnSpelling), depth + 1)
+            returnExpected, depth + 1)
         let iterable = genericAggregateBodyExpressionImpl(proof, statement.expression,
             genericAggregateBodyUnknownImpl(), depth + 1)
         let condition = genericAggregateBodyExpressionImpl(proof, statement.condition,
@@ -821,15 +864,15 @@ fun genericAggregateBodyBlockImpl(proof: GenericAggregateBodyProof,
             genericAggregateBodyUnknownImpl(), depth + 1)
         let branchStart = proof.names.length()
         if statement.kind == "IfLet" {
-            genericAggregateBodyBindImpl(proof, statement.variableName,
-                genericAggregateBodyElementImpl(proof, condition, "if-let payload changes representation"))
+            let payload = genericAggregateBodyElementImpl(proof, condition, "if-let payload changes representation")
+            genericAggregateBodyBindImpl(proof, statement.variableName, payload)
         }
         genericAggregateBodyBlockImpl(proof, statement.thenBranch, depth + 1)
         genericAggregateBodyUnbindImpl(proof, branchStart)
         genericAggregateBodyBlockImpl(proof, statement.elseBranch, depth + 1)
         if statement.kind == "ForIn" or statement.kind == "ParallelFor" {
-            genericAggregateBodyBindImpl(proof, statement.variableName,
-                genericAggregateBodyElementImpl(proof, iterable, "loop element changes representation"))
+            let element = genericAggregateBodyElementImpl(proof, iterable, "loop element changes representation")
+            genericAggregateBodyBindImpl(proof, statement.variableName, element)
         }
         genericAggregateBodyBlockImpl(proof, statement.loopBody, depth + 1)
         genericAggregateBodyUnbindImpl(proof, branchStart)
@@ -892,7 +935,8 @@ fun validateGenericAggregateFunctionUsesImpl() r: Bool {
                 let parameter = bodyItem.function.params[p]
                 var spelling = parameter.paramType.typeName
                 if parameter.paramType.isNullable { spelling = typeRefNullableSpelling(spelling) }
-                genericAggregateBodyBindImpl(proof, parameter.name, genericAggregateBodyTypeImpl(proof, spelling))
+                let parameterType = genericAggregateBodyTypeImpl(proof, spelling)
+                genericAggregateBodyBindImpl(proof, parameter.name, parameterType)
                 p = p + 1
             }
             genericAggregateBodyBlockImpl(proof, bodyItem.function.body, 0)
