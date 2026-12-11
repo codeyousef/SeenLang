@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
+import codegen.ir_module_function_identity.{moduleHostedAggregateKeyImpl, moduleMethodReceiverAliasImpl, moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
 // Work item D (FEL-3118), design section 3.2.
@@ -48,7 +48,7 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNullableHeaderTypeFor, ownershipIsSourceNullableHeader}
-import codegen.ir_module_function_identity.{modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
@@ -540,34 +540,7 @@ fun dropSourceOptionPayload(typeName: String) r: String {
 }
 
 fun dropHostedAggregateKey(name: String) r: String {
-    let prefix = "__seen_module_"
-    if not name.startsWith(prefix) or not name.endsWith("_") { return "" }
-    let hexStart = prefix.length()
-    let hexEnd = name.length() - 1
-    if hexEnd <= hexStart or (hexEnd - hexStart) % 2 != 0 { return "" }
-    // Built from a fixed alphabet of identity characters: the bootstrap
-    // runtime has no byte-append entry, and identities need nothing else.
-    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._<>,? -[]*&()"
-    var identity = ""
-    var i = hexStart
-    while i < hexEnd {
-        let high = dropHexDigitValue(name.byteAt(i))
-        let low = dropHexDigitValue(name.byteAt(i + 1))
-        if high < 0 or low < 0 { return "" }
-        let code = high * 16 + low
-        var at = 0
-        var found = -1
-        while at < alphabet.length() and found < 0 {
-            if alphabet.byteAt(at) == code { found = at }
-            at = at + 1
-        }
-        if found < 0 { return "" }
-        identity = identity + alphabet.substring(found, found + 1)
-        i = i + 2
-    }
-    let marker = "hosted/aggregate/"
-    if not identity.startsWith(marker) { return "" }
-    return identity.substring(marker.length(), identity.length())
+    return moduleHostedAggregateKeyImpl(name)
 }
 
 // Base name of a generic spelling ("Box" for "Box<Leaf>"), or the name.
@@ -2804,7 +2777,7 @@ fun dropAppendHierarchyScopedGlue(output: StringBuilder, typeName: String,
             ", label %schema." + (schemaIndex + 1).toString() + "\ncleanup." + tag + ":\n")
         output.append("  call void @\"" + concrete + ".__residual." + tag +
             ".__region_drop\"(i64 %h)\n  ret void\n")
-        let parent = moduleClassInheritanceParentImpl(schemaType)
+        let parent = moduleClassInheritanceClosedParentImpl(schemaType)
         schemaType = ""
         if parent != "" {
             schemaType = dropHierarchyPhysicalName(parent)

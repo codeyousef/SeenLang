@@ -1,4 +1,3 @@
-import codegen.ir_drop_glue.{dropHostedAggregateKey}
 import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
@@ -561,6 +560,46 @@ fun moduleRecordedPhysicalRowImpl(canonical: String,
 // Hierarchy metadata iterates registered physical rows, which need not be a
 // lexical import spelling. Reverse only an exact, unique registered binding;
 // an ambiguous physical basename cannot recover a declaration by guessing.
+fun moduleHexDigitValueImpl(code: Int) r: Int {
+    if code >= 48 and code <= 57 { return code - 48 }
+    if code >= 97 and code <= 102 { return code - 87 }
+    if code >= 65 and code <= 70 { return code - 55 }
+    return -1
+}
+
+// The demand key behind a hosted aggregate namespace ("__seen_module_<hex>_"
+// encoding "hosted/aggregate/<key>"), or "".
+fun moduleHostedAggregateKeyImpl(name: String) r: String {
+    let prefix = "__seen_module_"
+    if not name.startsWith(prefix) or not name.endsWith("_") { return "" }
+    let hexStart = prefix.length()
+    let hexEnd = name.length() - 1
+    if hexEnd <= hexStart or (hexEnd - hexStart) % 2 != 0 { return "" }
+    // Built from a fixed alphabet of identity characters: the bootstrap
+    // runtime has no byte-append entry, and identities need nothing else.
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._<>,? -[]*&()"
+    var identity = ""
+    var i = hexStart
+    while i < hexEnd {
+        let high = moduleHexDigitValueImpl(name.byteAt(i))
+        let low = moduleHexDigitValueImpl(name.byteAt(i + 1))
+        if high < 0 or low < 0 { return "" }
+        let code = high * 16 + low
+        var at = 0
+        var found = -1
+        while at < alphabet.length() and found < 0 {
+            if alphabet.byteAt(at) == code { found = at }
+            at = at + 1
+        }
+        if found < 0 { return "" }
+        identity = identity + alphabet.substring(found, found + 1)
+        i = i + 2
+    }
+    let marker = "hosted/aggregate/"
+    if not identity.startsWith(marker) { return "" }
+    return identity.substring(marker.length(), identity.length())
+}
+
 fun moduleClassInheritanceSourceSpellingImpl(className: String) r: String {
     // A hosted generic instance row (`__seen_module_<hex>_`, possibly with
     // its module prefix) is the closed instance it encodes
@@ -570,7 +609,7 @@ fun moduleClassInheritanceSourceSpellingImpl(className: String) r: String {
     if qualified >= 0 and physical.substring(qualified + 2, physical.length()).startsWith("__seen_module_") {
         physical = physical.substring(qualified + 2, physical.length())
     }
-    let hostedKey = dropHostedAggregateKey(physical)
+    let hostedKey = moduleHostedAggregateKeyImpl(physical)
     if hostedKey != "" { return hostedKey }
     let reference = parseTypeRef(className, 0, 0, "")
     if not reference.valid or reference.kind != "named" { return "" }
@@ -611,6 +650,52 @@ fun moduleClassInheritanceDescriptorIdentityImpl(className: String) r: String {
 fun moduleClassInheritanceDeclarationCountImpl() r: Int {
     return g_moduleFunctionBindingRegistry.canonicalNames.length()
 }
+// The closed identity of a class's parent: its `extends` spelling with the
+// class's actual type arguments substituted (`m::Wrapper<String>` for
+// `class Named extends Wrapper<String>`, `m::Wrapper<Int>` for the row of
+// `Child<Int>` with `class Child<U> extends Wrapper<U>`). Hierarchy
+// descriptor tables are keyed by this identity, so a generic parent's
+// instance is found exactly. "" without a parent.
+fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
+    let owner = moduleClassInheritanceOwnerImpl(className)
+    if owner == "" { return "" }
+    let registry = g_moduleFunctionBindingRegistry
+    var spelling = ""
+    var parentModule = ""
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[i] == owner and registry.lifecycleFieldNames[i] == "@parent" {
+            spelling = registry.lifecycleFieldTypeNames[i]
+            parentModule = registry.lifecycleFieldModules[i]
+        }
+        i = i + 1
+    }
+    if spelling == "" { return "" }
+    let parent = parseTypeRef(spelling, 0, 0, "")
+    defer { parent.free() }
+    if not parent.valid or parent.kind != "named" { return "" }
+    let names = Array<String>()
+    defer { names.free() }
+    var g = 0
+    while g < registry.genericOwners.length() {
+        if registry.genericOwners[g] == owner { names.push(registry.genericNames[g]) }
+        g = g + 1
+    }
+    var closedSpelling = parent.canonical()
+    if names.length() > 0 {
+        let source = parseTypeRef(moduleClassInheritanceSourceSpellingImpl(className), 0, 0, "")
+        defer { source.free() }
+        if source.valid and source.kind == "named" and source.arguments.length() == names.length() {
+            let substituted = typeRefSubstitute(parent, names, source.arguments)
+            defer { substituted.free() }
+            closedSpelling = substituted.canonical()
+        }
+    }
+    let identity = semanticClosedTypeIdentity(registry, parentModule, closedSpelling)
+    if identity != "" { return identity }
+    return closedSpelling
+}
+
 fun moduleClassInheritanceParentImpl(className: String) r: String {
     return semanticClassInheritanceParent(g_moduleFunctionBindingRegistry,
         moduleClassInheritanceOwnerImpl(className))
