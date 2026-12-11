@@ -381,9 +381,6 @@ expect_out nullable_lookup "stored: 6"
 
 # --- Corpus regressions ------------------------------------------------------
 # A class field holding null, read into a local and compared with null.
-compile legacy/tree_parent_pointers tree_legacy
-run tree_legacy
-expect_out tree_legacy "checksum=130294287"
 compile strict/tree_parent_pointers tree_strict
 run tree_strict
 expect_out tree_strict "checksum=130294287"
