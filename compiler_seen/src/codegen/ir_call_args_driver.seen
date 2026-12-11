@@ -4,7 +4,7 @@ import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
-import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_link_gen.{linkMarkReceiverSpine}
@@ -25,7 +25,7 @@ import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeNa
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMovedVariableImpl}
@@ -250,6 +250,20 @@ fun callArgumentSameNumericDomainState(source: String, target: String) r: Bool {
         (target == "float" or target == "double")
 }
 
+// A bare name that is no local but a declared function: a function item,
+// passed as its code word whatever its result type is.
+fun callArgumentIsFunctionItemState(argExpr: ParserExpressionNode,
+    varNames: Array<String>) r: Bool {
+    if argExpr.kind != "VarExpr" and argExpr.kind != "Variable" { return false }
+    if argExpr.variableName == "" { return false }
+    if findActiveVariableIndexImpl(varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(varNames), argExpr.variableName) >= 0 {
+        return false
+    }
+    return getFunctionReturnTypeWithGlobalStateImpl(
+        resolveModuleFreeFunctionSymbolImpl(argExpr.variableName)) != ""
+}
+
 fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
 
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
@@ -365,13 +379,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             // A function item passed to a function-typed parameter
             // (`callbackPacket(p, replacePacket)`) is its code word; its
             // inferred expression type is the item's result type.
-            if (argExpr.kind == "VarExpr" or argExpr.kind == "Variable") and
-                dropFunctionValueTypeState(paramSeenType) and
-                not dropFunctionValueTypeState(argType) and
-                findActiveVariableIndexImpl(varNames,
-                    getBoundedActiveVarCountWithGlobalStateImpl(varNames),
-                    argExpr.variableName) < 0 {
-                argType = paramSeenType
+            if callArgumentIsFunctionItemState(argExpr, varNames) and
+                not dropFunctionValueTypeState(argType) {
+                if dropFunctionValueTypeState(paramSeenType) { argType = paramSeenType }
+                else { argType = "__seen_fn_value" }
             }
             let sourceIsOption = genericAggregateOwnedOptionPayloadImpl(
                 argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
@@ -573,6 +584,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         var argLlvmType = mapTypeState(argType)
+        if callArgumentIsFunctionItemState(argExpr, varNames) { argLlvmType = "ptr" }
         // Scalar expressions carry the LLVM type of their Seen type (UInt16 is
         // i16, Float32 is float). A concrete numeric parameter receives its
         // declared width: widen by the argument's signedness, or narrow.
@@ -609,7 +621,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if enableDynBoxing and not argType.startsWith("dyn ") and dropGlueActive() and
             argRegs.length() == argCountBefore + 1 and
             lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
-            not dropCalleeOwnsArgumentState(funcName, argIdx) {
+            not dropCalleeOwnsArgumentState(funcName, argIdx) and
+            not dropCalleeIsConstructorState(funcName) and
+            // A `dyn` result (`borrow dyn T`) may be the box itself.
+            not getFunctionReturnTypeWithGlobalStateImpl(funcName).contains("dyn ") {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.
