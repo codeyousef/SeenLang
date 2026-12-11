@@ -22,10 +22,12 @@ RUNS = int(os.environ["LC_RUNS"])
 TIMEOUT = int(os.environ["LC_TIMEOUT"])
 ONLY = os.environ.get("LC_ONLY", "")
 PROVISIONAL = os.environ.get("LC_PROVISIONAL") == "1"
+CHECK = os.environ.get("LC_CHECK") == "1"
+SUFFIX = "_check" if CHECK else ""
+PROBE = os.environ.get("LC_PROBE", "")
 VARIANTS = os.environ["LC_VARIANTS"].split()
 SEEN = os.environ["LC_SEEN"]
-GNU_TIME = "/usr/bin/time" if os.access("/usr/bin/time", os.X_OK) else None
-MEASURE = os.environ.get("LC_MEASURE", "")
+MEASURE = os.environ["LC_MEASURE"]
 
 LABEL = {
     "seen": "Seen",
@@ -62,42 +64,24 @@ def programs():
 
 
 def run_once(path, args):
-    """Run one process; return (wall_s, peak_rss_kb, stdout, status)."""
+    """Run one process through measure_child.c.
+
+    Returns (wall_s, peak_rss_kb, exit_rss_kb, exit_anon_kb, stdout, status)."""
     cmd = [path] + args
-    if not GNU_TIME:
-        # /usr/bin/time is not installed: read the same kernel counter
-        # (ru_maxrss of the reaped child) through wait4.
-        return run_wait4(cmd)
-    with tempfile.NamedTemporaryFile("r", suffix=".time") as tf:
-        start = time.perf_counter()
-        try:
-            proc = subprocess.run([GNU_TIME, "-v", "-o", tf.name] + cmd, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return None, None, "", "timeout"
-        wall = time.perf_counter() - start
-        text = tf.read()
-    m = re.search(r"Maximum resident set size \(kbytes\): (\d+)", text)
-    rss = int(m.group(1)) if m else None
-    code = proc.returncode
-    out = proc.stdout.decode("utf-8", "replace")
-    return wall, rss, out, ("ok" if code == 0 else f"exit {code}")
-
-
-def run_wait4(cmd):
-    """Same counter as /usr/bin/time -v, via the small C launcher."""
     with tempfile.NamedTemporaryFile("r", suffix=".measure") as tf:
         try:
             proc = subprocess.run([MEASURE, tf.name] + cmd, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
-            return None, None, "", "timeout"
+            return None, None, None, None, "", "timeout"
         fields = tf.read().split()
-    if proc.returncode != 0 or len(fields) != 3:
-        return None, None, "", "launcher failed"
+    if proc.returncode != 0 or len(fields) != 5:
+        return None, None, None, None, "", "launcher failed"
     code = int(fields[2])
-    return (int(fields[0]) / 1e9, int(fields[1]), proc.stdout.decode("utf-8", "replace"),
-            "ok" if code == 0 else f"exit {code}")
+    exit_rss = int(fields[3]) if int(fields[3]) >= 0 else None
+    exit_anon = int(fields[4]) if int(fields[4]) >= 0 else None
+    return (int(fields[0]) / 1e9, int(fields[1]), exit_rss, exit_anon,
+            proc.stdout.decode("utf-8", "replace"), "ok" if code == 0 else f"exit {code}")
 
 
 def parse_output(text):
@@ -136,8 +120,8 @@ def measure(progs):
                 status = "n/a"
             else:
                 status = "ok" if os.access(path, os.X_OK) else "not built"
-            data[(name, variant)] = {"path": path, "args": args, "wall": [], "rss": [], "checksums": [],
-                                     "metrics": {}, "status": status}
+            data[(name, variant)] = {"path": path, "args": args, "wall": [], "rss": [], "exit_rss": [],
+                                     "exit_anon": [], "checksums": [], "metrics": {}, "status": status}
     for _, name, _, _ in progs:
         sys.stdout.write(f"{name}:")
         sys.stdout.flush()
@@ -148,7 +132,7 @@ def measure(progs):
                 rec = data[(name, variant)]
                 if rec["status"] != "ok":
                     continue
-                wall, rss, out, state = run_once(rec["path"], rec["args"])
+                wall, rss, exit_rss, exit_anon, out, state = run_once(rec["path"], rec["args"])
                 if state != "ok":
                     rec["status"] = state
                     continue
@@ -158,6 +142,8 @@ def measure(progs):
                     continue
                 rec["wall"].append(wall)
                 rec["rss"].append(rss)
+                rec["exit_rss"].append(exit_rss)
+                rec["exit_anon"].append(exit_anon)
                 rec["checksums"].append(checksum)
                 for key, value in metrics.items():
                     rec["metrics"].setdefault(key, []).append(value)
@@ -213,9 +199,10 @@ def machine_info():
         ("Load average at start (1/5/15 min)", LOAD_START),
         ("Load average at end (1/5/15 min)", "%.2f %.2f %.2f" % os.getloadavg()),
         ("Date (UTC)", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")),
-        ("Peak RSS source", "/usr/bin/time -v" if GNU_TIME else
-         "wait4() ru_maxrss via benchmarks/harness/measure_child.c (the counter /usr/bin/time -v prints; "
-         "that tool is not installed on this machine)"),
+        ("Peak RSS source", "wait4() ru_maxrss of the reaped child via benchmarks/harness/measure_child.c "
+         "(the counter /usr/bin/time -v prints)"),
+        ("Leftover RSS source", "VmRSS / RssAnon from /proc/<pid>/status at the ptrace exit stop "
+         "(PTRACE_O_TRACEEXIT): after the program's last instruction, before its memory is unmapped"),
     ]
 
 
@@ -273,10 +260,10 @@ def write_reports(progs, data):
             else:
                 verdict[(name, variant)] = "MISMATCH"
 
-    tsv = os.path.join(RESULTS, "language_comparison.tsv")
+    tsv = os.path.join(RESULTS, f"language_comparison{SUFFIX}.tsv")
     with open(tsv, "w") as fh:
         fh.write("suite\tbenchmark\tvariant\truns\twall_min_s\twall_median_s\tpeak_rss_min_kb\t"
-                 "peak_rss_median_kb\tchecksum\tchecksum_status\n")
+                 "peak_rss_median_kb\texit_rss_median_kb\texit_anon_median_kb\tchecksum\tchecksum_status\n")
         for suite, name, _, _ in progs:
             for variant in VARIANTS:
                 rec = data[(name, variant)]
@@ -285,11 +272,13 @@ def write_reports(progs, data):
                     fmt_s(stat(rec, "wall", min)), fmt_s(stat(rec, "wall", statistics.median)),
                     str(stat(rec, "rss", min) or "-"),
                     str(int(stat(rec, "rss", statistics.median) or 0) or "-"),
+                    str(int(stat(rec, "exit_rss", statistics.median) or 0) or "-"),
+                    str(int(stat(rec, "exit_anon", statistics.median) or 0) or "-"),
                     rec["checksums"][0] if rec["checksums"] else "-",
                     verdict[(name, variant)],
                 ]) + "\n")
 
-    metrics_tsv = os.path.join(RESULTS, "language_comparison_metrics.tsv")
+    metrics_tsv = os.path.join(RESULTS, f"language_comparison{SUFFIX}_metrics.tsv")
     with open(metrics_tsv, "w") as fh:
         fh.write("benchmark\tvariant\tmetric\tmedian\tmin\tmax\n")
         for suite, name, _, _ in progs:
@@ -307,6 +296,12 @@ def write_reports(progs, data):
     add("Generated by `benchmarks/run_language_comparison.sh`. Do not edit by hand; "
         "interpretation lives in `language_comparison_notes.md`, which is appended below.")
     add("")
+    if CHECK:
+        add("> **CORRECTNESS RUN, NOT A TIMING RESULT.** Every binary ran once, on a machine that was "
+            "busy with other work. This run checks builds, checksums and memory behaviour; its wall "
+            "times must not be quoted. The timing report is `language_comparison.md`, produced by the "
+            "same command without `--check`.")
+        add("")
     if PROVISIONAL:
         add("> **PROVISIONAL TIMINGS.** Other compiler builds were running on this machine during "
             "this run (see the load averages below). Wall-clock numbers and ratios can be off by tens of "
@@ -336,7 +331,9 @@ def write_reports(progs, data):
     add("")
     add("| Column | Build command |")
     add("|---|---|")
-    add("| Seen | `seen compile <src> <out> --bounds-check` (safety checks on; this is the Seen result) |")
+    add(f"| Seen | `seen compile <src> <out> {os.environ['LC_SEEN_FLAGS']}`, with "
+        "`SEEN_INTERNAL_UNMIGRATED_TESTS` unset: a release build with every safety check on "
+        "(bounds, null, overflow-defined arithmetic, ownership). This is the Seen result. |")
     add(f"| Rust | `rustc {os.environ['LC_RUST_FLAGS']}`; memory suite: `cargo build --release` with "
         "`RUSTFLAGS=\"-C target-cpu=native\"`, profile opt-level 3, fat LTO, codegen-units 1, panic=abort |")
     add(f"| C++ | `g++ {os.environ['LC_CPP_FLAGS']}` |")
@@ -345,9 +342,14 @@ def write_reports(progs, data):
         add("| C++ -ffast-math | C++ flags plus `-ffast-math`. Supplementary relaxed-FP reference; "
             "the four primary columns use strict floating point. |")
     add("")
-    add(f"Each binary ran {RUNS} times; variants are interleaved inside each round. Wall time is the whole "
-        "process (start-up, set-up, workload, exit). Every program performs its workload exactly once.")
+    add(f"Each binary ran {RUNS} time{'s' if RUNS != 1 else ''}; variants are interleaved inside each round. "
+        "Wall time is the whole process (start-up, set-up, workload, exit). Every program performs its "
+        "workload exactly once.")
     add("")
+    if PROBE:
+        add(f"Safety checks verified for this run: `benchmarks/harness/bounds_probe.seen`, built with the same "
+            f"Seen flags, stopped on its out-of-bounds read: `{PROBE}`.")
+        add("")
 
     def timing_table(suite):
         cols = variants_for(suite)
@@ -369,7 +371,7 @@ def write_reports(progs, data):
             add(f"| {name} | " + " | ".join(cells) + " | " + " | ".join(ratios) + " |")
         add("")
 
-    def rss_table(suite):
+    def rss_table(suite, key="rss"):
         add("| Benchmark | " + " | ".join(f"{LABEL[v]} (MB)" for v in variants_for(suite)) + " | " +
             " | ".join(f"Seen / {LABEL[v]}" for v in RIVALS) + " |")
         add("|---|" + "---:|" * (len(variants_for(suite)) + len(RIVALS)))
@@ -378,10 +380,10 @@ def write_reports(progs, data):
                 continue
             cells = []
             for variant in variants_for(suite):
-                value = stat(data[(name, variant)], "rss", statistics.median)
+                value = stat(data[(name, variant)], key, statistics.median)
                 cells.append("-" if value is None else f"{value / 1024:.1f}")
-            seen = stat(data[(name, "seen")], "rss", statistics.median)
-            ratios = [fmt_ratio(seen, stat(data[(name, v)], "rss", statistics.median)) for v in RIVALS]
+            seen = stat(data[(name, "seen")], key, statistics.median)
+            ratios = [fmt_ratio(seen, stat(data[(name, v)], key, statistics.median)) for v in RIVALS]
             add(f"| {name} | " + " | ".join(cells) + " | " + " | ".join(ratios) + " |")
         add("")
 
@@ -407,8 +409,7 @@ def write_reports(progs, data):
     if any(s == "cpu" for s, _, _, _ in progs):
         add("## CPU benchmarks: wall time")
         add("")
-        add("Ratios use the minimum wall time; below 1.00x means Seen is faster. "
-            "\"Check cost\" is Seen with safety checks divided by Seen without them.")
+        add("Ratios use the minimum wall time; below 1.00x means Seen is faster.")
         add("")
         timing_table("cpu")
         summary("cpu", "wall", min, "min wall time")
@@ -416,6 +417,13 @@ def write_reports(progs, data):
         add("")
         rss_table("cpu")
         summary("cpu", "rss", statistics.median, "peak RSS")
+        add("## CPU benchmarks: leftover memory at exit (median)")
+        add("")
+        add("Anonymous resident memory (heap and stacks, not code) still held when the program finished, "
+            "read at the exit stop. Programs that release everything show the allocator's retained pages "
+            "and the runtime's fixed state.")
+        add("")
+        rss_table("cpu", "exit_anon")
     if any(s == "memory" for s, _, _, _ in progs):
         add("## Memory suite: wall time")
         add("")
@@ -426,6 +434,11 @@ def write_reports(progs, data):
         add("## Memory suite: peak RSS (median)")
         add("")
         rss_table("memory")
+        add("## Memory suite: leftover memory at exit (median)")
+        add("")
+        add("Anonymous resident memory still held at the exit stop, after each program freed its data.")
+        add("")
+        rss_table("memory", "exit_anon")
         add("## Memory suite: in-program RSS metrics (kB, median of runs)")
         add("")
         add("Read by each program from `/proc/self/statm` at the named point. "
@@ -452,6 +465,44 @@ def write_reports(progs, data):
                     cells.append("-" if not values else str(int(statistics.median(values))))
                 add(f"| {key} | " + " | ".join(cells) + " |")
             add("")
+    add("## Where Rust, C++ or Zig beat Seen")
+    add("")
+    add("Every program and measure where a rival is better than Seen by more than 5% "
+        "(wall time: minimum; peak and leftover memory: median; leftover differences under 1 MB are "
+        "ignored as noise). Generated from the numbers above.")
+    add("")
+    losses = []
+    for s_, name, _, _ in progs:
+        for key, label, fn, floor_kb in (("wall", "wall time", min, 0), ("rss", "peak RSS", statistics.median, 0),
+                                           ("exit_anon", "leftover memory", statistics.median, 1024)):
+            if verdict.get((name, "seen")) != "ok":
+                continue
+            a = stat(data[(name, "seen")], key, fn)
+            for rival in RIVALS:
+                if verdict.get((name, rival)) != "ok":
+                    continue
+                b = stat(data[(name, rival)], key, fn)
+                if a is None or b is None or a <= b * 1.05 or a - b < floor_kb:
+                    continue
+                if key == "wall":
+                    detail = f"{a:.3f} s vs {b:.3f} s"
+                else:
+                    detail = f"{a / 1024:.1f} MB vs {b / 1024:.1f} MB"
+                ratio = f"{a / b:.2f}x" if b > 0 else "-"
+                losses.append(f"| {name} | {label} | {LABEL[rival]} | {detail} | {ratio} |")
+    if losses:
+        add("| Benchmark | Measure | Better language | Seen vs it | Seen / it |")
+        add("|---|---|---|---|---:|")
+        lines.extend(losses)
+    else:
+        add("None in this run.")
+    add("")
+    failed = [(n, v, verdict[(n, v)]) for _, n, _, _ in progs for v in VARIANTS
+              if verdict[(n, v)] not in ("ok", "n/a")]
+    if failed:
+        add("Builds that did not produce a valid result (counted as failures, not omitted): " +
+            ", ".join(f"{n} [{LABEL[v]}]: {st}" for n, v, st in failed) + ".")
+        add("")
     add("## Checksums")
     add("")
     add("| Benchmark | Checksum | " + " | ".join(LABEL[v] for v in VARIANTS) + " |")
@@ -465,7 +516,7 @@ def write_reports(progs, data):
         with open(notes) as fh:
             add(fh.read().rstrip())
         add("")
-    report = os.path.join(RESULTS, "language_comparison.md")
+    report = os.path.join(RESULTS, f"language_comparison{SUFFIX}.md")
     with open(report, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"Wrote {report}\nWrote {tsv}\nWrote {metrics_tsv}")
@@ -476,7 +527,7 @@ LOAD_START = "%.2f %.2f %.2f" % os.getloadavg()
 
 
 def main():
-    if RUNS < 5:
+    if RUNS < 5 and not CHECK:
         raise ValueError("at least five samples are required")
     # Every measured child inherits the same V-cache CCD core. Fail if CPU 2
     # is unavailable instead of silently recording incomparable timings.

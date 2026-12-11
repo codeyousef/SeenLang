@@ -1,36 +1,35 @@
 # Seen vs Rust, C++ and Zig
 
-One runner builds and measures everything:
+One runner builds and measures everything. The final timing run is one
+command on a quiet machine:
 
 ```bash
-SEEN=/absolute/fresh/seen taskset -c 2 benchmarks/run_language_comparison.sh # 5 runs per binary
-benchmarks/run_language_comparison.sh --runs 9 --only '^(03|08)_'
+benchmarks/run_language_comparison.sh --seen /absolute/path/to/seen      # 5 runs per binary
+benchmarks/run_language_comparison.sh --seen /abs/seen --check           # correctness run, 1 run each
+benchmarks/run_language_comparison.sh --seen /abs/seen --runs 9 --only '^(03|08)_'
 ```
 
-It writes `benchmarks/results/language_comparison.md` (report),
+It writes `benchmarks/results/language_comparison.md` (the report page),
 `language_comparison.tsv` (one row per benchmark and build) and
 `language_comparison_metrics.tsv` (in-program RSS metrics of the memory suite).
-Interpretation that is not generated lives in
+A `--check` run writes the same files with a `_check` suffix and leaves the
+timing report alone. Interpretation that is not generated lives in
 `benchmarks/results/language_comparison_notes.md` and is appended to the report.
 
 ## Sources
 
-| Language | CPU benchmarks (17) | Memory suite (5) |
+| Language | CPU benchmarks (18) | Memory suite (5) |
 |---|---|---|
 | Seen | `benchmarks/production/NN_name.seen` (the reference) | `benchmarks/memory/<name>/<name>.seen` |
 | Rust | `benchmarks/rust_production/src/bin/NN_name.rs` | `benchmarks/memory/<name>/<name>.rs` (+ `Cargo.toml`, bumpalo) |
 | C++ | `benchmarks/comparison/cpp/NN_name.cpp` | `benchmarks/memory/<name>/<name>.cpp` |
 | Zig | `benchmarks/comparison/zig/NN_name.zig` (Zig 0.17) | `benchmarks/memory/<name>/<name>.zig` |
 
-`benchmarks/comparison/c/` and `run_comparison.sh` are the older four-language
-comparison. They still use the previous multi-iteration protocol and old
-parameters, are not built by the runner, and must not be mixed with its results.
-
 ## Builds
 
 | Column | Command |
 |---|---|
-| Seen | `seen compile <src> <out> --bounds-check` |
+| Seen | `seen compile <src> <out> --release --bounds-check`, `SEEN_INTERNAL_UNMIGRATED_TESTS` unset |
 | Rust | `rustc -C opt-level=3 -C lto=fat -C target-cpu=native` |
 | C++ | `g++ -O3 -flto -march=native -std=c++17` |
 | Zig | `zig build-exe -OReleaseSafe -lc` (targets the host CPU by default) |
@@ -43,14 +42,20 @@ Flags are defined in `params.sh`.
 - Every program performs its workload exactly once and prints one
   `Checksum: <value>` line. There are no warm-ups, internal timers or repeated
   iterations inside the programs.
-- The runner requires an explicit fresh Seen compiler and at least five samples.
-  It pins every measured child to CPU 2 and records affinity, source commit,
-  compiler hash and start/end load averages.
+- The runner requires an explicit Seen compiler (`--seen`) and at least five
+  samples (except `--check`). It pins every measured child to CPU 2 and records
+  affinity, source commit, compiler hash and start/end load averages.
+- Builds run at most four at a time, each in a `systemd-run --user --scope`
+  capped at 10G (`--memory-max`) with no swap. Runs happen outside the scopes.
+- Before measuring, the runner builds `benchmarks/harness/bounds_probe.seen`
+  with the Seen flags and stops unless it traps its out-of-bounds read: the
+  Seen numbers are only reported with safety checks on.
 - The runner starts each binary N times (default 5), interleaving the builds
-  within each round, and records process wall time and peak RSS
-  (`/usr/bin/time -v` when installed, otherwise the same `wait4` `ru_maxrss`
-  counter through `benchmarks/harness/measure_child.c`). It reports minimum and
-  median.
+  within each round, through `benchmarks/harness/measure_child.c`, and records
+  for every run: process wall time, peak RSS (`wait4` `ru_maxrss`, the counter
+  `/usr/bin/time -v` prints) and leftover memory (VmRSS and RssAnon read at the
+  ptrace exit stop, after the program's last instruction and before its memory
+  is unmapped). It reports minimum and median.
 - Checksums must agree across all builds: integers exactly, floating-point
   sums within 1e-9 relative. Only the supplementary `-ffast-math` column may
   reassociate sums; all four primary columns use strict floating point.
@@ -64,9 +69,13 @@ Flags are defined in `params.sh`.
   flags); `Float` is `double` / `f64`.
 - Ordinary safe, idiomatic code in every language: no unchecked indexing, no
   manual SIMD, no threads, no per-function fast-math attributes.
-- LRU cache: each language uses its standard hash map (Seen built-in
-  `HashMap<Int, Int>`, Rust `std::collections::HashMap` with the default
-  SipHash hasher, C++ `std::unordered_map`, Zig `std.AutoHashMap`).
+- LRU cache: `08_lru_cache` uses each language's standard hash map (Seen
+  built-in `HashMap<Int, Int>`, Rust `std::collections::HashMap` with the
+  default SipHash hasher, C++ `std::unordered_map`, Zig `std.AutoHashMap`):
+  it compares the libraries. `18_lru_same_map` runs the identical program with
+  the same hand-written open-addressing table (2^18 slots, multiplicative hash,
+  linear probing, backward-shift removal) in all four languages: it compares
+  the languages on the same code. Both print the same checksum.
 - Binary Trees builds real trees: one heap allocation per node from the
   language's default allocator, two owning child links per node.
 
@@ -91,6 +100,7 @@ Flags are defined in `params.sh`.
 | 15 | DFT spectrum | N = 8192 | log/sqrt of power, phase of real peaks |
 | 16 | Euler totient | 1..10,000 | sum of phi |
 | 17 | Fibonacci | 4 x 10^9 terms | wrapping sum |
+| 18 | LRU cache, same map | as 08, identical open-addressing table in every language | sum of values hit |
 
 The memory suite is described in `benchmarks/memory/README.md`.
 
@@ -99,6 +109,8 @@ The memory suite is described in `benchmarks/memory/README.md`.
 These are stated in the report as well.
 
 1. Seen, Rust, C++ and Zig use strict floating point in the primary comparison.
+   Seen and Zig (`ReleaseSafe`) check array bounds and Rust checks slice
+   indexing; C++ `operator[]` is unchecked.
    The supplementary `C++ -ffast-math` column has different numerical permissions
    and cannot support a like-for-like performance claim. Zig uses `ReleaseSafe`.
 2. JSON and HTTP echo use each language's idiomatic zero-copy access: Seen
