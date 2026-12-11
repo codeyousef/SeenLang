@@ -1,5 +1,5 @@
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
-import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, moduleFunctionBindingRegistryImpl}
+import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, moduleFunctionBindingRegistryImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -262,6 +262,14 @@ fun callArgumentIsFunctionItemState(argExpr: ParserExpressionNode,
     }
     return getFunctionReturnTypeWithGlobalStateImpl(
         resolveModuleFreeFunctionSymbolImpl(argExpr.variableName)) != ""
+}
+
+// The callee's written result type as declared in source ("" when unknown).
+fun callDeclaredResultSpellingState(funcName: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 { return "" }
+    let index = g_moduleFunctionBindingRegistry.lookupCallableIndex(g_moduleFunctionOwner, funcName)
+    if index < 0 { return "" }
+    return g_moduleFunctionBindingRegistry.callableReturnTypeName(index)
 }
 
 fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
@@ -625,7 +633,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             not dropCalleeIsConstructorState(funcName) and
             // Any other result may hold the box itself (`borrow dyn T`) or
             // an owner built around it.
-            dropScalarWrapperResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) {
+            (dropScalarWrapperResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
+                dropScalarWrapperResultState(callDeclaredResultSpellingState(funcName))) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.
