@@ -243,7 +243,17 @@ fun emitInheritedClassMethodThunksImpl(output: StringBuilder,
     if parentNameLen == 0 {
         return
     }
-    let parentIdx = findStructReg(classNode.parentName, structNames)
+    // An open generic template (`class Child<U> extends Wrapper<U>`) is
+    // never called as written; each instantiation gets its own thunks.
+    if classNode.hasDecorator("generic_parameter") and not classNode.name.startsWith("__seen_module_") {
+        return
+    }
+    var parentRow = classNode.parentName
+    let qualified = parentRow.lastIndexOf("::")
+    if qualified >= 0 and parentRow.substring(qualified + 2, parentRow.length()).startsWith("__seen_module_") {
+        parentRow = parentRow.substring(qualified + 2, parentRow.length())
+    }
+    let parentIdx = findStructReg(parentRow, structNames)
     if parentIdx < 0 {
         return
     }
@@ -269,7 +279,9 @@ fun emitInheritedClassMethodThunksImpl(output: StringBuilder,
                 reprCClassNames, structNames, typeAliasNames,
                 typeAliasTargets, typeAliasCount, enumTypeNames)
             let thunkName = classNode.name + "_" + parentMethodName
-            let parentFuncName = classNode.parentName + "_" + parentMethodName
+            // The parent's physical row (a hosted instance for a closed
+            // generic parent) names its method symbols.
+            let parentFuncName = structNames[parentIdx] + "_" + parentMethodName
             output.append("define " + llvmRet + " @" +
                 quoteIdentIfNeededImpl(thunkName) + "(ptr %this) {\n")
             output.append("entry:\n")
