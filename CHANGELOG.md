@@ -910,6 +910,16 @@ memory-safety work is complete.
 - `extends Base<T>` keeps its type arguments. The parser stopped after the
   parent's name, so the class body that followed was silently dropped, and
   inherited methods could not see the subclass's type argument.
+- A class extending a generic parent (`class Named extends Wrapper<String>`)
+  gets that parent's fields, defaults and descriptor at the closed type, and
+  an inherited method returns the closed type (`n.unwrap()` is a `String`).
+- A `ref` parameter of a Copy type or class handle is passed through its slot
+  on every Seen call path: direct and generic calls, function values, closures
+  and methods. Writes through the parameter had been lost on some paths.
+- A generic data struct whose default reads an earlier field
+  (`data struct D<T>(first: T, second: T = first)` at `String`) gives the
+  default its own count of that field; the constructor aborted with
+  E_VALUE_REFERENCE_TRACKING.
 - A `(` at the start of a line begins a new statement, as in Kotlin:
   `let c = 5` followed by `(c + 1).toString()` had parsed as `5(c + 1)`.
 - A method call on a struct literal, `if`/`when` expression, array literal,

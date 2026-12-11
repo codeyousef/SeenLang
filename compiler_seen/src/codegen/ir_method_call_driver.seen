@@ -1,5 +1,5 @@
-import codegen.ir_module_function_identity.{moduleInheritedGenericResultImpl, moduleClassInheritanceClosedParentImpl}
-import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
+import codegen.ir_module_function_identity.{moduleInheritedGenericResultImpl}
+import codegen.ir_codegen_feature_state.{lookupClassParentWithFeatureStateImpl}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -633,18 +633,21 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     if not shouldUseScalarFallback {
         registeredMethodReturnType = getMethodReturnTypeState(
             instanceTypeName, methodName)
-        // A result spelled by a generic ancestor's parameter is resolved by
-        // the semantic type of the call (`String` for `Named.unwrap()`).
-        if moduleInheritedGenericResultImpl(instanceTypeName, registeredMethodReturnType) {
-            // Substitute through the closed parent (`m::Wrapper<String>`).
-            let closedParent = moduleClassInheritanceClosedParentImpl(instanceTypeName)
-            let opening = closedParent.indexOf("<")
-            if opening > 0 {
-                registeredMethodReturnType = specializeGenericTypeImpl(closedParent,
-                    closedParent.substring(0, opening), registeredMethodReturnType)
-            } else {
-                registeredMethodReturnType = ""
+        // A method inherited from a closed generic parent
+        // (`Named extends Wrapper<String>`) returns what that parent's
+        // physical row declares (`String`), as the inherited thunk does; the
+        // child row knows only the open spelling `T`, or nothing.
+        var parentRow = lookupClassParentWithFeatureStateImpl(instanceTypeName)
+        var parentDepth = 0
+        while parentRow != "" and parentDepth < 16 and
+            (registeredMethodReturnType == "" or
+            moduleInheritedGenericResultImpl(instanceTypeName, registeredMethodReturnType)) {
+            if parentRow.startsWith("__seen_module_") {
+                let parentResult = getMethodReturnTypeState(parentRow, methodName)
+                if parentResult != "" { registeredMethodReturnType = parentResult }
             }
+            parentRow = lookupClassParentWithFeatureStateImpl(parentRow)
+            parentDepth = parentDepth + 1
         }
     }
     if not shouldUseScalarFallback and
