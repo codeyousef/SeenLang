@@ -39,7 +39,15 @@ var g_moduleFunctionOwner: String = ""
 var g_moduleFunctionBindingsActive = 0
 // FEL-3121: source label printed by the null-dereference and division traps.
 var g_moduleSafetyLabel: String = ""
+// The compilation's declaration registry. This module owns it: generic
+// aggregate specialization fills it through this global (it imports this
+// module) and lowering reads it here, so no second global holds the same
+// registry. resetModuleFunctionBindingRegistryImpl starts a new one.
 var g_moduleFunctionBindingRegistry: SemanticDeclarationRegistry = SemanticDeclarationRegistry.new()
+
+fun resetModuleFunctionBindingRegistryImpl() r: Void {
+    g_moduleFunctionBindingRegistry = SemanticDeclarationRegistry.new()
+}
 
 // The binding registry, read through one accessor so that a call given a
 // path into it does not hold a borrow of the global.
@@ -279,12 +287,6 @@ fun moduleFreeFunctionShadowsStdlibImpl(name: String) r: Bool {
     return false
 }
 
-// Declaration discovery updates this existing graph reference before any
-// ABI query; lexical free-function lookup remains disabled until its normal
-// install step. No extra registry/AST owner is retained.
-fun installModuleCopyParameterRegistryImpl(registry: SemanticDeclarationRegistry) r: Void {
-    g_moduleFunctionBindingRegistry = registry
-}
 
 fun moduleWrittenParameterConventionImpl(callee: String, slot: Int) r: String {
     var canonical = callee
@@ -361,10 +363,12 @@ fun moduleRefParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool 
     return index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Class"
 }
 
+// Enable lexical free-function lookup in g_moduleFunctionBindingRegistry.
+// `registry` is that same registry (callers pass genericAggregateRegistryImpl(),
+// which returns it); it is only borrowed, never kept.
 fun installModuleFreeFunctionBindingsImpl(registry: SemanticDeclarationRegistry)
     r: Void {
 
-    g_moduleFunctionBindingRegistry = registry
     // Qualified imports need declaration resolution even when their target
     // keeps its root, stdlib, extern, export, or prebuilt ABI spelling.
     g_moduleFunctionBindingsActive = 1
@@ -509,8 +513,8 @@ fun moduleTraitMetadataRowImpl(spelling: String, structNames: Array<String>) r: 
         declaration = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, spelling)
     }
     if declaration < 0 or g_moduleFunctionBindingRegistry.kinds[declaration] != "Trait" { return -1 }
-    return moduleRecordedPhysicalRowImpl(
-        g_moduleFunctionBindingRegistry.canonicalNames[declaration], structNames)
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
+    return moduleRecordedPhysicalRowImpl(canonical, structNames)
 }
 
 // True when `canonical` is a declaration of the module being lowered and no
@@ -659,14 +663,13 @@ fun moduleClassInheritanceDeclarationCountImpl() r: Int {
 fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
     let owner = moduleClassInheritanceOwnerImpl(className)
     if owner == "" { return "" }
-    let registry = g_moduleFunctionBindingRegistry
     var spelling = ""
     var parentModule = ""
     var i = 0
-    while i < registry.lifecycleFieldOwners.length() {
-        if registry.lifecycleFieldOwners[i] == owner and registry.lifecycleFieldNames[i] == "@parent" {
-            spelling = registry.lifecycleFieldTypeNames[i]
-            parentModule = registry.lifecycleFieldModules[i]
+    while i < g_moduleFunctionBindingRegistry.lifecycleFieldOwners.length() {
+        if g_moduleFunctionBindingRegistry.lifecycleFieldOwners[i] == owner and g_moduleFunctionBindingRegistry.lifecycleFieldNames[i] == "@parent" {
+            spelling = g_moduleFunctionBindingRegistry.lifecycleFieldTypeNames[i]
+            parentModule = g_moduleFunctionBindingRegistry.lifecycleFieldModules[i]
         }
         i = i + 1
     }
@@ -677,8 +680,8 @@ fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
     let names = Array<String>()
     defer { names.free() }
     var g = 0
-    while g < registry.genericOwners.length() {
-        if registry.genericOwners[g] == owner { names.push(registry.genericNames[g]) }
+    while g < g_moduleFunctionBindingRegistry.genericOwners.length() {
+        if g_moduleFunctionBindingRegistry.genericOwners[g] == owner { names.push(g_moduleFunctionBindingRegistry.genericNames[g]) }
         g = g + 1
     }
     var closedSpelling = parent.canonical()
@@ -691,7 +694,7 @@ fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
             closedSpelling = substituted.canonical()
         }
     }
-    let identity = semanticClosedTypeIdentity(registry, parentModule, closedSpelling)
+    let identity = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(), parentModule, closedSpelling)
     if identity != "" { return identity }
     return closedSpelling
 }
@@ -701,12 +704,11 @@ fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
 // such a registered result names nothing for the receiver itself.
 fun moduleInheritedGenericResultImpl(className: String, typeName: String) r: Bool {
     if g_moduleFunctionBindingsActive == 0 or typeName == "" or typeName.contains("<") { return false }
-    let registry = g_moduleFunctionBindingRegistry
-    var owner = semanticClassInheritanceParent(registry, moduleClassInheritanceOwnerImpl(className))
+    var owner = semanticClassInheritanceParent(moduleFunctionBindingRegistryImpl(), moduleClassInheritanceOwnerImpl(className))
     var depth = 0
-    while owner != "" and depth <= registry.canonicalNames.length() {
-        if registry.isGenericParameter(owner, typeName) { return true }
-        owner = semanticClassInheritanceParent(registry, owner)
+    while owner != "" and depth <= g_moduleFunctionBindingRegistry.canonicalNames.length() {
+        if g_moduleFunctionBindingRegistry.isGenericParameter(owner, typeName) { return true }
+        owner = semanticClassInheritanceParent(moduleFunctionBindingRegistryImpl(), owner)
         depth = depth + 1
     }
     return false
@@ -1607,9 +1609,10 @@ fun moduleFunctionValueSignatureImpl(name: String) r: String {
 fun moduleFunctionValueParameterTrustedImpl(name: String, index: Int) r: Bool {
     let declaration = moduleFunctionValueDeclarationImpl(name)
     if declaration < 0 { return false }
+    let declarationModule = g_moduleFunctionBindingRegistry.modules[declaration]
+    if not moduleOnUnmigratedList(declarationModule) { return false }
     let registry = g_moduleFunctionBindingRegistry
     let canonical = registry.canonicalNames[declaration]
-    if not moduleOnUnmigratedList(registry.modules[declaration]) { return false }
     let parameters = registry.callableParameterTypeList(declaration)
     if parameters == "" or parameters.length() > 4096 { return false }
     let entries = parameters.split(";")

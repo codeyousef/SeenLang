@@ -3,7 +3,7 @@ import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl}
 import typechecker.ownership_rules.{nullableGuardCallables, nullableGuardDeclare}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, g_moduleFunctionBindingRegistry}
-import typechecker.type_ref.{parseTypeRef}
+import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isDataTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeForParameterState, mapStorageTypeForParameterState}
 import codegen.ir_function_param_meta.{prepareFunctionParameterStorageImpl}
@@ -21,7 +21,7 @@ import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCover
 
 import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock, closureHasBlock, getClosureBlock, parserClosureCaptureNames}
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -302,38 +302,8 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     }
 
     let clSavedState = beginLoweringNestedScratch(ctx, returnType)
-    let entryOutput = getSharedCodegenState().output
-
-    entryOutput.append("define " + returnLlvmType + " @" + quoteIdentIfNeededImpl(closureName) +
-        "(" + paramList + ") {\n")
-    entryOutput.append("entry:\n")
-
-    // Parameters bind in the nested function's own tables (the nested
-    // scratch replaced them); the enclosing tables are left alone.
-    let nestedState = getSharedCodegenState()
-    paramIdx = 0
-    while paramIdx < expr.arguments.length() {
-        let cpName = expr.arguments[paramIdx].literalValue
-        let parameter = signature.arguments[paramIdx]
-        let parameterType = normalizeSeenTypeNameImpl(parameter.canonicalIdentity())
-        var cpLocal: String = "%__cp" + paramIdx.toString()
-        if not moduleRefParameterUsesInoutSlotImpl(parameter.ownership, parameterType) {
-            cpLocal = prepareFunctionParameterStorageImpl(entryOutput,
-                getFeatureRegBoxImpl(), isDataTypeImpl(parameterType) == 1,
-                mapStorageTypeForParameterState(parameterType), "__cp" + paramIdx.toString())
-        }
-        let cpBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
-        let cpCount = storeActiveVariableBindingImpl(nestedState.varNames,
-            nestedState.varRegs, nestedState.varTypes,
-            cpBoundedCount, cpName, cpLocal, parameterType)
-        setActiveVarCountWithGlobalStateImpl(cpCount)
-        nestedState.activeVarCount = cpCount
-        paramIdx = paramIdx + 1
-    }
-
-    // Captured locals bind to their enclosing storage (by reference) or to
-    // their slot in the owned record; a parameter of the same name shadows
-    // a capture.
+    // Captured locals live in an environment record: two header words, then
+    // one field per capture.
     var envRecordType: String = "{ ptr, ptr"
     var envField = 0
     while envField < captureNames.length() {
@@ -341,93 +311,9 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         envField = envField + 1
     }
     envRecordType = envRecordType + " }"
-    envField = 0
-    while envField < captureNames.length() {
-        var shadowed = false
-        var parameterIndex = 0
-        while parameterIndex < expr.arguments.length() {
-            if expr.arguments[parameterIndex].literalValue == captureNames[envField] { shadowed = true }
-            parameterIndex = parameterIndex + 1
-        }
-        if not shadowed {
-            let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
-            let envFieldIndex = envField + 2
-            entryOutput.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
-                ", ptr %__seen_env, i32 0, i32 " + envFieldIndex.toString() + "\n")
-            var slot = fieldAddress
-            if not ownedEnvironment {
-                slot = getNextRegFn(getFeatureRegBoxImpl())
-                entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
-            }
-            let captureBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames)
-            let captureCount = storeActiveVariableBindingImpl(nestedState.varNames,
-                nestedState.varRegs, nestedState.varTypes,
-                captureBoundedCount, captureNames[envField], slot, captureTypes[envField])
-            setActiveVarCountWithGlobalStateImpl(captureCount)
-            nestedState.activeVarCount = captureCount
-        }
-        envField = envField + 1
-    }
-
-    dropBindCurrentModuleState()
-    if closureHasBlock(expr) {
-        collectLoweringVariableDeclarations(ctx, getClosureBlock(expr))
-    }
-    // The value has its own AST owner outside the registered block, whose
-    // trailing statement now retains only its source position.
-    let callables = nullableGuardCallables(nestedState.varNames, nestedState.varTypes,
-        getBoundedActiveVarCountWithGlobalStateImpl(nestedState.varNames))
-    if closureHasBlock(expr) {
-        // Register only the closure block's own declarations in its tail scope.
-        let body = getClosureBlock(expr)
-        var i = 0
-        while i < body.statements.length() {
-            let declaration = body.statements[i]
-            if declaration.kind == "Let" or declaration.kind == "Var" {
-                nullableGuardDeclare(callables, declaration.variableName, narrowScanTypeOfState(
-                    declaration.variableName, nestedState.varNames, nestedState.varTypes))
-            }
-            i = i + 1
-        }
-    }
-    reserveShortCircuitNarrowingState(expr.operands[0], nestedState.varNames, nestedState.varTypes, callables)
-    reserveInlineOwnedExprTempsState(expr.operands[0], nestedState.varNames,
-        nestedState.varTypes, nestedState.stringConstants)
-    emitClosureOwnershipEntryState(entryOutput)
-    let nestedOutput = dropBeginFunctionBodyState(ctx)
-    dropRegisterClosureParamsState(nestedOutput, signature, expr,
-        nestedState.varNames, nestedState.varRegs, nestedState.varTypes)
-    beginSourceCoverageClosure(nestedOutput, closureName)
-    if closureHasBlock(expr) {
-        // Block body: its statements, then the value (the last statement's
-        // expression was moved to operands[0] for "block_value").
-        let clBlock = getClosureBlock(expr)
-        var clStatementCount = clBlock.statements.length()
-        if expr.operator == "block_value" {
-            clStatementCount = clStatementCount - 1
-        }
-        var clStatementIdx = 0
-        while clStatementIdx < clStatementCount {
-            if not isLoweringBlockTerminated(ctx) {
-                lowerStatement(ctx, clBlock.statements[clStatementIdx])
-            }
-            clStatementIdx = clStatementIdx + 1
-        }
-    }
-    if not isLoweringBlockTerminated(ctx) {
-        // Use the ordinary declared-result return edge, including owned Copy
-        // acquisition, temporaries, local owners and deferred cleanup.
-        generateReturnExpressionState(ctx, nestedOutput, expr.operands[0],
-            nestedState.varNames, nestedState.varRegs, nestedState.stringConstants,
-            getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
-            getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
-            getFeatureErrdeferTempAllocaImpl())
-    }
-    endSourceCoverageFunction()
-    nestedOutput.append("}\n\n")
-
-    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
-    let definition = entryOutput.toString()
+    let definition = emitClosureFunctionDefinitionState(ctx, expr, signature,
+        closureName, returnLlvmType, paramList, envRecordType, captureNames,
+        captureTypes, ownedEnvironment, getSharedCodegenState().output)
 
     unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     var restoreBindingIdx = 0
@@ -562,28 +448,8 @@ fun generateUiCallbackState(ctx: CodegenLoweringContext,
         "__seen_ui_callback_" + closureId.toString())
 
     let clSavedState = beginLoweringNestedScratch(ctx, "Int")
-    let entryOutput = getSharedCodegenState().output
-
-    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
-        "() {\n")
-    entryOutput.append("entry:\n")
-    let callbackBlock = getUiCallbackBlock(expr)
-    collectLoweringVariableDeclarations(ctx, callbackBlock)
-    emitClosureOwnershipEntryState(entryOutput)
-    let nestedOutput = dropBeginFunctionBodyState(ctx)
-    beginSourceCoverageClosure(nestedOutput, closureName)
-    if callbackBlock.statements.length() > 0 {
-        lowerBlock(ctx, callbackBlock)
-    }
-    endSourceCoverageFunction()
-    if not isLoweringBlockTerminated(ctx) {
-        dropReturnEdgeState(nestedOutput, "")
-        nestedOutput.append("  ret i64 0\n")
-    }
-    nestedOutput.append("}\n\n")
-
-    dropFinishFunctionBodyState(ctx, entryOutput, nestedOutput)
-    let definition = entryOutput.toString()
+    let definition = emitUiCallbackDefinitionState(ctx, expr, closureName,
+        getSharedCodegenState().output)
 
     unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
@@ -592,4 +458,182 @@ fun generateUiCallbackState(ctx: CodegenLoweringContext,
     output.append("  " + clResultReg + " = ptrtoint ptr @" +
         quoteIdentIfNeededImpl(closureName) + " to i64\n")
     return clResultReg
+}
+
+// The closure's function: its header and parameter storage go to
+// entryOutput (the nested scratch's output), its body to the shared state's
+// output between dropBeginFunctionBodyState and dropFinishFunctionBodyState.
+// Returns the definition.
+fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, signature: TypeRef, closureName: String,
+    returnLlvmType: String, paramList: String, envRecordType: String,
+    captureNames: Array<String>, captureTypes: Array<String>,
+    ownedEnvironment: Bool, entryOutput: StringBuilder) r: String {
+
+    entryOutput.append("define " + returnLlvmType + " @" + quoteIdentIfNeededImpl(closureName) +
+        "(" + paramList + ") {\n")
+    entryOutput.append("entry:\n")
+
+    // Parameters bind in the nested function's own tables (the nested
+    // scratch replaced them); the enclosing tables are left alone.
+    var paramIdx = 0
+    while paramIdx < expr.arguments.length() {
+        let cpName = expr.arguments[paramIdx].literalValue
+        let parameter = signature.arguments[paramIdx]
+        let parameterType = normalizeSeenTypeNameImpl(parameter.canonicalIdentity())
+        var cpLocal: String = "%__cp" + paramIdx.toString()
+        if not moduleRefParameterUsesInoutSlotImpl(parameter.ownership, parameterType) {
+            cpLocal = prepareFunctionParameterStorageImpl(entryOutput,
+                getFeatureRegBoxImpl(), isDataTypeImpl(parameterType) == 1,
+                mapStorageTypeForParameterState(parameterType), "__cp" + paramIdx.toString())
+        }
+        bindClosureVariableFromState(cpName, cpLocal, parameterType,
+            getSharedCodegenState())
+        paramIdx = paramIdx + 1
+    }
+
+    // Captured locals bind to their enclosing storage (by reference) or to
+    // their slot in the owned record; a parameter of the same name shadows
+    // a capture.
+    var envField = 0
+    while envField < captureNames.length() {
+        var shadowed = false
+        var parameterIndex = 0
+        while parameterIndex < expr.arguments.length() {
+            if expr.arguments[parameterIndex].literalValue == captureNames[envField] { shadowed = true }
+            parameterIndex = parameterIndex + 1
+        }
+        if not shadowed {
+            let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
+            let envFieldIndex = envField + 2
+            entryOutput.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+                ", ptr %__seen_env, i32 0, i32 " + envFieldIndex.toString() + "\n")
+            var slot = fieldAddress
+            if not ownedEnvironment {
+                slot = getNextRegFn(getFeatureRegBoxImpl())
+                entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
+            }
+            bindClosureVariableFromState(captureNames[envField], slot,
+                captureTypes[envField], getSharedCodegenState())
+        }
+        envField = envField + 1
+    }
+
+    dropBindCurrentModuleState()
+    if closureHasBlock(expr) {
+        collectLoweringVariableDeclarations(ctx, getClosureBlock(expr))
+    }
+    reserveClosureBodyScratchFromState(expr, getSharedCodegenState())
+    emitClosureOwnershipEntryState(entryOutput)
+    dropBeginFunctionBodyState(ctx)
+    registerClosureParamsFromState(signature, expr, getSharedCodegenState())
+    beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
+    if closureHasBlock(expr) {
+        // Block body: its statements, then the value (the last statement's
+        // expression was moved to operands[0] for "block_value").
+        let clBlock = getClosureBlock(expr)
+        var clStatementCount = clBlock.statements.length()
+        if expr.operator == "block_value" {
+            clStatementCount = clStatementCount - 1
+        }
+        var clStatementIdx = 0
+        while clStatementIdx < clStatementCount {
+            if not isLoweringBlockTerminated(ctx) {
+                lowerStatement(ctx, clBlock.statements[clStatementIdx])
+            }
+            clStatementIdx = clStatementIdx + 1
+        }
+    }
+    if not isLoweringBlockTerminated(ctx) {
+        // Use the ordinary declared-result return edge, including owned Copy
+        // acquisition, temporaries, local owners and deferred cleanup.
+        emitClosureReturnFromState(ctx, expr, getSharedCodegenState())
+    }
+    endSourceCoverageFunction()
+    getSharedCodegenState().output.append("}\n\n")
+
+    dropFinishFunctionBodyState(ctx, entryOutput)
+    return entryOutput.toString()
+}
+
+// The shared state's output and binding tables are disjoint fields of one
+// state object; the helpers below receive them from one place.
+fun bindClosureVariableFromState(name: String, reg: String, seenType: String,
+    state: CodegenState) r: Void {
+
+    let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(state.varNames)
+    let count = storeActiveVariableBindingImpl(state.varNames,
+        state.varRegs, state.varTypes, boundedCount, name, reg, seenType)
+    setActiveVarCountWithGlobalStateImpl(count)
+    state.activeVarCount = count
+}
+
+fun reserveClosureBodyScratchFromState(expr: ParserExpressionNode,
+    state: CodegenState) r: Void {
+
+    // The value has its own AST owner outside the registered block, whose
+    // trailing statement now retains only its source position.
+    let callables = nullableGuardCallables(state.varNames, state.varTypes,
+        getBoundedActiveVarCountWithGlobalStateImpl(state.varNames))
+    if closureHasBlock(expr) {
+        // Register only the closure block's own declarations in its tail scope.
+        let body = getClosureBlock(expr)
+        var i = 0
+        while i < body.statements.length() {
+            let declaration = body.statements[i]
+            if declaration.kind == "Let" or declaration.kind == "Var" {
+                nullableGuardDeclare(callables, declaration.variableName, narrowScanTypeOfState(
+                    declaration.variableName, state.varNames, state.varTypes))
+            }
+            i = i + 1
+        }
+    }
+    reserveShortCircuitNarrowingState(expr.operands[0], state.varNames, state.varTypes, callables)
+    reserveInlineOwnedExprTempsState(expr.operands[0], state.varNames,
+        state.varTypes, state.stringConstants)
+}
+
+fun registerClosureParamsFromState(signature: TypeRef,
+    expr: ParserExpressionNode, state: CodegenState) r: Void {
+
+    dropRegisterClosureParamsState(state.output, signature, expr,
+        state.varNames, state.varRegs, state.varTypes)
+}
+
+fun emitClosureReturnFromState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, state: CodegenState) r: Void {
+
+    generateReturnExpressionState(ctx, state.output, expr.operands[0],
+        state.varNames, state.varRegs, state.stringConstants,
+        getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
+        getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
+        getFeatureErrdeferTempAllocaImpl())
+}
+
+// The UI callback's function, emitted like a closure's (see
+// emitClosureFunctionDefinitionState). Returns the definition.
+fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, closureName: String,
+    entryOutput: StringBuilder) r: String {
+
+    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
+        "() {\n")
+    entryOutput.append("entry:\n")
+    let callbackBlock = getUiCallbackBlock(expr)
+    collectLoweringVariableDeclarations(ctx, callbackBlock)
+    emitClosureOwnershipEntryState(entryOutput)
+    dropBeginFunctionBodyState(ctx)
+    beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
+    if callbackBlock.statements.length() > 0 {
+        lowerBlock(ctx, callbackBlock)
+    }
+    endSourceCoverageFunction()
+    if not isLoweringBlockTerminated(ctx) {
+        dropReturnEdgeState(getSharedCodegenState().output, "")
+        getSharedCodegenState().output.append("  ret i64 0\n")
+    }
+    getSharedCodegenState().output.append("}\n\n")
+
+    dropFinishFunctionBodyState(ctx, entryOutput)
+    return entryOutput.toString()
 }

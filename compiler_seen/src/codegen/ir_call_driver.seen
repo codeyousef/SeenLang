@@ -34,6 +34,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleNameShadowsPreludeConstructorImpl}
 import codegen.ir_generic_aggregate.{rejectGenericAggregateImpl, genericAggregateMetaBuiltinAllowedImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateInferredCallImpl}
+import typechecker.ownership_rules.{disjointCopyExpression}
 
 class CallDriverResult {
     var resultReg: String
@@ -169,7 +170,8 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
                 cloneCall.literalValue = argument.literalValue
             }
         } else {
-            cloneCall.operands.push(argument)
+            // The clone call receives its own copy of the receiver tree.
+            cloneCall.operands.push(disjointCopyExpression(argument))
         }
         if routed {
             emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
