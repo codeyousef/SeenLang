@@ -22,7 +22,7 @@ fun main() r: Int { unsafe {
     context.cancellation = true
     let cancelled = GpuVulkanInstance.open(context)
     if cancelled.isOkay() { abort("cancelled Vulkan instance creation succeeded") }
-    let cancellation = cancelled.unwrapErr(); cancelled.releaseContainer()
+    let cancellation = cancelled.intoErr()
     if cancellation.code != "gpu.cancelled" { abort("Vulkan cancellation diagnostic changed") }
     cancellation.release(); context.cancellation = false
     let baseline = seen_memory_used_bytes(); var opened = 0; var unavailable = 0
@@ -30,11 +30,11 @@ fun main() r: Int { unsafe {
     while index < 64 {
         let created = GpuVulkanInstance.open(context)
         if created.isOkay() {
-            let instance = created.unwrap(); created.releaseContainer()
+            let instance = created.intoOk()
             if not instance.close() or instance.close() { abort("Vulkan instance close was not idempotent") }
             instance.release(); opened = opened + 1
         } else {
-            let error = created.unwrapErr(); created.releaseContainer()
+            let error = created.intoErr()
             if error.code != "gpu.unavailable" and error.code != "gpu.unsupported_capability" {
                 abort("Vulkan loader returned an unexpected diagnostic")
             }

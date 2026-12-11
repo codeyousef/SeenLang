@@ -64,7 +64,7 @@ class PolicyProbe {
         if this.mode == 0 {
             let captured = task.capture()
             if captured.isErr() { captured.unwrapErr().free(); captured.releaseContainer(); return false }
-            this.capture.free(); this.capture = Some<TaskCapture>(captured.unwrap()); captured.releaseContainer()
+            this.capture.free(); this.capture = Some<TaskCapture>(captured.intoOk())
             let fallback = task.recordFallback(TaskBackend.Scalar, "PRIVATE-FALLBACK-REASON")
             if fallback.isErr() { fallback.unwrapErr().free(); fallback.releaseContainer() }
             else { fallback.releaseContainer() }
@@ -81,7 +81,7 @@ class PolicyProbe {
                 "public failure", causes, 7 as UInt64, RetryClass.Never, RedactionClass.Public)
             causes.free()
             if created.isErr() { created.unwrapErr().free(); created.releaseContainer(); return false }
-            let diagnostic = created.unwrap(); created.releaseContainer()
+            let diagnostic = created.intoOk()
             let recorded = task.failWith(diagnostic); diagnostic.release()
             if recorded.isErr() { recorded.unwrapErr().free(); recorded.releaseContainer(); return false }
             recorded.releaseContainer()
@@ -104,8 +104,9 @@ class PolicyProbe {
         return true
     } }
     fun release() r: Bool { unsafe {
-        if this.capture.isSome() { this.capture.unwrap().release() }
-        this.capture.free(); var previous = 0 as Int64
+        let capture = replace(this.capture, None<TaskCapture>())
+        if capture.isSome() { capture.intoSome().release() } else { capture.free() }
+        var previous = 0 as Int64
         let status = seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous)
         this.free(); return status == (0 as Int32)
     } }

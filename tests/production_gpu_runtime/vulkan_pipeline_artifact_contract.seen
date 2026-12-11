@@ -12,11 +12,11 @@ extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun artifactReject(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
     if result.isOkay() { result.unwrap().release(); abort("malformed physical ABI was accepted") }
-    let error = result.unwrapErr(); result.releaseContainer(); if error.code != "gpu.unsupported_abi" { abort("physical ABI diagnostic changed") }; error.release()
+    let error = result.intoErr(); if error.code != "gpu.unsupported_abi" { abort("physical ABI diagnostic changed") }; error.release()
 }
 fun artifactMutate(text: String, index: Int, value: Int) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(text.length() as UInt64, 1 as UInt64, 16 as UInt64)
-    if allocated.isErr() { abort("artifact mutation buffer unavailable") }; let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
+    if allocated.isErr() { abort("artifact mutation buffer unavailable") }; let buffer = allocated.intoOk(); var i = 0
     while i < text.length() { buffer.data[i] = text.byteAt(i) as UInt8; i = i + 1 }; buffer.data[index] = value as UInt8
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, text.length() as Int64)); buffer.close(); buffer.free(); return output
 } }
@@ -34,7 +34,7 @@ fun artifactWord(text: String, index: Int) r: Int {
 fun artifactBinary(words: Array<Int>) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate((words.length() * 4) as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("SPIR-V mutation buffer unavailable") }
-    let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
+    let buffer = allocated.intoOk(); var i = 0
     while i < words.length() { var b = 0; while b < 4 { buffer.data[i * 4 + b] = ((words[i] >> (b * 8)) & 255) as UInt8; b = b + 1 }; i = i + 1 }
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, (words.length() * 4) as Int64))
     buffer.close(); buffer.free(); return output
@@ -144,7 +144,7 @@ fun main() r: Int { unsafe {
     if gpuVkPipelineVersionSupported(4198400 as UInt32, 66816) or gpuVkPipelineVersionSupported(4202496 as UInt32, 67072) or gpuVkPipelineVersionSupported(4206592 as UInt32, 67072) or gpuVkPipelineVersionSupported(4202496 as UInt32, 65536) or gpuVkPipelineVersionSupported(536870912 as UInt32, 66816) { abort("physical or requested instance API ceiling ignored") }
     let nativePayloadResult = OwnedBuffer<UInt8>.allocate(256 as UInt64, 1 as UInt64, 16 as UInt64)
     if nativePayloadResult.isErr() { abort("native cache byte fixture allocation failed") }
-    let nativePayload = nativePayloadResult.unwrap(); nativePayloadResult.releaseContainer()
+    let nativePayload = nativePayloadResult.intoOk()
     i = 0; while i < 256 { nativePayload.data[i] = i as UInt8; i = i + 1 }
     let payload = Array<Int>(); i = 0
     while i < 256 {
@@ -153,8 +153,8 @@ fun main() r: Int { unsafe {
         payload.push(byte); i = i + 1
     }
     nativePayload.close(); nativePayload.free()
-    let encoded = gpuVkCacheEncode("actual-device:driver:artifact:layout", payload); if encoded.isErr() { abort("cache envelope construction failed") }; let envelope = encoded.unwrap(); encoded.releaseContainer()
-    let decoded = gpuVkCacheDecode("actual-device:driver:artifact:layout", envelope); if decoded.isErr() { abort("cache envelope roundtrip failed") }; let bytes = decoded.unwrap(); decoded.releaseContainer()
+    let encoded = gpuVkCacheEncode("actual-device:driver:artifact:layout", payload); if encoded.isErr() { abort("cache envelope construction failed") }; let envelope = encoded.intoOk()
+    let decoded = gpuVkCacheDecode("actual-device:driver:artifact:layout", envelope); if decoded.isErr() { abort("cache envelope roundtrip failed") }; let bytes = decoded.intoOk()
     i = 0; while i < bytes.length() { if bytes[i] != payload[i] { abort("cache envelope changed payload") }; i = i + 1 }; bytes.free()
     let foreign = gpuVkCacheDecode("another-device:driver:artifact:layout", envelope); if foreign.isOkay() { abort("foreign cache identity accepted") }; foreign.unwrapErr().release(); foreign.releaseContainer()
     i = 0; while i < envelope.length() { let previous = envelope[i]; envelope[i] = previous ^ 1; let corrupt = gpuVkCacheDecode("actual-device:driver:artifact:layout", envelope)

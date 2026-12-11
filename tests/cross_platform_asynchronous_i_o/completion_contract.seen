@@ -45,18 +45,18 @@ fun main() r: Int { unsafe {
     let original = aliased.resources.buffer.data
     aliased.resources.buffer.data = bounded.entries[bounded.slot(accepted.token)].unwrap().resources.buffer.data
     let aliasResult = bounded.reserve(aliased); ioRequire(aliasResult.isErr())
-    let aliasOwner: IoRejectedSubmission = aliasResult.unwrapErr(); aliasResult.releaseContainer()
+    let aliasOwner: IoRejectedSubmission = aliasResult.intoErr()
     ioRequire(aliasOwner.error.code == "async.invalid" and aliasOwner.error.operation == "io.queue.alias")
     aliasOwner.request.resources.buffer.data = original; ioMust(aliasOwner.release())
     let duplicate: IoRequest = ioFixtureRequest(context)
     let originalHandle = duplicate.resources.descriptor.native
     duplicate.resources.descriptor.native = bounded.entries[bounded.slot(accepted.token)].unwrap().resources.descriptor.native
     let duplicateResult = bounded.reserve(duplicate); ioRequire(duplicateResult.isErr())
-    let duplicateOwner: IoRejectedSubmission = duplicateResult.unwrapErr(); duplicateResult.releaseContainer()
+    let duplicateOwner: IoRejectedSubmission = duplicateResult.intoErr()
     ioRequire(duplicateOwner.error.operation == "io.queue.alias")
     duplicateOwner.request.resources.descriptor.native = originalHandle; ioMust(duplicateOwner.release())
     let denied = bounded.reserve(ioFixtureRequest(context)); ioRequire(denied.isErr())
-    let returned: IoRejectedSubmission = denied.unwrapErr(); denied.releaseContainer()
+    let returned: IoRejectedSubmission = denied.intoErr()
     ioRequire(returned.error.code == "async.limit"); ioMust(returned.release())
     ioMust(bounded.cancel(accepted.token)); let complete = ioTake(bounded); ioMust(complete.release())
     accepted.free(); ioMust(bounded.release())
@@ -64,7 +64,7 @@ fun main() r: Int { unsafe {
     let metadataLimits = IoQueueLimits{depth: 1, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 64 as UInt64, maxMetadataBytes: 1 as UInt64}
     let metadataQueue: IoQueue = ioMust(IoQueue.create(metadataLimits)); metadataLimits.free()
     let metadataRejected = metadataQueue.reserve(ioFixtureRequest(context)); ioRequire(metadataRejected.isErr())
-    let metadataOwner: IoRejectedSubmission = metadataRejected.unwrapErr(); metadataRejected.releaseContainer()
+    let metadataOwner: IoRejectedSubmission = metadataRejected.intoErr()
     ioRequire(metadataOwner.error.code == "async.limit"); ioMust(metadataOwner.release()); ioMust(metadataQueue.release())
     let expiryLimits = IoQueueLimits{depth: 1, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 64 as UInt64, maxMetadataBytes: 8192 as UInt64}
     let expiry: IoQueue = ioMust(IoQueue.create(expiryLimits)); expiryLimits.free()
@@ -75,7 +75,7 @@ fun main() r: Int { unsafe {
     ioMust(expiry.cancel(timed.token))
     ioMust(expiry.complete(timed.token, 5 as UInt64, 0 as Int32, 0 as Int64))
     let timeout = ioTake(expiry); let timeoutResult = timeout.outcome(); ioRequire(timeoutResult.isErr())
-    let timeoutError = timeoutResult.unwrapErr(); timeoutResult.releaseContainer()
+    let timeoutError = timeoutResult.intoErr()
     ioRequire(timeoutError.code == "async.timeout" and timeoutError.progress == (5 as UInt64))
     timeoutError.free(); ioMust(timeout.release()); timed.free(); ioMust(expiry.release())
     let retiredLimits = IoQueueLimits{depth: 1, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 64 as UInt64, maxMetadataBytes: 8192 as UInt64}
@@ -85,7 +85,7 @@ fun main() r: Int { unsafe {
     ioMust(retired.cancel(last.token)); let exhausted = ioTake(retired); ioMust(exhausted.release()); last.free()
     ioRequire(retired.freeCount == 0 and retired.active == 0)
     let noWrap = retired.reserve(ioFixtureRequest(context)); ioRequire(noWrap.isErr())
-    let noWrapOwner: IoRejectedSubmission = noWrap.unwrapErr(); noWrap.releaseContainer()
+    let noWrapOwner: IoRejectedSubmission = noWrap.intoErr()
     ioRequire(noWrapOwner.error.code == "async.limit"); ioMust(noWrapOwner.release()); ioMust(retired.release())
     println("PASS: IO-002A deadline progress and generation exhaustion fail closed")
     let baseline = seen_memory_used_bytes(); var i = 0

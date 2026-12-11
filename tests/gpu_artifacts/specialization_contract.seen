@@ -21,12 +21,12 @@ fun specializationIr(borrow module: GpuIrModule) r: String {
 fun specializationBytes(borrow module: GpuIrModule, borrow options: GpuOptions) r: String { unsafe {
     let result = buildGpuArtifact(module, options)
     if result.isErr() { gpuPrintValidation(result.unwrapErr()) }
-    requireSpecialization(result.isOkay()); let artifact = result.unwrap(); result.releaseContainer()
+    requireSpecialization(result.isOkay()); let artifact = result.intoOk()
     let text = seen_string_clone_owned(artifact.binary); artifact.release(); return text
 } }
 fun rejectSpecialization(borrow module: GpuIrModule, ids: Array<Int>, values: Array<Int>) r: Void { unsafe {
     let baseline = seen_memory_used_bytes(); let result = materializeGpuSpecializations(module, ids, values)
-    requireSpecialization(result.isErr()); let error = result.unwrapErr(); result.releaseContainer()
+    requireSpecialization(result.isErr()); let error = result.intoErr()
     requireSpecialization(error.diagnostics.length() > 0)
     requireSpecialization(error.diagnostics[0].code == "E_GPU_SPECIALIZATION_OVERRIDE")
     error.release(); requireSpecialization(seen_memory_used_bytes() == baseline)
@@ -35,7 +35,7 @@ fun rejectSpecialization(borrow module: GpuIrModule, ids: Array<Int>, values: Ar
 fun checkSpecialization(backend: String) r: Void { unsafe {
     let parsed = lowerGpuSource("@device fun configured() r: Int32 { return specializeInt32(7, 4, 1, 8) } @compute(1) fun chosen(output: WriteBuffer<Int32>) { output[0] = configured() } @compute(1) fun unsigned_choice(output: WriteBuffer<UInt32>) { output[0] = specializeUInt32(9, 5 as UInt32, 0 as UInt32, 4294967295 as UInt32) } @compute(1) fun signed_limits(output: WriteBuffer<Int32>) { output[0] = specializeInt32(11, 0, -2147483648, 2147483647) }", "ptx-specialization.seen")
     if parsed.isErr() { gpuPrintValidation(parsed.unwrapErr()) }
-    requireSpecialization(parsed.isOkay()); let source = parsed.unwrap(); parsed.releaseContainer()
+    requireSpecialization(parsed.isOkay()); let source = parsed.intoOk()
     let before = specializationIr(source); let options = GpuOptions.create(); options.backend = backend; options.target = "sm_80"
     if backend == "hip" { options.target = "gfx90a" }
     if backend == "metal" { options.target = "macos13" }
@@ -56,9 +56,9 @@ fun checkSpecialization(backend: String) r: Void { unsafe {
     while iteration < 20 {
         let frozenResult = materializeGpuSpecializations(source, ids, values)
         if frozenResult.isErr() { gpuPrintValidation(frozenResult.unwrapErr()) }
-        requireSpecialization(frozenResult.isOkay()); let frozen = frozenResult.unwrap(); frozenResult.releaseContainer()
+        requireSpecialization(frozenResult.isOkay()); let frozen = frozenResult.intoOk()
         let recordsResult = collectGpuSpecializations(source); requireSpecialization(recordsResult.isOkay())
-        let records = recordsResult.unwrap(); recordsResult.releaseContainer(); requireSpecialization(records.length() == 3)
+        let records = recordsResult.intoOk(); requireSpecialization(records.length() == 3)
         var index = 0
         while index < records.length() {
             let record = records[index]; let op = frozen.functions[record.functionIndex].blocks[record.blockIndex].instructions[record.instructionIndex]
@@ -75,7 +75,7 @@ fun checkSpecialization(backend: String) r: Void { unsafe {
         frozen.release(); requireSpecialization(seen_memory_used_bytes() == baseline); iteration = iteration + 1
     }
     let empty = Array<Int>(); let unchanged = materializeGpuSpecializations(source, empty, empty)
-    requireSpecialization(unchanged.isOkay()); let independent = unchanged.unwrap(); unchanged.releaseContainer(); empty.free()
+    requireSpecialization(unchanged.isOkay()); let independent = unchanged.intoOk(); empty.free()
     source.release()
     let independentPtx = specializationBytes(independent, options)
     requireSpecialization(independentPtx == defaultPtx)

@@ -9,12 +9,12 @@ fun requireCapability(value: Bool) r: Void {
 fun rejectPtxCapability(source: String, target: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "ptx-rejected-capability.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
-    requireCapability(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
+    requireCapability(lowered.isOkay()); let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "cuda"; options.target = target; options.fallback = "cpu"
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 30 {
         let result = buildGpuArtifact(module, options); requireCapability(result.isErr())
-        let error = result.unwrapErr(); result.releaseContainer()
+        let error = result.intoErr()
         requireCapability(error.diagnostics.length() > 0 and error.diagnostics[0].code == "E_GPU_PTX_CAPABILITY")
         requireCapability(error.diagnostics[0].functionIndex >= 0); error.release()
         requireCapability(seen_memory_used_bytes() == baseline); i = i + 1
@@ -22,14 +22,14 @@ fun rejectPtxCapability(source: String, target: String) r: Void { unsafe {
 } }
 fun checkPtxSelectedEntry() r: Void { unsafe {
     let lowered = lowerGpuSource("@compute(32) fun unavailable(a: ReadBuffer<UInt32>) { let matrix = coopLoadA(a, 0 as UInt32, 1 as UInt32, INT2, Tile8x8x8, RowMajor) } @compute(1) fun plain(output: WriteBuffer<UInt32>) { output[0] = 7 as UInt32 }", "ptx-selection.seen")
-    requireCapability(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
+    requireCapability(lowered.isOkay()); let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "cuda"; options.target = "sm_70"
     let selected = gpuSetOption(options, "entry", "plain", 0); requireCapability(selected.code == ""); selected.free()
     let baseline = seen_memory_used_bytes(); var i = 0
     while i < 30 {
         let result = buildGpuArtifact(module, options)
         if result.isErr() { gpuPrintValidation(result.unwrapErr()) }
-        requireCapability(result.isOkay()); let artifact = result.unwrap(); result.releaseContainer()
+        requireCapability(result.isOkay()); let artifact = result.intoOk()
         requireCapability(artifact.binary.contains(".entry plain(") and not artifact.binary.contains(".entry unavailable("))
         artifact.release(); requireCapability(seen_memory_used_bytes() == baseline); i = i + 1
     }; options.release(); module.release()

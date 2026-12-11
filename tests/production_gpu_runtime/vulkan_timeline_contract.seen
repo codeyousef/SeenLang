@@ -17,10 +17,10 @@ fun main() r: Int { unsafe {
     let op = operation(); let limits = GpuLimits.bounded(4, 2, 64, 1048576 as UInt64)
     let discovered = GpuVulkanProvider.discover(op, limits, true)
     if discovered.isErr() { abort("Vulkan timeline reference discovery failed") }
-    let provider = discovered.unwrap(); discovered.releaseContainer()
+    let provider = discovered.intoOk()
     let queried = gpuVkCaptureTimeline(provider.records[0].physical)
     if queried.isErr() { abort("Vulkan timeline reference query failed") }
-    let enabled = queried.unwrap(); queried.releaseContainer()
+    let enabled = queried.intoOk()
     let reported = (provider.catalog.devices[0].capabilities.features & GPU_FEATURE_TIMELINE_EVENTS) != (0 as UInt64)
     if gpuVkU32(enabled, 16 as UInt64) != expected or reported != (expected == (1 as UInt32)) {
         abort("Vulkan reference timeline feature was not reported and enabled")
@@ -28,9 +28,9 @@ fun main() r: Int { unsafe {
     gpuVkDrop(enabled)
     let opened = openVulkanDevice(provider, 0, op)
     if opened.isErr() { abort("Vulkan timeline reference device selection failed") }
-    let device = opened.unwrap(); opened.releaseContainer(); let created = device.createContext(op)
+    let device = opened.intoOk(); let created = device.createContext(op)
     if created.isErr() { abort("Vulkan timeline feature chain was not accepted during context creation") }
-    let context = created.unwrap(); created.releaseContainer(); completed(context.release(), true); completed(device.release(), true)
+    let context = created.intoOk(); completed(context.release(), true); completed(device.release(), true)
     limits.release(); releaseOperation(op); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("Vulkan timeline feature query leaked ownership") }
     println("PASS: GPU-006C Vulkan SDK timeline feature query and logical-device enable chain")

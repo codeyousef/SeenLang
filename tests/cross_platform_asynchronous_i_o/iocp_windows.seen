@@ -53,13 +53,13 @@ fun main() r: Int { unsafe {
     let limits = IoQueueLimits{depth: 2, maxTransferBytes: 64 as UInt64, maxOwnedBytes: 128 as UInt64, maxMetadataBytes: 8192 as UInt64}
     let baseline = seen_memory_used_bytes(); let created = WindowsIocpQueue.create(limits, 64 as UInt64)
     if created.isErr() {
-        let failure: IocpCreateFailure = created.unwrapErr(); created.releaseContainer()
+        let failure: IocpCreateFailure = created.intoErr()
         ioRequire(failure.error.code == "async.unsupported_platform" and failure.nativeResult == (50 as UInt32))
         failure.release(); ioRequire(seen_memory_used_bytes() == baseline); limits.free(); releaseArgs(arguments)
         println("{\"schema\":\"seen-io-iocp-v1\",\"backend\":\"iocp\",\"classification\":\"unsupported\",\"fallback_count\":0}")
         return 0
     }
-    let queue: WindowsIocpQueue = created.unwrap(); created.releaseContainer(); limits.free()
+    let queue: WindowsIocpQueue = created.intoOk(); limits.free()
     let context = ioContext(); let options = OpenOptions.createNew()
     let file = ioMust(iocpOpenHandle(arguments[1], options, IoOperation.Write)); ioMust(file.close()); file.free()
     // Opening/creating the fixture is separate from queued request admission.

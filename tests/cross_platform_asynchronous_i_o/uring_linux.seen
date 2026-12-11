@@ -65,7 +65,7 @@ fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes()
     let created = LinuxUringQueue.create(limits, 1048576 as UInt64, 2)
     if created.isErr() {
-        let failure: UringCreateFailure = created.unwrapErr(); created.releaseContainer()
+        let failure: UringCreateFailure = created.intoErr()
         ioRequire(failure.error.code == "async.unsupported_platform")
         let operation = failure.error.operation
         ioMust(failure.release()); ioRequire(seen_memory_used_bytes() == baseline)
@@ -73,7 +73,7 @@ fun main() r: Int { unsafe {
         println("{\"schema\":\"seen-io-uring-v1\",\"backend\":\"io_uring\",\"classification\":\"unsupported\",\"native_overlap_verified\":false,\"fallback_count\":0}")
         limits.free(); releaseArgs(arguments); return 0
     }
-    let queue: LinuxUringQueue = created.unwrap(); created.releaseContainer(); limits.free()
+    let queue: LinuxUringQueue = created.intoOk(); limits.free()
     let context = ioContext(); let path: Path = ioMust(Path.fromString(arguments[1])); let options = OpenOptions.createNew()
     let file: File = ioMust(File.open(context.operation, path, options, DirectIoPolicy.Off)); options.free()
     uringNativeRound(queue, file, context, true, false); uringNativeRound(queue, file, context, false, false)

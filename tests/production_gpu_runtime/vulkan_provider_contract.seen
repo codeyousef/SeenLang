@@ -17,7 +17,7 @@ fun main() r: Int { unsafe {
     context.cancellation = true
     let cancelled = GpuVulkanProvider.discover(context, limits, true)
     if cancelled.isOkay() { abort("cancelled Vulkan discovery succeeded") }
-    let cancelledError = cancelled.unwrapErr(); cancelled.releaseContainer()
+    let cancelledError = cancelled.intoErr()
     if cancelledError.code != "gpu.cancelled" { abort("Vulkan discovery cancellation changed") }
     cancelledError.release(); context.cancellation = false
     let budget = seen_memory_limit_bytes()
@@ -25,24 +25,24 @@ fun main() r: Int { unsafe {
     let exhausted = GpuVulkanProvider.discover(context, limits, true)
     seen_memory_set_limit_bytes(budget)
     if exhausted.isOkay() { abort("unbounded Vulkan discovery metadata admitted") }
-    let exhaustedError = exhausted.unwrapErr(); exhausted.releaseContainer()
+    let exhaustedError = exhausted.intoErr()
     if exhaustedError.code != "gpu.limit" { abort("Vulkan discovery budget diagnostic changed") }
     exhaustedError.release()
     // The harness explicitly selects Mesa's software ICD. Production discovery
     // must still reject it until the caller explicitly enables software use.
     let excluded = GpuVulkanProvider.discover(context, limits, false)
     if excluded.isOkay() { abort("Vulkan silently selected a CPU reference device") }
-    let excludedError = excluded.unwrapErr(); excluded.releaseContainer()
+    let excludedError = excluded.intoErr()
     if excludedError.code != "gpu.unavailable" { abort("software exclusion diagnostic changed") }
     excludedError.release()
     if seen_sync_live_atomics() != atomics { abort("rejected discovery leaked provider identity") }
     let discovered = GpuVulkanProvider.discover(context, limits, true)
     if discovered.isErr() { abort("explicit Vulkan reference discovery failed") }
-    let provider = discovered.unwrap(); discovered.releaseContainer()
+    let provider = discovered.intoOk()
     if provider.catalog.devices.length() != 1 { abort("reference ICD produced unexpected device cardinality") }
     let domain = provider.identity(); let selected = provider.catalog.snapshot(0)
     if selected.isErr() { abort("Vulkan discovery snapshot failed") }
-    let snapshot = selected.unwrap(); selected.releaseContainer()
+    let snapshot = selected.intoOk()
     if snapshot.kind != GpuDeviceKind.Software or snapshot.freeBytes.isSome() or
         snapshot.identity.uuid.length() != 32 or snapshot.identity.providerId != domain {
         abort("Vulkan software identity or unavailable free-memory classification changed")
@@ -53,10 +53,10 @@ fun main() r: Int { unsafe {
     gpuFixtureRejected(provider.destroyContext(0 as UInt64), "gpu.invalid")
     let opened = openVulkanDevice(provider, 0, context)
     if opened.isErr() { abort("explicit Vulkan reference device failed to open") }
-    let device = opened.unwrap(); opened.releaseContainer()
+    let device = opened.intoOk()
     let firstResult = device.createContext(context)
     if firstResult.isErr() { abort("Vulkan logical device creation failed") }
-    let first = firstResult.unwrap(); firstResult.releaseContainer()
+    let first = firstResult.intoOk()
     let resource = leased(GpuContextLease.acquire(first, context))
     let borrowedNative = resource.native()
     if borrowedNative.isErr() or borrowedNative.unwrap() != device.core.slots[first.slot].native {
@@ -66,7 +66,7 @@ fun main() r: Int { unsafe {
     let generation = first.generation
     let secondResult = device.createContext(context)
     if secondResult.isErr() { abort("second bounded Vulkan logical device failed") }
-    let second = secondResult.unwrap(); secondResult.releaseContainer()
+    let second = secondResult.intoOk()
     let saturated = device.createContext(context)
     if saturated.isOkay() { abort("Vulkan context ceiling did not reject") }
     saturated.unwrapErr().release(); saturated.releaseContainer()
@@ -75,7 +75,7 @@ fun main() r: Int { unsafe {
     completed(first.close(), true); completed(first.close(), false); completed(second.release(), true)
     let reusedResult = device.createContext(context)
     if reusedResult.isErr() { abort("Vulkan context slot could not be reused") }
-    let reused = reusedResult.unwrap(); reusedResult.releaseContainer()
+    let reused = reusedResult.intoOk()
     if reused.generation == generation { abort("Vulkan native handle reuse lost its generation") }
     completed(first.close(), false); completed(reused.release(), true); completed(device.release(), true)
     completed(first.release(), true)
@@ -85,7 +85,7 @@ fun main() r: Int { unsafe {
     if seen_sync_live_atomics() != atomics { abort("Vulkan provider identity did not drain") }
     let nextResult = GpuVulkanProvider.discover(context, limits, true)
     if nextResult.isErr() { abort("repeated Vulkan discovery failed") }
-    let next = nextResult.unwrap(); nextResult.releaseContainer()
+    let next = nextResult.intoOk()
     if next.identity() == domain { abort("Vulkan provider identity reused a stale generation") }
     let stale = GpuDevice.open(next, snapshot, limits)
     if stale.isOkay() { abort("old Vulkan discovery report crossed provider authority") }
