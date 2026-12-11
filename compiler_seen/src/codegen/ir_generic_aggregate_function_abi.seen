@@ -21,12 +21,13 @@ fun genericAggregateFunctionBeforeTypeImpl(
         parameters.push(genericAggregateParameterNameImpl(definition.owner, i))
         i = i + 1
     }
-    let previousParameters = g_genericAggregateOpenParameters
-    g_genericAggregateOpenParameters = parameters
+    let previousParameters = replace(g_genericAggregateOpenParameters,
+        parameters)
     genericAggregateResolveTypeImpl(reference, definition.moduleName, 0)
-    g_genericAggregateOpenParameters = previousParameters
+    let functionParameters = replace(g_genericAggregateOpenParameters,
+        previousParameters)
     // Parameter names belong to the declaration; only this descriptor is ours.
-    parameters.free()
+    functionParameters.free()
     return reference
 }
 
@@ -52,14 +53,14 @@ fun genericAggregateFunctionAfterTypeImpl(
     }
     // Substitution now owns every replacement child descriptor. Resolve
     // aliases on that independent result without copying actuals twice.
-    let emptyNames = Array<String>()
     let after = typeRefSubstitute(declared, parameters, use.arguments)
     // Alias bodies resolve in their own lexical scopes. Actual arguments carry
     // caller identities and must not acquire the callee's generic scope.
-    let previousParameters = g_genericAggregateOpenParameters
-    g_genericAggregateOpenParameters = emptyNames
+    let previousParameters = replace(g_genericAggregateOpenParameters,
+        Array<String>())
     genericAggregateResolveTypeImpl(after, definition.moduleName, 0)
-    g_genericAggregateOpenParameters = previousParameters
+    let emptyNames = replace(g_genericAggregateOpenParameters,
+        previousParameters)
     parameters.free()
     emptyNames.free()
     return after
@@ -132,11 +133,12 @@ fun genericAggregateFunctionValueAbiImpl(reference: TypeRef,
             resolved = typeRefSubstitute(target, parameters, resolved.arguments)
             parameters.free()
         }
-        let previousParameters = g_genericAggregateOpenParameters
-        g_genericAggregateOpenParameters = emptyNames
+        let previousParameters = replace(g_genericAggregateOpenParameters,
+            emptyNames)
         genericAggregateResolveTypeImpl(resolved, genericAggregateRegistryImpl().modules[index], depth + 1)
-        g_genericAggregateOpenParameters = previousParameters
-        emptyNames.free()
+        let aliasScope = replace(g_genericAggregateOpenParameters,
+            previousParameters)
+        aliasScope.free()
         emptyArguments.free()
         return genericAggregateFunctionValueAbiImpl(resolved,
             genericAggregateRegistryImpl().modules[index], depth + 1)

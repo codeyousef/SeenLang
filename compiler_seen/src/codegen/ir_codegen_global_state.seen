@@ -250,11 +250,34 @@ fun emitModulePrologueWithGlobalStateImpl(output: StringBuilder) r: Void {
     emitTargetModuleHeaderImpl(output, stringConstantPrefix)
 
     let importedReprCClassNames = Array<String>()
+    // The header loader fills the registries only through its parameters:
+    // take them for the call and put them back before anything else runs.
+    let names = replace(structNames, Array<String>())
+    let layouts = replace(structLayouts, Array<String>())
+    let fieldNames = replace(structFieldNames, Array<String>())
+    let fieldTypes = replace(structFieldTypes, Array<String>())
+    let llvmFieldTypes = replace(structLlvmFieldTypes, Array<String>())
+    let sizes = replace(structSizes, Array<Int>())
+    let methodNames = replace(structMethodNames, Array<String>())
+    let methodRetTypes = replace(structMethodRetTypes, Array<String>())
+    let constantNames = replace(moduleConstantNames, Array<String>())
+    let constantTypes = replace(moduleConstantTypes, Array<String>())
+    let constantValues = replace(moduleConstantValues, Array<String>())
     let headerLoadResult = tryLoadTypeHeaderIntoOutputImpl(output,
-        typeHeaderPath, structNames, structLayouts, structFieldNames,
-        structFieldTypes, structLlvmFieldTypes, structSizes,
-        structMethodNames, structMethodRetTypes, moduleConstantNames,
-        moduleConstantTypes, moduleConstantValues, importedReprCClassNames)
+        typeHeaderPath, names, layouts, fieldNames, fieldTypes,
+        llvmFieldTypes, sizes, methodNames, methodRetTypes, constantNames,
+        constantTypes, constantValues, importedReprCClassNames)
+    structNames = names
+    structLayouts = layouts
+    structFieldNames = fieldNames
+    structFieldTypes = fieldTypes
+    structLlvmFieldTypes = llvmFieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodRetTypes
+    moduleConstantNames = constantNames
+    moduleConstantTypes = constantTypes
+    moduleConstantValues = constantValues
     if headerLoadResult.loaded {
         registerImportedReprCClassesWithFeatureStateImpl(
             importedReprCClassNames)
@@ -308,9 +331,16 @@ fun emitGlobalVariablesWithGlobalStateImpl(output: StringBuilder,
     program: ProgramNode, moduleConstMutable: String,
     moduleConstSeenTypes: String) r: ModuleConstantRegistrySnapshot {
 
-    return emitGlobalVariablesSnapshotImpl(output, program,
-        moduleConstantNames, moduleConstantTypes, moduleConstantValues,
-        moduleConstMutable, moduleConstSeenTypes)
+    let constantNames = replace(moduleConstantNames, Array<String>())
+    let constantTypes = replace(moduleConstantTypes, Array<String>())
+    let constantValues = replace(moduleConstantValues, Array<String>())
+    let snapshot = emitGlobalVariablesSnapshotImpl(output, program,
+        constantNames, constantTypes, constantValues, moduleConstMutable,
+        moduleConstSeenTypes)
+    moduleConstantNames = constantNames
+    moduleConstantTypes = constantTypes
+    moduleConstantValues = constantValues
+    return snapshot
 }
 
 fun emitCrossModuleConstantDeclaresWithGlobalStateImpl(output: StringBuilder,
@@ -318,9 +348,11 @@ fun emitCrossModuleConstantDeclaresWithGlobalStateImpl(output: StringBuilder,
     xmConstNamesArr: Array<String>, xmConstTypesArr: Array<String>,
     xmConstMutableArr: Array<String>, xmConstSeenTypesArr: Array<String>) r: Void {
 
-    emitCrossModuleConstantDeclaresIndexedImpl(output, moduleConstantNames,
+    let constantNames = replace(moduleConstantNames, Array<String>())
+    emitCrossModuleConstantDeclaresIndexedImpl(output, constantNames,
         xmConstNamesArr, xmConstTypesArr, xmConstCount, xmConstMutableArr,
         xmConstSeenTypesArr)
+    moduleConstantNames = constantNames
 }
 
 fun findModuleConstantWithGlobalStateImpl(name: String,
@@ -583,8 +615,15 @@ fun tryInferLLVMIRGeneratorThisFieldTypeWithGlobalStateImpl(
 fun tryInferStructThisFieldTypeWithGlobalStateImpl(thisType: String,
     varName: String) r: String {
 
-    return tryInferStructThisFieldTypeImpl(thisType, varName, structNames,
-        structFieldNames, structFieldTypes)
+    let names = replace(structNames, Array<String>())
+    let fieldNames = replace(structFieldNames, Array<String>())
+    let fieldTypes = replace(structFieldTypes, Array<String>())
+    let inferred = tryInferStructThisFieldTypeImpl(thisType, varName, names,
+        fieldNames, fieldTypes)
+    structNames = names
+    structFieldNames = fieldNames
+    structFieldTypes = fieldTypes
+    return inferred
 }
 
 fun tryInferImplicitThisVariableTypeWithGlobalStateImpl(
@@ -596,8 +635,15 @@ fun tryInferImplicitThisVariableTypeWithGlobalStateImpl(
     if thisIdx < 0 {
         return ""
     }
-    return tryInferImplicitThisVariableTypeImpl(varName, varTypes[thisIdx],
-        structNames, structFieldNames, structFieldTypes)
+    let names = replace(structNames, Array<String>())
+    let fieldNames = replace(structFieldNames, Array<String>())
+    let fieldTypes = replace(structFieldTypes, Array<String>())
+    let inferred = tryInferImplicitThisVariableTypeImpl(varName,
+        varTypes[thisIdx], names, fieldNames, fieldTypes)
+    structNames = names
+    structFieldNames = fieldNames
+    structFieldTypes = fieldTypes
+    return inferred
 }
 
 fun findStructWithGlobalStateImpl(name: String) r: Int {
