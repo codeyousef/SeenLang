@@ -1,0 +1,31 @@
+// EXPECT-OUTPUT: lengths=5 4 3
+// A getter's global place passed to calls that never touch that global is
+// accepted: a pure reader, a writer of a different global, and a value
+// copied into a local before a call that does grow the global.
+class Reg {
+    var names: Array<String>
+}
+var g_reg: Reg = Reg{names: Array<String>()}
+var g_log: Array<String> = Array<String>()
+fun names() r: Array<String> { return g_reg.names }
+fun reg() r: Reg { return g_reg }
+fun grow() r: Void { g_reg.names.push("k") }
+fun measure(s: String) r: Int { return s.length() }
+fun logged(s: String) r: Int {
+    g_log.push("seen")
+    return s.length()
+}
+fun growThen(s: String) r: Int {
+    grow()
+    return s.length()
+}
+fun main() r: Int {
+    g_reg.names.push("alpha")
+    g_reg.names.push("beta")
+    let first = measure(names()[0])
+    let second = logged(reg().names[1])
+    let copied = names()[1].clone()
+    let third = growThen(copied) - 1
+    println("lengths={first} {second} {third}")
+    return 0
+}

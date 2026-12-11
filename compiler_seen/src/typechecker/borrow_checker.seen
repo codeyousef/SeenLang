@@ -7245,6 +7245,36 @@ fun bcGlobalRootName(bc: BorrowCheck, registry: SemanticDeclarationRegistry, pro
     return ""
 }
 
+// Tracked globals a value reaches, comma-separated: the global its place is
+// rooted at, or else every global a borrowed call result inside it lends
+// (`getter()[i]`, `getter().field`, a borrow of a borrowed argument). A
+// getter's returned global place is the global itself, so the global rule
+// sees it exactly as if the global were written directly.
+fun bcValueGlobalRoots(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode) r: String {
+
+    let direct = bcGlobalRootName(bc, registry, program, expression)
+    if direct != "" { return direct }
+    if expression.kind == "None" or expression.kind == "Literal" or
+        expression.kind == "Closure" { return "" }
+    let paths = Array<String>()
+    let flags = Array<Int>()
+    // Exclusive collection keeps Copy projections of a borrowed result:
+    // the direct form `g.field` is checked whatever the field's type.
+    bcCollectHolds(bc, registry, program, expression, true, paths, flags)
+    var names = ""
+    var i = 0
+    while i < paths.length() {
+        if paths[i].startsWith("@") {
+            let root = bcRootOf(paths[i])
+            let name = root.substring(1, root.length())
+            if bcGlobalIsTracked(bc, registry, name) { names = bcListAdd(names, name) }
+        }
+        i = i + 1
+    }
+    return names
+}
+
 // The three cases of the rule, checked before a call is evaluated.
 fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode,
     callee: BorrowCallee) r: Void {
@@ -7253,46 +7283,67 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, registry: SemanticDeclarationRegis
     // receiver chain or the arguments, nor the method itself, may touch it
     // (the receiver is loaded before the arguments run).
     if expression.kind == "MethodCall" {
-        var receiverName = ""
+        var receiverNames = ""
         if expression.literalValue != "" {
-            receiverName = bcGlobalRootName(bc, registry, program,
+            receiverNames = bcGlobalRootName(bc, registry, program,
                 bcNameExpression(bcRootName(expression)))
         } else if expression.operands.length() > 0 {
-            receiverName = bcGlobalRootName(bc, registry, program, expression.operands[0])
+            receiverNames = bcValueGlobalRoots(bc, registry, program, expression.operands[0])
         }
-        if receiverName != "" {
-            let held = "receiver, " + bcPosition(bc.currentLine,
-                bc.currentColumn) + ": " +
-                bcQuote(bcText(bc, expression, 0)) + " works on global " +
-                bcQuote(receiverName) + " for the whole call"
-            var a = 0
-            while a < expression.arguments.length() {
-                if bcCheckNestedGlobalCalls(bc, registry, program, expression.arguments[a],
-                    receiverName, held, 0) { return }
-                a = a + 1
+        var receiverStart = 0
+        var receiverEnd = 0
+        while receiverEnd <= receiverNames.length() {
+            if receiverEnd == receiverNames.length() or receiverNames.byteAt(receiverEnd) == 44 {
+                if receiverEnd > receiverStart {
+                    let receiverName = receiverNames.substring(receiverStart, receiverEnd)
+                    let held = "receiver, " + bcPosition(bc.currentLine,
+                        bc.currentColumn) + ": " +
+                        bcQuote(bcText(bc, expression, 0)) + " works on global " +
+                        bcQuote(receiverName) + " for the whole call"
+                    var a = 0
+                    while a < expression.arguments.length() {
+                        if bcCheckNestedGlobalCalls(bc, registry, program, expression.arguments[a],
+                            receiverName, held, 0) { return }
+                        a = a + 1
+                    }
+                    if expression.operands.length() > 0 and
+                        bcCheckNestedGlobalCalls(bc, registry, program, expression.operands[0],
+                            receiverName, held, 0) { return }
+                    if bcCallMayTouchGlobal(bc, registry, program, expression, receiverName,
+                        callee.receiver != "borrow") {
+                        bcReportGlobalAcrossCall(bc, receiverName, held, expression)
+                        return
+                    }
+                }
+                receiverStart = receiverEnd + 1
             }
-            if expression.operands.length() > 0 and
-                bcCheckNestedGlobalCalls(bc, registry, program, expression.operands[0],
-                    receiverName, held, 0) { return }
-            if bcCallMayTouchGlobal(bc, registry, program, expression, receiverName, callee.receiver != "borrow") {
-                bcReportGlobalAcrossCall(bc, receiverName, held, expression)
-                return
-            }
+            receiverEnd = receiverEnd + 1
         }
     }
     // 2. A global passed as an argument to a call that may touch it.
     var i = 0
     while i < expression.arguments.length() {
-        let argumentName = bcGlobalRootName(bc, registry, program, expression.arguments[i])
-        if argumentName != "" and
-            bcCallMayTouchGlobal(bc, registry, program, expression, argumentName, callee.conventionAt(i) != "borrow") {
-            let held = "argument, " +
-                bcPosition(bc.currentLine, bc.currentColumn) + ": " +
-                bcQuote(bcText(bc, expression.arguments[i], 0)) +
-                " passes global " + bcQuote(argumentName) + " to the call"
-            bcReportGlobalAcrossCall(bc, argumentName, held,
-                expression)
-            return
+        let argumentNames = bcValueGlobalRoots(bc, registry, program, expression.arguments[i])
+        var nameStart = 0
+        var nameEnd = 0
+        while nameEnd <= argumentNames.length() {
+            if nameEnd == argumentNames.length() or argumentNames.byteAt(nameEnd) == 44 {
+                if nameEnd > nameStart {
+                    let argumentName = argumentNames.substring(nameStart, nameEnd)
+                    if bcCallMayTouchGlobal(bc, registry, program, expression, argumentName,
+                        callee.conventionAt(i) != "borrow") {
+                        let held = "argument, " +
+                            bcPosition(bc.currentLine, bc.currentColumn) + ": " +
+                            bcQuote(bcText(bc, expression.arguments[i], 0)) +
+                            " passes global " + bcQuote(argumentName) + " to the call"
+                        bcReportGlobalAcrossCall(bc, argumentName, held,
+                            expression)
+                        return
+                    }
+                }
+                nameStart = nameEnd + 1
+            }
+            nameEnd = nameEnd + 1
         }
         i = i + 1
     }
