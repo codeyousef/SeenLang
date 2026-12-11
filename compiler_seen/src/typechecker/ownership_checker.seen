@@ -1391,7 +1391,16 @@ fun ownFunctionValue(c: OwnChecker, name: String) r: Void {
                 let calleeCanonical = c.env.registry.canonicalNames[index]
                 let identity = localResolveSpelling(c.env, spelling, false,
                     calleeModule, calleeCanonical, "")
-                if ownCopyState(c, identity) != 1 {
+                // A generic parameter is instantiated by the expected type
+                // (`(ref Int8, Int8) -> Void` for `<T>(ref v: T, x: T)`): for
+                // a Copy argument `own` and a borrow both pass a copy.
+                var expectedIdentity = functionTypeParameterAt(c.expectedFunctionType, parameterIndex)
+                if expectedIdentity.startsWith("own:") { expectedIdentity = expectedIdentity.substring(4, expectedIdentity.length()) }
+                else if expectedIdentity.startsWith("move:") { expectedIdentity = expectedIdentity.substring(5, expectedIdentity.length()) }
+                else if expectedIdentity.startsWith("borrow:") { expectedIdentity = expectedIdentity.substring(7, expectedIdentity.length()) }
+                let expectedCopy = expectedIdentity != "" and not expectedIdentity.startsWith("ref:") and
+                    ownCopyState(c, expectedIdentity) == 1
+                if ownCopyState(c, identity) != 1 and not expectedCopy {
                     let position = parameterIndex + 1
                     if consumes {
                         var expected = "no function type is expected " +

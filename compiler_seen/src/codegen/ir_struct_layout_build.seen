@@ -120,12 +120,19 @@ fun appendParentStructLayoutStateImpl(classNode: ClassNode,
     let hierarchy = moduleClassUsesInheritanceDescriptorImpl(classNode.name)
     if hierarchy {
         let parentOwner = moduleClassInheritanceOwnerImpl(classNode.parentName)
+        // A closed generic parent (`extends Wrapper<String>`) is its own
+        // specialized row; the open template row of the same owner has no
+        // descriptor. Prefer the exact spelling, then any descriptor row.
+        let exact = parentIdx
         parentIdx = -1
+        if exact >= 0 and structLayoutRowHasDescriptorImpl(structFieldNames, exact) {
+            parentIdx = exact
+        }
         var candidate = 0
-        while candidate < structNames.length() {
-            if parentOwner != "" and moduleClassInheritanceOwnerImpl(structNames[candidate]) == parentOwner {
+        while parentIdx < 0 and candidate < structNames.length() {
+            if parentOwner != "" and moduleClassInheritanceOwnerImpl(structNames[candidate]) == parentOwner and
+                structLayoutRowHasDescriptorImpl(structFieldNames, candidate) {
                 parentIdx = candidate
-                break
             }
             candidate = candidate + 1
         }
@@ -155,6 +162,12 @@ fun appendParentStructLayoutStateImpl(classNode: ClassNode,
     state.fieldTypes = fieldTypesBox[0]
     state.totalSize = totalSizeBox[0]
     return pfcount
+}
+
+fun structLayoutRowHasDescriptorImpl(structFieldNames: Array<String>, row: Int) r: Bool {
+    if row < 0 or row >= structFieldNames.length() { return false }
+    return structFieldNames[row] == "@inheritance_descriptor" or
+        structFieldNames[row].startsWith("@inheritance_descriptor,")
 }
 
 fun buildStructLayoutStateImpl(classNode: ClassNode, ownCount: Int,

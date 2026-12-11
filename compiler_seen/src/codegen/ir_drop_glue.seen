@@ -772,6 +772,30 @@ fun dropOpenGenericReceiverStorage(typeName: String) r: Bool {
     return false
 }
 
+// The all-`Int` instance of an open receiver (`Pair<Int,Int>` for
+// `Pair<A,B>`): with every field already moved out, its glue frees only the
+// erased storage every instantiation shares. "" when that instance has its
+// own row, or a user or hierarchy destructor would run.
+fun dropOpenReceiverWordInstance(typeName: String) r: String {
+    if not dropOpenGenericReceiverStorage(typeName) { return "" }
+    let classIdx = dropClassIndexOfBase(typeName)
+    if classIdx < 0 { return "" }
+    let base = dropPhysicalType(typeName)
+    if dropClassHasMethod(classIdx, "drop") or dropHierarchyBodySymbol(base) != "" { return "" }
+    let params = dropGenericParameterList(base)
+    if params.length() == 0 { return "" }
+    var instance = base + "<"
+    var i = 0
+    while i < params.length() {
+        if i > 0 { instance = instance + "," }
+        instance = instance + "Int"
+        i = i + 1
+    }
+    instance = dropCanonicalType(instance + ">")
+    if dropGenericInstanceIndex(instance) != classIdx or dropHierarchyType(instance) { return "" }
+    return instance
+}
+
 // An open receiver whose fields do not mention its type parameters has one
 // storage layout and one field-drop glue for every instantiation. Name a
 // closed instance whose glue the erased body may run at each exit, or "" when

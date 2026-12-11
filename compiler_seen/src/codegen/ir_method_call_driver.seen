@@ -1,3 +1,4 @@
+import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
@@ -15,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropTemporaryReceiverDropsState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropEnsureGlueState, dropFunctionValueTypeState}
+import codegen.ir_autofree_state.{dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropEnsureGlueState, dropFunctionValueTypeState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -220,7 +221,17 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if receiverPhasePlan.shouldUseExplicitReceiver {
         receiverType = moduleMethodReceiverAliasImpl(inferLoweredExpressionType(ctx, expr.operands[0]))
+        // `(if c { a } else { b }).get()` borrows the selected local, as a
+        // borrowing argument does; only a consuming method moves it.
+        var restoreSelection = false
+        var previousSelection = false
+        if dropGlueActive() and ifExpressionSelectsLocalsImpl(expr.operands[0]) and
+            not dropMethodMayConsumeReceiverState(receiverType, methodName) {
+            previousSelection = setIfBorrowedPlaceSelectionImpl(true)
+            restoreSelection = true
+        }
         receiverReg = lowerExpression(ctx, expr.operands[0])
+        if restoreSelection { setIfBorrowedPlaceSelectionImpl(previousSelection) }
         if dropGlueActive() and
             (methodName == "isErr" or methodName == "isOk" or methodName == "isOkay") and
             genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) and
@@ -228,6 +239,9 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             dropEnsureGlueState(receiverType)
             dropRegisterOwnedHandleTemp(output, receiverReg, receiverType)
         } else if dropGlueActive() and expr.operands[0].kind == "Call" and
+            // A link dereference (`__seen_link_deref`) and other internal
+            // calls yield a borrowed view of an existing owner.
+            not expr.operands[0].callee.startsWith("__") and
             dropInitializerShapeState(ctx, expr.operands[0], varNames, varTypes) == 1 and
             dropTemporaryReceiverDropsState(receiverType, methodName,
                 inferLoweredExpressionType(ctx, expr)) {

@@ -66,7 +66,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropOpenReceiverWordInstance, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -2986,6 +2986,52 @@ fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: B
     }
     return false
 }
+// True when the method's only statement returns a struct literal that moves
+// every field of the open receiver out (`return Pair<B, A>{first: second,
+// second: first}`): what is left of the receiver is its bare storage.
+fun dropOpenReceiverReturnsAllFieldsState(fn: FunctionNode, receiverType: String) r: Bool {
+    if fn.body.statements.length() != 1 { return false }
+    let statement = fn.body.statements[0]
+    if statement.kind != "Return" or statement.returnValue.kind != "StructLiteral" { return false }
+    let index = findStructReg(dropPhysicalType(receiverType), getGlobalStructNamesImpl())
+    if index < 0 { return false }
+    let names = dropSplitList(getGlobalStructFieldNamesImpl()[index], ",")
+    var shadowed = "|"
+    var p = 0
+    while p < fn.params.length() {
+        shadowed = shadowed + fn.params[p].name + "|"
+        p = p + 1
+    }
+    var moved = "|"
+    let literal = statement.returnValue
+    var a = 0
+    while a < literal.arguments.length() {
+        let field = literal.arguments[a]
+        if field.operands.length() == 0 { return false }
+        let value = field.operands[0]
+        var name = ""
+        if (value.kind == "VarExpr" or value.kind == "Variable") and
+            not shadowed.contains("|" + value.variableName + "|") {
+            name = value.variableName
+        } else if value.kind == "MemberAccess" and value.operands.length() == 0 and
+            value.literalValue == "this" {
+            name = value.variableName
+        } else if value.kind == "MemberAccess" and value.operands.length() == 1 and
+            dropOpenReceiverIsThisState(value.operands[0]) {
+            name = value.variableName
+        }
+        if name == "" or moved.contains("|" + name + "|") { return false }
+        moved = moved + name + "|"
+        a = a + 1
+    }
+    var f = 0
+    while f < names.length() {
+        if not names[f].startsWith("@") and not moved.contains("|" + names[f] + "|") { return false }
+        f = f + 1
+    }
+    return true
+}
+
 fun dropOpenReceiverFunctionState(fn: FunctionNode, receiverType: String) r: Int {
     var shadowed = dropOpenReceiverBindingNamesState(fn.body, 0)
     var i = 0
@@ -3021,7 +3067,10 @@ fun dropRegisterOwnedReceiverState(output: StringBuilder,
             // every instantiation: drop it at each exit through one closed
             // instance's glue. An explicit header free in the body lowers
             // outside the owner table, so it keeps needing the proof above.
-            let closed = dropOpenReceiverStorageOnlyInstance(varTypes[idx])
+            var closed = dropOpenReceiverStorageOnlyInstance(varTypes[idx])
+            if closed == "" and dropOpenReceiverReturnsAllFieldsState(fn, varTypes[idx]) {
+                closed = dropOpenReceiverWordInstance(varTypes[idx])
+            }
             if closed != "" and dropKindOfTypeState(closed) == 3 {
                 ownerType = closed
                 kind = 3
@@ -3465,6 +3514,23 @@ fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
 
 // Parameter conventions are looked up in the borrow table, where own and
 // move parameters are recorded as "|own!function:index|".
+// True when `receiverType.methodName(...)` may consume its receiver: a
+// consuming convention mark, or a free/drop/into*/take*/unwrap*/expect*
+// operation. Unknown methods are treated as consuming.
+fun dropMethodMayConsumeReceiverState(receiverType: String, methodName: String) r: Bool {
+    if methodName == "free" or methodName == "drop" or methodName.startsWith("into") or
+        methodName.startsWith("take") or methodName.startsWith("unwrap") or
+        methodName.startsWith("expect") { return true }
+    var owner = receiverType
+    if owner.contains("::") and not owner.contains("<") { owner = dropPhysicalType(owner) }
+    let genericStart = owner.indexOf("<")
+    if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    if owner == "" { return true }
+    if hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) { return true }
+    let implMethodSymbol = implMethodSymbolBoundImpl(owner, methodName)
+    return implMethodSymbol != "" and hasConventionMarkImpl("ownrecv!" + implMethodSymbol)
+}
+
 // A fresh owned call result used only as a method receiver
 // (`make().count()`, `fresh().insert(k, v)`) is a statement temporary: it is
 // destroyed at the end of the statement unless the method consumes it.
@@ -3476,16 +3542,7 @@ fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
     if receiverType.startsWith("dyn ") { return false }
     let kind = dropKindOfTypeState(receiverType)
     if kind != 1 and kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
-    if methodName == "free" or methodName == "drop" or methodName.startsWith("into") or
-        methodName.startsWith("take") or methodName.startsWith("unwrap") or
-        methodName.startsWith("expect") { return false }
-    var owner = receiverType
-    if owner.contains("::") and not owner.contains("<") { owner = dropPhysicalType(owner) }
-    let genericStart = owner.indexOf("<")
-    if genericStart > 0 { owner = owner.substring(0, genericStart) }
-    if hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) { return false }
-    let implMethodSymbol = implMethodSymbolBoundImpl(owner, methodName)
-    if implMethodSymbol != "" and hasConventionMarkImpl("ownrecv!" + implMethodSymbol) { return false }
+    if dropMethodMayConsumeReceiverState(receiverType, methodName) { return false }
     return resultType == "" or resultType == "Void" or resultType == "Unit" or
         resultType == "Int" or resultType == "Bool" or resultType == "Float" or
         resultType == "Char" or resultType == "Int64" or resultType == "Int32" or

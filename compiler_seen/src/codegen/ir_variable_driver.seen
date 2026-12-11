@@ -1,7 +1,7 @@
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.ownership_rules.{functionValueConventionFits, ownershipTypeIsCopy, ownershipValueNeedsCount}
-import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueParameterTrustedImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueIsGenericImpl, moduleFunctionValueParameterTrustedImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
 import codegen.ir_codegen_feature_state.{reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureReprCClassNamesImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
@@ -260,6 +260,10 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
     expected: String) r: String {
     if expected == "" { return symbol }
     let actualSpelling = moduleFunctionValueSignatureImpl(name)
+    // A generic item's conventions were checked against the expected type
+    // (an own/borrow difference only for Copy parameters, which pass the same
+    // word either way); its erased symbol is the callback.
+    if actualSpelling == "" and moduleFunctionValueIsGenericImpl(name) { return symbol }
     if actualSpelling == "" {
         abort("error[E_FUNCTION_VALUE_ABI]: function item has no checked declaration signature")
     }

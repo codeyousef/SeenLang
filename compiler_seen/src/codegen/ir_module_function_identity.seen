@@ -1385,6 +1385,20 @@ fun moduleFunctionValueDeclarationImpl(name: String) r: Int {
     return found
 }
 
+// True when the function item `name` declares type parameters: its erased
+// symbol serves every instantiation, and its signature has no closed form.
+fun moduleFunctionValueIsGenericImpl(name: String) r: Bool {
+    let declaration = moduleFunctionValueDeclarationImpl(name)
+    if declaration < 0 { return false }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
+    var i = 0
+    while i < g_moduleFunctionBindingRegistry.genericOwners.length() {
+        if g_moduleFunctionBindingRegistry.genericOwners[i] == canonical { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun moduleFunctionValueSignatureImpl(name: String) r: String {
     let declaration = moduleFunctionValueDeclarationImpl(name)
     if declaration < 0 { return "" }
@@ -1420,7 +1434,7 @@ fun moduleFunctionValueSignatureImpl(name: String) r: String {
     }
     entries.free()
     var actualResult = resultSpelling
-    if actualResult == "" { actualResult = "Void" }
+    if actualResult == "" or actualResult == "Unknown" { actualResult = "Void" }
     if registry.hasDecorator(canonical, "async") {
         actualResult = semanticFutureType(actualResult)
     }

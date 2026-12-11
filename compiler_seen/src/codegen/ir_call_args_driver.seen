@@ -17,7 +17,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -362,6 +362,17 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         var borrowedPlaceSelection = false
         if argReg == "" {
             argType = inferLoweredExpressionType(ctx, argExpr)
+            // A function item passed to a function-typed parameter
+            // (`callbackPacket(p, replacePacket)`) is its code word; its
+            // inferred expression type is the item's result type.
+            if (argExpr.kind == "VarExpr" or argExpr.kind == "Variable") and
+                dropFunctionValueTypeState(paramSeenType) and
+                not dropFunctionValueTypeState(argType) and
+                findActiveVariableIndexImpl(varNames,
+                    getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+                    argExpr.variableName) < 0 {
+                argType = paramSeenType
+            }
             let sourceIsOption = genericAggregateOwnedOptionPayloadImpl(
                 argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
             let implicitOwningBox = paramIsOption and not sourceIsOption and

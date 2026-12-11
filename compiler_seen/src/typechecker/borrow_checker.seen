@@ -1435,6 +1435,12 @@ fun bcResolveDeclaredIdentity(bc: BorrowCheck, reference: TypeRef,
         else if semanticIsBuiltinType(reference.base) or
             semanticBuiltinGenericArity(reference.base) >= 0 {
             reference.identityBase = reference.base
+        } else if reference.arguments.length() == 0 and
+            (bc.registry.isGenericParameter(bc.functionCanonical, reference.base) or
+            bc.registry.isGenericParameter(bc.ownerCanonical, reference.base)) {
+            // A type parameter of the enclosing function or class
+            // (`(own State<T>) -> Void` inside `Factory<T>`) is resolved there.
+            reference.identityBase = reference.base
         } else { return false }
     }
     var i = 0
@@ -5444,12 +5450,7 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
             if exclusive {
                 description = "`ref` " + description
             }
-            // Two-phase: a `ref` argument only reserves its place while the
-            // later arguments are evaluated (`replace(text, text.length())`
-            // reads it into a fresh value); bcActivateRefArgumentLoans makes
-            // it exclusive before the call. Rule A2 still rejects another
-            // argument that borrows the same place.
-            bcPushLoan(bc, place, false, -1, 2, serial, description)
+            bcPushLoan(bc, place, exclusive, -1, 2, serial, description)
         }
         return
     }
@@ -5471,19 +5472,6 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck,
                     bcQuote(calleeDisplay))
         }
         i = i + 1
-    }
-}
-
-// Every argument of this call is evaluated: the reserved `ref` argument
-// loans become exclusive for the call itself.
-fun bcActivateRefArgumentLoans(bc: BorrowCheck, loanMark: Int, serial: Int) r: Void {
-    var loan = loanMark
-    while loan < bc.lPaths.length() {
-        if bc.lKind[loan] == 2 and bc.lCall[loan] == serial and
-            bc.lWhat[loan].startsWith("`ref` argument ") {
-            bc.lExclusive[loan] = 1
-        }
-        loan = loan + 1
     }
 }
 
@@ -5878,6 +5866,23 @@ fun bcTwoPhaseReadOnly(bc: BorrowCheck, expression: ParserExpressionNode,
         return true
     }
     if kind == "Unary" and expression.operator == "&" { return false }
+    if kind == "Sentinel" { return true }
+    // A conditional or an early `return` built only from reads moves nothing
+    // out of the reserved place (`replace(text, if ok { return "a" + text }
+    // else { "b" })`): every operand and branch side effect is checked.
+    if kind == "IfExpression" or kind == "ReturnExpr" {
+        var part = 0
+        while part < expression.operands.length() {
+            if not bcTwoPhaseReadOnly(bc, expression.operands[part], depth + 1) { return false }
+            part = part + 1
+        }
+        part = 0
+        while part < expression.arguments.length() {
+            if not bcTwoPhaseReadOnly(bc, expression.arguments[part], depth + 1) { return false }
+            part = part + 1
+        }
+        return true
+    }
     let projection = kind == "MemberAccess" or kind == "IndexAccess" or
         kind == "SafeNavigation" or kind == "Binary" or kind == "Unary"
     let call = kind == "Call" or kind == "MethodCall"
@@ -7740,7 +7745,6 @@ fun bcEvalCall(bc: BorrowCheck, expression: ParserExpressionNode) r: Void {
             }
         }
     }
-    bcActivateRefArgumentLoans(bc, loanMark, serial)
     let guardedPairs = bcGuardedElementPairs(bc, expression, callee)
     bcCheckArgumentOverlaps(bc, holdMark, callee.display, guardedPairs)
     if inlineClosures > 0 {

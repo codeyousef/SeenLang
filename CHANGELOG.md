@@ -929,10 +929,13 @@ memory-safety work is complete.
   during inference: freeing or storing such a parameter makes it owned.
 - Moving an implicit receiver field (`Pair{first: second, second: first}` in a
   method) follows rule O7 exactly as the explicit `this.second` does.
-- A `ref` argument is reserved while the call's later arguments are evaluated
-  and becomes exclusive at the call (two-phase), so
-  `replace(text, text.length())` checks. An argument that borrows the same
-  place is still rejected.
+- A later argument evaluated against a two-phase `ref` reservation may be an
+  `if` expression (or leave the function with `return`) when every part of
+  it only reads: `replace(text, if ok { return "a" + text } else { "b" })`.
+- A generic function item used as a callback (`let f: (ref Int8, Int8) -> Void
+  = genericWrite`) passes Copy arguments through its erased symbol.
+- A callback type that names the enclosing class's type parameter
+  (`(own State<T>) -> Void` inside `Factory<T>`) resolves at its call.
 - Returning a `let` alias of a parameter's field infers a shared result, never
   `ref`, even when the function also writes through that parameter.
 - Async suspension capture inference no longer leaks one function's call-result
