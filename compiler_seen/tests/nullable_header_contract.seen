@@ -1,6 +1,6 @@
 import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
 import bootstrap.frontend.{run_frontend}
-import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{ParserExpressionNode, ProgramNode}
 import typechecker.borrow_checker.{BorrowCheck, bcTypeOf, bcDeclaredMethodResultIdentity, bcResolveMethod, bcResolveCall, bcDeclare, bcOwnsNullableViewHeader, bcFlagOwnedNullableHeader, bcFlagTypedReceiver, bcFlagParameter, bcDeclaredNullableHasHeader, checkBorrowsModule, bcCollectNullablePayloadHolds, bcPushLoan, bcBorrowSource}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes}
 import codegen.ir_type_mapping.{normalizeDeclaredTypePartsImpl}
@@ -56,33 +56,34 @@ fun importedGenericMethodResultTypes() r: Bool {
         "method_alias::View", "method-alias.seen", 1, 1)
     registry.registerGenericParameter("method_alias::View", "P")
     registry.setDeclarationDetail("method_alias::View", "method_support::Wrapper<P>")
-    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
-        "method_consumer", "method-consumer.seen")
-    bcDeclare(checker, "wrapper", 1, true, "method_support::Wrapper<RenamedEndpoint>", -1, 0, "local")
+    let checkerTypes = LocalTypeTable.new()
+    let checkerProgram = ProgramNode.new()
+    let checker = BorrowCheck.new("method_consumer", "method-consumer.seen")
+    bcDeclare(checker, checkerTypes, "wrapper", 1, true, "method_support::Wrapper<RenamedEndpoint>", -1, 0, "local")
     let query = ParserExpressionNode.new()
     query.kind = "MethodCall"; query.literalValue = "wrapper"; query.callee = "unwrap"
-    if bcTypeOf(checker, query) != "method_support::Endpoint" { return false }
+    if bcTypeOf(checker, registry, checkerProgram, query) != "method_support::Endpoint" { return false }
     let sync = ParserExpressionNode.new()
     sync.kind = "MethodCall"; sync.callee = "sync"; sync.operands.push(query)
-    let resolved = bcResolveCall(checker, sync)
+    let resolved = bcResolveCall(checker, registry, checkerProgram, sync)
     if resolved.known != 1 or resolved.canonical != "method_support::Endpoint.sync" or
         resolved.returnType != "Int" { return false }
-    let batch = bcResolveMethod(checker, "method_support::Batch<RenamedEndpoint>",
+    let batch = bcResolveMethod(checker, registry, checkerProgram, "method_support::Batch<RenamedEndpoint>",
         "entries", 0, "batch.entries")
     if batch.returnType != "Array<method_support::Endpoint>" { return false }
-    if bcDeclaredMethodResultIdentity(checker, "method_support::Child<RenamedEndpoint>",
+    if bcDeclaredMethodResultIdentity(checker, registry, "method_support::Child<RenamedEndpoint>",
         "method_support::Wrapper.unwrap", "method_consumer", 0) != "method_support::Endpoint" or
-        bcDeclaredMethodResultIdentity(checker, "method_alias::View<RenamedEndpoint>",
+        bcDeclaredMethodResultIdentity(checker, registry, "method_alias::View<RenamedEndpoint>",
             "method_support::Wrapper.unwrap", "method_consumer", 0) != "method_support::Endpoint" or
-        bcDeclaredMethodResultIdentity(checker, "method_support::Wrapper<Int,String>",
+        bcDeclaredMethodResultIdentity(checker, registry, "method_support::Wrapper<Int,String>",
             "method_support::Wrapper.unwrap", "method_consumer", 0) != "" { return false }
-    let nominal = bcResolveMethod(checker, "method_consumer::Wrapper<RenamedEndpoint>",
+    let nominal = bcResolveMethod(checker, registry, checkerProgram, "method_consumer::Wrapper<RenamedEndpoint>",
         "unwrap", 0, "nominal.unwrap")
     if nominal.returnType != "Bool" { return false }
     // Repeated receiver actuals must not contaminate the cached declaration.
-    let scalar = bcResolveMethod(checker, "method_support::Wrapper<UInt8>",
+    let scalar = bcResolveMethod(checker, registry, checkerProgram, "method_support::Wrapper<UInt8>",
         "unwrap", 0, "scalar.unwrap")
-    let object = bcResolveMethod(checker, "method_support::Wrapper<RenamedEndpoint>",
+    let object = bcResolveMethod(checker, registry, checkerProgram, "method_support::Wrapper<RenamedEndpoint>",
         "unwrap", 0, "object.unwrap")
     return scalar.returnType == "UInt8" and object.returnType == "method_support::Endpoint"
 }
@@ -151,17 +152,18 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
         "consumer", "consumer.seen", registry)
     if nominalDeclarations.diagnostics.length() != 0 { return false }
     let table = LocalTypeTable.new()
-    let checker = BorrowCheck.new(registry, table, "consumer", "consumer.seen")
-    let custom = bcResolveMethod(checker, "consumer::Option<Int64>",
+    let checkerProgram = ProgramNode.new()
+    let checker = BorrowCheck.new("consumer", "consumer.seen")
+    let custom = bcResolveMethod(checker, registry, checkerProgram, "consumer::Option<Int64>",
         "unwrap", 0, "custom.unwrap")
     if custom.returnType != "Bool" { return false }
-    if not bcDeclaredNullableHasHeader(checker,
+    if not bcDeclaredNullableHasHeader(checker, registry,
         "seen_std.src.core.option::Option<Int64>", false) or
-        not bcDeclaredNullableHasHeader(checker,
+        not bcDeclaredNullableHasHeader(checker, registry,
             "seen_std.src.core.option::Option<Link<Int>>", false) or
-        bcDeclaredNullableHasHeader(checker, "Link<Int>?", true) or
-        bcDeclaredNullableHasHeader(checker, "Option<Link<Int>>", true) or
-        bcDeclaredNullableHasHeader(checker, "consumer::Option<Int64>", false) {
+        bcDeclaredNullableHasHeader(checker, registry, "Link<Int>?", true) or
+        bcDeclaredNullableHasHeader(checker, registry, "Option<Link<Int>>", true) or
+        bcDeclaredNullableHasHeader(checker, registry, "consumer::Option<Int64>", false) {
         return false
     }
     if ownershipConsumingNullablePayload(registry, "consumer",
@@ -182,15 +184,15 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     registry.setDeclarationDetail("consumer::LoopAlias", "consumer::LoopAlias")
     if ownershipConsumingNullablePayload(registry, "consumer",
         "consumer::LoopAlias", "intoSome") != "" { return false }
-    let scalar = bcResolveMethod(checker,
+    let scalar = bcResolveMethod(checker, registry, checkerProgram,
         "seen_std.src.core.option::Option<Int64>", "unwrap", 0, "code.unwrap")
     if scalar.returnType != "Int64" or scalar.result != "borrow" { return false }
-    let owned = bcResolveMethod(checker,
+    let owned = bcResolveMethod(checker, registry, checkerProgram,
         "seen_std.src.core.option::Option<consumer::Owner>", "unwrap", 0, "item.unwrap")
     if owned.returnType != "consumer::Owner" or owned.result != "borrow" { return false }
-    let success = bcResolveMethod(checker,
+    let success = bcResolveMethod(checker, registry, checkerProgram,
         "seen_std.src.core.result::Result<Int64,String>", "unwrap", 0, "result.unwrap")
-    let failure = bcResolveMethod(checker,
+    let failure = bcResolveMethod(checker, registry, checkerProgram,
         "seen_std.src.core.result::Result<Int64,String>", "unwrapErr", 0, "result.unwrapErr")
     if success.returnType != "Int64" or failure.returnType != "String" {
         return false
@@ -206,10 +208,10 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
         "seen_std.src.core.option::Option<Int64>")
     let original = table.lookup("consumer::extract", "wrapped", 3, 5)
     if original != "seen_std.src.core.option::Option<Int64>" { return false }
-    let binding = bcDeclare(checker, "wrapped", 1, false, "Int64", -1,
+    let binding = bcDeclare(checker, table, "wrapped", 1, false, "Int64", -1,
         bcFlagOwnedNullableHeader(), "owned view header")
     if binding < 0 { return false }
-    let extracted = bcResolveCall(checker, into)
+    let extracted = bcResolveCall(checker, registry, checkerProgram, into)
     if extracted.canonical != "seen_std.src.core.option::Option.intoSome" or
         extracted.receiver != "own" or extracted.result != "own" or
         extracted.returnType != "Int64" { return false }
@@ -218,14 +220,14 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     checker.ownerCanonical = "seen_std.src.core.option::Option"
     table.record("consumer::extract", "this", 8, 11,
         "seen_std.src.core.option::Option<String>")
-    let receiverBinding = bcDeclare(checker, "this", 1, false, "String", -1,
+    let receiverBinding = bcDeclare(checker, table, "this", 1, false, "String", -1,
         bcFlagTypedReceiver() + bcFlagParameter(), "typed receiver")
     if receiverBinding < 0 { return false }
     let receiverCall = ParserExpressionNode.new()
     receiverCall.kind = "MethodCall"
     receiverCall.literalValue = "this"
     receiverCall.callee = "intoSome"
-    let receiverExtraction = bcResolveCall(checker, receiverCall)
+    let receiverExtraction = bcResolveCall(checker, registry, checkerProgram, receiverCall)
     if receiverExtraction.returnType != "String" or
         receiverExtraction.receiver != "own" { return false }
     let cast = ParserExpressionNode.new()
@@ -235,7 +237,7 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     header.kind = "VarExpr"
     header.variableName = "wrapped"
     cast.operands.push(header)
-    if not bcOwnsNullableViewHeader(checker, cast) { return false }
+    if not bcOwnsNullableViewHeader(checker, registry, checkerProgram, cast) { return false }
     let choice = ParserExpressionNode.new()
     choice.kind = "IfExpression"
     let condition = ParserExpressionNode.new()
@@ -248,7 +250,7 @@ fun canonicalWrapperQueryPayloadTypes() r: Bool {
     choice.operands.push(condition)
     choice.operands.push(cast)
     choice.operands.push(empty)
-    return bcOwnsNullableViewHeader(checker, choice)
+    return bcOwnsNullableViewHeader(checker, registry, checkerProgram, choice)
 }
 
 fun intrinsicPlaceArgumentContract() r: Bool {
@@ -266,9 +268,8 @@ fun intrinsicPlaceArgumentContract() r: Bool {
     let shadowDeclarations = collectLexicalSemanticModule(shadow.program,
         "user", "user.seen", registry)
     if shadowDeclarations.diagnostics.length() != 0 { return false }
-    let table = LocalTypeTable.new()
-    let checker = BorrowCheck.new(registry, table,
-        "seen_std.src.core.option", "seen_std/src/core/option.seen")
+    let checkerProgram = ProgramNode.new()
+    let checker = BorrowCheck.new("seen_std.src.core.option", "seen_std/src/core/option.seen")
     let call = ParserExpressionNode.new()
     call.kind = "Call"
     call.callee = "ownershipTake"
@@ -277,26 +278,26 @@ fun intrinsicPlaceArgumentContract() r: Bool {
     place.literalValue = "this"
     place.variableName = "value"
     call.arguments.push(place)
-    let operation = bcResolveCall(checker, call)
+    let operation = bcResolveCall(checker, registry, checkerProgram, call)
     if operation.conventionAt(0) != "ref" or
         operation.parameterTypeAt(0) != "" { return false }
     call.callee = "ownershipTake<Int>"
-    let explicitOperation = bcResolveCall(checker, call)
+    let explicitOperation = bcResolveCall(checker, registry, checkerProgram, call)
     if explicitOperation.conventionAt(0) != "ref" or
         explicitOperation.canonical != "seen_std.src.core.option::ownershipTake" {
         return false
     }
     call.callee = "user::ownershipTake<Int>"
-    let ordinary = bcResolveCall(checker, call)
+    let ordinary = bcResolveCall(checker, registry, checkerProgram, call)
     if ordinary.conventionAt(0) != "own" or
         ordinary.parameterTypeAt(0) == "" or
         ordinary.canonical != "user::ownershipTake" { return false }
     call.callee = "user::inspect<Int>"
-    let query = bcResolveCall(checker, call)
+    let query = bcResolveCall(checker, registry, checkerProgram, call)
     if query.canonical != "user::inspect" or
         query.conventionAt(0) != "borrow" { return false }
     call.callee = "user::Slot<Int>"
-    let constructor = bcResolveCall(checker, call)
+    let constructor = bcResolveCall(checker, registry, checkerProgram, call)
     return constructor.known == 1 and constructor.conventionAt(0) == "own" and
         constructor.returnType == "user::Slot<Int>"
 }
@@ -395,11 +396,12 @@ fun nullablePayloadRootsContract() r: Bool {
     let declarations = collectLexicalSemanticModule(option.program,
         "seen_std.src.core.option", "seen_std/src/core/option.seen", registry)
     if declarations.diagnostics.length() != 0 { return false }
-    let checker = BorrowCheck.new(registry, LocalTypeTable.new(),
-        "consumer", "consumer.seen")
-    let root = bcDeclare(checker, "parent", 1, false, "consumer::Box", -1,
+    let checkerTypes = LocalTypeTable.new()
+    let checkerProgram = ProgramNode.new()
+    let checker = BorrowCheck.new("consumer", "consumer.seen")
+    let root = bcDeclare(checker, checkerTypes, "parent", 1, false, "consumer::Box", -1,
         0, "parent owner")
-    let header = bcDeclare(checker, "header", 1, false,
+    let header = bcDeclare(checker, checkerTypes, "header", 1, false,
         "seen_std.src.core.option::Option<consumer::Owner>", -1,
         bcFlagOwnedNullableHeader(), "view header owner")
     let payloadRoot = checker.bTokens[root] + ".child"
@@ -409,28 +411,28 @@ fun nullablePayloadRootsContract() r: Bool {
     expression.variableName = "header"
     let paths = Array<String>()
     let flags = Array<Int>()
-    bcCollectNullablePayloadHolds(checker, expression, paths, flags, 0)
+    bcCollectNullablePayloadHolds(checker, registry, checkerProgram, expression, paths, flags, 0)
     if paths.length() != 1 or paths[0] != payloadRoot or flags[0] != 0 or
-        bcBorrowSource(checker, expression) == "" {
+        bcBorrowSource(checker, registry, checkerProgram, expression) == "" {
         return false
     }
-    let textHeader = bcDeclare(checker, "textHeader", 1, false,
+    let textHeader = bcDeclare(checker, checkerTypes, "textHeader", 1, false,
         "String", -1, bcFlagOwnedNullableHeader(), "native String header view")
     let textExpression = ParserExpressionNode.new()
     textExpression.kind = "VarExpr"
     textExpression.variableName = "textHeader"
-    if bcBorrowSource(checker, textExpression) == "" { return false }
+    if bcBorrowSource(checker, registry, checkerProgram, textExpression) == "" { return false }
     let nested = ParserExpressionNode.new()
     nested.kind = "Call"
     nested.callee = "seen_std.src.core.option::Some"
     nested.arguments.push(expression)
     let nestedPaths = Array<String>()
     let nestedFlags = Array<Int>()
-    bcCollectNullablePayloadHolds(checker, nested, nestedPaths, nestedFlags, 0)
+    bcCollectNullablePayloadHolds(checker, registry, checkerProgram, nested, nestedPaths, nestedFlags, 0)
     if nestedPaths.length() != 1 or nestedPaths[0] != checker.bTokens[header] {
         return false
     }
-    let map = bcDeclare(checker, "map", 1, false,
+    let map = bcDeclare(checker, checkerTypes, "map", 1, false,
         "Map<String,consumer::Owner>", -1, 0, "native map owner")
     let lookup = ParserExpressionNode.new()
     lookup.kind = "MethodCall"
@@ -438,7 +440,7 @@ fun nullablePayloadRootsContract() r: Bool {
     lookup.callee = "get"
     let lookupPaths = Array<String>()
     let lookupFlags = Array<Int>()
-    bcCollectNullablePayloadHolds(checker, lookup, lookupPaths, lookupFlags, 0)
+    bcCollectNullablePayloadHolds(checker, registry, checkerProgram, lookup, lookupPaths, lookupFlags, 0)
     return lookupPaths.length() == 1 and lookupPaths[0] == checker.bTokens[map]
 }
 
