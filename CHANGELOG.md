@@ -907,6 +907,40 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Function types work as generic arguments: `id<(Int) -> Int>(f)` and
+  `Some<(A, B) -> R>(f)` resolve (the `>` of `->` no longer closes the type
+  argument list), and an `Option` of a function value stores, unwraps,
+  extracts, overwrites and drops it as the plain function word it is.
+- Calling the result of another call, index or closure (`make()(1)`) is
+  rejected with E_CALL_RESULT_CALLEE; it had silently compiled as `make(1)`.
+- `unsafe fun` methods in classes, traits and `impl` blocks require an unsafe
+  context at every call, including through a generic bound or `dyn Trait`.
+  The `unsafe` keyword had been dropped from such methods.
+- `Option.Store` releases the value it replaces, and `Option.WithValue` keeps
+  its own count of a String payload (the box pointed at a freed string).
+- `StringHashMap<V>` with any value type uses the native String-keyed map:
+  `get` returns the stored value, and the map is freed with its values.
+- `Vec<T>.withCapacity(n)` lowers natively instead of failing to link.
+- A generic queue or ring storing an inline data struct owns and drops each
+  value exactly once (the owned-queue contract leaked or freed it twice).
+- Moving a field out through a nested path (`holder.child.first`) no longer
+  runs the destructor again on the emptied slot.
+- A generic data struct whose fields do not use its type parameters
+  (`GenericEmpty<Int>`) runs its destructor on `free()`; an `Array` of an
+  alias of an empty data struct uses the target's layout.
+- `isSome`, `isNone` and `unwrapOr` treat a cleared (zero) `T?` slot as null,
+  and a `null` literal stored into a `T?` slot is the zero handle rather
+  than an allocated None box.
+- A field read through a `T?` field (`this.outcome.progress`) reads the
+  payload object, and a narrowed data-struct local is the struct value, in
+  every module.
+- A generic method that forwards to a body needing a concrete inherited
+  layout is rejected with E_GENERIC_METHOD_SPECIALIZATION instead of
+  crashing code generation, and unused generic templates that build an
+  inherited class are no longer emitted.
+- A multithread executor is handed out only after its workers are idle, so
+  live-resource counts are stable (they changed intermittently under load),
+  and a spawn rejected by a full executor reports no progress.
 - The memory-safety release gate reports a failure when it cannot read the
   tracked source inventory or complete a source scan.
 - A method that owns its receiver can move a nullable field's payload out
