@@ -3546,6 +3546,25 @@ fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
     return dropResultCannotBorrowState(resultType)
 }
 
+// A scalar result, or a Result/Option whose arguments are all scalar
+// (`Result<Int, Int>`): it cannot keep an argument's box alive.
+fun dropScalarWrapperResultState(resultType: String) r: Bool {
+    if dropResultCannotBorrowState(resultType) { return true }
+    let reference = parseTypeRef(resultType, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable { return false }
+    let base = reference.base
+    let wrapper = base == "Result" or base == "Option" or
+        base.endsWith("::Result") or base.endsWith("::Option")
+    if not wrapper or reference.arguments.length() == 0 { return false }
+    var i = 0
+    while i < reference.arguments.length() {
+        if not dropResultCannotBorrowState(reference.arguments[i].canonical()) { return false }
+        i = i + 1
+    }
+    return true
+}
+
 // A scalar or Void result holds no reference into an argument or receiver.
 fun dropResultCannotBorrowState(resultType: String) r: Bool {
     return resultType == "" or resultType == "Void" or resultType == "Unit" or

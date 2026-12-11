@@ -17,7 +17,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -623,8 +623,9 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
             not dropCalleeOwnsArgumentState(funcName, argIdx) and
             not dropCalleeIsConstructorState(funcName) and
-            // A `dyn` result (`borrow dyn T`) may be the box itself.
-            not getFunctionReturnTypeWithGlobalStateImpl(funcName).contains("dyn ") {
+            // Any other result may hold the box itself (`borrow dyn T`) or
+            // an owner built around it.
+            dropScalarWrapperResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.
