@@ -151,18 +151,26 @@ fun normalizeSeenTypeNameState(seenType: String) r: String {
 // Lowering uses the semantic proof, including imported declaration identity;
 // class spelling or field-count guesses cannot turn an owner into a value.
 fun valueTypeDeclarationIndexState(typeName: String) r: Int {
-    let registry = genericAggregateRegistryImpl()
-    var index = registry.findCanonical(typeName)
+    // The owner and physical-row queries read the registry themselves: each
+    // lookup reaches it afresh instead of holding one borrow across them.
+    var index = genericAggregateRegistryImpl().findCanonical(typeName)
     if index < 0 {
         let canonical = moduleSourceDeclarationOwnerImpl(typeName)
-        if canonical != "" { index = registry.findCanonical(canonical) }
+        if canonical != "" {
+            index = genericAggregateRegistryImpl().findCanonical(canonical)
+        }
     }
-    if index < 0 { index = registry.lookupIndex(g_moduleFunctionOwner, typeName) }
+    if index < 0 {
+        index = genericAggregateRegistryImpl().lookupIndex(
+            g_moduleFunctionOwner, typeName)
+    }
     if index < 0 {
         // A generic instance hosted by another module stores a foreign type
         // under its unique physical row name.
         let declared = modulePhysicalClassCanonicalImpl(typeName)
-        if declared != "" { index = registry.findCanonical(declared) }
+        if declared != "" {
+            index = genericAggregateRegistryImpl().findCanonical(declared)
+        }
     }
     let open = typeName.indexOf("<")
     if index < 0 and open > 0 and typeName.endsWith(">") {
