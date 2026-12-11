@@ -6,7 +6,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleRefParameterUsesInoutSlotImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_link_gen.{linkMarkReceiverSpine}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl}
 import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coerceBorrowedNullableTargetCoreImpl}
@@ -330,9 +330,12 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if hasConventionMarkImpl("writtenref!" + funcName + ":" + parameterSlot.toString()) {
             var expected = closedParameter
             if expected == "" { expected = paramSeenType }
-            if moduleCopyParameterUsesInoutSlotImpl("ref", expected) {
+            let foreignCallee = callArgumentCalleeIsExternImpl(funcName)
+            if (foreignCallee and moduleCopyParameterUsesInoutSlotImpl("ref", expected)) or
+                (not foreignCallee and moduleRefParameterUsesInoutSlotImpl("ref", expected)) {
                 let actual = inferLoweredExpressionType(ctx, argExpr)
-                if not moduleCopyParameterUsesInoutSlotImpl("ref", actual) {
+                if (foreignCallee and not moduleCopyParameterUsesInoutSlotImpl("ref", actual)) or
+                    (not foreignCallee and not moduleRefParameterUsesInoutSlotImpl("ref", actual)) {
                     abort("error[E_BORROW_REF_TYPE]: a Copy ref requires the checked Copy value slot")
                 }
                 // Decide from the parameter, not a Copy Link argument that

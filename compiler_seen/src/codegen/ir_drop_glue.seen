@@ -74,8 +74,29 @@ var g_dropDestructorCount: Int = 0
 var g_dropBorrowedCountSlots: Array<String> = Array<String>()
 var g_dropBorrowedCountBase: Int = 0
 var g_dropSavedBorrowedCountBases: Array<Int> = Array<Int>()
+// Parallel to g_dropBorrowedCountSlots: the class type of a written `ref`
+// parameter's caller slot, or "" for a Copy count slot.
+var g_dropRefHandleTypes: Array<String> = Array<String>()
 fun dropRegisterBorrowedCountSlot(slot: String) r: Void {
-    if not dropBorrowedCountSlot(slot) { g_dropBorrowedCountSlots.push(slot) }
+    if not dropBorrowedCountSlot(slot) {
+        g_dropBorrowedCountSlots.push(slot)
+        g_dropRefHandleTypes.push("")
+    }
+}
+// A written `ref` class parameter: the callee replaces the caller's handle
+// and releases the replaced object, never the final one on exit.
+fun dropRegisterRefHandleSlot(slot: String, typeName: String) r: Void {
+    if dropBorrowedCountSlot(slot) { return }
+    g_dropBorrowedCountSlots.push(slot)
+    g_dropRefHandleTypes.push(typeName)
+}
+fun dropRefHandleSlotType(slot: String) r: String {
+    var i = g_dropBorrowedCountSlots.length() - 1
+    while i >= g_dropBorrowedCountBase {
+        if g_dropBorrowedCountSlots[i] == slot { return g_dropRefHandleTypes[i] }
+        i = i - 1
+    }
+    return ""
 }
 fun dropBorrowedCountSlot(slot: String) r: Bool {
     var i = g_dropBorrowedCountBase
@@ -4425,7 +4446,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 
 // A function or method body starts: no owners, loops or temporaries.
 fun dropResetFunctionState() r: Void {
-    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop() }
+    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop(); g_dropRefHandleTypes.pop() }
     g_dropExternalDestructorSlot = ""
     g_dropExternalDestructorType = ""
     g_dropDrainCount = g_dropDrainBase
@@ -4605,7 +4626,7 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropOwnerCount = g_dropOwnerBase
     g_dropLoopDepth = g_dropLoopFloor
     g_dropTempCount = g_dropTempFloor
-    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop() }
+    while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop(); g_dropRefHandleTypes.pop() }
     g_dropSavedDepth = g_dropSavedDepth - 1
     g_dropBorrowedCountBase = g_dropSavedBorrowedCountBases[g_dropSavedDepth]
     g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]

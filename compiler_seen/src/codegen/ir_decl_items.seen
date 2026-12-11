@@ -1,3 +1,4 @@
+import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
 import env.env.{has}
 import parser.real_parser.{parserGlobalTypeEnd}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleMethodReceiverAliasImpl, moduleCallIsHostedSomeInstanceImpl}
@@ -485,7 +486,7 @@ fun registerFunctionBorrowMetadataIntoStateImpl(fn: FunctionNode,
     }
 }
 
-fun collectDeclaredParamTypeInfoImpl(params: Array<ParamNode>,
+fun collectDeclaredParamTypeInfoImpl(params: Array<ParamNode>, isExtern: Bool,
     paramSeenTypes: Array<String>, paramLlvmTypes: Array<String>,
     structNames: Array<String>, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
@@ -495,7 +496,9 @@ fun collectDeclaredParamTypeInfoImpl(params: Array<ParamNode>,
     while paramIdx < params.length() {
         let paramTypeName = normalizeDeclaredTypeNodeImpl(params[paramIdx].paramType)
         paramSeenTypes.push(paramTypeName)
-        if moduleCopyParameterUsesInoutSlotImpl(parameterConvention(params[paramIdx]), paramTypeName) {
+        let word = parameterConvention(params[paramIdx])
+        if (isExtern and moduleCopyParameterUsesInoutSlotImpl(word, paramTypeName)) or
+            (not isExtern and moduleRefParameterUsesInoutSlotImpl(word, paramTypeName)) {
             paramLlvmTypes.push("ptr")
         } else {
             paramLlvmTypes.push(mapDeclaredTypeImpl(paramTypeName, structNames,
@@ -596,7 +599,7 @@ fun registerClassMethodDeclarationsIntoStateImpl(className: String,
         }
         let methodSeenParamTypes = Array<String>()
         let methodLlvmParamTypes = Array<String>()
-        collectDeclaredParamTypeInfoImpl(method.params, methodSeenParamTypes,
+        collectDeclaredParamTypeInfoImpl(method.params, false, methodSeenParamTypes,
             methodLlvmParamTypes, ctx.structNames, ctx.typeAliasNames,
             ctx.typeAliasTargets, ctx.typeAliasCount,
             ctx.state.enumTypeNames, ctx.reprCClassNames)
@@ -682,7 +685,7 @@ fun registerTopLevelFunctionDeclarationIntoStateImpl(funcObj: FunctionNode,
     }
     let declSeenParamTypes = Array<String>()
     let declLlvmParamTypes = Array<String>()
-    collectDeclaredParamTypeInfoImpl(funcObj.params, declSeenParamTypes,
+    collectDeclaredParamTypeInfoImpl(funcObj.params, funcObj.isExtern, declSeenParamTypes,
         declLlvmParamTypes, ctx.structNames, ctx.typeAliasNames,
         ctx.typeAliasTargets, ctx.typeAliasCount, ctx.state.enumTypeNames,
         ctx.reprCClassNames)

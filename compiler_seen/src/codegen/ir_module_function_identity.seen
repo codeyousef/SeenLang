@@ -1,3 +1,4 @@
+import codegen.ir_drop_glue.{dropHostedAggregateKey}
 import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
@@ -337,6 +338,30 @@ fun moduleCopyParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool
     return false
 }
 
+// A written `ref` parameter of a Seen function denotes the caller's slot for
+// Copy values and for class handles alike: assigning the parameter replaces
+// the caller's object (`fun put(ref slot: Holder, h: Holder) { slot = h }`).
+// Foreign declarations keep the handle ABI (moduleCopyParameterUsesInoutSlotImpl).
+fun moduleRefParameterUsesInoutSlotImpl(word: String, spelling: String) r: Bool {
+    if moduleCopyParameterUsesInoutSlotImpl(word, spelling) { return true }
+    if word != "ref" or g_moduleFunctionBindingsActive == 0 { return false }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.nullable { return false }
+    reference.ownership = ""
+    let identity = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
+        g_moduleFunctionOwner, reference.canonicalIdentity())
+    var base = reference.base
+    if identity != "" {
+        let closed = parseTypeRef(identity, 0, 0, "")
+        defer { closed.free() }
+        if closed.valid and closed.kind == "named" { base = closed.base }
+    }
+    var index = g_moduleFunctionBindingRegistry.findCanonical(base)
+    if index < 0 { index = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, base) }
+    return index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Class"
+}
+
 fun installModuleFreeFunctionBindingsImpl(registry: SemanticDeclarationRegistry)
     r: Void {
 
@@ -537,6 +562,16 @@ fun moduleRecordedPhysicalRowImpl(canonical: String,
 // lexical import spelling. Reverse only an exact, unique registered binding;
 // an ambiguous physical basename cannot recover a declaration by guessing.
 fun moduleClassInheritanceSourceSpellingImpl(className: String) r: String {
+    // A hosted generic instance row (`__seen_module_<hex>_`, possibly with
+    // its module prefix) is the closed instance it encodes
+    // (`m::Wrapper<String>` for `class Named extends Wrapper<String>`).
+    var physical = className
+    let qualified = physical.lastIndexOf("::")
+    if qualified >= 0 and physical.substring(qualified + 2, physical.length()).startsWith("__seen_module_") {
+        physical = physical.substring(qualified + 2, physical.length())
+    }
+    let hostedKey = dropHostedAggregateKey(physical)
+    if hostedKey != "" { return hostedKey }
     let reference = parseTypeRef(className, 0, 0, "")
     if not reference.valid or reference.kind != "named" { return "" }
     if g_moduleFunctionBindingRegistry.findCanonical(reference.base) >= 0 { return className }
