@@ -177,11 +177,10 @@ fun genericAggregateClassCountImpl() r: Int {
 fun genericAggregateClassParameterTableImpl(names: Array<String>,
     params: Array<String>) r: Void {
 
-    let registry = genericAggregateRegistryImpl()
     var i = 0
     while i < g_genericAggregateClassOwners.length() {
         let owner = g_genericAggregateClassOwners[i]
-        let count = registry.genericParameterCountForOwner(owner)
+        let count = genericAggregateRegistryImpl().genericParameterCountForOwner(owner)
         if count > 0 {
             var joined = ""
             var p = 0
@@ -190,6 +189,9 @@ fun genericAggregateClassParameterTableImpl(names: Array<String>,
                 joined = joined + genericAggregateParameterNameImpl(owner, p)
                 p = p + 1
             }
+            // The parameter-name query reads the registry, so borrow it only
+            // after the names are joined.
+            let registry = genericAggregateRegistryImpl()
             let index = registry.findCanonical(owner)
             if index >= 0 { names.push(registry.names[index]); params.push(joined) }
         }
@@ -812,12 +814,12 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         names.free()
         // The target is resolved in the alias definition's lexical scope.
         // Actual open arguments keep their generic identity across that hop.
-        let previousOpenParameters = g_genericAggregateOpenParameters
-        let aliasScope = Array<String>()
-        g_genericAggregateOpenParameters = aliasScope
+        let previousOpenParameters = replace(g_genericAggregateOpenParameters,
+            Array<String>())
         genericAggregateResolveTypeImpl(resolved,
             genericAggregateRegistryImpl().modules[index], depth + 1)
-        g_genericAggregateOpenParameters = previousOpenParameters
+        let aliasScope = replace(g_genericAggregateOpenParameters,
+            previousOpenParameters)
         aliasScope.free()
         typeRef.kind = resolved.kind
         typeRef.base = resolved.base
@@ -2359,8 +2361,10 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             i = i + 1
             continue
         }
+        var useDeclaration = -1
+        if discover { useDeclaration = genericAggregateRegistryImpl().findCanonical(use.canonical) }
         if discover and localDeclarationNeedsConcreteRefAbi(genericAggregateRegistryImpl(),
-            genericAggregateRegistryImpl().findCanonical(use.canonical)) {
+            useDeclaration) {
             // Reuse the existing finite body-demand worklist so generic
             // forwarding callers are specialized transitively as well.
             markGenericHierarchyCallerImpl(use.canonical)

@@ -338,16 +338,16 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     if discover { phase = "discovery" }
     let previousContext = setGenericAggregateVisitContextImpl(moduleName + "::" +
         function.name + " during " + phase)
-    let previousValueNames = g_genericAggregateValueNames
-    g_genericAggregateValueNames = Array<String>()
+    let previousValueNames = replace(g_genericAggregateValueNames,
+        Array<String>())
     g_genericAggregateValueNames.push("this")
-    let previousOpenParameters = g_genericAggregateOpenParameters
+    var previousOpenParameters = Array<String>()
     let ownParameterCount = genericParameterCount(function.decorators)
     if ownParameterCount > 0 {
         let openParameters = Array<String>()
         var p = 0
-        while p < previousOpenParameters.length() {
-            openParameters.push(previousOpenParameters[p])
+        while p < g_genericAggregateOpenParameters.length() {
+            openParameters.push(g_genericAggregateOpenParameters[p])
             p = p + 1
         }
         p = 0
@@ -363,7 +363,8 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
             openParameters.push(name)
             p = p + 1
         }
-        g_genericAggregateOpenParameters = openParameters
+        previousOpenParameters = replace(g_genericAggregateOpenParameters,
+            openParameters)
     }
     var spelling = function.returnType.typeName
     if substitute {
@@ -395,11 +396,13 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     visitGenericAggregateBlockImpl(function.body, moduleName, parameters,
         arguments, discover, substitute, 0)
     if ownParameterCount > 0 {
-        g_genericAggregateOpenParameters.free()
-        g_genericAggregateOpenParameters = previousOpenParameters
+        let functionOpenParameters = replace(g_genericAggregateOpenParameters,
+            previousOpenParameters)
+        functionOpenParameters.free()
     }
-    g_genericAggregateValueNames.free()
-    g_genericAggregateValueNames = previousValueNames
+    let functionValueNames = replace(g_genericAggregateValueNames,
+        previousValueNames)
+    functionValueNames.free()
     let _ = setGenericAggregateVisitContextImpl(previousContext)
 }
 
@@ -618,18 +621,19 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Class" {
-            let previousOpenParameters = g_genericAggregateOpenParameters
             let openParameters = Array<String>()
             var p = 0
             while p < genericParameterCount(item.classNode.decorators) {
                 openParameters.push(genericParameterNameAt(item.classNode.decorators, p))
                 p = p + 1
             }
-            g_genericAggregateOpenParameters = openParameters
+            let previousOpenParameters = replace(g_genericAggregateOpenParameters,
+                openParameters)
             visitGenericAggregateClassImpl(item.classNode, moduleName, empty,
                 emptyArguments, discover, false)
-            g_genericAggregateOpenParameters = previousOpenParameters
-            openParameters.free()
+            let classOpenParameters = replace(g_genericAggregateOpenParameters,
+                previousOpenParameters)
+            classOpenParameters.free()
         } else if item.itemType == "Function" {
             if discover and genericParameterCount(item.function.decorators) > 0 {
                 recordGenericAggregateFunctionBodyImpl(item.function, moduleName)
