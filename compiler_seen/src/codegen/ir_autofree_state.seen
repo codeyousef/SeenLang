@@ -183,7 +183,7 @@ fun dropEnsureValueFieldsState(typeName: String, retaining: Bool) r: Void {
 // User destructors require separate live-state even for valid zero values.
 // This physical ownership classification is independent of semantic Copy.
 fun dropInlineHasUserCleanupState(typeName: String, depth: Int) r: Bool {
-    return inlineDataHasUserCleanupState(dropCanonicalType(typeName), depth)
+    return inlineDataHasUserCleanupState(dropPhysicalType(dropCanonicalType(typeName)), depth)
 }
 
 // Physical inline storage metadata is available independently of Copy
@@ -402,8 +402,10 @@ fun dropBindClassDestructorFrameState(output: StringBuilder,
 
 // Physical ownership never proves Copy and never retains a borrowed member.
 fun dropOwnsInlineDataState(typeName: String) r: Bool {
-    if not dropGlueActive() or not isInlineDataStructState(typeName) or
-        isImmutableValueTypeState(typeName) { return false }
+    // An erased generic data struct (GenericEmpty<Int>) is its base row.
+    let physical = dropPhysicalType(typeName)
+    if not dropGlueActive() or not isInlineDataStructState(physical) or
+        isImmutableValueTypeState(physical) { return false }
     dropBindCurrentModuleState()
     return dropOwnedInlineType(typeName) and dropTypeKind(typeName) == 9
 }

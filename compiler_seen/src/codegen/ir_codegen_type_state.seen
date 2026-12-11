@@ -39,6 +39,16 @@ fun mapTypeState(seenType: String) r: String {
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl())
 }
 
+// LLVM element type of a data struct spelled through a plain alias
+// (`Array<EmptyAlias>` with `type EmptyAlias = EmptyMark`): its target's.
+fun mapDataElementTypeState(seenType: String) r: String {
+    if isDataTypeImpl(seenType) != 1 and isDataTypeState(seenType) {
+        let target = dropCanonicalType(seenType)
+        if target != "" and target != seenType { return mapTypeState(target) }
+    }
+    return mapTypeState(seenType)
+}
+
 fun isReprCDataTypeState(seenType: String) r: Bool {
     if isTopLevelNullableTypeImpl(seenType) { return false }
     let reprCClassNames = getFeatureReprCClassNamesImpl()
@@ -153,6 +163,16 @@ fun valueTypeDeclarationIndexState(typeName: String) r: Int {
         // under its unique physical row name.
         let declared = modulePhysicalClassCanonicalImpl(typeName)
         if declared != "" { index = registry.findCanonical(declared) }
+    }
+    let open = typeName.indexOf("<")
+    if index < 0 and open > 0 and typeName.endsWith(">") {
+        // A closed spelling of a generic declaration that kept its erased row
+        // (GenericEmpty<Int>) is that declaration.
+        let base = valueTypeDeclarationIndexState(typeName.substring(0, open))
+        if base >= 0 and registry.kinds[base] == "Struct" and
+            registry.hasDecorator(registry.canonicalNames[base], "data") {
+            index = base
+        }
     }
     return index
 }

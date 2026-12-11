@@ -574,7 +574,12 @@ fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
         physicalPayload = reference.canonical()
         reference.free()
     }
-    if not isLinkTypeName(physicalPayload) {
+    // A Link or a function value is stored as its direct word, never a header.
+    let payloadShape = parseTypeRef(physicalPayload, 0, 0, "")
+    let directWord = isLinkTypeName(physicalPayload) or
+        (payloadShape.valid and payloadShape.kind == "function")
+    payloadShape.free()
+    if not directWord {
         if isDataTypeState(physicalPayload) {
             emitOptionAggregateDropImpl(output, regBox, inner,
                 getDataTypeSizeState(physicalPayload), physicalPayload,
@@ -697,8 +702,9 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         defer { reference.free() }
         reference.nullable = false
         let optionPayload = reference.canonical()
-        // Genuine raw Link? has no header and never owns its target.
-        if isLinkTypeName(optionPayload) { return "0" }
+        // Genuine raw Link? has no header and never owns its target; a raw
+        // nullable function value is its direct word.
+        if isLinkTypeName(optionPayload) or reference.kind == "function" { return "0" }
         let name = resolveArrayMutatorVariableNameImpl(literalValue, variableName)
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg

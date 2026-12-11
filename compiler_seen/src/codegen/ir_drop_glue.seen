@@ -381,7 +381,19 @@ fun dropTrustedRuntimeOwner(owner: String, base: String) r: Bool {
 fun dropPhysicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
     let base = dropGenericBase(trimmed)
-    if not base.contains("::") { return trimmed }
+    if not base.contains("::") {
+        // A generic inline data struct whose layout uses none of its
+        // parameters is emitted erased as its base row (GenericEmpty<Int>).
+        if base != trimmed and g_dropInlineValueTypes.contains("|" + base + "|") {
+            var i = 0
+            while i < g_dropStructNames.length() {
+                if g_dropStructNames[i] == trimmed { return trimmed }
+                i = i + 1
+            }
+            return base
+        }
+        return trimmed
+    }
     var row = modulePhysicalClassRowImpl(base, g_dropStructNames)
     if row < 0 {
         // A generic instance hosted by another module names a foreign type
@@ -1804,8 +1816,24 @@ fun dropValueLayoutsActive() r: Bool {
 }
 
 fun dropActiveInlineValueType(typeName: String) r: Bool {
-    return g_dropActiveInlineValueTypes.contains("|" +
-        dropPhysicalType(typeName) + "|")
+    return dropInlineLayoutListed(g_dropActiveInlineValueTypes, typeName)
+}
+
+// An inline layout list names physical rows. A generic data struct whose
+// parameters its layout never uses (GenericEmpty<Int>) is emitted erased as
+// its base row, which is then the row of every closed spelling.
+fun dropInlineLayoutListed(list: String, typeName: String) r: Bool {
+    let physical = dropPhysicalType(typeName)
+    if list.contains("|" + physical + "|") { return true }
+    let base = dropGenericBase(physical)
+    if base == physical or base == "" { return false }
+    if not list.contains("|" + base + "|") { return false }
+    var i = 0
+    while i < g_dropStructNames.length() {
+        if g_dropStructNames[i] == physical { return false }
+        i = i + 1
+    }
+    return true
 }
 
 fun dropActiveImmutableValueClass(typeName: String) r: Bool {
@@ -1931,7 +1959,7 @@ fun dropBindInlineUserCleanupLayouts(types: String) r: Void {
     g_dropInlineUserCleanupTypes = "|" + types + "|"
 }
 fun dropInlineUserCleanupType(typeName: String) r: Bool {
-    return g_dropInlineUserCleanupTypes.contains("|" + dropPhysicalType(typeName) + "|")
+    return dropInlineLayoutListed(g_dropInlineUserCleanupTypes, typeName)
 }
 fun dropInlineUserCleanupLayoutsPresent() r: Bool {
     return g_dropInlineUserCleanupTypes.length() > 2
@@ -1942,7 +1970,7 @@ fun dropBindOwnedInlineLayouts(types: String) r: Void {
     g_dropOwnedInlineTypes = "|" + types + "|"
 }
 fun dropOwnedInlineType(typeName: String) r: Bool {
-    return g_dropOwnedInlineTypes.contains("|" + dropPhysicalType(typeName) + "|")
+    return dropInlineLayoutListed(g_dropOwnedInlineTypes, typeName)
 }
 
 fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
@@ -1951,8 +1979,7 @@ fun dropBindValueLayouts(inlineTypes: String, valueClasses: String) r: Void {
 }
 
 fun dropInlineValueType(typeName: String) r: Bool {
-    return g_dropInlineValueTypes.contains("|" +
-        dropPhysicalType(typeName) + "|")
+    return dropInlineLayoutListed(g_dropInlineValueTypes, typeName)
 }
 
 fun dropImmutableValueClass(typeName: String) r: Bool {

@@ -8,7 +8,7 @@ import codegen.ir_call_constructors.{emitArrayBulkInitImpl, emitArrayPreallocImp
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, isReprCConstructorTypeWithFeatureStateImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, narrowPayloadTypeImpl, getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_codegen_type_state.{isImmutableValueTypeState, closedInlineDataNamesState, mapTypeState, isClassTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
+import codegen.ir_codegen_type_state.{isImmutableValueTypeState, closedInlineDataNamesState, mapTypeState, mapDataElementTypeState, isClassTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, shouldEmitCollectionConstructorImpl, shouldReadFirstConstructorArgImpl}
 import codegen.ir_constructor_call_plan.{shouldEmitReprCZeroInitializerImpl, shouldEmitHeapClassConstructorImpl}
 import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, planConstructorFieldStoreImpl}
@@ -74,7 +74,7 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
             }
             let count = lowerExpression(ctx, expr.arguments[0])
             let fillValue = lowerExpression(ctx, expr.arguments[1])
-            let llvmElement = mapTypeState(arrayCtorPlan.elementType)
+            let llvmElement = mapDataElementTypeState(arrayCtorPlan.elementType)
             let marker = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + marker + " = call ptr @llvm.stacksave()\n")
             var pointer = fillValue
@@ -95,7 +95,7 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
             output.append("  call void @llvm.stackrestore(ptr " + marker + ")\n")
             return array
         }
-        let llvmElement = mapTypeState(arrayCtorPlan.elementType)
+        let llvmElement = mapDataElementTypeState(arrayCtorPlan.elementType)
         var count: String = ""
         if arrayCtorPlan.mode == 2 { count = lowerExpression(ctx, expr.arguments[0]) }
         let typedArray = emitTypedArrayAllocationImpl(output, getFeatureRegBoxImpl(), llvmElement)
