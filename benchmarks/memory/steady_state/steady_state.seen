@@ -17,8 +17,9 @@ Workload (identical in the Seen, Rust, C++ and Zig versions):
 Seen facilities used: the built-in `HashMap<Int, Entry>(capacityHint)` (runtime
 open-addressing table, linear probing with tombstones), `class Entry`
 instances from the runtime pool allocator released with `entry.free()`, and
-an `Array<Int>` ring. Looking up / removing a class value uses
-getOrDefault / removeOrDefault with one shared sentinel object.
+an `Array<Int>` ring. Lookups use getOrDefault with one shared sentinel
+object; evictions use removeUnchecked, since every evicted key is present
+(the Rust version's `remove(&k).unwrap()`).
 `map.free()` releases the table. RSS is read from /proc/self/statm through
 libc FFI.
 ///
@@ -106,7 +107,7 @@ fun main() {
             rng = (rng * 48271) % 2147483647
             let key = (g * 2654435761) % 1099511627776 + 1
             if count == cap {
-                let old = map.removeOrDefault(ring[head], sentinel)
+                let old = map.removeUnchecked(ring[head])
                 checksum = (checksum * 31 + old.x + old.y) % modulus
                 old.free()
             } else {
@@ -151,7 +152,7 @@ fun main() {
     while i < cap {
         let key = ring[i]
         if key != 0 {
-            let old = map.removeOrDefault(key, sentinel)
+            let old = map.removeUnchecked(key)
             checksum = (checksum * 31 + old.x + old.y) % modulus
             old.free()
         }
