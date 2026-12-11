@@ -35,8 +35,8 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // moves, drops and E_DROP_NOT_OWNER for the statement and expression drivers.
 // Every entry point does nothing unless dropGlueActive() is true.
 
-import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, getClosureBlock, parameterConvention, seenGlobalIsThreadLocal}
-import parser.real_parser.{parserClosureCaptureNames}
+import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, parameterConvention, seenGlobalIsThreadLocal}
+import parser.real_parser.{parserClosureCaptureNames, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
@@ -150,10 +150,7 @@ fun dropBindCurrentModuleState() r: Void {
     // Bind the class tables first: the layout metadata resolves destructor
     // field paths through them, so a class registered since the last bind
     // (one with its own drop()) must already be visible there.
-    dropBindRegistry(getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldTypesImpl(), getGlobalStructSizesImpl(),
-        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
-        g_dropExcludedCache)
+    dropBindRegistry(g_dropExcludedCache)
     let classCount = genericAggregateClassCountImpl()
     if classCount != g_dropGenericTableCount {
         let genericNames = Array<String>()
@@ -2624,7 +2621,10 @@ fun dropRegisterClosureParamsState(output: StringBuilder,
     let work = Array<Int>(); work.push(1000000)
     if candidates.length() > 0 {
         if closureHasBlock(closure) {
-            let block = getClosureBlock(closure)
+            // The body leaves the registry for the walk, which reaches other
+            // registered bodies (takeParserClosureBlockAt).
+            let blockId = parserClosureBlockId(closure)
+            let block = takeParserClosureBlockAt(blockId)
             dropCopyParameterBlockEffectsState(block, candidates, shadowed, repointed, varNames, varTypes, 0, work)
             // Direct block locals also shadow parameters in the detached tail.
             i = 0
@@ -2633,6 +2633,7 @@ fun dropRegisterClosureParamsState(output: StringBuilder,
                 if statement.kind == "Let" or statement.kind == "Var" { shadowed.push(statement.variableName) }
                 i = i + 1
             }
+            restoreParserClosureBlockAt(blockId, block)
         }
         dropCopyParameterExprEffectsState(closure.operands[0], candidates, shadowed,
             repointed, varNames, varTypes, 0, work)

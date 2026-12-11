@@ -2,13 +2,12 @@
 ir_codegen_state.seen - shared mutable codegen state for extracted helpers.
 
 The refactored generator uses this state object to avoid passing dozens of
-parallel arrays through every helper. The public facade still owns some legacy
-fields, so bridge functions copy data in and out at explicit lowering
-boundaries.
+parallel arrays through every helper. This module also owns the bootstrap-
+sensitive registry tables and function context as module globals; nothing
+else holds them, so no lowering boundary copies data in or out.
 ///
 
 import str.string.{StringBuilder}
-import codegen.type_registry.{TypeRegistry}
 
 class FunctionLoweringOptions {
     var unrollCount: Int
@@ -94,73 +93,148 @@ fun encodeFunctionLoweringOptions(opts: FunctionLoweringOptions) r: Int {
 ///
 Central lowering state for a module/function pass.
 
-Fields are intentionally grouped by purpose: emitted text, register/block
-counters, local bindings, function context, loop context, declaration ordinals,
-and module constants. Add new fields here only when they describe state shared
-across multiple extracted helpers.
+The state owns the emitted text, the string table, the active bindings and
+the function lowering options; extracted helpers and the generator facade
+reach them through the one shared instance below. Type registry tables and
+per-function context are not fields: each has one module global owner below,
+so no array is held by two owners at once.
 ///
 class CodegenState {
     var output: StringBuilder
     var stringConstants: Array<String>
-    var regBox: Array<Int>
-    var blockBox: Array<Int>
     var varNames: Array<String>
     var varRegs: Array<String>
     var varTypes: Array<String>
     var indent: Int
     var functionOptions: FunctionLoweringOptions
-    var registry: TypeRegistry
-    var currentFunctionReturnType: String
-    var currentClassName: String
-    var blockTerminated: Int
-    var currentLoopCondLabel: String
-    var currentLoopEndLabel: String
-    var preAllocatedVars: Array<String>
-    var preAllocatedTypes: Array<String>
-    var preAllocatedRegs: Array<String>
-    var declOrdinalNames: Array<String>
-    var declOrdinalCounts: Array<Int>
-    var activeVarCount: Int
-    var stringConstantPrefix: String
-    var generatedFunctions: Array<String>
-    var generatedClasses: Array<String>
-    var pendingArrayLiteralType: String
-    var moduleConstantNames: Array<String>
-    var moduleConstantValues: Array<String>
-    var moduleConstantTypes: Array<String>
 
     static fun new() r: CodegenState {
         return CodegenState{
             output: StringBuilder.new(),
             stringConstants: Array<String>(),
-            regBox: Array<Int>(),
-            blockBox: Array<Int>(),
             varNames: Array<String>(),
             varRegs: Array<String>(),
             varTypes: Array<String>(),
             indent: 0,
-            functionOptions: FunctionLoweringOptions.new(),
-            registry: TypeRegistry.new(),
-            currentFunctionReturnType: "",
-            currentClassName: "",
-            blockTerminated: 0,
-            currentLoopCondLabel: "",
-            currentLoopEndLabel: "",
-            preAllocatedVars: Array<String>(),
-            preAllocatedTypes: Array<String>(),
-            preAllocatedRegs: Array<String>(),
-            declOrdinalNames: Array<String>(),
-            declOrdinalCounts: Array<Int>(),
-            activeVarCount: 0,
-            stringConstantPrefix: "",
-            generatedFunctions: Array<String>(),
-            generatedClasses: Array<String>(),
-            pendingArrayLiteralType: "",
-            moduleConstantNames: Array<String>(),
-            moduleConstantValues: Array<String>(),
-            moduleConstantTypes: Array<String>()
+            functionOptions: FunctionLoweringOptions.new()
         }
     }
+}
+
+// Bootstrap-sensitive codegen tables and function context. Each module global
+// below is the single owner of its value: ir_codegen_global_state and
+// ir_codegen_feature_state work on them by name, the drop glue and the
+// helpers beneath those modules use the accessors. They stay module globals,
+// not generator or state fields, so older bootstrap compilers need not lower
+// self-hosted field stores for them.
+var structNames: Array<String> = Array<String>()
+var structLayouts: Array<String> = Array<String>()
+var structFieldNames: Array<String> = Array<String>()
+var structFieldTypes: Array<String> = Array<String>()
+var structLlvmFieldTypes: Array<String> = Array<String>()
+var structSizes: Array<Int> = Array<Int>()
+var structMethodNames: Array<String> = Array<String>()
+var structMethodRetTypes: Array<String> = Array<String>()
+var funcNames: Array<String> = Array<String>()
+var funcRetTypes: Array<String> = Array<String>()
+var g_floatParamFuncNames: Array<String> = Array<String>()
+var g_floatParamParamIdxs: Array<Int> = Array<Int>()
+
+var preAllocatedRegs: Array<String> = Array<String>()
+var preAllocatedVars: Array<String> = Array<String>()
+var preAllocatedTypes: Array<String> = Array<String>()
+var activeVarCount: Int = 0
+var declOrdinalNames: Array<String> = Array<String>()
+var declOrdinalCounts: Array<Int> = Array<Int>()
+var currentFunctionReturnType: String = ""
+var currentClassName: String = ""
+var blockTerminated: Bool = false
+var stringConstantPrefix: String = ""
+
+// Register and block counters, one element each once a module is reset.
+var g_regBox: Array<Int> = Array<Int>()
+var g_blockBox: Array<Int> = Array<Int>()
+
+fun codegenStructNames() r: Array<String> { return structNames }
+fun codegenStructLayouts() r: Array<String> { return structLayouts }
+fun codegenStructFieldTypes() r: Array<String> { return structFieldTypes }
+fun codegenStructSizes() r: Array<Int> { return structSizes }
+fun codegenStructMethodNames() r: Array<String> { return structMethodNames }
+fun codegenStructMethodRetTypes() r: Array<String> { return structMethodRetTypes }
+fun codegenFuncNames() r: Array<String> { return funcNames }
+fun codegenFuncRetTypes() r: Array<String> { return funcRetTypes }
+fun codegenFloatParamFuncNames() r: Array<String> { return g_floatParamFuncNames }
+fun codegenFloatParamParamIdxs() r: Array<Int> { return g_floatParamParamIdxs }
+
+fun codegenRegBox() r: Array<Int> { return g_regBox }
+fun codegenBlockBox() r: Array<Int> { return g_blockBox }
+fun codegenNextReg() r: Int { return g_regBox[0] }
+fun setCodegenNextReg(next: Int) r: Void { g_regBox[0] = next }
+
+fun codegenPreAllocatedVars() r: Array<String> { return preAllocatedVars }
+fun codegenPreAllocatedTypes() r: Array<String> { return preAllocatedTypes }
+
+fun setCodegenPreAllocatedRegs(regs: Array<String>) r: Void {
+    preAllocatedRegs = regs
+}
+
+fun codegenActiveVarCount() r: Int { return activeVarCount }
+fun setCodegenActiveVarCount(count: Int) r: Void { activeVarCount = count }
+
+fun codegenCurrentFunctionReturnType() r: String {
+    return currentFunctionReturnType
+}
+
+fun setCodegenCurrentFunctionReturnType(returnType: String) r: Void {
+    currentFunctionReturnType = returnType
+}
+
+fun setCodegenCurrentClassName(className: String) r: Void {
+    currentClassName = className
+}
+
+fun codegenBlockTerminated() r: Bool { return blockTerminated }
+fun setCodegenBlockTerminated(value: Bool) r: Void { blockTerminated = value }
+
+fun codegenStringConstantPrefix() r: String { return stringConstantPrefix }
+
+// A function's binding scratch (preallocated slots and declaration
+// ordinals) is saved around a nested function body by take and restore:
+// each take installs a fresh table and hands back the one it replaces.
+fun takeCodegenPreAllocatedVars() r: Array<String> {
+    return replace(preAllocatedVars, Array<String>())
+}
+
+fun takeCodegenPreAllocatedTypes() r: Array<String> {
+    return replace(preAllocatedTypes, Array<String>())
+}
+
+fun takeCodegenPreAllocatedRegs() r: Array<String> {
+    return replace(preAllocatedRegs, Array<String>())
+}
+
+fun takeCodegenDeclOrdinalNames() r: Array<String> {
+    return replace(declOrdinalNames, Array<String>())
+}
+
+fun takeCodegenDeclOrdinalCounts() r: Array<Int> {
+    return replace(declOrdinalCounts, Array<Int>())
+}
+
+fun setCodegenPreAllocatedVars(vars: Array<String>) r: Void {
+    preAllocatedVars = vars
+}
+
+fun setCodegenPreAllocatedTypes(types: Array<String>) r: Void {
+    preAllocatedTypes = types
+}
+
+fun setCodegenDeclOrdinalNames(names: Array<String>) r: Void {
+    declOrdinalNames = names
+}
+
+fun setCodegenDeclOrdinalCounts(counts: Array<Int>) r: Void {
+    declOrdinalCounts = counts
 }
 
 // One process-wide state, held by a typed global: no address-as-integer
@@ -172,14 +246,14 @@ fun getSharedCodegenState() r: CodegenState {
 }
 
 fun csGetNextReg(s: CodegenState) r: String {
-    let reg = "%" + s.regBox[0].toString()
-    s.regBox[0] = s.regBox[0] + 1
+    let reg = "%" + g_regBox[0].toString()
+    g_regBox[0] = g_regBox[0] + 1
     return reg
 }
 
 fun csGetNextBlock(s: CodegenState) r: String {
-    let label = "bb" + s.blockBox[0].toString()
-    s.blockBox[0] = s.blockBox[0] + 1
+    let label = "bb" + g_blockBox[0].toString()
+    g_blockBox[0] = g_blockBox[0] + 1
     return label
 }
 

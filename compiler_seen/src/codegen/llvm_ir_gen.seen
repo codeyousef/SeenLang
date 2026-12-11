@@ -24,13 +24,13 @@ import codegen.ir_codegen_state.{FunctionLoweringOptions, getSharedCodegenState}
 import codegen.ir_function_driver.{generateFunctionState}
 import codegen.ir_block_driver.{generateBlockWithGlobalState}
 import codegen.ir_generator_config_driver.{setGeneratorTypeHeaderPathState}
-import codegen.ir_codegen_state_bridge.{captureCodegenStateBridgeSnapshotImpl, resetSharedModuleGenerationScratchAndGlobalsImpl}
+import codegen.ir_codegen_state_bridge.{lendGeneratorBuffersImpl, resetSharedModuleGenerationScratchAndGlobalsImpl}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
 import codegen.ir_codegen_reset_state.{resetLLVMIRGeneratorModuleStateImpl}
 import codegen.ir_codegen_target_state.{overrideTargetTripleImpl}
 import codegen.ir_win64_abi.{writeTargetModuleIrImpl}
-import codegen.ir_codegen_global_state.{getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, syncCodegenStateFromGlobalStateImpl, applyGlobalCodegenStateBridgeSnapshotImpl}
-import codegen.ir_codegen_feature_state.{g_reprCClassNames, g_moveOnlyClasses, g_funcDefaultsArr, g_funcParamCountArr, g_floatParamFuncNames, g_floatParamParamIdxs, g_binaryClassNames, g_binaryEndianness, g_binaryVersions, g_binaryClassCount, g_typeAliasNames, g_typeAliasTargets, g_typeAliasCount, g_enumTypeNames, g_enumVariantNames, g_enumVariantTags, g_enumVariantFieldTypes, g_enumVariantFieldCounts, g_enumVariantCount, setPanicOnOverflowStateImpl, setBoundsCheckEnabledStateImpl, setWarnUnusedResultStateImpl, setNullSafetyEnabledStateImpl, setUninitCheckEnabledStateImpl, setDefinedArithmeticStateImpl, setFastMathStateImpl, setSanitizerModeStateImpl, setEnabledFeaturesStateImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
+import codegen.ir_codegen_global_state.{getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
+import codegen.ir_codegen_feature_state.{g_reprCClassNames, g_moveOnlyClasses, g_funcDefaultsArr, g_funcParamCountArr, g_binaryClassNames, g_binaryEndianness, g_binaryVersions, g_binaryClassCount, g_typeAliasNames, g_typeAliasTargets, g_typeAliasCount, g_enumTypeNames, g_enumVariantNames, g_enumVariantTags, g_enumVariantFieldTypes, g_enumVariantFieldCounts, g_enumVariantCount, setPanicOnOverflowStateImpl, setBoundsCheckEnabledStateImpl, setWarnUnusedResultStateImpl, setNullSafetyEnabledStateImpl, setUninitCheckEnabledStateImpl, setDefinedArithmeticStateImpl, setFastMathStateImpl, setSanitizerModeStateImpl, setEnabledFeaturesStateImpl}
 import codegen.ir_decl_registration_driver.{registerDeclarationsState}
 import codegen.ir_expr_driver.{generateExpressionWithGlobalState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
@@ -93,16 +93,15 @@ class LLVMIRGenerator {
 
     ///
     Push facade-owned buffers into the shared state used by extracted helpers.
-    The bridge keeps the old object API alive while the implementation works
-    through explicit state modules.
+    Registry tables, function context and the register counters are not
+    copied: each has one module global owner (ir_codegen_state) that the
+    facade and the helpers both reach through accessors.
     ///
     fun syncState() r: Void {
         // Legacy layout field only. FunctionLoweringOptions is the source of truth.
         this.indent = 0
-        syncCodegenStateFromGlobalStateImpl(getSharedCodegenState(), this.output,
-            this.stringConstants, getFeatureRegBoxImpl(),
-            getFeatureBlockBoxImpl(), this.varNames, this.varRegs,
-            this.varTypes, getCurrentFunctionOptions())
+        lendGeneratorBuffersImpl(getSharedCodegenState(), this.output,
+            this.stringConstants, this.varNames, this.varRegs, this.varTypes)
     }
 
     ///
@@ -112,13 +111,11 @@ class LLVMIRGenerator {
     ///
     fun writeBackState() r: Void {
         let state = getSharedCodegenState()
-        let snapshot = captureCodegenStateBridgeSnapshotImpl(state)
-        this.output = snapshot.output
-        this.stringConstants = snapshot.stringConstants
-        this.varNames = snapshot.varNames
-        this.varRegs = snapshot.varRegs
-        this.varTypes = snapshot.varTypes
-        applyGlobalCodegenStateBridgeSnapshotImpl(snapshot)
+        this.output = state.output
+        this.stringConstants = state.stringConstants
+        this.varNames = state.varNames
+        this.varRegs = state.varRegs
+        this.varTypes = state.varTypes
         this.indent = 0
     }
 

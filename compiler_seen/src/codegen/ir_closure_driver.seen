@@ -19,7 +19,7 @@ import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDef
 import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCoverageFunction}
 // ir_closure_driver.seen - closure expression lowering.
 
-import parser.real_parser.{ParserExpressionNode, getUiCallbackBlock, closureHasBlock, getClosureBlock, parserClosureCaptureNames}
+import parser.real_parser.{ParserExpressionNode, closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl}
@@ -531,7 +531,10 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
     if closureHasBlock(expr) {
         // Block body: its statements, then the value (the last statement's
         // expression was moved to operands[0] for "block_value").
-        let clBlock = getClosureBlock(expr)
+        // The body leaves the registry while it is lowered, since lowering
+        // its statements reaches other registered bodies.
+        let clBlockId = parserClosureBlockId(expr)
+        let clBlock = takeParserClosureBlockAt(clBlockId)
         var clStatementCount = clBlock.statements.length()
         if expr.operator == "block_value" {
             clStatementCount = clStatementCount - 1
@@ -543,6 +546,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
             }
             clStatementIdx = clStatementIdx + 1
         }
+        restoreParserClosureBlockAt(clBlockId, clBlock)
     }
     if not isLoweringBlockTerminated(ctx) {
         // Use the ordinary declared-result return edge, including owned Copy
@@ -565,7 +569,6 @@ fun bindClosureVariableFromState(name: String, reg: String, seenType: String,
     let count = storeActiveVariableBindingImpl(state.varNames,
         state.varRegs, state.varTypes, boundedCount, name, reg, seenType)
     setActiveVarCountWithGlobalStateImpl(count)
-    state.activeVarCount = count
 }
 
 fun reserveClosureBodyScratchFromState(expr: ParserExpressionNode,
@@ -619,7 +622,9 @@ fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
     entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
         "() {\n")
     entryOutput.append("entry:\n")
-    let callbackBlock = getUiCallbackBlock(expr)
+    // The callback body leaves its slot while it is lowered (see
+    // restoreUiSlotBlock): lowering reaches other registered bodies.
+    let callbackBlock = takeUiSlotBlock(expr, 0)
     collectLoweringVariableDeclarations(ctx, callbackBlock)
     emitClosureOwnershipEntryState(entryOutput)
     dropBeginFunctionBodyState(ctx)
@@ -627,6 +632,7 @@ fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
     if callbackBlock.statements.length() > 0 {
         lowerBlock(ctx, callbackBlock)
     }
+    restoreUiSlotBlock(expr, 0, callbackBlock)
     endSourceCoverageFunction()
     if not isLoweringBlockTerminated(ctx) {
         dropReturnEdgeState(getSharedCodegenState().output, "")

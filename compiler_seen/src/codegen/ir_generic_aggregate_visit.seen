@@ -1,7 +1,7 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
 import typechecker.local_types.{normalizeImportedReceiverCalls}
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, functionReturnConvention}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
 import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -242,7 +242,9 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
     }
     let closureBlock = parserClosureBlockId(expression)
     if closureBlock >= 0 {
-        let block = parserClosureBlockAt(closureBlock)
+        // The body leaves the registry for the walk, which reaches and may
+        // rewrite other registered bodies (takeParserClosureBlockAt).
+        let block = takeParserClosureBlockAt(closureBlock)
         visitGenericAggregateBlockImpl(block, moduleName,
             parameters, arguments, discover, substitute, depth + 1)
         // The block visitor closes its scope; its direct locals remain live
@@ -255,6 +257,7 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
             }
             localIndex = localIndex + 1
         }
+        restoreParserClosureBlockAt(closureBlock, block)
     }
     var i = 0
     while i < expression.operands.length() {

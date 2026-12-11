@@ -14,6 +14,7 @@ from pathlib import Path
 
 
 OWNER_MODULES = (
+    "ir_codegen_state",
     "ir_codegen_global_state",
     "ir_codegen_feature_state",
     "ir_codegen_module_state",
@@ -21,6 +22,7 @@ OWNER_MODULES = (
 
 OWNER_IMPORT_ALLOWLIST = {
     "llvm_ir_gen",
+    "ir_codegen_state",
     "ir_codegen_global_state",
     "ir_codegen_feature_state",
     "ir_codegen_module_state",
@@ -117,7 +119,6 @@ AGGREGATE_ABI_SIGNATURE_ALLOWLIST = {
     "ir_assignment_gen.emitVariableReceiverMemberAssignmentImpl",
     "ir_class_type_decorators.new",
     "ir_class_type_decorators.prepareClassTypeDecoratorScanSnapshotImpl",
-    "ir_codegen_state_bridge.syncCodegenStateBridgeImpl",
     "ir_decl_registry.captureDeclarationPassStateImpl",
     "ir_decl_registry.new",
     "ir_member_access_gen.emitBracketPathMemberAccessImpl",

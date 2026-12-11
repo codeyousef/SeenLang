@@ -4,7 +4,7 @@ import parser.real_parser.{FunctionNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl}
-import codegen.ir_codegen_state.{CodegenState, clearTransientFunctionLoweringOptions}
+import codegen.ir_codegen_state.{CodegenState, clearTransientFunctionLoweringOptions, codegenStructNames, codegenCurrentFunctionReturnType, codegenPreAllocatedVars, codegenPreAllocatedTypes, codegenRegBox, codegenBlockBox, codegenActiveVarCount, setCodegenActiveVarCount, setCodegenPreAllocatedRegs, codegenBlockTerminated}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_string_emit.{addStringConstantTableImpl, getStringConstantIndexImpl}
 import codegen.ir_function_param_meta.{buildFunctionParameterDeclsImpl, emitFunctionParameterAllocasImpl}
@@ -21,9 +21,9 @@ import codegen.ir_drop_glue.{dropGlueActive}
 
 // Promise storage follows the same concrete inline registration as parameters.
 fun functionPromiseLlvmTypeImpl(state: CodegenState) r: String {
-    let name = getBaseTypeNameImpl(state.currentFunctionReturnType)
+    let name = getBaseTypeNameImpl(codegenCurrentFunctionReturnType())
     if getFeatureReprCClassNamesImpl().contains(name + "|") { return "%" + name }
-    return mapTypeImpl(state.currentFunctionReturnType, state.registry.structNames,
+    return mapTypeImpl(codegenCurrentFunctionReturnType(), codegenStructNames(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl())
 }
@@ -67,14 +67,14 @@ fun emitImplicitFunctionCResourceCleanupImpl(state: CodegenState) r: Void {
     if classes == "" { return }
     let destructors = getFeatureCResourceDestructorsImpl()
     var i = 0
-    while i < state.preAllocatedVars.length() and
-        i < state.preAllocatedTypes.length() {
+    while i < codegenPreAllocatedVars().length() and
+        i < codegenPreAllocatedTypes().length() {
 
-        let name = state.preAllocatedVars[i]
+        let name = codegenPreAllocatedVars()[i]
         let destructor = functionExitCResourceDestructorImpl(
-            state.preAllocatedTypes[i], classes, destructors)
+            codegenPreAllocatedTypes()[i], classes, destructors)
         if destructor != "" {
-            var bindingIndex = state.activeVarCount - 1
+            var bindingIndex = codegenActiveVarCount() - 1
             while bindingIndex >= 0 and
                 (bindingIndex >= state.varNames.length() or
                     state.varNames[bindingIndex] != name) {
@@ -82,10 +82,10 @@ fun emitImplicitFunctionCResourceCleanupImpl(state: CodegenState) r: Void {
                 bindingIndex = bindingIndex - 1
             }
             if bindingIndex >= 0 and bindingIndex < state.varRegs.length() {
-                let loaded = getNextRegFn(state.regBox)
-                let active = getNextRegFn(state.regBox)
-                let releaseLabel = getNextBlockFn(state.blockBox)
-                let doneLabel = getNextBlockFn(state.blockBox)
+                let loaded = getNextRegFn(codegenRegBox())
+                let active = getNextRegFn(codegenRegBox())
+                let releaseLabel = getNextBlockFn(codegenBlockBox())
+                let doneLabel = getNextBlockFn(codegenBlockBox())
                 state.output.append("  " + loaded + " = load i64, ptr " +
                     state.varRegs[bindingIndex] + "\n")
                 state.output.append("  " + active + " = icmp ne i64 " +
@@ -94,7 +94,7 @@ fun emitImplicitFunctionCResourceCleanupImpl(state: CodegenState) r: Void {
                     releaseLabel + ", label %" + doneLabel + "\n")
                 state.output.append(releaseLabel + ":\n")
                 if destructor == "free" {
-                    let pointer = getNextRegFn(state.regBox)
+                    let pointer = getNextRegFn(codegenRegBox())
                     state.output.append("  " + pointer +
                         " = inttoptr i64 " + loaded + " to ptr\n")
                     state.output.append("  call void @seen_checked_free(ptr " +
@@ -258,37 +258,37 @@ fun emitFunctionEntrySetupStateImpl(state: CodegenState, fn: FunctionNode,
         returnType)
     let paramDecls = buildFunctionParameterDeclsImpl(fn,
         hasFunctionDecoratorGenImpl(fn, "no_alias"),
-        state.registry.structNames, typeAliasNames, typeAliasTargets,
+        codegenStructNames(), typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, reprCClassNames)
     emitFunctionSignatureImpl(state.output, signaturePrefix, paramDecls,
         funcAttrs)
 
     if fn.isAsync {
         let promiseType = functionPromiseLlvmTypeImpl(state)
-        emitAsyncCoroutinePreambleImpl(state.output, state.regBox,
-            state.blockBox, promiseType, asyncPromiseBox, asyncCoroIdBox,
+        emitAsyncCoroutinePreambleImpl(state.output, codegenRegBox(),
+            codegenBlockBox(), promiseType, asyncPromiseBox, asyncCoroIdBox,
             asyncCoroHdlBox, asyncFinalLabelBox, asyncCleanupLabelBox)
     }
 
     let paramActiveVarCountBox = Array<Int>()
-    paramActiveVarCountBox.push(state.activeVarCount)
-    emitFunctionParameterAllocasImpl(state.output, state.regBox, fn,
+    paramActiveVarCountBox.push(codegenActiveVarCount())
+    emitFunctionParameterAllocasImpl(state.output, codegenRegBox(), fn,
         state.varNames, state.varRegs, state.varTypes,
-        paramActiveVarCountBox, state.registry.structNames, typeAliasNames,
+        paramActiveVarCountBox, codegenStructNames(), typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, reprCClassNames)
-    state.activeVarCount = paramActiveVarCountBox[0]
+    setCodegenActiveVarCount(paramActiveVarCountBox[0])
 
     let preAllocatedLlvmTypes = Array<String>()
     var preAllocatedIdx = 0
-    while preAllocatedIdx < state.preAllocatedTypes.length() {
+    while preAllocatedIdx < codegenPreAllocatedTypes().length() {
         preAllocatedLlvmTypes.push(mapFunctionEntryAllocaTypeImpl(
-            state.preAllocatedTypes[preAllocatedIdx], state.registry.structNames,
+            codegenPreAllocatedTypes()[preAllocatedIdx], codegenStructNames(),
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             reprCClassNames))
         preAllocatedIdx = preAllocatedIdx + 1
     }
-    state.preAllocatedRegs = emitPreAllocatedAllocasImpl(state.output,
-        state.regBox, preAllocatedLlvmTypes)
+    setCodegenPreAllocatedRegs(emitPreAllocatedAllocasImpl(state.output,
+        codegenRegBox(), preAllocatedLlvmTypes))
 
     profileStringIndexBox[0] = -1
     if hasFunctionDecoratorGenImpl(fn, "profile") {
@@ -300,9 +300,9 @@ fun emitFunctionEntrySetupStateImpl(state: CodegenState, fn: FunctionNode,
         profiledNameBox)
 
     configureFunctionLoweringOptionsImpl(fn, state.functionOptions)
-    emitFunctionPrefetchHintsImpl(state.output, state.regBox, fn,
+    emitFunctionPrefetchHintsImpl(state.output, codegenRegBox(), fn,
         state.functionOptions.prefetchMode)
-    emitRegionAllocatorSetupImpl(state.output, state.regBox,
+    emitRegionAllocatorSetupImpl(state.output, codegenRegBox(),
         state.functionOptions.regionSizeBytes)
     return unusedParams
 }
@@ -433,15 +433,15 @@ fun emitFunctionExitAndResetStateImpl(state: CodegenState, fn: FunctionNode,
             state.stringConstants, profiledNameBox[0])
     }
 
-    if state.blockTerminated != 1 and not state.functionOptions.isAsync {
+    if not codegenBlockTerminated() and not state.functionOptions.isAsync {
         emitImplicitFunctionCResourceCleanupImpl(state)
     }
 
     // Read the whole state before lending state.output exclusively (B5:
     // only a receiver's borrow starts after the arguments are evaluated).
     let promiseLlvmType = functionPromiseLlvmTypeImpl(state)
-    emitFunctionImplicitTerminationImpl(state.output, state.regBox,
-        state.blockBox, state.blockTerminated == 1,
+    emitFunctionImplicitTerminationImpl(state.output, codegenRegBox(),
+        codegenBlockBox(), codegenBlockTerminated(),
         state.functionOptions.isAsync, fn.isAsync, returnType,
         promiseLlvmType,
         asyncPromiseBox[0], asyncFinalLabelBox[0], asyncCoroIdBox[0],

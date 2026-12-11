@@ -843,6 +843,25 @@ fun takeUiSlotBlock(expr: ParserExpressionNode, index: Int) r: BlockNode {
     return BlockNode.new()
 }
 
+// Puts back a slot body taken by takeUiSlotBlock for one walk (see
+// takeParserClosureBlockAt). An unknown slot restores nothing.
+fun restoreUiSlotBlock(expr: ParserExpressionNode, index: Int,
+    block: BlockNode) r: Void {
+    if not expr.literalType.startsWith("__ui_slots:") { return }
+    var found = 0
+    var i = 0
+    while i < g_uiSlotListIds.length() {
+        if g_uiSlotListIds[i] == expr.literalType {
+            if found == index {
+                g_uiSlotBlocks[i] = block
+                return
+            }
+            found = found + 1
+        }
+        i = i + 1
+    }
+}
+
 // Block bodies of lambdas (|x| { ... }). A Closure node with a block keeps
 // a marker literal in operands[1] (operands[0] is the value) naming the
 // entry here; no string field is reused, so type inference is unaffected.
@@ -890,6 +909,23 @@ fun parserClosureBlockAt(index: Int) r: BlockNode {
 
 fun getClosureBlock(expr: ParserExpressionNode) r: BlockNode {
     return parserClosureBlockAt(parserClosureBlockId(expr))
+}
+
+// A walk that lowers or rewrites one registered body while reaching other
+// registered bodies takes that body out of the registry for the walk and
+// restores it afterwards: the walk owns it, and no borrow of the registry is
+// held across calls that read or rewrite its other entries. A body cannot
+// contain its own closure, so nothing looks the taken entry up meanwhile.
+// An unknown index takes an empty block and restores nothing, matching the
+// empty block the lookups return.
+fun takeParserClosureBlockAt(index: Int) r: BlockNode {
+    if index < 0 or index >= g_closureBlocks.length() { return BlockNode.new() }
+    return replace(g_closureBlocks[index], BlockNode.new())
+}
+
+fun restoreParserClosureBlockAt(index: Int, block: BlockNode) r: Void {
+    if index < 0 or index >= g_closureBlocks.length() { return }
+    g_closureBlocks[index] = block
 }
 
 // Free names of a closure, with lexical shadowing rather than a flat scan.

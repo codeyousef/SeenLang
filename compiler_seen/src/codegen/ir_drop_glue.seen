@@ -12,7 +12,8 @@ import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // the test whenever the slot is known.
 //
 // This module is a leaf: it keeps the per-function owner table and builds IR
-// text from registry arrays bound by its callers (dropBindRegistry). The
+// text from the codegen registry tables once its callers bind it
+// (dropBindRegistry). The
 // state-aware wrappers used by the statement drivers are in
 // ir_autofree_state.seen.
 //
@@ -51,16 +52,16 @@ import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNul
 import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
 import codegen.ir_link_gen.{isLinkableClassName}
 
-var g_dropStructNames: Array<String> = Array<String>()
-var g_dropStructLayouts: Array<String> = Array<String>()
-var g_dropStructFieldTypes: Array<String> = Array<String>()
-var g_dropStructSizes: Array<Int> = Array<Int>()
-var g_dropStructMethodNames: Array<String> = Array<String>()
-var g_dropStructMethodRetTypes: Array<String> = Array<String>()
+// The class tables are the codegen registry's (ir_codegen_state owns them).
+// Until the glue is first bound to it (dropBindRegistry) it sees no classes.
+var g_dropRegistryBound: Bool = false
+var g_dropUnboundStrings: Array<String> = Array<String>()
+var g_dropUnboundSizes: Array<Int> = Array<Int>()
 var g_dropExcludedTypes: String = ""
 var g_dropCResourceClasses: String = ""
 var g_dropCResourceDestructors: String = ""
@@ -285,32 +286,41 @@ fun dropStatementPositionText() r: String {
 // Bind the type registry the glue builder reads. excludedTypes is a
 // pipe-separated list of class names that are never dropped by glue
 // (repr(C), @c_resource, enums, unions, classes in an inheritance chain).
-fun dropBindRegistry(structNames: Array<String>,
-    structLayouts: Array<String>, structFieldTypes: Array<String>,
-    structSizes: Array<Int>, structMethodNames: Array<String>,
-    structMethodRetTypes: Array<String>, excludedTypes: String) r: Void {
-
-    g_dropStructNames = structNames
-    g_dropStructLayouts = structLayouts
-    g_dropStructFieldTypes = structFieldTypes
-    g_dropStructSizes = structSizes
-    g_dropStructMethodNames = structMethodNames
-    g_dropStructMethodRetTypes = structMethodRetTypes
+fun dropBindRegistry(excludedTypes: String) r: Void {
+    g_dropRegistryBound = true
     g_dropExcludedTypes = "|" + excludedTypes + "|"
 }
 
-// The bound class tables, read through one accessor each so that a call
-// given them does not hold a borrow of the glue's globals.
+// The class tables, read through one accessor each so that a call given
+// them does not hold a borrow of a global.
 fun dropStructNamesTable() r: Array<String> {
-    return g_dropStructNames
+    if not g_dropRegistryBound { return g_dropUnboundStrings }
+    return codegenStructNames()
 }
 
 fun dropStructLayoutsTable() r: Array<String> {
-    return g_dropStructLayouts
+    if not g_dropRegistryBound { return g_dropUnboundStrings }
+    return codegenStructLayouts()
+}
+
+fun dropStructFieldTypesTable() r: Array<String> {
+    if not g_dropRegistryBound { return g_dropUnboundStrings }
+    return codegenStructFieldTypes()
 }
 
 fun dropStructSizesTable() r: Array<Int> {
-    return g_dropStructSizes
+    if not g_dropRegistryBound { return g_dropUnboundSizes }
+    return codegenStructSizes()
+}
+
+fun dropStructMethodNamesTable() r: Array<String> {
+    if not g_dropRegistryBound { return g_dropUnboundStrings }
+    return codegenStructMethodNames()
+}
+
+fun dropStructMethodRetTypesTable() r: Array<String> {
+    if not g_dropRegistryBound { return g_dropUnboundStrings }
+    return codegenStructMethodRetTypes()
 }
 
 fun dropBindCResources(classes: String, destructors: String) r: Void {
@@ -407,15 +417,15 @@ fun dropPhysicalType(typeName: String) r: String {
         // parameters is emitted erased as its base row (GenericEmpty<Int>).
         if base != trimmed and g_dropInlineValueTypes.contains("|" + base + "|") {
             var i = 0
-            while i < g_dropStructNames.length() {
-                if g_dropStructNames[i] == trimmed { return trimmed }
+            while i < dropStructNamesTable().length() {
+                if dropStructNamesTable()[i] == trimmed { return trimmed }
                 i = i + 1
             }
             return base
         }
         return trimmed
     }
-    var row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+    var row = modulePhysicalClassRowImpl(base, dropStructNamesTable())
     if row < 0 {
         // A generic instance hosted by another module names a foreign type
         // by its canonical identity, which that module recorded no row for.
@@ -424,8 +434,8 @@ fun dropPhysicalType(typeName: String) r: String {
         var found = -1
         var count = 0
         var i = 0
-        while i < g_dropStructNames.length() {
-            if g_dropStructNames[i] == leaf { found = i; count = count + 1 }
+        while i < dropStructNamesTable().length() {
+            if dropStructNamesTable()[i] == leaf { found = i; count = count + 1 }
             i = i + 1
         }
         // A same-named class of another owner (this module's local
@@ -433,7 +443,7 @@ fun dropPhysicalType(typeName: String) r: String {
         if count == 1 and modulePhysicalRowMayNameImpl(leaf, base) { row = found }
     }
     if row < 0 { return trimmed }
-    return g_dropStructNames[row] + trimmed.substring(base.length(), trimmed.length())
+    return dropStructNamesTable()[row] + trimmed.substring(base.length(), trimmed.length())
 }
 
 // Every function type shares one drop identity: a function value is a
@@ -496,7 +506,7 @@ fun dropCanonicalType(typeName: String) r: String {
         // A visible class owns its declared layout, even when the emitter
         // supplied its local spelling. An unrelated module's row is insufficient.
         let owner = moduleSourceDeclarationOwnerImpl("Option")
-        if owner != "" and modulePhysicalClassRowImpl(owner, g_dropStructNames) >= 0 {
+        if owner != "" and modulePhysicalClassRowImpl(owner, dropStructNamesTable()) >= 0 {
             let closed = moduleClosedTypeIdentityImpl(trimmed, g_moduleFunctionOwner)
             if closed != "" { return closed }
             // Open arguments are substituted when the containing glue is specialized.
@@ -510,9 +520,9 @@ fun dropCanonicalType(typeName: String) r: String {
     let open = trimmed.indexOf("<", 0)
     if open >= 0 { base = trimmed.substring(0, open) }
     if base.contains("::") {
-        let row = modulePhysicalClassRowImpl(base, g_dropStructNames)
+        let row = modulePhysicalClassRowImpl(base, dropStructNamesTable())
         if row >= 0 {
-            let physical = g_dropStructNames[row]
+            let physical = dropStructNamesTable()[row]
             if dropReservedRuntimeBase(physical) and
                 not dropTrustedRuntimeOwner(base, physical) { return trimmed }
             if open >= 0 { return physical + trimmed.substring(open, trimmed.length()) }
@@ -721,15 +731,15 @@ fun dropClassStorageIndexOfBase(typeName: String) r: Int {
     let nominalRow = source.contains("::") and
         not dropTrustedRuntimeOwner(source, typeName)
     if dropReservedRuntimeBase(typeName) and not nominalRow { return -1 }
-    let idx = findStructReg(typeName, g_dropStructNames)
+    let idx = findStructReg(typeName, dropStructNamesTable())
     if idx < 0 { return -1 }
-    if idx >= g_dropStructLayouts.length() or
-        idx >= g_dropStructSizes.length() or
-        idx >= g_dropStructFieldTypes.length() {
+    if idx >= dropStructLayoutsTable().length() or
+        idx >= dropStructSizesTable().length() or
+        idx >= dropStructFieldTypesTable().length() {
         return -1
     }
-    if g_dropStructLayouts[idx].length() == 0 { return -1 }
-    if g_dropStructSizes[idx] <= 0 { return -1 }
+    if dropStructLayoutsTable()[idx].length() == 0 { return -1 }
+    if dropStructSizesTable()[idx] <= 0 { return -1 }
     return idx
 }
 
@@ -798,7 +808,7 @@ fun dropOpenReceiverWordInstance(typeName: String) r: String {
 fun dropOpenReceiverStorageOnlyInstance(typeName: String) r: String {
     if not dropOpenGenericReceiverStorage(typeName) { return "" }
     let classIdx = dropClassIndexOfBase(typeName)
-    if classIdx < 0 or classIdx >= g_dropStructFieldTypes.length() { return "" }
+    if classIdx < 0 or classIdx >= dropStructFieldTypesTable().length() { return "" }
     let base = dropPhysicalType(typeName)
     if dropClassHasMethod(classIdx, "drop") or dropHierarchyBodySymbol(base) != "" { return "" }
     let params = dropGenericParameterList(base)
@@ -815,7 +825,7 @@ fun dropOpenReceiverStorageOnlyInstance(typeName: String) r: String {
         i = i + 1
     }
     instance = dropCanonicalType(instance + ">")
-    let rawTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    let rawTypes = dropSplitList(dropStructFieldTypesTable()[classIdx], "|")
     i = 0
     while i < rawTypes.length() {
         let closed = dropSubstituteType(rawTypes[i], params, ints)
@@ -971,20 +981,20 @@ fun dropSplitList(text: String, separator: String) r: Array<String> {
 }
 
 fun dropClassHasMethod(classIdx: Int, methodName: String) r: Bool {
-    if classIdx < 0 or classIdx >= g_dropStructMethodNames.length() {
+    if classIdx < 0 or classIdx >= dropStructMethodNamesTable().length() {
         return false
     }
-    let names = "," + g_dropStructMethodNames[classIdx] + ","
+    let names = "," + dropStructMethodNamesTable()[classIdx] + ","
     return names.contains("," + methodName + ",")
 }
 
 fun dropClassMethodReturnType(classIdx: Int, methodName: String) r: String {
-    if classIdx < 0 or classIdx >= g_dropStructMethodNames.length() or
-        classIdx >= g_dropStructMethodRetTypes.length() {
+    if classIdx < 0 or classIdx >= dropStructMethodNamesTable().length() or
+        classIdx >= dropStructMethodRetTypesTable().length() {
         return ""
     }
-    let names = dropSplitList(g_dropStructMethodNames[classIdx], ",")
-    let types = dropSplitList(g_dropStructMethodRetTypes[classIdx], "|")
+    let names = dropSplitList(dropStructMethodNamesTable()[classIdx], ",")
+    let types = dropSplitList(dropStructMethodRetTypesTable()[classIdx], "|")
     var i = 0
     while i < names.length() and i < types.length() {
         if names[i] == methodName { return types[i] }
@@ -1849,8 +1859,8 @@ fun dropInlineLayoutListed(list: String, typeName: String) r: Bool {
     if base == physical or base == "" { return false }
     if not list.contains("|" + base + "|") { return false }
     var i = 0
-    while i < g_dropStructNames.length() {
-        if g_dropStructNames[i] == physical { return false }
+    while i < dropStructNamesTable().length() {
+        if dropStructNamesTable()[i] == physical { return false }
         i = i + 1
     }
     return true
@@ -2012,9 +2022,9 @@ fun dropImmutableValueClass(typeName: String) r: Bool {
 // an unresolved field into a bitwise Copy claim.
 fun dropInlineStorageHasReferences(typeName: String, depth: Int) r: Bool {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline reference layout nesting limit") }
-    let index = findStructReg(dropCanonicalType(typeName), g_dropStructNames)
-    if index < 0 or index >= g_dropStructFieldTypes.length() { return true }
-    let types = dropSplitList(g_dropStructFieldTypes[index], "|")
+    let index = findStructReg(dropCanonicalType(typeName), dropStructNamesTable())
+    if index < 0 or index >= dropStructFieldTypesTable().length() { return true }
+    let types = dropSplitList(dropStructFieldTypesTable()[index], "|")
     var i = 0
     while i < types.length() {
         let fieldType = dropCanonicalType(types[i])
@@ -2058,13 +2068,13 @@ fun dropValueFieldsDefinitionsFor(typeName: String, retaining: Bool)
         next = next + 1
         let symbol = dropValueFieldsSymbol(current, retaining)
         if not dropGlueWasEmitted(symbol) {
-            let idx = findStructReg(current, g_dropStructNames)
-            if idx >= 0 and idx < g_dropStructLayouts.length() and
-                idx < g_dropStructFieldTypes.length() {
+            let idx = findStructReg(current, dropStructNamesTable())
+            if idx >= 0 and idx < dropStructLayoutsTable().length() and
+                idx < dropStructFieldTypesTable().length() {
                 dropGlueMarkEmitted(symbol)
-                let layout = g_dropStructLayouts[idx]
+                let layout = dropStructLayoutsTable()[idx]
                 let fields = extractStructFieldTypesImpl(layout)
-                let types = dropSplitList(g_dropStructFieldTypes[idx], "|")
+                let types = dropSplitList(dropStructFieldTypesTable()[idx], "|")
                 output.append("define linkonce_odr void " + symbol +
                     "(i64 %h) nounwind {\nentry:\n")
                 output.append("  %null = icmp eq i64 %h, 0\n")
@@ -2160,13 +2170,13 @@ fun dropValueClassReleaseDefinitionsFor(typeName: String) r: String {
     let canonical = dropCanonicalType(typeName)
     let symbol = "@\"" + canonical + ".__value_release\""
     if dropGlueWasEmitted(symbol) { return "" }
-    let idx = findStructReg(canonical, g_dropStructNames)
+    let idx = findStructReg(canonical, dropStructNamesTable())
     if idx < 0 { return "" }
-    if idx >= g_dropStructLayouts.length() { return "" }
+    if idx >= dropStructLayoutsTable().length() { return "" }
     dropGlueMarkEmitted(symbol)
     let output = StringBuilder.new()
     output.append(dropValueFieldsDefinitionsFor(canonical, false))
-    let layout = g_dropStructLayouts[idx]
+    let layout = dropStructLayoutsTable()[idx]
     output.append("define linkonce_odr void " + symbol +
         "(i64 %h) nounwind {\nentry:\n")
     output.append("  %p = inttoptr i64 %h to ptr\n")
@@ -2290,7 +2300,7 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
         let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
         if index < 0 { abort("error[E_VALUE_LAYOUT]: missing destructor frame child layout") }
         let fields = dropInlinePlaceFieldTypes(typeName)
-        let layouts = extractStructFieldTypesImpl(g_dropStructLayouts[index])
+        let layouts = extractStructFieldTypesImpl(dropStructLayoutsTable()[index])
         if not dropLogicalFieldLayoutMatches(fields, layouts) {
             abort("error[E_VALUE_LAYOUT]: destructor frame child layout mismatch")
         }
@@ -2339,11 +2349,11 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
         if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) {
             output.append("  call void @seen_link_free(ptr " + objectAddress + ")\n")
         } else {
-            let layout = g_dropStructLayouts[storageIndex]
+            let layout = dropStructLayoutsTable()[storageIndex]
             output.append("  %drop.end." + tag + " = getelementptr " + layout + ", ptr null, i32 1\n")
             output.append("  %drop.rawsize." + tag + " = ptrtoint ptr %drop.end." + tag + " to i64\n")
-            output.append("  %drop.small." + tag + " = icmp ult i64 %drop.rawsize." + tag + ", " + g_dropStructSizes[storageIndex].toString() + "\n")
-            output.append("  %drop.size." + tag + " = select i1 %drop.small." + tag + ", i64 " + g_dropStructSizes[storageIndex].toString() + ", i64 %drop.rawsize." + tag + "\n")
+            output.append("  %drop.small." + tag + " = icmp ult i64 %drop.rawsize." + tag + ", " + dropStructSizesTable()[storageIndex].toString() + "\n")
+            output.append("  %drop.size." + tag + " = select i1 %drop.small." + tag + ", i64 " + dropStructSizesTable()[storageIndex].toString() + ", i64 %drop.rawsize." + tag + "\n")
             output.append("  %drop.ap." + tag + " = getelementptr { i8, " + layout + " }, ptr null, i32 0, i32 1\n")
             output.append("  %drop.align." + tag + " = ptrtoint ptr %drop.ap." + tag + " to i64\n")
             output.append("  call void @seen_inline_storage_free(ptr " + objectAddress + ", i64 %drop.size." + tag + ", i64 %drop.align." + tag + ")\n")
@@ -2358,7 +2368,7 @@ fun dropAppendFrameInlineCleanup(output: StringBuilder, typeName: String,
 fun dropAppendObjectFieldsRange(output: StringBuilder, typeName: String,
     classIdx: Int, fieldTypes: Array<String>, pending: Array<String>,
     usesFrame: Bool, framePaths: Array<String>, firstField: Int, lastField: Int) r: Void {
-    let layout = g_dropStructLayouts[classIdx]
+    let layout = dropStructLayoutsTable()[classIdx]
     let layoutFields = extractStructFieldTypesImpl(layout)
     if layoutFields.length() == fieldTypes.length() {
         var fieldIdx = firstField
@@ -2405,8 +2415,8 @@ fun dropAppendObjectFieldsRange(output: StringBuilder, typeName: String,
 
 fun dropAppendObjectStorage(output: StringBuilder, typeName: String,
     classIdx: Int) r: Void {
-    let layout = g_dropStructLayouts[classIdx]
-    var classSize = g_dropStructSizes[classIdx]
+    let layout = dropStructLayoutsTable()[classIdx]
+    var classSize = dropStructSizesTable()[classIdx]
     if classSize < 8 { classSize = 8 }
     if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) {
         // @linkable objects come from the link allocator: its release
@@ -2427,7 +2437,7 @@ fun dropAppendObjectStorage(output: StringBuilder, typeName: String,
 
 fun dropObjectChainField(typeName: String, classIdx: Int,
     fieldTypes: Array<String>) r: Int {
-    let layoutFields = extractStructFieldTypesImpl(g_dropStructLayouts[classIdx])
+    let layoutFields = extractStructFieldTypesImpl(dropStructLayoutsTable()[classIdx])
     var chainField = -1
     let dynamicHierarchy = dropHierarchyType(typeName)
     if layoutFields.length() == fieldTypes.length() {
@@ -2538,7 +2548,7 @@ fun dropAppendChainStep(output: StringBuilder, typeName: String,
     dropAppendObjectFieldsRange(output, typeName, classIdx, fieldTypes,
         pending, usesFrame, framePaths, 0, chainField)
     output.append("  store i64 1, ptr %state\n")
-    let layout = g_dropStructLayouts[classIdx]
+    let layout = dropStructLayoutsTable()[classIdx]
     let offset = computeStructFieldOffsetFromLayoutImpl(layout, chainField,
         dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
     output.append("  %chain.slot = getelementptr i8, ptr %p, i64 " + offset.toString() + "\n")
@@ -2814,7 +2824,7 @@ fun dropAppendHierarchyResidualCall(output: StringBuilder, typeName: String,
 fun dropAppendHierarchyDescriptor(output: StringBuilder, typeName: String,
     classIdx: Int) r: Void {
     if not dropHierarchyType(typeName) { return }
-    let layout = g_dropStructLayouts[classIdx]
+    let layout = dropStructLayoutsTable()[classIdx]
     var route = "0"
     if isLinkableClassName(dropGenericBase(dropPhysicalType(typeName))) { route = "1" }
     let fields = dropInlinePlaceFieldTypes(typeName)
@@ -2902,7 +2912,7 @@ fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
     let base = dropGenericBase(typeName)
     let params = dropGenericParameterList(base)
     let args = dropGenericArguments(typeName)
-    let rawTypes = dropSplitList(g_dropStructFieldTypes[classIdx], "|")
+    let rawTypes = dropSplitList(dropStructFieldTypesTable()[classIdx], "|")
     let fieldTypes = Array<String>()
     var i = 0
     while i < rawTypes.length() {
@@ -2920,11 +2930,11 @@ fun dropAppendGenericGlue(output: StringBuilder, typeName: String,
 // allocated Data storage box. Only the owning form destroys its members.
 fun dropAppendOptionStorageFree(output: StringBuilder, payloadType: String) r: Void {
     let payload = dropCanonicalType(payloadType)
-    let payloadIndex = findStructReg(payload, g_dropStructNames)
-    if payloadIndex < 0 or payloadIndex >= g_dropStructSizes.length() {
+    let payloadIndex = findStructReg(payload, dropStructNamesTable())
+    if payloadIndex < 0 or payloadIndex >= dropStructSizesTable().length() {
         abort("error[E_OPTION_LAYOUT]: missing inline payload layout")
     }
-    var payloadBytes = g_dropStructSizes[payloadIndex]
+    var payloadBytes = dropStructSizesTable()[payloadIndex]
     if payloadBytes < 8 { payloadBytes = 8 }
     output.append("  %pp = inttoptr i64 %pv to ptr\n")
     output.append("  %p.end = getelementptr %" + dropPhysicalType(payload) + ", ptr null, i32 1\n")
@@ -3159,7 +3169,7 @@ fun dropAppendInlineOwnerGlue(output: StringBuilder, typeName: String,
     let index = dropClassStorageIndexOfBase(dropGenericBase(canonical))
     if index < 0 { abort("error[E_VALUE_LAYOUT]: missing complete inline destructor layout") }
     let fields = dropInlinePlaceFieldTypes(canonical)
-    let layout = g_dropStructLayouts[index]
+    let layout = dropStructLayoutsTable()[index]
     let layouts = extractStructFieldTypesImpl(layout)
     if not dropLogicalFieldLayoutMatches(fields, layouts) {
         abort("error[E_VALUE_LAYOUT]: complete inline destructor field count mismatch")
@@ -3287,7 +3297,7 @@ fun dropConstructionCleanupDefinitionsFor(typeName: String) r: String {
     if classIndex < 0 { abort("error[E_CONSTRUCTION_LAYOUT]: cannot resolve constructor rollback layout") }
     let params = dropGenericParameterList(dropGenericBase(typeName))
     let arguments = dropGenericArguments(typeName)
-    let raw = dropSplitList(g_dropStructFieldTypes[classIndex], "|")
+    let raw = dropSplitList(dropStructFieldTypesTable()[classIndex], "|")
     let fields = Array<String>()
     var index = 0
     while index < raw.length() {
@@ -3870,7 +3880,7 @@ fun dropInlinePlaceFieldTypes(typeName: String) r: Array<String> {
     if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline destructor layout") }
     let params = dropGenericParameterList(dropGenericBase(typeName))
     let args = dropGenericArguments(typeName)
-    let raw = dropSplitList(g_dropStructFieldTypes[index], "|")
+    let raw = dropSplitList(dropStructFieldTypesTable()[index], "|")
     let fields = Array<String>()
     var i = 0
     while i < raw.length() {
@@ -3919,7 +3929,7 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
         ", ptr " + allocation + ", ptr " + address + ", ptr @\"" + dropCanonicalType(typeName) +
         ".__drop\", i64 " + value + ")\n")
     let fields = dropInlinePlaceFieldTypes(typeName)
-    let layout = g_dropStructLayouts[index]
+    let layout = dropStructLayoutsTable()[index]
     let layoutFields = extractStructFieldTypesImpl(layout)
     if not dropLogicalFieldLayoutMatches(fields, layoutFields) {
         abort("error[E_VALUE_LAYOUT]: regional inline field count mismatch")
@@ -3963,7 +3973,7 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
     if index < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline destructor layout") }
     let fields = dropInlinePlaceFieldTypes(typeName)
-    let layoutFields = extractStructFieldTypesImpl(g_dropStructLayouts[index])
+    let layoutFields = extractStructFieldTypesImpl(dropStructLayoutsTable()[index])
     if not dropLogicalFieldLayoutMatches(fields, layoutFields) {
         abort("error[E_VALUE_LAYOUT]: inline destructor field count mismatch")
     }
