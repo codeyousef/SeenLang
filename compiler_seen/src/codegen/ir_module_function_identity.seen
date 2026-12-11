@@ -696,6 +696,22 @@ fun moduleClassInheritanceClosedParentImpl(className: String) r: String {
     return closedSpelling
 }
 
+// True when `typeName` is a type parameter of one of the class's generic
+// ancestors (`T` of `Wrapper<T>` seen through `Named extends Wrapper<String>`):
+// such a registered result names nothing for the receiver itself.
+fun moduleInheritedGenericResultImpl(className: String, typeName: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 or typeName == "" or typeName.contains("<") { return false }
+    let registry = g_moduleFunctionBindingRegistry
+    var owner = semanticClassInheritanceParent(registry, moduleClassInheritanceOwnerImpl(className))
+    var depth = 0
+    while owner != "" and depth <= registry.canonicalNames.length() {
+        if registry.isGenericParameter(owner, typeName) { return true }
+        owner = semanticClassInheritanceParent(registry, owner)
+        depth = depth + 1
+    }
+    return false
+}
+
 fun moduleClassInheritanceParentImpl(className: String) r: String {
     return semanticClassInheritanceParent(g_moduleFunctionBindingRegistry,
         moduleClassInheritanceOwnerImpl(className))

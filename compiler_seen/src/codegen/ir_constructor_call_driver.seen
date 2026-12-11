@@ -14,7 +14,7 @@ import codegen.ir_constructor_call_plan.{shouldEmitReprCZeroInitializerImpl, sho
 import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, planConstructorFieldStoreImpl}
 import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
 import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropStringTakeValueState, dropMoveOutOfExprCtxState, dropBindCurrentModuleState, dropUsesMemberwiseCopyState, dropEnsureValueFieldsState}
-import codegen.ir_drop_glue.{dropGlueActive, dropStringClaimTemp, dropValueAliasGroupTemp, dropInlineStorageHasReferences, dropValueFieldsSymbol}
+import codegen.ir_drop_glue.{dropGlueActive, emitDropStringTake, dropStringClaimTemp, dropValueAliasGroupTemp, dropInlineStorageHasReferences, dropValueFieldsSymbol}
 import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, emitClassArrayFieldInitializersFromImpl, resolveClassConstructorFieldOffsetImpl}
 import codegen.ir_function_state.{currentFunctionAlignToImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareOwnedValueStoreCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl}
@@ -658,7 +658,20 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
         var pendingReg: String = ""
         if dropGlueActive() {
             if ownedType == "String" and llvmType == "%SeenString" {
-                value = dropStringTakeValueState(output, valueExpr, value)
+                // A default that names an earlier field (`second: T = first`)
+                // evaluates to that field's parked value: give it its own
+                // count rather than claiming the earlier field's temporary.
+                var sharesEarlierField = false
+                var earlier = 0
+                while earlier < pendingRegs.length() {
+                    if pendingRegs[earlier] == value { sharesEarlierField = true }
+                    earlier = earlier + 1
+                }
+                if sharesEarlierField {
+                    value = emitDropStringTake(output, getFeatureRegBoxImpl(), value)
+                } else {
+                    value = dropStringTakeValueState(output, valueExpr, value)
+                }
                 value = parkStringCallArgumentCoreImpl(output, value)
                 pendingReg = value
                 pendingKind = 1
