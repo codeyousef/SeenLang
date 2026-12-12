@@ -25,12 +25,7 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/physical-layout-refresh" \
     >"$TMP_DIR/physical-layout-refresh.run.log" 2>&1
 grep -Fxq 'PASS: graph layout refresh preserves exact declaration owner' \
     "$TMP_DIR/physical-layout-refresh.run.log"
-# Held LocalTypeEnv migration: this compiler test aliases the global
-# generic-aggregate registry into LocalTypeEnv.new and resolveLocalTypes,
-# which store it, so all-rules checking correctly rejects it. Compile it
-# under the unmigrated switch, like the compiler modules it calls; remove
-# this override with that migration.
-SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
+run_compiler compile \
     "$ROOT_DIR/compiler_seen/tests/generic_parameter_lookup.seen" \
     "$TMP_DIR/metadata-lookup" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/metadata-lookup.compile.log" 2>&1
@@ -45,10 +40,7 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/ast-plan-ownership" \
     >"$TMP_DIR/ast-plan-ownership.run.log" 2>&1
 grep -Fxq 'PASS: AST plans own metadata independently of source lifetime' \
     "$TMP_DIR/ast-plan-ownership.run.log"
-# Same held LocalTypeEnv migration as generic_parameter_lookup above: this
-# test passes one registry to lexical collection, local types and convention
-# inference, which store it. Compile under the unmigrated switch; run without.
-SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile "$ROOT_DIR/compiler_seen/tests/nullable_header_contract.seen" \
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/nullable_header_contract.seen" \
     "$TMP_DIR/nullable-header-contract" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
     >"$TMP_DIR/nullable-header-contract.compile.log" 2>&1
 timeout --foreground --kill-after=5s 60s "$TMP_DIR/nullable-header-contract" \
