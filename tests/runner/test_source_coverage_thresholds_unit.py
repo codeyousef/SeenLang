@@ -40,6 +40,15 @@ class Tests(unittest.TestCase):
         self.write([("a.seen", 20000, 17999, 100, 80)])
         self.assertFalse(checker.evaluate(self.report, ["a.seen"], 90, 80)["passed"])
 
+    def test_failure_names_the_short_metric_and_sources(self):
+        self.write([("a.seen", 100, 95, 100, 79), ("b.seen", 100, 90, 100, 80)])
+        result = checker.evaluate(self.report, ["a.seen", "b.seen"], 90, 80)
+        self.assertFalse(result["passed"])
+        message = checker.describe_failure(result)
+        self.assertIn("FAIL: source coverage branches 159/200 (79.50%) is below 80%", message)
+        self.assertNotIn("source coverage lines", message)
+        self.assertIn("a.seen: lines 95/100, branches 79/100", message)
+
     def test_empty_branch_evidence_fails(self):
         self.write([("a.seen", 100, 100, 0, 0)])
         self.assertFalse(checker.evaluate(self.report, ["a.seen"], 90, 80)["passed"])

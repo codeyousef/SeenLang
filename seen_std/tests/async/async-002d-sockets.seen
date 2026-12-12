@@ -1,10 +1,12 @@
 import stress_fixture_support.{must, context, errorHasProgress}
-import async.structured.{AsyncError, AsyncOperationContext}
+import async.structured.{AsyncError, AsyncOperationContext, seen_time_monotonic_nanos}
 import async.executor_core.{executorReleaseContext}
-import async.sockets.{AsyncTcpSocket, SocketAddress, SocketProgress}
+import async.sockets.{AsyncTcpSocket, SocketAddress, SocketProgress, SocketConnectState}
 import core.result.{Result}
 import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun getrlimit(resource: Int32, limits: *UInt64) r: Int32
+extern "C" fun setrlimit(resource: Int32, limits: *UInt64) r: Int32
 
 fun expectError<T>(value: Result<T, AsyncError>, code: String, progress: UInt64) r: Void {
     if not errorHasProgress<T>(value, code, progress) { abort("socket error code/progress mismatch") }
@@ -31,6 +33,79 @@ fun readReady(socket: AsyncTcpSocket, buffer: OwnedBuffer<UInt8>, ctx: AsyncOper
     }
     abort("loopback read did not become ready")
 }
+fun loopback() r: SocketAddress {
+    let bytes = [127, 0, 0, 1]
+    let address = must(SocketAddress.fromBytes(bytes, 0)); bytes.free()
+    return address
+}
+// Failures the kernel reports map to stable async error codes, and every
+// refused socket still releases its descriptor.
+fun kernelRefusals(ctx: AsyncOperationContext) r: Void {
+    let address = loopback()
+    let listener = must(AsyncTcpSocket.create(4, 4 as UInt64))
+    must(listener.bind(address, ctx)); must(listener.listen(2))
+    address.port = must(listener.boundPort()) as UInt16
+    // A port another socket listens on cannot be bound again.
+    let rival = must(AsyncTcpSocket.create(4, 4 as UInt64))
+    expectError(rival.bind(address, ctx), "async.unavailable", 0 as UInt64)
+    must(rival.release())
+    let client = must(AsyncTcpSocket.create(4, 4 as UInt64))
+    let started = must(client.beginConnect(address, ctx))
+    if started != SocketConnectState.Ready and started != SocketConnectState.Pending {
+        abort("connect returned an unknown state")
+    }
+    let peer = acceptPeer(listener, ctx); must(client.finishConnect())
+    // A connected stream cannot become a listener.
+    expectError(client.listen(1), "async.invalid", 0 as UInt64)
+    // Linux completes a pending non-blocking connect on the next connect call
+    // (Ready); once the stream is connected, another connect is refused.
+    var reconnect = client.beginConnect(address, ctx); var reconnects = 0
+    while reconnect.isOkay() {
+        if reconnect.intoOk() != SocketConnectState.Ready or reconnects >= 1 {
+            abort("connected socket accepted another connection attempt")
+        }
+        reconnects = reconnects + 1; reconnect = client.beginConnect(address, ctx)
+    }
+    expectError(reconnect, "async.unavailable", 0 as UInt64)
+    must(peer.release()); must(client.release()); must(listener.release())
+    // A port nobody listens on refuses the connection, either at connect or
+    // through the deferred connect status; it never reports a connection.
+    let closed = loopback()
+    let unused = must(AsyncTcpSocket.create(4, 4 as UInt64))
+    must(unused.bind(closed, ctx)); closed.port = must(unused.boundPort()) as UInt16
+    must(unused.release())
+    let refused = must(AsyncTcpSocket.create(4, 4 as UInt64))
+    let begun = refused.beginConnect(closed, ctx)
+    if begun.isErr() {
+        expectError(begun, "async.unavailable", 0 as UInt64)
+    } else {
+        if begun.intoOk() != SocketConnectState.Pending { abort("closed port accepted a connection") }
+        let limit = seen_time_monotonic_nanos() + (5000000000 as Int64)
+        var status = refused.finishConnect()
+        while status.isOkay() {
+            status.releaseContainer()
+            if seen_time_monotonic_nanos() > limit { abort("refused connection never reported its status") }
+            status = refused.finishConnect()
+        }
+        expectError(status, "async.unavailable", 0 as UInt64)
+    }
+    must(refused.release()); closed.release(); address.release()
+}
+// Descriptor exhaustion is a resource limit, not an invalid request. The
+// kernel limit is lowered only around the one socket creation it governs.
+fun descriptorExhaustion() r: Void { unsafe {
+    let nofile = 7 as Int32
+    let limits = must(OwnedBuffer<UInt64>.allocate(2 as UInt64, 8 as UInt64, 16 as UInt64))
+    if getrlimit(nofile, limits.data) != (0 as Int32) { abort("descriptor limit is unreadable") }
+    let soft = limits.data[0]
+    limits.data[0] = 0 as UInt64
+    if setrlimit(nofile, limits.data) != (0 as Int32) { abort("descriptor limit could not be lowered") }
+    let exhausted = AsyncTcpSocket.create(4, 4 as UInt64)
+    limits.data[0] = soft
+    if setrlimit(nofile, limits.data) != (0 as Int32) { abort("descriptor limit could not be restored") }
+    expectError(exhausted, "async.limit", 0 as UInt64)
+    limits.close(); limits.free()
+} }
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let ctx = context(); let cancelled = context(); cancelled.operation.cancellation = true
@@ -88,8 +163,9 @@ fun main() r: Int { unsafe {
     must(client.release()); must(listener.release())
     let handle = peer.intoHandle(); must(handle.close()); handle.free()
     buffer.close(); buffer.free(); address.release()
+    kernelRefusals(ctx); descriptorExhaustion()
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory { abort("socket paths leaked allocations") }
-    println("PASS: ASYNC-002D loopback socket progress, EOF, limits and cancellation")
+    println("PASS: ASYNC-002D loopback socket progress, EOF, limits, cancellation, kernel refusals and descriptor exhaustion")
     return 0
 } }

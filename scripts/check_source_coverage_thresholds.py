@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 from check_test_instrumentation import ContractError, require_source_coverage
 
@@ -51,6 +52,22 @@ def evaluate(report, sources, line_threshold, branch_threshold):
             "totals": totals, "passed": passed}
 
 
+def describe_failure(result):
+    """One stderr line per shortfall, so a gate log names what failed."""
+    lines = []
+    for kind, counts in result["totals"].items():
+        count, covered = counts["count"], counts["covered"]
+        if count and covered * 100 >= count * counts["minimum_percent"]:
+            continue
+        percent = covered * 100 / count if count else 0.0
+        lines.append(f"FAIL: source coverage {kind} {covered}/{count} ({percent:.2f}%) "
+                     f"is below {counts['minimum_percent']}%")
+    for item in result["sources"]:
+        lines.append("  " + item["path"] + ": " + ", ".join(
+            f"{kind} {item[kind]['covered']}/{item[kind]['count']}" for kind in ("lines", "branches")))
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -62,9 +79,13 @@ def main():
         result = evaluate(args.report, args.source, args.min_lines, args.min_branches)
     except (ContractError, OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
         print(f"test.002a.invalid: {error}")
+        print(f"FAIL: source coverage report rejected: test.002a.invalid: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-    return 0 if result["passed"] else 1
+    if not result["passed"]:
+        print(describe_failure(result), file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
