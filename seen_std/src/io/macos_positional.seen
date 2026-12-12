@@ -1,6 +1,7 @@
 import async.executor_core.{ExecutorOwnedJob}
 /// Explicit Darwin positional I/O on fixed blocking workers; not kernel AIO.
 import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
 import core.option.{Option}
 import async.structured.{AsyncError, AsyncOperationContext}
 import async.executor_core.{ExecutorTaskContext}
@@ -95,8 +96,14 @@ class MacPositionalQueue {
     fun poll() r: Option<IoCompletion> { return this.worker.poll() }
     fun shutdown() r: Void { this.worker.shutdown() }
     fun close() r: Result<Bool, AsyncError> { return this.worker.close() }
-    fun release() r: Result<Bool, AsyncError> {
-        let released = this.worker.release(); if released.isErr() { return released }; released.releaseContainer()
-        this.free(); return Ok<Bool, AsyncError>(true)
+    /// A refused release hands the whole queue back, its worker queue
+    /// included.
+    fun release() r: Result<Bool, Refused<MacPositionalQueue, AsyncError>> {
+        let released = this.worker.release()
+        if released.isErr() {
+            let refused = released.intoErr(); this.worker = refused.owner
+            return Err(Refused<MacPositionalQueue, AsyncError>{owner: this, error: refused.error})
+        }
+        released.releaseContainer(); this.free(); return Ok(true)
     }
 }

@@ -72,6 +72,9 @@ var g_genericAggregateStaticNames: Array<String> = Array<String>()
 // ir_module_function_identity (one owner for lowering and specialization).
 var g_genericAggregateDemands: Array<GenericAggregateDemand> = Array<GenericAggregateDemand>()
 var g_genericAggregateOpenParameters: Array<String> = Array<String>()
+// The generic class whose source body the visitor is in (its parameters are
+// the first open parameters), or "".
+var g_genericAggregateOpenOwner: String = ""
 // Compile-time ? edges. Each edge enters the queue at most once; a new
 // class demand activates edges whose source is that exact canonical Result.
 var g_genericResultPropagationSources: Array<String> = Array<String>()
@@ -115,6 +118,7 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     resetModuleFunctionBindingRegistryImpl()
     g_genericAggregateDemands = Array<GenericAggregateDemand>()
     g_genericAggregateOpenParameters = Array<String>()
+    g_genericAggregateOpenOwner = ""
     g_genericAggregateFunctions = Array<GenericAggregateFunctionDefinition>()
     g_genericAggregateFunctionUses = Array<GenericAggregateFunctionUse>()
     g_genericAggregateClassOwners = Array<String>()
@@ -1320,6 +1324,50 @@ fun genericAggregateClosedTypeImpl(typeRef: TypeRef, depth: Int) r: Bool {
     return true
 }
 
+fun setGenericAggregateOpenOwnerImpl(owner: String) r: String {
+    let previous = g_genericAggregateOpenOwner
+    g_genericAggregateOpenOwner = owner
+    return previous
+}
+
+// Every open leaf of typeRef is a type parameter of owner, and every other
+// part is a resolved closed type.
+fun genericAggregateOpenOnlyInOwnerImpl(typeRef: TypeRef, owner: String, depth: Int) r: Bool {
+    if depth > 128 or not typeRef.valid or typeRef.kind != "named" { return false }
+    if typeRef.arguments.length() == 0 {
+        if typeRef.identityBase.startsWith("generic:") {
+            return genericAggregateRegistryImpl().isGenericParameter(owner, typeRef.base)
+        }
+        return genericAggregateClosedTypeImpl(typeRef, 0)
+    }
+    if typeRef.identityBase == "" or typeRef.identityBase.startsWith("generic:") { return false }
+    var i = 0
+    while i < typeRef.arguments.length() {
+        if not genericAggregateOpenOnlyInOwnerImpl(typeRef.arguments[i], owner, depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// A class demand that is open only in the parameters of the generic class
+// whose source body is being visited is deferred to that class's concrete
+// bodies: discovery marks the class as needing them (so its template body
+// is never emitted and every closed use is its own class), and the rewrite
+// accepts the open spelling in the template once that holds.
+fun genericAggregateDeferOpenToOwnerBodyImpl(typeRef: TypeRef, discover: Bool) r: Bool {
+    let owner = g_genericAggregateOpenOwner
+    if owner == "" or not g_genericBoundMethodBodies { return false }
+    let registry = genericAggregateRegistryImpl()
+    let index = registry.findCanonical(owner)
+    if index < 0 or registry.kinds[index] != "Class" or
+        registry.genericParameterCountForOwner(owner) == 0 { return false }
+    if not genericAggregateOpenOnlyInOwnerImpl(typeRef, owner, 0) { return false }
+    if discover { markGenericHierarchyClassBodyImpl(owner) }
+    return genericHierarchyClassBodyRequiredImpl(owner)
+}
+
 fun rewriteGenericAggregateArgumentsImpl(typeRef: TypeRef, moduleName: String,
     discover: Bool, depth: Int) r: Void {
     var i = 0
@@ -1625,6 +1673,13 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
         return
     }
     if not closed {
+        if genericAggregateDeferOpenToOwnerBodyImpl(typeRef, discover) {
+            // Open only in the enclosing class's own parameters
+            // (Refused<Cell<T>, E> inside Cell<T>): each closed Cell<X> gets
+            // its own class body, where this type is closed and specialized.
+            rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
+            return
+        }
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] partially open aggregate instantiation requires unsupported specialization: " + owner)
     }
     if g_moduleFunctionBindingRegistry.hasDecorator(owner, "trait") {

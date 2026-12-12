@@ -452,9 +452,12 @@ if busy.isErr() {
 }
 ```
 
-Generic owners (`GpuBuffer<T>`, `WorkerCompletionQueue<T>`) cannot return
-`Refused` yet; call `close()` before `release()` when they must survive a busy
-result.
+Generic owners do the same: `GpuBuffer<T>.release()` returns
+`Result<Bool, Refused<GpuBuffer<T>, GpuError>>` and
+`WorkerCompletionQueue<T>.release()` returns
+`Result<Bool, Refused<WorkerCompletionQueue<T>, AsyncError>>`. Each closed
+instantiation (`GpuBuffer<UInt32>`) gets its own class, in which the refusal
+type is closed too.
 
 ## Allocation failure
 
