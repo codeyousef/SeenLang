@@ -35,6 +35,8 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType, semanticPointerLoadResult}
+import typechecker.semantic_registry.{semanticRuntimeIntrinsicResult, semanticRawBuiltinResult}
+import typechecker.semantic_registry.{semanticBuiltinStaticMethodResult, semanticSynthesizedMethodResult}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
@@ -2044,6 +2046,14 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
             methodName == "tryEnsureCapacity" { return "Result<Unit,AllocError>" }
         if methodName == "capacity" { return "Int" }
     }
+    // A SmallVec built without type arguments (`SmallVec(4)`) holds Int:
+    // code generation lowers it with the i64 element runtime.
+    if base == "SmallVec" and typeRef.arguments.length() == 0 {
+        if methodName == "length" or methodName == "len" or
+            methodName == "get" { return "Int" }
+        if methodName == "push" or methodName == "clear" { return "Void" }
+        return ""
+    }
     if localIsSequenceBase(base) and typeRef.arguments.length() >= 1 {
         // Array descriptors expose their concrete element pointer. Keep its
         // width and nominal identity instead of guessing a machine word.
@@ -2184,23 +2194,13 @@ fun localBuiltinFunctionType(name: String) r: String {
     if name == "isBlank" or name == "isWhitespace" or
         name == "startsWith" or name == "endsWith" or name == "contains" or
         name == "exists" or name == "writeText" { return "Bool" }
-    if name == "indexOf" or name == "lastIndexOf" or name == "absInt" or
-        name == "minInt" or name == "maxInt" { return "Int" }
-    if name == "absFloat" or name == "sqrt" { return "Float" }
-    if name.startsWith("__") {
-        if name == "__GetTime" or name == "__Sqrt" or name == "__Sin" or
-            name == "__Cos" or name == "__Exp" or name == "__Log" or
-            name == "__Pow" or name == "__Fabs" or
-            name == "__IntToFloat" { return "Float" }
-        if name == "__FloatToInt" { return "Int" }
-        if name == "__IntToString" or name == "__FloatToString" {
-            return "String"
-        }
-        if name == "__Print" or name == "__PrintInt" or
-            name == "__PrintFloat" or name == "__PrintRaw" or
-            name == "__FlushStdout" { return "Void" }
-    }
-    return ""
+    if name == "indexOf" or name == "lastIndexOf" { return "Int" }
+    if name == "sqrt" { return "Float" }
+    // Runtime intrinsics and raw builtins: the tables code generation types
+    // the same calls with.
+    let intrinsic = semanticRuntimeIntrinsicResult(name)
+    if intrinsic != "" { return intrinsic }
+    return semanticRawBuiltinResult(name)
 }
 
 // Type identity of a method receiver or member-access base. Sets
@@ -2426,6 +2426,17 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
         if index == -1 and expression.arguments.length() == 1 and name.startsWith("ptr_deref") {
             return semanticPointerLoadResult(name)
         }
+        // `__default<T>()` and `transmute<T>(x)` yield the T they spell, as
+        // code generation types them (ir_expr_type_driver, ir_infer_type).
+        if index == -1 and ((name.startsWith("__default<") and
+            expression.arguments.length() == 0) or
+            (name.startsWith("transmute<") and expression.arguments.length() == 1)) {
+            let spelled = parseTypeRef(name, 0, 0, "")
+            defer { spelled.free() }
+            if not spelled.valid or spelled.arguments.length() != 1 { return "" }
+            return localResolveLocalSpelling(env, registry,
+                spelled.arguments[0].canonical(), false)
+        }
         // Ordinary declarations and callable locals keep their own result.
         // The lexical SIMD gate validates input shapes and shuffle indices.
         if index == -1 and name.startsWith("simd_") {
@@ -2477,9 +2488,9 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
         if semanticIsBuiltinType(staticBase) or
             semanticBuiltinGenericArity(staticBase) >= 0 {
 
-            if staticBase == "String" and methodName == "fromCharCode" {
-                return "String"
-            }
+            let staticBuiltin = semanticBuiltinStaticMethodResult(staticBase,
+                methodName)
+            if staticBuiltin != "" { return staticBuiltin }
             // Factories of builtin non-generic types (`StringBuilder.new()`)
             // return the type itself.
             if semanticIsBuiltinType(staticBase) and
@@ -2511,7 +2522,8 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
             return localCallableReturnType(env, registry, staticIndex, receiverIdentity,
                 expression)
         }
-        return ""
+        return localSynthesizedMethodType(env, registry, staticBase,
+            receiverIdentity, methodName)
     }
 
     // Links: isAlive() is the link's own method; every other method is the
@@ -2546,6 +2558,9 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
             return localCallableReturnType(env, registry, methodIndex, receiver,
                 expression)
         }
+        let synthesized = localSynthesizedMethodType(env, registry, base,
+            receiver, methodName)
+        if synthesized != "" { return synthesized }
         // A library collection that does not declare the method itself
         // (or is not loaded) falls back to the builtin table by name.
         return localBuiltinMethodType(env, receiver, methodName)
@@ -2568,6 +2583,19 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
         }
     }
     return localBuiltinMethodType(env, receiver, methodName)
+}
+
+// Result of a method code generation synthesizes for a decorated class
+// (`@derive(Json)` fromJson/toJson, ...), typed by the table code
+// generation registers it with. "" when `owner` does not synthesize it.
+fun localSynthesizedMethodType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    owner: String, selfIdentity: String, methodName: String) r: String {
+
+    if not registry.hasSynthesizedMethod(owner, methodName) or
+        methodName.startsWith("__seen_") { return "" }
+    let spelled = semanticSynthesizedMethodResult(selfIdentity, methodName)
+    if spelled == selfIdentity { return selfIdentity }
+    return localResolveLocalSpelling(env, registry, spelled, false)
 }
 
 // Methods of a nullable value itself rather than of its payload.
