@@ -1809,6 +1809,20 @@ fun ownFunctionTypeParameter(functionType: String, index: Int) r: String {
     return parameter
 }
 
+// A bare `method()` in a class body calls an instance method on the
+// implicit receiver. When that method consumes its receiver (written or
+// inferred `own`), `this` moves exactly as for the explicit spelling, so a
+// later use of `this` is a use after move rather than a runtime double drop.
+fun ownCallConsumesImplicitReceiver(c: OwnChecker,
+    registry: SemanticDeclarationRegistry, declarationIndex: Int) r: Bool {
+
+    if c.env.classOwner == "" or c.env.thisType == "" { return false }
+    if c.env.lookupIndex("this") < 0 { return false }
+    if registry.kinds[declarationIndex] != "Method" { return false }
+    if registry.callableReceiverOffset(declarationIndex) != 0 { return false }
+    return localCallableConsumesReceiver(c.env, registry, declarationIndex)
+}
+
 fun ownCall(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, call: ParserExpressionNode) r: Void {
     let name = call.callee
     ownCheckDefaultValue(c, registry, call)
@@ -1829,6 +1843,12 @@ fun ownCall(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, regi
     }
     let declarationIndex = localCalleeIndex(c.env, registry, call)
     if declarationIndex >= 0 {
+        if ownCallConsumesImplicitReceiver(c, registry, declarationIndex) {
+            // As for `this.method()` in ownMethodCall: the receiver moves
+            // into the callee before the arguments are evaluated.
+            ownConsumeName(c, rootBody, localTypes, registry, "this",
+                c.env.thisType, "consumed by '" + name + "()'")
+        }
         ownArguments(c, rootBody, localTypes, registry, call, declarationIndex, false, name)
         if functionNeverReturns(registry,
             registry.canonicalNames[declarationIndex]) {
