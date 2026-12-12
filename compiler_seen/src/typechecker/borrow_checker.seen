@@ -55,6 +55,7 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
+import typechecker.gpu_types.{gpuParseType, gpuTypeStorage}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
@@ -1326,6 +1327,12 @@ fun bcElementType(typeName: String) r: String {
         return bcTypeArgument(typeName, 1)
     }
     if base == "String" { return "Char" }
+    // A GPU storage buffer (ReadBuffer, WriteBuffer, Buffer of a GPU value
+    // type, typechecker/gpu_types.seen) holds Copy elements.
+    if (base == "ReadBuffer" or base == "WriteBuffer" or base == "Buffer") and
+        gpuTypeStorage(gpuParseType(core)) {
+        return bcTypeArgument(typeName, 0)
+    }
     return ""
 }
 
@@ -2737,9 +2744,53 @@ fun bcDeclaredMethodResultIdentity(bc: BorrowCheck, registry: SemanticDeclaratio
     return ""
 }
 
-fun bcResolveMethod(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, receiverType: String, method: String,
+// A receiver typed by a (non-distinct) type alias has its target's
+// methods: `type FrozenScore = Reading<Score>` gives `Reading<Score>`.
+// Generic alias arguments resolve at the use, the target's names in the
+// alias's module. Anything not an alias is returned unchanged.
+fun bcExpandTypeAlias(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String,
+    moduleName: String, depth: Int) r: String {
+    if depth >= 16 or typeName == "" or typeName.length() > 4096 { return typeName }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.ownership != "" { return typeName }
+    var declaration = registry.findCanonical(reference.base)
+    if declaration < 0 { declaration = registry.lookupIndex(moduleName, reference.base) }
+    if declaration < 0 { return typeName }
+    let owner = registry.canonicalNames[declaration]
+    let kind = registry.kinds[declaration]
+    if kind != "Alias" and kind != "TypeAlias" { return typeName }
+    var targetSpelling = registry.decoratorFirstArgument(owner, "type_alias")
+    if targetSpelling == "" { targetSpelling = registry.declarationDetails[declaration] }
+    if targetSpelling == "" or registry.decoratorFirstArgument(owner, "distinct") != "" { return typeName }
+    let names = Array<String>()
+    defer { names.free() }
+    var generic = 0
+    while generic < registry.genericOwners.length() {
+        if registry.genericOwners[generic] == owner { names.push(registry.genericNames[generic]) }
+        generic = generic + 1
+    }
+    if names.length() != reference.arguments.length() { return typeName }
+    var argument = 0
+    while argument < reference.arguments.length() {
+        if not bcResolveDeclaredIdentity(bc, registry, reference.arguments[argument], moduleName, 0) { return typeName }
+        argument = argument + 1
+    }
+    let target = parseTypeRef(targetSpelling, 0, 0, "")
+    defer { target.free() }
+    if not target.valid or target.kind != "named" { return typeName }
+    let substituted = typeRefSubstitute(target, names, reference.arguments)
+    defer { substituted.free() }
+    let aliasModule = registry.modules[declaration]
+    if not bcResolveDeclaredIdentity(bc, registry, substituted, aliasModule, 0) { return typeName }
+    if reference.nullable { substituted.nullable = true }
+    return bcExpandTypeAlias(bc, registry, substituted.canonicalIdentity(), aliasModule, depth + 1)
+}
+
+fun bcResolveMethod(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, receiverTypeSpelled: String, method: String,
     argumentCount: Int, display: String) r: BorrowCallee {
 
+    let receiverType = bcExpandTypeAlias(bc, registry, receiverTypeSpelled, bc.moduleName, 0)
     let resolved = bcResolveMethodPlain(bc, registry, program, receiverType, method,
         argumentCount, display)
     if resolved.known == 1 and resolved.canonical != "" {
@@ -9590,6 +9641,24 @@ fun bcPathRootedAt(expression: ParserExpressionNode, name: String) r: Bool {
     return path != "" and placeRoot(path) == name
 }
 
+// Type of the field path `root.f.g` (fields only) when `root` has type
+// `rootType`; "" when a step is unknown or the path is not rooted at `root`.
+fun bcFieldPathType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, rootType: String,
+    path: String, root: String) r: String {
+    if path == "" or rootType == "" or not path.startsWith(root + ".") { return "" }
+    var current = rootType
+    var start = root.length() + 1
+    while start <= path.length() {
+        var stop = path.indexOf(".", start)
+        if stop < 0 { stop = path.length() }
+        if stop == start { return "" }
+        current = bcFieldType(bc, registry, current, path.substring(start, stop))
+        if current == "" { return "" }
+        start = stop + 1
+    }
+    return current
+}
+
 fun bcExprWritesThrough(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, name: String, typeName: String,
     expression: ParserExpressionNode) r: Bool {
 
@@ -9609,9 +9678,17 @@ fun bcExprWritesThrough(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
             if callee.receiver == "ref" { return true }
         } else if expression.literalValue == "" and
             expression.operands.length() > 0 and
-            bcPathRootedAt(expression.operands[0], name) and
-            bcBuiltinMethodMutates(expression.callee) {
-            return true
+            bcPathRootedAt(expression.operands[0], name) {
+            if bcBuiltinMethodMutates(expression.callee) { return true }
+            // `entity.pos.move(2)`: a method that writes its receiver,
+            // called on a field reached through the binding.
+            let receiverType = bcFieldPathType(bc, registry, typeName,
+                ownershipFieldPathText(expression.operands[0]), name)
+            if receiverType != "" {
+                let callee = bcResolveMethod(bc, registry, program, receiverType,
+                    expression.callee, expression.arguments.length(), name)
+                if callee.receiver == "ref" { return true }
+            }
         }
     }
     if kind == "Call" or kind == "MethodCall" {

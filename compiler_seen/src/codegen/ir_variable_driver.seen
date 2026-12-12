@@ -2,7 +2,7 @@ import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.ownership_rules.{functionValueConventionFits, ownershipTypeIsCopy, ownershipValueNeedsCount}
-import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueIsGenericImpl, moduleFunctionValueParameterTrustedImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleFunctionValueSignatureImpl, moduleFunctionValueIsGenericImpl, moduleFunctionValueParameterTrustedImpl, moduleFunctionValueParameterWrittenImpl, moduleMethodReceiverAliasImpl, moduleOwnedGeneratedFunctionSymbolImpl, moduleCopyParameterUsesInoutSlotImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionOwner}
 import codegen.ir_codegen_feature_state.{reserveFeatureClosureIdImpl, appendFeatureGeneratedDefinitionImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureReprCClassNamesImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
@@ -327,7 +327,11 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
             abort("error[E_FUNCTION_VALUE_ABI]: incompatible function item parameter convention")
         }
         let incoming = functionItemParameterLlvmImpl(type, want)
-        let outgoing = functionItemParameterLlvmImpl(type, have)
+        // The definition's storage follows its written word: an inferred
+        // `ref` (a body that writes through a class handle) keeps the
+        // handle ABI, while a `ref` function type passes the caller's slot.
+        let outgoing = functionItemParameterLlvmImpl(type,
+            functionItemModeImpl(moduleFunctionValueParameterWrittenImpl(name, i), false))
         var kind = 0
         if (have == "own" and want != "own") or
             (want == "own" and have != "own" and dropGlueActive()) or
@@ -337,7 +341,9 @@ fun functionItemAdapterSymbolState(name: String, symbol: String,
         let label = "adapter.arg" + i.toString()
         var value: String = "%" + label
         if incoming != outgoing {
-            if want != "ref" or not copy or incoming != "ptr" {
+            // Only a `ref` slot narrows to the value it holds: a Copy value,
+            // or a class handle the callee writes through.
+            if want != "ref" or incoming != "ptr" {
                 abort("error[E_FUNCTION_VALUE_ABI]: incompatible function item parameter storage")
             }
             value = "%" + label + ".value"

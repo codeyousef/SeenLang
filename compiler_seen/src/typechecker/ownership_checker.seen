@@ -4,7 +4,7 @@ import typechecker.type_ref.{parseTypeRef}
 import typechecker.local_types.{localTypeIsRawNullable}
 import parser.real_parser.{takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureBlockId, parserClosureBlockAt}
-import parser.real_parser.{parserClosureCaptureNames}
+import parser.real_parser.{parserClosureCaptureNames, functionReceiverConvention}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmDiverges}
@@ -3699,8 +3699,15 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
             var kind = 0
             if ownCopyState(c, registry, identity) == 0 or ownFunctionValueType(identity) {
                 // Written word, else inferred, else `borrow`.
-                let convention = conventionForParameter(c.functionOwner, i,
+                var convention = conventionForParameter(c.functionOwner, i,
                     ownParameterConvention(parameter.paramType.typeName))
+                if i == 0 and parameter.name == "this" {
+                    // A typed receiver (an extension function's `this`)
+                    // takes the receiver's convention, as in the reference
+                    // check: `own this` written or inferred moves it in.
+                    convention = conventionForReceiver(c.functionOwner,
+                        functionReceiverConvention(function))
+                }
                 if conventionTransfersOwnership(convention) {
                     kind = 1
                 } else {
