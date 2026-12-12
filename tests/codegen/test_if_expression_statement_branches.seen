@@ -1,0 +1,180 @@
+// If expressions whose branches hold statements (let/var, calls on their own
+// lines, loops, nested ifs, early returns): the value is the branch's last
+// expression; branch locals are dropped with their branch; nothing leaks.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Counter {
+    var count: Int
+}
+
+fun expectInt(label: String, actual: Int, expected: Int) r: Void {
+    if actual != expected {
+        println("FAIL {label}: {actual} != {expected}")
+        abort("if expression value")
+    }
+    println("{label} = {actual}")
+}
+
+fun expectText(label: String, actual: String, expected: String) r: Void {
+    if actual != expected {
+        println("FAIL {label}: {actual} != {expected}")
+        abort("if expression value")
+    }
+    println("{label} = {actual}")
+}
+
+// Value of the last expression, with a branch-local let and a call statement.
+fun lastValue(a: Int) r: Int {
+    let v = if a > 0 {
+        let doubled = a * 2
+        println("positive branch")
+        doubled + 1
+    } else {
+        var total = 0
+        var i = 0
+        while i < 3 {
+            total = total + a
+            i = i + 1
+        }
+        total
+    }
+    return v
+}
+
+// A branch that returns early; the other branch is the value.
+fun earlyReturn(a: Int) r: Int {
+    let v = if a < 0 {
+        println("negative: early return")
+        return -1
+    } else {
+        let squared = a * a
+        squared
+    }
+    return v + 100
+}
+
+// Nested: an if statement as the branch value, an if expression inside a
+// branch, an else-if chain, and the whole thing returned directly.
+fun nested(a: Int, b: Int) r: Int {
+    return if a > b {
+        let gap = a - b
+        let scaled = if gap > 10 {
+            let big = gap * 10
+            big
+        } else {
+            gap
+        }
+        if scaled > 50 { scaled } else { scaled + 1 }
+    } else if a == b {
+        println("equal")
+        0
+    } else {
+        let diff = b - a
+        diff * -1
+    }
+}
+
+// Owned branch locals: the selected String / class value moves out of its
+// branch; the other branch locals are dropped at the branch end.
+fun pickLabel(a: Int) r: String {
+    let label = if a % 2 == 0 {
+        let scratch = "scratch-{a}"
+        let text = "even-{a}"
+        println(scratch)
+        text
+    } else {
+        let text = "odd-{a}"
+        text
+    }
+    return label
+}
+
+fun pickCounter(a: Int) r: Int {
+    var holder: Counter = if a > 5 {
+        let unused = Counter{count: 999}
+        let chosen = Counter{count: a * 3}
+        if unused.count != 999 { return -5 }
+        chosen
+    } else {
+        Counter{count: a}
+    }
+    holder.count = holder.count + 1
+    return holder.count
+}
+
+fun findCounter(a: Int) r: Counter? {
+    if a > 0 { return Counter{count: a} }
+    return null
+}
+
+// Arrays of owned objects and nullable owners, typed from the branch values.
+fun collected(a: Int) r: Int {
+    let items = if a > 0 {
+        let first = Counter{count: 1}
+        let both = [first, Counter{count: 2}]
+        both
+    } else {
+        let none: Array<Counter> = []
+        none
+    }
+    let maybe = if a > 1 {
+        println("looked up")
+        let found = findCounter(a)
+        found
+    } else {
+        null
+    }
+    var extra = 0
+    if maybe != null { extra = maybe.count }
+    return items.length() * 10 + extra
+}
+
+// An assignment of an if expression into an existing local and a field.
+fun assigned(a: Int) r: Int {
+    var target = 7
+    target = if a > 1 {
+        let step = a + 1
+        step * step
+    } else {
+        target
+    }
+    let box = Counter{count: 0}
+    box.count = if target > 10 {
+        let extra = 5
+        target + extra
+    } else {
+        target
+    }
+    return box.count
+}
+
+fun main() r: Int {
+    expectInt("lastValue(4)", lastValue(4), 9)
+    expectInt("lastValue(-2)", lastValue(-2), -6)
+    expectInt("earlyReturn(-3)", earlyReturn(-3), -1)
+    expectInt("earlyReturn(5)", earlyReturn(5), 125)
+    expectInt("nested(30, 2)", nested(30, 2), 280)
+    expectInt("nested(5, 2)", nested(5, 2), 4)
+    expectInt("nested(3, 3)", nested(3, 3), 0)
+    expectInt("nested(1, 4)", nested(1, 4), -3)
+    expectInt("assigned(3)", assigned(3), 21)
+    expectInt("assigned(1)", assigned(1), 7)
+    let baseline = unsafe { seen_memory_used_bytes() }
+    var round = 0
+    while round < 4 {
+        expectText("pickLabel({round})", pickLabel(round), if round % 2 == 0 { "even-{round}" } else { "odd-{round}" })
+        var expectedCollected = 0
+        if round > 0 { expectedCollected = 20 }
+        if round > 1 { expectedCollected = expectedCollected + round }
+        expectInt("collected({round})", collected(round), expectedCollected)
+        expectInt("pickCounter({round + 4})", pickCounter(round + 4), if round + 4 > 5 { (round + 4) * 3 + 1 } else { round + 5 })
+        round = round + 1
+    }
+    let leaked = unsafe { seen_memory_used_bytes() } - baseline
+    if leaked != 0 {
+        println("FAIL leaked {leaked as Int} bytes")
+        return 1
+    }
+    println("PASS: if expressions with statement branches")
+    return 0
+}

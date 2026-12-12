@@ -64,6 +64,7 @@ PROGRAMS=(
     tests/codegen/test_newline_paren_statement.seen
     tests/codegen/test_void_method_calls.seen
     tests/test_elseif.seen
+    tests/codegen/test_if_expression_statement_branches.seen
     tests/test_short_circuit.seen
     tests/memory/test_region_basic.seen
     tests/memory/test_region_strategies.seen
@@ -93,6 +94,38 @@ for relative in "${PROGRAMS[@]}"; do
         exit 1
     fi
 done
+
+# If expressions whose branches hold statements: exact values, and a branch
+# value in a position the statement parser cannot lower is a diagnostic, not a
+# link error.
+IF_BRANCHES="$TMP_DIR/tests_codegen_test_if_expression_statement_branches"
+"$IF_BRANCHES" >"$TMP_DIR/if-branches.out" 2>&1
+grep -Fxq 'lastValue(4) = 9' "$TMP_DIR/if-branches.out" &&
+    grep -Fxq 'earlyReturn(-3) = -1' "$TMP_DIR/if-branches.out" &&
+    grep -Fxq 'nested(30, 2) = 280' "$TMP_DIR/if-branches.out" &&
+    grep -Fxq 'pickLabel(2) = even-2' "$TMP_DIR/if-branches.out" &&
+    grep -Fxq 'collected(3) = 23' "$TMP_DIR/if-branches.out" &&
+    grep -Fxq 'pickCounter(7) = 22' "$TMP_DIR/if-branches.out" &&
+    [ "$(grep -c 'negative: early return' "$TMP_DIR/if-branches.out")" = 1 ] &&
+    grep -Fxq 'PASS: if expressions with statement branches' "$TMP_DIR/if-branches.out" || {
+    echo "FAIL: if expression branch values differ" >&2
+    cat "$TMP_DIR/if-branches.out" >&2
+    exit 1
+}
+IF_POSITION="$TMP_DIR/if-position.seen"
+printf '%s\n' 'fun pick(x: Int) r: Int { return x }' 'fun main() r: Int {' \
+    '    let v = pick(if true {' '        let t = 1' '        t' '    } else { 2 })' \
+    '    return v' '}' >"$IF_POSITION"
+if run_compiler compile "$IF_POSITION" "$TMP_DIR/if-position" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/if-position.log" 2>&1; then
+    echo "FAIL: an if expression with statement branches inside a call compiled" >&2
+    exit 1
+fi
+grep -Fq 'E_IF_EXPRESSION_POSITION' "$TMP_DIR/if-position.log" || {
+    echo "FAIL: a misplaced if expression must report E_IF_EXPRESSION_POSITION" >&2
+    tail -c 4096 "$TMP_DIR/if-position.log" >&2
+    exit 1
+}
 
 # Invalid @syscall names are rejected by the deterministic profile.
 if run_compiler compile "$ROOT_DIR/tests/misc_root_tests/test_syscall_invalid.seen" \

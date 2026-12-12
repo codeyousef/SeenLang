@@ -5247,6 +5247,9 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
         g_localProjectionBase = 0
         i = i + 1
     }
+    if kind == "Assignment" and not resolver.replaying {
+        localNoteIfValueStore(resolver, registry, expression)
+    }
     if kind == "StringInterpolation" { return }
     i = 0
     while i < expression.arguments.length() {
@@ -5379,7 +5382,10 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, registry: SemanticDecl
                 localFieldRootInitializerOwns(resolver.env, registry, statement.initializer) {
                 g_localFieldOwnerRoots.push(statement.variableName)
             }
-            localBind(resolver, statement.variableName, identity, annotated,
+            // The value temporary of an if expression is typed by the stores
+            // of its branches, after the if statement.
+            localBind(resolver, statement.variableName, identity,
+                annotated or localIsIfValueTemporary(statement),
                 "add a type annotation", line, column)
         } else if kind == "Assignment" {
             // Module and thread initializers store the global's RHS here.
@@ -5456,8 +5462,117 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, registry: SemanticDecl
             localWalkBlockResult(resolver, registry, statement.elseBranch, returnType)
             localWalkBlockResult(resolver, registry, statement.loopBody, returnType)
         }
+        if not resolver.replaying and i > 0 and (kind == "If" or kind == "IfLet") and
+            localIsIfValueTemporary(block.statements[i - 1]) {
+            localResolveIfValueTemporary(resolver, registry, block.statements[i - 1])
+        }
         i = i + 1
     }
+}
+
+// ---- Values of if expressions whose branches hold statements ----
+// The parser lowers `let v = if c { ...; a } else { ...; b }` to
+// `let __seen_ifv_N`, an if statement whose branches store `a` and `b` into
+// it, and `let v = __seen_ifv_N` (parserExpandIfBlockInto). The temporary is
+// typed by its stores, which see the branch locals; its declaration is then
+// given that type, so every later pass (and code generation, which runs this
+// pass on the module it lowers) reads an annotated local.
+
+// Temporaries that were stored `null` in some branch.
+var g_localIfValueNullable: Array<String> = Array<String>()
+
+fun localIsIfValueTemporary(statement: StatementNode) r: Bool {
+    if statement.kind != "Let" or statement.initializer.kind != "None" { return false }
+    if not statement.variableName.startsWith("__seen_ifv_") { return false }
+    let typeName = statement.variableType.typeName
+    return typeName == "" or typeName == "Unknown"
+}
+
+fun localNoteIfValueStore(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Void {
+    if expression.operands.length() == 0 { return }
+    if not expression.variableName.startsWith("__seen_ifv_") { return }
+    let binding = resolver.env.lookupIndex(expression.variableName)
+    if binding < 0 or resolver.env.types[binding] != "" { return }
+    let valueType = localTypeOfExpression(resolver.env, registry, expression.operands[0])
+    if valueType == "Null" {
+        g_localIfValueNullable.push(expression.variableName)
+    } else if valueType != "" and valueType != "Unknown" {
+        resolver.env.types[binding] = valueType
+    }
+}
+
+// A canonical identity written as source: module qualifiers and generic
+// owners are dropped ("app::Item" is "Item", "Array<app::Item>" is
+// "Array<Item>", "generic:app::f::T" is "T").
+fun localIdentitySourceSpelling(identity: String) r: String {
+    var spelled = ""
+    var token = ""
+    var i = 0
+    while i <= identity.length() {
+        var delimiter = true
+        var ch = ""
+        if i < identity.length() {
+            ch = identity.substring(i, i + 1)
+            delimiter = ch == "<" or ch == ">" or ch == "," or ch == "(" or
+                ch == ")" or ch == "?" or ch == " " or ch == "-"
+        }
+        if delimiter {
+            let qualifier = token.lastIndexOf("::")
+            if qualifier >= 0 {
+                spelled = spelled + token.substring(qualifier + 2, token.length())
+            } else {
+                spelled = spelled + token
+            }
+            spelled = spelled + ch
+            token = ""
+        } else {
+            token = token + ch
+        }
+        i = i + 1
+    }
+    return spelled
+}
+
+fun localResolveIfValueTemporary(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    declaration: StatementNode) r: Void {
+    let name = declaration.variableName
+    let binding = resolver.env.lookupIndex(name)
+    var identity = ""
+    if binding >= 0 { identity = resolver.env.types[binding] }
+    if identity != "" and not localTypeIsNullable(identity) {
+        var n = 0
+        while n < g_localIfValueNullable.length() {
+            if g_localIfValueNullable[n] == name {
+                identity = typeRefNullableSpelling(identity)
+            }
+            n = n + 1
+        }
+    }
+    var spelling = ""
+    var nullable = false
+    if identity != "" {
+        var base = identity
+        if localTypeIsRawNullable(identity) {
+            base = localRawNullablePayload(identity)
+            nullable = true
+        }
+        spelling = localIdentitySourceSpelling(base)
+        if localResolveLocalSpelling(resolver.env, registry, spelling, nullable) != identity {
+            spelling = ""
+        }
+    }
+    if spelling == "" {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new(
+            "E_OWNERSHIP_TYPE_UNRESOLVED",
+            "cannot resolve the type of this if expression's value; write the binding's type: let value: T = if ...",
+            resolver.env.file, declaration.line, declaration.column))
+        return
+    }
+    if binding >= 0 { resolver.env.types[binding] = identity }
+    declaration.variableType = TypeNode{ typeName: spelling, isNullable: nullable }
+    resolver.table.record(resolver.env.functionOwner, name, declaration.line,
+        declaration.column, identity)
 }
 
 // Identity of `this` inside a class: the class applied to its own generic
