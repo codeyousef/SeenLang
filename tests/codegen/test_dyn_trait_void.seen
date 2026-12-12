@@ -7,22 +7,24 @@ trait Lifecycle {
     fun ready(this: Lifecycle) r: Bool
     fun release(this: Lifecycle) r: Void
 }
+@linkable
 class State { var count: Int; var releases: Int }
+// Every Counter refers to the one shared State through a checked link.
 class Counter {
-    var state: State
+    var state: Link<State>
     fun add(amount: Int) r: Void { this.state.count = this.state.count + amount }
     fun count() r: Int { return this.state.count }
     fun ready() r: Bool { return this.state.count == 7 }
     fun release() r: Void { this.state.releases = this.state.releases + 1; this.free() }
 }
 fun visit(borrow value: dyn Lifecycle) r: Void { value.add(3); value.add(4) }
-fun capture(borrow value: dyn Lifecycle) r: dyn Lifecycle { return value }
+fun capture(value: dyn Lifecycle) r: dyn Lifecycle { return value }
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let state = State{count: 0, releases: 0}
     var index = 0
     while index < 1000 {
         state.count = 0
-        let value = capture(Counter{state: state})
+        let value = capture(Counter{state: link(state)})
         visit(value)
         if value.count() != 7 or not value.ready() { abort("dynamic Void call lost its receiver or argument") }
         value.release(); releaseTraitDispatchBox(value as UInt64)

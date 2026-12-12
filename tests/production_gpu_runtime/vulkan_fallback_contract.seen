@@ -27,16 +27,16 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun recoveryTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.operation); println(error.message); abort("native GPU recovery operation failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun recoveryReject<T>(result: Result<T, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("invalid GPU recovery operation succeeded") }
-    let error = result.unwrapErr(); result.releaseContainer(); if error.code != code { println(error.code); abort("GPU recovery rejection differs") }; error.release()
+    let error = result.intoErr(); if error.code != code { println(error.code); abort("GPU recovery rejection differs") }; error.release()
 }
 fun recoveryCpuStorage() r: OwnedBuffer<UInt32> {
     let allocated = OwnedBuffer<UInt32>.allocate(37 as UInt64, 4 as UInt64, 64 as UInt64)
     if allocated.isErr() { abort("CPU fallback oracle storage unavailable") }
-    let buffer = allocated.unwrap(); allocated.releaseContainer(); return buffer
+    let buffer = allocated.intoOk(); return buffer
 }
 fun recoveryPut(borrow map: GpuVulkanMappedRegion, index: Int, word: UInt32) r: Void {
     var b = 0; while b < 4 { completed(map.writeByte((index * 4 + b) as UInt64, ((word >> ((b * 8) as UInt32)) & (255 as UInt32)) as UInt8), true); b = b + 1 }
@@ -106,13 +106,13 @@ fun main() r: Int { unsafe {
     if not disabled { if lost { policy = GpuFallbackPolicy.DeviceLost } else { policy = GpuFallbackPolicy.OutOfMemory } }
     let submitted = dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op)
     if submitted.isOkay() { abort("native fallback fixture fault was never exercised") }
-    var original = submitted.unwrapErr(); submitted.releaseContainer(); let progress = original.progress
+    var original = submitted.intoErr(); let progress = original.progress
     if lost { if progress == (0 as UInt64) or not dispatch.pending { abort("device loss lost uncertain accepted ownership") } } else { if progress != (0 as UInt64) or dispatch.pending { abort("confirmed OOM rejection consumed a native signal") } }
     recoveryError(original, lost, progress)
     if dispatch.pending {
         let rejected = GpuFallbackAttempt.begin(stats, policy, original, false, op)
         if rejected.isOkay() { abort("pending GPU work was duplicated as CPU fallback") }
-        original = rejected.unwrapErr(); rejected.releaseContainer(); recoveryError(original, lost, progress)
+        original = rejected.intoErr(); recoveryError(original, lost, progress)
         recoveryReject<Bool>(dispatch.close(), "gpu.busy")
         op.cancellation = true; op.monotonicDeadline = -1 as Int64; var fuel = 0
         while dispatch.pending and fuel < 1000000 {
@@ -128,7 +128,7 @@ fun main() r: Int { unsafe {
     op.monotonicDeadline = 9223372036854775807 as Int64
     if disabled or deadline {
         if admitted.isOkay() { abort("disabled or expired caller policy executed CPU fallback") }
-        let error = admitted.unwrapErr(); admitted.releaseContainer()
+        let error = admitted.intoErr()
         if deadline { if error.code != "gpu.timeout" or error.causes.length() != 1 { abort("fallback deadline lost original GPU cause") }; recoveryError(error.causes[0], lost, progress) }
         else { recoveryError(error, lost, progress) }; error.release()
         if stats.admitted != 0 or stats.succeeded != 0 { abort("rejected policy fabricated fallback counters") }
@@ -140,7 +140,7 @@ fun main() r: Int { unsafe {
         let finished = attempt.finish(recoveryCpuFoundation(cpuInput, cpuOutput, op)); op.cancellation = false
         if cpuError {
             if finished.isOkay() { abort("failed actual CPU fallback was reported successful") }
-            let error = finished.unwrapErr(); finished.releaseContainer()
+            let error = finished.intoErr()
             if error.code != "gpu.fallback_failed" or error.causes.length() != 2 or error.causes[1].code != "gpu.cancelled" { abort("CPU fallback failure lost either operation") }; recoveryError(error.causes[0], lost, progress); error.release()
             if stats.failed != 1 or stats.succeeded != 0 { abort("failed CPU operation fabricated success counters") }
             i = 0; while i < 37 { if cpuOutput.data[i] != (2913840557 as UInt32) { abort("cancelled CPU operation wrote output") }; i = i + 1 }

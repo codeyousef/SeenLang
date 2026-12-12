@@ -7,12 +7,12 @@ fun requireCapability(value: Bool) r: Void { if not value { abort("AMDGPU capabi
 fun rejectCapability(source: String, target: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "amdgpu-capability-rejection.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
-    requireCapability(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
+    requireCapability(lowered.isOkay()); let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "hip"; options.target = target; options.fallback = "cpu"
     let baseline = seen_memory_used_bytes(); var iteration = 0
     while iteration < 30 {
         let built = buildGpuArtifact(module, options); requireCapability(built.isErr())
-        let error = built.unwrapErr(); built.releaseContainer()
+        let error = built.intoErr()
         requireCapability(error.diagnostics.length() > 0 and error.diagnostics[0].code == "E_GPU_AMDGPU_CAPABILITY")
         requireCapability(error.diagnostics[0].functionIndex >= 0); error.release()
         requireCapability(seen_memory_used_bytes() == baseline); iteration = iteration + 1
@@ -30,7 +30,7 @@ fun main() r: Int { unsafe {
     rejectCapability("@compute(64) fun unsupported(a: ReadBuffer<UInt32>) { let matrix = coopLoadA(a, 0 as UInt32, 8 as UInt32, FP16, Tile16x16x16, ColumnMajor) }", "gfx90a")
     rejectCapability("@compute(64) fun unsupported(b: ReadBuffer<UInt32>) { let matrix = coopLoadB(b, 0 as UInt32, 8 as UInt32, BF16, Tile16x16x16, RowMajor) }", "gfx942")
     let mutable = lowerGpuSource("@compute(64) fun unsupported(output: WriteBuffer<Float32>) { var matrix = coopFillFp32(0.0, Tile16x16x16); coopStore(matrix, output, 0 as UInt32, 16 as UInt32, RowMajor) }", "immutable-fragments.seen")
-    requireCapability(mutable.isErr()); let error = mutable.unwrapErr(); mutable.releaseContainer()
+    requireCapability(mutable.isErr()); let error = mutable.intoErr()
     requireCapability(error.diagnostics.length() > 0 and error.diagnostics[0].code == "E_GPU_TYPE"); error.release()
     requireCapability(seen_memory_used_bytes() == baseline)
     println("PASS: AMDGPU native CDNA precision shape layout full-wave and immutable-fragment rejection restore ownership")

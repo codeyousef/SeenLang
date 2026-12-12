@@ -8,7 +8,7 @@ fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let allocated = OwnedBuffer<UInt8>.allocate(257 as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("GPU metadata fuzz allocation failed") }
-    let storage = allocated.unwrap(); allocated.releaseContainer()
+    let storage = allocated.intoOk()
     let names = ["none", "vulkan", "cuda", "hip", "metal"]
     let backends = [GpuBackend.CpuOnly, GpuBackend.Vulkan, GpuBackend.Cuda, GpuBackend.Hip, GpuBackend.Metal]
     // One pass over the full case table: three malformed-byte modes, then
@@ -39,13 +39,14 @@ fun main() r: Int { unsafe {
         let parsed = gpuBackendFromName(value)
         if expected < 0 {
             if parsed.isOkay() { abort("GPU backend accepted arbitrary driver bytes") }
-            let error = parsed.unwrapErr()
+            let error = parsed.intoErr()
             if error.code != "gpu.invalid" or error.retryable { abort("GPU malformed backend diagnostic changed") }
             error.release()
         } else {
             if parsed.isErr() or parsed.unwrap() != backends[expected] { abort("GPU backend diverged from fixed identity corpus") }
+            parsed.releaseContainer()
         }
-        parsed.releaseContainer(); cases = cases + 1
+        cases = cases + 1
         if seen_memory_used_bytes() != baseline { abort("GPU metadata fuzz leaked an owned result") }
     }
     names.free(); backends.free(); storage.close(); storage.free()

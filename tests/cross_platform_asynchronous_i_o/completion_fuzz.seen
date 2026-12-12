@@ -18,15 +18,15 @@ fun main() r: Int { unsafe {
         if mode == 0 {
             let result = queue.reserve(ioFixtureRequest(context))
             if result.isErr() {
-                let rejected: IoRejectedSubmission = result.unwrapErr(); ioRequire(rejected.error.code == "async.limit")
-                result.releaseContainer(); ioMust(rejected.release())
-            } else { let registration: IoRegistration = result.unwrap(); result.releaseContainer(); registration.free() }
+                let rejected: IoRejectedSubmission = result.intoErr(); ioRequire(rejected.error.code == "async.limit")
+                ioMust(rejected.release())
+            } else { let registration: IoRegistration = result.intoOk(); registration.free() }
         } else if mode == 1 {
             let ready = queue.poll()
-            if ready.isSome() { ioMust(ready.unwrap().release()) }; ready.free()
+            if ready.isSome() { ioMust(ready.intoSome().release()) } else { ready.free() }
         } else if mode == 2 {
             let cancellation = queue.nextCancellation()
-            if cancellation.isSome() { cancellation.unwrap().free() }; cancellation.free()
+            if cancellation.isSome() { cancellation.intoSome().free() } else { cancellation.free() }
         } else if queue.states[index] != 0 {
             let token = queue.token(index)
             if mode == 3 { ioMust(queue.cancel(token)) }
@@ -70,7 +70,7 @@ fun main() r: Int { unsafe {
         if queue.states[index] == 4 { ioMust(queue.rejectSubmission(queue.token(index), 9 as Int32, 0 as Int64)) }
         index = index + 1
     }
-    while queue.active != 0 { let ready = queue.poll(); ioRequire(ready.isSome()); ioMust(ready.unwrap().release()); ready.free() }
+    while queue.active != 0 { let ready = queue.poll(); ioRequire(ready.isSome()); ioMust(ready.intoSome().release()) }
     checkIoQueueInvariants(queue); ioRequire(seen_memory_used_bytes() == baseline)
     ioMust(queue.release()); executorReleaseContext(context)
     println("PASS: IO-002A transition fuzz 4096-step seed=1101 counters ownership and duplicate rejection")

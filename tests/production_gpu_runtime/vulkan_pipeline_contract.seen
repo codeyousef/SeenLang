@@ -178,12 +178,12 @@ fun main() r: Int { unsafe {
     pipelinePut(scaleMap, 0, 7 as UInt32); completed(inputMap.release(), true); completed(scaleMap.release(), true)
     let dispatch = pipelineTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, pipelineRegions(input, output, scale, fault, op), op))
     let invalid = dispatch.submit(0 as UInt64, 1 as UInt64, 1 as UInt64, op)
-    if invalid.isOkay() { abort("zero group geometry admitted") }; invalid.unwrapErr().release(); invalid.releaseContainer()
+    if invalid.isOkay() { abort("zero group geometry admitted") }; invalid.intoErr().release()
     let oversized = dispatch.submit(pipeline.maxX + (1 as UInt64), 1 as UInt64, 1 as UInt64, op)
-    if oversized.isOkay() { abort("device group ceiling ignored") }; oversized.unwrapErr().release(); oversized.releaseContainer()
+    if oversized.isOkay() { abort("device group ceiling ignored") }; oversized.intoErr().release()
     if stream.core.lastSubmitted != (0 as UInt64) { abort("invalid dispatch consumed native admission") }
     op.cancellation = true; let cancelled = dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op); op.cancellation = false
-    if cancelled.isOkay() or cancelled.unwrapErr().code != "gpu.cancelled" { abort("cancelled command was admitted") }; cancelled.unwrapErr().release(); cancelled.releaseContainer()
+    if cancelled.isOkay() or cancelled.unwrapErr().code != "gpu.cancelled" { abort("cancelled command was admitted") }; cancelled.intoErr().release()
     let sequence = pipelineTake<UInt64>(dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op))
     gpuFixtureRejected(dispatch.close(), "gpu.busy"); gpuFixtureRejected(pipeline.close(), "gpu.busy"); gpuFixtureRejected(output.close(), "gpu.busy"); gpuFixtureRejected(stream.close(), "gpu.busy")
     pipelineDrain(dispatch)
@@ -257,7 +257,7 @@ fun main() r: Int { unsafe {
     pipelineOpenedWithoutCache(foreignEntry); completed(foreignEntry.release(), true)
     // Corrupt: one flipped payload bit fails the integrity digest.
     envelope[envelope.length() - 1] = envelope[envelope.length() - 1] ^ 1; let corrupt = gpuVkCacheDecode(identity, envelope)
-    if corrupt.isOkay() { abort("corrupt persistent cache accepted") }; corrupt.unwrapErr().release(); corrupt.releaseContainer()
+    if corrupt.isOkay() { abort("corrupt persistent cache accepted") }; corrupt.intoErr().release()
     let corruptArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let corruptOpened = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, corruptArtifact, envelope, op))
     pipelineOpenedWithoutCache(corruptOpened); completed(corruptOpened.release(), true); envelope.free()

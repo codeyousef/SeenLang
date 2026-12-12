@@ -35,7 +35,7 @@ fun reducedBudget(original: Int64, headroom: Int64) r: Void { unsafe {
 } }
 fun rejected(value: Result<Array<Int>, GpuError>, operationName: String) r: Void {
     if value.isOkay() { abort("cache exceeded the admitted tracked allocation budget") }
-    let error = value.unwrapErr(); value.releaseContainer()
+    let error = value.intoErr()
     if error.code != "gpu.out_of_memory" or error.operation != operationName or not error.retryable or
         error.progress != (0 as UInt64) or error.causes.length() != 0 or not error.nativeCode.isNone() {
         abort("cache allocation rejection lost its typed pre-admission diagnostic")
@@ -43,8 +43,8 @@ fun rejected(value: Result<Array<Int>, GpuError>, operationName: String) r: Void
     error.release()
 }
 fun rejectedLoad(value: Result<GpuVulkanCacheData, GpuError>, operationName: String) r: Void {
-    if value.isOkay() { value.unwrap().release(); value.releaseContainer(); abort("cache load exceeded the admitted tracked allocation budget") }
-    let error = value.unwrapErr(); value.releaseContainer()
+    if value.isOkay() { value.intoOk().release(); abort("cache load exceeded the admitted tracked allocation budget") }
+    let error = value.intoErr()
     if error.code != "gpu.out_of_memory" or error.operation != operationName or not error.retryable or
         error.progress != (0 as UInt64) or error.causes.length() != 0 or not error.nativeCode.isNone() {
         abort("cache load allocation rejection lost its typed pre-admission diagnostic")
@@ -63,8 +63,8 @@ fun main() r: Int { unsafe {
     if GPU_VULKAN_CACHE_MAX_BYTES != 16777216 { abort("public cache byte bound changed") }
     let cachePathResult = Path.fromString(arguments[1]); let fifoPathResult = Path.fromString(arguments[2])
     if cachePathResult.isErr() or fifoPathResult.isErr() { abort("cache budget fixture path invalid") }
-    let cachePath = cachePathResult.unwrap(); cachePathResult.releaseContainer()
-    let fifoPath = fifoPathResult.unwrap(); fifoPathResult.releaseContainer()
+    let cachePath = cachePathResult.intoOk()
+    let fifoPath = fifoPathResult.intoOk()
     let op = operation(); let identity = "cache-budget-identity"
     // Cross a doubling boundary: 65537 byte values require 131072 eight-byte
     // slots. Logical payload bytes alone underestimate both capacity and SHA.
@@ -72,15 +72,15 @@ fun main() r: Int { unsafe {
     while i < 65537 { payload.push((i * 17) % 256); i = i + 1 }
     let encoded = gpuVkCacheEncode(identity, payload)
     if encoded.isErr() { abort("valid cache budget fixture could not encode") }
-    let bytes = encoded.unwrap(); encoded.releaseContainer()
+    let bytes = encoded.intoOk()
     let saved = gpuVkAtomicCacheWrite(cachePath, bytes, op)
     if saved.isErr() { abort("valid cache budget fixture could not publish") }; saved.releaseContainer()
     let decoded = gpuVkCacheDecode(identity, bytes)
     if decoded.isErr() { abort("valid cache budget fixture could not decode") }
-    let decodedBytes = decoded.unwrap(); decoded.releaseContainer(); equalBytes(decodedBytes, payload); decodedBytes.free()
+    let decodedBytes = decoded.intoOk(); equalBytes(decodedBytes, payload); decodedBytes.free()
     let loaded = gpuVkLoadPipelineCache(cachePath, identity, op)
     if loaded.isErr() { abort("valid cache budget fixture could not load") }
-    let loadedData = loaded.unwrap(); loaded.releaseContainer()
+    let loadedData = loaded.intoOk()
     if loadedData.rejected() { abort("valid cache budget fixture was rejected") }
     let loadedBytes = loadedData.take(); equalBytes(loadedBytes, bytes); loadedBytes.free()
     let descriptors = descriptorCount(); let steady = seen_memory_used_bytes(); let original = seen_memory_limit_bytes()
@@ -103,7 +103,7 @@ fun main() r: Int { unsafe {
         let deniedDigest = gpuVkCacheDigest(payload)
         seen_memory_set_limit_bytes(original)
         if deniedDigest.isOkay() { abort("cache digest ignored checksum array scratch") }
-        let digestError = deniedDigest.unwrapErr(); deniedDigest.releaseContainer()
+        let digestError = deniedDigest.intoErr()
         if digestError.code != "gpu.out_of_memory" or digestError.operation != "gpu.vulkan.cache.digest" or not digestError.retryable {
             abort("cache digest scratch rejection lost its typed diagnostic")
         }
@@ -125,8 +125,8 @@ fun main() r: Int { unsafe {
         let fifo = gpuVkLoadPipelineCache(fifoPath, identity, op)
         let finished = seen_time_monotonic_nanos()
         // A nonregular file is never read as cache data: rejected, rebuilt empty.
-        if fifo.isErr() { let error = fifo.unwrapErr(); fifo.releaseContainer(); println(error.code); abort("no-writer FIFO failed instead of being rejected") }
-        let data = fifo.unwrap(); fifo.releaseContainer()
+        if fifo.isErr() { let error = fifo.intoErr(); println(error.code); abort("no-writer FIFO failed instead of being rejected") }
+        let data = fifo.intoOk()
         if not data.rejected() or data.bytes.length() != 0 or data.rejection[0].code != "gpu.cache_rejected" or
             data.rejection[0].causes.length() != 1 or data.rejection[0].causes[0].code != "gpu.cache_invalid" or
             finished < started or finished >= op.monotonicDeadline {

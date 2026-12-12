@@ -98,8 +98,15 @@ fun nestedNumber(expected: Float) r: Void { unsafe {
         arrayOption.free()
         destroyJsonParseResult(parsed, true)
         releaseJsonText(text)
-        floatRequire(root.length() == 1 and values.length() == 1 and
-            sameFloat(number.getNumber(), expected),
+        // values and number moved into root; read them back through it.
+        var liveNumber = false
+        let liveArray = root.get("numbers")
+        if liveArray != null {
+            liveNumber = liveArray.getArray().length() == 1 and
+                sameFloat(liveArray.getArray()[0].getNumber(), expected)
+        }
+        liveArray.free()
+        floatRequire(root.length() == 1 and liveNumber,
             "serialization consumed borrowed nested JsonValue")
         floatRequire(seen_memory_used_bytes() == ownerBaseline,
             "nested Float serialization retained allocations")

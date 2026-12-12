@@ -13,7 +13,7 @@ extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun stats(result: Result<GpuStats, GpuError>) r: GpuStats {
     if result.isErr() { abort("valid GPU pool accounting unavailable") }
-    let value = result.unwrap(); result.releaseContainer()
+    let value = result.intoOk()
     if not value.valid() { abort("GPU pool published inconsistent statistics") }
     return value
 }
@@ -26,10 +26,10 @@ fun main() r: Int { unsafe {
         GpuMemoryKind.DeviceLocal, 64 as UInt64, 4, operationContext))
     let firstResult = GpuBuffer<UInt32>.allocate(allocator, 2 as UInt64, 4 as UInt64, 4 as UInt64, operationContext)
     if firstResult.isErr() { abort("first typed buffer allocation failed") }
-    let first = firstResult.unwrap(); firstResult.releaseContainer()
+    let first = firstResult.intoOk()
     let secondResult = GpuBuffer<UInt32>.allocate(allocator, 4 as UInt64, 4 as UInt64, 16 as UInt64, operationContext)
     if secondResult.isErr() { abort("second typed buffer suballocation failed") }
-    let second = secondResult.unwrap(); secondResult.releaseContainer()
+    let second = secondResult.intoOk()
     let firstOffset = first.byteOffset(); let secondOffset = second.byteOffset()
     if firstOffset.isErr() or secondOffset.isErr() or firstOffset.unwrap() != (0 as UInt64) or secondOffset.unwrap() != (16 as UInt64) {
         abort("typed buffer offsets changed deterministic block geometry")
@@ -48,7 +48,7 @@ fun main() r: Int { unsafe {
     completed(first.close(), true); completed(first.close(), false)
     let replacementResult = GpuBuffer<Float32>.allocate(allocator, 2 as UInt64, 4 as UInt64, 16 as UInt64, operationContext)
     if replacementResult.isErr() { abort("cached GPU range could not be reused") }
-    let replacement = replacementResult.unwrap(); replacementResult.releaseContainer()
+    let replacement = replacementResult.intoOk()
     if replacement.slot != index or replacement.generation == generation or counts.attempts != 1 {
         abort("GPU range reuse lost its generation or allocated another native block")
     }

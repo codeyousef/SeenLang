@@ -1,4 +1,5 @@
-import io.completion_types.{IoQueueLimits, IoRegistration, IoRejectedSubmission, IoSubmissionView, IO_DEVICE_REMOVED_STATUS}
+import core.option.{Some, None}
+import io.completion_types.{IoQueueLimits, IoRegistration, IoRequest, IoRejectedSubmission, IoSubmissionView, IO_DEVICE_REMOVED_STATUS}
 import io.completion_queue.{IoQueue}
 import io.uring_layout.{uringStatus}
 import io.iocp_layout.{iocpStatus}
@@ -17,14 +18,20 @@ fun adverseCompletion(status: Int32, native: Int64, bytes: UInt64, expected: Str
     let view: IoSubmissionView = ioMust(queue.submission(registration.token)); view.free(); ioMust(queue.submitted(registration.token))
     if stop == 1 { ioMust(queue.cancel(registration.token)) }
     if stop == 2 {
-        queue.entries[queue.slot(registration.token)].unwrap().context.operation.monotonicDeadline = 0 as Int64
-        let observed = queue.nextCancellation(); ioRequire(observed.isSome()); observed.unwrap().free(); observed.free()
+        let expiringSlot = queue.slot(registration.token)
+        let expiring = replace(queue.entries[expiringSlot], None<IoRequest>()).intoSome()
+        expiring.context.operation.monotonicDeadline = 0 as Int64
+        let vacated = replace(queue.entries[expiringSlot], Some<IoRequest>(expiring)); vacated.free()
+        let observed = queue.nextCancellation(); ioRequire(observed.isSome()); observed.intoSome().free()
     }
     if stop >= 3 {
         if stop == 4 { ioMust(queue.cancel(registration.token)) }
         if stop == 5 {
-            queue.entries[queue.slot(registration.token)].unwrap().context.operation.monotonicDeadline = 0 as Int64
-            let deadline = queue.nextCancellation(); ioRequire(deadline.isSome()); deadline.unwrap().free(); deadline.free()
+            let expiringSlot = queue.slot(registration.token)
+            let expiring = replace(queue.entries[expiringSlot], None<IoRequest>()).intoSome()
+            expiring.context.operation.monotonicDeadline = 0 as Int64
+            let vacated = replace(queue.entries[expiringSlot], Some<IoRequest>(expiring)); vacated.free()
+            let deadline = queue.nextCancellation(); ioRequire(deadline.isSome()); deadline.intoSome().free()
         }
         ioRequire(queue.deviceRemoved(-19 as Int64) == (1 as UInt64))
         ioRequire(queue.deviceRemoved(-19 as Int64) == (0 as UInt64))
@@ -32,7 +39,7 @@ fun adverseCompletion(status: Int32, native: Int64, bytes: UInt64, expected: Str
         ioRequire(queue.nativeActive == 1 and queue.ownedBytes == (64 as UInt64))
         ioRequire(ioErrorIs(queue.close(), "async.limit"))
         let rejected = queue.reserve(ioFixtureRequest(context)); ioRequire(rejected.isErr())
-        let owner: IoRejectedSubmission = rejected.unwrapErr(); rejected.releaseContainer()
+        let owner: IoRejectedSubmission = rejected.intoErr()
         ioRequire(owner.error.code == "io.device_removed" and not owner.error.retryable); ioMust(owner.release())
     }
     ioMust(queue.complete(registration.token, bytes, status, native))
@@ -41,12 +48,12 @@ fun adverseCompletion(status: Int32, native: Int64, bytes: UInt64, expected: Str
     ioRequire(completed.partial() == (bytes != (16 as UInt64)))
     ioRequire(completed.request.resources.nativeResult == native)
     if stop >= 3 { ioRequire(completed.request.nativeEvent.isSome() and completed.request.nativeEvent.unwrap() == (-19 as Int64)) }
-    if expected == "" { ioRequire(outcome.isOkay() and outcome.unwrap() == bytes) }
+    if expected == "" { ioRequire(outcome.isOkay() and outcome.unwrap() == bytes); outcome.releaseContainer() }
     else {
         ioRequire(outcome.isErr() and outcome.unwrapErr().code == expected and outcome.unwrapErr().progress == bytes)
-        ioRequire(not outcome.unwrapErr().retryable); outcome.unwrapErr().free()
+        ioRequire(not outcome.unwrapErr().retryable); outcome.intoErr().free()
     }
-    outcome.releaseContainer(); ioMust(completed.release()); registration.free(); ioMust(queue.release()); executorReleaseContext(context)
+    ioMust(completed.release()); registration.free(); ioMust(queue.release()); executorReleaseContext(context)
 }
 fun main() r: Int { unsafe {
     ioRequire(uringStatus(-19 as Int64) == IO_DEVICE_REMOVED_STATUS and uringStatus(-6 as Int64) == IO_DEVICE_REMOVED_STATUS)

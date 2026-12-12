@@ -20,10 +20,10 @@ fun admitReflectionFile(path: String) r: Bool { unsafe {
     if length < 1 or length > 4194304 { let _ = __CloseFile(file); return false }
     let allocated = OwnedBuffer<UInt8>.allocate(length as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() {
-        let error = allocated.unwrapErr(); allocated.releaseContainer(); error.free()
+        let error = allocated.intoErr(); error.free()
         let _ = __CloseFile(file); return false
     }
-    let buffer = allocated.unwrap(); allocated.releaseContainer()
+    let buffer = allocated.intoOk()
     let count = fread(buffer.data, 1 as UInt64, length as UInt64, file as *Void)
     var extra = 0 as UInt8
     let trailing = fread(&extra, 1 as UInt64, 1 as UInt64, file as *Void)
@@ -40,12 +40,12 @@ fun admitReflectionFile(path: String) r: Bool { unsafe {
 
 fun cpuReference(driver: FoundationDriver) r: Bool {
     let input = driver.words(288); let output = driver.words(608); var i = 0
-    while i < 37 { output[i] = input[i] * (7 as UInt32) + (i as UInt32); i = i + 1 }
+    unsafe { while i < 37 { output[i] = input[i] * (7 as UInt32) + (i as UInt32); i = i + 1 } }
     return true
 }
 fun cpuValid(driver: FoundationDriver) r: Bool {
     let output = driver.words(608); var i = 0
-    while i < 37 { if output[i] != ((8 * i + 7) as UInt32) { return false }; i = i + 1 }; return true
+    unsafe { while i < 37 { if output[i] != ((8 * i + 7) as UInt32) { return false }; i = i + 1 } }; return true
 }
 // Literal-only output keeps reporting allocation-free AFTER exact owner drain.
 fun digit(value: Int) r: Void {

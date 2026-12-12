@@ -6,16 +6,21 @@ class CallerRecord {
     var label: String
 }
 
+fun record() r: CallerRecord {
+    return CallerRecord{value: 7, label: "caller-origin"}
+}
+
 fun main() r: Int {
-    let source = DependencyOuter<CallerRecord>{tag: 5,
-        value: CallerRecord{value: 7, label: "caller-origin"}, sentinel: 11}
+    // copy(), nested() and pair() consume their receivers.
+    let source = DependencyOuter<CallerRecord>{tag: 5, value: record(), sentinel: 11}
     let copied = source.copy()
-    let boxed = copied.nested()
-    let pair = copied.pair()
     if copied.tag != 5 or copied.sentinel != 11 or copied.value.value != 7 {
         return 1
     }
     if not copied.value.label.endsWith("origin") { return 2 }
+    let boxed = copied.nested()
+    let second = DependencyOuter<CallerRecord>{tag: 5, value: record(), sentinel: 11}
+    let pair = second.pair(record())
     if boxed.tag != 5 or boxed.sentinel != 11 or boxed.get().value != 7 or
         not boxed.get().label.startsWith("caller-") { return 3 }
     if pair.sentinel != 11 or pair.left.value != 7 or pair.right.value != 7 or
@@ -23,7 +28,5 @@ fun main() r: Int {
         not pair.right.label.endsWith("origin") { return 4 }
     pair.free()
     boxed.free()
-    copied.free()
-    source.free()
     return 0
 }

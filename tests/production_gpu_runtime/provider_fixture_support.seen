@@ -21,10 +21,12 @@ class ProviderCounts {
 }
 // Test-only native-call oracle: it never discovers hardware or implements a
 // production backend. Counts independently enforce ownership of opaque tokens.
+// The test keeps owning its counts and operation; the provider reaches them
+// through links so the test can read and change them while the provider lives.
 @move
 class FixtureProvider {
-    var counts: ProviderCounts
-    var context: OperationContext
+    var counts: Link<ProviderCounts>
+    var context: Link<OperationContext>
     fun backend() r: GpuBackend { return GpuBackend.Vulkan }
     fun identity() r: UInt64 { return 1 as UInt64 }
     fun createContext(ordinal: Int) r: Result<UInt64, GpuError> {
@@ -57,7 +59,7 @@ class FixtureProvider {
     }
 }
 fun provider(counts: ProviderCounts, context: OperationContext) r: FixtureProvider {
-    return FixtureProvider{counts: counts, context: context}
+    return FixtureProvider{counts: link(counts), context: link(context)}
 }
 fun opened(result: Result<GpuDevice, GpuError>) r: GpuDevice {
     if result.isErr() { abort("valid provider could not open device") }

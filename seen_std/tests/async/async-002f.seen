@@ -59,39 +59,37 @@ class PolicyProbe {
     fun run(task: ExecutorTaskContext) r: Bool { unsafe {
         if task.panicPolicy() != TaskPanicPolicy.CooperativeFailure { return false }
         let advanced = task.advanceProgress(3 as UInt64)
-        if advanced.isErr() { advanced.unwrapErr().free(); advanced.releaseContainer(); return false }
+        if advanced.isErr() { advanced.intoErr().free(); return false }
         advanced.releaseContainer()
         if this.mode == 0 {
             let captured = task.capture()
-            if captured.isErr() { captured.unwrapErr().free(); captured.releaseContainer(); return false }
-            this.capture.free(); this.capture = Some<TaskCapture>(captured.unwrap()); captured.releaseContainer()
+            if captured.isErr() { captured.intoErr().free(); return false }
+            this.capture.free(); this.capture = Some<TaskCapture>(captured.intoOk())
             let fallback = task.recordFallback(TaskBackend.Scalar, "PRIVATE-FALLBACK-REASON")
-            if fallback.isErr() { fallback.unwrapErr().free(); fallback.releaseContainer() }
+            if fallback.isErr() { fallback.intoErr().free() }
             else { fallback.releaseContainer() }
             return true
         }
         if this.mode == 1 {
             let panic = task.panic("PRIVATE-TASK-PANIC")
-            if panic.isErr() { panic.unwrapErr().free() }
-            panic.releaseContainer(); return true
+            if panic.isErr() { panic.intoErr().free() } else { panic.releaseContainer() }; return true
         }
         if this.mode == 2 or this.mode == 4 {
             let causes = Array<String>(); causes.push("public cause")
             let created = TaskDiagnostic.create(TaskDiagnosticKind.Failure, 1 as Int32, TaskBackend.Native,
                 "public failure", causes, 7 as UInt64, RetryClass.Never, RedactionClass.Public)
             causes.free()
-            if created.isErr() { created.unwrapErr().free(); created.releaseContainer(); return false }
-            let diagnostic = created.unwrap(); created.releaseContainer()
+            if created.isErr() { created.intoErr().free(); return false }
+            let diagnostic = created.intoOk()
             let recorded = task.failWith(diagnostic); diagnostic.release()
-            if recorded.isErr() { recorded.unwrapErr().free(); recorded.releaseContainer(); return false }
+            if recorded.isErr() { recorded.intoErr().free(); return false }
             recorded.releaseContainer()
             if this.mode == 4 {
                 let remaining = task.operation().operation.monotonicDeadline - seen_time_monotonic_nanos()
                 if remaining > (0 as Int64) { let ignored = seen_time_sleep_nanos(remaining + (5000000 as Int64)) }
             } else {
                 let duplicate = task.panic("PRIVATE-SECOND-FAILURE")
-                if duplicate.isErr() { duplicate.unwrapErr().free() }
-                duplicate.releaseContainer()
+                if duplicate.isErr() { duplicate.intoErr().free() } else { duplicate.releaseContainer() }
             }
             return true
         }
@@ -104,8 +102,9 @@ class PolicyProbe {
         return true
     } }
     fun release() r: Bool { unsafe {
-        if this.capture.isSome() { this.capture.unwrap().release() }
-        this.capture.free(); var previous = 0 as Int64
+        let capture = replace(this.capture, None<TaskCapture>())
+        if capture.isSome() { capture.intoSome().release() } else { capture.free() }
+        var previous = 0 as Int64
         let status = seen_sync_atomic_fetch_add(this.releases, 1 as Int64, 4 as Int32, &previous)
         this.free(); return status == (0 as Int32)
     } }

@@ -22,7 +22,7 @@ fun main() r: Int { unsafe {
     let op = operation(); let limits = GpuLimits.bounded(4, 2, 64, 1048576 as UInt64)
     let discovered = GpuVulkanProvider.discover(op, limits, false)
     if discovered.isErr() { hardwareFailure(discovered.unwrapErr()) }
-    let provider = discovered.unwrap(); discovered.releaseContainer()
+    let provider = discovered.intoOk()
     var ordinal = -1; var i = 0
     while i < provider.catalog.devices.length() {
         let info = provider.catalog.devices[i]
@@ -34,26 +34,25 @@ fun main() r: Int { unsafe {
     if ordinal < 0 { abort("required RTX 4090 Vulkan device unavailable") }
     let opened = openVulkanDevice(provider, ordinal, op)
     if opened.isErr() { hardwareFailure(opened.unwrapErr()) }
-    let device = opened.unwrap(); opened.releaseContainer()
+    let device = opened.intoOk()
     println(device.core.info.name)
     println(device.core.info.identity.uuid)
     let created = device.createContext(op)
     if created.isErr() { hardwareFailure(created.unwrapErr()) }
-    let context = created.unwrap(); created.releaseContainer()
+    let context = created.intoOk()
     var cycle = 0
     while cycle < 32 {
         let pooled = GpuAllocator.create(context, GpuMemoryKind.DeviceLocal, 1024 as UInt64, 2, op)
         if pooled.isErr() { hardwareFailure(pooled.unwrapErr()) }
-        let allocator = pooled.unwrap(); pooled.releaseContainer()
+        let allocator = pooled.intoOk()
         let a = GpuBuffer<UInt32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         let b = GpuBuffer<Float32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         if a.isErr() { hardwareFailure(a.unwrapErr()) }
         if b.isErr() { hardwareFailure(b.unwrapErr()) }
-        let first = a.unwrap(); let second = b.unwrap()
-        a.releaseContainer(); b.releaseContainer()
+        let first = a.intoOk(); let second = b.intoOk()
         let statsResult = allocator.stats()
         if statsResult.isErr() { abort("Vulkan hardware statistics unavailable") }
-        let stats = statsResult.unwrap(); statsResult.releaseContainer()
+        let stats = statsResult.intoOk()
         if not stats.valid() or stats.requestedBytes != (64 as UInt64) or
             stats.allocatedBytes != (512 as UInt64) or stats.blocks != 1 or
             stats.committedBytes < (1024 as UInt64) or stats.residentBytes.isSome() or

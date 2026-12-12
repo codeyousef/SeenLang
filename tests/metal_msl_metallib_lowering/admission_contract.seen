@@ -14,7 +14,7 @@ fun require(value: Bool) r: Void { if not value { abort("Metal admission or owne
 fun checkSource(source: String, expected: String, selection: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "metal-admission.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
-    require(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
+    require(lowered.isOkay()); let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "metal"
     if selection != "" { let selected = gpuSetOption(options, "entry", selection, 0); require(selected.code == ""); selected.free() }
     let baseline = seen_memory_used_bytes(); var round = 0
@@ -22,13 +22,13 @@ fun checkSource(source: String, expected: String, selection: String) r: Void { u
         let result = buildGpuArtifact(module, options)
         if expected == "" {
             if result.isErr() { gpuPrintValidation(result.unwrapErr()) }; require(result.isOkay())
-            let artifact = result.unwrap(); result.releaseContainer()
+            let artifact = result.intoOk()
             require(artifact.target == "macos13" and artifact.reflection.contains("\"target\":\"macos13\""))
             require(artifact.binary.contains("seen_metal_entry_plain(") and not artifact.binary.contains("seen_metal_entry_unavailable("))
             let info = gpuArtifactManifest(artifact); require(info.isOkay()); let manifest = info.unwrap(); info.releaseContainer()
             require(manifest.contains("\"official_validation\":\"not-run\"")); releaseJsonText(manifest); artifact.release()
         } else {
-            require(result.isErr()); let error = result.unwrapErr(); result.releaseContainer()
+            require(result.isErr()); let error = result.intoErr()
             require(error.diagnostics.length() > 0 and error.diagnostics[0].code == expected)
             require(error.diagnostics[0].functionIndex >= 0); error.release()
         }
@@ -46,7 +46,7 @@ fun checkSlots(count: Int, expected: String) r: Void {
     builder.literal(") {}"); let source = builder.finish(); builder.release(); let validation = gpuEmitRestore(previous); require(validation.valid); validation.release()
     checkSource(source, expected, "")
     let lowered = lowerGpuSource(source, "metal-reflection-slots.seen"); require(lowered.isOkay())
-    let module = lowered.unwrap(); lowered.releaseContainer(); let options = GpuOptions.create(); options.backend = "metal"
+    let module = lowered.intoOk(); let options = GpuOptions.create(); options.backend = "metal"
     let reflected = reflectGpuModule(module, options)
     if expected == "" { require(reflected.isOkay()); releaseJsonText(reflected.unwrap()) }
     else {

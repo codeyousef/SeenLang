@@ -15,8 +15,8 @@ extern "C" fun seen_memory_used_bytes() r: Int64
 fun adverseReject(binary: String, reflection: String, entry: String, operation: String) r: Void { unsafe {
     let baseline = seen_memory_used_bytes()
     let result = GpuVulkanArtifact.parse(binary, reflection, entry)
-    if result.isOkay() { result.unwrap().release(); result.releaseContainer(); abort("adverse artifact was admitted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    if result.isOkay() { result.intoOk().release(); abort("adverse artifact was admitted") }
+    let error = result.intoErr()
     // Unsupported physical encodings may be rejected locally or by the full
     // official validator. Pin the public error, not which validator found it.
     let located = error.operation == operation or (operation == "gpu.vulkan.artifact.physical" and error.operation == "gpu.vulkan.artifact.conformance")
@@ -30,7 +30,7 @@ fun adverseAccept(binary: String, reflection: String, entry: String, count: Int,
     let baseline = seen_memory_used_bytes()
     let result = GpuVulkanArtifact.parse(binary, reflection, entry)
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("supported artifact boundary was rejected") }
-    let artifact = result.unwrap(); result.releaseContainer()
+    let artifact = result.intoOk()
     if artifact.entry != entry or artifact.bindings.length() != count or artifact.groups != groups or artifact.sharedBytes != shared or artifact.identity.length() == 0 {
         abort("supported artifact metadata changed")
     }
@@ -41,7 +41,7 @@ fun adverseJson(text: String) r: JsonParseResult {
     let limits = StrictJsonLimits{maxInputBytes: 4194304, maxDepth: 16, maxValues: 65536, maxStringBytes: 4096}
     let result = parseStrictJson(text, limits); limits.free()
     if result.isErr() { abort("fixture JSON construction failed") }
-    let tree = result.unwrap(); result.releaseContainer()
+    let tree = result.intoOk()
     if tree.value == null { abort("fixture JSON root missing") }; return tree
 }
 fun adverseField(value: JsonValue, key: String) r: JsonValue {
@@ -97,7 +97,7 @@ fun adverseBinary(words: Array<Int>) r: String { unsafe {
     if words.length() < 1 or words.length() > 8388608 { abort("fixture SPIR-V output bounds invalid") }
     let allocated = OwnedBuffer<UInt8>.allocate((words.length() * 4) as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("fixture word allocation failed") }
-    let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
+    let buffer = allocated.intoOk(); var i = 0
     while i < words.length() {
         var byte = 0; while byte < 4 { buffer.data[i * 4 + byte] = ((words[i] >> (byte * 8)) & 255) as UInt8; byte = byte + 1 }; i = i + 1
     }
@@ -184,7 +184,7 @@ fun adverseRename(binary: String, previous: String, name: String) r: String {
 fun adverseName(length: Int) r: String { unsafe {
     let allocated = OwnedBuffer<UInt8>.allocate(length as UInt64, 1 as UInt64, 16 as UInt64)
     if allocated.isErr() { abort("fixture name allocation failed") }
-    let buffer = allocated.unwrap(); allocated.releaseContainer(); var i = 0
+    let buffer = allocated.intoOk(); var i = 0
     while i < length { buffer.data[i] = 97 as UInt8; i = i + 1 }
     let output = seen_string_clone_owned(seen_string_view_bytes(buffer.data as *const UInt8, length as Int64))
     buffer.close(); buffer.free(); return output
@@ -200,7 +200,7 @@ fun adverseAdmission(binary: String, reflection: String) r: Void { unsafe {
     while i < lengths.length() {
         let allocated = OwnedBuffer<UInt8>.allocate(lengths[i] as UInt64, 1 as UInt64, 16 as UInt64)
         if allocated.isErr() { abort("fixture admission allocation failed") }
-        let buffer = allocated.unwrap(); allocated.releaseContainer(); var byte = 0
+        let buffer = allocated.intoOk(); var byte = 0
         while byte < lengths[i] { buffer.data[byte] = 32 as UInt8; byte = byte + 1 }
         let view = seen_string_view_bytes(buffer.data as *const UInt8, lengths[i] as Int64)
         if i == 0 { adverseReject(view, reflection, "foundation", "gpu.vulkan.artifact") }

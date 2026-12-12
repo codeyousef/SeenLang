@@ -45,7 +45,7 @@ compile_case() {
 }
 
 for profile in fast release; do
-    compile_case "$profile" nested-generics "$ROOT_DIR/tests/fixtures/async/nested_generic_constructors.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" nested-generics "$ROOT_DIR/tests/fixtures/async/nested_generic_constructors.seen"
     compile_case "$profile" atomic-cleanup "$ROOT_DIR/tests/fixtures/async/atomic_validation_cleanup.seen"
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002b.seen"
     SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002b-adverse.seen"

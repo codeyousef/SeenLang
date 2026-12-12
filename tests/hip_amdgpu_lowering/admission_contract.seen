@@ -10,7 +10,7 @@ fun require(value: Bool) r: Void { if not value { abort("AMDGPU admission or own
 fun checkSource(source: String, expected: String, selection: String) r: Void { unsafe {
     let lowered = lowerGpuSource(source, "amdgpu-admission.seen")
     if lowered.isErr() { gpuPrintValidation(lowered.unwrapErr()) }
-    require(lowered.isOkay()); let module = lowered.unwrap(); lowered.releaseContainer()
+    require(lowered.isOkay()); let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "hip"; options.target = "gfx90a"; options.fallback = "cpu"
     if selection != "" { let selected = gpuSetOption(options, "entry", selection, 0); require(selected.code == ""); selected.free() }
     let baseline = seen_memory_used_bytes(); var round = 0
@@ -18,10 +18,10 @@ fun checkSource(source: String, expected: String, selection: String) r: Void { u
         let result = buildGpuArtifact(module, options)
         if expected == "" {
             if result.isErr() { gpuPrintValidation(result.unwrapErr()) }; require(result.isOkay())
-            let artifact = result.unwrap(); result.releaseContainer()
+            let artifact = result.intoOk()
             require(artifact.binary.contains("@plain(") and not artifact.binary.contains("@unavailable(")); artifact.release()
         } else {
-            require(result.isErr()); let error = result.unwrapErr(); result.releaseContainer()
+            require(result.isErr()); let error = result.intoErr()
             require(error.diagnostics.length() > 0 and error.diagnostics[0].code == expected)
             require(error.diagnostics[0].functionIndex >= 0); error.release()
         }

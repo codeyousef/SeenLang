@@ -29,10 +29,12 @@ class ResourceCounts {
     var contextId: UInt64
     var alignment: UInt64
 }
+// The test keeps owning its counts and operation; the provider reaches them
+// through links so the test can read and change them while the provider lives.
 @move
 class ResourceFixtureProvider {
-    var counts: ResourceCounts
-    var operation: OperationContext
+    var counts: Link<ResourceCounts>
+    var operation: Link<OperationContext>
     var ownedBlocks: Int
     fun backend() r: GpuBackend { return GpuBackend.Vulkan }
     fun identity() r: UInt64 { return this.counts.providerId }
@@ -80,11 +82,11 @@ fun newResourceCounts(borrow context: GpuContext) r: ResourceCounts {
         contextId: context.core.slots[context.slot].native, alignment: 16 as UInt64}
 }
 fun resourceProvider(counts: ResourceCounts, operation: OperationContext) r: GpuResourceProviderHandle {
-    return GpuResourceProviderHandle.create(ResourceFixtureProvider{counts: counts, operation: operation, ownedBlocks: 0})
+    return GpuResourceProviderHandle.create(ResourceFixtureProvider{counts: link(counts), operation: link(operation), ownedBlocks: 0})
 }
 fun resourceOpened(result: Result<GpuAllocator, GpuError>) r: GpuAllocator {
     if result.isErr() { abort("valid explicit resource allocator rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 
 @move

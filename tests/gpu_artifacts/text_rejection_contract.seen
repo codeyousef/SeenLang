@@ -24,10 +24,10 @@ fun rejectSource(source: String, expected: String, backend: String, target: Stri
         }
         abort("GPU text rejection fixture source did not lower")
     }
-    let module = lowered.unwrap(); lowered.releaseContainer()
+    let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = backend; options.target = target
     let rejected = emitText(module, options, backend); require(rejected.isErr(), "GPU text unsupported source was accepted")
-    let validation = rejected.unwrapErr(); rejected.releaseContainer()
+    let validation = rejected.intoErr()
     require(validation.diagnostics.length() > 0, "GPU text rejection omitted diagnostics")
     if validation.diagnostics[0].code != expected {
         println(validation.diagnostics[0].code); println(expected)
@@ -53,7 +53,7 @@ fun main() r: Int { unsafe {
     rejectSource("@compute(64) fun unsupported(input: ReadBuffer<UInt32>) { let value = coopLoadA(input, 0 as UInt32, 1 as UInt32, INT2, Tile8x8x8, RowMajor) }", capabilityCode, backend, target)
     require(seen_memory_used_bytes() == sourceBaseline, "GPU source rejection allocation baseline differs")
     let lowered = lowerGpuSource("@compute(1) fun arbitrary(output: WriteBuffer<Int32>) { output[0] = 7 }", "ptx-mutation.seen")
-    require(lowered.isOkay(), "GPU text mutation source did not lower"); let module = lowered.unwrap(); lowered.releaseContainer()
+    require(lowered.isOkay(), "GPU text mutation source did not lower"); let module = lowered.intoOk()
     let function = module.functions[0]; let block = function.blocks[0]
     let store = block.instructions[block.instructions.length() - 1]
     let options = GpuOptions.create(); options.backend = backend; options.target = target

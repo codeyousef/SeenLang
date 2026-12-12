@@ -22,24 +22,24 @@ fun done(value: Result<Bool, GpuError>, expected: Bool) r: Void {
 @noinline
 fun rejected(value: Result<Bool, GpuError>, code: String) r: Void {
     if value.isOkay() { abort("CUDA staging invalid operation succeeded") }
-    let error = value.unwrapErr(); value.releaseContainer()
+    let error = value.intoErr()
     if error.code != code { println(error.code); abort("CUDA staging rejection changed") }
     error.release()
 }
 @noinline
 fun ticket(value: Result<GpuCudaStagingTicket, GpuError>) r: GpuCudaStagingTicket {
     if value.isErr() { abort("CUDA staging reservation unavailable") }
-    let result = value.unwrap(); value.releaseContainer(); return result
+    let result = value.intoOk(); return result
 }
 fun rejectedPrepare(value: Result<GpuCudaStagingRing, GpuError>) r: Void {
     if value.isOkay() { abort("invalid CUDA staging preparation succeeded") }
-    let error = value.unwrapErr(); value.releaseContainer()
+    let error = value.intoErr()
     if error.code != "gpu.limit" { abort("CUDA staging preparation diagnostic changed") }; error.release()
 }
 @noinline
 fun rejectReservation(value: Result<GpuCudaStagingTicket, GpuError>, code: String) r: Void {
     if value.isOkay() { abort("invalid CUDA staging reservation succeeded") }
-    let error = value.unwrapErr(); value.releaseContainer()
+    let error = value.intoErr()
     if error.code != code { abort("CUDA reservation diagnostic changed") }; error.release()
 }
 fun classification() r: Void {
@@ -69,7 +69,7 @@ fun ready(borrow value: GpuCudaStagingTicket) r: Void {
 fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let storage = OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA staging CPU span unavailable") }
-    let host = storage.unwrap(); storage.releaseContainer()
+    let host = storage.intoOk()
     var cycle = 0
     while cycle < 64 {
         let upload = ticket(ring.reserve(29 as UInt64, op))
@@ -77,7 +77,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
         let download = ticket(ring.reserve(29 as UInt64, op))
         let saturated = ring.reserve(1 as UInt64, op)
         if saturated.isOkay() { abort("CUDA staging exceeded fixed ticket count") }
-        let full = saturated.unwrapErr(); saturated.releaseContainer(); full.release()
+        let full = saturated.intoErr(); full.release()
         rejected(ring.close(), "gpu.busy")
         rejected(upload.poll(), "gpu.invalid")
         rejected(upload.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), "gpu.invalid")
@@ -127,7 +127,7 @@ fun crossRing(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     done(gpuCudaStagingUpload(source, op), true); ready(source)
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 1, 128 as UInt64)
     if prepared.isErr() { abort("second CUDA ring preparation failed") }
-    let other = prepared.unwrap(); prepared.releaseContainer(); done(other.open(0 as Int32, op), true)
+    let other = prepared.intoOk(); done(other.open(0 as Int32, op), true)
     let target = ticket(other.reserve(1 as UInt64, op))
     rejected(gpuCudaStagingCopy(target, source, 0 as UInt64, op), "gpu.invalid")
     done(target.release(), true); done(other.release(), true); done(source.release(), true)
@@ -196,7 +196,7 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
 fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let storage = OwnedBuffer<UInt8>.allocate(128 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA soak host storage unavailable") }
-    let host = storage.unwrap(); storage.releaseContainer()
+    let host = storage.intoOk()
     let widths = Array<Int>(); var width = 0
     while width < 64 { widths.push(0); width = width + 1 }
     let steady = seen_memory_used_bytes()
@@ -219,7 +219,7 @@ fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void { 
 fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles: Int, seed: Int) r: Void {
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 3, 512 as UInt64)
     if prepared.isErr() { abort("CUDA lifecycle metadata unavailable") }
-    let child = prepared.unwrap(); prepared.releaseContainer()
+    let child = prepared.intoOk()
     done(child.open(0 as Int32, op), true)
     var reuse = 0; var sampleSeed = seed
     while reuse < 4 {
@@ -236,7 +236,7 @@ fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Vo
     done(gpuCudaStagingUpload(sentinel, op), true); ready(sentinel)
     let storage = OwnedBuffer<UInt8>.allocate(128 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA lifecycle host storage unavailable") }
-    let host = storage.unwrap(); storage.releaseContainer()
+    let host = storage.intoOk()
     let steady = seen_memory_used_bytes()
     let started = seen_time_monotonic_nanos()
     let deadline = started + (60000000000 as Int64)
@@ -304,7 +304,7 @@ fun drainFailed(borrow value: GpuCudaStagingTicket, maxPolls: Int) r: Void {
     while fuel < maxPolls {
         let observed = value.poll()
         if observed.isOkay() { abort("failed CUDA staging work produced valid output") }
-        let error = observed.unwrapErr(); observed.releaseContainer()
+        let error = observed.intoErr()
         if error.code != "gpu.unavailable" or error.progress == (0 as UInt64) { abort("CUDA failed completion lost its progress identity") }
         error.release()
         if value.retired() { return }; fuel = fuel + 1
@@ -315,14 +315,14 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
     let source = ticket(ring.reserve(29 as UInt64, op))
     let storage = OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("fault host storage unavailable") }
-    let host = storage.unwrap(); storage.releaseContainer(); var index = 0
+    let host = storage.intoOk(); var index = 0
     while index < 29 { host.data[index] = index as UInt8; index = index + 1 }
     done(source.write(Span<UInt8>{data: host.data as *const UInt8, length: 29 as UInt64}, 0 as UInt64, op), true)
     if mode == "late-timeout" {
         unsafe { op.monotonicDeadline = seen_time_monotonic_nanos() + (1000000000 as Int64) }
         let submitted = gpuCudaStagingUpload(source, op)
         if submitted.isOkay() { abort("late CUDA deadline was ignored") }
-        let error = submitted.unwrapErr(); submitted.releaseContainer()
+        let error = submitted.intoErr()
         if error.code != "gpu.timeout" or error.progress != (1 as UInt64) { abort("late CUDA cancellation lost accepted progress") }; error.release()
         rejected(source.close(), "gpu.busy"); op.cancellation = true; ready(source)
         op.cancellation = false; op.monotonicDeadline = 9223372036854775807 as Int64
@@ -348,7 +348,7 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
     rejected(source.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), "gpu.invalid")
     let admission = ring.reserve(1 as UInt64, op)
     if admission.isOkay() { abort("poisoned CUDA staging continued admission") }
-    let error = admission.unwrapErr(); admission.releaseContainer()
+    let error = admission.intoErr()
     if error.code != "gpu.unavailable" { abort("CUDA staging poison diagnostic changed") }; error.release()
     done(source.release(), true); host.close(); host.free()
 }
@@ -368,7 +368,7 @@ fun main() r: Int { unsafe {
     rejectedPrepare(GpuCudaStagingRing.prepare(64 as UInt64, 3, 383 as UInt64))
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 3, 512 as UInt64)
     if prepared.isErr() { abort("CUDA staging metadata unavailable") }
-    let ring = prepared.unwrap(); prepared.releaseContainer()
+    let ring = prepared.intoOk()
     rejectReservation(ring.reserve(1 as UInt64, op), "gpu.invalid")
     rejected(ring.open(-1 as Int32, op), "gpu.invalid")
     op.cancellation = true; rejected(ring.open(0 as Int32, op), "gpu.cancelled"); op.cancellation = false
