@@ -63,8 +63,7 @@ fun cacheAdverseEqual(actual: Array<Int>, expected: Array<Int>) r: Void {
         if actual[i] != expected[i] { abort("cache adverse bytes changed") }; i = i + 1
     }
 }
-fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
-    let baseline = seen_memory_used_bytes()
+fun cacheAdverseCodecCases(payload: Array<Int>) r: Void { unsafe {
     var maximum = seen_string_clone_owned("x")
     while maximum.length() < 4096 {
         let doubled = maximum + maximum; seen_string_release_owned(maximum); maximum = doubled
@@ -111,6 +110,12 @@ fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
             cacheAdverseReject(gpuVkCacheDecode(maximum, envelope), name); envelope[position] = previous; j = j + 1
         }; i = i + 1
     }; invalid.free(); positions.free(); envelope.free(); seen_string_release_owned(oversized); seen_string_release_owned(maximum)
+} }
+/// Measures the codec cases after cacheAdverseCodecCases returns, so its
+/// locals have dropped before the allocator comparison.
+fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
+    let baseline = seen_memory_used_bytes()
+    cacheAdverseCodecCases(payload)
     if seen_memory_used_bytes() != baseline { abort("cache codec adverse cases retained ownership") }
 } }
 fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
@@ -142,8 +147,8 @@ fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     if afterBytes != steady or afterDescriptors != descriptors { abort("cache load rejection retained allocation or fd") }
     if not deleteFile(path.asString()) { abort("cache sparse fixture cleanup failed") }; releaseOperation(op)
 } }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+fun cacheAdverseRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 3 { abort("requires absent absolute cache path and adverse mode") }
     let mode = arguments[2]; let text = arguments[1]
     if not text.startsWith("/") or exists(text) { abort("cache adverse fixture requires its own absent absolute path") }
@@ -187,6 +192,12 @@ fun main() r: Int { unsafe {
         if not deleteFile(text) { abort("cache read fixture cleanup failed") }
     }
     payload.free(); path.raw.free(); path.free(); releaseArgs(arguments)
+} }
+/// The contract runs in cacheAdverseRun so every local it creates has dropped
+/// before main compares the allocator counter.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    cacheAdverseRun()
     if seen_memory_used_bytes() != baseline { abort("cache adverse fixture retained live ownership") }
     println("PASS: cache adverse codec and read lifecycle preserve typed diagnostics, reject malformed data and keep exact ownership")
     return 0

@@ -215,8 +215,8 @@ fun recoveryShared(ref device: GpuDevice, ref context: GpuContext, ref allocator
 /// g-memory-oom (-2), g-pipeline-partial-oom (-1), g-descriptor-pool-oom
 /// (-12/-1000069000/-1000161000), g-descriptor-set-oom (-1000069000),
 /// g-object-limit (-10), and g-staging-second-memory (-2).
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+fun recoveryContractRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 6 { abort("requires real SPIR-V reflection explicit-device mode and native status") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("recovery artifact extent is invalid") }
     let hardware = arguments[3] == "rtx4090"
@@ -290,6 +290,12 @@ fun main() r: Int { unsafe {
     while fuel < 1000000 and not done { done = recoveryTake<Bool>(signal.poll(sequence)); fuel = fuel + 1 }; if not done { abort("fresh context identity inherited stale loss") }
     released(signal.release(), true); released(freshAllocator.release(), true); released(fresh.release(), true); released(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+/// The contract runs in recoveryContractRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    recoveryContractRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native recovery retained Seen allocation or atomic owners") }
     println("PASS: native context-scoped loss isolation retirement explicit OOM retry and prefix cleanup")
     return 0

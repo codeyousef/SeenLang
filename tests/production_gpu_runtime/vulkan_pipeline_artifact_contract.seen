@@ -90,8 +90,8 @@ fun artifactShared(text: String, length: Int, stride: Int, listed: Bool) r: Stri
 fun artifactConsume(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
     if result.isOkay() { result.intoOk().release() } else { let error = result.intoErr(); if error.code != "gpu.unsupported_abi" and error.code != "gpu.limit" and error.code != "gpu.out_of_memory" { abort("fuzz diagnostic escaped contract") }; error.release() }
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+fun artifactContractRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 4 { abort("requires actual emitted SPIR-V, reflection and contract or fuzz") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("artifact fuzz input bounds invalid") }
     let binary = readText(arguments[1]); let reflection = readText(arguments[2])
@@ -171,6 +171,12 @@ fun main() r: Int { unsafe {
         if cases < 100 { abort("artifact fuzz corpus did not execute") }; println(cases)
     } else if arguments[3] != "contract" { abort("artifact contract mode invalid") }
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+/// The contract runs in artifactContractRun so every local it creates has
+/// dropped before main compares the allocator counter.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    artifactContractRun()
     if seen_memory_used_bytes() != baseline {
         let delta = (seen_memory_used_bytes() - baseline).toString()
         println("artifact-final-owned-bytes"); println(delta); seen_string_release_owned(delta)

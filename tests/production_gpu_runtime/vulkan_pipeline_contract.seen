@@ -108,8 +108,10 @@ fun pipelineRegions(borrow input: GpuBuffer<UInt32>, borrow output: GpuBuffer<UI
     regions.push(pipelineTake<GpuBufferRegion>(scale.region(0 as UInt64, 16 as UInt64, false, op)))
     regions.push(pipelineTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op))); return regions
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+/// Returns true when the Vulkan1.3 artifact was rejected before any pipeline
+/// was created, false after the full dispatch and cache lifecycle.
+fun pipelineContractRun() r: Bool { unsafe {
+    let arguments = args()
     if arguments.length() != 5 { abort("requires emitted SPIR-V, actual reflection, cache path and explicit software-reference or rtx4090") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("artifact input size is invalid") }
     let binary = readText(arguments[1]); let reflection = readText(arguments[2]); let hardware = arguments[4] == "rtx4090"
@@ -134,8 +136,7 @@ fun main() r: Int { unsafe {
         released(stream.release(), true); released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
         physical.release(); limits.release(); releaseOperation(op)
         seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
-        if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("unsupported SPIR-V version retained native owners") }
-        println("PASS: officially validated SPIR-V1.6 rejected before native pipeline creation under Vulkan1.2 instance"); return 0
+        return true
     }
     let pipeline = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact, empty, op)); empty.free()
     let otherContext = pipelineTake(device.createContext(op))
@@ -338,6 +339,16 @@ fun main() r: Int { unsafe {
     released(context.release(), true); released(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
     cachePath.raw.free(); cachePath.free()
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+    return false
+} }
+/// The contract runs in pipelineContractRun so every local it creates has
+/// dropped before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    if pipelineContractRun() {
+        if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("unsupported SPIR-V version retained native owners") }
+        println("PASS: officially validated SPIR-V1.6 rejected before native pipeline creation under Vulkan1.2 instance"); return 0
+    }
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline dispatch cache lifecycle retained owned Seen resources") }
     println("PASS: actual emitted multi-entry SPIR-V bindings dispatch scalar parity persistent cache and cold cleanup"); return 0
 } }
