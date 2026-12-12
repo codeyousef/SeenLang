@@ -43,6 +43,7 @@ import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, unresolvedBuiltinNeverReturns}
+import typechecker.ownership_rules.{nativeMapMethodContract}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypeParameterCount, functionTypeIsFunction}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
@@ -2128,7 +2129,11 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if base == "" { return }
     var index = registry.findCanonical(base)
     if index < 0 { index = registry.lookupIndex(moduleName, base) }
-    if index < 0 { return }
+    if index < 0 {
+        semanticCheckImplicitNativeMapMethod(result, registry, moduleName,
+            target, base, method, file, line, column)
+        return
+    }
     let kind = registry.kinds[index]
     if kind != "Class" and kind != "Struct" and kind != "Enum" { return }
     let owner = registry.canonicalNames[index]
@@ -2147,6 +2152,34 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if registry.hasSynthesizedMethod(owner, method) { return }
     if leaf == "StringBuilder" and localStringBuilderMethodResult(method) != "" { return }
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
+}
+
+// A program may use HashMap and BTreeMap without importing their modules;
+// code generation then lowers only the native method set those standard
+// declarations own. Before this check `check` accepted any method on such a
+// receiver (HashMap.put) and the program failed to link with an undefined
+// HashMap_put. The compatibility Map keeps further lowered spellings
+// (insert on String keys), so it is not checked here.
+fun semanticImplicitNativeMapOwner(base: String) r: String {
+    if base == "HashMap" { return "seen_std.src.collections.hash_map::HashMap" }
+    if base == "BTreeMap" { return "seen_std.src.collections.btree_map::BTreeMap" }
+    return ""
+}
+
+fun semanticCheckImplicitNativeMapMethod(result: LexicalSemanticResult,
+    registry: SemanticDeclarationRegistry, moduleName: String, target: String,
+    base: String, method: String, file: String, line: Int, column: Int) r: Void {
+    let owner = semanticImplicitNativeMapOwner(base)
+    if owner == "" { return }
+    if nativeMapMethodContract(owner + "." + method) != "" { return }
+    if semanticMethodProvidedOutside(result, registry, moduleName, target, base, method) { return }
+    if method == "put" or method == "set" {
+        result.addError("E_UNKNOWN_METHOD", "'" + base + "' has no method '" +
+            method + "'; use insert(key, value), which stores both into " +
+            "the map", file, line, column)
+        return
+    }
+    semanticReportUnknownMethod(result, base, method, file, line, column)
 }
 
 // A trait implementation (`impl Trait for T`) or an extension

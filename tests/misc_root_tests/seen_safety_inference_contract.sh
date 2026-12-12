@@ -11,7 +11,6 @@
 #             // EXPLAIN: <text>      the --explain-conventions output has it
 #             // EXPLAIN-NOT: <text>  ... and does not have it
 #             // LANG: <code>         keyword language (default en)
-#             // RUN-SKIP: <reason>   checked, not compiled and run
 #   cross_module/: main.seen (happy), the others expect the code on line 1;
 #             checked end to end through `seen check`.
 set -euo pipefail
@@ -212,9 +211,9 @@ for fixture in "$FIXTURES"/happy/*.seen; do
             cat "$WORK_DIR/$name.check" >&2
             fail "$name: seen check --explain-conventions lacks '$text'"; }
     done < <(sed -n 's|^// EXPLAIN: ||p' "$fixture")
+    # Every accepted fixture is compiled and run; none is only checked.
     if grep -q '^// RUN-SKIP: ' "$fixture"; then
-        echo "note: $name is checked but not run: $(header RUN-SKIP "$fixture")"
-        continue
+        fail "$name: a happy fixture must run (RUN-SKIP is not accepted)"
     fi
     expected="$(header EXPECT-OUTPUT "$fixture")"
     binary="$WORK_DIR/$name.bin"
@@ -249,7 +248,7 @@ cmp "$WORK_DIR/cli_conventions.input-first.lines" \
 # no double free, use after free or leak under AddressSanitizer. The shared
 # ASan scope grants the shadow address space the hard memory scope's
 # virtual-memory cap would refuse, and runs with leak detection on.
-for asan_name in explicit_option_store accessor_results generic_stores copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
+for asan_name in explicit_option_store accessor_results generic_stores generic_map_insert map_get_inferred forwarded_ref_view copy_function_items_typed ordinary_generic_data_results inline_owned_data_lifetime; do
     if ! run_compiler compile "$FIXTURES/happy/$asan_name.seen" \
         "$WORK_DIR/$asan_name.asan" --sanitize=address ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/$asan_name.asan.compile" 2>&1; then
@@ -536,7 +535,9 @@ TOML
         # umask reaches the directories the compiler creates and its files
         # instead: 0277 leaves no write permission (worker write fault), 0466
         # a writable directory whose summaries cannot be read back (read
-        # fault). A check creates nothing else under the artifact root.
+        # fault). A check creates nothing else under the artifact root. The
+        # attested runner verifies containment with owner access and hands
+        # this exact umask to the compiler only.
         summary_status=0
         (umask 0277; run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork) \
             >"$WORK_DIR/summary-write-fault.log" 2>&1 || summary_status=$?

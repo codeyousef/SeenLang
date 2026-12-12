@@ -269,6 +269,8 @@ check_rejected unknown_named_argument E_UNKNOWN_FIELD
 check_rejected unknown_method_class "E_UNKNOWN_METHOD]: 'Counter' has no method 'reset'"
 check_rejected unknown_method_inherited "E_UNKNOWN_METHOD]: 'Square' has no method 'perimeter'"
 check_rejected unknown_method_bound "E_UNKNOWN_METHOD]: type parameter 'T' has no method 'label'"
+check_rejected unknown_method_native_map "E_UNKNOWN_METHOD]: 'HashMap' has no method 'put'; use insert(key, value)"
+check_rejected unknown_method_ordered_map "E_UNKNOWN_METHOD]: 'BTreeMap' has no method 'firstKey'"
 check_rejected unknown_chain_root "E_BINDING_UNKNOWN]: unknown binding 'info'"
 check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
 check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT
