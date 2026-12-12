@@ -19,12 +19,12 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # drop glue releases the mock ring's owners, which the lifetime baseline
 # measures as live allocations.
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" contract "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_contract.seen"
+    compile_case "$profile" contract "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_contract.seen"
     for name in 'checked geometry SQ encoding wraparound cancellation and exactly-once CQ retirement' \
         'malformed CQ evidence retains owners and fails closed' 'mock ring lifetime baseline'; do
         rg -Fq "PASS: IO-002B $name" "$TMP_DIR/contract-$profile.log"
     done
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" native "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_linux.seen" "$TMP_DIR/native-$profile.data"
+    compile_case "$profile" native "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_linux.seen" "$TMP_DIR/native-$profile.data"
     rg -Fq '"schema":"seen-io-uring-v1"' "$TMP_DIR/native-$profile.log"
     if [ "${SEEN_REQUIRE_IO_URING:-0}" = 1 ]; then
         rg -Fq '"classification":"verified"' "$TMP_DIR/native-$profile.log"
