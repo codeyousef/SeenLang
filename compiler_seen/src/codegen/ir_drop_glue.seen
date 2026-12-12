@@ -52,6 +52,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNul
 import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_type_mapping.{isDataTypeImpl}
 import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes, codegenRegBox}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
@@ -939,6 +940,12 @@ fun dropTypeKind(typeName: String) r: Int {
     if dropOwnedInlineType(typeName) and
         (dropInlineStorageHasReferences(typeName, 0) or
             dropInlineUserCleanupType(typeName)) { return 9 }
+    // A legacy inline `data` class of the bootstrap tables (TypeNode,
+    // ImportPathInfo, ...) is stored and passed as an inline aggregate, but
+    // it is neither a Value nor an owned inline data struct: the checker
+    // treats it as a class whose copies borrow bitwise. It has no drop
+    // protocol; class glue would read the aggregate as a handle word.
+    if isDataTypeImpl(typeName) == 1 { return 0 }
     if dropArrayElementType(typeName) != "" { return 2 }
     if ownershipNullableHeaderPayload(typeName) != "" { return 4 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
