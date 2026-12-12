@@ -532,9 +532,14 @@ TOML
             fail "summary setup fault did not exercise the directory boundary"
         }
         rm -- "$SUMMARY_DIR"
-        mkdir -p "$SUMMARY_DIR/0.summary"
+        # Each solve writes into its own convention-summaries/<pid>
+        # directory, which the test cannot name in advance. The process
+        # umask reaches the directories the compiler creates and its files
+        # instead: 0277 leaves no write permission (worker write fault), 0466
+        # a writable directory whose summaries cannot be read back (read
+        # fault). A check creates nothing else under the artifact root.
         summary_status=0
-        run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork \
+        (umask 0277; run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork) \
             >"$WORK_DIR/summary-write-fault.log" 2>&1 || summary_status=$?
         printf '%s\n' "$summary_status" >"$WORK_DIR/summary-write-fault.status"
         [ "$summary_status" -eq 1 ] || {
@@ -546,30 +551,42 @@ TOML
             cat "$WORK_DIR/summary-write-fault.log" >&2
             fail "summary write fault did not exercise the actual worker write boundary"
         }
-        rmdir "$SUMMARY_DIR/0.summary" "$SUMMARY_DIR" || fail "unexpected write-fault artifacts"
-        mkdir "$SUMMARY_DIR"
-        : >"$SUMMARY_DIR/0.summary"
-        chmod 0200 "$SUMMARY_DIR/0.summary"
-        if [ ! -r "$SUMMARY_DIR/0.summary" ] && [ -w "$SUMMARY_DIR/0.summary" ]; then
-            summary_status=0
-            run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork \
-                >"$WORK_DIR/summary-read-fault.log" 2>&1 || summary_status=$?
-            printf '%s\n' "$summary_status" >"$WORK_DIR/summary-read-fault.status"
-            [ "$summary_status" -eq 1 ] || {
-                cat "$WORK_DIR/summary-read-fault.log" >&2
-                fail "summary read fault must fail closed (status=$summary_status)"
-            }
-            grep -Fq 'Error: could not read convention summary for:' "$WORK_DIR/summary-read-fault.log" || {
-                cat "$WORK_DIR/summary-read-fault.log" >&2
-                fail "summary read fault did not exercise the checked reader"
-            }
-        else
-            echo 'note: summary read-fault permissions unavailable; no read-fault runtime evidence'
-            printf 'unsupported-permissions\n' >"$WORK_DIR/summary-read-fault.status"
-        fi
-        chmod 0600 "$SUMMARY_DIR/0.summary"
-        rm -- "$SUMMARY_DIR/0.summary"
-        rmdir "$SUMMARY_DIR" || fail "unexpected read-fault artifacts"
+        # The faulted directories deny the compiler's own removal.
+        chmod -R u+rwx "$SUMMARY_DIR"
+        rm -rf -- "$SUMMARY_DIR"
+        summary_status=0
+        (umask 0466; run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork) \
+            >"$WORK_DIR/summary-read-fault.log" 2>&1 || summary_status=$?
+        printf '%s\n' "$summary_status" >"$WORK_DIR/summary-read-fault.status"
+        [ "$summary_status" -eq 1 ] || {
+            cat "$WORK_DIR/summary-read-fault.log" >&2
+            fail "summary read fault must fail closed (status=$summary_status)"
+        }
+        grep -Fq 'Error: could not read convention summary for:' "$WORK_DIR/summary-read-fault.log" || {
+            cat "$WORK_DIR/summary-read-fault.log" >&2
+            fail "summary read fault did not exercise the checked reader"
+        }
+        # The faulted directories deny the compiler's own removal.
+        chmod -R u+rwx "$SUMMARY_DIR"
+        rm -rf -- "$SUMMARY_DIR"
+        # Concurrent solves that share one artifact root must not read,
+        # overwrite or remove each other's summaries.
+        for ((summary_round=0; summary_round<3; summary_round++)); do
+            summary_pids=()
+            for summary_job in 0 1 2; do
+                run_compiler check "$SUMMARY_PROJECT/src/main.seen" \
+                    >"$WORK_DIR/summary-concurrent-$summary_round-$summary_job.log" 2>&1 &
+                summary_pids+=("$!")
+            done
+            for summary_job in 0 1 2; do
+                wait "${summary_pids[$summary_job]}" || {
+                    cat "$WORK_DIR/summary-concurrent-$summary_round-$summary_job.log" >&2
+                    fail "concurrent checks sharing an artifact root corrupted a convention summary"
+                }
+            done
+        done
+        [ ! -e "$SUMMARY_DIR" ] || [ -z "$(ls -A "$SUMMARY_DIR")" ] ||
+            fail "concurrent checks left per-process summary directories"
         echo 'PASS: convention summary filesystem failures are rejected'
 
         # A real bound-method graph forces both solves. The scalar leaves

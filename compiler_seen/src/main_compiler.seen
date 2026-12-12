@@ -9251,8 +9251,18 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     var temporarySummaryDir = ""
     defer { if temporarySummaryDir != "" { removePathIfExists(temporarySummaryDir) } }
     if isolate {
-        summaryDir = compilerArtifactPath("convention-summaries")
-        if scratchRoot != "" { summaryDir = scratchRoot + "/convention-summaries" }
+        var summaryRoot = compilerArtifactPath("convention-summaries")
+        if scratchRoot != "" { summaryRoot = scratchRoot + "/convention-summaries" }
+        if summaryRoot != "" {
+            // One directory per solving process: compiles that share an
+            // artifact root never read, overwrite or remove each other's
+            // summaries. Only this process's workers write into it, and
+            // each rewrites its file before the parent reads it, so a stale
+            // file of a dead process that had this pid is never read. This
+            // solve removes the directory on every exit.
+            summaryDir = summaryRoot + "/" + getPid().toString()
+            temporarySummaryDir = summaryDir
+        }
         if summaryDir == "" {
             // `seen check` and other paths without an artifact root.
             let scratch = runCommand("mktemp -d")
@@ -9357,9 +9367,9 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         i = i + 1
     }
     solveConventions(summaries)
-    // Both the mktemp directory and the artifact-root one
-    // (convention-summaries) exist only for this solve.
-    if summaryDir != "" and temporarySummaryDir == "" { removePathIfExists(summaryDir) }
+    // Both the mktemp directory and this process's artifact-root one
+    // (convention-summaries/<pid>) exist only for this solve; the deferred
+    // removal above deletes either.
     buildTraceFinish("convention inference", startTime, "ok",
         "modules=" + modulePaths.length().toString() + " slots=" +
         conventionTableSize().toString() + " written_reused=" + reused.toString() +

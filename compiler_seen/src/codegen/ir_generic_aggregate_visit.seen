@@ -3,10 +3,11 @@
 import typechecker.local_types.{normalizeImportedReceiverCalls}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
+import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticNativeMapAllocationPayload, SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
-import typechecker.ownership_rules.{conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
+import typechecker.ownership_rules.{conventionForReceiver, conventionTableWord, conventionTableReason, conventionTableSet, ownershipTypeIsCopy, functionResultHasBorrowedNullablePayload}
 
 // Value bindings shadow type parameters in call roots, but not in type slots.
 // Each function owns its list; nested/callback blocks restore lexical scope.
@@ -598,8 +599,122 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
         let owner = semanticCanonicalDeclaration(moduleName, classNode.name)
         if g_genericHierarchyLayoutHit { noteGenericHierarchyLayoutOwnerImpl(owner) }
         markGenericHierarchyClassBodyImpl(owner)
+    } else if genericReceiverCleanupNeedsConcreteImpl(classNode, moduleName, parameters) {
+        noteGenericReceiverCleanupOwnerImpl(semanticCanonicalDeclaration(moduleName, classNode.name))
     }
     parameters.free(); budget.free()
+}
+
+// Automatic drop: a consuming method whose body frees `this` (the intrinsic
+// header free) while a field typed by a class parameter is never touched in
+// that body (`fun release() { this.free() }` beside `var identity: T`). The
+// erased body cannot drop that field (E_GENERIC_RECEIVER_CLEANUP), so every
+// closed use needs its own concrete class. A field the body frees, moves out
+// or empties (take/replace) keeps the erased proof in codegen. Standard
+// library classes keep their audited erased bodies.
+fun genericReceiverCleanupNeedsConcreteImpl(classNode: ClassNode,
+    moduleName: String, parameters: Array<String>) r: Bool {
+    if not dropModeEnabled() or moduleName.startsWith("seen_std.") { return false }
+    var m = 0
+    while m < classNode.methods.length() {
+        if classNode.methods[m].name == "free" { return false }
+        m = m + 1
+    }
+    let openFields = Array<String>()
+    var f = 0
+    while f < classNode.fields.length() {
+        let reference = parseTypeRef(classNode.fields[f].paramType.typeName, 0, 0, "")
+        if reference.valid and reference.isOpen(parameters) {
+            openFields.push(classNode.fields[f].name)
+        }
+        f = f + 1
+    }
+    var needed = false
+    m = 0
+    while m < classNode.methods.length() and openFields.length() > 0 and not needed {
+        let method = classNode.methods[m]
+        if genericReceiverBlockFreesThisImpl(method.body, 0) {
+            let canonical = semanticCanonicalDeclaration(moduleName,
+                classNode.name + "." + method.name)
+            let word = conventionForReceiver(canonical, "")
+            if word == "own" or word == "move" {
+                f = 0
+                while f < openFields.length() and not needed {
+                    if not genericReceiverBlockNamesImpl(method.body, openFields[f], 0) {
+                        needed = true
+                    }
+                    f = f + 1
+                }
+            }
+        }
+        m = m + 1
+    }
+    openFields.free()
+    return needed
+}
+
+fun genericReceiverIsThisFreeImpl(expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "MethodCall" or expression.callee != "free" or
+        expression.arguments.length() != 0 { return false }
+    if expression.operands.length() == 0 { return expression.literalValue == "this" }
+    let receiver = expression.operands[0]
+    return (receiver.kind == "Variable" or receiver.kind == "VarExpr") and
+        receiver.variableName == "this"
+}
+
+fun genericReceiverBlockFreesThisImpl(block: BlockNode, depth: Int) r: Bool {
+    if depth > 128 { return false }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.kind == "Expression" and genericReceiverIsThisFreeImpl(statement.expression) {
+            return true
+        }
+        if genericReceiverBlockFreesThisImpl(statement.thenBranch, depth + 1) or
+            genericReceiverBlockFreesThisImpl(statement.elseBranch, depth + 1) or
+            genericReceiverBlockFreesThisImpl(statement.loopBody, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Any mention of `name` (this.name, a bare field read, a binding of that
+// name): conservative, so a mention keeps the erased codegen proof.
+fun genericReceiverExpressionNamesImpl(expression: ParserExpressionNode,
+    name: String, depth: Int) r: Bool {
+    if depth > 256 { return true }
+    if expression.variableName == name { return true }
+    if expression.kind == "MemberAccess" and expression.literalValue.contains(name) { return true }
+    var i = 0
+    while i < expression.operands.length() {
+        if genericReceiverExpressionNamesImpl(expression.operands[i], name, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if genericReceiverExpressionNamesImpl(expression.arguments[i], name, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun genericReceiverBlockNamesImpl(block: BlockNode, name: String, depth: Int) r: Bool {
+    if depth > 128 { return true }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if statement.variableName == name or
+            genericReceiverExpressionNamesImpl(statement.initializer, name, 0) or
+            genericReceiverExpressionNamesImpl(statement.expression, name, 0) or
+            genericReceiverExpressionNamesImpl(statement.returnValue, name, 0) or
+            genericReceiverExpressionNamesImpl(statement.condition, name, 0) or
+            genericReceiverExpressionNamesImpl(statement.loopCondition, name, 0) or
+            genericReceiverBlockNamesImpl(statement.thenBranch, name, depth + 1) or
+            genericReceiverBlockNamesImpl(statement.elseBranch, name, depth + 1) or
+            genericReceiverBlockNamesImpl(statement.loopBody, name, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
 }
 
 fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,

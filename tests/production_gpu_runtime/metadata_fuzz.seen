@@ -16,6 +16,10 @@ fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let total = 3 + names.length()
     var random = 1100 as UInt64; var cases = 0
     while cases < total {
+        // Measured once the previous case's locals left scope: a case's
+        // own bindings (the probed text, the parse result) are dropped at
+        // the end of its loop body, not before its last statement.
+        if seen_memory_used_bytes() != baseline { abort("GPU metadata fuzz leaked an owned result") }
         random = random ^ (random << 13); random = random ^ (random >> 7); random = random ^ (random << 17)
         let mode = cases; var length = ((random % (257 as UInt64)) as Int)
         let maximum = ((random >> 16) % (257 as UInt64)) as Int
@@ -47,8 +51,8 @@ fun main() r: Int { unsafe {
             parsed.releaseContainer()
         }
         cases = cases + 1
-        if seen_memory_used_bytes() != baseline { abort("GPU metadata fuzz leaked an owned result") }
     }
+    if seen_memory_used_bytes() != baseline { abort("GPU metadata fuzz leaked an owned result") }
     names.free(); backends.free(); storage.close(); storage.free()
     if seen_memory_used_bytes() != memory { abort("GPU metadata fuzz cleanup leaked") }
     println("PASS: GPU-006A metadata fuzz full-table seed=1100 preserves typed diagnostics bounds and ownership")

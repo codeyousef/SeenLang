@@ -67,3 +67,27 @@ else
         bash "$CAPPED_ENTRY" "$SCOPE-asan" --compiler "$COMPILER" -- \
         "${ASAN_COMMAND[@]}"
 fi
+
+# The release crash above was a key count keyAt handed out without a copy.
+KEY_COMPILE_LOG="$WORK_DIR/object-key-sanitizer.compile.log"
+if ! timeout --foreground --kill-after=10s 600s \
+    "${COMPILER_PREFIX[@]}" "$COMPILER" compile \
+    "$ROOT_DIR/seen_std/tests/json/object_key_copy_sanitizer.seen" \
+    "$WORK_DIR/object-key-sanitizer" --fast --sanitize=address \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork --target-cpu "$RELEASE_TARGET_CPU" \
+    >"$KEY_COMPILE_LOG" 2>&1; then
+
+    tail -c 32768 "$KEY_COMPILE_LOG" >&2
+    exit 1
+fi
+KEY_COMMAND=(bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+    --compile-log "$KEY_COMPILE_LOG" -- \
+    "$WORK_DIR/object-key-sanitizer")
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" = 1 ]; then
+    timeout --foreground --kill-after=5s 300s "${KEY_COMMAND[@]}" >"$WORK_DIR/object-key.log"
+else
+    timeout --foreground --kill-after=5s 300s \
+        bash "$CAPPED_ENTRY" "$SCOPE-asan" --compiler "$COMPILER" -- \
+        "${KEY_COMMAND[@]}" >"$WORK_DIR/object-key.log"
+fi
+grep -Fxq 'PASS: JSON object keys copied out of keyAt' "$WORK_DIR/object-key.log"

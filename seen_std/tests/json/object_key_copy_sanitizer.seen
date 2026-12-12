@@ -1,0 +1,30 @@
+// JsonValue.keyAt returns `String?` boxed from an element of the object's
+// key array. The box the caller drops needs its own count: keeping the
+// unwrapped key in another array, freeing that array and then destroying the
+// tree must release every key exactly once (the 248044-key release fixture
+// crashed on keys this copy had already released).
+import json.strict.{StrictJsonLimits, parseStrictJson}
+import json.parser.{destroyJsonParseResult}
+
+fun main() r: Int {
+    let parsed = parseStrictJson(
+        "{\"alpha_key_long_enough_for_the_heap\":1,\"beta_key_long_enough_for_the_heap\":2}",
+        StrictJsonLimits.manifests())
+    if not parsed.isOkay() { return 1 }
+    let root = parsed.unwrap().value.unwrap()
+    let tokens = Array<String>()
+    var index = 0
+    while index < root.length() {
+        tokens.push("")
+        let key = root.keyAt(index)
+        tokens[index] = key.unwrap()
+        let unused = root.keyAt(index)
+        if unused.isNone() { return 2 }
+        index = index + 1
+    }
+    if tokens[1] != "beta_key_long_enough_for_the_heap" { return 3 }
+    tokens.free()
+    destroyJsonParseResult(parsed.intoOk(), true)
+    println("PASS: JSON object keys copied out of keyAt")
+    return 0
+}
