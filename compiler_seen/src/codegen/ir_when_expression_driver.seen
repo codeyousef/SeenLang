@@ -1,6 +1,6 @@
 // ir_when_expression_driver.seen - recursive when-expression lowering.
 
-import parser.real_parser.{ParserExpressionNode}
+import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
@@ -16,6 +16,26 @@ import codegen.ir_when_pattern_gen.{emitWhenPatternBranchState}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_when_result_gen.{finalizeWhenResultImpl}
+
+// An assignment written as a `when` arm or as an if-expression side effect
+// (`2 -> x = 5`) is a statement: it is lowered as an expression statement,
+// with the old-value drop and move of every assignment. Lowering it as a
+// value produced nothing, so the store silently disappeared. The node is
+// moved into the statement while it is lowered and put back afterwards.
+fun isAssignmentArmExpressionImpl(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "Assignment" or expr.kind == "MemberAssignment" or
+        expr.kind == "IndexAssignment"
+}
+
+fun lowerAssignmentArmStatementState(ctx: CodegenLoweringContext,
+    items: Array<ParserExpressionNode>, index: Int) r: Void {
+
+    let statement = StatementNode.new()
+    statement.kind = "Expression"
+    statement.expression = replace(items[index], ParserExpressionNode.new())
+    lowerStatement(ctx, statement)
+    items[index] = replace(statement.expression, ParserExpressionNode.new())
+}
 
 fun emitWhenArmGuardState(ctx: CodegenLoweringContext,
     arm: ParserExpressionNode, armBodyLabel: String,
@@ -76,6 +96,10 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
         return ""
     }
     if not resultPlan.shouldGenerateValueExpression {
+        return ""
+    }
+    if isAssignmentArmExpressionImpl(armResult) {
+        lowerAssignmentArmStatementState(ctx, arm.operands, 1)
         return ""
     }
     var armResultReg: String = ""

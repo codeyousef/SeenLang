@@ -48,6 +48,7 @@ PROGRAMS=(
     tests/codegen/test_explicit_nullable_type_argument.seen
     tests/codegen/test_reexported_class_import.seen
     tests/codegen/test_unsafe_expression.seen
+    tests/codegen/test_when_assignment_arms.seen
     tests/codegen/test_nullable_data_narrowing.seen
     tests/codegen/test_map_extension_receiver.seen
     tests/codegen/test_extension_unused_receiver.seen
@@ -120,6 +121,18 @@ fi
 grep -Fq "probe" "$TMP_DIR/cfg-quiet.log" && ! grep -Fq "optimizer rejected" "$TMP_DIR/cfg-quiet.log" || {
     echo "FAIL: calling a @cfg-excluded function must be a diagnostic, not invalid IR" >&2
     tail -c 4096 "$TMP_DIR/cfg-quiet.log" >&2
+    exit 1
+}
+# Assignment arms of `when` and if-expression side effects store exactly once.
+WHEN_ARMS="$TMP_DIR/tests_codegen_test_when_assignment_arms"
+"$WHEN_ARMS" >"$TMP_DIR/when-arms.out" 2>&1
+printf '%s\n' 'pickInt(2) = 5' 'pickInt(3) = 11' 'pickInt(9) = 0' \
+    'pickLabel(Light) = light-2' 'pickLabel(Dark) = dark-7' 'fields = 101 72' \
+    'sideEffect(true) = 71' 'sideEffect(false) = 92' 'PASS: when assignment arms' \
+    >"$TMP_DIR/when-arms.expected"
+cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
+    echo "FAIL: when assignment arm output differs" >&2
+    diff "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" >&2 || true
     exit 1
 }
 echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection and @cfg features"
