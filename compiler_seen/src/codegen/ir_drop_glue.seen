@@ -460,6 +460,15 @@ fun dropFunctionValueType(typeName: String) r: Bool {
     return reference.valid and reference.kind == "function" and not reference.nullable
 }
 
+// A `dyn Trait` value is a {data, vtable} box that owns its object. Every
+// trait shares one glue: the vtable's first slot is the object's drop.
+fun dropDynBoxIdentity() r: String { return "__seen_dyn_box" }
+
+fun dropDynTraitType(typeName: String) r: Bool {
+    if typeName == dropDynBoxIdentity() { return true }
+    return typeName.startsWith("dyn ") and not typeName.endsWith("?")
+}
+
 // Raw nullable identity stays distinct from the declared Source Option class.
 fun dropCanonicalType(typeName: String) r: String {
     let trimmed = dropTrim(typeName)
@@ -467,6 +476,7 @@ fun dropCanonicalType(typeName: String) r: String {
     if aliased != "" and aliased != trimmed { return dropCanonicalType(aliased) }
     if dropRawNullableLinkType(trimmed) { return trimmed }
     if dropFunctionValueType(trimmed) { return dropFunctionValueIdentity() }
+    if dropDynTraitType(trimmed) { return dropDynBoxIdentity() }
     if trimmed.endsWith("?") {
         let reference = parseTypeRef(trimmed, 0, 0, "")
         defer { reference.free() }
@@ -926,6 +936,8 @@ fun dropTypeKind(typeName: String) r: Int {
     if dropRawNullableLinkType(typeName) { return 0 }
     // A function value owns the environment of an escaping closure.
     if dropFunctionValueType(dropTrim(typeName)) { return 12 }
+    // A trait object owns its box and, through the vtable, its object.
+    if dropDynTraitType(dropTrim(typeName)) { return 13 }
     if dropNativeStringBuilderType(typeName) { return 11 }
     if semanticFuturePayload(dropCanonicalType(typeName)) != "" { return 10 }
     // Public spelling is intrinsic only after nominal resolution: a user
@@ -1794,7 +1806,7 @@ fun dropAppendFieldDrop(output: StringBuilder, fieldType: String,
 fun dropFieldLayoutFits(kind: Int, layoutType: String) r: Bool {
     if kind == 0 { return false }
     if kind == 9 { return layoutType.startsWith("%") }
-    if kind == 2 or kind == 10 or kind == 11 or kind == 12 { return layoutType == "ptr" or layoutType == "i64" }
+    if kind == 2 or kind == 10 or kind == 11 or kind == 12 or kind == 13 { return layoutType == "ptr" or layoutType == "i64" }
     return layoutType == "i64"
 }
 
@@ -3444,6 +3456,24 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
                 output.append("  %owned = icmp ne ptr %dropfn, null\n")
                 output.append("  br i1 %owned, label %release, label %done\nrelease:\n")
                 output.append("  call void %dropfn(ptr %env)\n")
+                output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+            }
+            if kind == 13 {
+                // A `dyn Trait` box {data, vtable}: the vtable's first slot
+                // drops the object (ir_module_emit), then the box is freed.
+                dropGlueMarkEmitted(current)
+                output.append("define linkonce_odr " + dropGlueDefinitionMarker(current) +
+                    " nounwind {\nentry:\n")
+                output.append("  %empty = icmp eq i64 %h, 0\n")
+                output.append("  br i1 %empty, label %done, label %live\nlive:\n")
+                output.append("  %box = inttoptr i64 %h to ptr\n")
+                output.append("  %data = load ptr, ptr %box\n")
+                output.append("  %vtslot = getelementptr inbounds ptr, ptr %box, i64 1\n")
+                output.append("  %vtable = load ptr, ptr %vtslot\n")
+                output.append("  %dropfn = load ptr, ptr %vtable\n")
+                output.append("  %object = ptrtoint ptr %data to i64\n")
+                output.append("  call void %dropfn(i64 %object)\n")
+                output.append("  call void @seen_pool_free(ptr %box, i64 16)\n")
                 output.append("  br label %done\ndone:\n  ret void\n}\n\n")
             }
             if kind == 10 {

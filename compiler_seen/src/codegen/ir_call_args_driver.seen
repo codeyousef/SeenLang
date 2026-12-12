@@ -15,17 +15,17 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropFunctionValueTypeState, dropScalarWrapperResultState, dropEnsureDynBoxReleaseState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
-import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
@@ -290,8 +290,6 @@ fun callDeclaredResultSpellingState(funcName: String) r: String {
     return moduleFunctionBindingRegistryImpl().callableReturnTypeName(index)
 }
 
-fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
-
 // A scalar (or scalar-only wrapper) result holds no reference, and a String
 // result holds only text: neither can keep a borrowed argument's {data,
 // vtable} box alive, so the box is the call statement's temporary.
@@ -300,20 +298,7 @@ fun dynBoxCannotOutliveResultState(resultType: String) r: Bool {
 }
 
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
-    dropBindCurrentModuleState()
-    let name = dynArgumentBoxReleaseName()
-    if not dropGlueWasEmitted(name) {
-        let definition = StringBuilder.new()
-        definition.append("define linkonce_odr void @\"" + name + "\"(i64 %h) nounwind {\nentry:\n")
-        definition.append("  %null = icmp eq i64 %h, 0\n")
-        definition.append("  br i1 %null, label %done, label %live\nlive:\n")
-        definition.append("  %p = inttoptr i64 %h to ptr\n")
-        definition.append("  call void @seen_pool_free(ptr %p, i64 16)\n")
-        definition.append("  br label %done\ndone:\n  ret void\n}\n\n")
-        appendFeatureGeneratedDefinitionImpl(definition.toString())
-        dropGlueMarkEmitted(name)
-        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
-    }
+    let name = dropEnsureDynBoxReleaseState()
     // Without a statement temporary ledger (a global initializer) the box
     // keeps its previous lifetime.
     let parked = dropRegisterCleanupTemp(output, boxedReg, name)

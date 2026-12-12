@@ -4,10 +4,23 @@ import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{FunctionLoweringOptions}
 import codegen.ir_codegen_feature_state.{emitTraitVtableConstantsWithFeatureStateImpl, emitGeneratedClosuresWithFeatureStateImpl, emitGlobalConstructorsWithFeatureStateImpl, emitTBAAMetadataWithFeatureStateImpl}
 import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl}
+import codegen.ir_codegen_feature_state.{getTraitImplRegistryStateImpl, getTraitImplCountStateImpl, getDynTraitNamesStateImpl, setDynVtableDropSymbolsImpl}
+import codegen.ir_autofree_state.{dropDynVtableDropSymbolsState}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_deadStatementsEliminated, g_constantsFolded, g_cseHits, g_loopsOptimized, g_deadStoresEliminated, g_reductionChainsDetected, cseClear, emitLoopMetadataWithMetricsStateImpl}
 import codegen.ir_ml_logging.{writeMLDecisionLog}
 import codegen.ir_module_emit.{emitOptimizationStatisticsSummaryImpl}
 import codegen.ir_string_emit.{emitAdditionalGeneratedStringConstantsImpl}
+
+// Slot 0 of each vtable drops the boxed object: its glue is defined with the
+// generated definitions. Run after the module's functions are lowered and
+// before its late declarations are emitted (the glue may call a destructor
+// declared in another module).
+fun prepareDynVtableDropGlueState() r: Void {
+    if getTraitImplCountStateImpl() > 0 and getDynTraitNamesStateImpl() != "" {
+        setDynVtableDropSymbolsImpl(
+            dropDynVtableDropSymbolsState(getTraitImplRegistryStateImpl()))
+    }
+}
 
 fun emitSharedModuleTailState(output: StringBuilder,
     stringConstants: Array<String>, stringConstCountBeforeGen: Int,

@@ -12,10 +12,9 @@ import codegen.ir_drop_glue.{emitDropHandle}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
-import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
-import codegen.ir_module_function_identity.{modulePhysicalClassNameForIdentityImpl, moduleReceiverMethodIdentityImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, registerBoxedTraitImplWithGlobalStateImpl}
-import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isInlineDataStructState, getDataTypeSizeState}
+import codegen.ir_module_function_identity.{moduleReceiverMethodIdentityImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
+import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
 import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
 import codegen.ir_optimization.{getNextRegFn, narrowIsNullLiteralImpl}
@@ -292,25 +291,20 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         valueExpr.kind == "StructLiteral")
     let llvmType = mapTypeState(varType)
     var valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
+    // A concrete class assigned to a `dyn Trait` (or `dyn Trait?`) local
+    // moves into a {data, vtable} box, as at a let.
+    var assignedReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+        varType, valueSeenType, valueReg)
+    if assignedReg != valueReg { valueSeenType = dynBoxTargetTypeImpl(varType) }
+    let unboxedReg = assignedReg
     // FEL-3121: assigning a T (or null) to a `T?` local stores an Option box.
-    var assignedReg = valueReg
     if narrowPayloadTypeImpl(varType) != "" and
         (narrowPayloadTypeImpl(valueSeenType) == "" or valueReg == "0" or
             valueReg == "null") {
         assignedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
-            varType, valueSeenType, valueReg,
+            varType, valueSeenType, unboxedReg,
             valueExpr.kind)
-        if assignedReg != valueReg { valueSeenType = varType }
-    }
-    if varType.startsWith("dyn ") and not valueSeenType.startsWith("dyn ") and
-        isClassTypeState(trimGenericTypeNameImpl(valueSeenType)) {
-        let traitName = varType.substring(4, varType.length()).trim()
-        let concreteName = modulePhysicalClassNameForIdentityImpl(
-            trimGenericTypeNameImpl(valueSeenType), getGlobalStructNamesImpl())
-        registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        assignedReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
-            assignedReg, concreteName, traitName)
-        valueSeenType = varType
+        if assignedReg != unboxedReg { valueSeenType = varType }
     }
     let storedValueReg = coerceAssignmentValueForLlvmTargetState(getSharedCodegenState().output,
         llvmType, valueSeenType, assignedReg)
