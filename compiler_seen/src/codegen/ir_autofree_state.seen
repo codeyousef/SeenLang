@@ -4586,17 +4586,16 @@ fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
     dropBeginStringFunctionSlots()
 }
 
-// entryOutput is the buffer the shared state's output was when the body
-// began; it is the state's output again afterwards.
-fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
-    entryOutput: StringBuilder) r: Void {
-    emitDropStringFunctionSlots(entryOutput)
+// The entry buffer saved when the body began becomes the shared state's
+// output again; the spills, then the body, are appended to it there.
+fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
     let finished = Array<StringBuilder>()
     dropRestoreEntryOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
         finished)
+    emitDropStringFunctionSlots(getSharedCodegenState().output)
     let body = finished.pop()
     let contents = body.toString()
-    entryOutput.append(contents)
+    getSharedCodegenState().output.append(contents)
     // append copies the bytes; flatten owns an independent buffer even when
     // this compiler module has automatic cleanup disabled during migration.
     unsafe { seen_string_release_owned(contents) }
