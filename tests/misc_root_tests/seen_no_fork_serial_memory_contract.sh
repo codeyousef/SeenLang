@@ -290,4 +290,80 @@ limit=$((64 * 1024 * 1024))
 [ "$growth" -le "$limit" ] ||
     fail "parent grew $growth bytes across IR generation (limit $limit)"
 
-echo "PASS: FEL-3110/FEL-3112 no-fork serial build keeps parent memory flat (generic $generic_growth, IR $growth bytes over $MODULES modules)"
+# FEL-3112: every phase that materialized a closed generic function demand
+# reparsed the whole defining module, once per demand, and a parsed module is
+# never freed. Function templates are copied like class templates now, so the
+# parses before IR generation must not grow with the number of demands. Each
+# Demand class is an owned, ABI-sensitive argument, so every call is its own
+# demand; the bulky defining module makes a retained reparse costly.
+demand_parses() {
+    local count=$1
+    local dir="$WORK_DIR/demands-$count"
+    mkdir -p "$dir/src" "$dir/tests"
+    {
+        echo 'manifest-version = 1'
+        echo
+        echo '[project]'
+        echo 'name = "demand_fixture"'
+        echo 'version = "0.1.0"'
+        echo 'language = "en"'
+        echo 'modules = ['
+        echo '    "src/generic_fns.seen",'
+        echo ']'
+        echo
+        echo '[build]'
+        echo 'targets = ["native"]'
+        echo
+        echo '[dependencies]'
+    } >"$dir/Seen.toml"
+    {
+        echo 'pub fun pickFirst<T>(first: T, second: T) r: T { return first }'
+        for fn in $(seq 0 31); do
+            printf 'pub fun filler%02d(value: Int) r: Int {\n' "$fn"
+            echo '    var total = value'
+            echo '    var step = 0'
+            echo '    while step < 8 {'
+            echo '        if total % 3 == 0 { total = total + step * 2 }'
+            echo '        else { total = total + 1 }'
+            echo '        step = step + 1'
+            echo '    }'
+            echo '    return total'
+            echo '}'
+        done
+    } >"$dir/src/generic_fns.seen"
+    {
+        echo 'import demand_fixture.generic_fns.{pickFirst}'
+        for index in $(seq 0 $((count - 1))); do
+            printf 'class Demand%02d { var value: Int }\n' "$index"
+        done
+        echo 'fun main() r: Int {'
+        echo '    var total = 0'
+        for index in $(seq 0 $((count - 1))); do
+            printf '    total = total + pickFirst<Demand%02d>(Demand%02d{value: %d}, Demand%02d{value: 0}).value\n' \
+                "$index" "$index" "$((index + 1))" "$index"
+        done
+        printf '    if total != %d { return 1 }\n' "$((count * (count + 1) / 2))"
+        echo '    return 0'
+        echo '}'
+    } >"$dir/tests/main.seen"
+    "$COMPILER" pkg fetch "$dir" >/dev/null || fail "demand fixture lock generation failed"
+    (
+        cd "$dir"
+        SEEN_TRACE_BUILD="$dir/trace.jsonl" bash "$ATTESTED_SEEN" "$COMPILER" compile \
+            tests/main.seen "$dir/program" --fast --no-cache --frozen \
+            >"$dir/compile.log" 2>&1
+    ) || { tail -n 40 "$dir/compile.log" >&2; fail "demand fixture ($count) compile failed"; }
+    "$dir/program" || fail "demand fixture ($count) lowered pickFirst wrongly"
+    sed -n 's/.*"phase":"generic aggregate preparation".*parses=\([0-9][0-9]*\).*/\1/p' \
+        "$dir/trace.jsonl" | tail -n 1
+}
+few_parses=$(demand_parses 2)
+many_parses=$(demand_parses 18)
+[ -n "$few_parses" ] && [ -n "$many_parses" ] ||
+    fail "build trace lacks the generic preparation parse count"
+# Before templates, each extra demand cost about four whole-module parses
+# (64 here); now 16 extra demands must cost fewer than one parse each.
+[ $((many_parses - few_parses)) -lt 16 ] ||
+    fail "16 more generic function demands cost $((many_parses - few_parses)) more module parses ($few_parses -> $many_parses)"
+
+echo "PASS: FEL-3110/FEL-3112 no-fork serial build keeps parent memory flat (generic $generic_growth, IR $growth bytes over $MODULES modules; demand parses $few_parses -> $many_parses)"
