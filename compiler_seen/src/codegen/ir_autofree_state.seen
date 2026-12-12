@@ -3881,6 +3881,10 @@ fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
     resultType: String) r: Bool {
     if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
     if receiverType.startsWith("dyn ") { return false }
+    // A fresh Value result is already parked in the Value ledger by its
+    // producer (dropValueNoteProducedState); parking it again released
+    // `previous().getLine()`'s token twice.
+    if dropUsesMemberwiseCopyState(receiverType) { return false }
     let kind = dropKindOfTypeState(receiverType)
     if kind != 1 and kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
     if dropMethodMayConsumeReceiverState(receiverType, methodName) { return false }
@@ -4060,6 +4064,32 @@ fun dropFlushCallTempsState(output: StringBuilder, tempMark: Int,
 
 // A method call returned. Built-in container methods that store their
 // argument take it by move; Seen methods follow their declared conventions.
+// A bare `method()` in a class body runs on the implicit receiver. When that
+// method consumes its receiver the caller gives `this` up, exactly as for
+// the explicit `this.method()` (dropAfterMethodCallOnState); otherwise the
+// caller still dropped `this` at its exits after the callee had dropped it.
+// Value receivers are excluded: their consuming calls take a separate count
+// on the explicit path, which bare calls do not lower.
+fun dropAfterImplicitThisCallState(ctx: CodegenLoweringContext,
+    thisType: String, methodName: String) r: Void {
+
+    if not dropGlueActive() or thisType == "" or methodName == "" { return }
+    if dropUsesMemberwiseCopyState(thisType) { return }
+    var owner = thisType
+    if owner.contains("::") and not owner.contains("<") {
+        owner = dropPhysicalType(owner)
+    }
+    let genericStart = owner.indexOf("<")
+    if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    let implMethodSymbol = implMethodSymbolBoundImpl(owner, methodName)
+    if not hasConventionMarkImpl("ownrecv!" + owner + "_" + methodName) and
+        not (implMethodSymbol != "" and
+            hasConventionMarkImpl("ownrecv!" + implMethodSymbol)) {
+        return
+    }
+    dropMoveOutOfExprCtxState(ctx, dropVariableExprNamed("this"))
+}
+
 fun dropAfterMethodCallState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     tempMark: Int,
@@ -4383,6 +4413,9 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
     }
     if receiverExpr.kind == "MemberAccess" and
         dropExprIsOwnerFieldPathState(receiverExpr, getSharedCodegenState().varNames) {
+        // A field whose class declares free() calls that method, as a named
+        // owner does above; dropAfterUserFreeState then empties the field.
+        if not canonicalDrop and dropTypeHasUserFree(receiverType) { return 2 }
         // `owner.field.free()` on a field of an owner (or of the value a
         // destructor or consuming method destroys): drop the field now and
         // empty its slot, so the owner's glue skips it (partial move).
@@ -4437,18 +4470,21 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
 }
 
 // The class's own free() consumed the binding.
-fun dropAfterUserFreeState(output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>) r: Void {
+// After a user-written free(): the owner local gives the value up, and an
+// owner's field (`holder.entry.free()`) is emptied so the owner's drop does
+// not release it a second time.
+fun dropAfterUserFreeState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Void {
 
     if not dropGlueActive() { return }
     if expr.operands.length() > 0 {
         if expr.operands[0].kind == "None" { return }
-        dropMoveOutOfExprState(output, expr.operands[0], varNames)
+        dropMoveOutOfExprCtxState(ctx, expr.operands[0])
         return
     }
     let receiverExpr = dropMethodNamedReceiverExpr(expr)
     if receiverExpr.kind == "None" { return }
-    dropMoveOutOfExprState(output, receiverExpr, varNames)
+    dropMoveOutOfExprCtxState(ctx, receiverExpr)
 }
 
 // A statement used a fresh owned value only for its side effects: drop it
@@ -4485,6 +4521,14 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
         return
     }
     dropEnsureGlueState(valueType)
+    // A fresh Value result is already parked in the statement's temporary
+    // ledger (dropValueNoteProducedState), which releases it when the
+    // statement ends. Take it out of the ledger so this drop is its only
+    // release: dropping both released a discarded `advance()` token twice.
+    if dropUsesMemberwiseCopyState(valueType) {
+        dropValueClaimHandleTemp(getSharedCodegenState().output, valueReg,
+            valueType)
+    }
     emitDropValue(getSharedCodegenState().output, valueType, valueReg)
 }
 

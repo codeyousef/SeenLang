@@ -69,6 +69,36 @@ fun valueNumber(expected: Float) r: Void { unsafe {
         "numeric JsonValue owner did not release exactly once")
 } }
 
+// Parsing borrows the serialized text; keeping that borrow in its own frame
+// lets the caller's releaseJsonText take the text's own count.
+fun nestedParsedNumber(text: String, expected: Float) r: Void {
+    let parsed = parseJsonWithStrictLimits(text, 8192, 16, 128, 4096)
+    floatRequire(parsed.success == 1, "nested Float is not strict JSON")
+    let parsedRoot = parsed.value.unwrap()
+    floatRequire(parsedRoot.isObject() and parsedRoot.length() == 1,
+        "nested Float object changed")
+    let arrayOption = parsedRoot.get("numbers")
+    floatRequire(arrayOption != null, "nested Float array missing")
+    let parsedArray = arrayOption.unwrap()
+    floatRequire(parsedArray.isArray() and parsedArray.length() == 1,
+        "nested Float array changed")
+    let parsedNumber = parsedArray.getArray()[0]
+    floatRequire(parsedNumber.isNumber() and
+        sameFloat(parsedNumber.getNumber(), expected),
+        "nested Float did not roundtrip exactly")
+    arrayOption.free()
+    destroyJsonParseResult(parsed, true)
+}
+
+// The second pass serializes compactly, releases that text, then
+// serializes pretty, as the iteration-one branch always did.
+fun nestedText(root: JsonValue, iteration: Int) r: String {
+    let compact = jsonToString(root)
+    if iteration == 0 { return compact }
+    releaseJsonText(compact)
+    return toJsonPretty(root, 2)
+}
+
 fun nestedNumber(expected: Float) r: Void { unsafe {
     let baseline = seen_memory_used_bytes()
     let root = JsonValue_emptyObject()
@@ -79,24 +109,8 @@ fun nestedNumber(expected: Float) r: Void { unsafe {
     let ownerBaseline = seen_memory_used_bytes()
     var iteration = 0
     while iteration < 2 {
-        var text = jsonToString(root)
-        if iteration == 1 { releaseJsonText(text); text = toJsonPretty(root, 2) }
-        let parsed = parseJsonWithStrictLimits(text, 8192, 16, 128, 4096)
-        floatRequire(parsed.success == 1, "nested Float is not strict JSON")
-        let parsedRoot = parsed.value.unwrap()
-        floatRequire(parsedRoot.isObject() and parsedRoot.length() == 1,
-            "nested Float object changed")
-        let arrayOption = parsedRoot.get("numbers")
-        floatRequire(arrayOption != null, "nested Float array missing")
-        let parsedArray = arrayOption.unwrap()
-        floatRequire(parsedArray.isArray() and parsedArray.length() == 1,
-            "nested Float array changed")
-        let parsedNumber = parsedArray.getArray()[0]
-        floatRequire(parsedNumber.isNumber() and
-            sameFloat(parsedNumber.getNumber(), expected),
-            "nested Float did not roundtrip exactly")
-        arrayOption.free()
-        destroyJsonParseResult(parsed, true)
+        let text = nestedText(root, iteration)
+        nestedParsedNumber(text, expected)
         releaseJsonText(text)
         // values and number moved into root; read them back through it.
         var liveNumber = false
@@ -158,18 +172,30 @@ fun rejectNonfinite(mode: String, kind: String) r: Bool {
     return true
 }
 
+fun rejectMode(mode: String) r: Bool {
+    return mode == "reject-builder" or mode == "reject-value" or
+        mode == "reject-pretty"
+}
+
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes()
     let arguments = args()
-    var mode = "all"
-    if arguments.length() > 1 { mode = arguments[1] }
-    if mode == "reject-builder" or mode == "reject-value" or
-        mode == "reject-pretty" {
+    if arguments.length() > 1 and rejectMode(arguments[1]) {
         floatRequire(arguments.length() == 3, "missing nonfinite Float kind")
-        let accepted = rejectNonfinite(mode, arguments[2])
+        let accepted = rejectNonfinite(arguments[1], arguments[2])
         releaseArgs(arguments)
         if accepted { return 73 }; return 72
     }
+    // The selected mode is a String owner of its own; it ends with
+    // floatCases, before the whole-fixture baseline is compared.
+    if arguments.length() > 1 { floatCases(arguments[1]) } else { floatCases("all") }
+    releaseArgs(arguments)
+    floatRequire(seen_memory_used_bytes() == initial,
+        "Float serialization fixture retained owners")
+    return 0
+} }
+
+fun floatCases(mode: String) r: Void { unsafe {
     floatRequire(mode == "all" or mode == "builder" or mode == "value" or
         mode == "nested" or mode == "integer" or mode == "references",
         "unknown Float fixture mode")
@@ -199,10 +225,6 @@ fun main() r: Int { unsafe {
     }
     if mode == "all" or mode == "integer" { integerContract() }
     destroyJsonParseResult(cases, true)
-    releaseArgs(arguments)
-    floatRequire(seen_memory_used_bytes() == initial,
-        "Float serialization fixture retained owners")
-    return 0
 } }
 
 main()
