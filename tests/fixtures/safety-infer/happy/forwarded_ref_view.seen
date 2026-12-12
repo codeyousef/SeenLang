@@ -1,15 +1,47 @@
-// EXPECT-OUTPUT: views: OK
-// RUN-SKIP: the foreign view needs a live executor registration
+// EXPECT-OUTPUT: views: 2
 // A method that hands `this` to a foreign view returning `ref` and returns
 // that view lends its receiver exclusively, so the receiver is inferred
 // `ref`; a caller that writes through the view is accepted.
-class State { var count: Int }
+// The view is a real executor registration (the protocol SharedAtomicInt
+// uses): the runtime checks the token, wrapper and payload on every view,
+// so the writes below go through the registered state, and the last
+// release hands the state back to disposeState exactly once.
+// EXPLAIN: receiver ref    (returns the `ref` result of seen_executor_sync_atomic_view
+// EXPLAIN: receiver ref    (this.state(), line
+class State {
+    var count: Int
+    var address: Int
+}
 extern "C" fun seen_executor_sync_atomic_view(token: UInt64, root: Holder,
     address: Int) r: ref State
+extern "C" fun seen_executor_sync_adopt(payload: Int, cleanup: Int,
+    kind: Int32, coreToken: UInt64, coreWrapper: Int, coreAddress: Int,
+    wrapper: Int, token: *UInt64) r: Int32
+extern "C" fun seen_executor_sync_release(wrapper: Int, kind: Int32) r: Int32
+extern "C" fun seen_executor_sync_finish_cleanup(payload: Int) r: Int32
+extern "C" fun seen_region_route_target() r: Int64
+extern "C" fun seen_region_outside_end(token: Int64) r: Void
+
 @move
 class Holder {
     var token: UInt64
     var payloadAddress: Int
+
+    static fun adopt() r: Holder { unsafe {
+        let route = seen_region_route_target(); seen_region_outside_end(0 as Int64)
+        // The cast hands the state to the registry and disposeState.
+        let payload = State{count: 0, address: 0} as Int
+        let adopted = payload as State
+        adopted.address = payload
+        let holder = Holder{token: 0 as UInt64, payloadAddress: payload}
+        let cleanup: (own State) -> Void = disposeState
+        let status = seen_executor_sync_adopt(payload, cleanup as Int,
+            5 as Int32, 0 as UInt64, 0, 0, holder as Int, &holder.token)
+        seen_region_outside_end(route)
+        if status != (0 as Int32) { abort("executor registration refused") }
+        return holder
+    } }
+
     fun state() r: State { unsafe {
         return seen_executor_sync_atomic_view(this.token, this, this.payloadAddress)
     } }
@@ -17,8 +49,27 @@ class Holder {
         let s = this.state()
         s.count = s.count + 1
     }
+    fun drop() r: Void { unsafe {
+        if seen_executor_sync_release(this as Int, 5 as Int32) != (0 as Int32) {
+            abort("executor registration was violated")
+        }
+    } }
 }
+
+// The registry calls this once, with the state, when the last binding is
+// released; ownership of the state comes back here.
+@unsafe
+fun disposeState(state: State) r: Void {
+    if seen_executor_sync_finish_cleanup(state.address) != (0 as Int32) {
+        abort("view state lost its registry authority")
+    }
+    state.free()
+}
+
 fun main() r: Int {
-    println("views: OK")
+    let holder = Holder.adopt()
+    holder.bump()
+    holder.bump()
+    println("views: " + holder.state().count.toString())
     return 0
 }
