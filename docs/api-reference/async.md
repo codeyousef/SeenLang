@@ -59,21 +59,21 @@ function-pointer submission API or erased user result.
 helping depth (1–64), and each worker's stack (at most 8 MiB). Stack size
 must provide at least 64 KiB plus 16 KiB per configured helping level.
 
-Before submission, bind the concrete job and its trait view with
-`ExecutorOwnedJob<Job>.bind(job, job)`. The second argument captures dispatch
-while the concrete type is available; the factory rejects views of different
-objects with `async.invalid` and releases only that trait box. On success the
-returned owner exclusively owns the job and box. Pass this owner to `spawnOwned`
-or `spawnExecutorTask`. Alternatively, `spawn(job, context)` takes ownership of
-the concrete job, dispatches through its own `ExecutorJob` methods, and returns
-the job if admission fails. Failed admission retains the owner for retry or
-`release()`. Successful join returns the concrete job and consumes its wrapper
-and dispatch box; failed/cancelled/unjoined work releases them through the same
+Before submission, wrap the concrete job in an owner with
+`ExecutorOwnedJob<Job>.own(job)`. `Job` is closed, so `run` and `release`
+dispatch through its own `ExecutorJob` methods and no trait witness is needed;
+the owner exclusively owns the job. Pass this owner to `spawnOwned` or
+`spawnExecutorTask`. Alternatively, `spawn(job, context)` and
+`pool.submit(job, context)` take ownership of the concrete job directly and
+return it if admission fails. Failed admission retains the owner for retry or
+`release()`. Successful join returns the concrete job and consumes its
+wrapper; failed/cancelled/unjoined work releases the job through the same
 owner. Generic scheduling code never calls unresolved methods on `T`.
-A move-only concrete job is owned with `ExecutorOwnedJob<Job>.own(job)`, which
-needs no witness: `Job` is closed, so `run` and `release` dispatch through its
-own methods. `pool.submit(job, context)` takes ownership of the job like
-`spawn` and needs no witness either.
+Do not write `ExecutorOwnedJob<Job>.bind(job, job)`: passing one owner as both
+the consumed job and its borrowed trait view aliases it, which the 0.23
+ownership rules reject (`E_OWNERSHIP_USE_AFTER_MOVE`,
+`E_BORROW_EXCLUSIVE_OVERLAP`). Use `own(job)`; `bind` only borrows its view
+argument for the duration of the call and keeps nothing from it.
 `executorCaptureWitness(job)` returns an `ExecutorJobWitness`, the address of
 the job it was captured from. Capture only borrows the job for the call: the
 job is neither moved nor dropped, and no trait box is built. The witness owns
@@ -557,15 +557,14 @@ TSan and production certification false.
 See [the soak workflow](../testing.md#persistent-async-mixed-workload-soak)
 for scope budgets, retained evidence and exact completion boundaries.
 
-The repeated concrete argument at witness boundaries must refer to the same
-object. Validation compares the trait-box payload address with the typed job;
-a mismatch returns `async.invalid` without consuming either concrete object.
-The box is immutable metadata for that already-proved `T: Send` value. Its
-opaque address is stored inside the owner, restored only for virtual calls,
-and freed exactly once on take or release. It does not make an arbitrary
-callback Send. Users must create owners through `bind` and must not construct
-or alter their internal address fields. A rejected bind consumes its trait
-box; rejected admission retains the typed job (or the explicit owner for
+Owners built with `own()` need no witness. When `bind(job, view)` is used, the
+view must refer to the same object as the job: validation compares the view's
+payload address with the typed job, and a mismatch returns `async.invalid`
+without consuming either concrete object. The view is only borrowed for the
+call; the owner stores no trait box and dispatches through `T`'s own methods.
+Binding does not make an arbitrary callback Send. Users must create owners
+through `own` or `bind` and must not construct or alter their internal fields.
+Rejected admission retains the typed job (or the explicit owner for
 `spawnOwned`). Pools, task groups, and readiness registrations use the same
 ownership rule. Worker completion submission consumes an explicit owner on
 both success and rejection, as documented by that queue.

@@ -15,18 +15,19 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 // ir_call_args_driver.seen - recursive call argument preparation.
 
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
-import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropRegisterCleanupTemp}
+import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropRegisterCleanupTemp, dropStringSlotsReady, dropNoteDynViewFrame}
+import codegen.ir_dyn_parameter_metadata.{lookupDynParameterResultImpl, dynViewsPossibleImpl}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropFunctionValueTypeState, dropScalarWrapperResultState, dropEnsureDynBoxReleaseState}
-import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropFunctionValueTypeState, dropEnsureDynBoxReleaseState, dropCalleeReturnsBorrowState, dropDynViewTypeMayHoldState, dropEnsureDynViewHelpersState, emitDynViewBoxState}
+import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl, emitDynTraitBoxImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, emitLinkCheckedAccess}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, functionReturnTypeRecordedWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, dynTraitPhysicalNameImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMovedVariableImpl}
@@ -282,73 +283,28 @@ fun callArgumentIsFunctionItemState(argExpr: ParserExpressionNode,
         resolveModuleFreeFunctionSymbolImpl(argExpr.variableName)) != ""
 }
 
-// Registry row of the callee, or -1. Method and static calls reach codegen as
-// the lowered symbol `Owner_method` (generic owners by their base name); the
-// registry knows them as `Owner.method`, so each `_` is tried as the
-// separator, leftmost first.
-fun callDeclaredResultIndexState(funcName: String) r: Int {
-    if g_moduleFunctionBindingsActive == 0 or funcName == "" { return -1 }
-    let direct = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, funcName)
-    if direct >= 0 { return direct }
-    var cut = funcName.indexOf("_", 1)
-    while cut > 0 and cut + 1 < funcName.length() {
-        let dotted = funcName.substring(0, cut) + "." +
-            funcName.substring(cut + 1, funcName.length())
-        let index = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, dotted)
-        if index >= 0 { return index }
-        cut = funcName.indexOf("_", cut + 1)
-    }
-    return -1
+// Whether the result of a call to funcName may hold a `dyn` box built for a
+// borrowed argument. The borrow checker keeps a borrow out of every field,
+// element, closure and owned result (E_BORROW_ESCAPES), so only a result
+// whose type can be a `dyn` value (a `borrow dyn T` handing the argument
+// back) may hold it. The callee's written result is recorded next to its
+// `dyn` parameter rows under the same name, so a call that boxes an argument
+// always finds it; a missing row counts as "may hold".
+fun dynArgumentBoxMayOutliveCallState(funcName: String) r: Bool {
+    let written = lookupDynParameterResultImpl(funcName, getFeatureDynParamFuncsImpl())
+    if written == "#unknown" { return true }
+    return dropDynViewTypeMayHoldState(written, false,
+        dropCalleeReturnsBorrowState(funcName))
 }
 
-// A scalar (or scalar-only wrapper) result holds no reference, and a String
-// result holds only text: neither can keep a borrowed argument's {data,
-// vtable} box alive, so the box is the call statement's temporary.
-fun dynBoxCannotOutliveResultState(resultType: String) r: Bool {
-    return resultType == "String" or dropScalarWrapperResultState(resultType)
-}
-
-// 1 when this result spelling cannot hold the box, 0 when it may, -1 when it
-// says nothing. Registry spellings keep their convention prefix
-// (`borrow:dyn T`); an empty or Unknown spelling is not a Void result there.
-fun dynBoxDeclaredResultVerdictState(spelling: String) r: Int {
-    var resultType = spelling
-    let colon = resultType.indexOf(":", 0)
-    if colon > 0 and resultType.indexOf("::", 0) != colon {
-        let convention = resultType.substring(0, colon)
-        if convention == "borrow" or convention == "ref" or convention == "own" or
-            convention == "move" or convention == "inout" {
-            resultType = resultType.substring(colon + 1, resultType.length())
-        }
-    }
-    if resultType == "" or resultType == "Unknown" { return -1 }
-    if dynBoxCannotOutliveResultState(resultType) { return 1 }
-    return 0
-}
-
-// The box built for a borrowed `dyn` argument may be released at the end of
-// the call statement only when the callee's result is known not to hold it.
-// Both result sources are consulted; any one that may hold the box (a
-// `borrow dyn T` result handing the argument back, or an owner built around
-// it) keeps the box alive, and so does a callee neither source knows: an
-// unreleased box costs its 16 bytes, a released one leaves the result
-// dangling.
-fun dynArgumentBoxEndsWithCallState(funcName: String) r: Bool {
-    var known = false
-    if functionReturnTypeRecordedWithGlobalStateImpl(funcName) {
-        // A registered function with no written result lowers as Void.
-        if not dynBoxCannotOutliveResultState(
-            getFunctionReturnTypeWithGlobalStateImpl(funcName)) { return false }
-        known = true
-    }
-    let index = callDeclaredResultIndexState(funcName)
-    if index >= 0 {
-        let verdict = dynBoxDeclaredResultVerdictState(
-            moduleFunctionBindingRegistryImpl().callableReturnTypeName(index))
-        if verdict == 0 { return false }
-        if verdict == 1 { known = true }
-    }
-    return known
+// A callee that may hand back a view box built in its frame (its result is
+// a borrow whose type may be a `dyn` value) leaves that box to its caller.
+fun dynViewCalleeMayLeaveViewsState(funcName: String) r: Bool {
+    if not dropCalleeReturnsBorrowState(funcName) { return false }
+    let written = lookupDynParameterResultImpl(funcName, getFeatureDynParamFuncsImpl())
+    if written != "#unknown" { return dropDynViewTypeMayHoldState(written, false, true) }
+    return dropDynViewTypeMayHoldState(getFunctionReturnTypeWithGlobalStateImpl(funcName),
+        true, true)
 }
 
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
@@ -686,14 +642,29 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 argLlvmType = target
             }
         }
+        var boxTraitName: String = ""
+        var viewTraitName: String = ""
         if enableDynBoxing and not argType.startsWith("dyn ") {
             let traitName = lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl())
             if traitName != "" {
                 // The box, its vtable and the trait table name the class by
-                // its physical row, whichever spelling the argument type has.
+                // its physical row, whichever spelling the argument type has,
+                // and the trait by its declared name.
                 argType = modulePhysicalClassNameForIdentityImpl(
                     trimGenericTypeNameImpl(argType), getGlobalStructNamesImpl())
-                registerBoxedTraitImplWithGlobalStateImpl(argType, traitName)
+                boxTraitName = dynTraitPhysicalNameImpl(traitName)
+                registerBoxedTraitImplWithGlobalStateImpl(argType, boxTraitName)
+                // A borrowed argument whose box the result may hold: the box
+                // is a view that lives until this frame's exit
+                // (dropEnsureDynViewHelpersState). Without an entry ledger
+                // (a coroutine body, a global initializer) it is the
+                // ordinary box below, kept alive.
+                if dropGlueActive() and dropStringSlotsReady() and
+                    not dropCalleeOwnsArgumentState(funcName, argIdx) and
+                    not dropCalleeIsConstructorState(funcName) and
+                    dynArgumentBoxMayOutliveCallState(funcName) {
+                    viewTraitName = boxTraitName
+                }
             }
         }
         let reprCArgument = isReprCDataTypeState(argType)
@@ -702,21 +673,31 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             literalBytes = getDataTypeSizeState(argType)
         }
         let argCountBefore = argRegs.length()
-        appendPreparedCallArgImpl(getSharedCodegenState().output, funcName,
-            argReg, argType, argLlvmType, preparedKind,
-            reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
-            getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
-            getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
-        if enableDynBoxing and not argType.startsWith("dyn ") and dropGlueActive() and
-            argRegs.length() == argCountBefore + 1 and
+        if viewTraitName != "" {
+            argRegs.push(emitDynViewBoxState(getSharedCodegenState().output,
+                argReg, argType, viewTraitName))
+            argTypeStrs.push("i64")
+            dropNoteDynViewFrame()
+        } else if boxTraitName != "" {
+            argRegs.push(emitDynTraitBoxImpl(getSharedCodegenState().output,
+                argReg, argType, boxTraitName))
+            argTypeStrs.push("i64")
+        } else {
+            appendPreparedCallArgImpl(getSharedCodegenState().output, funcName,
+                argReg, argType, argLlvmType, preparedKind,
+                reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
+                getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
+                getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
+        }
+        if viewTraitName == "" and enableDynBoxing and not argType.startsWith("dyn ") and
+            dropGlueActive() and argRegs.length() == argCountBefore + 1 and
             lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
             not dropCalleeOwnsArgumentState(funcName, argIdx) and
             not dropCalleeIsConstructorState(funcName) and
-            // Any other result may hold the box itself (`borrow dyn T`) or
-            // an owner built around it.
-            dynArgumentBoxEndsWithCallState(funcName) {
+            not dynArgumentBoxMayOutliveCallState(funcName) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
-            // parameter is this call's temporary: release only the box at
+            // parameter is this call's temporary: the result cannot hold it
+            // and the callee cannot store it, so release only the box at
             // the statement's end; the caller still owns the object.
             parkDynArgumentBoxState(getSharedCodegenState().output, argRegs[argCountBefore])
         }
@@ -776,6 +757,19 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             pendingValueArguments.substring(pending, split),
             pendingValueArguments.substring(split + 1, end))
         pending = end + 1
+    }
+    // A callee that may hand back a view built in its frame leaves it on
+    // the view stack: this frame releases it at its exits. A coroutine body
+    // releases nothing; its pin keeps a resumer's release from freeing the
+    // view while the body is suspended.
+    if dropGlueActive() and dynViewsPossibleImpl() and
+        dynViewCalleeMayLeaveViewsState(funcName) {
+        if dropStringSlotsReady() {
+            dropNoteDynViewFrame()
+        } else {
+            dropEnsureDynViewHelpersState()
+            getSharedCodegenState().output.append("  call void @__seen_dyn_view_pin()\n")
+        }
     }
 }
 

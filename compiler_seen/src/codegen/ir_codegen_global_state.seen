@@ -46,7 +46,7 @@ import codegen.ir_stmt_decl.{LetStatementPlan, appendCollectedDeclarationImpl, p
 import codegen.ir_optimization.{getNextRegFn, narrowSlotNameImpl, narrowReceiverNameImpl, narrowSimpleNameImpl}
 import codegen.ir_function_body.{FunctionBodyLoopVariableStorage, resolveFunctionBodyForInLoopVariableStorageImpl, resolveFunctionBodyForInIndexAllocaImpl}
 import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg}
-import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg, isClassTypeReg, getFunctionReturnIndexReg}
+import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg, isClassTypeReg}
 
 var classMethodBaseNames: Array<String> = Array<String>()
 
@@ -450,12 +450,6 @@ fun getFunctionReturnTypeWithGlobalStateImpl(name: String) r: String {
     return getFunctionReturnTypeStateImpl(name, funcNames, funcRetTypes)
 }
 
-// True when name is a registered function: its result spelling ("" for no
-// written result) is then known, not missing.
-fun functionReturnTypeRecordedWithGlobalStateImpl(name: String) r: Bool {
-    return getFunctionReturnIndexReg(name, funcNames) >= 0
-}
-
 fun inferMethodCallBoolSuffixWithGlobalStateImpl(callee: String) r: String {
     return inferMethodCallBoolSuffixImpl(callee, funcNames, funcRetTypes)
 }
@@ -475,6 +469,27 @@ fun registerClassTraitImplsWithGlobalStateImpl(className: String) r: Void {
 // Streaming workers inherit declarations, while imported class bodies may be
 // lowered by another worker. Capture the table in the module that creates the
 // box, using declaration metadata rather than body visitation order.
+// The trait name boxes, vtables and the implementation registry use for
+// traitName. A generic substitution can spell a trait by its canonical
+// identity (`Array<dyn pkg.mod::Valued>.push`); the declared implementation
+// rows, and so the vtable, name it by its declared name.
+fun dynTraitPhysicalNameImpl(traitName: String) r: String {
+    var base = traitName.trim()
+    var rest: String = ""
+    let open = base.indexOf("<", 0)
+    if open > 0 {
+        rest = base.substring(open, base.length())
+        base = base.substring(0, open)
+    }
+    let cut = base.lastIndexOf("::")
+    if cut < 0 { return traitName }
+    let leaf = base.substring(cut + 2, base.length()) + rest
+    if ("|" + getTraitImplRegistryStateImpl()).contains("|" + leaf + ":") { return leaf }
+    return traitName
+}
+
+// Callers pass the name dynTraitPhysicalNameImpl returns, which their box
+// names as well.
 fun registerBoxedTraitImplWithGlobalStateImpl(className: String, traitName: String) r: Void {
     registerClassTraitSetWithGlobalStateImpl(className, traitName + "|")
     if not ("|" + getTraitImplRegistryStateImpl()).contains("|" + traitName + ":" + className + ":") {
@@ -509,7 +524,7 @@ fun boxOwnedValueAsDynState(output: StringBuilder, targetType: String,
     if value.startsWith("dyn ") or value.endsWith("?") { return valueReg }
     let concrete = trimGenericTypeNameImpl(value)
     if not isClassTypeReg(concrete, getGlobalStructNamesImpl()) { return valueReg }
-    let traitName = target.substring(4, target.length()).trim()
+    let traitName = dynTraitPhysicalNameImpl(target.substring(4, target.length()).trim())
     let concreteName = modulePhysicalClassNameForIdentityImpl(concrete,
         getGlobalStructNamesImpl())
     registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
