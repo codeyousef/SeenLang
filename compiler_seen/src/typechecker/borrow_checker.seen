@@ -44,7 +44,7 @@ import env.env.{has}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
-import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt, closureHasBlock}
+import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, closureHasBlock, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{getUiCallArgName, genericParameterCount}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload, semanticResolveClosedTypeArgument}
@@ -4018,12 +4018,12 @@ fun bcBorrowSource(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
 }
 
 // Rule B2: a borrow may not be stored. `home` says where it would go.
-fun bcCheckEscape(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, value: ParserExpressionNode,
+fun bcCheckEscape(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, value: ParserExpressionNode,
     home: String, help: String) r: Void {
 
     if value.kind == "Closure" {
         let expected = bc.expectedFunctionType
-        bcCheckEscapingClosure(bc, registry, localTypes, program, value, home, expected)
+        bcCheckEscapingClosure(bc, registry, localTypes, program, rootBody, value, home, expected)
         return
     }
     if g_bcTakeRestorePlace != "" and value.kind == "MemberAccess" and
@@ -4071,13 +4071,13 @@ fun bcEscapeHelp(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program
 // environment. Owners move into it and Copy values (and Strings) are copied,
 // so neither keeps a loan; a captured borrow would outlive the block that
 // created it.
-fun bcCheckEscapingClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, closure: ParserExpressionNode,
+fun bcCheckEscapingClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, closure: ParserExpressionNode,
     home: String, expectedType: String) r: Void {
 
     let names = Array<String>()
     defer { names.free() }
     bcClosureCaptures(bc, registry, closure, names)
-    bcCheckClosureBody(bc, registry, localTypes, program, closure, names, expectedType, false)
+    bcCheckClosureBody(bc, registry, localTypes, program, rootBody, closure, names, expectedType, false)
     var i = 0
     while i < names.length() {
         // Capture discovery already excludes closure parameters and locals
@@ -4145,13 +4145,13 @@ fun bcCheckForeignFunctionValue(bc: BorrowCheck, argument: ParserExpressionNode,
 
 // A C function pointer or a raw cast cannot carry a Seen closure
 // environment at all: such a closure may capture nothing.
-fun bcCheckForeignClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, closure: ParserExpressionNode,
+fun bcCheckForeignClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, closure: ParserExpressionNode,
     home: String, expectedType: String) r: Void {
 
     let names = Array<String>()
     defer { names.free() }
     bcClosureCaptures(bc, registry, closure, names)
-    bcCheckClosureBody(bc, registry, localTypes, program, closure, names, expectedType, false)
+    bcCheckClosureBody(bc, registry, localTypes, program, rootBody, closure, names, expectedType, false)
     var i = 0
     while i < names.length() {
         let binding = bcLookup(bc, names[i])
@@ -4400,19 +4400,19 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
 // Read/check a projected field without creating an AST owner for its base.
 // Links intentionally have no tracked field place; evaluate their base with
 // the same runtime-checked boundary as the ordinary MemberAccess path.
-fun bcEvalFieldPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, base: ParserExpressionNode,
+fun bcEvalFieldPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, base: ParserExpressionNode,
     field: String, mode: Int, action: String, useText: String,
     deferred: Bool, skipCall: Int) r: Void {
     let basePlace = bcPlace(bc, registry, program, base)
     if basePlace == "" or bcTypeBase(bcTypeOf(bc, registry, program, base)) == "Link" {
         if mode == 2 {
             let display = bcText(bc, base, 0) + "." + field
-            bcCheckTemporaryWritableText(bc, registry, localTypes, program, base, action, useText, display)
+            bcCheckTemporaryWritableText(bc, registry, localTypes, program, rootBody, base, action, useText, display)
         }
-        bcEval(bc, registry, localTypes, program, base, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, base, 0)
         return
     }
-    bcEvalPlaceParts(bc, registry, localTypes, program, base, deferred)
+    bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, base, deferred)
     bcAccess(bc, basePlace + "." + field, mode, action, useText, skipCall)
 }
 
@@ -4425,7 +4425,7 @@ fun bcNameExpression(name: String) r: ParserExpressionNode {
 
 // Evaluate the index expressions inside a place chain and count the use of
 // its root.
-fun bcEvalPlaceParts(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode,
+fun bcEvalPlaceParts(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode,
     deferred: Bool) r: Void {
 
     let kind = expression.kind
@@ -4439,20 +4439,20 @@ fun bcEvalPlaceParts(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loc
         if expression.literalValue != "" {
             bcUseName(bc, expression.literalValue, deferred)
         } else if expression.operands.length() > 0 {
-            bcEvalPlaceParts(bc, registry, localTypes, program, expression.operands[0], deferred)
+            bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, expression.operands[0], deferred)
         }
         return
     }
     if kind == "SafeNavigation" and expression.operands.length() > 0 {
-        bcEvalPlaceParts(bc, registry, localTypes, program, expression.operands[0], deferred)
+        bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, expression.operands[0], deferred)
         return
     }
     if kind == "IndexAccess" and expression.operands.length() > 1 {
-        bcEvalPlaceParts(bc, registry, localTypes, program, expression.operands[0], deferred)
-        bcEval(bc, registry, localTypes, program, expression.operands[1], 0)
+        bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, expression.operands[0], deferred)
+        bcEval(bc, registry, localTypes, program, rootBody, expression.operands[1], 0)
         return
     }
-    bcEval(bc, registry, localTypes, program, expression, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, expression, 0)
 }
 
 // "borrow" or "ref" when the expression is a field or element of a
@@ -4653,7 +4653,7 @@ fun bcGetterFieldPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, p
     return globals + "." + expression.variableName
 }
 
-fun bcTakeInnerReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
+fun bcTakeInnerReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode,
     expression: ParserExpressionNode, useText: String, depth: Int) r: Bool {
     if depth > 256 {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
@@ -4667,12 +4667,12 @@ fun bcTakeInnerReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclaratio
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
         if not bcModePolymorphicCall(bc, registry, program, expression) { return false }
-        bcTakeReceiverExclusively(bc, registry, localTypes, program, expression, useText)
+        bcTakeReceiverExclusively(bc, registry, localTypes, program, rootBody, expression, useText)
         return true
     }
     if bcExpressionIsPlaceKind(expression) and expression.operands.length() > 0 and
         (expression.kind != "MemberAccess" or expression.literalValue == "") {
-        return bcTakeInnerReceiverExclusively(bc, registry, localTypes, program, expression.operands[0], useText, depth + 1)
+        return bcTakeInnerReceiverExclusively(bc, registry, localTypes, program, rootBody, expression.operands[0], useText, depth + 1)
     }
     return false
 }
@@ -4729,7 +4729,7 @@ fun bcModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry
 }
 
 // Take the receiver of a mode-polymorphic call exclusively (E5).
-fun bcTakeReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, call: ParserExpressionNode,
+fun bcTakeReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, call: ParserExpressionNode,
     useText: String) r: Void {
 
     if bcGlobalModePolymorphicCall(bc, registry, program, call) {
@@ -4748,37 +4748,37 @@ fun bcTakeReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegi
         return
     }
     if call.kind == "MethodCall" and call.literalValue == "" and call.operands.length() > 0 {
-        bcTakeReceiverPlaceExclusively(bc, registry, localTypes, program, call.operands[0], call.callee, useText)
+        bcTakeReceiverPlaceExclusively(bc, registry, localTypes, program, rootBody, call.operands[0], call.callee, useText)
     } else {
         var name = "this"
         if call.kind == "MethodCall" { name = call.literalValue }
         let receiver = bcNameExpression(name)
-        bcTakeReceiverPlaceExclusively(bc, registry, localTypes, program, receiver, call.callee, useText)
+        bcTakeReceiverPlaceExclusively(bc, registry, localTypes, program, rootBody, receiver, call.callee, useText)
     }
 }
 
-fun bcTakeReceiverPlaceExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
+fun bcTakeReceiverPlaceExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode,
     receiver: ParserExpressionNode, callee: String, useText: String) r: Void {
     if bcPlace(bc, registry, program, receiver) != "" {
-        bcEvalPlace(bc, registry, localTypes, program, receiver, 2, "change through the result of " +
+        bcEvalPlace(bc, registry, localTypes, program, rootBody, receiver, 2, "change through the result of " +
             bcQuote(callee) + ", which needs exclusive access to",
             useText, false, 0)
     }
 }
 
-fun bcCheckTemporaryWritable(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
+fun bcCheckTemporaryWritable(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode,
     expression: ParserExpressionNode, action: String, useText: String)
     r: Void {
 
     let display = bcText(bc, expression, 0)
-    bcCheckTemporaryWritableText(bc, registry, localTypes, program, expression, action, useText, display)
+    bcCheckTemporaryWritableText(bc, registry, localTypes, program, rootBody, expression, action, useText, display)
 }
 
-fun bcCheckTemporaryWritableText(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
+fun bcCheckTemporaryWritableText(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode,
     expression: ParserExpressionNode, action: String, useText: String,
     display: String) r: Void {
     if bcTemporaryBorrowResult(bc, registry, program, expression) != "borrow" { return }
-    if bcTakeInnerReceiverExclusively(bc, registry, localTypes, program, expression, useText, 0) { return }
+    if bcTakeInnerReceiverExclusively(bc, registry, localTypes, program, rootBody, expression, useText, 0) { return }
     var verb = action
     if verb == "" { verb = "modify" }
     var headline = "cannot " + verb + " " +
@@ -4850,7 +4850,7 @@ fun bcCheckImmutableFieldReference(bc: BorrowCheck, registry: SemanticDeclaratio
 }
 
 // Evaluate a place expression with one access mode.
-fun bcEvalPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode, mode: Int,
+fun bcEvalPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode, mode: Int,
     action: String, useText: String, deferred: Bool, skipCall: Int) r: Void {
 
     if mode == 2 { bcCheckImmutableFieldReference(bc, registry, program, expression) }
@@ -4858,7 +4858,7 @@ fun bcEvalPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
     if place == "" {
         // Not a place after all: a field or element of a temporary.
         if mode == 2 {
-            bcCheckTemporaryWritable(bc, registry, localTypes, program, expression, action, useText)
+            bcCheckTemporaryWritable(bc, registry, localTypes, program, rootBody, expression, action, useText)
         }
         if bcExpressionIsPlaceKind(expression) and
             expression.kind != "VarExpr" and expression.kind != "Variable" {
@@ -4870,19 +4870,19 @@ fun bcEvalPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             }
             var i = 0
             while i < expression.operands.length() {
-                bcEval(bc, registry, localTypes, program, expression.operands[i], 0)
+                bcEval(bc, registry, localTypes, program, rootBody, expression.operands[i], 0)
                 i = i + 1
             }
         }
         return
     }
-    bcEvalPlaceParts(bc, registry, localTypes, program, expression, deferred)
+    bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, expression, deferred)
     bcAccess(bc, place, mode, action, useText, skipCall)
 }
 
 // Evaluate an expression whose value is stored, bound or returned: an owner
 // local named directly is moved, anything else is read.
-fun bcEvalValue(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode,
+fun bcEvalValue(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode,
     action: String) r: Void {
 
     if bcExpressionIsPlaceKind(expression) {
@@ -4894,12 +4894,12 @@ fun bcEvalValue(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             let bindingType = bc.bTypes[binding]
             if bcTypeCopy(bc, registry, bindingType) != 1 {
                 let text = bcText(bc, expression, 0)
-                bcEvalPlace(bc, registry, localTypes, program, expression, 3, action, text, false, 0)
+                bcEvalPlace(bc, registry, localTypes, program, rootBody, expression, 3, action, text, false, 0)
                 return
             }
         }
     }
-    bcEval(bc, registry, localTypes, program, expression, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, expression, 0)
 }
 
 fun bcPushHold(bc: BorrowCheck, path: String, exclusive: Bool, text: String)
@@ -5029,7 +5029,7 @@ fun bcClosureCaptures(bc: BorrowCheck, registry: SemanticDeclarationRegistry, cl
     if implicitReceiver { names.push("this") }
 }
 
-fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, closure: ParserExpressionNode,
+fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, closure: ParserExpressionNode,
     captures: Array<String>, expectedType: String, inlineCall: Bool) r: Void {
     let outerCount = bc.bNames.length()
     let activeLoans = Array<Int>()
@@ -5199,16 +5199,20 @@ fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, l
         }
         parameter = parameter + 1
     }
+    // The walk owns the closure body: it is taken out of the parser's closure
+    // registry for the walk and restored afterwards, so no borrow of the
+    // registry is held across calls that read or rewrite its other bodies.
+    // Deferred statements are replayed from the body handed down as the walk
+    // root (rootBody), and a nested closure validates its path against that
+    // root; neither looks the taken body up in the registry. A closure
+    // without a block takes an empty body and restores nothing.
+    let bodyId = bc.deferClosureBlock
+    let body = takeParserClosureBlockAt(bodyId)
     if closureHasBlock(closure) {
-        // The check only reads the body, through a shared borrow of the
-        // parser's closure registry: deferred statements are replayed and
-        // enclosing frames restored by looking their bodies up there, so the
-        // body must stay in place (a taken body would read as empty).
-        let closureBlock = parserClosureBlockAt(bc.deferClosureBlock)
         var statement = 0
-        while statement < closureBlock.statements.length() and not bc.flowDead {
+        while statement < body.statements.length() and not bc.flowDead {
             bc.curIndex = statement; bc.statementPath.push(statement)
-            bcStatement(bc, registry, localTypes, program, closureBlock, closureBlock.statements[statement])
+            bcStatement(bc, registry, localTypes, program, body, body, body.statements[statement])
             bc.statementPath.pop(); statement = statement + 1
         }
     }
@@ -5219,12 +5223,13 @@ fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, l
         let tailColumn = bc.liveness.statementColumns[tail]
         bcEnterHead(bc, tailLine, tailColumn, tail)
         if closure.operands.length() > 0 {
-            bcCheckReturn(bc, registry, localTypes, program, closure.operands[0])
+            bcCheckReturn(bc, registry, localTypes, program, body, closure.operands[0])
             if bc.liveness.hasDeferredBodies { bcFreezeReturnLoans(bc, registry, program, closure.operands[0]) }
         }
         let deferCount = bc.deferOrdinals.length()
-        bcReplayDefers(bc, registry, localTypes, program, 0, deferCount, false, true)
+        bcReplayDefers(bc, registry, localTypes, program, body, 0, deferCount, false, true)
     }
+    restoreParserClosureBlockAt(bodyId, body)
     bcDiscardDefers(bc, 0)
     bcEndScope(bc)
     // Dispose nested metadata and move the original frame back. The actual
@@ -5234,7 +5239,9 @@ fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, l
     }
     releaseFunctionLiveness(replace(bc.liveness, frame.liveness.pop()))
     if frame.deferClosureBlock >= 0 {
-        bcRestoreClosureBlock(bc, frame, parserClosureBlockAt(frame.deferClosureBlock), 0)
+        // The enclosing closure's body is the walk root this closure was
+        // reached from (its own walk owns it).
+        bcRestoreClosureBlock(bc, frame, rootBody, 0)
     } else if frame.rootFunction >= 0 {
         if frame.rootClass < 0 {
             let rootItem = bc.functionItems[frame.rootFunction]
@@ -5354,7 +5361,7 @@ fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, l
 // A non-escaping closure argument: its body runs during the call, reading
 // and writing the captured places directly (rule C1). The captures are held
 // by the call like any other argument.
-fun bcEvalInlineClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, closure: ParserExpressionNode,
+fun bcEvalInlineClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, closure: ParserExpressionNode,
     serial: Int, calleeDisplay: String, expectedType: String) r: Void {
 
     let outerCount = bc.bNames.length()
@@ -5364,7 +5371,7 @@ fun bcEvalInlineClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
     parserClosureAssignedNames(closure, assigned)
     let writeMark = bc.writeLog.length()
     bc.writeLogDepth = bc.writeLogDepth + 1
-    bcCheckClosureBody(bc, registry, localTypes, program, closure, names, expectedType, true)
+    bcCheckClosureBody(bc, registry, localTypes, program, rootBody, closure, names, expectedType, true)
     bc.writeLogDepth = bc.writeLogDepth - 1
     let writes = Array<String>()
     while bc.writeLog.length() > writeMark {
@@ -5462,7 +5469,7 @@ fun bcCheckCopyRefPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
 
 // Evaluate one call argument under the callee's convention and record what
 // the call holds while it runs.
-fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, argument: ParserExpressionNode,
+fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, argument: ParserExpressionNode,
     convention: String, serial: Int, calleeDisplay: String,
     parameterType: String) r: Void {
 
@@ -5470,7 +5477,7 @@ fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
     let actualType = bcTypeOf(bc, registry, program, argument)
     if convention != "borrow" and bcOwnsNullableViewHeader(bc, registry, program, argument) {
         bcReportHere(bc, "E_BORROW_ESCAPES", "a nullable payload view cannot supply a mutable or owning wrapper argument")
-        bcEval(bc, registry, localTypes, program, argument, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, argument, 0)
         return
     }
     var existingHeader = bcOwnsNullableViewHeader(bc, registry, program, argument)
@@ -5491,7 +5498,7 @@ fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
         }
         var payloadConvention = "own"
         if convention == "borrow" { payloadConvention = "borrow" }
-        bcEvalArgumentWithExpectation(bc, registry, localTypes, program, argument, payloadConvention, serial,
+        bcEvalArgumentWithExpectation(bc, registry, localTypes, program, rootBody, argument, payloadConvention, serial,
             calleeDisplay, text)
         return
     }
@@ -5511,7 +5518,7 @@ fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
             }
             // A checked runtime pin protects the target. The Copy handle
             // itself is read, even when the target is borrowed exclusively.
-            bcEval(bc, registry, localTypes, program, argument, 0)
+            bcEval(bc, registry, localTypes, program, rootBody, argument, 0)
             return
         }
     }
@@ -5526,21 +5533,21 @@ fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
         let resolvedFn = bcFunctionValueSignature(bc, registry, parameterType, bc.moduleName, 0)
         if resolvedFn != "" { bc.expectedFunctionType = resolvedFn }
     }
-    bcEvalArgumentWithExpectation(bc, registry, localTypes, program, argument, convention, serial,
+    bcEvalArgumentWithExpectation(bc, registry, localTypes, program, rootBody, argument, convention, serial,
         calleeDisplay, text)
     bc.expectedFunctionType = savedExpected
 }
 
-fun bcEvalArgumentWithExpectation(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
+fun bcEvalArgumentWithExpectation(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode,
     argument: ParserExpressionNode, convention: String, serial: Int,
     calleeDisplay: String, text: String) r: Void {
 
     if argument.kind == "Closure" {
         let expected = bc.expectedFunctionType
         if convention == "borrow" {
-            bcEvalInlineClosure(bc, registry, localTypes, program, argument, serial, calleeDisplay, expected)
+            bcEvalInlineClosure(bc, registry, localTypes, program, rootBody, argument, serial, calleeDisplay, expected)
         } else {
-            bcCheckEscapingClosure(bc, registry, localTypes, program, argument, "passed to a parameter " +
+            bcCheckEscapingClosure(bc, registry, localTypes, program, rootBody, argument, "passed to a parameter " +
                 "that keeps it (" + calleeDisplay + ")", expected)
             bcConsumeAllUses(bc, argument)
         }
@@ -5569,8 +5576,8 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck, registry: SemanticDeclaration
                 "by name), so the callee may keep the value"
         }
         let help = bcEscapeHelp(bc, registry, program, argument)
-        bcCheckEscape(bc, registry, localTypes, program, argument, home, help)
-        bcEvalValue(bc, registry, localTypes, program, argument, "move")
+        bcCheckEscape(bc, registry, localTypes, program, rootBody, argument, home, help)
+        bcEvalValue(bc, registry, localTypes, program, rootBody, argument, "move")
         // A whole local that is moved into the callee cannot also be
         // borrowed by another argument. Moving out of a field or element is
         // the ownership checker's rule (O6), not a borrow.
@@ -5590,14 +5597,14 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck, registry: SemanticDeclaration
             // Shared Copy arguments pass independent values. An explicit
             // Copy ref instead holds the caller slot, including Link slots;
             // borrowing a Link target was handled separately above.
-            bcEvalPlace(bc, registry, localTypes, program, argument, 0, "", text, false, 0)
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, argument, 0, "", text, false, 0)
             return
         }
         if exclusive {
-            bcEvalPlace(bc, registry, localTypes, program, argument, 2, "borrow as exclusive (`ref`)",
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, argument, 2, "borrow as exclusive (`ref`)",
                 text, true, serial)
         } else {
-            bcEvalPlace(bc, registry, localTypes, program, argument, 1, "", text, true, serial)
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, argument, 1, "", text, true, serial)
         }
         if not bcPlaceExempt(bc, place) {
             bcPushHold(bc, place, exclusive, text)
@@ -5611,10 +5618,10 @@ fun bcEvalArgumentWithExpectation(bc: BorrowCheck, registry: SemanticDeclaration
         return
     }
     if exclusive {
-        bcCheckTemporaryWritable(bc, registry, localTypes, program, argument,
+        bcCheckTemporaryWritable(bc, registry, localTypes, program, rootBody, argument,
             "borrow as exclusive (`ref`)", text)
     }
-    bcEval(bc, registry, localTypes, program, argument, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, argument, 0)
     // A temporary that is itself a borrow keeps its sources borrowed.
     let paths = Array<String>()
     let flags = Array<Int>()
@@ -7664,7 +7671,7 @@ fun bcCheckGlobalsAcrossCall(bc: BorrowCheck, registry: SemanticDeclarationRegis
 
 // Receiver analysis receives either a borrowed source operand or a scoped
 // freshly constructed name. Neither is stored as a second AST owner.
-fun bcEvalKnownReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, receiverExpression: ParserExpressionNode,
+fun bcEvalKnownReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, receiverExpression: ParserExpressionNode,
     receiverPlace: String, footprint: String, calleeName: String,
     mode: Int, action: String, text: String, serial: Int,
     receiverExclusive: Bool) r: Void {
@@ -7674,7 +7681,7 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
         let readFields = footprintFields(footprint, false)
         var f = 0
         while f < written.length() {
-            bcEvalFieldPlace(bc, registry, localTypes, program, receiverExpression, written[f],
+            bcEvalFieldPlace(bc, registry, localTypes, program, rootBody, receiverExpression, written[f],
                 mode, "call " + bcQuote(calleeName) +
                 ", which changes",
                 text, true, serial)
@@ -7691,7 +7698,7 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
                 g = g + 1
             }
             if not alsoWritten {
-                bcEvalFieldPlace(bc, registry, localTypes, program, receiverExpression,
+                bcEvalFieldPlace(bc, registry, localTypes, program, rootBody, receiverExpression,
                     readFields[f], 1, "call " +
                     bcQuote(calleeName) + ", which reads", text,
                     true, serial)
@@ -7703,10 +7710,10 @@ fun bcEvalKnownReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
     } else if receiverPlace != "" {
         if mode == 1 and bcExpressionTypeCopy(bc, registry, program, receiverExpression) == 1 {
 
-            bcEvalPlace(bc, registry, localTypes, program, receiverExpression, 0, action, text, false,
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, receiverExpression, 0, action, text, false,
                 0)
         } else {
-            bcEvalPlace(bc, registry, localTypes, program, receiverExpression, mode, action, text, true,
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, receiverExpression, mode, action, text, true,
                 serial)
             if not bcPlaceExempt(bc, receiverPlace) {
                 let holdText = "receiver " + bcText(bc, receiverExpression, 0)
@@ -7878,7 +7885,7 @@ fun bcCheckConstructionDefaults(bc: BorrowCheck, registry: SemanticDeclarationRe
     }
 }
 
-fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode) r: Void {
+fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode) r: Void {
     if expression.kind == "Call" { bcCheckConstructionDefaults(bc, registry, program, expression) }
     let callee = bcResolveCall(bc, registry, program, expression)
     if expression.kind == "Call" and bcLookup(bc, expression.callee) >= 0 and
@@ -7979,7 +7986,7 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
         if receiverPlace == "" and expression.kind == "MethodCall" and
             expression.operands.length() > 0 {
             // Receiver is a temporary: evaluate it first.
-            bcEval(bc, registry, localTypes, program, expression.operands[0], 0)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.operands[0], 0)
         }
     }
     var i = 0
@@ -8006,7 +8013,7 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
             let twoPhase = refBefore and bcTwoPhaseArgument(bc, registry, program,
                 expression, callee, i)
             if twoPhase { bcReserveCallLoans(bc, serial, true) }
-            bcEvalArgument(bc, registry, localTypes, program, expression.arguments[i],
+            bcEvalArgument(bc, registry, localTypes, program, rootBody, expression.arguments[i],
                 callee.conventionAt(i), serial, callee.display,
                 callee.parameterTypeAt(i))
             if twoPhase { bcReserveCallLoans(bc, serial, false) }
@@ -8062,21 +8069,21 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
         if receiverPlace != "" {
             if expression.kind == "MethodCall" and expression.literalValue == "" and
                 expression.operands.length() > 0 {
-                bcEvalKnownReceiver(bc, registry, localTypes, program, expression.operands[0], receiverPlace,
+                bcEvalKnownReceiver(bc, registry, localTypes, program, rootBody, expression.operands[0], receiverPlace,
                     footprint, expression.callee, mode, action, text, serial,
                     receiverExclusive)
             } else {
                 var name = "this"
                 if expression.kind == "MethodCall" { name = expression.literalValue }
                 let receiver = bcNameExpression(name)
-                bcEvalKnownReceiver(bc, registry, localTypes, program, receiver, receiverPlace, footprint,
+                bcEvalKnownReceiver(bc, registry, localTypes, program, rootBody, receiver, receiverPlace, footprint,
                     expression.callee, mode, action, text, serial, receiverExclusive)
             }
         } else if expression.kind == "MethodCall" and
             expression.operands.length() > 0 {
             // The receiver is a temporary that may itself be a borrow.
             if mode == 2 {
-                bcCheckTemporaryWritable(bc, registry, localTypes, program, expression.operands[0], action,
+                bcCheckTemporaryWritable(bc, registry, localTypes, program, rootBody, expression.operands[0], action,
                     text)
             }
             let paths = Array<String>()
@@ -8125,11 +8132,11 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
                 callee.conventionAt(i) == "borrow" {
 
                 if foreign {
-                    bcCheckForeignClosure(bc, registry, localTypes, program, expression.arguments[i],
+                    bcCheckForeignClosure(bc, registry, localTypes, program, rootBody, expression.arguments[i],
                         "passed to extern " + bcQuote(callee.display), callee.parameterTypeAt(i))
                     bcConsumeAllUses(bc, expression.arguments[i])
                 } else {
-                    bcEvalInlineClosure(bc, registry, localTypes, program, expression.arguments[i], serial,
+                    bcEvalInlineClosure(bc, registry, localTypes, program, rootBody, expression.arguments[i], serial,
                         callee.display, callee.parameterTypeAt(i))
                 }
             }
@@ -8167,21 +8174,21 @@ fun bcIsWriteBack(bc: BorrowCheck, targetPlace: String,
     return false
 }
 
-fun bcEvalStore(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, target: ParserExpressionNode,
+fun bcEvalStore(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, target: ParserExpressionNode,
     value: ParserExpressionNode, home: String, whole: ParserExpressionNode)
     r: Void {
 
     let targetPlace = bcPlace(bc, registry, program, target)
     if bcIsWriteBack(bc, targetPlace, value) {
         bcUseName(bc, value.variableName, false)
-        bcEvalPlaceParts(bc, registry, localTypes, program, target, false)
+        bcEvalPlaceParts(bc, registry, localTypes, program, rootBody, target, false)
         return
     }
     let help = bcEscapeHelp(bc, registry, program, value)
-    bcCheckEscape(bc, registry, localTypes, program, value, home, help)
-    bcEvalValue(bc, registry, localTypes, program, value, "move")
+    bcCheckEscape(bc, registry, localTypes, program, rootBody, value, home, help)
+    bcEvalValue(bc, registry, localTypes, program, rootBody, value, "move")
     let text = bcText(bc, whole, 0)
-    bcEvalPlace(bc, registry, localTypes, program, target, 2, "assign to", text, false, 0)
+    bcEvalPlace(bc, registry, localTypes, program, rootBody, target, 2, "assign to", text, false, 0)
 }
 
 // `cur = place` for a borrow declared with `var`: the binding is pointed at
@@ -8189,7 +8196,7 @@ fun bcEvalStore(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
 // of the new place, so everything it has ever pointed at stays protected
 // while it is live. A place reached through the binding itself
 // (`cur = cur.next`) lies inside what it already borrows.
-fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, binding: Int,
+fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, binding: Int,
     expression: ParserExpressionNode) r: Void {
 
     let name = bc.bNames[binding]
@@ -8210,11 +8217,11 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
             bcHelp("put the new value in its own `let` variable, or assign " +
                 "an existing variable, field or element instead")
         bcReportHere(bc, "E_BORROW_MIXED_INIT", message)
-        bcEval(bc, registry, localTypes, program, value, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, value, 0)
         bcUseName(bc, name, false)
         return
     }
-    bcEval(bc, registry, localTypes, program, value, 1)
+    bcEval(bc, registry, localTypes, program, rootBody, value, 1)
     let paths = Array<String>()
     let exclusives = Array<Int>()
     bcCollectHolds(bc, registry, program, value, false, paths, exclusives)
@@ -8229,7 +8236,7 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
     bcUseName(bc, name, false)
 }
 
-fun bcEvalAssignment(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode)
+fun bcEvalAssignment(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode)
     r: Void {
 
     let name = expression.variableName
@@ -8251,7 +8258,7 @@ fun bcEvalAssignment(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loc
         not bcFlagSet(bc.bFlags[binding], bcFlagParameter()) and
         not bcFlagSet(bc.bFlags[binding], bcFlagLoopVariable()) {
 
-        bcRepointBorrow(bc, registry, localTypes, program, binding, expression)
+        bcRepointBorrow(bc, registry, localTypes, program, rootBody, binding, expression)
         return
     }
     if expression.operands.length() > 0 {
@@ -8260,24 +8267,24 @@ fun bcEvalAssignment(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loc
             let place = bcNamePlace(bc, registry, name)
             if place.startsWith("@") {
                 let help = bcEscapeHelp(bc, registry, program, value)
-                bcCheckEscape(bc, registry, localTypes, program, value, "stored in global " + bcQuote(name),
+                bcCheckEscape(bc, registry, localTypes, program, rootBody, value, "stored in global " + bcQuote(name),
                     help)
             } else if place != "" {
                 let help = bcEscapeHelp(bc, registry, program, value)
-                bcCheckEscape(bc, registry, localTypes, program, value, "stored in field " +
+                bcCheckEscape(bc, registry, localTypes, program, rootBody, value, "stored in field " +
                     bcQuote(bcDisplay(place)), help)
             }
         } else if bc.bKinds[binding] == 3 {
             // Writing through an exclusive borrow stores into its target.
             let help = bcEscapeHelp(bc, registry, program, value)
-            bcCheckEscape(bc, registry, localTypes, program, value, "stored through " + bcQuote(name), help)
+            bcCheckEscape(bc, registry, localTypes, program, rootBody, value, "stored through " + bcQuote(name), help)
         } else if bc.bKinds[binding] == 1 or bc.bKinds[binding] == 4 {
             // An owner variable owns what it holds and drops it.
             let help = bcEscapeHelp(bc, registry, program, value)
-            bcCheckEscape(bc, registry, localTypes, program, value, "assigned to " + bcQuote(name) +
+            bcCheckEscape(bc, registry, localTypes, program, rootBody, value, "assigned to " + bcQuote(name) +
                 ", a variable that owns its value", help)
         }
-        bcEvalValue(bc, registry, localTypes, program, value, "move")
+        bcEvalValue(bc, registry, localTypes, program, rootBody, value, "move")
     }
     bcUseName(bc, name, false)
     if binding < 0 {
@@ -8510,7 +8517,7 @@ fun bcNullableHeaderShapeCompatible(bc: BorrowCheck, registry: SemanticDeclarati
     return true
 }
 
-fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, expression: ParserExpressionNode, mode: Int)
+fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode, mode: Int)
     r: Void {
 
     let kind = expression.kind
@@ -8526,16 +8533,16 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         return
     }
     if kind == "TryPropagate" and expression.operands.length() > 0 {
-        bcCheckEscape(bc, registry, localTypes, program, expression.operands[0], "consumed by '?'",
+        bcCheckEscape(bc, registry, localTypes, program, rootBody, expression.operands[0], "consumed by '?'",
             "error propagation requires the Result owner")
-        bcEvalValue(bc, registry, localTypes, program, expression.operands[0], "consume by '?'")
-        bcCheckPropagatedErrorDefers(bc, registry, localTypes, program)
+        bcEvalValue(bc, registry, localTypes, program, rootBody, expression.operands[0], "consume by '?'")
+        bcCheckPropagatedErrorDefers(bc, registry, localTypes, program, rootBody)
         return
     }
     if kind == "Await" and expression.operands.length() > 0 {
         let future = expression.operands[0]
-        bcCheckEscape(bc, registry, localTypes, program, future, "consumed by await", "await requires the Future owner")
-        bcEvalValue(bc, registry, localTypes, program, future, "consume by await")
+        bcCheckEscape(bc, registry, localTypes, program, rootBody, future, "consumed by await", "await requires the Future owner")
+        bcEvalValue(bc, registry, localTypes, program, rootBody, future, "consume by await")
         return
     }
     if expression.literalType.startsWith("__ui_slots:") {
@@ -8551,28 +8558,28 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
             bcCheckFunctionValue(bc, registry, program, expression.variableName)
         }
         let text = bcText(bc, expression, 0)
-        bcEvalPlace(bc, registry, localTypes, program, expression, mode, "", text, false, 0)
+        bcEvalPlace(bc, registry, localTypes, program, rootBody, expression, mode, "", text, false, 0)
         return
     }
     if kind == "Call" or kind == "MethodCall" {
-        bcEvalCall(bc, registry, localTypes, program, expression)
+        bcEvalCall(bc, registry, localTypes, program, rootBody, expression)
         return
     }
     if kind == "Assignment" {
-        bcEvalAssignment(bc, registry, localTypes, program, expression)
+        bcEvalAssignment(bc, registry, localTypes, program, rootBody, expression)
         return
     }
     if kind == "MemberAssignment" and expression.operands.length() > 1 {
         let home = "stored in field " +
             bcQuote(bcText(bc, expression.operands[0], 0))
-        bcEvalStore(bc, registry, localTypes, program, expression.operands[0], expression.operands[1], home,
+        bcEvalStore(bc, registry, localTypes, program, rootBody, expression.operands[0], expression.operands[1], home,
             expression)
         return
     }
     if kind == "IndexAssignment" and expression.operands.length() > 1 {
         let home = "stored in element " +
             bcQuote(bcText(bc, expression.operands[0], 0))
-        bcEvalStore(bc, registry, localTypes, program, expression.operands[0], expression.operands[1], home,
+        bcEvalStore(bc, registry, localTypes, program, rootBody, expression.operands[0], expression.operands[1], home,
             expression)
         return
     }
@@ -8583,10 +8590,10 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
             let field = expression.arguments[i]
             if field.operands.length() > 0 {
                 let help = bcEscapeHelp(bc, registry, program, field.operands[0])
-                bcCheckEscape(bc, registry, localTypes, program, field.operands[0], "stored in field " +
+                bcCheckEscape(bc, registry, localTypes, program, rootBody, field.operands[0], "stored in field " +
                     bcQuote(field.variableName) + " of a new " +
                     bcQuote(expression.literalType), help)
-                bcEvalValue(bc, registry, localTypes, program, field.operands[0], "move")
+                bcEvalValue(bc, registry, localTypes, program, rootBody, field.operands[0], "move")
             }
             i = i + 1
         }
@@ -8596,9 +8603,9 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         var i = 0
         while i < expression.arguments.length() {
             let help = bcEscapeHelp(bc, registry, program, expression.arguments[i])
-            bcCheckEscape(bc, registry, localTypes, program, expression.arguments[i],
+            bcCheckEscape(bc, registry, localTypes, program, rootBody, expression.arguments[i],
                 "stored in an array literal", help)
-            bcEvalValue(bc, registry, localTypes, program, expression.arguments[i], "move")
+            bcEvalValue(bc, registry, localTypes, program, rootBody, expression.arguments[i], "move")
             i = i + 1
         }
         return
@@ -8606,7 +8613,7 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
     if kind == "Cast" and expression.operands.length() > 0 and
         expression.operands[0].kind == "Closure" {
         let expected = bc.expectedFunctionType
-        bcCheckForeignClosure(bc, registry, localTypes, program, expression.operands[0], "cast to " +
+        bcCheckForeignClosure(bc, registry, localTypes, program, rootBody, expression.operands[0], "cast to " +
             bcQuote(expression.literalValue), expected)
         bcConsumeAllUses(bc, expression.operands[0])
         return
@@ -8615,37 +8622,37 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         // A closure that is not passed directly to a `borrow` parameter
         // outlives the expression that creates it.
         let expected = bc.expectedFunctionType
-        bcCheckEscapingClosure(bc, registry, localTypes, program, expression, "stored or returned", expected)
+        bcCheckEscapingClosure(bc, registry, localTypes, program, rootBody, expression, "stored or returned", expected)
         bcConsumeAllUses(bc, expression)
         return
     }
     if kind == "IfExpression" {
         if expression.operands.length() > 0 {
-            bcEval(bc, registry, localTypes, program, expression.operands[0], 0)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.operands[0], 0)
         }
         var s = 0
         while s < expression.arguments.length() {
-            bcEval(bc, registry, localTypes, program, expression.arguments[s], 0)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.arguments[s], 0)
             s = s + 1
         }
         if expression.operands.length() > 2 {
-            bcEval(bc, registry, localTypes, program, expression.operands[1], mode)
-            bcEval(bc, registry, localTypes, program, expression.operands[2], mode)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.operands[1], mode)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.operands[2], mode)
         }
         return
     }
     if kind == "WhenExpression" {
         if expression.operands.length() > 0 {
-            bcEval(bc, registry, localTypes, program, expression.operands[0], 0)
+            bcEval(bc, registry, localTypes, program, rootBody, expression.operands[0], 0)
         }
         var arm = 0
         while arm < expression.arguments.length() {
             let armNode = expression.arguments[arm]
             if armNode.operands.length() > 2 {
-                bcEval(bc, registry, localTypes, program, armNode.operands[2], 0)
+                bcEval(bc, registry, localTypes, program, rootBody, armNode.operands[2], 0)
             }
             if armNode.operands.length() > 1 {
-                bcEval(bc, registry, localTypes, program, armNode.operands[1], mode)
+                bcEval(bc, registry, localTypes, program, rootBody, armNode.operands[1], mode)
             }
             arm = arm + 1
         }
@@ -8653,18 +8660,18 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
     }
     if kind == "ReturnExpr" {
         if expression.operands.length() > 0 {
-            bcCheckReturn(bc, registry, localTypes, program, expression.operands[0])
+            bcCheckReturn(bc, registry, localTypes, program, rootBody, expression.operands[0])
         }
         return
     }
     var i = 0
     while i < expression.operands.length() {
-        bcEval(bc, registry, localTypes, program, expression.operands[i], 0)
+        bcEval(bc, registry, localTypes, program, rootBody, expression.operands[i], 0)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        bcEval(bc, registry, localTypes, program, expression.arguments[i], 0)
+        bcEval(bc, registry, localTypes, program, rootBody, expression.arguments[i], 0)
         i = i + 1
     }
 }
@@ -8741,7 +8748,7 @@ fun bcCopiesScalarNullableReturn(bc: BorrowCheck, registry: SemanticDeclarationR
         bc.bDeclaredTypes[binding])
 }
 
-fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, value: ParserExpressionNode) r: Void {
+fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, value: ParserExpressionNode) r: Void {
     if value.kind == "None" { return }
     if (value.kind == "Literal" and value.literalValue == "null" and
         value.literalType != "String") or
@@ -8752,7 +8759,7 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
     }
     let text = bcText(bc, value, 0)
     if bc.returnConvention == "borrow" or bc.returnConvention == "ref" {
-        bcEval(bc, registry, localTypes, program, value, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, value, 0)
         let freshHeaderResult = bc.closureDepth == 0 and
             functionResultHasBorrowedNullablePayload(bc.functionCanonical)
         if not freshHeaderResult and
@@ -8855,13 +8862,13 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
         return
     }
     if bcCopiesScalarNullableReturn(bc, registry, value) {
-        bcEval(bc, registry, localTypes, program, value, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, value, 0)
         return
     }
     // Owned or Copy result: a borrow may not leave as if it were owned.
     if value.kind == "Closure" {
         let expected = bc.expectedFunctionType
-        bcCheckEscapingClosure(bc, registry, localTypes, program, value, "returned", expected)
+        bcCheckEscapingClosure(bc, registry, localTypes, program, rootBody, value, "returned", expected)
         bcConsumeAllUses(bc, value)
         return
     }
@@ -8889,10 +8896,10 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
                 bc.currentColumn)) +
             bcHelp(help)
         bcReportHere(bc, "E_BORROW_ESCAPES", message)
-        bcEval(bc, registry, localTypes, program, value, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, value, 0)
         return
     }
-    bcEvalValue(bc, registry, localTypes, program, value, "return (move)")
+    bcEvalValue(bc, registry, localTypes, program, rootBody, value, "return (move)")
 }
 
 // ---------------------------------------------------------------------------
@@ -9210,7 +9217,7 @@ fun bcBindingType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
 
 // `let`, `var`, `ref` and `if let` bindings. A named function bound as a
 // value must fit the binding's annotated function type.
-fun bcBind(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode, statement: StatementNode,
+fun bcBind(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode, statement: StatementNode,
     initializer: ParserExpressionNode, ordinal: Int, keyword: String)
     r: Void {
 
@@ -9223,7 +9230,7 @@ fun bcBind(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
             statement.variableType.typeName, bc.moduleName, 0)
         if resolvedFn != "" { bc.expectedFunctionType = resolvedFn }
     }
-    bcBindInner(bc, registry, localTypes, program, block, statement, initializer, ordinal, keyword)
+    bcBindInner(bc, registry, localTypes, program, rootBody, block, statement, initializer, ordinal, keyword)
     bc.expectedFunctionType = savedExpected
 }
 
@@ -9272,7 +9279,7 @@ fun bcVarTakesOwnerField(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
     return false
 }
 
-fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode, statement: StatementNode,
+fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode, statement: StatementNode,
     initializer: ParserExpressionNode, ordinal: Int, keyword: String)
     r: Void {
 
@@ -9291,7 +9298,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
 
     if initializer.kind == "Closure" {
         let expected = bc.expectedFunctionType
-        bcCheckEscapingClosure(bc, registry, localTypes, program, initializer, "bound to " + bcQuote(name), expected)
+        bcCheckEscapingClosure(bc, registry, localTypes, program, rootBody, initializer, "bound to " + bcQuote(name), expected)
         bcConsumeAllUses(bc, initializer)
         if not isVar and not bcClosureNamesEnclosing(bc, registry, initializer) {
             flags = flags + bcFlagPlainFunction()
@@ -9403,16 +9410,16 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
                 refAction = "let " + bcQuote(name) + " change"
                 refText = keyword + " " + name + " = " + initText
             }
-            bcEvalPlace(bc, registry, localTypes, program, initializer, 2, refAction, refText, false, 0)
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, initializer, 2, refAction, refText, false, 0)
             bc.creatingExclusive = false
         } else {
             var temporaryText = "ref " + name + " = " + initText
             if inferredExclusive {
                 temporaryText = keyword + " " + name + " = " + initText
             }
-            bcCheckTemporaryWritable(bc, registry, localTypes, program, initializer,
+            bcCheckTemporaryWritable(bc, registry, localTypes, program, rootBody, initializer,
                 "borrow as exclusive (`ref`)", temporaryText)
-            bcEval(bc, registry, localTypes, program, initializer, 0)
+            bcEval(bc, registry, localTypes, program, rootBody, initializer, 0)
         }
         bcCollectHolds(bc, registry, program, initializer, true, paths, exclusives)
         if paths.length() > 0 { bindingKind = 3 }
@@ -9420,7 +9427,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         not (statement.kind == "IfLet" and bcTypeCopy(bc, registry, typeName) == 1) {
         // (`if let v = view` with a Copy payload copies the value out: v is
         // neither a header nor a borrow of the view's root.)
-        bcEval(bc, registry, localTypes, program, initializer, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, initializer, 0)
         bcCollectNullablePayloadHolds(bc, registry, program, initializer, paths, exclusives, 0)
         if paths.length() == 0 or typeName == "Any" or typeName == "" or
             bcIsProjectionOfOwnedTemporary(bc, registry, program, initializer) {
@@ -9431,8 +9438,8 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bindingKind = 1
     } else if flaggedOwner {
         // Loans come from the found arm; the fallback moves into the binding.
-        bcEval(bc, registry, localTypes, program, initializer.operands[0], 1)
-        bcEvalValue(bc, registry, localTypes, program, initializer.operands[1], "move")
+        bcEval(bc, registry, localTypes, program, rootBody, initializer.operands[0], 1)
+        bcEvalValue(bc, registry, localTypes, program, rootBody, initializer.operands[1], "move")
         bcCollectHolds(bc, registry, program, initializer.operands[0], false, paths, exclusives)
         // The fallback it may own is a local of this function: a loan on it
         // keeps the binding (and anything derived from it) from being
@@ -9446,7 +9453,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         }
         bindingKind = 2
     } else if shapeKind == 2 {
-        bcEval(bc, registry, localTypes, program, initializer, 1)
+        bcEval(bc, registry, localTypes, program, rootBody, initializer, 1)
         bcCollectHolds(bc, registry, program, initializer, false, paths, exclusives)
         bindingKind = 2
         if bcBorrowCallHasImplicitBoxSource(bc, registry, program, initializer) or
@@ -9469,9 +9476,9 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         }
     } else if takesOwnerField {
         // Moving the field needs it free of live borrows.
-        bcEvalPlace(bc, registry, localTypes, program, initializer, 3, "move", initText, false, 0)
+        bcEvalPlace(bc, registry, localTypes, program, rootBody, initializer, 3, "move", initText, false, 0)
     } else {
-        bcEvalValue(bc, registry, localTypes, program, initializer, "move")
+        bcEvalValue(bc, registry, localTypes, program, rootBody, initializer, "move")
         if bcTypeCopy(bc, registry, typeName) == 1 { bindingKind = 4 }
     }
     if name == "_" or name == "" { return }
@@ -9620,7 +9627,7 @@ fun bcMergeFlow(bc: BorrowCheck, state: BorrowFlowState) r: Void {
 
 // '?' has both a continuing success edge and an error exit. Deferred
 // writes on the latter must be checked without changing success loans.
-fun bcCheckPropagatedErrorDefers(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode) r: Void {
+fun bcCheckPropagatedErrorDefers(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode) r: Void {
     if bc.deferOrdinals.length() == 0 { return }
     let success = bcCaptureFlow(bc)
     let savedDead = bc.flowDead
@@ -9628,7 +9635,7 @@ fun bcCheckPropagatedErrorDefers(bc: BorrowCheck, registry: SemanticDeclarationR
     // parked by codegen, but its payload is no longer returned to anyone.
     if bc.deferReplayDepth > 0 { bcRemoveLoans(bc, 0, 3, 0) }
     var last = bc.deferOrdinals.length()
-    bcReplayDefers(bc, registry, localTypes, program, 0, last, true, true)
+    bcReplayDefers(bc, registry, localTypes, program, rootBody, 0, last, true, true)
     bcRestoreFlow(bc, success)
     bc.flowDead = savedDead
 }
@@ -9669,26 +9676,26 @@ fun bcDiscardDefers(bc: BorrowCheck, first: Int) r: Void {
     }
 }
 
-fun bcReplayDeferredStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, statement: StatementNode) r: Void {
+fun bcReplayDeferredStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, statement: StatementNode) r: Void {
     let ordinal = bc.ordinal
     bcEnterStatement(bc, statement, ordinal)
-    bcEval(bc, registry, localTypes, program, statement.initializer, 0)
-    bcEval(bc, registry, localTypes, program, statement.returnValue, 0)
-    bcEval(bc, registry, localTypes, program, statement.expression, 0)
-    bcEval(bc, registry, localTypes, program, statement.condition, 0)
-    bcEval(bc, registry, localTypes, program, statement.loopCondition, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, statement.initializer, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, statement.returnValue, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, statement.expression, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, statement.condition, 0)
+    bcEval(bc, registry, localTypes, program, rootBody, statement.loopCondition, 0)
     bc.statementPath.push(0)
-    bcBlock(bc, registry, localTypes, program, statement.thenBranch)
+    bcBlock(bc, registry, localTypes, program, rootBody, statement.thenBranch)
     bc.statementPath.pop()
     bc.statementPath.push(1)
-    bcBlock(bc, registry, localTypes, program, statement.elseBranch)
+    bcBlock(bc, registry, localTypes, program, rootBody, statement.elseBranch)
     bc.statementPath.pop()
     bc.statementPath.push(2)
-    bcBlock(bc, registry, localTypes, program, statement.loopBody)
+    bcBlock(bc, registry, localTypes, program, rootBody, statement.loopBody)
     bc.statementPath.pop()
 }
 
-fun bcReplayDeferredPath(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode,
+fun bcReplayDeferredPath(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode,
     start: Int, count: Int, offset: Int) r: Void {
     if offset >= count or offset >= 256 {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred statement path")
@@ -9700,25 +9707,25 @@ fun bcReplayDeferredPath(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
         return
     }
     if offset + 1 == count {
-        bcReplayDeferredStatement(bc, registry, localTypes, program, block.statements[index])
+        bcReplayDeferredStatement(bc, registry, localTypes, program, rootBody, block.statements[index])
         return
     }
     let branch = bc.deferPathValues[start + offset + 1]
     if branch == 0 {
-        bcReplayDeferredPath(bc, registry, localTypes, program, block.statements[index].thenBranch,
+        bcReplayDeferredPath(bc, registry, localTypes, program, rootBody, block.statements[index].thenBranch,
             start, count, offset + 2)
     } else if branch == 1 {
-        bcReplayDeferredPath(bc, registry, localTypes, program, block.statements[index].elseBranch,
+        bcReplayDeferredPath(bc, registry, localTypes, program, rootBody, block.statements[index].elseBranch,
             start, count, offset + 2)
     } else if branch == 2 {
-        bcReplayDeferredPath(bc, registry, localTypes, program, block.statements[index].loopBody,
+        bcReplayDeferredPath(bc, registry, localTypes, program, rootBody, block.statements[index].loopBody,
             start, count, offset + 2)
     } else {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "invalid deferred branch path")
     }
 }
 
-fun bcReplayDefers(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, first: Int, last: Int,
+fun bcReplayDefers(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, first: Int, last: Int,
     errorExit: Bool, functionExit: Bool) r: Void {
     if first >= last { return }
     if bc.deferReplayDepth >= 128 {
@@ -9763,16 +9770,16 @@ fun bcReplayDefers(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
             let count = bc.deferPathCounts[deferred]
             while i < count { bc.statementPath.push(bc.deferPathValues[start + i]); i = i + 1 }
             if bc.deferClosureBlock >= 0 {
-                let closureBlock = bc.deferClosureBlock
-                bcReplayDeferredPath(bc, registry, localTypes, program, parserClosureBlockAt(closureBlock), start, count, 0)
+                // A closure's pending defers belong to the body being walked.
+                bcReplayDeferredPath(bc, registry, localTypes, program, rootBody, rootBody, start, count, 0)
             } else if bc.deferRootClass < 0 {
                 let rootItem = bc.functionItems[bc.deferRootFunction]
-                bcReplayDeferredPath(bc, registry, localTypes, program, program.items[rootItem].function.body,
+                bcReplayDeferredPath(bc, registry, localTypes, program, rootBody, program.items[rootItem].function.body,
                     start, count, 0)
             } else {
                 let rootItem = bc.classItems[bc.deferRootClass]
                 let rootMethod = bc.deferRootFunction
-                bcReplayDeferredPath(bc, registry, localTypes, program,
+                bcReplayDeferredPath(bc, registry, localTypes, program, rootBody,
                     program.items[rootItem].classNode.methods[rootMethod].body,
                     start, count, 0)
             }
@@ -9871,7 +9878,7 @@ fun bcFreezeReturnLoans(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
 // statement of its block puts back (ownershipTakeRestoredPlace), or "".
 var g_bcTakeRestorePlace: String = ""
 
-fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode) r: Void {
+fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode) r: Void {
     let savedIndex = bc.curIndex
     bcBeginScope(bc)
     let deferMark = bc.deferOrdinals.length()
@@ -9881,7 +9888,7 @@ fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: 
         bc.statementPath.push(i)
         let savedTakeRestore = g_bcTakeRestorePlace
         g_bcTakeRestorePlace = ownershipTakeRestoredPlace(block, i)
-        bcStatement(bc, registry, localTypes, program, block, block.statements[i])
+        bcStatement(bc, registry, localTypes, program, rootBody, block, block.statements[i])
         g_bcTakeRestorePlace = savedTakeRestore
         bc.statementPath.pop()
         i = i + 1
@@ -9898,7 +9905,7 @@ fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: 
     }
     if not bc.flowDead {
         let deferCount = bc.deferOrdinals.length()
-        bcReplayDefers(bc, registry, localTypes, program, deferMark, deferCount, false, false)
+        bcReplayDefers(bc, registry, localTypes, program, rootBody, deferMark, deferCount, false, false)
     }
     bcDiscardDefers(bc, deferMark)
     bcEndScope(bc)
@@ -10037,7 +10044,7 @@ fun bcBlockWritesThrough(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
 }
 
 // Rule 3.5: the loop holds a loan on the collection it iterates.
-fun bcEnterForLoop(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, statement: StatementNode) r: Void {
+fun bcEnterForLoop(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, statement: StatementNode) r: Void {
     let iterable = statement.expression
     var isRef = statement.bindingKind == "ref"
     if not isRef and iterable.kind != "Range" {
@@ -10061,18 +10068,18 @@ fun bcEnterForLoop(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
     let exclusives = Array<Int>()
     if bcExpressionIsPlaceKind(iterable) and bcPlace(bc, registry, program, iterable) != "" {
         if isRef {
-            bcEvalPlace(bc, registry, localTypes, program, iterable, 2, "iterate with `for ref` over",
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, iterable, 2, "iterate with `for ref` over",
                 header, false, 0)
         } else {
-            bcEvalPlace(bc, registry, localTypes, program, iterable, 1, "iterate over", header, false, 0)
+            bcEvalPlace(bc, registry, localTypes, program, rootBody, iterable, 1, "iterate over", header, false, 0)
         }
         paths.push(bcPlace(bc, registry, program, iterable))
     } else {
         if isRef {
-            bcCheckTemporaryWritable(bc, registry, localTypes, program, iterable,
+            bcCheckTemporaryWritable(bc, registry, localTypes, program, rootBody, iterable,
                 "iterate with `for ref` over", header)
         }
-        bcEval(bc, registry, localTypes, program, iterable, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, iterable, 0)
         bcCollectHolds(bc, registry, program, iterable, isRef, paths, exclusives)
     }
     var i = 0
@@ -10207,7 +10214,7 @@ fun bcCheckSuspendCaptures(bc: BorrowCheck, registry: SemanticDeclarationRegistr
     }
 }
 
-fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode, statement: StatementNode) r: Void {
+fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode, statement: StatementNode) r: Void {
     bc.ordinal = bc.ordinal + 1
     let ordinal = bc.ordinal
     bcEnterStatement(bc, statement, ordinal)
@@ -10232,24 +10239,24 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         var keyword = "let"
         if kind == "Var" { keyword = "var" }
         if statement.bindingKind == "ref" { keyword = "ref" }
-        bcBind(bc, registry, localTypes, program, block, statement, statement.initializer, ordinal, keyword)
+        bcBind(bc, registry, localTypes, program, rootBody, block, statement, statement.initializer, ordinal, keyword)
         // A declaration has no nested blocks, but keep the numbering walk
         // identical for every kind.
         bcBeginScope(bc)
     } else if kind == "Return" {
         if bc.deferReplayDepth > 0 { bcRemoveLoans(bc, 0, 3, 0) }
-        bcCheckReturn(bc, registry, localTypes, program, statement.returnValue)
+        bcCheckReturn(bc, registry, localTypes, program, rootBody, statement.returnValue)
         let exitLoans = bc.lPaths.length()
         if bc.liveness.hasDeferredBodies { bcFreezeReturnLoans(bc, registry, program, statement.returnValue) }
         var lastDefer = bc.deferOrdinals.length()
         let errorOnly = bcReturnMayRunErrdefer(bc, registry, program, statement.returnValue)
-        bcReplayDefers(bc, registry, localTypes, program, 0, lastDefer, errorOnly, true)
+        bcReplayDefers(bc, registry, localTypes, program, rootBody, 0, lastDefer, errorOnly, true)
         bcRemoveLoans(bc, exitLoans, 3, 0)
         bc.flowDead = bc.liveness.hasDeferredBodies
         bcBeginScope(bc)
     } else if kind == "Throw" or kind == "Break" or kind == "Continue" {
-        bcEval(bc, registry, localTypes, program, statement.expression, 0)
-        bcEval(bc, registry, localTypes, program, statement.returnValue, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.expression, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.returnValue, 0)
         var firstDefer = 0
         let caughtThrow = kind == "Throw" and bc.catchDeferMarks.length() > 0
         if caughtThrow {
@@ -10261,7 +10268,7 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         if kind == "Throw" and not caughtThrow and bc.deferReplayDepth > 0 {
             bcRemoveLoans(bc, 0, 3, 0)
         }
-        bcReplayDefers(bc, registry, localTypes, program, firstDefer, lastDefer, kind == "Throw",
+        bcReplayDefers(bc, registry, localTypes, program, rootBody, firstDefer, lastDefer, kind == "Throw",
             kind == "Throw" and not caughtThrow)
         if caughtThrow and bc.liveness.hasDeferredBodies {
             if bc.caughtFlows.length() >= 256 {
@@ -10275,16 +10282,16 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bcBeginScope(bc)
     } else if kind == "While" {
         bcPoisonLoopKeys(bc, statement)
-        bcEval(bc, registry, localTypes, program, statement.loopCondition, 0)
-        bcEval(bc, registry, localTypes, program, statement.condition, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.loopCondition, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.condition, 0)
         bcBeginScope(bc)
     } else if kind == "ForIn" or kind == "ParallelFor" {
         bcBeginScope(bc)
-        bcEnterForLoop(bc, registry, localTypes, program, statement)
+        bcEnterForLoop(bc, registry, localTypes, program, rootBody, statement)
         loopLoans = true
     } else if kind == "IfLet" {
         bcBeginScope(bc)
-        bcBind(bc, registry, localTypes, program, block, statement, statement.condition, ordinal, "if let")
+        bcBind(bc, registry, localTypes, program, rootBody, block, statement, statement.condition, ordinal, "if let")
     } else if kind == "TryCatch" {
         bcBeginScope(bc)
     } else {
@@ -10292,11 +10299,11 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             bc.regionDepth = bc.regionDepth + 1
             enteredRegion = true
         }
-        bcEval(bc, registry, localTypes, program, statement.initializer, 0)
-        bcEval(bc, registry, localTypes, program, statement.returnValue, 0)
-        bcEval(bc, registry, localTypes, program, statement.expression, 0)
-        bcEval(bc, registry, localTypes, program, statement.condition, 0)
-        bcEval(bc, registry, localTypes, program, statement.loopCondition, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.initializer, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.returnValue, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.expression, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.condition, 0)
+        bcEval(bc, registry, localTypes, program, rootBody, statement.loopCondition, 0)
         bcBeginScope(bc)
     }
     let loop = kind == "While" or kind == "ForIn" or kind == "ParallelFor"
@@ -10314,7 +10321,7 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             bc.catchBindingLimits.push(bc.bNames.length())
         }
         bc.statementPath.push(0)
-        bcBlock(bc, registry, localTypes, program, statement.thenBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.thenBranch)
         bc.statementPath.pop()
         let thenDead = bc.flowDead
         let thenState = bcCaptureFlow(bc)
@@ -10335,27 +10342,27 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
                 bcFlagInitialised(), "`catch`")
         }
         bc.statementPath.push(1)
-        bcBlock(bc, registry, localTypes, program, statement.elseBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.elseBranch)
         bc.statementPath.pop()
         let elseDead = bc.flowDead
         if elseDead and not thenDead { bcRestoreFlow(bc, thenState) }
         else if not elseDead and not thenDead { bcMergeFlow(bc, thenState) }
         bc.flowDead = thenDead and elseDead
         bc.statementPath.push(2)
-        bcBlock(bc, registry, localTypes, program, statement.loopBody)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.loopBody)
         bc.statementPath.pop()
     } else if loop and bc.liveness.hasDeferredBodies {
         let entry = bcCaptureFlow(bc)
         bc.statementPath.push(0)
-        bcBlock(bc, registry, localTypes, program, statement.thenBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.thenBranch)
         bc.statementPath.pop()
         bc.flowDead = false
         bc.statementPath.push(1)
-        bcBlock(bc, registry, localTypes, program, statement.elseBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.elseBranch)
         bc.statementPath.pop()
         bc.flowDead = false
         bc.statementPath.push(2)
-        bcBlock(bc, registry, localTypes, program, statement.loopBody)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.loopBody)
         bc.statementPath.pop()
         // A loop may execute zero times. Keep both entry and iteration
         // roots; break/continue terminate the body, not its enclosing scope.
@@ -10363,17 +10370,17 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bc.flowDead = false
     } else {
         bc.statementPath.push(0)
-        bcBlock(bc, registry, localTypes, program, statement.thenBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.thenBranch)
         bc.statementPath.pop()
         if kind == "TryCatch" and statement.variableName != "" {
             bcDeclare(bc, localTypes, statement.variableName, 4, false, "", -1,
                 bcFlagInitialised(), "`catch`")
         }
         bc.statementPath.push(1)
-        bcBlock(bc, registry, localTypes, program, statement.elseBranch)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.elseBranch)
         bc.statementPath.pop()
         bc.statementPath.push(2)
-        bcBlock(bc, registry, localTypes, program, statement.loopBody)
+        bcBlock(bc, registry, localTypes, program, rootBody, statement.loopBody)
         bc.statementPath.pop()
     }
     if loop { bc.loopDeferMarks.pop(); bc.loopOrdinals.pop() }
@@ -10615,7 +10622,7 @@ fun bcCheckFunction(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
         }
         i = i + 1
     }
-    bcBlock(bc, registry, localTypes, program, function.body)
+    bcBlock(bc, registry, localTypes, program, function.body, function.body)
     bcEndScope(bc)
 }
 
