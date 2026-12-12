@@ -3,6 +3,8 @@ import async.structured.{AsyncError, AsyncOperationContext, seen_time_monotonic_
 import async.executor_core.{ExecutorLimits, ExecutorTaskContext, ExecutorCoreLease, executorReleaseContext}
 import async.multithread.{MultithreadExecutor}
 import async.event_loop.{AsyncEventLoop, ReadyIoJob, AsyncIoEvent, AsyncIoRegistration, IoRegistrationFailure, OwnedAsyncIoJob}
+import async.io_lease.{AsyncIoLeaseCounter}
+import async.sockets.{AsyncTcpSocket, SocketAddress}
 import reactor.reactor.{OwnedHandle, Interest}
 import core.result.{Result, Ok, Err}
 import core.option.{Some}
@@ -18,18 +20,35 @@ extern "C" fun seen_sync_live_conditions() r: UInt64
 fun expectError<T>(value: Result<T, AsyncError>, code: String) r: Void {
     if not errorHasProgress<T>(value, code, 0 as UInt64) { abort("reactor adverse error mismatch") }
 }
+// One callback type serves every reactor case in this fixture. It records
+// the event it saw; a timer event never carries a descriptor and a
+// descriptor event is never a timer.
 @send
 class TimerJob {
+    var releases: UInt64
+    var flags: Int32
+    var descriptor: Int64
+    var timer: Bool
+    var runs: Int
     fun onEvent(event: AsyncIoEvent, descriptor: Int64, task: ExecutorTaskContext) r: Bool {
-        return event.timer and descriptor == (-1 as Int64) and not task.isCancelled()
+        this.flags = event.flags; this.descriptor = descriptor
+        this.timer = event.timer; this.runs = this.runs + 1
+        return event.timer == (descriptor == (-1 as Int64)) and not task.isCancelled()
     }
-    fun release() r: Bool { this.free(); return true }
+    fun release() r: Bool {
+        if this.releases != (0 as UInt64) { let previous = addOne(this.releases) }
+        this.free(); return true
+    }
 }
+fun countedJob(releases: UInt64) r: TimerJob {
+    return TimerJob{releases: releases, flags: 0 as Int32, descriptor: -2 as Int64, timer: false, runs: 0}
+}
+fun timerJob() r: TimerJob { return countedJob(0 as UInt64) }
 fun emptyHandle() r: OwnedHandle {
     return OwnedHandle{native: -1 as Int64, owned: false, valid: false}
 }
 fun timer(reactor: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: AsyncIoRegistration {
-    let job = TimerJob{}
+    let job = timerJob()
     return must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(job), emptyHandle(), Interest.Readable, 0 as Int64, ctx))
 }
 // Link heaps cache their allocator metadata. Warm the real storage route once,
@@ -77,7 +96,7 @@ fun main() r: Int { unsafe {
     expectError(reactor.pollOnce(0, ctx), "async.limit"); expectError(reactor.pollOnce(4, ctx), "async.limit")
     expectError(reactor.pollOnce(1, cancelled), "async.cancelled")
     expectError(reactor.pollOnce(1, expired), "async.timeout")
-    var job = TimerJob{}; var handle = emptyHandle()
+    var job = timerJob(); var handle = emptyHandle()
     let taskIdentity = job as Int; let handleIdentity = handle as Int
     let rejection1 = rejectedTimer(registerTimer(reactor, job, handle, Interest.Readable, 0 as Int64, cancelled), "async.cancelled")
     job = rejection1.takeTask(); handle = rejection1.takeDescriptor()
@@ -95,7 +114,7 @@ fun main() r: Int { unsafe {
     job = rejection4.takeTask(); handle = rejection4.takeDescriptor()
     rejection4.takeError().free(); rejection4.releaseEmpty()
     if job as Int != taskIdentity or handle as Int != handleIdentity { abort("registration rejection changed owners") }
-    let wrong = TimerJob{}
+    let wrong = timerJob()
     let rejection5 = rejectedTimer(reactor.register(job, wrong, handle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
     job = rejection5.takeTask(); handle = rejection5.takeDescriptor()
     rejection5.takeError().free(); rejection5.releaseEmpty()
@@ -123,19 +142,20 @@ fun main() r: Int { unsafe {
     // This deterministically tests expiry without sleeping or changing OS time.
     let deadline = seen_time_monotonic_nanos() + (5000000000 as Int64)
     ctx.operation.monotonicDeadline = deadline
-    let dueJob = TimerJob{}; let due = must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(dueJob), emptyHandle(),
+    let dueJob = timerJob(); let due = must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(dueJob), emptyHandle(),
         Interest.Readable, deadline, ctx))
     if reactor.expire(deadline) != (7 as Int32) or reactor.matches(due) { abort("operation expiry retained work") }
     due.free(); ctx.operation.monotonicDeadline = 9223372036854775807 as Int64
     must(reactor.close()); must(reactor.close())
     expectError(reactor.wakeHandle(), "async.invalid"); expectError(reactor.wakeup(), "async.invalid")
     expectError(reactor.pollOnce(1, ctx), "async.limit"); expectError(reactor.dispatchNext(), "async.unavailable")
-    let retained = TimerJob{}; let retainedHandle = emptyHandle()
+    let retained = timerJob(); let retainedHandle = emptyHandle()
     let rejected = rejectedTimer(registerTimer(reactor, retained, retainedHandle, Interest.Readable, 0 as Int64, ctx), "async.invalid")
     rejected.takeTask().release(); rejected.takeDescriptor().free()
     rejected.takeError().free(); rejected.releaseEmpty(); must(reactor.release()); reactor.free(); must(executor.close())
     expectError(AsyncEventLoop<TimerJob>.create(executor, 1), "async.invalid")
     must(executor.release()); executor.free(); dispatchOwnerRetry(wait)
+    leaseCounterContract(); kernelReadiness(ctx)
     executorReleaseContext(ctx); executorReleaseContext(cancelled)
     executorReleaseContext(expired); executorReleaseContext(wait)
     if seen_link_live_count() != liveLinks or seen_memory_used_bytes() != memory or seen_async_readiness_live_handles() != readiness or
@@ -143,7 +163,7 @@ fun main() r: Int { unsafe {
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
         abort("reactor adverse paths leaked resources")
     }
-    println("PASS: ASYNC-002D adverse admission, snapshots, stale handles and expiry")
+    println("PASS: ASYNC-002D adverse admission, snapshots, stale handles, expiry, kernel readiness and lease bounds")
     return 0
 } }
 
@@ -228,4 +248,182 @@ fun dispatchOwnerRetry(ctx: AsyncOperationContext) r: Void { unsafe {
     }
     closeCounter(executions); closeCounter(releases)
     if seen_memory_used_bytes() != memory { abort("I/O dispatch retry leaked owners") }
+} }
+
+// The coordinator-side lease counter is public; its bounds and retryable
+// close contract hold without an event loop around it.
+fun leaseCounterContract() r: Void {
+    expectError(AsyncIoLeaseCounter.create(0), "async.limit")
+    expectError(AsyncIoLeaseCounter.create(1048577), "async.limit")
+    let leases = must(AsyncIoLeaseCounter.create(1))
+    let lease = must(leases.acquire(11 as UInt64))
+    if lease.native != (11 as UInt64) or not lease.active { abort("lease lost its wake target") }
+    expectError(leases.acquire(11 as UInt64), "async.limit")
+    if leases.idleStatus() != (3 as Int32) or leases.close() != (3 as Int32) {
+        abort("lease counter retired while a lease was outstanding")
+    }
+    // A refused close keeps the same native counter so the owner may retry.
+    if leases.native == (0 as UInt64) { abort("refused lease close lost its counter") }
+    if not lease.release() { abort("lease release failed") }
+    if leases.idleStatus() != (0 as Int32) { abort("released lease remained counted") }
+    let again = must(leases.acquire(12 as UInt64))
+    if not again.close() or not again.close() { abort("lease close is not idempotent") }
+    again.free()
+    if leases.release() != (0 as Int32) { abort("idle lease counter refused release") }
+}
+
+fun listeningSocket(ctx: AsyncOperationContext) r: AsyncTcpSocket {
+    let bytes = [127, 0, 0, 1]
+    let address = must(SocketAddress.fromBytes(bytes, 0)); bytes.free()
+    let listener = must(AsyncTcpSocket.create(4, 8 as UInt64))
+    must(listener.bind(address, ctx)); must(listener.listen(2)); address.release()
+    return listener
+}
+fun countedRegistration(reactor: AsyncEventLoop<TimerJob>, releases: UInt64, descriptor: OwnedHandle,
+    timerDeadline: Int64, ctx: AsyncOperationContext) r: AsyncIoRegistration {
+    return must(reactor.registerOwned(OwnedAsyncIoJob<TimerJob>.own(countedJob(releases)), descriptor,
+        Interest.Readable, timerDeadline, ctx))
+}
+// Poll until a callback is queued; every poll succeeds with a bounded count.
+fun pollUntilReady(reactor: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: Void {
+    var attempt = 0
+    while reactor.readyHead < 0 {
+        if attempt >= 10000 { abort("readiness never queued its callback") }
+        let count = must(reactor.pollOnce(3, ctx))
+        if count < 0 or count > 3 { abort("poll returned an unbounded event count") }
+        attempt = attempt + 1
+    }
+}
+fun runReady(reactor: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: ReadyIoJob<TimerJob> {
+    let joined = must(reactor.dispatchNext())
+    let completed = must(joined.join(ctx)); joined.release()
+    return completed
+}
+// Poll an idle loop until it reports a timeout; no poll may report events.
+fun pollUntilTimeout(reactor: AsyncEventLoop<TimerJob>, ctx: AsyncOperationContext) r: Void {
+    var outcome = reactor.pollOnce(3, ctx); var polls = 0
+    while outcome.isOkay() {
+        if outcome.intoOk() != 0 or polls >= 10000 { abort("idle loop produced readiness") }
+        polls = polls + 1; outcome = reactor.pollOnce(3, ctx)
+    }
+    expectError(outcome, "async.timeout")
+}
+fun nanosFromNow(milliseconds: Int) r: Int64 {
+    return seen_time_monotonic_nanos() + (milliseconds as Int64) * (1000000 as Int64)
+}
+
+// Real kernel readiness, kernel refusal and real monotonic deadlines on one
+// loop. Every callback is destroyed exactly once.
+fun kernelReadiness(ctx: AsyncOperationContext) r: Void { unsafe {
+    let releases = counter()
+    let cfg = ExecutorLimits{workers: 1, tasks: 4, queued: 4, helpDepth: 4, stackBytes: 1048576 as UInt64}
+    let executor = must(MultithreadExecutor<ReadyIoJob<TimerJob>>.create(cfg)); cfg.free()
+    let reactor = must(AsyncEventLoop<TimerJob>.create(executor, 3))
+
+    // A retired wake lease cannot wake the loop and no longer blocks close.
+    let wake = must(reactor.wakeHandle())
+    if not wake.lease.close() { abort("wake lease close failed") }
+    expectError(wake.wakeup(), "async.invalid")
+    wake.release()
+
+    // A listener's kernel readiness reaches its callback on a worker; the
+    // finite operation deadline stays armed while the entry is queued.
+    let listener = listeningSocket(ctx)
+    let port = must(listener.boundPort())
+    let listenNative = listener.descriptor.native
+    let bounded = context(); bounded.operation.monotonicDeadline = nanosFromNow(60000)
+    let watched = countedRegistration(reactor, releases, listener.intoHandle(), -1 as Int64, bounded)
+    let bytes = [127, 0, 0, 1]
+    let address = must(SocketAddress.fromBytes(bytes, port)); bytes.free()
+    let client = must(AsyncTcpSocket.create(4, 8 as UInt64))
+    let connecting = must(client.beginConnect(address, ctx))
+    pollUntilReady(reactor, ctx)
+    let accepted = runReady(reactor, ctx)
+    let observed = accepted.task.unwrap().value.unwrap()
+    if observed.runs != 1 or observed.timer or observed.descriptor != listenNative or
+        (observed.flags % (2 as Int32)) != (1 as Int32) {
+        abort("listener readiness reached the wrong callback state")
+    }
+    if reactor.matches(watched) or atomicValue(releases) != (0 as Int64) {
+        abort("dispatched readiness kept its slot or destroyed its callback early")
+    }
+    accepted.release(); watched.free(); must(client.release()); address.release()
+    if atomicValue(releases) != (1 as Int64) { abort("completed readiness callback was not destroyed") }
+
+    // The kernel refuses a descriptor this process does not hold; the
+    // rejection returns both exact owners and keeps the slot free.
+    let stranger = countedJob(releases); let strangerIdentity = stranger as Int
+    let foreign = OwnedHandle{native: 2147483647 as Int64, owned: false, valid: true}
+    let foreignIdentity = foreign as Int
+    let refused = registerTimer(reactor, stranger, foreign, Interest.Readable, -1 as Int64, ctx)
+    let failure = rejectedTimer(refused, "async.invalid")
+    let returned = failure.takeTask(); let handle = failure.takeDescriptor()
+    failure.takeError().free(); failure.releaseEmpty()
+    if returned as Int != strangerIdentity or handle as Int != foreignIdentity or
+        handle.native != (2147483647 as Int64) or reactor.active != 0 or reactor.freeCount != 3 {
+        abort("kernel registration refusal changed its owners or consumed a slot")
+    }
+    returned.release(); handle.free()
+
+    // Polling sleeps only until the earliest timer and never fires it early.
+    let due = nanosFromNow(20)
+    let timed = countedRegistration(reactor, releases, emptyHandle(), due, ctx)
+    pollUntilReady(reactor, ctx)
+    if seen_time_monotonic_nanos() < due { abort("timer became ready before its deadline") }
+    let fired = runReady(reactor, ctx)
+    if not fired.task.unwrap().value.unwrap().timer { abort("timer callback missed its timer event") }
+    fired.release(); timed.free()
+
+    // An operation deadline that passes while the loop waits retires the
+    // watched registration, destroys its callback and reports a timeout.
+    let idle = listeningSocket(ctx)
+    let short = context(); short.operation.monotonicDeadline = nanosFromNow(20)
+    let starving = countedRegistration(reactor, releases, idle.intoHandle(), -1 as Int64, short)
+    pollUntilTimeout(reactor, ctx)
+    if seen_time_monotonic_nanos() < short.operation.monotonicDeadline or reactor.matches(starving) {
+        abort("operation expiry fired early or kept its registration")
+    }
+    starving.free()
+
+    // A deadline that has already passed is enforced before waiting, even
+    // when the entry's own timer lies far beyond it.
+    let brief = context(); brief.operation.monotonicDeadline = nanosFromNow(5)
+    let lapsed = countedRegistration(reactor, releases, emptyHandle(),
+        brief.operation.monotonicDeadline + (60000000000 as Int64), brief)
+    while seen_time_monotonic_nanos() <= brief.operation.monotonicDeadline {}
+    expectError(reactor.pollOnce(3, ctx), "async.timeout")
+    if reactor.matches(lapsed) { abort("lapsed operation kept its registration") }
+    lapsed.free()
+
+    // The poll's own context deadline bounds an otherwise idle wait.
+    let pollCtx = context(); pollCtx.operation.monotonicDeadline = nanosFromNow(20)
+    pollUntilTimeout(reactor, pollCtx)
+    if seen_time_monotonic_nanos() < pollCtx.operation.monotonicDeadline { abort("poll timed out early") }
+
+    if atomicValue(releases) != (5 as Int64) or reactor.active != 0 {
+        abort("reactor lost or duplicated callback destruction")
+    }
+
+    // A full loop refuses admission with both owners; releasing the loop
+    // deregisters the still-watched socket and destroys every live callback.
+    let parked = countedRegistration(reactor, releases, listeningSocket(ctx).intoHandle(), -1 as Int64, ctx)
+    let later = countedRegistration(reactor, releases, emptyHandle(), 9223372036854775806 as Int64, ctx)
+    let last = countedRegistration(reactor, releases, emptyHandle(), 9223372036854775806 as Int64, ctx)
+    let overflow = countedJob(releases); let overflowIdentity = overflow as Int
+    let full = rejectedTimer(registerTimer(reactor, overflow, emptyHandle(), Interest.Readable, 0 as Int64, ctx), "async.limit")
+    let overflowTask = full.takeTask(); let overflowHandle = full.takeDescriptor()
+    full.takeError().free(); full.releaseEmpty()
+    if overflowTask as Int != overflowIdentity or reactor.active != 3 { abort("full loop changed a returned owner") }
+    overflowTask.release(); overflowHandle.free()
+    if atomicValue(releases) != (6 as Int64) { abort("refused callback was not returned intact") }
+    must(reactor.release())
+    if reactor.matches(parked) or reactor.matches(later) or reactor.matches(last) or
+        atomicValue(releases) != (9 as Int64) {
+        abort("loop release kept or lost a live callback")
+    }
+    parked.free(); later.free(); last.free(); reactor.free()
+    must(executor.close()); must(executor.release()); executor.free()
+    closeCounter(releases)
+    executorReleaseContext(bounded); executorReleaseContext(short)
+    executorReleaseContext(brief); executorReleaseContext(pollCtx)
 } }
