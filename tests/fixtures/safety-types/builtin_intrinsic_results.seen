@@ -1,0 +1,61 @@
+// Compiler- and runtime-provided calls no source declares need no annotation:
+// local type resolution reads the result tables code generation types them
+// with (runtime intrinsics, raw builtins, builtin static methods and
+// @derive-synthesized methods), and `__default<T>()` yields its T.
+// OUTPUT: ok 0.5236 80 1 10 3
+// TYPE: main angle Float
+// TYPE: main root Float
+// TYPE: main intMax Int
+// TYPE: main intMin Int
+// TYPE: main settings project.fixture::Settings
+// TYPE: main text String
+// TYPE: main count Int
+// TYPE: main first Int
+// TYPE: main cstr Int
+// TYPE: main back String
+// TYPE: main addr Int
+// TYPE: main raw Int
+// TYPE: main placed Int
+// TYPE: main empty Array<Int>
+extern "C" fun seen_cstr_free(ptr: *Void) r: Void
+
+@derive(Json)
+class Settings {
+    volume: Int
+}
+
+fun main() r: Int {
+    let angle = __Asin(0.5)
+    let root = __Sqrt(4.0)
+    if root != 2.0 { return 1 }
+    let intMax = Int.max()
+    let intMin = Int.min()
+    if intMax <= intMin { return 2 }
+    let settings = Settings.fromJson("{\"volume\":80}")
+    let text = settings.toJson()
+    if text.length() == 0 { return 3 }
+    let sv = SmallVec(4)
+    sv.push(10)
+    let count = sv.length()
+    let first = sv.get(0)
+    let cstr = str_to_cstr("abc")
+    var backLength = 0
+    unsafe {
+        let back = cstr_to_str(cstr)
+        backLength = back.length()
+        seen_cstr_free(cstr as *Void)
+        let addr = ptr_alloc_i32()
+        ptr_store_i32(addr, 7)
+        if ptr_deref_i32(addr) != (7 as Int32) { return 4 }
+        let raw = stackAlloc(64)
+        let placed = constructAt(raw)
+        if placed != raw { return 5 }
+        let empty = __default<Array<Int>>()
+        if empty.length() != 0 { return 6 }
+    }
+    let rounded = (angle * 10000.0 + 0.5).toInt()
+    println("ok 0." + rounded.toString() + " " + settings.volume.toString() +
+        " " + count.toString() + " " + first.toString() + " " +
+        backLength.toString())
+    return 0
+}
