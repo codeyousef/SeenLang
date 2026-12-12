@@ -804,7 +804,11 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         return ExecutorOwnedJob<T>{value: Some<T>(value)}
     }
 
-    static fun bind(value: T, dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, SpawnFailure<T>> {
+    // dispatch is a borrowed view: the object stays with value. Its box is
+    // the call's temporary, which the caller does not release when the
+    // result could hold a reference (a Result), so it is released here, box
+    // only; the object behind it is never dropped.
+    static fun bind(value: T, borrow dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, SpawnFailure<T>> {
         var matched = false
         unsafe {
             matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)

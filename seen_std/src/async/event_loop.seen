@@ -35,7 +35,9 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
     static fun own(value: T) r: OwnedAsyncIoJob<T> {
         return OwnedAsyncIoJob<T>{value: Some<T>(value)}
     }
-    static fun bind(value: T, dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, SpawnFailure<T>> {
+    // dispatch is a borrowed view (see ExecutorOwnedJob.bind): only its box
+    // is released here, never the object behind it.
+    static fun bind(value: T, borrow dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, SpawnFailure<T>> {
         var matched = false
         unsafe {
             matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
@@ -301,7 +303,7 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
 
     // Both APIs consume on every path. Rejection carries the original task
     // and descriptor, so retry never relies on conditional owner inference.
-    fun register(task: T, witness: dyn AsyncIoJob, descriptor: OwnedHandle, interest: Interest,
+    fun register(task: T, borrow witness: dyn AsyncIoJob, descriptor: OwnedHandle, interest: Interest,
         timerDeadline: Int64, context: AsyncOperationContext)
         r: Result<AsyncIoRegistration, IoRegistrationFailure<T>> {
         let bound = OwnedAsyncIoJob<T>.bind(task, witness)
