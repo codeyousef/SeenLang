@@ -2982,6 +2982,9 @@ run_stage1_acceptance_checks() {
     fi
 
     echo "Running ${acceptance_tier}-tier Stage-1 acceptance checks against $compiler_path..."
+    # Each acceptance compile is serial (capped regressions require it);
+    # acceptance gets its parallelism from running groups side by side,
+    # not from the memory-sized worker counts of the build that preceded it.
     if run_guarded_command_to_log_with_failure_watch \
         "${acceptance_tier} Stage-1 acceptance" "$acceptance_timeout" \
         "$MAIN_COMPILER_VMEM_KB" "$acceptance_log" \
@@ -2989,6 +2992,7 @@ run_stage1_acceptance_checks() {
             SEEN_PACKAGE_CLIENT="$SOURCE_PACKAGE_CLIENT" \
             SEEN_COMPILER_SOURCE_ROOT="$REPO_ROOT" \
             SEEN_LOW_MEMORY=1 \
+            SEEN_JOBS=1 SEEN_OPT_JOBS=1 \
             SEEN_MAIN_VMEM_KB="$MAIN_COMPILER_VMEM_KB" \
             SEEN_OPT_VMEM_KB="$OPT_VMEM_KB" \
             SEEN_MEMORY_LIMIT_BYTES="$SEEN_MEMORY_LIMIT_BYTES" \
