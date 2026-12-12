@@ -19,14 +19,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
-# Held LocalTypeEnv migration: this compiler test calls compiler modules that
-# alias global codegen state (getFeature*Impl getters returning globals, which
-# createDeclarationItemContextWithGlobalStateImpl stores), so all-rules
-# checking correctly rejects it. Compile it under the unmigrated switch like
-# those modules; remove this override with that migration.
-run_compiler() { SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
-run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
 invalid="$ROOT/tests/fixtures/inline-data-destructors/positional-reuse-invalid.seen"
 if run_compiler check "$invalid" >"$TMP_DIR/positional-reuse-invalid.log" 2>&1; then
