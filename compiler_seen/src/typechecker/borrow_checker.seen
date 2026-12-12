@@ -62,6 +62,7 @@ import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGloba
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForReceiver}
+import typechecker.ownership_rules.{ownershipIsMapDefaultCall, ownershipAssignsMapDefaultLater}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText}
 import typechecker.ownership_rules.{conventionForResult}
 import typechecker.ownership_rules.{conventionTableWord, functionNeverReturns}
@@ -4513,6 +4514,80 @@ fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck, registry: SemanticDeclaratio
     return bcIsProjectionOfOwnedTemporary(bc, registry, program, base)
 }
 
+// `recv.getOrDefault(key, default)` whose default is a fresh value of a
+// type with ownership (not a place, a literal, a Copy value or a String):
+// the call borrows that default and may return it, and codegen gives it a
+// hidden owner whose life the statement decides (dropOwnNativeMapDefaultState).
+fun bcMapDefaultIsTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode) r: Bool {
+
+    if not ownershipIsMapDefaultCall(expression) { return false }
+    let fallback = expression.arguments[1]
+    if fallback.kind == "Literal" or fallback.kind == "None" { return false }
+    if (fallback.kind == "VarExpr" or fallback.kind == "Variable") and
+        fallback.variableName == "null" { return false }
+    if bcExpressionIsPlaceKind(fallback) and
+        bcPlace(bc, registry, program, fallback) != "" { return false }
+    if bcExpressionTypeCopy(bc, registry, program, fallback) == 1 { return false }
+    if bcTypeBase(bcTypeOf(bc, registry, program, fallback)) == "String" { return false }
+    return true
+}
+
+// Such a call anywhere in the expression, outside closures: a borrow the
+// expression yields may be the temporary default.
+fun bcHasMapDefaultTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode) r: Bool {
+
+    if expression.kind == "None" or expression.kind == "Literal" or
+        expression.kind == "Closure" { return false }
+    if bcMapDefaultIsTemporary(bc, registry, program, expression) { return true }
+    var i = 0
+    while i < expression.operands.length() {
+        if bcHasMapDefaultTemporary(bc, registry, program, expression.operands[i]) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if bcHasMapDefaultTemporary(bc, registry, program, expression.arguments[i]) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// The hidden owner of the getOrDefault defaults of binding (declared just
+// before it, bcBindInner), or -1.
+fun bcMapDefaultOwnerOf(bc: BorrowCheck, binding: Int) r: Int {
+    if binding <= 0 or binding >= bc.bNames.length() { return -1 }
+    if bc.bNames[binding - 1] != "default_of_" + bc.bNames[binding] { return -1 }
+    return binding - 1
+}
+
+// Forget holder's binding loans rooted in token.
+fun bcRemoveHolderLoansOn(bc: BorrowCheck, holder: Int, token: String) r: Void {
+    var write = 0
+    var read = 0
+    let count = bc.lPaths.length()
+    while read < count {
+        let drop = bc.lKind[read] == 0 and bc.lHolder[read] == holder and
+            bcRootOf(bc.lPaths[read]) == token and read >= bc.closureLoanFloor
+        if not drop {
+            if write != read {
+                bc.lPaths[write] = bc.lPaths[read]
+                bc.lExclusive[write] = bc.lExclusive[read]
+                bc.lHolder[write] = bc.lHolder[read]
+                bc.lKind[write] = bc.lKind[read]
+                bc.lCall[write] = bc.lCall[read]
+                bc.lLines[write] = bc.lLines[read]
+                bc.lColumns[write] = bc.lColumns[read]
+                bc.lWhat[write] = bc.lWhat[read]
+            }
+            write = write + 1
+        }
+        read = read + 1
+    }
+    bcTruncateLoans(bc, write)
+}
+
 // True when a call that returns a borrow takes that borrow from a temporary:
 // a receiver or a `borrow`/`ref` argument that is not a place. (A callee
 // with no borrow source at all is rejected where it is declared.)
@@ -8225,6 +8300,17 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
     let paths = Array<String>()
     let exclusives = Array<Int>()
     bcCollectHolds(bc, registry, program, value, false, paths, exclusives)
+    let defaultOwner = bcMapDefaultOwnerOf(bc, binding)
+    if defaultOwner >= 0 and bcMapDefaultIsTemporary(bc, registry, program, value) {
+        // `x = map.getOrDefault(k, T{..})`: x's hidden owner drops the
+        // default it held and owns the new one (ownershipAssignsMapDefaultLater),
+        // so no other live borrow of the old default may remain.
+        let ownerToken = bc.bTokens[defaultOwner]
+        bcRemoveHolderLoansOn(bc, binding, ownerToken)
+        bcAccess(bc, ownerToken, 3, "drop", text, 0)
+        paths.push(ownerToken)
+        exclusives.push(0)
+    }
     var i = 0
     while i < paths.length() {
         if bcRootOf(paths[i]) != bc.bTokens[binding] {
@@ -8760,6 +8846,21 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
     let text = bcText(bc, value, 0)
     if bc.returnConvention == "borrow" or bc.returnConvention == "ref" {
         bcEval(bc, registry, localTypes, program, rootBody, value, 0)
+        if bcHasMapDefaultTemporary(bc, registry, program, value) {
+            let defaultMessage = "cannot return " + bcQuote(text) + " as a `" +
+                bc.returnConvention + "` result: it may be the default of " +
+                "a getOrDefault call, a temporary of " + bcQuote(bc.functionName) +
+                bcNote(bcQuote(bc.functionName) + " declares `r: " +
+                    bc.returnConvention + " " + bc.returnType + "`") +
+                bcNote("returned value, " + bcPosition(bc.currentLine,
+                    bc.currentColumn) + ": the default is created in the " +
+                    "call and dropped when the statement ends") +
+                bcHelp("pass the default in from a `borrow` parameter, or " +
+                    "declare `r: " + bc.returnType + "` and return an owned " +
+                    "copy with `.clone()`")
+            bcReportHere(bc, "E_BORROW_RETURN_ROOT", defaultMessage)
+            return
+        }
         let freshHeaderResult = bc.closureDepth == 0 and
             functionResultHasBorrowedNullablePayload(bc.functionCanonical)
         if not freshHeaderResult and
@@ -9482,6 +9583,22 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         if bcTypeCopy(bc, registry, typeName) == 1 { bindingKind = 4 }
     }
     if name == "_" or name == "" { return }
+    // The fresh defaults of getOrDefault calls in the initializer, and of
+    // those assigned to the binding later, are owned by a hidden local of
+    // this scope (codegen dropNoteLetDefaultOwnerState): a borrow of the
+    // binding may be one of them, so it borrows that local too.
+    let borrowsDefault = (bindingKind == 2 or bindingKind == 3) and
+        bcHasMapDefaultTemporary(bc, registry, program, initializer)
+    if borrowsDefault or (isVar and
+        ownershipAssignsMapDefaultLater(block, bc.curIndex + 1, name)) {
+        let defaultOwner = bcDeclare(bc, localTypes, "default_of_" + name, 1, false,
+            typeName, -1, bcFlagInitialised(),
+            "the getOrDefault defaults that " + bcQuote(name) + " may borrow")
+        if borrowsDefault {
+            paths.push(bc.bTokens[defaultOwner])
+            exclusives.push(0)
+        }
+    }
     var liveId = -1
     if bindingKind == 2 or bindingKind == 3 or
         bcFlagSet(flags, bcFlagOwnedNullableHeader()) {

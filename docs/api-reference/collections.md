@@ -127,6 +127,15 @@ let map = HashMap<String, Int>.withCapacity(100)
 `tryWithCapacity`, `tryInsert` and `tryReserve` return `Result<_, AllocError>`
 instead of stopping when the allocation budget is exhausted.
 
+`getOrDefault` borrows its default and may return it. A default built in the
+call (`map.getOrDefault(k, Entry{..})`) lives as long as the statement, except
+that in `let x = ...` (also nested, `let n = f(map.getOrDefault(..))`) it lives
+until `x`'s scope ends, and in `x = map.getOrDefault(..)` until the next such
+assignment to `x` or the end of `x`'s scope. A borrow of the result therefore
+cannot be returned as `r: borrow V`, and it cannot be used after `x` is
+reassigned that way; bind the default to a local first when it must live
+longer.
+
 The compiler lowers `HashMap` method calls on common key/value types to
 runtime functions. Those functions are internal; call the methods.
 
