@@ -3887,6 +3887,21 @@ fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
     return dropResultCannotBorrowState(resultType)
 }
 
+// Park a fresh receiver (`make().length()`) as a statement temporary. The
+// ledger stores handle words: a receiver lowered as a pointer (Array, Map)
+// is converted to its i64 word first, as every other parked handle is.
+fun dropParkTemporaryReceiverState(receiverReg: String, receiverType: String)
+    r: Void {
+    dropEnsureGlueState(receiverType)
+    var handle = receiverReg
+    if receiverReg.startsWith("%") and mapTypeState(receiverType) == "ptr" {
+        handle = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + handle + " = ptrtoint ptr " +
+            receiverReg + " to i64\n")
+    }
+    dropRegisterOwnedHandleTemp(getSharedCodegenState().output, handle, receiverType)
+}
+
 // A scalar result, or a Result/Option whose arguments are all scalar
 // (`Result<Int, Int>`): it cannot keep an argument's box alive.
 fun dropScalarWrapperResultState(resultType: String) r: Bool {
