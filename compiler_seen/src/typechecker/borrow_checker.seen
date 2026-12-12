@@ -4828,6 +4828,18 @@ fun bcModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry
         callee.canonical != "" and callee.receiver == "borrow"
 }
 
+// E5 on a nullable payload view (design 10.1): the lookup is called
+// directly and every root its result can borrow is the receiver, so taking
+// the receiver exclusively covers every place the payload can be.
+fun bcReceiverOnlyLookup(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "MethodCall" and call.kind != "Call" { return false }
+    if not bcCallHasReceiver(bc, registry, program, call) { return false }
+    let callee = bcResolveCall(bc, registry, program, call)
+    defer { bcReleaseResolvedCallee(callee) }
+    return conventionResultOnlyReceiver(callee.canonical)
+}
+
 // Take the receiver of a mode-polymorphic call exclusively (E5).
 fun bcTakeReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, call: ParserExpressionNode,
     useText: String) r: Void {
@@ -9482,10 +9494,14 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         isRef = true
         inferredExclusive = true
     }
-    // A nullable payload view (`if let child = root.get(k)`, or a binding
-    // of a view header) lends its payload shared only: neither E2 nor E5
-    // may turn it into an exclusive binding, exactly as for
-    // `let box = root.get(k); box.unwrap()`.
+    // A binding of a nullable payload view header (`let b = box`) lends its
+    // payload shared only, exactly as for `let box = root.get(k);
+    // box.unwrap()`: E2 never turns it into an exclusive binding. A direct
+    // call of a read-only lookup whose every non-null result is a place of
+    // its receiver (`if let user = users.get(id)`, or `let found =
+    // users.get(id)` written through later) is E5's exclusive mode on a
+    // nullable result (design 10.1, F6b): the call then loans the receiver
+    // exclusively for the binding's live range.
     let payloadView = shapeKind == 2 and bcOwnsNullableViewHeader(bc, registry, program, initializer)
     if not isRef and shapeKind == 2 and not payloadView and name != "" and name != "_" and
         bcExpressionIsPlaceKind(initializer) and
@@ -9504,8 +9520,9 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             inferredExclusive = true
         }
     }
-    if not isRef and shapeKind == 2 and not payloadView and name != "" and name != "_" and
-        bcModePolymorphicInnerCall(bc, registry, program, initializer, 0) {
+    if not isRef and shapeKind == 2 and name != "" and name != "_" and
+        bcModePolymorphicInnerCall(bc, registry, program, initializer, 0) and
+        (not payloadView or bcReceiverOnlyLookup(bc, registry, program, initializer)) {
         // E5: an accessor's result bound and then changed through is an
         // exclusive binding, exactly as the same call written at each use.
         // For a TLS getter the binding holds an exclusive loan of its

@@ -103,8 +103,10 @@ expect_trap trap_array_bool_write 5 2 yes
 expect_trap trap_while_snapshot 3 3 yes
 expect_trap trap_range_predicate 6 6 yes
 # Safe code cannot shrink an array a for-in iterates: compile-time rejection.
+# The reference check enforces it on migrated code, so check with the old-style
+# runner switch off.
 status=0
-run_compiler check "$FIXTURES/reject_for_in_shrink.seen" --frozen >"$TMP_DIR/reject_for_in_shrink.log" 2>&1 || status=$?
+SEEN_INTERNAL_UNMIGRATED_TESTS=0 run_compiler check "$FIXTURES/reject_for_in_shrink.seen" --frozen >"$TMP_DIR/reject_for_in_shrink.log" 2>&1 || status=$?
 [ "$status" -ne 0 ] || fail 'reject_for_in_shrink: shrinking an iterated array was accepted'
 [ "$(sed 's/\x1b\[[0-9;]*m//g' "$TMP_DIR/reject_for_in_shrink.log" | grep -c '^error\[')" -eq 1 ] &&
     grep -Fq 'error[E_BORROW_CONFLICT]' "$TMP_DIR/reject_for_in_shrink.log" &&
