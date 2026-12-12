@@ -1,4 +1,3 @@
-import memory.allocation.{releaseTraitDispatchBox}
 // Exclusive coordinator policy. Workers own only jobs removed from this loop.
 // An independent Core lease keeps the fixed executor storage alive; the loop
 // never owns the coordinator or closes its workers.
@@ -35,14 +34,11 @@ class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
     static fun own(value: T) r: OwnedAsyncIoJob<T> {
         return OwnedAsyncIoJob<T>{value: Some<T>(value)}
     }
-    // dispatch is a borrowed view (see ExecutorOwnedJob.bind): only its box
-    // is released here, never the object behind it.
+    // dispatch is a borrowed view (see ExecutorOwnedJob.bind): neither its
+    // box nor the object behind it is released here.
     static fun bind(value: T, borrow dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, SpawnFailure<T>> {
         var matched = false
-        unsafe {
-            matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
-            releaseTraitDispatchBox(dispatch as UInt64)
-        }
+        unsafe { matched = executorWitnessMatches(value as UInt64, dispatch as UInt64) }
         if not matched {
             return Err<OwnedAsyncIoJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "io.job.alias", 0 as UInt64)), task: Some<T>(value)})
