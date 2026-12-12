@@ -15,32 +15,13 @@ ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-call-boxing.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=value-call-boxing
 ATTESTED_SEEN="$ATTESTED"
-# Compiler tests (compiler_seen/tests) link compiler modules on the temporary
-# unmigrated list, so their compiles use the old-style test switch. Compiler
-# code linked into the open-receiver and boxing binaries reads the switch at
-# run time, so those two binaries run without it. Ordinary fixtures compile
-# without the switch: it turns drop mode off for every module, and they
-# assert exact destructor counts.
-run_compiler() {
-    local argument
-    for argument in "$@"; do
-        case "$argument" in
-            */compiler_seen/tests/*)
-                SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" "$@"
-                return
-                ;;
-        esac
-    done
-    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
-}
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast receiver-alias "$ROOT/compiler_seen/tests/method_receiver_alias.seen"
 grep -Fxq 'PASS: method receiver aliases resolve in their actual lexical modules' "$TMP_DIR/receiver-alias-fast.log"
-# The proof runs codegen with drop mode on (setDropModeEnabled(true)). The
-# internal old-style test switch would force drop mode off inside the test
-# process, so only its compile sees the switch.
+# The proof runs codegen with drop mode on (setDropModeEnabled(true)).
 compile_fixture fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen"
 run_fixture fast open-receiver
 grep -Fxq 'PASS: open generic receiver ownership requires complete terminal consumption' "$TMP_DIR/open-receiver-fast.log"
