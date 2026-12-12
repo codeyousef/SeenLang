@@ -41,7 +41,7 @@ import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutur
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
 import simd.operation_types.{simdOperationArity, simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
-import typechecker.ownership_rules.{conventionTransfersOwnership, ownershipPlacePath, placeRoot, placesOverlap}
+import typechecker.ownership_rules.{conventionTransfersOwnership, ownershipPlacePath, placeRoot, placesOverlap, placeIsRoot}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges, ownershipCastIsHandleView, ownershipCastProducesRawAddress}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationDecorator}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind, ownershipImplicitMethodCaptures}
@@ -5377,7 +5377,8 @@ fun localBlockAtLevel(block: BlockNode, indices: Array<Int>,
 // reason (not a local initialised by a call, or carried by a loop).
 // The declaration position is returned through declaration[0..1].
 fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
-    roles: Array<Int>, name: String, declaration: Array<Int>) r: String {
+    roles: Array<Int>, name: String, declaration: Array<Int>,
+    anyInitializer: Bool = false) r: String {
     let top = indices.length() - 1
     let root = placeRoot(name)
     var declaringLevel = -1
@@ -5406,7 +5407,8 @@ fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
         let declaringBlock = localBlockAtLevel(body, indices, roles, 0, declaringLevel)
         let declared = declaringBlock.statements[declaringIndex]
         let initializerKind = declared.initializer.kind
-        if root == name and initializerKind != "Call" and initializerKind != "MethodCall" {
+        if root == name and not anyInitializer and initializerKind != "Call" and
+            initializerKind != "MethodCall" {
             return "-"
         }
         declaration[0] = declared.line
@@ -5547,6 +5549,188 @@ fun localLastUseVisitBlock(body: BlockNode, block: BlockNode,
     roles.pop()
 }
 
+// ---- Last-use call arguments ----
+// A call argument that names a local declared in this body is the local's
+// last use when no later statement can read it (a loop-carried local is read
+// by the next iteration), it is mentioned once in its statement, and no
+// closure, defer, pattern, `ref` binding, address-of, reassignment or
+// earlier aliasing binding can still observe it. The argument node is marked
+// so code generation hands an owning parameter the local's own String count
+// instead of retaining a copy the local keeps until its scope ends.
+
+// The local a call argument names directly, or "".
+fun localArgumentLocalName(argument: ParserExpressionNode) r: String {
+    if argument.kind != "Variable" and argument.kind != "VarExpr" { return "" }
+    if argument.operands.length() > 0 or argument.arguments.length() > 0 {
+        return ""
+    }
+    var name = argument.variableName
+    if name == "" { name = argument.literalValue }
+    if name == "" or name == "this" or not placeIsRoot(name) { return "" }
+    return name
+}
+
+// Names of the locals passed directly as call arguments in one statement
+// expression (not inside closures or UI slots, which run later).
+fun localCollectArgumentLocals(expression: ParserExpressionNode,
+    names: Array<String>) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" or
+        kind == "Closure" or getUiSlotCount(expression) > 0 { return }
+    if kind == "Call" or kind == "MethodCall" {
+        var a = 0
+        while a < expression.arguments.length() {
+            let name = localArgumentLocalName(expression.arguments[a])
+            if name != "" { names.push(name) }
+            a = a + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localCollectArgumentLocals(expression.operands[i], names)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        localCollectArgumentLocals(expression.arguments[i], names)
+        i = i + 1
+    }
+}
+
+fun localMarkArgumentLocals(expression: ParserExpressionNode,
+    eligible: Array<String>) r: Void {
+    let kind = expression.kind
+    if kind == "None" or kind == "" or kind == "Literal" or
+        kind == "Closure" or getUiSlotCount(expression) > 0 { return }
+    if kind == "Call" or kind == "MethodCall" {
+        var a = 0
+        while a < expression.arguments.length() {
+            let name = localArgumentLocalName(expression.arguments[a])
+            if name != "" and localStringListHas(eligible, name) {
+                expression.arguments[a].lastUse = true
+            }
+            a = a + 1
+        }
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        localMarkArgumentLocals(expression.operands[i], eligible)
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        localMarkArgumentLocals(expression.arguments[i], eligible)
+        i = i + 1
+    }
+}
+
+// The statement path of the frames: role and index of every level, the
+// key both walks below agree on.
+fun localStatementPathKey(indices: Array<Int>, roles: Array<Int>) r: String {
+    var key = ""
+    var level = 0
+    while level < indices.length() and level < roles.length() {
+        key = key + roles[level].toString() + ":" + indices[level].toString() + "/"
+        level = level + 1
+    }
+    return key
+}
+
+// Finds the last-use arguments of one statement (reading only) and records
+// them as "path|name" keys; localApplyLastUseMarksBlock marks them.
+fun localMarkLastUseArgumentsStatement(body: BlockNode,
+    statement: StatementNode, indices: Array<Int>, roles: Array<Int>,
+    excluded: Array<String>, marks: Array<String>) r: Void {
+    // A loop statement's own expressions run once per iteration.
+    if statement.line <= 0 or localStatementIsLoop(statement) { return }
+    let names = Array<String>()
+    localCollectArgumentLocals(statement.initializer, names)
+    localCollectArgumentLocals(statement.returnValue, names)
+    localCollectArgumentLocals(statement.expression, names)
+    localCollectArgumentLocals(statement.condition, names)
+    let position = localStatementPathKey(indices, roles) + "|"
+    var c = 0
+    while c < names.length() {
+        let name = names[c]
+        if not localStringListHas(excluded, name) and
+            not localStringListHas(marks, position + name) and
+            localStatementMentions(statement, name) == 1 {
+            let declaration = [0, 0]
+            let after = localLastUseAfter(body, indices, roles, name,
+                declaration, true)
+            if after == "" and not localAliasReadElsewhere(name,
+                statement.line, statement.column, declaration[0],
+                declaration[1]) {
+                marks.push(position + name)
+            }
+        }
+        c = c + 1
+    }
+    names.free()
+}
+
+fun localMarkLastUseArgumentsBlock(body: BlockNode, block: BlockNode,
+    indices: Array<Int>, roles: Array<Int>, role: Int,
+    excluded: Array<String>, marks: Array<String>) r: Void {
+    if block.statements.length() == 0 { return }
+    indices.push(0)
+    roles.push(role)
+    let top = indices.length() - 1
+    var i = 0
+    while i < block.statements.length() {
+        indices[top] = i
+        let statement = block.statements[i]
+        let kind = statement.kind
+        if kind != "Defer" and kind != "Errdefer" and not kind.startsWith("Ui") {
+            localMarkLastUseArgumentsStatement(body, statement, indices, roles,
+                excluded, marks)
+            localMarkLastUseArgumentsBlock(body, statement.thenBranch, indices,
+                roles, 0, excluded, marks)
+            localMarkLastUseArgumentsBlock(body, statement.elseBranch, indices,
+                roles, 1, excluded, marks)
+            localMarkLastUseArgumentsBlock(body, statement.loopBody, indices,
+                roles, 2, excluded, marks)
+        }
+        i = i + 1
+    }
+    indices.pop()
+    roles.pop()
+}
+
+// Marks the recorded last-use arguments on the statements they belong to,
+// walking the same frames as localMarkLastUseArgumentsBlock.
+fun localApplyLastUseMarksBlock(block: BlockNode, marks: Array<String>,
+    prefix: String, role: Int) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let kind = block.statements[i].kind
+        if kind != "Defer" and kind != "Errdefer" and not kind.startsWith("Ui") {
+            let path = prefix + role.toString() + ":" + i.toString() + "/"
+            let position = path + "|"
+            let eligible = Array<String>()
+            var m = 0
+            while m < marks.length() {
+                if marks[m].startsWith(position) {
+                    eligible.push(marks[m].substring(position.length(),
+                        marks[m].length()))
+                }
+                m = m + 1
+            }
+            if eligible.length() > 0 {
+                localMarkArgumentLocals(block.statements[i].initializer, eligible)
+                localMarkArgumentLocals(block.statements[i].returnValue, eligible)
+                localMarkArgumentLocals(block.statements[i].expression, eligible)
+                localMarkArgumentLocals(block.statements[i].condition, eligible)
+            }
+            eligible.free()
+            localApplyLastUseMarksBlock(block.statements[i].thenBranch, marks, path, 0)
+            localApplyLastUseMarksBlock(block.statements[i].elseBranch, marks, path, 1)
+            localApplyLastUseMarksBlock(block.statements[i].loopBody, marks, path, 2)
+        }
+        i = i + 1
+    }
+}
+
 // Compute the last-use extraction sites of one function body.
 fun localAnalyzeLastUses(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, function: FunctionNode, owner: String) r: Void {
     localResetLastUses()
@@ -5562,6 +5746,13 @@ fun localAnalyzeLastUses(env: LocalTypeEnv, registry: SemanticDeclarationRegistr
     let roles = Array<Int>()
     localLastUseVisitBlock(function.body, function.body, indices, roles, -1,
         excluded, owner)
+    let lastUseMarks = Array<String>()
+    localMarkLastUseArgumentsBlock(function.body, function.body, indices,
+        roles, -1, excluded, lastUseMarks)
+    if lastUseMarks.length() > 0 {
+        localApplyLastUseMarksBlock(function.body, lastUseMarks, "", -1)
+    }
+    lastUseMarks.free()
     if not g_localHasFieldExtraction { return }
     if localReceiverIsOwn(env, registry) { g_localFieldOwnerRoots.push("this") }
     let declaration = env.findCanonical(registry, owner)

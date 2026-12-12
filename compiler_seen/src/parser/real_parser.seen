@@ -411,6 +411,10 @@ class ParserExpressionNode {
     var arguments: Array<ParserExpressionNode>
     // `unsafe { e }` in expression position: e with unsafe permission.
     var unsafeContext: Bool
+    // Set by local type resolution on a call argument naming a local that
+    // no later statement reads (localMarkLastUseArguments): an owning
+    // parameter receives the local's own String count instead of a copy.
+    var lastUse: Bool
     ///
     Index access: obj[index] - object is variableName, index in operands[0]
     Member access: obj.field - object is variableName, member is callee
@@ -426,7 +430,8 @@ class ParserExpressionNode {
             variableName: "",
             callee: "",
             arguments: Array<ParserExpressionNode>(),
-            unsafeContext: false
+            unsafeContext: false,
+            lastUse: false
         }
     }
 }
@@ -1135,6 +1140,7 @@ fun cloneParserExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
     copy.variableName = expr.variableName
     copy.callee = expr.callee
     copy.unsafeContext = expr.unsafeContext
+    copy.lastUse = expr.lastUse
     var i = 0
     while i < expr.operands.length() {
         copy.operands.push(cloneParserExpression(expr.operands[i]))
@@ -1535,7 +1541,8 @@ fun parserLiteralExpression(value: String, typeName: String) r: ParserExpression
         variableName: "",
         callee: "",
         arguments: Array<ParserExpressionNode>(),
-        unsafeContext: false
+        unsafeContext: false,
+        lastUse: false
     }
 }
 

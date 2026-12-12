@@ -4696,6 +4696,25 @@ fun dropStringTakeValueState(output: StringBuilder,
     return emitDropStringTake(output, getFeatureRegBoxImpl(), valueReg)
 }
 
+// A String local at its last use (typechecker/local_types marks the call
+// argument) passed to an owning parameter gives the parameter the count its
+// owner slot holds: the slot is emptied, so the scope-exit drop releases
+// nothing and the callee's release restores the allocator baseline. Returns
+// false, and changes nothing, unless the argument names an owning String
+// local; the caller then retains a copy as before.
+fun dropStringTransferLastUseState(output: StringBuilder,
+    expr: ParserExpressionNode, varNames: Array<String>) r: Bool {
+
+    if not dropGlueActive() or not expr.lastUse { return false }
+    let entry = dropOwnerEntryOfExprState(expr, varNames)
+    if entry < 0 or dropOwnerType(entry) != "String" { return false }
+    let slot = dropOwnerReg(entry)
+    if not slot.startsWith("%") or dropBorrowedCountSlot(slot) { return false }
+    output.append("  store %SeenString zeroinitializer, ptr " + slot +
+        " ; last use: the owning parameter takes this count\n")
+    return true
+}
+
 // String interpolation in drop mode: the same concatenation chain as
 // generateStringInterpolationFromPartsImpl, with every intermediate value
 // and conversion parked so it is released at the end of the statement.

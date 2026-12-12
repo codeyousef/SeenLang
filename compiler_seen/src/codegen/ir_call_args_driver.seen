@@ -18,7 +18,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -564,7 +564,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             } else if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then
                 // repark that same count until every later argument succeeds.
-                argReg = dropStringTakeValueState(output, argExpr, argReg)
+                // A local at its last use hands over its own count instead.
+                if not dropStringTransferLastUseState(output, argExpr, varNames) {
+                    argReg = dropStringTakeValueState(output, argExpr, argReg)
+                }
                 argReg = parkStringCallArgumentCoreImpl(output, argReg)
                 pendingOrdinaryArguments = pendingOrdinaryArguments + "String\t" + argReg + "\n"
                 ordinaryPrepared = true
