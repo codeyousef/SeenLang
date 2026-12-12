@@ -3,7 +3,8 @@
 // contains the call (directly or nested) until that binding's scope ends; by
 // the binding's assigned-default slot for `x = map.getOrDefault(k, T{..})`
 // until the next such assignment or x's scope end; and by the statement in
-// an `if` or `while` condition (each evaluation) or an expression statement.
+// an `if` or `while` condition (each evaluation), an expression statement or
+// an assignment that reaches the default through another call or a key.
 // Every default is dropped exactly once and never while the result can still
 // be read.
 extern "C" fun seen_memory_used_bytes() r: Int
@@ -102,6 +103,27 @@ fun nested(map: HashMap<Int,Entry>, key: Int, expected: Int) r: Void {
     if expected == -9 and kept.label != "kept-" + key.toString() { abort("nested kept payload") }
     if hit != (key > 1 and expected == -9) { abort("short-circuit getOrDefault") }
 }
+// Assigned inside an inner block: the binding's assigned-default slot owns
+// the assigned default; a default nested in the assigned value (behind a
+// Copy result, or computing the key) ends with its statement.
+fun assignedInner(map: HashMap<Int,Entry>, key: Int, expected: Int,
+    copied: Int) r: Void {
+    let start = drops
+    var entry = map.getOrDefault(3, Entry{id: -13, label: "seed"})
+    var total = 0
+    if key > 0 {
+        total = idOf(map.getOrDefault(key, Entry{id: -14, label: "copied"}))
+        expectDrops(start + 1, "default behind a Copy assignment")
+        entry = map.getOrDefault(map.getOrDefault(key + 200,
+            Entry{id: key, label: "key"}).id, Entry{id: -15, label: "inner"})
+        expectDrops(start + 2, "default computing an assigned key")
+    }
+    total = total + idOf(map.getOrDefault(key, Entry{id: -14, label: "outer"}))
+    expectDrops(start + 3, "default behind an outer Copy assignment")
+    if total != 2 * copied { abort("assigned inner Copy result") }
+    if entry.id != expected { abort("assigned inner getOrDefault result") }
+    if expected == -15 and entry.label != "inner" { abort("assigned inner payload") }
+}
 // A while condition's default ends with each evaluation.
 fun whileCondition(map: HashMap<Int,Entry>) r: Void {
     let start = drops
@@ -125,12 +147,15 @@ fun scenario(map: HashMap<Int,Entry>) r: Void {
     assigned(map, 2, -4)
     expectDrops(start + 20, "assigned defaults and their padding")
     assignedLoop(map)
-    expectDrops(start + 26, "assigned loop defaults at scope end")
+    expectDrops(start + 25, "assigned loop defaults at scope end")
     nested(map, 1, 10)
     nested(map, 2, -9)
-    expectDrops(start + 37, "nested defaults and their padding")
+    expectDrops(start + 36, "nested defaults and their padding")
     whileCondition(map)
-    expectDrops(start + 39, "every default exactly once")
+    expectDrops(start + 38, "while-condition defaults at scope end")
+    assignedInner(map, 1, 10, 10)
+    assignedInner(map, 2, -15, -14)
+    expectDrops(start + 48, "every default exactly once")
 }
 fun main() r: Int {
     let map = HashMap<Int,Entry>(16)

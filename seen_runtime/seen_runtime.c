@@ -2625,7 +2625,7 @@ SeenString __CurrentExecutablePath(void) {
     if (!utf8) seen_oom_abort("__CurrentExecutablePath", utf8_len + 1);
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_path,
             (int)wide_len, utf8, utf8_len, NULL, NULL) != utf8_len) {
-        free(utf8);
+        seen_runtime_free_budgeted(utf8, (int64_t)utf8_len + 1);
         SeenString empty = {0, ""};
         return empty;
     }
@@ -2633,7 +2633,7 @@ SeenString __CurrentExecutablePath(void) {
     /* Owned by Seen code: copy into the active string layout. */
     SeenString result = seen_runtime_copy_string_slice(utf8,
         (int64_t)utf8_len, "__CurrentExecutablePath");
-    free(utf8);
+    seen_runtime_free_budgeted(utf8, (int64_t)utf8_len + 1);
     return result;
 #elif defined(__APPLE__)
     uint32_t size = 0;
@@ -2644,13 +2644,14 @@ SeenString __CurrentExecutablePath(void) {
     }
     char* raw = (char*)seen_try_malloc((int64_t)size);
     if (!raw) seen_oom_abort("__CurrentExecutablePath", size);
+    int64_t raw_size = (int64_t)size;
     if (_NSGetExecutablePath(raw, &size) != 0) {
-        free(raw);
+        seen_runtime_free_budgeted(raw, raw_size);
         SeenString empty = {0, ""};
         return empty;
     }
     char* resolved = realpath(raw, NULL);
-    free(raw);
+    seen_runtime_free_budgeted(raw, raw_size);
     if (!resolved) {
         SeenString empty = {0, ""};
         return empty;
@@ -2671,10 +2672,10 @@ SeenString __CurrentExecutablePath(void) {
             path_buffer[length] = '\0';
             SeenString result = seen_runtime_copy_string_slice(path_buffer,
                 (int64_t)length, "__CurrentExecutablePath");
-            free(path_buffer);
+            seen_runtime_free_budgeted(path_buffer, (int64_t)capacity);
             return result;
         }
-        free(path_buffer);
+        seen_runtime_free_budgeted(path_buffer, (int64_t)capacity);
         if (length < 0) break;
         capacity *= 2;
     }
@@ -2690,21 +2691,21 @@ SeenString __CurrentWorkingDirectory(void) {
         SeenString empty = {0, ""};
         return empty;
     }
-    wchar_t* wide_path = (wchar_t*)seen_try_malloc(
-        (int64_t)needed * (int64_t)sizeof(wchar_t));
+    int64_t wide_bytes = (int64_t)needed * (int64_t)sizeof(wchar_t);
+    wchar_t* wide_path = (wchar_t*)seen_try_malloc(wide_bytes);
     if (!wide_path) {
         seen_oom_abort("__CurrentWorkingDirectory", (int64_t)needed * 2);
     }
     DWORD wide_len = GetCurrentDirectoryW(needed, wide_path);
     if (wide_len == 0 || wide_len >= needed) {
-        free(wide_path);
+        seen_runtime_free_budgeted(wide_path, wide_bytes);
         SeenString empty = {0, ""};
         return empty;
     }
     int utf8_len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
         wide_path, (int)wide_len, NULL, 0, NULL, NULL);
     if (utf8_len <= 0) {
-        free(wide_path);
+        seen_runtime_free_budgeted(wide_path, wide_bytes);
         SeenString empty = {0, ""};
         return empty;
     }
@@ -2712,16 +2713,16 @@ SeenString __CurrentWorkingDirectory(void) {
     if (!utf8) seen_oom_abort("__CurrentWorkingDirectory", utf8_len + 1);
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_path,
             (int)wide_len, utf8, utf8_len, NULL, NULL) != utf8_len) {
-        free(wide_path);
-        free(utf8);
+        seen_runtime_free_budgeted(wide_path, wide_bytes);
+        seen_runtime_free_budgeted(utf8, (int64_t)utf8_len + 1);
         SeenString empty = {0, ""};
         return empty;
     }
-    free(wide_path);
+    seen_runtime_free_budgeted(wide_path, wide_bytes);
     utf8[utf8_len] = '\0';
     SeenString result = seen_runtime_copy_string_slice(utf8,
         (int64_t)utf8_len, "__CurrentWorkingDirectory");
-    free(utf8);
+    seen_runtime_free_budgeted(utf8, (int64_t)utf8_len + 1);
     return result;
 #else
     size_t capacity = 1024;
@@ -2733,11 +2734,11 @@ SeenString __CurrentWorkingDirectory(void) {
         if (getcwd(path_buffer, capacity) != NULL) {
             SeenString result = seen_runtime_copy_string_slice(path_buffer,
                 (int64_t)strlen(path_buffer), "__CurrentWorkingDirectory");
-            free(path_buffer);
+            seen_runtime_free_budgeted(path_buffer, (int64_t)capacity);
             return result;
         }
         int error = errno;
-        free(path_buffer);
+        seen_runtime_free_budgeted(path_buffer, (int64_t)capacity);
         if (error != ERANGE) break;
         capacity *= 2;
     }

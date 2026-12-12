@@ -1,0 +1,44 @@
+// OUTPUT: raw pointer reads: 183 abcde
+class Entry {
+    var name: String
+    var value: Int
+}
+
+// Reads through a raw pointer borrow the pointee: Copy fields copy out and
+// a binding of `*values` is a view, so the array stays the only owner.
+fun readValue(values: *Entry) r: Int {
+    unsafe {
+        let e = *values
+        let copied = (*values).value
+        let second = values[1]
+        return e.value + copied + second.value + values[0].name.length() + e.name.length()
+    }
+}
+
+// A Copy pointee may be moved out freely.
+fun readWord(words: *Int) r: Int {
+    unsafe {
+        let first = *words
+        return first + words[1]
+    }
+}
+
+fun main() r: Int {
+    let entries = Array<Entry>()
+    entries.push(Entry{name: "abc", value: 20})
+    entries.push(Entry{name: "de", value: 5})
+    let words = Array<Int>()
+    words.push(4)
+    words.push(6)
+    var total = 0
+    var round = 0
+    while round < 3 {
+        unsafe {
+            total = total + readValue(entries.dataPtr() as *Entry) +
+                readWord(words.dataPtr() as *Int)
+        }
+        round = round + 1
+    }
+    println("raw pointer reads: " + total.toString() + " " + entries[0].name + entries[1].name)
+    return 0
+}

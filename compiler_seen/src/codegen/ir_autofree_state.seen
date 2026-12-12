@@ -959,11 +959,12 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, stmt: StatementNode, ow
 // statement decides (dropBeginDefaultOwnerPolicyState):
 //   0 unowned: the statement kind is not one of those below (the default
 //     leaks, which is safe);
-//   1 the statement's temporary, in an expression statement that assigns
-//     nothing, an `if` condition, a `while` condition (released after each
-//     evaluation) or a `return`: no binding outlives the statement (the
-//     borrow checker rejects a borrowed result that would, rule
-//     bcHasMapDefaultTemporary);
+//   1 the statement's temporary, in an expression statement (an assignment
+//     too, unless shape 3 below), an `if` condition, a `while` condition
+//     (released after each evaluation) or a `return`: no binding outlives
+//     the statement (the borrow checker rejects a borrowed result that
+//     would, rule bcHasMapDefaultTemporary, and a `var` borrow pointed at
+//     one, bcRepointBorrow);
 //   2 a let or var whose initializer contains getOrDefault calls: one
 //     hidden slot per call (dropDefaultOwnerSlotNameState), zeroed before
 //     the initializer, owns that call's default until the binding's scope
@@ -973,7 +974,10 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, stmt: StatementNode, ow
 //     default slot (ownershipAssignsMapDefaultLater): the slot drops the
 //     default it held and owns the new one until the next such assignment
 //     or x's scope end. The borrow checker treats that assignment as
-//     dropping the previous default.
+//     dropping the previous default. The calls nested in its operands (a
+//     key or a default computed with getOrDefault) are statement
+//     temporaries: the result is the map's element or the outer default,
+//     never theirs.
 // A take (dropTakeDefaultOwnerPolicyState) answers the call with its owner:
 // 0, 1, 3, or 10 + k for the let's slot k.
 var g_dropDefaultOwnerPolicy: Int = 0
@@ -1034,11 +1038,8 @@ fun dropBeginDefaultOwnerPolicyState(stmt: StatementNode) r: Int {
     g_dropDefaultOwnerPolicy = 0
     g_dropDefaultOwnerTarget = ""
     let kind = stmt.kind
-    let top = stmt.expression.kind
-    let assigns = top == "Assignment" or top == "MemberAssignment" or
-        top == "IndexAssignment"
-    if (kind == "Expression" and not assigns) or kind == "If" or
-        kind == "While" or kind == "Return" {
+    if kind == "Expression" or kind == "If" or kind == "While" or
+        kind == "Return" {
         g_dropDefaultOwnerPolicy = 1
     }
     if ownershipStatementAssignsMapDefault(stmt, stmt.expression.variableName) {
@@ -1056,8 +1057,8 @@ fun dropEndDefaultOwnerPolicyState(saved: Int) r: Void {
 
 // Called before a getOrDefault call lowers its receiver. A let's slots are
 // claimed in lowering order, one per call; the assignment's slot belongs to
-// the outermost call only (the assigned value), so a call nested in its
-// operands leaves its default unowned.
+// the outermost call only (the assigned value), and a call nested in its
+// operands owns its default as a statement temporary.
 fun dropTakeDefaultOwnerPolicyState() r: Int {
     let policy = g_dropDefaultOwnerPolicy
     if policy == 2 {
@@ -1067,7 +1068,7 @@ fun dropTakeDefaultOwnerPolicyState() r: Int {
         return 10 + claimed
     }
     if policy == 3 {
-        g_dropDefaultOwnerPolicy = 0
+        g_dropDefaultOwnerPolicy = 1
         g_dropDefaultAssignedSlot = ""
         g_dropDefaultAssignedType = ""
         let name = g_dropDefaultOwnerTarget
