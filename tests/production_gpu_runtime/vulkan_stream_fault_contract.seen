@@ -48,8 +48,7 @@ fun finish(ref owner: GpuVulkanStream, lost: Bool) r: Void {
     }
     abort("bounded stream fault poll fuel exhausted")
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun streamFaultRun() r: Void { unsafe {
     let arguments = args()
     if arguments.length() != 3 { abort("stream fault requires mode and diagnostic") }
     let mode = arguments[1]; let expected = arguments[2]
@@ -110,6 +109,12 @@ fun main() r: Int { unsafe {
         released(a.release(), true); released(b.release(), true)
     }
     world.release(); releaseArgs(arguments)
+} }
+/// The contract runs in streamFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    streamFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native stream fault retained Seen ownership") }
     println("PASS: GPU-006D native stream faults preserve retry signals uncertain acceptance foreign dependencies and exact cleanup")
     return 0
