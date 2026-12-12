@@ -189,6 +189,7 @@ expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 expect_output immutable_field_controls en "fields 7 3 2"
 
 expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
+expect_output call_argument_types en "types 7 3 42 2 102"
 
 check_rejected() {
     local fixture=$1 code=$2
@@ -252,6 +253,10 @@ check_rejected call_method_arity "E_CALL_ARITY]: 'Account.deposit' takes 2 argum
 check_rejected call_static_arity "E_CALL_ARITY]: 'Account.new' takes 1 argument but this call passes 2"
 check_rejected call_function_value_arity "E_CALL_ARITY]: function value 'f' takes 2 arguments but this call passes 1"
 check_rejected call_trailing_block "a trailing block is not passed as an argument"
+# Arguments must be of their parameter's type (E_ARGUMENT_TYPE).
+check_rejected call_argument_type_string "E_ARGUMENT_TYPE]: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"
+check_rejected call_argument_type_class "E_ARGUMENT_TYPE]: argument 'p' of 'report'"
+check_rejected call_argument_type_method "E_ARGUMENT_TYPE]: argument 'amount' of 'Account.deposit' has type 'Bool', but the parameter is 'Int'"
 
 # A default that names a later field is reported once.
 order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"

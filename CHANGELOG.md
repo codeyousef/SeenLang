@@ -936,6 +936,17 @@ memory-safety work is complete.
 
 ### Fixed
 
+- An argument must be of its parameter's type: a call whose argument is a
+  String, Bool, number or class where the closed parameter type is another of
+  these, or a class that is not the parameter's class or a subclass of it, is
+  `E_ARGUMENT_TYPE`, naming the parameter and both types (functions, methods,
+  extensions and imported callees). `h("str")` for an `Int` parameter had
+  compiled and run with the string's address. Integer literals for sized
+  integers, scalar widths, `T` for `T?`, `null` for a nullable parameter,
+  traits, links and generic parameters stay accepted. The standard library's
+  route validator passed a `Char` to a `String` parameter (fixed), and a
+  compiler unit test still passed `Array<String>` caches to functions that now
+  take interned `Array<Int>` keys (fixed).
 - A call must pass the arguments its callee declares: `seen check` and
   `compile` report `E_CALL_ARITY` when a parameter without a default is left
   out, an extra argument is passed, or a named argument names no parameter.

@@ -2130,6 +2130,57 @@ fun testCallArity() r: Void {
         "an imported function is checked once, by its own signature:\n" + imported)
 }
 
+fun argumentTypeDiagnostics(text: String) r: String {
+    let registry = SemanticDeclarationRegistry.new()
+    let program = arityProgram(text)
+    collectLexicalSemanticModule(program, "argtypes", "argtypes.seen", registry)
+    return arityDiagnostics(checkLexicalSemanticModule(program, "argtypes",
+        "argtypes.seen", registry))
+}
+
+fun argumentTypeDeclarations() r: String {
+    return "class Problem {\n    var code: Int\n}\n" +
+    "class Detailed extends Problem {\n    var detail: Int\n}\n" +
+    "class Other {\n    var code: Int\n}\n" +
+    "fun report(p: Problem) r: Int { return p.code }\n" +
+    "fun h(x: Int) r: Int { return x }\n" +
+    "fun narrow(x: Int32) r: Int32 { return x }\n" +
+    "fun label(text: String, note: String?) r: Int { return text.length() }\n" +
+    "fun flag(on: Bool) r: Bool { return on }\n"
+}
+
+// E_ARGUMENT_TYPE: an argument must be of its closed parameter's kind.
+fun testArgumentTypes() r: Void {
+    let accepted = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int {\n" +
+        "    let d = Detailed{{code: 1, detail: 2}}\n" +
+        "    let p = Problem{{code: 3}}\n" +
+        "    let small = narrow(7)\n" +
+        "    let ok = flag(true)\n" +
+        "    return report(d) + report(p) + h(4) + label(\"a\", null) + label(\"b\", \"c\")\n" +
+        "}\n")
+    semanticExpect(not accepted.contains("E_ARGUMENT_TYPE"),
+        "matching argument types are accepted:\n" + accepted)
+    let text = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int { return h(\"str\") }\n")
+    semanticExpect(text.contains("E_ARGUMENT_TYPE: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"),
+        "a String argument for an Int parameter is rejected:\n" + text)
+    let other = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int {\n    let o = Other{{code: 1}}\n    return report(o)\n}\n")
+    semanticExpect(other.contains("E_ARGUMENT_TYPE: argument 'p' of 'report'") and
+        other.contains("Other'"),
+        "an unrelated class argument is rejected:\n" + other)
+    let parent = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun takesDetailed(d: Detailed) r: Int { return d.detail }\n" +
+        "fun main() r: Int {\n    let p = Problem{{code: 1}}\n    return takesDetailed(p)\n}\n")
+    semanticExpect(parent.contains("E_ARGUMENT_TYPE: argument 'd' of 'takesDetailed'"),
+        "a parent class is not its subclass:\n" + parent)
+    let flagged = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int { if flag(1) { return 1 }\n return 0 }\n")
+    semanticExpect(flagged.contains("E_ARGUMENT_TYPE: argument 'on' of 'flag' has type 'Int', but the parameter is 'Bool'"),
+        "an Int argument for a Bool parameter is rejected:\n" + flagged)
+}
+
 fun main() r: Int {
     testNullableDefaultRootIdentity()
     testDestructorSignatureValidation()
@@ -2170,6 +2221,7 @@ fun main() r: Int {
     testTypedImmutableParallelCaptures()
     testAmbientParallelCaptures()
     testCallArity()
+    testArgumentTypes()
     return 0
 }
 
