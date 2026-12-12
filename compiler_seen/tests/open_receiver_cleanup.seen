@@ -3,7 +3,8 @@ import codegen.ir_struct_layout_state.{registerStructLayoutState}
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, registerModulePhysicalClassIdentityImpl, moduleReceiverMethodIdentityImpl}
-import codegen.ir_autofree_state.{dropOpenReceiverFunctionState}
+import codegen.ir_autofree_state.{dropOpenReceiverFunctionState, dropOpenReceiverReturnsAllFieldsState}
+import codegen.ir_generic_aggregate_visit.{genericReceiverCleanupNeedsConcreteImpl}
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindGenericParameters, dropOpenGenericReceiverStorage, dropTypeKind, dropGlueDefinitionsFor}
 import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
 import typechecker.safety_mode.{setDropModeEnabled}
@@ -55,6 +56,43 @@ fun main() r: Int {
     let words = Array<String>(); words.push("borrow")
     genericAggregateRegistryImpl().registerDecorator("receiver::Bucket.release", "receiver_convention", words)
     requireReceiverProof(dropOpenReceiverFunctionState(methods[1], "Bucket") == 0)
+    // A consuming method that moves every parameter-typed field into its
+    // result and leaves only fields whose type is the same in every
+    // instantiation (`tag: Int`) has storage-only receiver cleanup.
+    let outerSource = "class Pair<T> { var left: T; var right: T } " +
+        "class Outer<T> { var tag: Int; var value: T; var sentinel: Int; " +
+        "fun pair(right: T) r: Pair<T> { return Pair<T>{ left: this.value, right: right } } " +
+        "fun keepValue(right: T) r: Pair<T> { return Pair<T>{ left: right, right: right } } }"
+    let outerParsed = run_frontend(outerSource, "open-outer.seen", "en")
+    requireReceiverProof(outerParsed.success)
+    registerStructLayoutState(outerParsed.program.items[1].classNode)
+    let genericNames = Array<String>()
+    genericNames.push("Outer")
+    let genericParams = Array<String>()
+    genericParams.push("T")
+    dropBindGenericParameters(genericNames, genericParams)
+    let outerMethods = outerParsed.program.items[1].classNode.methods
+    requireReceiverProof(dropOpenReceiverReturnsAllFieldsState(outerMethods[0], "Outer"))
+    requireReceiverProof(not dropOpenReceiverReturnsAllFieldsState(outerMethods[1], "Outer"))
+    // Freeing `this` while a parameter-typed field is never touched cannot
+    // be proved erased: the class is lowered per closed use instead. A body
+    // that frees or moves the field keeps the erased proof (and its error).
+    let providerSource = "class Provider<T> { var identity: T; var number: Int; " +
+        "fun release() r: Bool { this.free(); return true } } " +
+        "class Partial<T> { var values: Array<T>; " +
+        "fun release(flag: Bool) r: Void { if flag { this.values.free(); this.free() } } }"
+    let providerParsed = run_frontend(providerSource, "open-provider.seen", "en")
+    requireReceiverProof(providerParsed.success)
+    conventionTableSet("receiver::Provider.release", -1, "own", "actual consuming method")
+    conventionTableSet("receiver::Partial.release", -1, "own", "actual consuming method")
+    let providerParameters = Array<String>()
+    providerParameters.push("T")
+    requireReceiverProof(genericReceiverCleanupNeedsConcreteImpl(
+        providerParsed.program.items[0].classNode, "receiver", providerParameters))
+    requireReceiverProof(not genericReceiverCleanupNeedsConcreteImpl(
+        providerParsed.program.items[1].classNode, "receiver", providerParameters))
+    requireReceiverProof(not genericReceiverCleanupNeedsConcreteImpl(
+        providerParsed.program.items[0].classNode, "seen_std.src.async.jobs", providerParameters))
     setDropModeEnabled(true)
     dropBindRegistry(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "")
     dropBindGenericParameters(["Bucket"], ["T"])

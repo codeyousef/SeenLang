@@ -1,0 +1,39 @@
+// A consuming method of a generic class moves its parameter-typed field into
+// its result and leaves only fields whose type is the same in every
+// instantiation (`tag: Int`, `label: String`): the receiver's remaining
+// storage is dropped through the all-word instance's glue.
+extern "C" fun seen_memory_used_bytes() r: Int64
+fun usedBytes() r: Int64 { unsafe { return seen_memory_used_bytes() } }
+class Pair<T> {
+    var left: T
+    var right: T
+    var sentinel: Int
+}
+class Outer<T> {
+    var tag: Int
+    var label: String
+    var value: T
+    var sentinel: Int
+    fun pair(right: T) r: Pair<T> {
+        return Pair<T>{left: this.value, right: right, sentinel: this.sentinel}
+    }
+}
+class Record { var value: Int }
+fun roundTrip(number: Int) r: Int {
+    let outer = Outer<Record>{tag: 1, label: "label " + number.toString(), value: Record{value: number}, sentinel: 11}
+    let pair = outer.pair(Record{value: number + 1})
+    return pair.left.value + pair.right.value + pair.sentinel
+}
+fun main() r: Int {
+    if roundTrip(7) != 26 { return 1 }
+    let baseline = usedBytes()
+    var round = 0
+    while round < 50 {
+        if roundTrip(round) != round * 2 + 12 { return 2 }
+        round = round + 1
+    }
+    if usedBytes() != baseline { return 3 }
+    println("PASS: open receiver moved fields")
+    return 0
+}
+main()

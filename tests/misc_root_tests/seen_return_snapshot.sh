@@ -25,6 +25,10 @@ done
 source="$ROOT_DIR/tests/fixtures/open-generic-receiver/main.seen"
 for profile in fast release undefined address; do
     compile_case "$profile" open-receiver "$source"
+    compile_case "$profile" open-receiver-moved "$ROOT_DIR/tests/fixtures/open-generic-receiver/moved_fields.seen"
+    grep -Fxq 'PASS: open receiver moved fields' "$TMP_DIR/open-receiver-moved-$profile.log"
+    compile_case "$profile" open-receiver-dyn "$ROOT_DIR/tests/fixtures/open-generic-receiver/dyn_free.seen"
+    grep -Fxq 'PASS: open receiver freed through dyn' "$TMP_DIR/open-receiver-dyn-$profile.log"
 done
 for invalid in conditional early; do
     status=0

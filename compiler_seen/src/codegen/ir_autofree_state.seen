@@ -67,7 +67,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
-import codegen.ir_drop_glue.{dropRegisterRefHandleSlot, dropRefHandleSlotType, dropOpenReceiverWordInstance, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
+import codegen.ir_drop_glue.{dropRegisterRefHandleSlot, dropRefHandleSlotType, dropOpenReceiverWordInstance, dropBindClassDestructorFrames, dropClassDestructorUsesFlagFrame, dropClassDestructorPrivateSymbol, dropBindExternalDestructorFrame, dropExternalDestructorReceiver, dropExternalDestructorFieldsNow, dropBindInlineDestructorRows, dropBindInlineUserCleanupLayouts, dropRegisterTypedInlineTemp, dropRequestTypedInlineTempSlot, dropBeginStringFunctionSlots, dropBindPlaceLiveFlag, dropHasPlaceFlags, dropFindPlaceFlag, dropSetPlaceLive, dropInlineValueType, dropInlinePlaceFieldTypes, dropDeclarePlaceLiveFlag, dropSetFieldsOnlyReceiver, dropFieldsOnlyReceiverSlot, dropGlueActive, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropConstructionTempPending, dropAnyConstructionTempPending, dropClaimConstructionTemp, dropRegisterCleanupTemp, dropClassStorageIndexOfBase, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropValueLayoutsActive, dropActiveImmutableValueClass, dropBindValueLayouts, dropBindActiveValueLayouts, dropBindOwnedInlineLayouts, dropOwnedInlineType, dropRegisterOwnedHandleTemp, dropValueAliasGroupTemp, dropValueFieldsDefinitionsFor, dropValueFieldsSymbol, dropValueClassReleaseDefinitionsFor, dropValueGlobalSlotDefinitionsFor, dropSplitList, dropValueRegisterHandleTemp, dropValueClaimHandleTemp, dropValueGroupTempsSince, dropValueHasGroupTemp, dropValueClaimGroupTemp, dropPhysicalType, dropCanonicalType, dropInsideUnsafe, dropInDestructor, dropBindRegistry, dropGlueSyncModule, dropGlueNoteDefinitionsLength, dropGlueDefinitionsFor, dropGlueWasEmitted, dropGlueMarkEmitted, dropTakeUserDropClasses, dropTypeKind, dropSlotLlvmType, dropTypeHasUserFree, dropRegisterOwner, dropInlineReceiverSlot, dropFindOwner, dropFindOwnerBySlot, dropOwnerReg, dropOwnerType, dropForgetOwnersFrom, emitDropOwnersFrom, emitDropSlotWithRegBox, emitDropZeroSlot, emitDropValue, emitDropLoadSlot, dropInnermostLoopBase, dropTempPush, dropTempTypesSince, emitDropTempsSince, dropTempDiscardSince, dropStatementPositionText, emitDropHandle, dropElementHelperDefinition, dropArrayElementType, dropBindCResources, dropBindGenericParameters, dropTakeDestructors, dropGenericBase, dropGenericArguments, dropGenericParameterList, dropSubstituteType, dropOverwriteSuppressed, dropStringSlotsReady, dropStringHelperDefinition, emitDropStringRetain, emitDropStringRelease, emitDropStringSlot, emitDropStringFunctionSlots, dropResetStringSlotsReady, dropStringTempMark, dropStringRegisterTemp, dropStringClaimTemp, emitDropStringReleaseTempsFrom, emitDropStringFlushTemps, dropStringInnermostLoopTempBase, emitDropStringTake}
 
 var g_dropExcludedCache: String = ""
 var g_dropExcludedCacheStamp: Int = -1
@@ -2993,8 +2993,10 @@ fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: B
     return false
 }
 // True when the method's only statement returns a struct literal that moves
-// every field of the open receiver out (`return Pair<B, A>{first: second,
-// second: first}`): what is left of the receiver is its bare storage.
+// every field of the open receiver whose type mentions a class parameter
+// (`return Pair<B, A>{first: second, second: first}`). The fields left
+// behind have the same type in every instantiation, so the all-word
+// instance's glue drops them, and what remains of the moved ones is storage.
 fun dropOpenReceiverReturnsAllFieldsState(fn: FunctionNode, receiverType: String) r: Bool {
     if fn.body.statements.length() != 1 { return false }
     let statement = fn.body.statements[0]
@@ -3002,6 +3004,18 @@ fun dropOpenReceiverReturnsAllFieldsState(fn: FunctionNode, receiverType: String
     let index = findStructReg(dropPhysicalType(receiverType), getGlobalStructNamesImpl())
     if index < 0 { return false }
     let names = dropSplitList(getGlobalStructFieldNamesImpl()[index], ",")
+    let types = dropSplitList(getGlobalStructFieldTypesImpl()[index], "|")
+    if types.length() != names.length() { return false }
+    let params = dropGenericParameterList(dropPhysicalType(receiverType))
+    if params.length() == 0 { return false }
+    let ints = Array<String>()
+    let bools = Array<String>()
+    var q = 0
+    while q < params.length() {
+        ints.push("Int")
+        bools.push("Bool")
+        q = q + 1
+    }
     var shadowed = "|"
     var p = 0
     while p < fn.params.length() {
@@ -3026,13 +3040,25 @@ fun dropOpenReceiverReturnsAllFieldsState(fn: FunctionNode, receiverType: String
             dropOpenReceiverIsThisState(value.operands[0]) {
             name = value.variableName
         }
-        if name == "" or moved.contains("|" + name + "|") { return false }
-        moved = moved + name + "|"
+        if name == "" {
+            // A parameter or literal of the result never touches the
+            // receiver; anything else might move or borrow it.
+            let parameter = (value.kind == "VarExpr" or value.kind == "Variable") and
+                value.variableName != "this" and value.variableName != "self" and
+                shadowed.contains("|" + value.variableName + "|")
+            if not parameter and value.kind != "Literal" { return false }
+        } else {
+            if moved.contains("|" + name + "|") { return false }
+            moved = moved + name + "|"
+        }
         a = a + 1
     }
     var f = 0
     while f < names.length() {
-        if not names[f].startsWith("@") and not moved.contains("|" + names[f] + "|") { return false }
+        if not names[f].startsWith("@") and not moved.contains("|" + names[f] + "|") and
+            dropSubstituteType(types[f], params, ints) != dropSubstituteType(types[f], params, bools) {
+            return false
+        }
         f = f + 1
     }
     return true
