@@ -1,5 +1,6 @@
 /// Explicit cross-ring CUDA transport. Same-device copies use the existing SDK
 /// ABI; distinct devices require an actively owned, native-capable peer link.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Option}
 import core.operation_context.{OperationContext}
@@ -137,5 +138,5 @@ class GpuCudaDeviceTransfer {
         if peer != null { if peer.borrowers <= 0 { abort("CUDA transfer peer borrower underflow") }; peer.borrowers = peer.borrowers - 1 }
         this.link = null; this.closed = true; return Ok<Bool, GpuError>(true)
     }
-    fun release() r: Result<Bool, GpuError> { let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true) }
+    fun release() r: Result<Bool, Refused<GpuCudaDeviceTransfer, GpuError>> { let closed = this.close(); if closed.isErr() { return Err(Refused<GpuCudaDeviceTransfer, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer(); this.free(); return Ok(true) }
 }

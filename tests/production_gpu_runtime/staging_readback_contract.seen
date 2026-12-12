@@ -1,6 +1,6 @@
 import staging_fixture_support.{ring, claimed, rejected}
 import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun main() r: Int { unsafe {
@@ -32,16 +32,16 @@ fun main() r: Int { unsafe {
     }
     completed(replacement.submitted(3 as UInt64), true)
     gpuFixtureRejected(replacement.close(), "gpu.busy")
-    completed(first.release(), true)
+    released(first.release(), true)
     if owner.core.occupiedBytes != (16 as UInt64) or owner.core.inFlight != 1 {
         abort("completed consumer release affected pending native ownership")
     }
     completed(owner.complete(3 as UInt64), true)
     completed(owner.complete(3 as UInt64), false)
     rejected(owner.reserve(17 as UInt64, 1 as UInt64, op), "gpu.limit")
-    completed(replacement.release(), true); completed(second.release(), true)
+    released(replacement.release(), true); released(second.release(), true)
     if owner.core.occupiedBytes != (0 as UInt64) { abort("acknowledged staging bytes remained occupied") }
-    completed(owner.release(), true); releaseOperation(op)
+    released(owner.release(), true); releaseOperation(op)
     if seen_memory_used_bytes() != baseline { abort("readback acknowledgement leaked staging owners") }
     println("PASS: GPU-006C completed readback retains bytes until consumer acknowledgement")
     return 0

@@ -29,7 +29,8 @@ block. Seen metadata owners still have their normal allocation lifecycle.
 
 `trim` explicitly destroys unused blocks. `close` rejects live buffers with
 `gpu.busy`, drains cached blocks and then releases the provider and context lease.
-`release` also consumes the allocator wrapper. Context shutdown remains blocked
+`release` also consumes the allocator wrapper; when it is refused, the
+`Refused<GpuAllocator, GpuError>` error hands the allocator back in `owner`. Context shutdown remains blocked
 while allocator, block or buffer owners retain leases. Their shared device-wide
 quota comes from `GpuLimits.maxResources`; block count is independently bounded
 by `maxBlocks`. Allocators on the same device share its commitment budget,

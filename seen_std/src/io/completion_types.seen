@@ -1,4 +1,5 @@
 /// Backend-neutral completion ownership. These types never submit native I/O.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Option, None}
 import async.structured.{AsyncError, AsyncOperationContext, asyncStatusCode, asyncFailure}
@@ -43,12 +44,16 @@ class IoRequest {
             operation: operation, fileOffset: fileOffset, bytes: bytes,
             context: executorCopyContext(context), contextOwned: true, nativeEvent: None<Int64>()}
     }
-    fun release() r: Result<Bool, AsyncError> {
+    /// A refused release hands the whole request back, resources included.
+    fun release() r: Result<Bool, Refused<IoRequest, AsyncError>> {
         let released = this.resources.release()
-        if released.isErr() { return released }
+        if released.isErr() {
+            let refused = released.intoErr(); this.resources = refused.owner
+            return Err(Refused<IoRequest, AsyncError>{owner: this, error: refused.error})
+        }
         released.releaseContainer()
         if this.contextOwned { executorReleaseSnapshot(this.context) }
-        this.nativeEvent.free(); this.free(); return Ok<Bool, AsyncError>(true)
+        this.nativeEvent.free(); this.free(); return Ok(true)
     }
 }
 
@@ -56,11 +61,14 @@ class IoRequest {
 class IoRejectedSubmission {
     var request: IoRequest
     var error: AsyncError
-    fun release() r: Result<Bool, AsyncError> {
+    fun release() r: Result<Bool, Refused<IoRejectedSubmission, AsyncError>> {
         let released = this.request.release()
-        if released.isErr() { return released }
+        if released.isErr() {
+            let refused = released.intoErr(); this.request = refused.owner
+            return Err(Refused<IoRejectedSubmission, AsyncError>{owner: this, error: refused.error})
+        }
         released.releaseContainer(); this.error.free(); this.free()
-        return Ok<Bool, AsyncError>(true)
+        return Ok(true)
     }
 }
 
@@ -77,10 +85,13 @@ class IoCompletion {
         // never guesses retry policy from another platform's errno vocabulary.
         error.retryable = false; return Err<UInt64, AsyncError>(error)
     }
-    fun release() r: Result<Bool, AsyncError> {
+    fun release() r: Result<Bool, Refused<IoCompletion, AsyncError>> {
         let released = this.request.release()
-        if released.isErr() { return released }
-        released.releaseContainer(); this.free(); return Ok<Bool, AsyncError>(true)
+        if released.isErr() {
+            let refused = released.intoErr(); this.request = refused.owner
+            return Err(Refused<IoCompletion, AsyncError>{owner: this, error: refused.error})
+        }
+        released.releaseContainer(); this.free(); return Ok(true)
     }
 }
 

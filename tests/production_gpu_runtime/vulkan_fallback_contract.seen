@@ -17,7 +17,7 @@ import compute.operation.{gpuCheckOperation}
 import core.result.{Result, Ok}
 import core.operation_context.{OperationContext}
 import memory.aligned_buffer.{OwnedBuffer}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import device_fixture_support.{operation, releaseOperation}
 import env.env.{args, releaseArgs}
 import io.file.{readText, size}
@@ -94,14 +94,14 @@ fun main() r: Int { unsafe {
     let inputMap = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(input, 0 as UInt64, 148 as UInt64, true, op))
     let scaleMap = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(scale, 0 as UInt64, 16 as UInt64, true, op)); i = 0
     while i < 37 { cpuInput.data[i] = ((4294967200 as UInt64) + ((i * 3) as UInt64)) as UInt32; cpuOutput.data[i] = 2913840557 as UInt32; recoveryPut(inputMap, i, cpuInput.data[i]); i = i + 1 }
-    recoveryPut(scaleMap, 0, 7 as UInt32); completed(inputMap.release(), true); completed(scaleMap.release(), true)
+    recoveryPut(scaleMap, 0, 7 as UInt32); released(inputMap.release(), true); released(scaleMap.release(), true)
     let regions = Array<GpuBufferRegion>()
     regions.push(recoveryTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
     regions.push(recoveryTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, true, op)))
     regions.push(recoveryTake<GpuBufferRegion>(scale.region(0 as UInt64, 16 as UInt64, false, op)))
     regions.push(recoveryTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op)))
     let dispatch = recoveryTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions, op))
-    let stats = recoveryTake<GpuFallbackStats>(GpuFallbackStats.create(4, 1))
+    var stats = recoveryTake<GpuFallbackStats>(GpuFallbackStats.create(4, 1))
     var policy = GpuFallbackPolicy.Disabled
     if not disabled { if lost { policy = GpuFallbackPolicy.DeviceLost } else { policy = GpuFallbackPolicy.OutOfMemory } }
     let submitted = dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op)
@@ -152,7 +152,7 @@ fun main() r: Int { unsafe {
             if lost { if stats.deviceLostSucceeded != 1 or stats.outOfMemorySucceeded != 0 { abort("fallback reason counters differ") } }
             else { if stats.outOfMemorySucceeded != 1 or stats.deviceLostSucceeded != 0 { abort("fallback reason counters differ") } }
         }
-        recoveryReject<Bool>(stats.release(), "gpu.busy"); completed(attempt.release(), true)
+        let refusedStats = stats.release().intoErr(); if refusedStats.error.code != "gpu.busy" { abort("GPU recovery rejection differs") }; stats = refusedStats.owner; released(attempt.release(), true)
     }
     var gpuRetried = false
     if mode == "oom-disabled" {
@@ -161,12 +161,12 @@ fun main() r: Int { unsafe {
         if not complete or retry == (0 as UInt64) { abort("recoverable OOM poisoned explicit GPU retry") }; gpuRetried = true
     }
     if lost { recoveryReject<UInt64>(stream.signal(op), "gpu.device_lost") }
-    completed(dispatch.release(), true)
-    if gpuRetried { let map = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(output, 0 as UInt64, 148 as UInt64, false, op)); i = 0; while i < 37 { if recoveryWord(map, i) != recoveryExpected(i) { abort("explicit native retry changed task semantics") }; i = i + 1 }; completed(map.release(), true) }
-    completed(stats.release(), true); cpuInput.close(); cpuInput.free(); cpuOutput.close(); cpuOutput.free()
-    completed(pipeline.release(), true); physical.release(); completed(stream.release(), true)
-    completed(input.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true)
-    completed(allocator.release(), true); completed(context.release(), true); completed(device.release(), true)
+    released(dispatch.release(), true)
+    if gpuRetried { let map = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(output, 0 as UInt64, 148 as UInt64, false, op)); i = 0; while i < 37 { if recoveryWord(map, i) != recoveryExpected(i) { abort("explicit native retry changed task semantics") }; i = i + 1 }; released(map.release(), true) }
+    released(stats.release(), true); cpuInput.close(); cpuInput.free(); cpuOutput.close(); cpuOutput.free()
+    released(pipeline.release(), true); physical.release(); released(stream.release(), true)
+    released(input.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true)
+    released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
     limits.free(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native GPU-to-CPU fallback ownership inventory did not drain") }
     println("PASS: actual reflected GPU failure, retirement-gated explicit CPU fallback, original causes, native retry and exact ownership")

@@ -1,5 +1,5 @@
 import device_fixture_support.{report, operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{newProviderCounts, provider, opened, created, rejectedContext, completed, leased}
+import provider_fixture_support.{newProviderCounts, provider, opened, created, rejectedContext, completed, released, leased}
 import compute.device.{GpuDevice}
 import compute.context_lease.{GpuContextLease}
 import compute.limits.{GpuLimits}
@@ -23,15 +23,15 @@ fun main() r: Int { unsafe {
             gpuFixtureRejected(first.close(), "gpu.unavailable")
             if not first.active or counts.live != 2 { abort("stress cleanup failure detached ownership") }
         }
-        completed(first.close(), true); completed(secondLease.close(), true); completed(second.release(), true)
+        completed(first.close(), true); completed(secondLease.close(), true); released(second.release(), true)
         if index % 4 == 0 {
             counts.late = true; counts.failDestroy = 1
             rejectedContext(device.createContext(context), "gpu.timeout")
             if counts.live != 1 or device.core.borrowers != 0 { abort("stress late result lost device ownership") }
             counts.late = false
         }
-        completed(device.release(), true); completed(first.release(), true)
-        completed(firstLease.release(), true); completed(secondLease.release(), true)
+        released(device.release(), true); released(first.release(), true)
+        released(firstLease.release(), true); released(secondLease.release(), true)
         context.monotonicDeadline = 9223372036854775807 as Int64
         if counts.live != 0 or seen_memory_used_bytes() != baseline {
             abort("GPU repeated lifecycle leaked native or Seen resources")

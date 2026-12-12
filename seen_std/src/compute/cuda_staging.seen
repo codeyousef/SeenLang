@@ -11,6 +11,7 @@ import compute.staging_ring.{GpuStagingRing, GpuStagingSlice, GPU_STAGING_RESERV
 import compute.error.{GpuError, gpuFailure}
 import compute.operation.{gpuCheckOperation}
 import core.operation_context.{OperationContext}
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Some}
 import inference.span.{Span, MutableSpan}
@@ -263,10 +264,10 @@ class GpuCudaStagingRing {
             buffer: index, bytes: bytes, initialized: 0 as UInt64, active: true})
     }
     fun close() r: Result<Bool, GpuError> { return this.core.close() }
-    fun release() r: Result<Bool, GpuError> {
+    fun release() r: Result<Bool, Refused<GpuCudaStagingRing, GpuError>> {
         let closed = this.close()
-        if closed.isErr() { return closed }; closed.releaseContainer()
-        this.core.release(); this.free(); return Ok<Bool, GpuError>(true)
+        if closed.isErr() { return Err(Refused<GpuCudaStagingRing, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
+        this.core.release(); this.free(); return Ok(true)
     }
 }
 
@@ -331,10 +332,10 @@ class GpuCudaStagingTicket {
         if closed.isErr() { return closed }; closed.releaseContainer(); this.active = false
         return Ok<Bool, GpuError>(true)
     }
-    fun release() r: Result<Bool, GpuError> {
+    fun release() r: Result<Bool, Refused<GpuCudaStagingTicket, GpuError>> {
         let closed = this.close()
-        if closed.isErr() { return closed }; closed.releaseContainer()
-        let slice = this.slice.release(); slice.releaseContainer(); this.free(); return Ok<Bool, GpuError>(true)
+        if closed.isErr() { return Err(Refused<GpuCudaStagingTicket, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
+        let slice = this.slice.release(); slice.releaseContainer(); this.free(); return Ok(true)
     }
 }
 

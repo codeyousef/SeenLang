@@ -17,7 +17,7 @@ import core.option.{None}
 import core.result.{Result}
 import compute.error.{GpuError}
 import device_fixture_support.{operation, releaseOperation}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import compute.device.{GpuDevice, GpuContext}
 import compute.vulkan_abi.{gpuVkU32}
 import json.builder.{seen_string_release_owned}
@@ -84,7 +84,7 @@ fun graphFOracle(borrow output: GpuBuffer<UInt32>, borrow intermediate: GpuBuffe
         if graphFWord(middleMap, i) != middle as UInt32 or graphFWord(finalMap, i) != final as UInt32 { abort("native producer/intermediate/consumer differs from independent wrap-u32 oracle") }; i = i + 1
     }
     if graphFWord(faultMap, 0) != (0 as UInt32) { abort("guarded graph emitted checked fault") }
-    completed(finalMap.release(), true); completed(middleMap.release(), true); completed(faultMap.release(), true)
+    released(finalMap.release(), true); released(middleMap.release(), true); released(faultMap.release(), true)
 }
 
 // Creator-confined owner. No GPU object is ever a worker-task payload.
@@ -140,7 +140,7 @@ class SoakGpu {
         let inputMap = graphFMap(input, true, op); let scaleMap = graphFMap(scale, true, op); i = 0
         while i < 37 { graphFPut(inputMap, i, ((4294967200 as UInt64) + ((i * 3) as UInt64)) as UInt32); i = i + 1 }
         graphFPut(scaleMap, 0, 7 as UInt32)
-        completed(inputMap.release(), true); completed(scaleMap.release(), true)
+        released(inputMap.release(), true); released(scaleMap.release(), true)
         return SoakGpu{device: device, context: context, physical: physical, allocator: allocator,
             stream: stream, pipeline: pipeline, input: input, middle: middle, output: output,
             scale: scale, fault: fault, limits: limits, operation: op}
@@ -167,7 +167,7 @@ class SoakGpu {
         if not ready or sequence == (0 as UInt64) { abort("real GPU completion deadline exceeded") }
         // Mapping cannot coexist with the graph's exclusive writable leases.
         // Drop its native command/region owners before admitting oracle maps.
-        completed(graph.release(), true)
+        released(graph.release(), true)
         graphFOracle(this.output, this.middle, this.fault, this.operation)
         if this.pipeline.borrowers != 0 or this.stream.core.inFlight != 0 { abort("GPU round retained graph owners") }
         let bytes = must(OwnedBuffer<UInt8>.allocate(1 as UInt64, 1 as UInt64, 16 as UInt64))
@@ -180,12 +180,12 @@ class SoakGpu {
         registration.free(); must(writer.release())
     } }
     fun release() r: Void {
-        completed(this.pipeline.release(), true)
-        completed(this.input.release(), true); completed(this.middle.release(), true)
-        completed(this.output.release(), true); completed(this.scale.release(), true); completed(this.fault.release(), true)
-        completed(this.stream.release(), true); completed(this.allocator.release(), true)
+        released(this.pipeline.release(), true)
+        released(this.input.release(), true); released(this.middle.release(), true)
+        released(this.output.release(), true); released(this.scale.release(), true); released(this.fault.release(), true)
+        released(this.stream.release(), true); released(this.allocator.release(), true)
         if this.device.core.resourceBorrowers != 0 or this.device.core.resourceCommittedBytes != (0 as UInt64) { abort("GPU native resource commitment did not drain") }
-        completed(this.context.release(), true); completed(this.device.release(), true)
+        released(this.context.release(), true); released(this.device.release(), true)
         this.physical.release(); this.limits.release(); releaseOperation(this.operation); this.free()
     }
 }

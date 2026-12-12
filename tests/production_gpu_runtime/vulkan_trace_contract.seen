@@ -24,7 +24,7 @@ import core.operation_context.{OperationContext}
 import core.result.{Result}
 import core.option.{Some}
 import device_fixture_support.{operation, releaseOperation}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs, set}
 import io.file.{readText, size}
 import json.builder.{JsonBuilder_new, destroyJsonBuilder, seen_string_clone_owned, seen_string_release_owned}
@@ -139,7 +139,7 @@ fun main() r: Int { unsafe {
     let inputMap = hTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(input, 0 as UInt64, 148 as UInt64, true, op))
     let scaleMap = hTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(scale, 0 as UInt64, 16 as UInt64, true, op)); i = 0
     while i < 37 { hPut(inputMap, i, (i + 1) as UInt32); i = i + 1 }; hPut(scaleMap, 0, 7 as UInt32)
-    completed(inputMap.release(), true); completed(scaleMap.release(), true)
+    released(inputMap.release(), true); released(scaleMap.release(), true)
     let empty = Array<Int>(); let artifact1 = hTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let pipeline1 = hTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact1, empty, op)); empty.free()
     let graph1 = hGraph(stream, pipeline1, clock, input, output, scale, fault, op)
@@ -157,7 +157,7 @@ fun main() r: Int { unsafe {
     let payloadBytes = payload.length()
     if payloadBytes < 32 { abort("native pipeline cache payload is empty") }
     let envelope = hCacheTake(gpuVkCacheEncode(pipeline1.cacheIdentity, payload)); let envelopeBytes = envelope.length(); payload.free()
-    completed(graph1.release(), true); completed(pipeline1.release(), true)
+    released(graph1.release(), true); released(pipeline1.release(), true)
     // Fresh artifact/pipeline from the actual encoded cache, same live queue and clock.
     let artifact2 = hTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let pipeline2 = hTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact2, envelope, op)); envelope.free()
@@ -172,17 +172,17 @@ fun main() r: Int { unsafe {
     i = 0; while i < 1024 { hCycle(graph, op); i = i + 1 }
     if seen_memory_used_bytes() != hotBaseline or seen_sync_live_atomics() != hotAtomics or graph.command != command or graph.commandPool != commandPool or graph.descriptorPool != descriptorPool or clock.pool != queryPool or pipeline2.pipeline != pipelineId or pipeline2.cache != cacheId { abort("persistent H hot state changed native identity/allocation owners") }
     hPhase("done")
-    completed(graph.release(), true)
+    released(graph.release(), true)
     // Independent final CPU arithmetic is only an oracle for real native output.
     // The graph's writable leases have been released before readback admission.
     let resultMap = hTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(output, 0 as UInt64, 148 as UInt64, false, op)); i = 0
-    while i < 37 { if hWord(resultMap, i) != (8 * i + 7) as UInt32 { abort("H final native readback differs from independent numeric oracle") }; i = i + 1 }; completed(resultMap.release(), true)
+    while i < 37 { if hWord(resultMap, i) != (8 * i + 7) as UInt32 { abort("H final native readback differs from independent numeric oracle") }; i = i + 1 }; released(resultMap.release(), true)
     if stats.admitted != 0 or stats.succeeded != 0 or stats.failed != 0 or stats.abandoned != 0 or stats.pendingAttempts != 0 or stats.liveAttempts != 0 or stats.outOfMemorySucceeded != 0 or stats.deviceLostSucceeded != 0 { abort("native H unexpectedly used CPU fallback") }
     let admitted = stats.admitted; let succeeded = stats.succeeded; let failed = stats.failed; let abandoned = stats.abandoned; let pendingAttempts = stats.pendingAttempts; let liveAttempts = stats.liveAttempts; let oomSucceeded = stats.outOfMemorySucceeded; let lostSucceeded = stats.deviceLostSucceeded
-    completed(stats.release(), true); completed(pipeline2.release(), true); completed(clock.release(), true); completed(stream.release(), true)
-    completed(input.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true); completed(allocator.release(), true)
+    released(stats.release(), true); released(pipeline2.release(), true); released(clock.release(), true); released(stream.release(), true)
+    released(input.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true); released(allocator.release(), true)
     if device.core.resourceBorrowers != 0 or device.core.resourceCommittedBytes != (0 as UInt64) { abort("H resource commitment/lease drain failed") }
-    completed(context.release(), true); completed(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
+    released(context.release(), true); released(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     // Only fixed sample arrays and copied identity strings remain for reporting.
     // Exact allocation deltas, not an assumed String/Array allocation size.

@@ -23,6 +23,10 @@ fun fallbackTakeAttempt(result: Result<GpuFallbackAttempt, GpuError>) r: GpuFall
     if result.isErr() { abort("explicit eligible fallback was rejected") }
     let value = result.intoOk(); return value
 }
+fun fallbackReleased<E>(result: Result<Bool, E>, expected: Bool) r: Void {
+    if result.isErr() { abort("native release failed") }
+    if result.intoOk() != expected { abort("release result changed") }
+}
 fun fallbackCompleted(result: Result<Bool, GpuError>, expected: Bool) r: Void {
     if result.isErr() or result.unwrap() != expected { abort("fallback outcome or close result changed") }
     result.releaseContainer()
@@ -115,7 +119,7 @@ fun fallbackPolicyTable(context: OperationContext) r: Void {
                     let attempt = fallbackTakeAttempt(result); admitted = admitted + 1
                     fallbackCheckOriginal(attempt.original.unwrap(), codes[codeIndex])
                     if stats.admitted != admitted or stats.succeeded != 0 or stats.pendingAttempts != 1 { abort("begin counted unexecuted CPU success") }
-                    fallbackCompleted(attempt.release(), true)
+                    fallbackReleased(attempt.release(), true)
                 } else { fallbackRejected(result, codes[codeIndex], "") }
                 if not stats.valid() or stats.liveAttempts != 0 or stats.pendingAttempts != 0 or
                     stats.admitted != admitted or stats.abandoned != admitted or stats.succeeded != 0 or stats.failed != 0 {
@@ -127,7 +131,7 @@ fun fallbackPolicyTable(context: OperationContext) r: Void {
         }
         policyIndex = policyIndex + 1
     }
-    codes.free(); policies.free(); fallbackCompleted(stats.release(), true)
+    codes.free(); policies.free(); fallbackReleased(stats.release(), true)
 }
 
 fun fallbackContextAdmission(context: OperationContext) r: Void {
@@ -145,7 +149,7 @@ fun fallbackContextAdmission(context: OperationContext) r: Void {
     fallbackRejected(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context), "gpu.out_of_memory", "gpu.limit")
     context.limits.maxTargets = 8
     if not stats.valid() or stats.admitted != 0 { abort("failed context admission counted a fallback") }
-    fallbackCompleted(stats.release(), true)
+    fallbackReleased(stats.release(), true)
 }
 
 fun fallbackActualOutcomes(context: OperationContext) r: Void {
@@ -168,12 +172,12 @@ fun fallbackActualOutcomes(context: OperationContext) r: Void {
     fallbackCompleted(success.close(), true); fallbackCompleted(success.close(), false)
     if success.original.isSome() { abort("closed fallback retained its original diagnostic") }
     gpuFixtureRejected(success.finish(fallbackCpuWork(context, 37, 3347)), "gpu.invalid")
-    fallbackCompleted(success.release(), true)
+    fallbackReleased(success.release(), true)
 
     let falseResult = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.DeviceLost, fallbackGpuError("gpu.device_lost"), true, context))
     fallbackCompleted(falseResult.finish(fallbackCpuWork(context, 37, 0)), false)
     fallbackCheckOriginal(falseResult.original.unwrap(), "gpu.device_lost")
-    fallbackCompleted(falseResult.release(), true)
+    fallbackReleased(falseResult.release(), true)
     if stats.succeeded != 2 or stats.deviceLostSucceeded != 1 or stats.outOfMemorySucceeded != 1 { abort("valid false CPU result was treated as failure") }
 
     let failed = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.device_lost"), true, context))
@@ -189,7 +193,7 @@ fun fallbackActualOutcomes(context: OperationContext) r: Void {
     }
     if failed.original.isSome() { abort("CPU failure aliased the transferred GPU cause") }
     // The result exclusively owns both errors, surviving attempt destruction.
-    fallbackCompleted(failed.release(), true)
+    fallbackReleased(failed.release(), true)
     fallbackCheckOriginal(error.causes[0], "gpu.device_lost"); error.release()
 
     let cancelled = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context))
@@ -200,18 +204,18 @@ fun fallbackActualOutcomes(context: OperationContext) r: Void {
     if cancelledError.code != "gpu.fallback_failed" or cancelledError.causes.length() != 2 or
         cancelledError.causes[1].code != "gpu.cancelled" { abort("CPU cancellation did not retain both causes") }
     fallbackCheckOriginal(cancelledError.causes[0], "gpu.out_of_memory")
-    cancelledError.release(); fallbackCompleted(cancelled.release(), true)
+    cancelledError.release(); fallbackReleased(cancelled.release(), true)
 
     let abandoned = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context))
     fallbackCompleted(abandoned.close(), true); fallbackCompleted(abandoned.close(), false)
-    fallbackCompleted(abandoned.release(), true)
+    fallbackReleased(abandoned.release(), true)
     if not stats.valid() or stats.admitted != 5 or stats.succeeded != 2 or stats.failed != 2 or
         stats.abandoned != 1 or stats.liveAttempts != 0 or stats.pendingAttempts != 0 {
         abort("fallback actual outcomes did not partition bounded admissions")
     }
     fallbackCompleted(stats.close(), true); fallbackCompleted(stats.close(), false)
     fallbackRejected(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context), "gpu.out_of_memory", "gpu.invalid")
-    fallbackCompleted(stats.release(), true)
+    fallbackReleased(stats.release(), true)
 }
 
 fun fallbackCounterBounds(context: OperationContext) r: Void { unsafe {
@@ -222,19 +226,19 @@ fun fallbackCounterBounds(context: OperationContext) r: Void { unsafe {
     fallbackRejectedStats(GpuFallbackStats.create(1, 2))
     let maximum = fallbackTakeStats(GpuFallbackStats.create(GPU_MAX_RESOURCES, GPU_MAX_RESOURCES))
     if not maximum.valid() { abort("finite maximum fallback ceilings were rejected") }
-    fallbackCompleted(maximum.release(), true)
+    fallbackReleased(maximum.release(), true)
     let stats = fallbackTakeStats(GpuFallbackStats.create(2, 1))
     let first = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context))
     fallbackRejected(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.device_lost"), true, context), "gpu.device_lost", "gpu.limit")
     fallbackCompleted(first.finish(fallbackCpuWork(context, 37, 3347)), true)
     // A finished attempt is still a statistics borrower.
     fallbackRejected(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.device_lost"), true, context), "gpu.device_lost", "gpu.limit")
-    fallbackCompleted(first.release(), true)
+    fallbackReleased(first.release(), true)
     let second = fallbackTakeAttempt(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.device_lost"), true, context))
-    fallbackCompleted(second.release(), true)
+    fallbackReleased(second.release(), true)
     fallbackRejected(GpuFallbackAttempt.begin(stats, GpuFallbackPolicy.Either, fallbackGpuError("gpu.out_of_memory"), true, context), "gpu.out_of_memory", "gpu.limit")
     if not stats.valid() or stats.admitted != 2 or stats.succeeded != 1 or stats.abandoned != 1 { abort("fallback counters exceeded or reset their finite ceiling") }
-    fallbackCompleted(stats.release(), true)
+    fallbackReleased(stats.release(), true)
 
     let limit = seen_memory_limit_bytes()
     seen_memory_set_limit_bytes(seen_memory_used_bytes() + seen_memory_reserved_bytes() + (4095 as Int64))
@@ -246,7 +250,7 @@ fun fallbackCounterBounds(context: OperationContext) r: Void { unsafe {
     let exhaustedAttempt = GpuFallbackAttempt.begin(budgetStats, GpuFallbackPolicy.Either, gpuError, true, context)
     seen_memory_set_limit_bytes(limit); fallbackRejected(exhaustedAttempt, "gpu.out_of_memory", "gpu.limit")
     if budgetStats.admitted != 0 or not budgetStats.valid() { abort("metadata failure consumed a fallback counter") }
-    fallbackCompleted(budgetStats.release(), true)
+    fallbackReleased(budgetStats.release(), true)
 } }
 
 fun fallbackAliasOwnership(context: OperationContext) r: Void {
@@ -260,7 +264,7 @@ fun fallbackAliasOwnership(context: OperationContext) r: Void {
     // The repeated-finish rejection releases its own error, never the retained original.
     gpuFixtureRejected(attempt.finish(Err<Bool, GpuError>(fallbackGpuError("gpu.out_of_memory"))), "gpu.invalid")
     fallbackCheckOriginal(attempt.original.unwrap(), "gpu.out_of_memory")
-    fallbackCompleted(attempt.release(), true); fallbackCompleted(stats.release(), true)
+    fallbackReleased(attempt.release(), true); fallbackReleased(stats.release(), true)
 }
 
 fun main() r: Int { unsafe {

@@ -743,6 +743,22 @@ memory-safety work is complete.
 
 ### Changed
 
+- A fallible `release()` hands its owner back when it fails. The GPU
+  owners (`GpuDevice`, `GpuContext`, `GpuContextLease`, `GpuAllocator`,
+  `GpuRangeSet`, `GpuBufferRegion`, staging rings and slices, Vulkan streams,
+  events, timestamp pools, graphs, pipelines, dispatches, mappings and copy
+  queues, CUDA staging and peer links, fallback attempts and statistics) and
+  the I/O owners (`AsyncTcpSocket`, `AsyncFdStream`, `CompletedFileIo`,
+  `AsyncFileCompletionQueue`, `IoQueue`, `IoRequest`, `IoCompletion`,
+  `IoRejectedSubmission`, the io_uring, IOCP and macOS open-failure owners)
+  return `Result<Bool, Refused<Self, E>>`: on failure such as `gpu.busy` the
+  error carries the object in `owner`, so the caller retries or inspects it
+  (`device = refused.owner`). Before, a failed release consumed the owner and
+  dropped it. Generic owners (`GpuBuffer<T>`, `WorkerCompletionQueue<T>`) keep
+  the old signature until the compiler specializes partially open generic
+  aggregates; close them before releasing when they must survive a busy
+  result. Seven GPU contracts that check a busy release now run under the full
+  rules.
 - `AsyncByteSpan.take` and `AsyncFdStream.take` return the rejected owner:
   their error type is `core.ownership.Refused<OwnedBuffer<UInt8>, AsyncError>`
   and `Refused<OwnedHandle, AsyncError>`, carrying the error and the caller's

@@ -10,6 +10,7 @@ import compute.memory_kind.{GpuMemoryKind, gpuMemoryKindKnown}
 import compute.error.{GpuError, gpuFailure}
 import compute.operation.{gpuCheckOperation}
 import core.operation_context.{OperationContext}
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import memory.allocation.{allocationBudgetAvailable}
 
@@ -73,9 +74,9 @@ class GpuAllocator {
     fun stats() r: Result<GpuStats, GpuError> { return this.core.stats() }
     fun trim() r: Result<Bool, GpuError> { return this.core.trim() }
     fun close() r: Result<Bool, GpuError> { return this.core.close() }
-    fun release() r: Result<Bool, GpuError> {
+    fun release() r: Result<Bool, Refused<GpuAllocator, GpuError>> {
         let closed = this.close()
-        if closed.isErr() { return closed }
-        closed.releaseContainer(); this.core.release(); this.free(); return Ok<Bool, GpuError>(true)
+        if closed.isErr() { return Err(Refused<GpuAllocator, GpuError>{owner: this, error: closed.intoErr()}) }
+        closed.releaseContainer(); this.core.release(); this.free(); return Ok(true)
     }
 }

@@ -16,6 +16,10 @@ fun peerTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.operation); println(error.message); abort("CUDA peer transport failed") }
     let value = result.intoOk(); return value
 }
+fun peerReleased<E>(result: Result<Bool, E>, expected: Bool) r: Void {
+    if result.isErr() { abort("native release failed") }
+    if result.intoOk() != expected { abort("release result changed") }
+}
 fun peerDone(result: Result<Bool, GpuError>, expected: Bool) r: Void {
     if peerTake<Bool>(result) != expected { abort("CUDA peer completion state differs") }
 }
@@ -69,7 +73,7 @@ fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, link: Option<GpuCuda
             peerReject<Bool>(transfer.start(op), "gpu.invalid")
         }
         peerReject<Bool>(upload.close(), "gpu.busy"); peerReject<Bool>(received.close(), "gpu.busy")
-        peerDone(transfer.close(), true); peerDone(transfer.close(), false); peerDone(transfer.release(), true)
+        peerDone(transfer.close(), true); peerDone(transfer.close(), false); peerReleased(transfer.release(), true)
         // A destination failure must leave source bytes and its own stream usable.
         var download: GpuCudaStagingTicket = received
         if fault { download = peerTake<GpuCudaStagingTicket>(source.reserve(29 as UInt64, op)); peerDone(gpuCudaStagingDownload(download, upload, 11 as UInt64, op), true) }
@@ -78,10 +82,10 @@ fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, link: Option<GpuCuda
         i = 64; while i < 128 { host.data[i] = 173 as UInt8; i = i + 1 }
         peerDone(download.read(MutableSpan<UInt8>{data: ((host.data as UInt64) + (67 as UInt64)) as *UInt8, length: 29 as UInt64}, 0 as UInt64, op), true)
         i = 64; while i < 128 { var expected = 173; if i >= 67 and i < 96 { expected = ((i - 67 + 11) * 7 + 193 + cycle * 11) % 256 }; if host.data[i] != (expected as UInt8) { abort("CUDA device transport byte oracle or canary differs") }; i = i + 1 }
-        peerDone(download.release(), true); peerDone(received.release(), true); peerDone(upload.release(), true)
+        peerReleased(download.release(), true); peerReleased(received.release(), true); peerReleased(upload.release(), true)
         if fault { break }; cycle = cycle + 1
     }
-    host.close(); host.free(); peerDone(source.release(), true); peerDone(destination.release(), true); link.free()
+    host.close(); host.free(); peerReleased(source.release(), true); peerReleased(destination.release(), true); link.free()
 }
 fun peerInvalidActivation(count: Int32, op: OperationContext) r: Void {
     // Synthetic NEGATIVE owner metadata bypasses capability admission solely to
@@ -108,7 +112,7 @@ fun peerInvalidActivation(count: Int32, op: OperationContext) r: Void {
     // This checks cleanup-state handling, not actual physical peer cleanup.
     peerDone(peer.close(), true); peerDone(peer.close(), false)
     if peer.enabled or not peer.closed { abort("705 cleanup retained peer admission") }
-    peerDone(peer.release(), true)
+    peerReleased(peer.release(), true)
 }
 fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
@@ -144,7 +148,7 @@ fun main() r: Int { unsafe {
         let capability = peerTake<GpuCudaPeerCapability>(GpuCudaPeerCapability.query(0 as Int32, 1 as Int32, op))
         if capability.canAccessPeer {
             let peer = peerTake<GpuCudaPeerLink>(GpuCudaPeerLink.prepare(capability)); peerDone(peer.open(op), true)
-            peerCopy(0 as Int32, 1 as Int32, Some<GpuCudaPeerLink>(peer), op, false); peerDone(peer.release(), true)
+            peerCopy(0 as Int32, 1 as Int32, Some<GpuCudaPeerLink>(peer), op, false); peerReleased(peer.release(), true)
             println("CLASSIFICATION: distinct-device native CUDA peer transfer executed")
         } else { println("CLASSIFICATION: SDK reports distinct-device peer access unsupported; no peer copy or fallback scheduled") }
         capability.free()

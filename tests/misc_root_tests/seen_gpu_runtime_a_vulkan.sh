@@ -37,7 +37,12 @@ for profile in fast release undefined address; do
         if [ "$name" = vulkan_abi ]; then
             compile_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
         else
-            compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+            if [ "$name" = vulkan_provider ]; then
+                # Migrated to the full rules: a refused release hands its owner back.
+                (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen")
+            else
+                compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+            fi
         fi
         # Provider discovery opens three instances (cancelled discovery opens none).
         if [ "$name" = vulkan_provider ]; then seen_use_vulkan_leak_control 3; fi
@@ -59,6 +64,8 @@ for name in "${native_fixtures[@]}" vulkan_properties_fuzz; do
     if [ "$name" = vulkan_properties_fuzz ]; then source="$ROOT_DIR/tests/production_gpu_runtime/$name.seen"; fi
     if [ "$name" = vulkan_abi ] || [ "$name" = vulkan_properties_fuzz ]; then
         compile_fixture fast "coverage-$name" "$source"
+    elif [ "$name" = vulkan_provider ]; then
+        (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture fast "coverage-$name" "$source")
     else
         compile_vulkan_fixture fast "coverage-$name" "$source"
     fi

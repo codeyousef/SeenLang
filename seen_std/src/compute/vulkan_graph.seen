@@ -1,5 +1,6 @@
 /// Bounded creator-confined command DAG. Nodes retain pipelines; the graph owns
 /// each region exactly once, including producer/consumer intermediate writes.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Option, Some}
 import core.operation_context.{OperationContext}
@@ -51,9 +52,9 @@ class GpuVulkanGraphNode {
         this.pipeline.borrowers = this.pipeline.borrowers - 1; this.closed = true
         return Ok<Bool, GpuError>(true)
     }
-    fun release() r: Result<Bool, GpuError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
-        this.regions.free(); this.dependencies.free(); this.sets.free(); this.free(); return Ok<Bool, GpuError>(true)
+    fun release() r: Result<Bool, Refused<GpuVulkanGraphNode, GpuError>> {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<GpuVulkanGraphNode, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
+        this.regions.free(); this.dependencies.free(); this.sets.free(); this.free(); return Ok(true)
     }
 }
 
@@ -402,10 +403,10 @@ class GpuVulkanCommandGraph {
         if this.timingRetained and timer != null { timer.dropGraph(); this.timingRetained = false }; this.timing = null
         if this.retained { this.core.dropBorrow(); this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
     } }
-    fun release() r: Result<Bool, GpuError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
+    fun release() r: Result<Bool, Refused<GpuVulkanCommandGraph, GpuError>> {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<GpuVulkanCommandGraph, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
         this.regions.free(); this.nodes.free(); this.sample.free()
         this.order.free(); this.reaches.free(); this.faultRegions.free(); this.faultAddresses.free(); this.free()
-        return Ok<Bool, GpuError>(true)
+        return Ok(true)
     }
 }

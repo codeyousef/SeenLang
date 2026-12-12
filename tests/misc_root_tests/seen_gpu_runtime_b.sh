@@ -43,9 +43,17 @@ source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
     done
 )
 fixtures=(resource_foundations resource_geometry resource_ranges resource_allocator resource_adverse resource_stress resource_cleanup_budget)
+# Migrated to the full rules: a refused release hands its owner back
+# (core.ownership.Refused), so these compile with the switch off.
+migrated_case() {
+    case "$2" in
+        resource_ranges|resource_allocator|resource_adverse|coverage-resource_ranges|coverage-resource_allocator|coverage-resource_adverse) (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_case "$@") ;;
+        *) compile_case "$@" ;;
+    esac
+}
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do
-        compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        migrated_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     done
 done
 readelf -d "$TMP_DIR/resource_allocator-fast" > "$TMP_DIR/explicit-provider-libraries.txt"
@@ -82,7 +90,7 @@ for name in "${fixtures[@]}" "${native_fixtures[@]}" vulkan_properties_fuzz; do
         compile_vulkan_fixture fast "coverage-$name" "$source"
         run_fixture fast "coverage-$name"
     else
-        compile_case fast "coverage-$name" "$source"
+        migrated_case fast "coverage-$name" "$source"
     fi
     coverage+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done

@@ -3,8 +3,8 @@ import compute.device.{GpuDevice}
 import compute.error.{GpuError}
 import core.result.{Result}
 import compute.limits.{GpuLimits}
-import device_fixture_support.{report, operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{newProviderCounts, provider, opened, created, completed}
+import device_fixture_support.{report, operation, releaseOperation, gpuFixtureRejected, gpuFixtureRefused}
+import provider_fixture_support.{newProviderCounts, provider, opened, created, completed, released}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_memory_reserved_bytes() r: Int64
 extern "C" fun seen_memory_limit_bytes() r: Int64
@@ -23,11 +23,11 @@ fun rejectedNative(result: Result<UInt64, GpuError>) r: Void {
     error.release()
 }
 
-fun main() r: Int { unsafe {
-    let memory = seen_memory_used_bytes(); let operationContext = operation()
+fun contextLeaseContractRun() r: Void { unsafe {
+    let operationContext = operation()
     let counts = newProviderCounts(); let limits = GpuLimits.bounded(2, 2, 2, 4096 as UInt64)
     let device = opened(GpuDevice.open(provider(counts, operationContext), report(), limits))
-    let context = created(device.createContext(operationContext))
+    var context = created(device.createContext(operationContext))
     operationContext.cancellation = true
     rejected(GpuContextLease.acquire(context, operationContext), "gpu.cancelled")
     operationContext.cancellation = false
@@ -40,7 +40,7 @@ fun main() r: Int { unsafe {
     seen_memory_set_limit_bytes(budget); rejected(exhausted, "gpu.limit")
     let acquired = GpuContextLease.acquire(context, operationContext)
     if acquired.isErr() { abort("valid resource context lease rejected") }
-    let lease = acquired.intoOk()
+    var lease = acquired.intoOk()
     let native = lease.native()
     if native.isErr() or native.unwrap() != counts.next { abort("context lease lost its native identity") }
     native.releaseContainer()
@@ -52,7 +52,7 @@ fun main() r: Int { unsafe {
     rejected(GpuContextLease.acquire(otherContext, operationContext), "gpu.limit")
     lease.generation = lease.generation + (1 as UInt64)
     rejectedNative(lease.native()); gpuFixtureRejected(lease.close(), "gpu.invalid")
-    gpuFixtureRejected(lease.release(), "gpu.invalid")
+    let refusedLease = lease.release().intoErr(); gpuFixtureRefused(refusedLease.error, "gpu.invalid"); lease = refusedLease.owner
     lease.generation = lease.generation - (1 as UInt64)
     let originalSlot = lease.slot; lease.slot = -1
     rejectedNative(lease.native()); lease.slot = originalSlot
@@ -61,20 +61,26 @@ fun main() r: Int { unsafe {
     device.core.resourceBorrowers = 0
     rejectedNative(lease.native()); device.core.resourceBorrowers = 2
     gpuFixtureRejected(context.close(), "gpu.busy")
-    gpuFixtureRejected(context.release(), "gpu.busy")
+    let refusedContext = context.release().intoErr(); gpuFixtureRefused(refusedContext.error, "gpu.busy"); context = refusedContext.owner
     if counts.destroys != 0 { abort("context destroyed before its resource borrower") }
     completed(lease.close(), true); completed(lease.close(), false)
     rejectedNative(lease.native())
     if device.core.resourceBorrowers != 1 { abort("closing one lease detached another context resource") }
     gpuFixtureRejected(otherContext.close(), "gpu.busy")
-    completed(second.release(), true); completed(otherContext.release(), true)
+    released(second.release(), true); released(otherContext.release(), true)
     counts.failDestroy = 1; gpuFixtureRejected(context.close(), "gpu.unavailable")
     completed(context.close(), true)
     rejected(GpuContextLease.acquire(context, operationContext), "gpu.invalid")
-    completed(context.release(), true); completed(device.release(), true)
+    released(context.release(), true); released(device.release(), true)
     // A closed lease must never touch the former owner after it has been freed.
-    completed(lease.close(), false); completed(lease.release(), true)
+    completed(lease.close(), false); released(lease.release(), true)
     counts.free(); limits.release(); releaseOperation(operationContext)
+} }
+/// The contract runs in contextLeaseContractRun so every local it creates has dropped before
+/// main compares the allocator counter with its baseline.
+fun main() r: Int { unsafe {
+    let memory = seen_memory_used_bytes()
+    contextLeaseContractRun()
     if seen_memory_used_bytes() != memory { abort("resource context lease leaked Seen ownership") }
     println("PASS: GPU-006A resource context leases retain native owner until every borrower closes")
     return 0

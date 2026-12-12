@@ -157,7 +157,8 @@ operation)` synchronously copies valid completed download bytes into exclusively
 borrowed caller storage. Device loss retires native use but never permits output
 reads. Closing the consumer ticket acknowledges its bytes and allows reuse;
 closing submitted work or a ring with outstanding tickets returns `gpu.busy`.
-Close is idempotent; `release()` closes and destroys its wrapper once.
+Close is idempotent; `release()` closes and destroys its wrapper once, and a
+refused release returns the wrapper in its `Refused` error.
 
 Run `bash tests/misc_root_tests/seen_gpu_vulkan_staging.sh` through the attested
 capped entry point. It exercises bulk high-bit bytes, retained unread output,

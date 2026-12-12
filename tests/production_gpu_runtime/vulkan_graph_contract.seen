@@ -17,7 +17,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result}
 import compute.error.{GpuError}
 import device_fixture_support.{operation, releaseOperation}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs, set}
 import io.file.{readText, size}
 import json.builder.{seen_string_release_owned}
@@ -99,8 +99,8 @@ fun graphFRegions(borrow input: GpuBuffer<UInt32>, borrow intermediate: GpuBuffe
     regions.push(graphFTake<GpuBufferRegion>(scale.region(0 as UInt64, 16 as UInt64, false, op)))
     regions.push(graphFTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op))); return regions
 }
-fun graphFDropNodes(nodes: Array<GpuVulkanGraphNode>) r: Void { while nodes.length() > 0 { let node = nodes.remove(0); completed(node.release(), true) }; nodes.free() }
-fun graphFDropRegions(regions: Array<GpuBufferRegion>) r: Void { while regions.length() > 0 { let region = regions.remove(0); completed(region.release(), true) }; regions.free() }
+fun graphFDropNodes(nodes: Array<GpuVulkanGraphNode>) r: Void { while nodes.length() > 0 { let node = nodes.remove(0); released(node.release(), true) }; nodes.free() }
+fun graphFDropRegions(regions: Array<GpuBufferRegion>) r: Void { while regions.length() > 0 { let region = regions.remove(0); released(region.release(), true) }; regions.free() }
 fun graphFDrain(graph: GpuVulkanCommandGraph) r: Void {
     var fuel = 0; while fuel < 1000000 { let ready = graphFTake<Bool>(graph.poll()); if ready { return }; fuel = fuel + 1 }; abort("bounded native graph completion fuel exhausted")
 }
@@ -113,7 +113,7 @@ fun graphFOracle(borrow output: GpuBuffer<UInt32>, borrow intermediate: GpuBuffe
         if graphFWord(middleMap, i) != middle as UInt32 or graphFWord(finalMap, i) != final as UInt32 { abort("native producer/intermediate/consumer differs from independent wrap-u32 oracle") }; i = i + 1
     }
     if graphFWord(faultMap, 0) != (0 as UInt32) { abort("guarded graph emitted checked fault") }
-    completed(finalMap.release(), true); completed(middleMap.release(), true); completed(faultMap.release(), true)
+    released(finalMap.release(), true); released(middleMap.release(), true); released(faultMap.release(), true)
 }
 
 // Independent permutation oracle, not the production closure/topological code.
@@ -154,7 +154,7 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
         if possibilities == 1 {
             let graph = graphFBuilt(built)
             if graph.order.length() != 3 or graph.order[0] != first or graph.order[1] != second or graph.order[2] != third { abort("native graph differs from exhaustive permutation oracle") }
-            completed(graph.release(), true)
+            released(graph.release(), true)
         } else { graphFBuildRejected(built, "gpu.invalid") }
         if seen_memory_used_bytes() != baseline or pipeline.borrowers != 0 { abort("small DAG validation retained owner prefix") }; mask = mask + 1
     }
@@ -166,7 +166,7 @@ fun graphFGraphSpace(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanP
     let maximum = graphFBuilt(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), nodes, null, op))
     if maximum.order.length() != 64 { abort("64-node native graph boundary was truncated") }
     node = 0; while node < 64 { if maximum.order[node] != node { abort("maximum graph dependency order differs") }; node = node + 1 }
-    completed(maximum.release(), true)
+    released(maximum.release(), true)
 } }
 
 /// argv: SPIR-V reflection explicit-device mode [expected-native-error].
@@ -208,7 +208,7 @@ fun graphContractRun() r: Void { unsafe {
     let fault = graphFTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 1 as UInt64, 4 as UInt64, 256 as UInt64, op))
     let inputMap = graphFMap(input, true, op); let scaleMap = graphFMap(scale, true, op); i = 0
     while i < 37 { graphFPut(inputMap, i, ((4294967200 as UInt64) + (i * 3) as UInt64) as UInt32); i = i + 1 }; graphFPut(scaleMap, 0, 7 as UInt32)
-    completed(inputMap.release(), true); completed(scaleMap.release(), true)
+    released(inputMap.release(), true); released(scaleMap.release(), true)
     if not nativeFault {
         if mode == "plain" { graphFGraphSpace(stream, consumer, input, intermediate, output, scale, fault, op) }
         i = 1; while i <= 6 {
@@ -226,13 +226,13 @@ fun graphContractRun() r: Void { unsafe {
         let staleReturned = graphFPreflightRejected(GpuVulkanCommandGraph.prepare(stream, staleRegions, graphFNodes(producer, consumer, 0, op), null, op), "gpu.invalid")
         graphFDropRegions(staleReturned.takeRegions())
         let reused = graphFBuilt(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), staleReturned.takeNodes(), null, op))
-        staleReturned.releaseEmpty(); completed(reused.release(), true)
+        staleReturned.releaseEmpty(); released(reused.release(), true)
         // A closed node is stale too; the returned regions build a valid graph.
         let closedNodes = graphFNodes(producer, consumer, 0, op); completed(closedNodes[1].close(), true)
         let closedReturned = graphFPreflightRejected(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), closedNodes, null, op), "gpu.invalid")
         graphFDropNodes(closedReturned.takeNodes())
         let rebuilt = graphFBuilt(GpuVulkanCommandGraph.prepare(stream, closedReturned.takeRegions(), graphFNodes(producer, consumer, 0, op), null, op))
-        closedReturned.releaseEmpty(); completed(rebuilt.release(), true)
+        closedReturned.releaseEmpty(); released(rebuilt.release(), true)
         // Safe code cannot alias one owner twice (fixtures graph_duplicate_*
         // prove it at compile time). Distinct owners over the same range are
         // legal for readers, and a second writer over a held range is busy.
@@ -240,7 +240,7 @@ fun graphContractRun() r: Void { unsafe {
         sameRange.push(graphFTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
         graphFRejected<GpuBufferRegion>(intermediate.region(0 as UInt64, 148 as UInt64, true, op), "gpu.busy")
         let sameRangeGraph = graphFBuilt(GpuVulkanCommandGraph.prepare(stream, sameRange, graphFNodes(producer, consumer, 0, op), null, op))
-        completed(sameRangeGraph.release(), true)
+        released(sameRangeGraph.release(), true)
         // An oversized node array is rejected before transfer and comes back whole.
         let oversized = Array<GpuVulkanGraphNode>(); i = 0
         while i < 65 { oversized.push(graphFTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(producer, graphFBindings(0, 1), Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op))); i = i + 1 }
@@ -256,7 +256,7 @@ fun graphContractRun() r: Void { unsafe {
         let otherContext = graphFTake(device.createContext(op)); let foreignAllocator = graphFTake<GpuAllocator>(GpuAllocator.create(otherContext, GpuMemoryKind.HostCoherent, 4096 as UInt64, 2, op))
         let foreign = graphFTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(foreignAllocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
         graphFBuildRejected(GpuVulkanCommandGraph.prepare(stream, graphFRegions(foreign, intermediate, output, scale, fault, true, op), graphFNodes(producer, consumer, 0, op), null, op), "gpu.invalid")
-        completed(foreign.release(), true); completed(foreignAllocator.release(), true); completed(otherContext.release(), true)
+        released(foreign.release(), true); released(foreignAllocator.release(), true); released(otherContext.release(), true)
         if stream.core.lastSubmitted != (0 as UInt64) or producer.borrowers != 0 or consumer.borrowers != 0 { abort("graph rejection retained owners or admitted native work") }
     }
     // The timestamp pool stays owned here; the graph only links to it.
@@ -356,14 +356,14 @@ fun graphContractRun() r: Void { unsafe {
             }
         }
         // The pool's owner releases it only after the graph dropped its borrow.
-        if mode == "timed" { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); completed(graph.release(), true); let pool = take(timedPool).intoSome(); completed(pool.release(), true) }
-        else { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); completed(graph.release(), true) }
+        if mode == "timed" { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); released(graph.release(), true); let pool = take(timedPool).intoSome(); released(pool.release(), true) }
+        else { completed(graph.close(), true); completed(graph.close(), false); graphFRejected<UInt64>(graph.submit(op), "gpu.invalid"); released(graph.release(), true) }
         if mode == "plain" or mode == "timed" { graphFOracle(output, intermediate, fault, op) }
     }
     if producer.borrowers != 0 or consumer.borrowers != 0 or stream.core.inFlight != 0 { abort("graph shutdown retained node or timeline owners") }
-    completed(producer.release(), true); completed(consumer.release(), true)
-    completed(input.release(), true); completed(intermediate.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true)
-    completed(stream.release(), true); completed(allocator.release(), true); completed(context.release(), true); completed(device.release(), true)
+    released(producer.release(), true); released(consumer.release(), true)
+    released(input.release(), true); released(intermediate.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true)
+    released(stream.release(), true); released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
 } }
 fun main() r: Int { unsafe {

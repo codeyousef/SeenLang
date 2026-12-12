@@ -28,9 +28,17 @@ FIXTURE_ARTIFACT_PREFIX=gpu-runtime-c
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 fixtures=(staging_ring staging_readback staging_adverse buffer_region)
+# Migrated to the full rules: a refused release hands its owner back
+# (core.ownership.Refused), so these compile with the switch off.
+migrated_case() {
+    case "$2" in
+        staging_ring|coverage-staging_ring) (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_case "$@") ;;
+        *) compile_case "$@" ;;
+    esac
+}
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do
-        compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        migrated_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     done
 done
 readelf -d "$TMP_DIR/staging_ring-fast" > "$TMP_DIR/metadata-libraries.txt"
@@ -67,7 +75,7 @@ for name in "${fixtures[@]}" "${native_fixtures[@]}" vulkan_timeline_fuzz; do
         compile_vulkan_fixture fast "coverage-$name" "$source"
         run_fixture fast "coverage-$name"
     else
-        compile_case fast "coverage-$name" "$source"
+        migrated_case fast "coverage-$name" "$source"
     fi
     coverage+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done

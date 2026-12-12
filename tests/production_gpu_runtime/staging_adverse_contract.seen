@@ -3,7 +3,7 @@ import compute.limits.{GPU_MAX_RESOURCES, GPU_MAX_MEMORY_BYTES}
 import compute.error.{GpuError}
 import core.result.{Result}
 import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import staging_fixture_support.{ring, claimed, rejected}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_memory_reserved_bytes() r: Int64
@@ -59,18 +59,18 @@ fun main() r: Int { unsafe {
     if owner.core.occupiedBytes != (64 as UInt64) or owner.core.inFlight != 1 { abort("cancelled staging work released pending native storage") }
     completed(owner.complete(1 as UInt64), true); completed(full.close(), true)
     if full.isComplete() { abort("inactive staging ticket consulted its old slot") }
-    rejectedSignal(full.nextSignal(), "gpu.invalid"); completed(full.release(), true)
+    rejectedSignal(full.nextSignal(), "gpu.invalid"); released(full.release(), true)
     op.cancellation = false
     let retired = claimed(owner.reserve(1 as UInt64, 1 as UInt64, op))
     owner.core.lastSubmitted = GPU_STAGING_MAX_SEQUENCE; owner.core.lastCompleted = GPU_STAGING_MAX_SEQUENCE
     rejectedSignal(retired.nextSignal(), "gpu.limit")
     gpuFixtureRejected(retired.submitted(GPU_STAGING_MAX_SEQUENCE), "gpu.limit")
-    completed(retired.release(), true)
+    released(retired.release(), true)
     // Retired generation slots must never wrap into a previously issued ticket.
     owner.core.slots[0].generation = GPU_STAGING_MAX_SEQUENCE
     owner.core.slots[1].generation = GPU_STAGING_MAX_SEQUENCE
     rejected(owner.reserve(1 as UInt64, 1 as UInt64, op), "gpu.limit")
-    completed(owner.release(), true); releaseOperation(op)
+    released(owner.release(), true); releaseOperation(op)
     if seen_memory_used_bytes() != baseline { abort("staging cancellation limits or retired counters leaked ownership") }
     println("PASS: GPU-006C staging cancellation pending ownership budgets stale handles and counter retirement")
     return 0

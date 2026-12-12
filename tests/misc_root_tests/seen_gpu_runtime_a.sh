@@ -16,9 +16,17 @@ FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=gpu-runtime-a
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 fixtures=(backend error limits device_info discovery operation device device_stress context_lease)
+# Migrated to the full rules: a refused release hands its owner back
+# (core.ownership.Refused), so these compile with the switch off.
+migrated_case() {
+    case "$2" in
+        device|context_lease|coverage-device|coverage-context_lease) (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_case "$@") ;;
+        *) compile_case "$@" ;;
+    esac
+}
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do
-        compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        migrated_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     done
 done
 # Metadata and CPU-default imports must not discover or link an accelerator SDK.
@@ -31,7 +39,7 @@ FIXTURE_COMPILE_FLAGS=(--coverage)
 coverage=()
 for name in "${fixtures[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    compile_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+    migrated_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     coverage+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
