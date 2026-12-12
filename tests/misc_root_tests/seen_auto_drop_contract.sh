@@ -173,6 +173,7 @@ BOTH_MODES_ASAN=(
     "generic-take-chain|$ACCEPT/generic_take_chain.seen|PASS: take on a narrowed nullable field takes the stored payload"
     "nullable-early-return-scalar|$ACCEPT/nullable_early_return_scalar.seen|PASS: early-return narrowing reads the payload's scalar field"
     "move-inferred-conventions|$ACCEPT/move_inferred_conventions.seen|PASS: @move values passed to inferred borrow and ref parameters stay with the caller"
+    "generic-callbacks|$ACCEPT/generic_callbacks.seen|PASS: generic functions take function values per instantiation"
 )
 BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
 # Default rules only (old-style programs drop nothing), under AddressSanitizer:
@@ -216,6 +217,30 @@ for entry in "${BOTH_MODES_ASAN[@]}" "${DEFAULT_ASAN[@]}"; do
     grep -Fq "$expected" "$log" ||
         fail "$name printed no PASS line under AddressSanitizer"
 done
+
+# Generic functions, methods and classes taking function values over their
+# type parameters print exactly their expected lines in every build above:
+# old-style, default rules and AddressSanitizer with leak detection.
+expected="$WORK_DIR/generic-callbacks.expected"
+sed -n 's|^// EXPECT-OUTPUT: ||p' "$ACCEPT/generic_callbacks.seen" >"$expected"
+[ -s "$expected" ] || fail "generic_callbacks.seen has no EXPECT-OUTPUT lines"
+for build in old-style default; do
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/generic-callbacks-$build" \
+        >"$WORK_DIR/generic-callbacks-$build.out" 2>&1 ||
+        fail "generic-callbacks failed in $build mode (see $WORK_DIR/generic-callbacks-$build.out)"
+    cmp -s "$expected" "$WORK_DIR/generic-callbacks-$build.out" ||
+        { diff "$expected" "$WORK_DIR/generic-callbacks-$build.out" >&2 || true
+            fail "generic-callbacks output differs in $build mode"; }
+done
+timeout --foreground --kill-after=5s 180s \
+    bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
+        --compile-log "$WORK_DIR/generic-callbacks-default-asan.log" -- \
+        "$WORK_DIR/generic-callbacks-default-asan" \
+        >"$WORK_DIR/generic-callbacks-asan.out" 2>"$WORK_DIR/generic-callbacks-asan.err" ||
+    fail "generic-callbacks failed under AddressSanitizer (see $WORK_DIR/generic-callbacks-asan.err)"
+cmp -s "$expected" "$WORK_DIR/generic-callbacks-asan.out" ||
+    { diff "$expected" "$WORK_DIR/generic-callbacks-asan.out" >&2 || true
+        fail "generic-callbacks output differs under AddressSanitizer"; }
 
 # A capturing closure passed directly to a borrowing Seen parameter keeps its
 # environment in the frame; bound, stored, returned or passed to `own` it owns
