@@ -170,38 +170,55 @@ class FunctionLiveness {
     // Strict liveness (see assignedBinding) once the block whose first
     // statement has ordinal `first` falls through. Fails closed.
     fun strictLiveAfterBlock(first: Int, id: Int) r: Bool {
-        return livenessStrictSetHas(this, this.strictBlockIndex, first, id)
+        return livenessStrictSetHas(this, 0, first, id)
     }
 
     // Strict liveness at the target of the `break`/`continue` at ordinal.
     fun strictLiveAfterExit(ordinal: Int, id: Int) r: Bool {
-        return livenessStrictSetHas(this, this.strictExitIndex, ordinal, id)
+        return livenessStrictSetHas(this, 1, ordinal, id)
     }
 
     // Strict liveness once the `if let` statement at ordinal has run.
     fun strictLiveAfterStatement(ordinal: Int, id: Int) r: Bool {
-        return livenessStrictSetHas(this, this.strictStatementIndex, ordinal, id)
+        return livenessStrictSetHas(this, 2, ordinal, id)
     }
 }
 
-fun livenessStrictSetHas(live: FunctionLiveness, index: Array<Int>,
+// Strict set kinds: 0 after a block, 1 after a jump, 2 after an `if let`.
+// The offset of the strict set of `kind` at ordinal, or -1.
+fun livenessStrictOffset(live: FunctionLiveness, kind: Int, ordinal: Int) r: Int {
+    if ordinal <= 0 { return -1 }
+    if kind == 0 {
+        if ordinal >= live.strictBlockIndex.length() { return -1 }
+        return live.strictBlockIndex[ordinal]
+    }
+    if kind == 1 {
+        if ordinal >= live.strictExitIndex.length() { return -1 }
+        return live.strictExitIndex[ordinal]
+    }
+    if ordinal >= live.strictStatementIndex.length() { return -1 }
+    return live.strictStatementIndex[ordinal]
+}
+
+fun livenessStrictSetHas(live: FunctionLiveness, kind: Int,
     ordinal: Int, id: Int) r: Bool {
 
     if not live.strictReady or id < 0 or id >= live.width { return true }
-    if ordinal <= 0 or ordinal >= index.length() { return true }
-    let offset = index[ordinal]
+    let offset = livenessStrictOffset(live, kind, ordinal)
     if offset < 0 or offset + id >= live.strictSets.length() { return true }
     return live.strictSets[offset + id] != 0
 }
 
-fun livenessStoreStrictSet(live: FunctionLiveness, index: Array<Int>,
+fun livenessStoreStrictSet(live: FunctionLiveness, kind: Int,
     ordinal: Int, values: Array<Int>) r: Void {
 
-    if ordinal <= 0 or ordinal >= index.length() { return }
-    var offset = index[ordinal]
+    if ordinal <= 0 or ordinal >= live.strictBlockIndex.length() { return }
+    var offset = livenessStrictOffset(live, kind, ordinal)
     if offset < 0 {
         offset = live.strictSets.length()
-        index[ordinal] = offset
+        if kind == 0 { live.strictBlockIndex[ordinal] = offset }
+        else if kind == 1 { live.strictExitIndex[ordinal] = offset }
+        else { live.strictStatementIndex[ordinal] = offset }
         var cell = 0
         while cell < live.width { live.strictSets.push(0); cell = cell + 1 }
     }
@@ -565,7 +582,7 @@ fun livenessBlock(live: FunctionLiveness, block: BlockNode, first: Int,
             ordinals[index], current)
         index = index - 1
     }
-    if live.strictMode { livenessStoreStrictSet(live, live.strictBlockIndex, first, liveOut) }
+    if live.strictMode { livenessStoreStrictSet(live, 0, first, liveOut) }
     return current
 }
 
@@ -599,7 +616,7 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
             target = livenessTopSet(live, live.continueTargets)
         }
         livenessStoreAfterHead(live, ordinal, target)
-        if live.strictMode { livenessStoreStrictSet(live, live.strictExitIndex, ordinal, target) }
+        if live.strictMode { livenessStoreStrictSet(live, 1, ordinal, target) }
         return target
     }
     if kind == "While" {
@@ -660,7 +677,7 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
     }
     if kind == "If" or kind == "IfLet" {
         if live.strictMode and kind == "IfLet" {
-            livenessStoreStrictSet(live, live.strictStatementIndex, ordinal, liveOut)
+            livenessStoreStrictSet(live, 2, ordinal, liveOut)
         }
         let thenIn = livenessBlock(live, statement.thenBranch, thenFirst,
             thenLast, liveOut)
