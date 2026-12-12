@@ -172,6 +172,7 @@ BOTH_MODES_ASAN=(
     "nullable-view-header|$ACCEPT/nullable_view_header.seen|PASS: narrowed nullable views read their payload members"
     "generic-take-chain|$ACCEPT/generic_take_chain.seen|PASS: take on a narrowed nullable field takes the stored payload"
     "nullable-early-return-scalar|$ACCEPT/nullable_early_return_scalar.seen|PASS: early-return narrowing reads the payload's scalar field"
+    "move-inferred-conventions|$ACCEPT/move_inferred_conventions.seen|PASS: @move values passed to inferred borrow and ref parameters stay with the caller"
 )
 BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
 # Default rules only (old-style programs drop nothing), under AddressSanitizer:
@@ -256,6 +257,19 @@ for fixture in unknown_field unknown_field_write; do
             fail "$fixture was rejected without E_UNKNOWN_FIELD in $mode mode (see $log)"
     done
 done
+
+# A @move value moves only into a parameter whose convention is own; one
+# written without a word that stores its argument is inferred own, so a later
+# use is E_OWNERSHIP_USE_AFTER_MOVE (inferred borrow and ref parameters leave
+# it with the caller: move-inferred-conventions above).
+log="$WORK_DIR/invalid-move_inferred_own.log"
+if run_compiler compile "$ACCEPT/invalid/move_inferred_own.seen" \
+    "$WORK_DIR/invalid-move_inferred_own" --fast "${COMMON_FLAGS[@]}" \
+    >"$log" 2>&1; then
+    fail "move_inferred_own was accepted"
+fi
+grep -Fq 'E_OWNERSHIP_USE_AFTER_MOVE' "$log" ||
+    fail "move_inferred_own was rejected without E_OWNERSHIP_USE_AFTER_MOVE (see $log)"
 
 if [ "$DROP_MODE" = off ]; then
     for entry in "${POSITIVE[@]}"; do

@@ -1,0 +1,91 @@
+// A @move (or @c_resource) value passed to a parameter written without a
+// convention word moves only when that parameter's convention is own. A
+// parameter that is only read is inferred borrow, one that is only written
+// is inferred ref; after either call the caller still owns the value and
+// uses it again. Code generation used to clear the caller's variable on
+// every such call from a module on the temporary unmigrated list, so the
+// next use was a null dereference (GpuIrCallFacts in verifyGpuIr). Each
+// resource is destroyed exactly once, by its owner, in both modes; the
+// AddressSanitizer run checks the default rules for double frees and leaks.
+
+var g_released: Int = 0
+
+@c_resource("releaseLease")
+class Lease {
+    var id: Int
+    var hits: Int
+}
+
+fun releaseLease(handle: Int) r: Void {
+    unsafe {
+        g_released = g_released + 1
+        let lease = handle as Lease
+        lease.free()
+    }
+}
+
+@move
+class Facts {
+    var states: Array<Int>
+    var total: Int
+}
+
+// Only reads its argument: inferred borrow.
+fun readFacts(facts: Facts) r: Int {
+    return facts.states.length() * 100 + facts.total
+}
+
+// Only writes its argument: inferred ref.
+fun bumpFacts(facts: Facts, amount: Int) r: Void {
+    facts.total = facts.total + amount
+    facts.states.push(amount)
+}
+
+fun leaseId(lease: Lease) r: Int {
+    return lease.id
+}
+
+fun touchLease(lease: Lease) r: Void {
+    lease.hits = lease.hits + 1
+}
+
+fun round(seed: Int) r: Int {
+    let facts = Facts{states: Array<Int>(), total: 0}
+    bumpFacts(facts, seed)
+    bumpFacts(facts, 1)
+    let first = readFacts(facts)
+    let second = readFacts(facts)
+    if first != second or first != 200 + seed + 1 or facts.total != seed + 1 or
+        facts.states.length() != 2 {
+        abort("a @move value passed to borrow or ref parameters changed")
+    }
+    let lease = Lease{id: seed, hits: 0}
+    touchLease(lease)
+    touchLease(lease)
+    let id = leaseId(lease) + leaseId(lease)
+    if lease.hits != 2 or id != seed * 2 {
+        abort("a @c_resource value passed to borrow or ref parameters changed")
+    }
+    return first + id
+}
+
+fun main() r: Int {
+    var checksum = 0
+    var iteration = 0
+    while iteration < 100 {
+        checksum = checksum + round(iteration)
+        iteration = iteration + 1
+    }
+    var released = 0
+    unsafe {
+        released = g_released
+    }
+    if released != 100 {
+        println("FAIL: lease destructor ran " + released.toString() +
+            " times, expected 100")
+        return 1
+    }
+    if checksum != 100 * 201 + 3 * 4950 { return 2 }
+    println("PASS: @move values passed to inferred borrow and ref parameters stay with the caller")
+    return 0
+}
