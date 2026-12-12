@@ -3612,6 +3612,26 @@ fun bcCollectHolds(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
             }
         }
         if place == "" {
+            // A field of a global getter's result holds only that field of
+            // the global the getter lends; any other root stays as it is.
+            let getterField = bcGetterFieldPlace(bc, registry, program, expression, false, 0)
+            if getterField != "" {
+                let innerPaths = Array<String>()
+                let innerFlags = Array<Int>()
+                bcCollectHolds(bc, registry, program, expression.operands[0], exclusive, innerPaths,
+                    innerFlags)
+                var inner = 0
+                while inner < innerPaths.length() {
+                    if getterField.startsWith(innerPaths[inner] + ".") {
+                        paths.push(getterField)
+                    } else {
+                        paths.push(innerPaths[inner])
+                    }
+                    flags.push(innerFlags[inner])
+                    inner = inner + 1
+                }
+                return
+            }
             if expression.operands.length() > 0 and kind != "IndexAccess" {
                 // Field of a temporary: borrows what the temporary borrows.
                 bcCollectHolds(bc, registry, program, expression.operands[0], exclusive, paths,
@@ -4601,11 +4621,49 @@ fun bcModePolymorphicInnerCall(bc: BorrowCheck, registry: SemanticDeclarationReg
     return false
 }
 
+// The place a field projection of a global getter's result names. A
+// getter whose result borrows exactly one global place returns that place,
+// so `getter().a.b` is the place `@g.a.b`, exactly as if written on the
+// global: two different fields are disjoint, the same field (or a prefix of
+// it) still overlaps, and the whole getter result overlaps every field.
+// `modePolymorphic` requires the getter to lend its global exclusively in
+// the caller's context (E5). "" for any other expression.
+fun bcGetterFieldPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode, modePolymorphic: Bool, depth: Int) r: String {
+    if depth > 256 { return "" }
+    if expression.kind != "MemberAccess" or expression.literalValue != "" or
+        expression.operands.length() == 0 or expression.variableName == "" {
+        return ""
+    }
+    let operand = expression.operands[0]
+    if bcTypeBase(bcTypeOf(bc, registry, program, operand)) == "Link" { return "" }
+    if operand.kind == "MemberAccess" {
+        let inner = bcGetterFieldPlace(bc, registry, program, operand, modePolymorphic, depth + 1)
+        if inner == "" { return "" }
+        return inner + "." + expression.variableName
+    }
+    if operand.kind != "Call" or bcCallHasReceiver(bc, registry, program, operand) { return "" }
+    if modePolymorphic and not bcGlobalModePolymorphicCall(bc, registry, program, operand) { return "" }
+    let callee = bcResolveCall(bc, registry, program, operand)
+    defer { bcReleaseResolvedCallee(callee) }
+    if (callee.result != "borrow" and callee.result != "ref") or
+        not conventionResultOnlyGlobals(callee.canonical) { return "" }
+    let globals = conventionGlobalResultRoots(callee.canonical)
+    if not globals.startsWith("@") or globals.contains(",") { return "" }
+    return globals + "." + expression.variableName
+}
+
 fun bcTakeInnerReceiverExclusively(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
     expression: ParserExpressionNode, useText: String, depth: Int) r: Bool {
     if depth > 256 {
         bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "receiver projection nesting exceeds analysis limit")
         return false
+    }
+    // A field of a global getter's result: only that field of the global.
+    let getterField = bcGetterFieldPlace(bc, registry, program, expression, true, 0)
+    if getterField != "" {
+        bcAccess(bc, getterField, 2, "borrow getter result as exclusive (`ref`)", useText, 0)
+        return true
     }
     if expression.kind == "Call" or expression.kind == "MethodCall" {
         if not bcModePolymorphicCall(bc, registry, program, expression) { return false }
