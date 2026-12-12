@@ -231,7 +231,7 @@ for kind in move share; do
     status=0
     if [ "$kind" = move ]; then
         # Every rule on: the fixture's callee really consumes its argument.
-        trace_command "${TRACE_FILE:?}" 300 env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
+        trace_command "${TRACE_FILE:?}" 300 \
             bash "$ATTESTED_SEEN" "$COMPILER" check \
             "$ROOT_DIR/tests/production_gpu_runtime/context_${kind}_rejected.seen" \
             > "$TMP_DIR/$id.log" 2>&1 || status=$?

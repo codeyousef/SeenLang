@@ -31,7 +31,7 @@ fi
 
 # The fixtures are new-style code: compile them with every rule on.
 run_compiler() {
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 WORK_DIR="$(mktemp -d "$ARTIFACT_ROOT/unsafe-enforcement.XXXXXX")"

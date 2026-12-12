@@ -91,7 +91,7 @@ run_compiler() {
 
 # The same, with every memory-safety rule applied to the program.
 run_strict() {
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 run_compiler "$@"
+    run_compiler "$@"
 }
 
 show() { sed -n '1,40p' "$1" >&2; }

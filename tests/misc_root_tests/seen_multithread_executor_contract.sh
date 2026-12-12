@@ -63,19 +63,19 @@ for profile in fast release; do
     compile_case "$profile" pointer-index "$ROOT_DIR/tests/compiler_regressions/typed_pointer_index.seen"
     compile_case "$profile" trait-scalars "$ROOT_DIR/tests/compiler_regressions/dyn_fixed_width_returns.seen"
     compile_case "$profile" trait-methods "$ROOT_DIR/tests/compiler_regressions/dyn_method_arguments.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" trait-fields "$ROOT_DIR/tests/compiler_regressions/impl_field_method_receivers.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" generic-array "$ROOT_DIR/tests/fixtures/async/generic_array_field_cleanup.seen"
+    compile_case "$profile" trait-fields "$ROOT_DIR/tests/compiler_regressions/impl_field_method_receivers.seen"
+    compile_case "$profile" generic-array "$ROOT_DIR/tests/fixtures/async/generic_array_field_cleanup.seen"
     compile_case "$profile" generic-field-type "$ROOT_DIR/compiler_seen/tests/generic_field_type.seen"
     compile_case "$profile" generic-result-inference "$ROOT_DIR/tests/fixtures/async/generic_result_inference.seen"
     compile_case "$profile" generic-call-plan "$ROOT_DIR/compiler_seen/tests/generic_call_type.seen"
     compile_case "$profile" capability-snapshots "$ROOT_DIR/compiler_seen/tests/capability_snapshots.seen"
     compile_case "$profile" generic-send "$ROOT_DIR/tests/fixtures/async/generic_send_registry.seen"
     compile_case "$profile" generic-call-ownership "$ROOT_DIR/tests/fixtures/async/generic_call_ownership.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
+    compile_case "$profile" move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
     compile_case "$profile" pool-release "$ROOT_DIR/tests/fixtures/async/pool_release_pointer_abi.seen"
     compile_case "$profile" shared-sync "$ROOT_DIR/tests/fixtures/async/shared_sync_state.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
+    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002a.seen"
+    compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002a-adverse.seen"
     compile_case "$profile" imported "$ROOT_DIR/tests/fixtures/async/cross_module.seen"
 done
 rg -Fq 'PASS: trait registration identity deduplicates scans and preserves declared slots' "$TMP_DIR/trait-registry-fast.log"
@@ -111,7 +111,7 @@ for name in "${coverage_sources[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
     case "$name" in
         async-002a|async-002a-adverse|async-002b|async-002b-adverse|async-002c|async-002g)
-            SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
+            compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
             ;;
         *)
             compile_case fast "coverage-$name" "$ROOT_DIR/seen_std/tests/async/$name.seen"
@@ -120,14 +120,14 @@ for name in "${coverage_sources[@]}"; do
     coverage_arguments+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 export LLVM_PROFILE_FILE="$TMP_DIR/move-witness.profraw"
-SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast coverage-move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
+compile_case fast coverage-move-witness "$ROOT_DIR/tests/fixtures/async/move_job_witness.seen"
 coverage_arguments+=(--fixture "$TMP_DIR/coverage-move-witness-fast" "$TMP_DIR/move-witness.profraw")
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 # Native failure recovery: each run fails one native call (sync_abi.c
 # SEEN_TEST_SYNC_FAULT). Every outcome must be completed work or an AsyncError
 # with no leaked thread, mutex or condition; the merged profile joins the scope.
 export LLVM_PROFILE_FILE="$TMP_DIR/native-faults-base.profraw"
-SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast coverage-native-faults "$ROOT_DIR/tests/fixtures/async/executor_native_faults.seen"
+compile_case fast coverage-native-faults "$ROOT_DIR/tests/fixtures/async/executor_native_faults.seen"
 fault_profiles=("$TMP_DIR/native-faults-base.profraw")
 fault_sites=()
 for site in mutex_create condition_create thread_create thread_join; do
@@ -159,7 +159,7 @@ seen_verify_source_coverage "$TMP_DIR/executor" "${coverage_arguments[@]}" \
 check_rejection() {
     local name=$1 source=$2 expected=$3
     local log="$TMP_DIR/$name.log"
-    if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$log" 2>&1; then
+    if bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$log" 2>&1; then
         echo "FAIL: executor accepted negative fixture $name" >&2
         exit 1
     fi
@@ -182,7 +182,7 @@ for kind in lease; do
 for name in shared exclusive; do
     log="$TMP_DIR/core-$kind-$name-view-wait.log"
     status=0
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" \
+    bash "$ATTESTED_SEEN" "$COMPILER" \
         check "$ROOT_DIR/tests/fixtures/async/core_${kind}_${name}_view_wait.seen" \
         >"$log" 2>&1 || status=$?
     [ "$status" -eq 1 ] && rg -Fq 'E_BORROW_CONFLICT' "$log" || {
@@ -197,7 +197,7 @@ done
 # the native callback boundary, including physical inline Data and Strings.
 for profile in fast release undefined address; do
     # It counts payload destructor calls, so it runs migrated (drops on).
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" owned-queue "$ROOT_DIR/tests/fixtures/async/shared_owned_queue.seen"
+    compile_case "$profile" owned-queue "$ROOT_DIR/tests/fixtures/async/shared_owned_queue.seen"
 done
 
 echo "PASS: fixed-worker typed execution in fast and release/ThinLTO"

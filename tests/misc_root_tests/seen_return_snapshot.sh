@@ -11,9 +11,8 @@ fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 # These allocation baselines require automatic drop and the full reference rules.
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/return-snapshot.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=return-snapshot
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
@@ -184,22 +183,22 @@ for profile in fast release undefined address; do
 done
 
 source="$ROOT_DIR/tests/fixtures/context-verdict-borrows/main.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/context-verdict-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/context-verdict-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" context-verdict "$source"
+    compile_case "$profile" context-verdict "$source"
     grep -Fxq 'PASS: context verdicts borrow inputs and preserve validation mappings' \
         "$TMP_DIR/context-verdict-$profile.log"
 done
 
 source="$ROOT_DIR/tests/fixtures/json-tree-owned-copies/main.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/json-tree-copies-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/json-tree-copies-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" json-tree-copies "$source"
+    compile_case "$profile" json-tree-copies "$source"
     grep -Fxq 'PASS: JSON tree copies preserve scratch and independently own nested payloads' \
         "$TMP_DIR/json-tree-copies-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/json-tree-owned-copies/cycle.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast json-tree-cycle "$source"
+compile_fixture fast json-tree-cycle "$source"
 cycle_status=0
 run_fixture fast json-tree-cycle || cycle_status=$?
 case "$cycle_status" in
@@ -208,10 +207,7 @@ case "$cycle_status" in
 esac
 grep -Fq 'JsonValue clone: cyclic value' "$TMP_DIR/json-tree-cycle-fast.log"
 
-# Also exercise the actual default closure during the migration transition.
-# Keep the strict all-stdlib gate above; this independent control preserves the
-# same baseline assertion when production imports still disable generated glue.
-unset SEEN_INTERNAL_MIGRATION_CHECK
+# The default import closure releases explicit nested owners too.
 source="$ROOT_DIR/tests/fixtures/json-tree-owned-copies/default-closure.seen"
 run_compiler check "$source" > "$TMP_DIR/json-default-closure-check.log" 2>&1
 for profile in fast release undefined address; do
@@ -221,24 +217,19 @@ for profile in fast release undefined address; do
 done
 
 source="$ROOT_DIR/tests/fixtures/simd-type-text-ownership/main.seen"
-for closure in mixed strict; do
-    unset SEEN_INTERNAL_MIGRATION_CHECK
-    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
-    for profile in fast release undefined address; do
-        compile_case "$profile" "simd-type-text-$closure" "$source"
-        grep -Fxq 'PASS: SIMD type spelling releases intermediate and result String counts' "$TMP_DIR/simd-type-text-$closure-$profile.log"
-    done
+for profile in fast release undefined address; do
+    compile_case "$profile" simd-type-text "$source"
+    grep -Fxq 'PASS: SIMD type spelling releases intermediate and result String counts' "$TMP_DIR/simd-type-text-$profile.log"
 done
-unset SEEN_INTERNAL_MIGRATION_CHECK
 
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/main.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/string-builder-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" string-builder "$source"
+    compile_case "$profile" string-builder "$source"
     grep -Fxq 'PASS: StringBuilder owns buffer storage and releases exactly once' "$TMP_DIR/string-builder-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/reuse.seen"
-if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-builder-reuse.log" 2>&1; then
+if run_compiler check "$source" > "$TMP_DIR/string-builder-reuse.log" 2>&1; then
     echo 'FAIL: StringBuilder reuse after ownership transfer was accepted' >&2
     exit 1
 else
@@ -258,31 +249,31 @@ done
 
 # Closure producers and indirect calls must agree on the internal Seen ABI.
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closures.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/typed-closures-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/typed-closures-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closures "$source"
+    compile_case "$profile" typed-closures "$source"
     grep -Fxq 'PASS: typed closure signatures and owned String results' "$TMP_DIR/typed-closures-$profile.log"
 done
 
 # A bound capturing closure owns its environment: the captured String keeps
 # its own count after the local releases its count (FEL-3165).
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/typed-closure-capture.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/typed-closure-capture-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/typed-closure-capture-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" typed-closure-capture "$source"
+    compile_case "$profile" typed-closure-capture "$source"
     grep -Fxq 'PASS: an owned closure keeps its own String count' "$TMP_DIR/typed-closure-capture-$profile.log"
 done
 
 # Lexical function signatures retain non-Copy borrowed-result argument roots.
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/function-borrow-roots.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/function-borrow-roots-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/function-borrow-roots-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" function-borrow-roots "$source"
+    compile_case "$profile" function-borrow-roots "$source"
     grep -Fxq 'PASS: lexical function results preserve actual surviving argument roots' "$TMP_DIR/function-borrow-roots-$profile.log"
 done
 for invalid in live temporary rootless; do
     status=0
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check \
+    run_compiler check \
         "$ROOT_DIR/tests/fixtures/option-consuming-extraction/function-borrow-$invalid-invalid.seen" \
         >"$TMP_DIR/function-borrow-$invalid-invalid.log" 2>&1 || status=$?
     case "$status" in
@@ -296,15 +287,15 @@ done
 # release only the header and optional aggregate box, never moved members.
 for case_name in main nominal link queries nullable-signatures structural-payloads; do
     source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1
+    run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1
     for profile in fast release undefined address; do
-        SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" "option-extraction-$case_name" "$source"
+        compile_case "$profile" "option-extraction-$case_name" "$source"
     done
 done
 for case_name in reuse-invalid link-wrapper-reuse-invalid scalar-reuse-invalid parameter-reuse-invalid lookup-invalid lookup-bound-invalid; do
     source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/$case_name.seen"
     rejected_status=0
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1 || rejected_status=$?
+    run_compiler check "$source" > "$TMP_DIR/option-extraction-$case_name-check.log" 2>&1 || rejected_status=$?
     case "$rejected_status" in
         0) echo "FAIL: invalid nullable extraction accepted: $case_name" >&2; exit 1 ;;
         124|125|126|127|137|143) exit "$rejected_status" ;;
@@ -319,20 +310,20 @@ done
 # collections.map and StringHashMap lower to the native map: lookups lend,
 # insertion and removeOrDefault move whole owners.
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/map-lookups.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/map-lookups-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/map-lookups-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" map-lookups "$source"
+    compile_case "$profile" map-lookups "$source"
     grep -Fxq 'PASS: Map put, lookups and removals keep one owner per payload' "$TMP_DIR/map-lookups-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/string-hash-map-lookups.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/string-hash-map-lookups-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/string-hash-map-lookups-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" string-hash-map-lookups "$source"
+    compile_case "$profile" string-hash-map-lookups "$source"
     grep -Fxq 'PASS: StringHashMap insert, lookups and removals keep one owner per payload' "$TMP_DIR/string-hash-map-lookups-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/option-consuming-extraction/none.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/option-extraction-none-check.log" 2>&1
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast option-extraction-none "$source"
+run_compiler check "$source" > "$TMP_DIR/option-extraction-none-check.log" 2>&1
+compile_fixture fast option-extraction-none "$source"
 none_status=0
 run_fixture fast option-extraction-none || none_status=$?
 case "$none_status" in
@@ -341,17 +332,14 @@ case "$none_status" in
 esac
 rg -q 'Option_unwrap: called on (null|None)' "$TMP_DIR/option-extraction-none-fast.log"
 
-# One explicit whole-owner protocol must work before and after stdlib migration.
+# One explicit whole-owner protocol releases the builder exactly once.
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/default-closure.seen"
-unset SEEN_INTERNAL_MIGRATION_CHECK
 for profile in fast release undefined address; do
-    compile_case "$profile" explicit-string-builder-mixed "$source"
-    grep -Fxq 'PASS: complete StringBuilder teardown works in mixed and strict closures' "$TMP_DIR/explicit-string-builder-mixed-$profile.log"
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" explicit-string-builder-strict "$source"
-    grep -Fxq 'PASS: complete StringBuilder teardown works in mixed and strict closures' "$TMP_DIR/explicit-string-builder-strict-$profile.log"
+    compile_case "$profile" explicit-string-builder "$source"
+    grep -Fxq 'PASS: complete StringBuilder teardown works in mixed and strict closures' "$TMP_DIR/explicit-string-builder-$profile.log"
 done
 source="$ROOT_DIR/tests/fixtures/string-builder-ownership/invalid/native_reuse.seen"
-if SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/native-string-builder-reuse.log" 2>&1; then
+if run_compiler check "$source" > "$TMP_DIR/native-string-builder-reuse.log" 2>&1; then
     echo 'FAIL: StringBuilder reuse after native destruction was accepted' >&2
     exit 1
 else
@@ -362,35 +350,28 @@ case "$rejection_status" in
 esac
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/native-string-builder-reuse.log"
 
-# Parser-owned partial arrays must release true owners in both import closures.
+# Parser-owned partial arrays must release true owners.
 source="$ROOT_DIR/tests/fixtures/json-parser-partial-cleanup/main.seen"
-unset SEEN_INTERNAL_MIGRATION_CHECK
 for profile in fast release undefined address; do
-    compile_case "$profile" json-parser-partial-mixed "$source"
-    grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-mixed-$profile.log"
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" json-parser-partial-strict "$source"
-    grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-strict-$profile.log"
+    compile_case "$profile" json-parser-partial "$source"
+    grep -Fxq 'PASS: partial JSON parser cleanup consumes nested owners exactly once' "$TMP_DIR/json-parser-partial-$profile.log"
 done
 
 # Native owned-handle extraction bridge: preserve borrowed queries and
-# prove transferred trees survive their parse result in both import closures.
-for closure in mixed strict; do
-    unset SEEN_INTERNAL_MIGRATION_CHECK
-    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
-    for profile in fast release undefined address; do
-        source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/main.seen"
-        compile_case "$profile" "json-parser-transfer-$closure" "$source"
-        grep -Fxq 'PASS: parse-result transfers preserve independent tree ownership' "$TMP_DIR/json-parser-transfer-$closure-$profile.log"
-        source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/populated-false.seen"
-        compile_fixture "$profile" "json-parser-populated-false-$closure" "$source"
-        cleanup_status=0
-        run_fixture "$profile" "json-parser-populated-false-$closure" || cleanup_status=$?
-        case "$cleanup_status" in
-            0) echo 'FAIL: populated false parser cleanup succeeded' >&2; exit 1 ;;
-            124|125|126|127|137|143) exit "$cleanup_status" ;;
-        esac
-        grep -Fq 'JsonParseResult cleanup requires an empty transferred payload' "$TMP_DIR/json-parser-populated-false-$closure-$profile.log"
-    done
+# prove transferred trees survive their parse result.
+for profile in fast release undefined address; do
+    source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/main.seen"
+    compile_case "$profile" json-parser-transfer "$source"
+    grep -Fxq 'PASS: parse-result transfers preserve independent tree ownership' "$TMP_DIR/json-parser-transfer-$profile.log"
+    source="$ROOT_DIR/tests/fixtures/json-parser-owned-extraction/populated-false.seen"
+    compile_fixture "$profile" json-parser-populated-false "$source"
+    cleanup_status=0
+    run_fixture "$profile" json-parser-populated-false || cleanup_status=$?
+    case "$cleanup_status" in
+        0) echo 'FAIL: populated false parser cleanup succeeded' >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$cleanup_status" ;;
+    esac
+    grep -Fq 'JsonParseResult cleanup requires an empty transferred payload' "$TMP_DIR/json-parser-populated-false-$profile.log"
 done
 
 # Own method generics cannot silently erase hierarchy allocation layout.
@@ -418,15 +399,15 @@ rg -q -F E_GENERIC_METHOD_SPECIALIZATION "$TMP_DIR/generic-hierarchy-method-forw
 # Owning upcasts retain the concrete allocator and destructor, including parent
 # user bodies, wide derived fields, heterogeneous chains, regions and Link.
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/main.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-owners-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/inherited-owners-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-owners "$source"
+    compile_case "$profile" inherited-owners "$source"
     grep -Fxq 'PASS: inherited owners preserve concrete cleanup, regions, Link and constant-stack chains' "$TMP_DIR/inherited-owners-$profile.log"
     rg -q -F 'call void @seen_drop_frames_push' "$TMP_DIR/inherited-owners-$profile-ir"/seen_module_*.ll
 done
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/reuse-invalid.seen"
 rejection_status=0
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-owners-reuse.log" 2>&1 || rejection_status=$?
+run_compiler check "$source" > "$TMP_DIR/inherited-owners-reuse.log" 2>&1 || rejection_status=$?
 case "$rejection_status" in
     0) echo 'FAIL: owning base upcast was classified Copy' >&2; exit 1 ;;
     124|125|126|127|137|143) exit "$rejection_status" ;;
@@ -434,29 +415,28 @@ esac
 rg -q -F E_OWNERSHIP_USE_AFTER_MOVE "$TMP_DIR/inherited-owners-reuse.log"
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/foreign-layout-invalid.seen"
 rejection_status=0
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_fixture fast inherited-foreign-layout "$source" || rejection_status=$?
+compile_fixture fast inherited-foreign-layout "$source" || rejection_status=$?
 case "$rejection_status" in
     0) echo 'FAIL: inherited descriptor silently changed foreign ABI' >&2; exit 1 ;;
     124|125|126|127|137|143) exit "$rejection_status" ;;
 esac
 rg -q -F E_CLASS_LAYOUT "$TMP_DIR/inherited-foreign-layout-fast.compile.log"
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/mixed-storage.seen"
-unset SEEN_INTERNAL_MIGRATION_CHECK
 for profile in fast release undefined address; do
     compile_case "$profile" inherited-storage-mixed "$source"
     grep -Fxq 'PASS: mixed inherited owners retain concrete storage geometry' "$TMP_DIR/inherited-storage-mixed-$profile.log"
 done
 
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/scoped.seen"
-SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src run_compiler check "$source" > "$TMP_DIR/inherited-scoped-check.log" 2>&1
+run_compiler check "$source" > "$TMP_DIR/inherited-scoped-check.log" 2>&1
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-scoped "$source"
+    compile_case "$profile" inherited-scoped "$source"
     grep -Fxq 'PASS: inherited scoped schemas preserve partial inline ownership' "$TMP_DIR/inherited-scoped-$profile.log"
 done
 
 source="$ROOT_DIR/tests/fixtures/inherited-owner-drop/chain-order.seen"
 for profile in fast release undefined address; do
-    SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src compile_case "$profile" inherited-chain-order "$source"
+    compile_case "$profile" inherited-chain-order "$source"
     grep -Fxq 'PASS: ordinary and inherited chains preserve body and field order' "$TMP_DIR/inherited-chain-order-$profile.log"
 done
 

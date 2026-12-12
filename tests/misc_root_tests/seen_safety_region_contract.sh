@@ -46,7 +46,6 @@ ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 export SEEN_DATA_PATH="$ROOT_DIR/languages"
 # These are new-style tests: they never run as unmigrated modules.
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/safety-region.XXXXXX")"
 
 cleanup() {

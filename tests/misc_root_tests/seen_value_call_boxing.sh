@@ -31,7 +31,7 @@ run_compiler() {
                 ;;
         esac
     done
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
@@ -42,11 +42,11 @@ grep -Fxq 'PASS: method receiver aliases resolve in their actual lexical modules
 # internal old-style test switch would force drop mode off inside the test
 # process, so only its compile sees the switch.
 compile_fixture fast open-receiver "$ROOT/compiler_seen/tests/open_receiver_cleanup.seen"
-(unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast open-receiver)
+run_fixture fast open-receiver
 grep -Fxq 'PASS: open generic receiver ownership requires complete terminal consumption' "$TMP_DIR/open-receiver-fast.log"
 # Same for the boxing proof: it enables drop mode itself.
 compile_fixture fast boxing "$ROOT/compiler_seen/tests/value_call_boxing_codegen.seen"
-(unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast boxing)
+run_fixture fast boxing
 grep -Fxq 'PASS: Value call materialization and Option/Result box ABI' "$TMP_DIR/boxing-fast.log"
 compile_case fast inference "$ROOT/compiler_seen/tests/value_count_inference.seen"
 grep -Fxq 'PASS: explicit Value free infers one owned count without moving caller copies' "$TMP_DIR/inference-fast.log"
@@ -127,7 +127,7 @@ done
 echo 'PASS: guarded Value call and box boundaries'
 # The inherited-layout proof also enables drop mode itself.
 compile_fixture fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
-(unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast inherited-layout)
+run_fixture fast inherited-layout
 grep -Fxq 'PASS: inherited descriptors preserve canonical body and concrete cleanup authority' "$TMP_DIR/inherited-layout-fast.log"
 compile_case fast bound-method-identity "$ROOT/compiler_seen/tests/bound_method_identity.seen"
 grep -Fxq 'PASS: generic methods resolve exact definition-scoped trait bounds' "$TMP_DIR/bound-method-identity-fast.log"

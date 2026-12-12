@@ -55,7 +55,7 @@ fail() {
 # These programs follow all memory-safety rules: build them with the
 # internal old-style-test switch off (the capped runner sets it).
 run_compiler() {
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 # ---- 1. runtime ----

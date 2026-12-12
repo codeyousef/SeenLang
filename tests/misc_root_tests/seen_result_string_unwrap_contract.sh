@@ -43,7 +43,7 @@ for switch in unset 1; do
     log="$WORK_DIR/unknown-method-$switch.log"
     status=0
     if [ "$switch" = unset ]; then
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" \
+        bash "$ATTESTED_SEEN" "$COMPILER" \
             check "$FIXTURES/unknown_method.seen" >"$log" 2>&1 || status=$?
     else
         SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \

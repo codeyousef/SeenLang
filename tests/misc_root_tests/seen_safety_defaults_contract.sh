@@ -58,7 +58,7 @@ fail() {
 compile() {
     local name=$1 tag=$2
     shift 2
-    if ! SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
+    if ! \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$tag" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
@@ -101,7 +101,7 @@ expect_trap() {
 # expect_rejected <name> <diagnostic code>: the compiler refuses the program.
 expect_rejected() {
     local name=$1 code=$2
-    if SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
+    if \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$name" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/$name.compile.log" 2>&1; then
@@ -220,7 +220,7 @@ OVERFLOW_PANIC_TEST="$ROOT_DIR/tests/misc_root_tests/test_overflow_panic.seen"
 for mode in trap wrap; do
     flags=()
     [ "$mode" = trap ] && flags=(--panic-on-overflow)
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=00s 600s \
+    timeout --foreground --kill-after=00s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$OVERFLOW_PANIC_TEST" \
         "$WORK_DIR/audit_overflow_$mode" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "${flags[@]}" \
         >"$WORK_DIR/audit_overflow_$mode.compile.log" 2>&1 ||
@@ -268,7 +268,7 @@ expect_rejections uninit_paths E_UNINITIALIZED_READ 4
 
 expect_rejections field_paths_bad E_NULLABLE_UNCHECKED 5
 expect_rejections short_circuit_nullable_bad E_NULLABLE_UNCHECKED 9
-if SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=10s 120s \
+if timeout --foreground --kill-after=10s 120s \
     bash "$ATTESTED_SEEN" "$COMPILER" check "$FIXTURES/strict/short_circuit_nullable_bad.seen" \
     >"$WORK_DIR/short-circuit-bad.check.log" 2>&1; then
     fail "check accepted invalid short-circuit narrowing"
@@ -286,7 +286,7 @@ for log in "$WORK_DIR/short-circuit-bad.check.log" "$WORK_DIR/strict/short_circu
     ' "$FIXTURES/strict/short_circuit_nullable_bad.seen" "$log" ||
         { cat "$log" >&2; fail "missing short-circuit narrowing diagnostic"; }
 done
-SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=10s 120s \
+timeout --foreground --kill-after=10s 120s \
     bash "$ATTESTED_SEEN" "$COMPILER" check "$FIXTURES/strict/short_circuit_nullable.seen" \
     >"$WORK_DIR/short-circuit.check.log" 2>&1 ||
     { cat "$WORK_DIR/short-circuit.check.log" >&2; fail "check rejected valid short-circuit narrowing"; }

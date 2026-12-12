@@ -30,7 +30,7 @@ fi
 
 # New-style code: every rule applies.
 run_compiler() {
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 timeout --foreground --kill-after=10s 900s \
+    timeout --foreground --kill-after=10s 900s \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 

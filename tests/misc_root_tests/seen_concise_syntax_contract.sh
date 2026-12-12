@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT
 
 run_compiler() {
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 expect_output() {

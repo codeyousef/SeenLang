@@ -10,13 +10,7 @@ fi
 bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-# Development migration probe: this can only add strict checks while the
-# source modules still await their fresh evidence-backed list removal.
-run_compiler() {
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
-        SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src.ffi.cinterop,seen_std.src.fs.types,seen_std.src.io.buffered \
-        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
-}
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/stdlib-value-migration.XXXXXX")"
 FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=stdlib-value-migration

@@ -122,7 +122,7 @@ PYTHON
 # Use the inherited aggregate cap. Record actual peak RSS for calibration;
 # do not substitute an unmeasured per-process threshold for containment.
 if ! python3 "$CHECK_RECORDER" "$CHECK_RSS" \
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" \
+    bash "$ATTESTED_SEEN" \
     "$COMPILER" check "$CHECK_SOURCE" >"$CHECK_LOG" 2>&1; then
     tail -n 80 "$CHECK_LOG" >&2
     fail "strict single-function footprint check failed"

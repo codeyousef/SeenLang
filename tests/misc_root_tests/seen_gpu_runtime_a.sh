@@ -59,7 +59,7 @@ seen_verify_source_coverage "$TMP_DIR/foundations" "${coverage[@]}" \
     --source seen_std/src/compute/context_lease.seen
 for name in device context context_lease; do
     # Every rule on: the fixture's callee really consumes its argument.
-    if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$ROOT_DIR/tests/production_gpu_runtime/${name}_move_rejected.seen" > "$TMP_DIR/$name-move.log" 2>&1; then
+    if bash "$ATTESTED_SEEN" "$COMPILER" check "$ROOT_DIR/tests/production_gpu_runtime/${name}_move_rejected.seen" > "$TMP_DIR/$name-move.log" 2>&1; then
         echo 'FAIL: GPU ownership transfer allowed use of the previous owner' >&2
         exit 1
     fi

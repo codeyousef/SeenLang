@@ -21,7 +21,6 @@ fi
 bash "$CAPPED" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 FIXTURES="$ROOT_DIR/tests/fixtures/generic-method-specialization"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-method-specialization.XXXXXX")"

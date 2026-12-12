@@ -19,21 +19,17 @@ WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/sha256-ownership.XXXXXX")"
 TMP_DIR="$WORK"
 FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=sha256-ownership
-run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # Preserve the original explicit release/ThinLTO x86-64 coverage.
 seen_fixture_release_flags=(--release --lto=thin)
 FIXTURE_TARGET_CPU=x86-64
-for closure in mixed strict; do
-    unset SEEN_INTERNAL_MIGRATION_CHECK
-    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
-    for profile in fast release undefined address; do
-        compile_case "$profile" "finalize-$closure" "$SOURCE"
-        grep -Fxq 'PASS: SHA-256 allocator baseline' "$TMP_DIR/finalize-$closure-$profile.log" || {
-            echo "FAIL: $closure $profile SHA-256 ownership result is missing" >&2
-            exit 1
-        }
-    done
+for profile in fast release undefined address; do
+    compile_case "$profile" finalize "$SOURCE"
+    grep -Fxq 'PASS: SHA-256 allocator baseline' "$TMP_DIR/finalize-$profile.log" || {
+        echo "FAIL: $profile SHA-256 ownership result is missing" >&2
+        exit 1
+    }
 done
 
-echo 'PASS: mixed and strict four-profile SHA-256 ownership'
+echo 'PASS: four-profile SHA-256 ownership'

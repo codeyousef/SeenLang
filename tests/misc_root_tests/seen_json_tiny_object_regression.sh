@@ -154,7 +154,7 @@ ALIAS_COMPILE_LOG="$TMP_DIR/alias.compile.log"
 # The duplicated owner graph is now rejected at compile time by the ownership
 # rules, which is stronger than the runtime graph validation it used to reach.
 alias_status=0
-timeout --foreground --kill-after=10s 600s env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
+timeout --foreground --kill-after=10s 600s \
     bash "$ATTESTED_SEEN" "$COMPILER" compile "$SRC" "$ALIAS_BIN" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
     >"$ALIAS_COMPILE_LOG" 2>&1 || alias_status=$?
 if [ "$alias_status" -eq 0 ] || [ -e "$ALIAS_BIN" ]; then

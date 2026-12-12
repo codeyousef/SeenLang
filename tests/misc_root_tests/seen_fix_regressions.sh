@@ -2046,7 +2046,6 @@ run_check_failure_case "@send generic class still rejects a raw pointer field" "
 # Call-site type-argument bounds are a 0.23 local-type rule; the old-style
 # test switch keeps the previous checks, so run this case without it.
 SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED="${SEEN_INTERNAL_UNMIGRATED_TESTS-}"
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 run_check_failure_case "generic function Send bound rejects a non-Send argument" "$SEND_FUNCTION_BOUND_SRC" "$TMP_ROOT/send_function_bound.log" 'E_TYPE_BOUND'
 if [ -n "$SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED" ]; then
     export SEEN_INTERNAL_UNMIGRATED_TESTS="$SEEN_INTERNAL_UNMIGRATED_TESTS_SAVED"

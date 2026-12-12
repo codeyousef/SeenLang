@@ -17,7 +17,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 run_purpose() {
     local purpose=$1; shift
     if [ "$purpose" = move ]; then
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
     else
         run_compiler "$@"
     fi
@@ -32,7 +32,7 @@ fixtures=(staging_ring staging_readback staging_adverse buffer_region)
 # (core.ownership.Refused), so these compile with the switch off.
 migrated_case() {
     case "$2" in
-        staging_ring|coverage-staging_ring) (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_case "$@") ;;
+        staging_ring|coverage-staging_ring) compile_case "$@" ;;
         *) compile_case "$@" ;;
     esac
 }

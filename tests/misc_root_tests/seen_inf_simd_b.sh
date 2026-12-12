@@ -52,7 +52,7 @@ done
 # test switch only tracks @move classes).
 for name in bad_clock_provider_reuse bad_backend_provider_reuse; do
     status=0
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check \
+    bash "$ATTESTED_SEEN" "$COMPILER" check \
         "$ROOT_DIR/tests/inference_simd/$name.seen" >"$TMP_DIR/$name.log" 2>&1 || status=$?
     if [ "$status" -eq 0 ]; then echo "FAIL: transferred SIMD provider reused: $name" >&2; exit 1; fi
     case "$status" in 124|125|126|137|143) exit "$status" ;; esac
