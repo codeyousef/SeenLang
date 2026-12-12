@@ -1,0 +1,51 @@
+// Trait defaults declared in one module reach implementations written in a
+// second module and calls made from a third: direct, dyn, bound and vtable.
+import shapes.{Shape, Tagged}
+import figures.{Square, Rect, figureViaDyn}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun viaDyn(shape: dyn Shape, factor: Int) r: Int { return shape.scaled(factor, 3) }
+fun describeDyn(shape: dyn Shape) r: String { return shape.describe("dyn:") }
+fun viaBound<T: Shape>(shape: T, factor: Int) r: Int { return shape.scaled(factor, 5) }
+fun describeBound<T: Shape>(shape: T) r: String { return shape.describe("bound:") }
+
+fun check(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun exercise() r: Void {
+    let square = Square{side: 3}
+    let rect = Rect{width: 2, height: 4}
+    let factor = 100
+    let offset = 200
+    let label = "caller"
+    check(square.scaled(2, 1) == 19, "direct default call")
+    check(rect.scaled(2, 1) == 161, "direct override call")
+    check(square.describe("d:") == "d:square=19", "direct default calling default")
+    check(rect.describe("d:") == "d:rect=161", "inherited default reaching override")
+    check(viaDyn(square, 3) == 30, "dyn default slot")
+    check(viaDyn(rect, 3) == 243, "dyn override slot")
+    check(figureViaDyn(square, 3) == 30, "impl-module dyn default slot")
+    check(describeDyn(square) == "dyn:square=19", "dyn String default")
+    check(describeDyn(rect) == "dyn:rect=161", "dyn String default over override")
+    check(viaBound<Square>(square, 4) == 41, "bound default call")
+    check(viaBound<Rect>(rect, 4) == 325, "bound override call")
+    check(describeBound<Square>(square) == "bound:square=19", "bound String default")
+    check(square.tag("s") == "tag-s", "empty impl block adopts defaults")
+    check(factor == 100 and offset == 200 and label == "caller",
+        "default parameters overwrote caller locals")
+}
+
+fun main() r: Int { unsafe {
+    exercise()
+    let baseline = seen_memory_used_bytes()
+    var round = 0
+    while round < 200 {
+        exercise()
+        round = round + 1
+    }
+    check(seen_memory_used_bytes() == baseline, "cross-module trait default calls leaked")
+    println("PASS: cross-module trait default methods in direct dyn and bound calls")
+    return 0
+} }

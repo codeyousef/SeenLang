@@ -96,8 +96,15 @@ fun seenThreadInitFunctionName() r: String {
 
 class ProgramNode {
     var items: Array<ItemNode>
+    // `impl Trait for Target` blocks whose trait another module declares, as
+    // parallel entries: the driver adds the instances of that trait's
+    // defaults once it has read the declaring module.
+    var importedImplTraits: Array<String>
+    var importedImplTargets: Array<String>
     static fun new() r: ProgramNode {
-        return ProgramNode{ items: Array<ItemNode>() }
+        return ProgramNode{ items: Array<ItemNode>(),
+            importedImplTraits: Array<String>(),
+            importedImplTargets: Array<String>() }
     }
 }
 
@@ -1294,6 +1301,9 @@ fun parserImplBlockMark() r: Int {
 // implementor's own methods. The trait keeps its declaration (and its body,
 // which the checkers validate against the trait); code generation emits only
 // the per-implementor instances.
+// A block whose trait another module declares is recorded on the program;
+// the driver instantiates that trait's defaults the same way
+// (instantiateImportedTraitDefaultMethods).
 fun instantiateParserTraitDefaultMethods(program: ProgramNode, mark: Int)
     r: Void {
     let added = Array<ItemNode>()
@@ -1312,18 +1322,13 @@ fun instantiateParserTraitDefaultMethods(program: ProgramNode, mark: Int)
         }
         let traitIndex = parserLocalTraitItemIndex(program, traitName)
         if not repeated and traitIndex >= 0 {
-            let methods = program.items[traitIndex].classNode.methods
-            var m = 0
-            while m < methods.length() {
-                let method = methods[m]
-                if method.body.statements.length() > 0 and not method.isStatic and
-                    not parserTargetWritesMethod(program, added, targetName,
-                        traitName, method.name) {
-                    added.push(instantiateParserTraitDefaultMethod(method,
-                        traitName, targetName))
-                }
-                m = m + 1
-            }
+            addParserTraitDefaultInstances(program, added,
+                program.items[traitIndex].classNode, traitName, traitName,
+                targetName)
+        } else if not repeated and not parserProgramDeclaresName(program,
+            traitName) {
+            program.importedImplTraits.push(traitName)
+            program.importedImplTargets.push(targetName)
         }
         block = block + 1
     }
@@ -1337,8 +1342,62 @@ fun instantiateParserTraitDefaultMethods(program: ProgramNode, mark: Int)
     added.free()
 }
 
+// Adds to `added` an instance for `targetName` of each default of `traitClass`
+// that the implementor does not write. `traitName` is the trait as the impl
+// block spells it (the key and impl decorator of written implementation
+// methods), `declaredName` the name the trait's own receivers use.
+fun addParserTraitDefaultInstances(program: ProgramNode,
+    added: Array<ItemNode>, traitClass: ClassNode, declaredName: String,
+    traitName: String, targetName: String) r: Void {
+    let methods = traitClass.methods
+    var m = 0
+    while m < methods.length() {
+        let method = methods[m]
+        if method.body.statements.length() > 0 and not method.isStatic and
+            not parserTargetWritesMethod(program, added, targetName,
+                traitName, method.name) {
+            added.push(instantiateParserTraitDefaultMethod(method,
+                declaredName, traitName, targetName))
+        }
+        m = m + 1
+    }
+}
+
+// Instances of an imported trait's defaults for `impl traitName for
+// targetName` written in `program`; `traitClass` is the declaration read from the
+// trait's module. The instances are appended to the program and returned.
+fun instantiateImportedTraitDefaultMethods(program: ProgramNode,
+    traitClass: ClassNode, traitName: String, targetName: String)
+    r: Array<FunctionNode> {
+    let added = Array<ItemNode>()
+    addParserTraitDefaultInstances(program, added, traitClass, traitClass.name,
+        traitName, targetName)
+    let functions = Array<FunctionNode>()
+    while added.length() > 0 {
+        let item = added.remove(0)
+        functions.push(item.function)
+        program.items.push(item)
+    }
+    added.free()
+    return functions
+}
+
+// The program declares a top-level item called `name` (a trait it declares
+// but whose defaults are not instantiated, such as a generic trait).
+fun parserProgramDeclaresName(program: ProgramNode, name: String) r: Bool {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.name == name {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 // Index of the non-generic trait `name` declared by this program, or -1.
-// A trait of another module keeps its declaration-only contract.
+// A trait of another module is recorded in importedImplTraits instead.
 fun parserLocalTraitItemIndex(program: ProgramNode, name: String) r: Int {
     var i = 0
     while i < program.items.length() {
@@ -1398,14 +1457,14 @@ fun parserRetargetReceiverSpelling(spelling: String, traitName: String,
 }
 
 fun instantiateParserTraitDefaultMethod(method: FunctionNode,
-    traitName: String, targetName: String) r: ItemNode {
+    declaredName: String, traitName: String, targetName: String) r: ItemNode {
     let copy = cloneParserFunction(method)
     let hasReceiver = copy.params.length() > 0 and
         (copy.params[0].name == "this" or copy.params[0].name == "self")
     if hasReceiver {
         let written = copy.params[0].paramType
         copy.params[0].paramType = TypeNode{ typeName:
-            parserRetargetReceiverSpelling(written.typeName, traitName,
+            parserRetargetReceiverSpelling(written.typeName, declaredName,
                 targetName), isNullable: written.isNullable }
     } else {
         // An implicit receiver (`fun m()` or `fun m(own this)`) becomes the

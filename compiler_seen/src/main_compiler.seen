@@ -40,6 +40,7 @@ Module-level global flags use Int instead of Bool due to a Stage1 codegen
 limitation where boolean variables generate invalid IR.
 ///
 
+import bootstrap.frontend.{frontendAdoptTraitDefaults, importSymbolVisibleName}
 import bootstrap.frontend.{FrontendResult, FrontendDiagnostic, runFrontendCompat, runFrontendDeclarationsCompat, encodeDiagMessage, parseDiagBaseMessage, parseDiagCode, parseDiagSuggestion, parseDiagNote, parseDiagEndColumn}
 import core.result.{Result as _seedResult}
 import json.builder.{seen_sb_free_owned, seen_string_builder_flatten_owned, seen_string_clone_owned, seen_string_release_owned}
@@ -1490,7 +1491,9 @@ fun printCompileProgress(phase: String, action: String, count: Int,
 }
 
 fun mainCompilerEmptyProgramNode() r: ProgramNode {
-    return ProgramNode{ items: Array<ItemNode>() }
+    return ProgramNode{ items: Array<ItemNode>(),
+        importedImplTraits: Array<String>(),
+        importedImplTargets: Array<String>() }
 }
 
 fun mainCompilerEmptyClassNode() r: ClassNode {
@@ -1894,8 +1897,137 @@ fun parseModuleSource(source: String, path: String, lang: String) r: FrontendRes
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
         removeCfgExcludedFunctions(frontend.program)
+        adoptImportedTraitDefaults(frontend, path, lang)
     }
     return frontend
+}
+
+// ========== Trait defaults of imported traits ==========
+// An `impl Trait for Target` whose trait another module declares gets the
+// trait's default methods the implementor does not write, as instances in
+// the implementing module (the parser does the same for a trait of the same
+// module). A default body is written in the trait module's scope, so the
+// names it uses from that module, and the imports of that module it uses,
+// are imported into the implementing module; a name the implementing module
+// already binds to something else is E_TRAIT_DEFAULT_SCOPE.
+
+// Modules read for trait declarations, by path: a parse of the module
+// alone (its own imported trait defaults are not adopted, so a cycle of
+// implementations cannot recurse), kept for every later module parse.
+var g_traitDefaultModulePaths: Array<String> = Array<String>()
+var g_traitDefaultModulePrograms: Array<ProgramNode> = Array<ProgramNode>()
+
+fun traitDefaultModuleProgram(path: String, lang: String) r: ProgramNode {
+    var i = 0
+    while i < g_traitDefaultModulePaths.length() {
+        if g_traitDefaultModulePaths[i] == path {
+            return g_traitDefaultModulePrograms[i]
+        }
+        i = i + 1
+    }
+    var program = mainCompilerEmptyProgramNode()
+    if path != "" and exists(path) {
+        let frontend = runFrontendCompat(readText(path), path,
+            moduleSourceLanguage(path, lang))
+        if frontend.success {
+            normalizeProgramModuleAliases(frontend.program)
+            removeCfgExcludedFunctions(frontend.program)
+            program = frontend.program
+        }
+    }
+    g_traitDefaultModulePaths.push(path)
+    g_traitDefaultModulePrograms.push(program)
+    return program
+}
+
+// Where an imported trait is declared: its declaration, the declaring
+// module, and the import path that reaches that module from the
+// implementing module (through `pub import` facades).
+class ImportedTraitDeclaration {
+    var found: Bool
+    var traitClass: ClassNode
+    var program: ProgramNode
+    var importPath: Array<String>
+}
+
+fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
+    sourceDir: String, lang: String, depth: Int) r: ImportedTraitDeclaration {
+    let result = ImportedTraitDeclaration{ found: false,
+        traitClass: mainCompilerEmptyClassNode(),
+        program: mainCompilerEmptyProgramNode(), importPath: importPath }
+    if depth > 8 { return result }
+    let modulePath = resolveImportPath(importPath, sourceDir)
+    if modulePath == "" { return result }
+    let program = traitDefaultModuleProgram(modulePath, lang)
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.name == name and
+            item.classNode.hasDecorator("trait") {
+            if item.classNode.hasDecorator("generic_parameter") {
+                return result
+            }
+            result.found = true
+            result.traitClass = item.classNode
+            result.program = program
+            return result
+        }
+        i = i + 1
+    }
+    // A facade re-exports the trait with `pub import`.
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Import" and item.visibility == "public" {
+            var s = 0
+            while s < item.importSymbols.length() {
+                let symbol = item.importSymbols[s]
+                if importSymbolVisibleName(symbol) == name {
+                    return findImportedTraitDeclaration(item.importPath,
+                        symbol.name, getSourceDir(modulePath), lang,
+                        depth + 1)
+                }
+                s = s + 1
+            }
+        }
+        i = i + 1
+    }
+    return result
+}
+
+fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
+    lang: String) r: Void {
+    let program = frontend.program
+    var block = 0
+    while block < program.importedImplTraits.length() {
+        let traitName = program.importedImplTraits[block]
+        let targetName = program.importedImplTargets[block]
+        var i = 0
+        var done = false
+        while i < program.items.length() and not done {
+            let item = program.items[i]
+            if item.itemType == "Import" {
+                var s = 0
+                while s < item.importSymbols.length() and not done {
+                    let symbol = item.importSymbols[s]
+                    if importSymbolVisibleName(symbol) == traitName {
+                        done = true
+                        let declaration = findImportedTraitDeclaration(
+                            item.importPath, symbol.name, getSourceDir(path),
+                            lang, 0)
+                        if declaration.found {
+                            frontendAdoptTraitDefaults(frontend, path,
+                                declaration.program, declaration.traitClass,
+                                declaration.importPath, traitName, targetName)
+                        }
+                    }
+                    s = s + 1
+                }
+            }
+            i = i + 1
+        }
+        block = block + 1
+    }
 }
 
 // A function whose @cfg predicate does not hold for this target and feature
@@ -2019,6 +2151,7 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
         moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
+        adoptImportedTraitDefaults(frontend, path, lang)
     }
     return frontend
 }
@@ -9917,6 +10050,25 @@ fun validateDeterministicSemanticGraph(modulePaths: Array<String>,
     return 0
 }
 
+fun programDeclaresTraitDefaults(program: ProgramNode) r: Bool {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.hasDecorator("trait") {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                let method = item.classNode.methods[m]
+                if method.body.statements.length() > 0 and not method.isStatic {
+                    return true
+                }
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
 fun moduleDeclarationFingerprint(modulePath: String,
     language: String) r: String {
 
@@ -9926,9 +10078,16 @@ fun moduleDeclarationFingerprint(modulePath: String,
         // decl-v4: inferred conventions and linkable classes are part of
         // the interface (ergonomics E3), so a body change that flips a
         // convention rebuilds every dependent like a signature edit.
+        // Modules implementing a trait of this module compile instances of
+        // its default bodies, so those bodies are part of the interface.
+        var traitDefaults = ""
+        if programDeclaresTraitDefaults(frontend.program) {
+            traitDefaults = "|trait-defaults:" + hashString(readText(modulePath))
+        }
         return "decl-v4|" + stableIdentity + "|" +
             canonicalProgramDeclarations(frontend.program) + "|conv:" +
-            inferredInterfaceText(lexicalSemanticModuleIdentity(modulePath))
+            inferredInterfaceText(lexicalSemanticModuleIdentity(modulePath)) +
+            traitDefaults
     }
     // Pass 1 already rejects this path. Include the complete source in the
     // cache input so a malformed declaration can never alias a valid module.

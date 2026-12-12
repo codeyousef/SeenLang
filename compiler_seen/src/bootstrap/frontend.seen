@@ -14,10 +14,13 @@ import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, Clas
 import typechecker.interfaces.{TypeChecker, newTypeCheckerCompat}
 import typechecker.interfaces.{TypeError}
 import macro.expander.{MacroExpander, newMacroExpanderCompat}
-import bootstrap.dead_code.{collectDeadCodeWarnings}
+import bootstrap.dead_code.{collectDeadCodeWarnings, deadFunctionReferencesName}
+import parser.real_parser.{ImportSymbolNode, instantiateImportedTraitDefaultMethods}
 
 fun frontendEmptyProgramNode() r: ProgramNode {
-    return ProgramNode{ items: Array<ItemNode>() }
+    return ProgramNode{ items: Array<ItemNode>(),
+        importedImplTraits: Array<String>(),
+        importedImplTargets: Array<String>() }
 }
 
 fun frontendUnknownTypeNode() r: TypeNode {
@@ -1907,4 +1910,175 @@ fun diagnostic_from_type_error(error: TypeError, fileLabel: String) r: FrontendD
         "error",
         encoded
     )
+}
+
+// ========== Trait defaults of imported traits ==========
+
+fun importSymbolVisibleName(symbol: ImportSymbolNode) r: String {
+    if symbol.alias != "" { return symbol.alias }
+    return symbol.name
+}
+
+fun sameImportPath(left: Array<String>, right: Array<String>) r: Bool {
+    if left.length() != right.length() { return false }
+    var i = 0
+    while i < left.length() {
+        if left[i] != right[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// How `program` binds `name`: "" when it does not, "import" when an import
+// names `symbolName` of `importPath` under it, "other" otherwise.
+fun programNameBinding(program: ProgramNode, name: String,
+    importPath: Array<String>, symbolName: String) r: String {
+    var binding = ""
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Import" {
+            var s = 0
+            while s < item.importSymbols.length() {
+                let symbol = item.importSymbols[s]
+                if importSymbolVisibleName(symbol) == name {
+                    if sameImportPath(item.importPath, importPath) and
+                        symbol.name == symbolName {
+                        if binding == "" { binding = "import" }
+                    } else {
+                        binding = "other"
+                    }
+                }
+                s = s + 1
+            }
+            if item.importSymbols.length() == 0 and
+                item.importPath.length() > 0 and
+                item.importPath[item.importPath.length() - 1] == name {
+                if sameImportPath(item.importPath, importPath) and
+                    symbolName == "" {
+                    if binding == "" { binding = "import" }
+                } else {
+                    binding = "other"
+                }
+            }
+        } else if item.name == name or
+            (item.itemType == "Class" and item.classNode.name == name) or
+            (item.itemType == "Function" and item.function.name == name) {
+            binding = "other"
+        }
+        i = i + 1
+    }
+    return binding
+}
+
+fun defaultInstancesReferenceName(instances: Array<FunctionNode>,
+    name: String) r: Bool {
+    var i = 0
+    while i < instances.length() {
+        if deadFunctionReferencesName(instances[i], name) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun traitDefaultScopeError(frontend: FrontendResult, path: String,
+    traitName: String, name: String) r: Void {
+    let message = encodeDiagMessage("a default method of trait `" +
+        traitName + "` uses `" + name + "` of the trait's module, but this " +
+        "module binds `" + name + "` to something else", "E_TRAIT_DEFAULT_SCOPE",
+        "", "note: rename or alias this module's `" + name +
+        "`, or write the method in the impl block", 0)
+    frontend.addDiagnostic(frontendDiagnostic(path, 1, 1, "error",
+        message))
+    frontend.success = false
+}
+
+// Import into `program` the binding `name` (symbol `symbolName` of
+// `importPath`, or the module itself when `symbolName` is empty) that the
+// default instances use, unless the program already binds it the same way.
+fun importTraitDefaultName(frontend: FrontendResult, path: String,
+    traitName: String, instances: Array<FunctionNode>, name: String,
+    importPath: Array<String>, symbolName: String) r: Void {
+    if name == "" or not defaultInstancesReferenceName(instances, name) {
+        return
+    }
+    let binding = programNameBinding(frontend.program, name, importPath,
+        symbolName)
+    if binding == "import" { return }
+    if binding == "other" {
+        traitDefaultScopeError(frontend, path, traitName, name)
+        return
+    }
+    let item = ItemNode.new()
+    item.itemType = "Import"
+    item.visibility = ""
+    let segments = Array<String>()
+    var text = ""
+    var i = 0
+    while i < importPath.length() {
+        segments.push(importPath[i])
+        if i > 0 { text = text + "." }
+        text = text + importPath[i]
+        i = i + 1
+    }
+    item.importPath = segments
+    item.name = text
+    if symbolName != "" {
+        let symbol = ImportSymbolNode.new()
+        symbol.name = symbolName
+        if symbolName != name { symbol.alias = name }
+        item.importSymbols.push(symbol)
+    }
+    frontend.program.items.push(item)
+}
+
+
+///
+Adds to the implementing module's program the instances of `traitClass`'s
+defaults for `impl traitName for targetName`. `traitProgram` is the module
+that declares the trait, reached from the implementing module by
+`importPath`. A default body is written in the trait module's scope, so the
+names of that module and of its imports that the instances use are imported
+into the implementing module; a name the implementing module already binds to
+something else is E_TRAIT_DEFAULT_SCOPE.
+///
+fun frontendAdoptTraitDefaults(frontend: FrontendResult, path: String,
+    traitProgram: ProgramNode, traitClass: ClassNode, importPath: Array<String>,
+    traitName: String, targetName: String) r: Void {
+    let instances = instantiateImportedTraitDefaultMethods(frontend.program,
+        traitClass, traitName, targetName)
+    if instances.length() == 0 { return }
+    let source = traitProgram
+    var i = 0
+    while i < source.items.length() {
+        let item = source.items[i]
+        if item.itemType == "Import" {
+            if item.visibility != "prelude" {
+                var s = 0
+                while s < item.importSymbols.length() {
+                    let symbol = item.importSymbols[s]
+                    importTraitDefaultName(frontend, path, traitName,
+                        instances, importSymbolVisibleName(symbol),
+                        item.importPath, symbol.name)
+                    s = s + 1
+                }
+                if item.importSymbols.length() == 0 and
+                    item.importPath.length() > 0 {
+                    importTraitDefaultName(frontend, path, traitName,
+                        instances, item.importPath[item.importPath.length() - 1],
+                        item.importPath, "")
+                }
+            }
+        } else {
+            var name = item.name
+            if item.itemType == "Class" { name = item.classNode.name }
+            if item.itemType == "Function" { name = item.function.name }
+            // The trait itself is bound by the impl block's own import.
+            if name != traitClass.name or traitName != traitClass.name {
+                importTraitDefaultName(frontend, path, traitName, instances,
+                    name, importPath, name)
+            }
+        }
+        i = i + 1
+    }
 }

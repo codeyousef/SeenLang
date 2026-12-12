@@ -22,5 +22,10 @@ for profile in fast release undefined address; do
     # dyn and bound calls, overrides kept, allocator baseline restored.
     compile_case "$profile" trait-defaults "$ROOT_DIR/tests/codegen/test_trait_default_methods.seen"
     rg -Fxq 'PASS: trait default methods in direct dyn and bound calls' "$TMP_DIR/trait-defaults-$profile.log"
+    # Defaults of a trait declared in another module: instantiated in the
+    # implementing module (using the trait module's own helpers) and reached
+    # from a third module by direct, dyn and bound calls.
+    compile_case "$profile" trait-defaults-modules "$ROOT_DIR/tests/codegen/trait_default_modules/main.seen"
+    rg -Fxq 'PASS: cross-module trait default methods in direct dyn and bound calls' "$TMP_DIR/trait-defaults-modules-$profile.log"
 done
-echo 'PASS: dynamic Void calls, mixed return types and trait defaults in fast release UBSan and ASan'
+echo 'PASS: dynamic Void calls, mixed return types and same- and cross-module trait defaults in fast release UBSan and ASan'
