@@ -160,12 +160,16 @@ timeout --foreground --kill-after=10s 600s env -u SEEN_INTERNAL_UNMIGRATED_TESTS
 if [ "$alias_status" -eq 0 ] || [ -e "$ALIAS_BIN" ]; then
     fail_with_log "FEL-507 duplicated JSON owner graph compiled" "$ALIAS_COMPILE_LOG"
 fi
-for code in E_OWNERSHIP_USE_AFTER_MOVE E_BORROW_CONFLICT; do
+for code in E_OWNERSHIP_USE_AFTER_MOVE E_BORROW_CONFLICT E_BORROW_EXCLUSIVE_OVERLAP; do
     grep -Fq -- "$code" "$ALIAS_COMPILE_LOG" || fail_with_log \
         "FEL-507 alias rejection lacked $code" "$ALIAS_COMPILE_LOG"
 done
 grep -Fq -- "'child' is used after it was moved" "$ALIAS_COMPILE_LOG" || fail_with_log \
     "FEL-507 alias rejection did not name the duplicated child owner" "$ALIAS_COMPILE_LOG"
+grep -Fq -- "'objectChild' is used after it was moved" "$ALIAS_COMPILE_LOG" || fail_with_log \
+    "FEL-507 alias rejection did not name the duplicated object child owner" "$ALIAS_COMPILE_LOG"
+grep -Fq -- 'objectRoot.set("self", objectRoot)' "$ALIAS_COMPILE_LOG" || fail_with_log \
+    "FEL-507 alias rejection did not reject the object self-cycle" "$ALIAS_COMPILE_LOG"
 echo "EVIDENCE: FEL-507 duplicate/cyclic JSON owner graph rejected at compile time"
 
 echo "PASS: FEL-507 tiny JSON objects, nested values, errors, and lifetimes remain usable"

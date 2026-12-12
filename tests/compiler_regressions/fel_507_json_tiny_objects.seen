@@ -18,31 +18,44 @@ fun parseRoot(source: String) r: JsonValue? {
     return value
 }
 
-// The returned nested value is borrowed from root. The caller keeps root alive
-// through the lookup and destroys the complete tree exactly once afterwards.
-fun findNestedValue(root: JsonValue) r: JsonValue? {
+// The returned nested value is borrowed from root, not from the lookup
+// headers: the caller keeps root alive through the use and destroys the
+// complete tree exactly once afterwards. hasNestedValue checks the path first.
+fun hasNestedValue(root: JsonValue) r: Bool {
     let outerOptional = root.get("outer")
     if outerOptional.isNone() {
         outerOptional.free()
-        return null
+        return false
     }
     let outer = outerOptional.unwrap()
     outerOptional.free()
     let innerOptional = outer.get("inner")
     if innerOptional.isNone() {
         innerOptional.free()
-        return null
+        return false
     }
     let inner = innerOptional.unwrap()
     innerOptional.free()
-    return inner.get("value")
+    return inner.hasKey("value")
+}
+
+fun findNestedValue(root: JsonValue) r: borrow JsonValue {
+    let outerOptional = root.get("outer")
+    let outer = outerOptional.unwrap()
+    outerOptional.free()
+    let innerOptional = outer.get("inner")
+    let inner = innerOptional.unwrap()
+    innerOptional.free()
+    let valueOptional = inner.get("value")
+    let value = valueOptional.unwrap()
+    valueOptional.free()
+    return value
 }
 
 fun main() r: Int {
     let emptyOptional = parseRoot("{}")
     if emptyOptional.isNone() { emptyOptional.free(); return 1 }
-    let empty = emptyOptional.unwrap()
-    emptyOptional.free()
+    let empty = emptyOptional.intoSome()
     if not empty.isObject() { return 2 }
     if empty.length() != 0 { return 3 }
     let emptyMissing = empty.get("missing")
@@ -53,8 +66,7 @@ fun main() r: Int {
 
     let tinyOptional = parseRoot("{\"n\":1}")
     if tinyOptional.isNone() { tinyOptional.free(); return 5 }
-    let tiny = tinyOptional.unwrap()
-    tinyOptional.free()
+    let tiny = tinyOptional.intoSome()
     if not tiny.isObject() { return 6 }
     if tiny.length() != 1 { return 7 }
     let numberOptional = tiny.get("n")
@@ -73,8 +85,7 @@ fun main() r: Int {
         "{\"outer\":{\"inner\":{\"value\":7,\"label\":\"ok\"} } }"
     )
     if nestedOptional.isNone() { nestedOptional.free(); return 12 }
-    let nested = nestedOptional.unwrap()
-    nestedOptional.free()
+    let nested = nestedOptional.intoSome()
     let outerOptional = nested.get("outer")
     if outerOptional.isNone() { outerOptional.free(); return 13 }
     let outer = outerOptional.unwrap()
@@ -204,8 +215,7 @@ fun main() r: Int {
 
     let adverseOptional = parseRoot("\n\t { \"n\" : -7 } \r")
     if adverseOptional.isNone() { adverseOptional.free(); return 22 }
-    let adverse = adverseOptional.unwrap()
-    adverseOptional.free()
+    let adverse = adverseOptional.intoSome()
     let adverseNumberOptional = adverse.get("n")
     if adverseNumberOptional.isNone() { adverseNumberOptional.free(); return 23 }
     let adverseNumber = adverseNumberOptional.unwrap()
@@ -215,10 +225,8 @@ fun main() r: Int {
 
     let replacementRootOptional = parseRoot("{\"item\":\"old\"}")
     if replacementRootOptional.isNone() { replacementRootOptional.free(); return 25 }
-    let replacementRoot = replacementRootOptional.unwrap()
-    replacementRootOptional.free()
+    let replacementRoot = replacementRootOptional.intoSome()
     let replacement = JsonValue_string("new")
-    replacementRoot.set("item", replacement)
     replacementRoot.set("item", replacement)
     let replacementOptional = replacementRoot.get("item")
     if replacementOptional.isNone() { replacementOptional.free(); return 26 }
@@ -232,8 +240,7 @@ fun main() r: Int {
         "{\"long-owned-json-key-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-more-than-eighty-bytes\":\"long-owned-json-value-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-more-than-eighty-bytes-\\u0041\\u0041\\b\\b\\f\\f\"}"
     )
     if longOwnedOptional.isNone() { longOwnedOptional.free(); return 28 }
-    let longOwned = longOwnedOptional.unwrap()
-    longOwnedOptional.free()
+    let longOwned = longOwnedOptional.intoSome()
     let longValueOptional = longOwned.get(longKey)
     if longValueOptional.isNone() { longValueOptional.free(); return 29 }
     let longValue = longValueOptional.unwrap()
@@ -306,13 +313,12 @@ fun main() r: Int {
     if boundedSuccess.success != 1 { return 114 }
     destroyJsonParseResult(boundedSuccess, true)
 
-    // set() and push() transfer a detached child exactly once. A repeated
-    // child or a direct self-cycle is rejected as a deterministic no-op.
+    // set() and push() transfer a detached child exactly once. Handing the
+    // same child or the container itself over again is rejected at compile
+    // time (fel_507_json_alias_rejection.seen).
     let objectOwner = JsonValue_emptyObject()
     let sharedObjectChild = JsonValue_string("shared-object-child")
     objectOwner.set("first", sharedObjectChild)
-    objectOwner.set("duplicate", sharedObjectChild)
-    objectOwner.set("self", objectOwner)
     if objectOwner.length() != 1 or not objectOwner.hasKey("first") or
         objectOwner.hasKey("duplicate") or objectOwner.hasKey("self") {
 
@@ -323,8 +329,6 @@ fun main() r: Int {
     let arrayOwner = JsonValue_emptyArray()
     let sharedArrayChild = JsonValue_stringCopy("shared-array-child")
     arrayOwner.push(sharedArrayChild)
-    arrayOwner.push(sharedArrayChild)
-    arrayOwner.push(arrayOwner)
     if arrayOwner.length() != 1 { return 116 }
     JsonValue_destroy(arrayOwner)
 
@@ -368,20 +372,16 @@ fun main() r: Int {
             iteration.toString() + "} } }"
         let repeatedRootOptional = parseRoot(source)
         if repeatedRootOptional.isNone() { repeatedRootOptional.free(); return 100 }
-        let repeatedRoot = repeatedRootOptional.unwrap()
-        repeatedRootOptional.free()
-        let repeatedOptional = findNestedValue(repeatedRoot)
-        if repeatedOptional.isNone() { repeatedOptional.free(); return 100 }
-        let repeated = repeatedOptional.unwrap()
-        repeatedOptional.free()
+        let repeatedRoot = repeatedRootOptional.intoSome()
+        if not hasNestedValue(repeatedRoot) { return 99 }
+        let repeated = findNestedValue(repeatedRoot)
         if not repeated.isNumber() { return 101 }
         if repeated.getInt() != iteration { return 102 }
         JsonValue_destroy(repeatedRoot)
 
         let emptyAgainOptional = parseRoot("{}")
         if emptyAgainOptional.isNone() { emptyAgainOptional.free(); return 103 }
-        let emptyAgain = emptyAgainOptional.unwrap()
-        emptyAgainOptional.free()
+        let emptyAgain = emptyAgainOptional.intoSome()
         if emptyAgain.length() != 0 { return 104 }
         JsonValue_destroy(emptyAgain)
         iteration = iteration + 1
