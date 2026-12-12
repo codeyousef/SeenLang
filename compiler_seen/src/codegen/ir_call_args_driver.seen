@@ -1,4 +1,4 @@
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, moduleFunctionBindingRegistryImpl, moduleFunctionLookupCallableIndexImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
@@ -158,7 +158,7 @@ fun methodPositionIsRef(markers: String, method: String, position: String)
 // one) receive elements of one array at indexes that cannot be proved
 // different. The positions must be `ref` in every method of that name.
 fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: Void {
+    expr: ParserExpressionNode) r: Void {
 
     let markers = ""
     let method = expr.callee
@@ -172,7 +172,7 @@ fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
             if methodPositionIsRef(markers, method, k.toString()) and
                 disjointnessCheckNeeded(expr.operands[0], arguments[k]) == 2 {
 
-                emitDisjointIndexCompareState(output,
+                emitDisjointIndexCompareState(getSharedCodegenState().output,
                     lowerExpression(ctx, expr.operands[0].operands[1]),
                     lowerExpression(ctx, arguments[k].operands[1]))
             }
@@ -187,7 +187,7 @@ fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
                 methodPositionIsRef(markers, method, j.toString()) and
                 disjointnessCheckNeeded(arguments[i], arguments[j]) == 2 {
 
-                emitDisjointIndexCompareState(output,
+                emitDisjointIndexCompareState(getSharedCodegenState().output,
                     lowerExpression(ctx, arguments[i].operands[1]),
                     lowerExpression(ctx, arguments[j].operands[1]))
             }
@@ -199,7 +199,7 @@ fun emitMethodDisjointnessChecksState(ctx: CodegenLoweringContext,
 
 // Before `ref b = xs[j]`: one check per earlier live `ref a = xs[i]`.
 fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
-    output: StringBuilder, statement: StatementNode) r: Void {
+    statement: StatementNode) r: Void {
 
     if statement.bindingKind != "ref" { return }
     var k = 0
@@ -212,7 +212,7 @@ fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
             let firstIndex = lowerExpression(ctx, check.firstIndex)
             let secondIndex = lowerExpression(ctx, check.secondIndex)
             restoreBindingDisjointCheckAt(k, check)
-            emitDisjointIndexCompareState(output, firstIndex, secondIndex)
+            emitDisjointIndexCompareState(getSharedCodegenState().output, firstIndex, secondIndex)
         }
         k = k + 1
     }
@@ -226,7 +226,7 @@ fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
 // no check. The index expressions are simple and free of side effects, so
 // lowering them again reads the same values.
 fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
-    output: StringBuilder, funcName: String,
+    funcName: String,
     arguments: Array<ParserExpressionNode>) r: Void {
 
     if not hasConventionMarkImpl("&" + funcName + ":") { return }
@@ -244,7 +244,7 @@ fun emitBorrowDisjointnessChecksState(ctx: CodegenLoweringContext,
                     arguments[i].operands[1])
                 let secondIndex = lowerExpression(ctx,
                     arguments[j].operands[1])
-                emitDisjointIndexCompareState(output, firstIndex,
+                emitDisjointIndexCompareState(getSharedCodegenState().output, firstIndex,
                     secondIndex)
             }
             j = j + 1
@@ -320,14 +320,13 @@ fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
 }
 
 fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
-    output: StringBuilder, funcName: String,
+    funcName: String,
     arguments: Array<ParserExpressionNode>, argRegs: Array<String>,
     argTypeStrs: Array<String>, enableDynBoxing: Bool,
     enableFloatPromotion: Bool, nullifyMovedSources: Bool,
-    moveContext: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Void {
+    moveContext: String) r: Void {
 
-    emitBorrowDisjointnessChecksState(ctx, output, funcName, arguments)
+    emitBorrowDisjointnessChecksState(ctx, funcName, arguments)
     dropMarkCallArgumentsPreparedState()
     // The default convention is decided only in
     // typechecker/ownership_rules.seen; codegen passes it the declared word.
@@ -369,7 +368,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 // Link-derived field addresses stay exclusively pinned until
                 // the enclosing call releases all of its argument pins.
                 if linkLoweringActive() { linkMarkReceiverSpine(argExpr, "refpin") }
-                let slot = resolveMemberwiseValuePlaceState(ctx, output, argExpr, actual, varNames, varRegs, varTypes)
+                let slot = resolveMemberwiseValuePlaceState(ctx, argExpr, actual)
                 argRegs.push(slot)
                 argTypeStrs.push("ptr")
                 argIdx = argIdx + 1
@@ -399,13 +398,13 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         var argType: String = ""
         var narrowedPayloadArgument = false
         if paramSeenType != "" and not paramIsOption {
-            argReg = narrowedValueRegWithGlobalStateImpl(output,
-                getFeatureRegBoxImpl(), varNames, varRegs,
-                narrowedValueTypeWithGlobalStateImpl(varNames, varTypes, argExpr), argExpr)
+            argReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
+                getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+                narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, argExpr), argExpr)
             if argReg != "" {
                 narrowedPayloadArgument = true
-                argType = narrowedValueTypeWithGlobalStateImpl(varNames,
-                    varTypes, argExpr)
+                argType = narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames,
+                    getSharedCodegenState().varTypes, argExpr)
             }
         }
         // A borrowed `if` over two locals selects a place; it owns nothing.
@@ -415,7 +414,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             // A function item passed to a function-typed parameter
             // (`callbackPacket(p, replacePacket)`) is its code word; its
             // inferred expression type is the item's result type.
-            if callArgumentIsFunctionItemState(argExpr, varNames) and
+            if callArgumentIsFunctionItemState(argExpr, getSharedCodegenState().varNames) and
                 not dropFunctionValueTypeState(argType) {
                 if dropFunctionValueTypeState(paramSeenType) { argType = paramSeenType }
                 else { argType = "__seen_fn_value" }
@@ -424,7 +423,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
             let implicitOwningBox = paramIsOption and not sourceIsOption and
                 paramSeenType != argType and (not readOnlyNullableParameter or
-                dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1)
+                dropInitializerShapeState(ctx, argExpr) == 1)
             let foreignClosure = argExpr.kind == "Closure" and callArgumentCalleeIsExternImpl(funcName)
             if (dropCalleeOwnsArgumentState(funcName, argIdx) or
                 dropCalleeIsConstructorState(funcName) or implicitOwningBox) and not foreignClosure {
@@ -460,26 +459,26 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 let ownKey = "!" + funcName + ":" + parameterSlot.toString()
                 let dropOwnKey = "own!" + funcName + ":" + argIdx.toString()
                 if hasConventionMarkImpl(ownKey) or hasConventionMarkImpl(dropOwnKey) {
-                    output.append("  call void @seen_error_link_cannot_supply_owner()\n")
+                    getSharedCodegenState().output.append("  call void @seen_error_link_cannot_supply_owner()\n")
                 } else {
                     var mode: String = "pin"
                     if hasConventionMarkImpl("&" + funcName + ":" + parameterSlot.toString()) {
                         mode = "refpin"
                     }
-                    argReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
+                    argReg = emitLinkCheckedAccess(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                         getFeatureBlockBoxImpl(), argReg, mode)
                     argType = paramSeenType
                     adaptedLinkBorrow = true
                     if mapTypeState(argType) == "ptr" {
                         let targetPtr = getNextRegFn(getFeatureRegBoxImpl())
-                        output.append("  " + targetPtr + " = inttoptr i64 " + argReg + " to ptr\n")
+                        getSharedCodegenState().output.append("  " + targetPtr + " = inttoptr i64 " + argReg + " to ptr\n")
                         argReg = targetPtr
                     }
                 }
             } else {
                 // Never pass a generation-tagged handle as an unchecked
                 // object address when declaration identity is unavailable.
-                output.append("  call void @seen_error_link_argument_target_unresolved()\n")
+                getSharedCodegenState().output.append("  call void @seen_error_link_argument_target_unresolved()\n")
             }
         }
         var implicitOption = false
@@ -489,7 +488,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
         if paramIsOption and (argIsNullLiteral or
             ((not sourceHasNullableHeader or nullableArgumentIsPayloadImpl(argType, parameterPayload)) and argType != "" and argType != "Unknown" and argType != nullableParameterIdentity)) {
-            let payloadShape = dropInitializerShapeState(ctx, argExpr, varNames, varTypes)
+            let payloadShape = dropInitializerShapeState(ctx, argExpr)
             let borrowPayload = readOnlyNullableParameter and payloadShape != 1 and
                 not argIsNullLiteral and argType != "Any" and (mapTypeState(argType) == "i64" or
                 mapTypeState(argType) == "ptr" or argType == "String" or
@@ -497,11 +496,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             var boxedReg: String = ""
             if borrowPayload {
                 let payloadType = argType
-                argReg = prepareBorrowedNullablePayloadCoreImpl(output, payloadType,
+                argReg = prepareBorrowedNullablePayloadCoreImpl(getSharedCodegenState().output, payloadType,
                     argReg, argExpr.kind == "StructLiteral")
                 // Fresh payloads take the ordinary owning-box path below;
                 // existing owner/borrow places need only this private header.
-                boxedReg = coerceBorrowedNullableTargetCoreImpl(output, nullableParameterIdentity, payloadType, argReg)
+                boxedReg = coerceBorrowedNullableTargetCoreImpl(getSharedCodegenState().output, nullableParameterIdentity, payloadType, argReg)
                 nullableViewType = ownershipNullableHeaderTypeFor(payloadType)
                 if moduleSourceOptionIdentityImpl(nullableParameterIdentity) != "" {
                     nullableViewType = ownershipSourceNullableHeaderTypeFor(payloadType)
@@ -512,12 +511,12 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 // existing count rather than requiring two temporary owners.
                 if dropGlueActive() and not argIsNullLiteral {
                     if argType == "String" {
-                        argReg = dropStringTakeValueState(output, argExpr, argReg)
+                        argReg = dropStringTakeValueState(getSharedCodegenState().output, argExpr, argReg)
                     } else if not dropUsesMemberwiseCopyState(argType) {
-                        dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                        dropMoveOutOfExprCtxState(ctx, argExpr)
                     }
                 }
-                boxedReg = coerceOptionStoreValueCoreImpl(output,
+                boxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                     nullableParameterIdentity, argType, argReg,
                     argExpr.kind)
                 // A fresh data-struct literal moves its value, members
@@ -525,7 +524,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 // the literal's statement temps must not release them again.
                 if dropGlueActive() and boxedReg != argReg and
                     argExpr.kind == "StructLiteral" and isInlineDataStructState(argType) {
-                    dropValueClaimGroupTemp(output, argReg, argType)
+                    dropValueClaimGroupTemp(getSharedCodegenState().output, argReg, argType)
                 }
             }
             if boxedReg != argReg {
@@ -562,11 +561,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         let activeValue = dropUsesMemberwiseCopyState(argType)
         var preparedKind = argExpr.kind
         if activeValue {
-            argReg = prepareValueReferenceCoreImpl(output, argType, argReg,
+            argReg = prepareValueReferenceCoreImpl(getSharedCodegenState().output, argType, argReg,
                 argExpr.kind == "StructLiteral", not argumentBorrows)
             if isInlineDataStructState(argType) { preparedKind = "ValueMaterialized" }
             if not argumentBorrows {
-                argReg = parkOwnedValueArgumentCoreImpl(output, argType, argReg)
+                argReg = parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, argType, argReg)
                 pendingValueArguments = pendingValueArguments + argType +
                     "\t" + argReg + "\n"
             }
@@ -576,16 +575,16 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             dropCalleeIsConstructorState(funcName)
         if dropGlueActive() and not activeValue {
             if nullableViewType != "" {
-                argReg = parkOrdinaryCallArgumentCoreImpl(output, nullableViewType, argReg)
+                argReg = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, nullableViewType, argReg)
                 ordinaryPrepared = true
             } else if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then
                 // repark that same count until every later argument succeeds.
                 // A local at its last use hands over its own count instead.
-                if not dropStringTransferLastUseState(output, argExpr, varNames) {
-                    argReg = dropStringTakeValueState(output, argExpr, argReg)
+                if not dropStringTransferLastUseState(getSharedCodegenState().output, argExpr, getSharedCodegenState().varNames) {
+                    argReg = dropStringTakeValueState(getSharedCodegenState().output, argExpr, argReg)
                 }
-                argReg = parkStringCallArgumentCoreImpl(output, argReg)
+                argReg = parkStringCallArgumentCoreImpl(getSharedCodegenState().output, argReg)
                 pendingOrdinaryArguments = pendingOrdinaryArguments + "String\t" + argReg + "\n"
                 ordinaryPrepared = true
             } else {
@@ -594,28 +593,28 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     (actualArgumentOwns or
                         implicitOption or
                         (not ifBorrowedSelectionResultImpl(argReg) and
-                            dropInitializerShapeState(ctx, argExpr, varNames, varTypes) == 1)) {
+                            dropInitializerShapeState(ctx, argExpr) == 1)) {
                     if argExpr.kind == "StructLiteral" and isInlineDataStructState(argType) {
                         // A fresh data-struct literal is built in inline
                         // storage: park its value, not the storage address.
                         let literalType = mapTypeState(argType)
                         let aggregate = getNextRegFn(getFeatureRegBoxImpl())
-                        output.append("  " + aggregate + " = load " + literalType + ", ptr " + argReg + "\n")
+                        getSharedCodegenState().output.append("  " + aggregate + " = load " + literalType + ", ptr " + argReg + "\n")
                         dropValueAliasGroupTemp(argReg, aggregate, argType)
-                        releaseTypedLiteralStorageImpl(output, argReg,
+                        releaseTypedLiteralStorageImpl(getSharedCodegenState().output, argReg,
                             getDataTypeSizeState(argType), literalType)
                         argReg = aggregate
                         preparedKind = "ValueMaterialized"
                     }
-                    let pendingOwner = parkOrdinaryCallArgumentCoreImpl(output, argType, argReg)
+                    let pendingOwner = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, argType, argReg)
                     if actualArgumentOwns {
                         // Empty the old source now. A defer or later
                         // argument may install a different owner there.
                         // A narrowed `T?` local gives up its payload; its
                         // box stays owned and is released at scope exit.
                         if not implicitOption and (not narrowedPayloadArgument or
-                            not dropMoveNarrowedPayloadState(output, argExpr, varNames)) {
-                            dropMoveOutOfExprCtxState(ctx, output, argExpr, varNames)
+                            not dropMoveNarrowedPayloadState(getSharedCodegenState().output, argExpr, getSharedCodegenState().varNames)) {
+                            dropMoveOutOfExprCtxState(ctx, argExpr)
                         }
                         pendingOrdinaryArguments = pendingOrdinaryArguments + argType +
                             "\t" + pendingOwner + "\n"
@@ -626,7 +625,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                         if pendingOwner == "0" { argReg = "null" }
                         else {
                             let pointer = getNextRegFn(getFeatureRegBoxImpl())
-                            output.append("  " + pointer + " = inttoptr i64 " + pendingOwner + " to ptr\n")
+                            getSharedCodegenState().output.append("  " + pointer + " = inttoptr i64 " + pendingOwner + " to ptr\n")
                             argReg = pointer
                         }
                     } else { argReg = pendingOwner }
@@ -635,7 +634,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             }
         }
         var argLlvmType = mapTypeState(argType)
-        if callArgumentIsFunctionItemState(argExpr, varNames) { argLlvmType = "ptr" }
+        if callArgumentIsFunctionItemState(argExpr, getSharedCodegenState().varNames) { argLlvmType = "ptr" }
         // Scalar expressions carry the LLVM type of their Seen type (UInt16 is
         // i16, Float32 is float). A concrete numeric parameter receives its
         // declared width: widen by the argument's signedness, or narrow.
@@ -643,7 +642,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             let target = mapTypeState(paramSeenType)
             if target != argLlvmType and
                 callArgumentSameNumericDomainState(argLlvmType, target) {
-                argReg = coerceValueForLlvmTargetImpl(output,
+                argReg = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
                     target, argType, argLlvmType, argReg)
                 argLlvmType = target
             }
@@ -664,7 +663,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             literalBytes = getDataTypeSizeState(argType)
         }
         let argCountBefore = argRegs.length()
-        appendPreparedCallArgImpl(output, funcName,
+        appendPreparedCallArgImpl(getSharedCodegenState().output, funcName,
             argReg, argType, argLlvmType, preparedKind,
             reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
             getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
@@ -681,13 +680,13 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.
-            parkDynArgumentBoxState(output, argRegs[argCountBefore])
+            parkDynArgumentBoxState(getSharedCodegenState().output, argRegs[argCountBefore])
         }
 
         if not activeValue and not ordinaryPrepared and not adaptedLinkBorrow and
             not borrowedPlaceSelection {
-            dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
-                argReg, argType, varNames, varTypes)
+            dropNoteCallArgumentState(ctx, funcName, argIdx, argExpr,
+                argReg, argType)
         }
         if argumentMovesSource and not activeValue and not ordinaryPrepared and shouldNullifyMovedArgumentSourceImpl(
             nullifyMovedSources, getFeatureMoveOnlyClassesImpl(), argType) {
@@ -695,8 +694,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             let moveVarName = resolveMovedArgumentSourceNameImpl(
                 argExpr.kind, argExpr.variableName, argExpr.literalValue)
             if moveVarName != "" {
-                let moveVarIdx = findActiveVariableIndexImpl(varNames,
-                    getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+                let moveVarIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+                    getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
                     moveVarName)
                 if shouldRecordMovedArgumentSourceImpl(moveVarName,
                     moveVarIdx) {
@@ -704,7 +703,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     // A later argument may still read the source, as in
                     // f(this, this.field) in an unchecked module. Clear the
                     // slot only once every argument has been evaluated.
-                    let moveSrcReg = varRegs[moveVarIdx]
+                    let moveSrcReg = getSharedCodegenState().varRegs[moveVarIdx]
                     pendingMoveNullify = pendingMoveNullify + "  store i64 0, ptr " +
                         moveSrcReg + " ; @move: nullify source (" + moveContext + ")\n"
                     recordMovedVariableImpl(
@@ -714,7 +713,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         }
         argIdx = argIdx + 1
     }
-    if pendingMoveNullify != "" { output.append(pendingMoveNullify) }
+    if pendingMoveNullify != "" { getSharedCodegenState().output.append(pendingMoveNullify) }
     var ordinaryAt = 0
     while ordinaryAt < pendingOrdinaryArguments.length() {
         let split = pendingOrdinaryArguments.indexOf("\t", ordinaryAt)
@@ -724,8 +723,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         }
         let pendingType = pendingOrdinaryArguments.substring(ordinaryAt, split)
         let pendingReg = pendingOrdinaryArguments.substring(split + 1, end)
-        if pendingType == "String" { commitStringCallArgumentCoreImpl(output, pendingReg) }
-        else { commitOrdinaryCallArgumentCoreImpl(output, pendingType, pendingReg) }
+        if pendingType == "String" { commitStringCallArgumentCoreImpl(getSharedCodegenState().output, pendingReg) }
+        else { commitOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, pendingType, pendingReg) }
         ordinaryAt = end + 1
     }
     var pending = 0
@@ -735,7 +734,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if split < pending or end < split {
             abort("error[E_VALUE_REFERENCE_TRACKING]: malformed pending Value argument")
         }
-        commitOwnedValueArgumentCoreImpl(output,
+        commitOwnedValueArgumentCoreImpl(getSharedCodegenState().output,
             pendingValueArguments.substring(pending, split),
             pendingValueArguments.substring(split + 1, end))
         pending = end + 1
@@ -757,21 +756,17 @@ fun fillDefaultParamsLocalState(output: StringBuilder, funcName: String,
 }
 
 fun prepareCallArgumentsWithDefaultsState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    funcName: String, arguments: Array<ParserExpressionNode>,
+    ctx: CodegenLoweringContext, funcName: String, arguments: Array<ParserExpressionNode>,
     enableDynBoxing: Bool, enableFloatPromotion: Bool,
-    nullifyMovedSources: Bool, moveContext: String,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    nullifyMovedSources: Bool, moveContext: String) r: Void {
 
     let preparedArgRegs = Array<String>()
     let preparedArgTypeStrs = Array<String>()
-    prepareCallArgumentsState(ctx, output, funcName, arguments,
+    prepareCallArgumentsState(ctx, funcName, arguments,
         preparedArgRegs, preparedArgTypeStrs, enableDynBoxing,
-        enableFloatPromotion, nullifyMovedSources, moveContext, varNames,
-        varRegs, varTypes)
-    fillDefaultParamsLocalState(output, funcName, preparedArgRegs,
-        preparedArgTypeStrs, stringConstants)
+        enableFloatPromotion, nullifyMovedSources, moveContext)
+    fillDefaultParamsLocalState(getSharedCodegenState().output, funcName, preparedArgRegs,
+        preparedArgTypeStrs, getSharedCodegenState().stringConstants)
 }
 
 // The facade's argument callback: arguments are lowered into the shared
@@ -783,19 +778,18 @@ fun prepareCurrentCallArgumentsWithDefaultsState(ctx: CodegenLoweringContext,
 
     prepareCallArgumentsWithDefaultsFromCodegenState(ctx, funcName,
         arguments, enableDynBoxing, enableFloatPromotion,
-        nullifyMovedSources, moveContext, getSharedCodegenState())
+        nullifyMovedSources, moveContext)
 }
 
 fun prepareCallArgumentsWithDefaultsFromCodegenState(
     ctx: CodegenLoweringContext, funcName: String,
     arguments: Array<ParserExpressionNode>, enableDynBoxing: Bool,
     enableFloatPromotion: Bool, nullifyMovedSources: Bool,
-    moveContext: String, codegen: CodegenState) r: Void {
+    moveContext: String) r: Void {
 
-    prepareCallArgumentsWithDefaultsState(ctx, codegen.output, funcName,
+    prepareCallArgumentsWithDefaultsState(ctx, funcName,
         arguments, enableDynBoxing, enableFloatPromotion,
-        nullifyMovedSources, moveContext, codegen.varNames, codegen.varRegs,
-        codegen.varTypes, codegen.stringConstants)
+        nullifyMovedSources, moveContext)
 }
 
 // An extern (C ABI) callee: its function-pointer parameters cannot carry a

@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleNameShadowsPreludeConstructorImpl, moduleCallIsHostedSomeInstanceImpl}
@@ -46,9 +47,9 @@ class ReturnValueResolutionState {
 }
 
 fun emitPendingReturnDefersState(ctx: CodegenLoweringContext,
-    output: StringBuilder, deferCount: Int) r: Void {
+    deferCount: Int) r: Void {
 
-    var deferIdx = beginFunctionBodyReturnDeferCleanupImpl(output,
+    var deferIdx = beginFunctionBodyReturnDeferCleanupImpl(getSharedCodegenState().output,
         deferCount)
     while deferIdx >= 0 {
         lowerExpression(ctx, featureDeferExprCopyAtImpl(deferIdx))
@@ -84,8 +85,7 @@ fun emitErrorExitDefersState(ctx: CodegenLoweringContext,
 }
 
 fun prepareErrdeferReturnStatementState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    returnValue: ParserExpressionNode, errdeferCount: Int,
+    ctx: CodegenLoweringContext, returnValue: ParserExpressionNode, errdeferCount: Int,
     deferCount: Int,
     savedReturnReg: String) r: String {
 
@@ -109,7 +109,7 @@ fun prepareErrdeferReturnStatementState(
         else { returnValueReg = lowerOwningExpression(ctx, returnValue) }
     }
     let tempAllocaReg = getNextRegFn(getFeatureRegBoxImpl())
-    emitErrdeferValueSetupImpl(output, tempAllocaReg, returnValueReg)
+    emitErrdeferValueSetupImpl(getSharedCodegenState().output, tempAllocaReg, returnValueReg)
     let returnedNode = ParserExpressionNode.new()
     returnedNode.kind = "__seen_reg"
     returnedNode.literalValue = returnValueReg
@@ -122,32 +122,32 @@ fun prepareErrdeferReturnStatementState(
     let isErrReg = lowerExpression(ctx, isErrCall)
     let errLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     let okLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append("  br i1 " + isErrReg + ", label %" + errLabel +
+    getSharedCodegenState().output.append("  br i1 " + isErrReg + ", label %" + errLabel +
         ", label %" + okLabel + "\n")
     let joinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append(errLabel + ":\n")
+    getSharedCodegenState().output.append(errLabel + ":\n")
     emitErrorExitDefersState(ctx, deferCount, errdeferCount)
-    output.append("  br label %" + joinLabel + "\n")
-    output.append(okLabel + ":\n")
+    getSharedCodegenState().output.append("  br label %" + joinLabel + "\n")
+    getSharedCodegenState().output.append(okLabel + ":\n")
     cseClear()
     var okDeferIdx = deferCount - 1
     while okDeferIdx >= 0 {
         lowerExpression(ctx, featureDeferExprCopyAtImpl(okDeferIdx))
         okDeferIdx = okDeferIdx - 1
     }
-    output.append("  br label %" + joinLabel + "\n")
-    output.append(joinLabel + ":\n")
+    getSharedCodegenState().output.append("  br label %" + joinLabel + "\n")
+    getSharedCodegenState().output.append(joinLabel + ":\n")
     cseClear()
     return tempAllocaReg
 }
 
 fun resolveReturnStatementValueRegState(ctx: CodegenLoweringContext,
-    output: StringBuilder, returnValue: ParserExpressionNode, errdeferTempAlloca: String)
+    returnValue: ParserExpressionNode, errdeferTempAlloca: String)
     r: ReturnValueResolutionState {
 
     if errdeferTempAlloca != "" {
         let loadReg = getNextRegFn(getFeatureRegBoxImpl())
-        emitErrdeferTempReturnLoadImpl(output, loadReg, errdeferTempAlloca)
+        emitErrdeferTempReturnLoadImpl(getSharedCodegenState().output, loadReg, errdeferTempAlloca)
         return ReturnValueResolutionState.new(loadReg, "")
     }
 
@@ -225,9 +225,8 @@ fun commitFrozenReturnValueState(output: StringBuilder, typeName: String,
 // A view's payload remains rooted in the caller's receiver/arguments.
 // A primitive scalar payload needs no root or reference count.
 fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
-    output: StringBuilder, returnValue: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    stringConstants: Array<String>, deferCount: Int,
+    returnValue: ParserExpressionNode,
+    deferCount: Int,
     errdeferTempAlloca: String) r: String {
     let resultType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
     var payload = moduleSourceOptionPayloadImpl(resultType)
@@ -249,7 +248,7 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
         ((returnValue.kind == "VarExpr" or returnValue.kind == "Variable") and
             returnValue.variableName == "null")
     if absent {
-        header = dropSnapshotNullableHeaderState(output, descriptor, "0")
+        header = dropSnapshotNullableHeaderState(getSharedCodegenState().output, descriptor, "0")
     } else if freshSome or (actualType != payload and
         genericAggregateOwnedOptionPayloadImpl(actualType, g_moduleFunctionOwner) != "") {
         // `return Some(x)` yields a fresh Source Option object: a native
@@ -257,40 +256,39 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
         // A view-lowered Some parked that object as a temporary; take it
         // back so the statement end does not release the adopted box.
         if freshSome {
-            dropClaimProducedNullableHeaderState(ctx, output, returnValue, source, varNames)
+            dropClaimProducedNullableHeaderState(ctx, returnValue, source)
         }
-        header = dropSnapshotNullableHeaderFromState(output, descriptor, source,
+        header = dropSnapshotNullableHeaderFromState(getSharedCodegenState().output, descriptor, source,
             actualType, freshSome)
     } else {
-        let value = prepareBorrowedNullablePayloadCoreImpl(output, actualType,
+        let value = prepareBorrowedNullablePayloadCoreImpl(getSharedCodegenState().output, actualType,
             source, returnValue.kind == "StructLiteral")
-        header = coerceBorrowedNullableTargetCoreImpl(output, resultType, actualType, value)
+        header = coerceBorrowedNullableTargetCoreImpl(getSharedCodegenState().output, resultType, actualType, value)
     }
     // Without drop mode nothing tracks the header: it is returned directly.
     var parked = header
-    if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header) }
-    emitPendingReturnDefersState(ctx, output, deferCount)
+    if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, header) }
+    emitPendingReturnDefersState(ctx, deferCount)
     if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
     var profileStringIndex = -1
     if getCurrentFunctionEmissionStateImpl().profiledFlag {
-        profileStringIndex = getStringConstantIndexImpl(stringConstants, getCurrentFunctionEmissionStateImpl().profiledName)
+        profileStringIndex = getStringConstantIndexImpl(getSharedCodegenState().stringConstants, getCurrentFunctionEmissionStateImpl().profiledName)
     }
-    emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
+    emitReturnRegionAndProfileCleanupImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
         getCurrentFunctionEmissionStateImpl().profiledFlag, profileStringIndex)
-    if dropGlueActive() { commitOrdinaryCallArgumentCoreImpl(output, descriptor, parked) }
-    emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
-    emitLinkPinReleasesForReturn(output)
-    emitFinalReturnStatementValueImpl(output,
+    if dropGlueActive() { commitOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, parked) }
+    emitOwnedCResourceCleanupState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, "")
+    emitLinkPinReleasesForReturn(getSharedCodegenState().output)
+    emitFinalReturnStatementValueImpl(getSharedCodegenState().output,
         false, "NullableHeader", resultType, "i64", "i64", parked, 0)
     setBlockTerminatedWithGlobalStateImpl(true)
     return errdeferTempAlloca
 }
 
 fun generateReturnExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, returnValue: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    stringConstants: Array<String>, deferCount: Int,
+    returnValue: ParserExpressionNode,
+    deferCount: Int,
     errdeferCount: Int,
     errdeferTempAlloca: String) r: String {
 
@@ -298,17 +296,17 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     var copyScalarHeader = false
     if dropCurrentResultCopiesScalarNullable() {
         let name = ownershipExpressionName(returnValue)
-        if name != "" and findActiveVariableIndexImpl(varNames,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), name) >= 0 {
+        if name != "" and findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), name) >= 0 {
             copyScalarHeader = inferLoweredExpressionType(ctx, returnValue) ==
                 getCurrentFunctionReturnTypeWithGlobalStateImpl()
         }
     }
     if (dropCurrentResultHeaderView() or copyScalarHeader) and returnValue.kind != "None" {
-        return emitNullablePayloadViewReturnState(ctx, output, returnValue,
-            varNames, varRegs, stringConstants, deferCount, errdeferTempAlloca)
+        return emitNullablePayloadViewReturnState(ctx, returnValue,
+            deferCount, errdeferTempAlloca)
     }
-    dropCompleteConstructorReturnState(ctx, output, returnValue, varNames, varRegs)
+    dropCompleteConstructorReturnState(ctx, returnValue)
     // One return lowering for every value: the whole return expression
     // (constructors and literals included) is evaluated first, then the
     // errdefers (only on an Err) and the defers run, newest first, then the
@@ -325,7 +323,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
             getCurrentFunctionReturnTypeWithGlobalStateImpl(),
             returnValue.kind, returnValue.literalType,
             returnValue.literalValue) == "" {
-        let earlyValue = resolveReturnStatementValueRegState(ctx, output, returnValue,
+        let earlyValue = resolveReturnStatementValueRegState(ctx, returnValue,
             "")
         precomputedReg = earlyValue.valueReg
         precomputedType = inferLoweredExpressionType(ctx, returnValue)
@@ -333,8 +331,8 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         // can replace the source slot or release its current value.
         let returnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
         if narrowPayloadTypeImpl(returnType) == "" {
-            let narrowed = narrowedValueRegWithGlobalStateImpl(output,
-                getFeatureRegBoxImpl(), varNames, varRegs, returnType, returnValue)
+            let narrowed = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
+                getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, returnType, returnValue)
             if narrowed != "" {
                 precomputedReg = narrowed
                 precomputedType = returnType
@@ -345,29 +343,29 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         var snapshotType = precomputedType
         if snapshotType == "" { snapshotType = returnType }
         if dropUsesMemberwiseCopyState(snapshotType) {
-            takeOwnedReturnValueState(output, snapshotType, returnValue,
+            takeOwnedReturnValueState(getSharedCodegenState().output, snapshotType, returnValue,
                 precomputedReg)
         } else if snapshotType == "String" {
             if not dropCurrentFunctionReturnsBorrowState() {
-                precomputedReg = dropStringTakeValueState(output,
+                precomputedReg = dropStringTakeValueState(getSharedCodegenState().output,
                     returnValue, precomputedReg)
             }
         } else if dropKindOfTypeState(snapshotType) != 0 {
-            takeOwnedReturnValueState(output, snapshotType, returnValue, precomputedReg)
-            dropDetachReturnedFieldState(ctx, output, returnValue, varNames)
-            dropMoveOutOfExprState(output, returnValue, varNames)
+            takeOwnedReturnValueState(getSharedCodegenState().output, snapshotType, returnValue, precomputedReg)
+            dropDetachReturnedFieldState(ctx, returnValue)
+            dropMoveOutOfExprState(getSharedCodegenState().output, returnValue, getSharedCodegenState().varNames)
         }
         if isDataTypeState(snapshotType) and returnValue.kind == "StructLiteral" {
             let original = precomputedReg
             let actualLlvm = mapTypeState(snapshotType)
-            precomputedReg = normalizeReturnStatementValueRegImpl(output,
+            precomputedReg = normalizeReturnStatementValueRegImpl(getSharedCodegenState().output,
                 true, returnValue.kind, snapshotType,
                 actualLlvm, actualLlvm, precomputedReg, getDataTypeSizeState(snapshotType))
             dropValueAliasGroupTemp(original, precomputedReg, snapshotType)
             frozenLiteralLoaded = true
         }
         precomputedType = snapshotType
-        frozenLedgerReg = parkFrozenReturnValueState(output, snapshotType, precomputedReg)
+        frozenLedgerReg = parkFrozenReturnValueState(getSharedCodegenState().output, snapshotType, precomputedReg)
         precomputedReg = frozenLedgerReg
         // The ledger stores native pointers as words. Reify only the actual
         // return value; committing must still use the exact parked word ID.
@@ -376,38 +374,38 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
             if frozenLedgerReg == "0" { precomputedReg = "null" }
             else {
                 precomputedReg = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + precomputedReg + " = inttoptr i64 " + frozenLedgerReg + " to ptr\n")
+                getSharedCodegenState().output.append("  " + precomputedReg + " = inttoptr i64 " + frozenLedgerReg + " to ptr\n")
             }
         }
     }
     var newErrdeferTempAlloca = prepareErrdeferReturnStatementState(ctx,
-        output, returnValue, errdeferCount, deferCount,
+        returnValue, errdeferCount, deferCount,
         precomputedReg)
     if newErrdeferTempAlloca == "" {
         // No error test was emitted: run the defers here.
-        emitPendingReturnDefersState(ctx, output, deferCount)
+        emitPendingReturnDefersState(ctx, deferCount)
         newErrdeferTempAlloca = errdeferTempAlloca
     }
 
     var profileStringIndex = -1
     if getCurrentFunctionEmissionStateImpl().profiledFlag {
-        profileStringIndex = getStringConstantIndexImpl(stringConstants,
+        profileStringIndex = getStringConstantIndexImpl(getSharedCodegenState().stringConstants,
             getCurrentFunctionEmissionStateImpl().profiledName)
     }
-    emitReturnRegionAndProfileCleanupImpl(output, getFeatureRegBoxImpl(),
+    emitReturnRegionAndProfileCleanupImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
         getCurrentFunctionEmissionStateImpl().profiledFlag, profileStringIndex)
 
     if returnValue.kind == "None" {
-        emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
-        emitLinkPinReleasesForReturn(output)
-        emitRegionFramesExitAllImpl(output)
+        emitOwnedCResourceCleanupState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, "")
+        emitLinkPinReleasesForReturn(getSharedCodegenState().output)
+        emitRegionFramesExitAllImpl(getSharedCodegenState().output)
         let emptyReturnType = mapTypeState(
             getCurrentFunctionReturnTypeWithGlobalStateImpl())
         if isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
-            emitAsyncReturnVoidBranchImpl(output, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
+            emitAsyncReturnVoidBranchImpl(getSharedCodegenState().output, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
         } else {
-            emitDefaultEmptyReturnStatementImpl(output, emptyReturnType,
+            emitDefaultEmptyReturnStatementImpl(getSharedCodegenState().output, emptyReturnType,
                 getCurrentFunctionEmissionStateImpl().isMainFunc)
         }
         setBlockTerminatedWithGlobalStateImpl(true)
@@ -422,13 +420,13 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         returnValue.kind, returnValue.literalType,
         returnValue.literalValue)
     if charValue != "" {
-        emitOwnedCResourceCleanupState(output, varNames, varRegs, "")
-        emitLinkPinReleasesForReturn(output)
-        emitRegionFramesExitAllImpl(output)
+        emitOwnedCResourceCleanupState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, "")
+        emitLinkPinReleasesForReturn(getSharedCodegenState().output)
+        emitRegionFramesExitAllImpl(getSharedCodegenState().output)
         if isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
-            emitAsyncReturnValueBranchImpl(output, mapTypeState(currentReturnType),
+            emitAsyncReturnValueBranchImpl(getSharedCodegenState().output, mapTypeState(currentReturnType),
                 charValue, getCurrentFunctionEmissionStateImpl().asyncPromise, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
-        } else { emitCharLiteralReturnImpl(output, charValue) }
+        } else { emitCharLiteralReturnImpl(getSharedCodegenState().output, charValue) }
         setBlockTerminatedWithGlobalStateImpl(true)
         return newErrdeferTempAlloca
     }
@@ -437,8 +435,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     var returnValueState = ReturnValueResolutionState.new(precomputedReg,
         newErrdeferTempAlloca)
     if precomputedReg == "" {
-        returnValueState = resolveReturnStatementValueRegState(ctx, output,
-            returnValue, newErrdeferTempAlloca)
+        returnValueState = resolveReturnStatementValueRegState(ctx, returnValue, newErrdeferTempAlloca)
     }
     newErrdeferTempAlloca = returnValueState.errdeferTempAlloca
     var inferredReturnExprType = precomputedType
@@ -452,16 +449,16 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     var returnKind = returnValue.kind
     var narrowedPayloadReturn = false
     if narrowPayloadTypeImpl(currentReturnType) == "" {
-        narrowedPayloadReturn = narrowedBindingIndexWithGlobalStateImpl(varNames, returnValue) >= 0
+        narrowedPayloadReturn = narrowedBindingIndexWithGlobalStateImpl(getSharedCodegenState().varNames, returnValue) >= 0
     }
     if frozenLiteralLoaded { returnKind = "ResolvedReturn" }
     if precomputedReg != "" {
-        commitFrozenReturnValueState(output, precomputedType, frozenLedgerReg)
+        commitFrozenReturnValueState(getSharedCodegenState().output, precomputedType, frozenLedgerReg)
     }
     // FEL-3121: `return x` with x a narrowed `T?` in a function returning T.
     if precomputedReg == "" and narrowPayloadTypeImpl(currentReturnType) == "" {
-        let narrowedReturnReg = narrowedValueRegWithGlobalStateImpl(output,
-            getFeatureRegBoxImpl(), varNames, varRegs, currentReturnType, returnValue)
+        let narrowedReturnReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, currentReturnType, returnValue)
         if narrowedReturnReg != "" {
             returnValueReg = narrowedReturnReg
             returnExprType = currentReturnType
@@ -474,10 +471,10 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         // already took it above).
         if precomputedReg == "" and returnExprType == "String" and
             optionStoreInnerTypeCoreImpl(currentReturnType) == "String" {
-            returnValueReg = dropStringBoxedReturnPayloadState(output,
-                returnValue, returnValueReg, varNames)
+            returnValueReg = dropStringBoxedReturnPayloadState(getSharedCodegenState().output,
+                returnValue, returnValueReg, getSharedCodegenState().varNames)
         }
-        let optionReturnReg = coerceOptionStoreValueCoreImpl(output,
+        let optionReturnReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
             currentReturnType, returnExprType,
             returnValueReg, returnKind)
         if optionReturnReg != returnValueReg {
@@ -494,7 +491,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
             trimGenericTypeNameImpl(returnExprType), getGlobalStructNamesImpl())
         returnExprType = concreteName
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        returnValueReg = emitDynTraitBoxImpl(output,
+        returnValueReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
             returnValueReg, returnExprType, traitName)
         returnExprType = currentReturnType
     }
@@ -519,16 +516,16 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
 
             let boxName = getExprVariableNameImpl(returnValue.variableName,
                 returnValue.literalValue)
-            let boxIndex = findActiveVariableIndexImpl(varNames,
-                getBoundedActiveVarCountWithGlobalStateImpl(varNames), boxName)
+            let boxIndex = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+                getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), boxName)
             if boxIndex >= 0 {
                 let boxWord = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + boxWord + " = load i64, ptr " +
-                    varRegs[boxIndex] + "\n")
+                getSharedCodegenState().output.append("  " + boxWord + " = load i64, ptr " +
+                    getSharedCodegenState().varRegs[boxIndex] + "\n")
                 let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + boxPtr + " = inttoptr i64 " + boxWord +
+                getSharedCodegenState().output.append("  " + boxPtr + " = inttoptr i64 " + boxWord +
                     " to ptr\n")
-                output.append("  store i1 false, ptr " + boxPtr +
+                getSharedCodegenState().output.append("  store i1 false, ptr " + boxPtr +
                     " ; payload moved to the caller\n")
             }
         }
@@ -540,29 +537,29 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         returnedBinding = ""
     }
     if precomputedReg == "" {
-        takeOwnedReturnValueState(output, currentReturnType, returnValue,
+        takeOwnedReturnValueState(getSharedCodegenState().output, currentReturnType, returnValue,
             returnValueReg)
-        dropDetachReturnedFieldState(ctx, output, returnValue, varNames)
+        dropDetachReturnedFieldState(ctx, returnValue)
         // E6: the caller receives one count of a returned String.
-        returnValueReg = dropStringReturnValueState(output, returnValue,
-            returnValueReg, returnedBinding, varNames)
+        returnValueReg = dropStringReturnValueState(getSharedCodegenState().output, returnValue,
+            returnValueReg, returnedBinding, getSharedCodegenState().varNames)
     }
-    emitOwnedCResourceCleanupState(output, varNames, varRegs,
+    emitOwnedCResourceCleanupState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
         returnedBinding)
-    emitLinkPinReleasesForReturn(output)
+    emitLinkPinReleasesForReturn(getSharedCodegenState().output)
     var literalBytes = 0
     if isDataTypeState(currentReturnType) and returnKind == "StructLiteral" {
         literalBytes = getDataTypeSizeState(currentReturnType)
     }
     if isCurrentFunctionAsyncLoweringImpl(currentLoweringFunctionOptions(ctx)) {
-        let promised = normalizeReturnStatementValueRegImpl(output,
+        let promised = normalizeReturnStatementValueRegImpl(getSharedCodegenState().output,
             isDataTypeState(currentReturnType), returnKind,
             returnExprType, llvmType, returnExprLlvmType, returnValueReg, literalBytes)
-        emitRegionFramesExitAllImpl(output)
-        emitAsyncReturnValueBranchImpl(output, llvmType, promised,
+        emitRegionFramesExitAllImpl(getSharedCodegenState().output)
+        emitAsyncReturnValueBranchImpl(getSharedCodegenState().output, llvmType, promised,
             getCurrentFunctionEmissionStateImpl().asyncPromise, getCurrentFunctionEmissionStateImpl().asyncFinalLabel)
     } else {
-        emitFinalReturnStatementValueImpl(output,
+        emitFinalReturnStatementValueImpl(getSharedCodegenState().output,
             isDataTypeState(currentReturnType), returnKind,
             returnExprType, returnExprLlvmType, llvmType,
             returnValueReg, literalBytes)
@@ -573,12 +570,11 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
 
 // Statement and expression arms share one ownership/defer/async authority.
 fun generateReturnStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    stringConstants: Array<String>, deferCount: Int,
+    stmt: StatementNode,
+    deferCount: Int,
     errdeferCount: Int,
     errdeferTempAlloca: String) r: String {
-    return generateReturnExpressionState(ctx, output, stmt.returnValue,
-        varNames, varRegs, stringConstants, deferCount,
+    return generateReturnExpressionState(ctx, stmt.returnValue,
+        deferCount,
         errdeferCount, errdeferTempAlloca)
 }

@@ -146,9 +146,8 @@ fun closureEnvironmentDropDefinition(dropName: String, envRecordType: String,
 }
 
 fun generateClosureState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, owningResult: Bool) r: String {
+    expr: ParserExpressionNode,
+    owningResult: Bool) r: String {
 
     // A closure that names enclosing locals has an environment record
     // { function, drop function, captures... }, and the closure function
@@ -168,7 +167,7 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     // values and Strings are copied, and dropping the value drops them once.
     let captures = Array<String>()
     parserClosureCaptureNames(expr, captures)
-    let outerCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let outerCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     let captureNames = Array<String>()
     let captureSlots = Array<String>()
     let captureTypes = Array<String>()
@@ -177,7 +176,7 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         var outerIndex = outerCount - 1
         var found = -1
         while outerIndex >= 0 and found < 0 {
-            if varNames[outerIndex] == captures[captureIndex] { found = outerIndex }
+            if getSharedCodegenState().varNames[outerIndex] == captures[captureIndex] { found = outerIndex }
             outerIndex = outerIndex - 1
         }
         if found >= 0 {
@@ -188,14 +187,14 @@ fun generateClosureState(ctx: CodegenLoweringContext,
                 seenIndex = seenIndex + 1
             }
             if not already {
-                if found >= varRegs.length() or not varRegs[found].startsWith("%") {
+                if found >= getSharedCodegenState().varRegs.length() or not getSharedCodegenState().varRegs[found].startsWith("%") {
                     abort("error[E_FUNCTION_VALUE_ABI]: captured binding '" + captures[captureIndex] +
                         "' has no addressable storage")
                 }
                 captureNames.push(captures[captureIndex])
-                captureSlots.push(varRegs[found])
+                captureSlots.push(getSharedCodegenState().varRegs[found])
                 var captureType: String = ""
-                if found < varTypes.length() { captureType = varTypes[found] }
+                if found < getSharedCodegenState().varTypes.length() { captureType = getSharedCodegenState().varTypes[found] }
                 captureTypes.push(captureType)
             }
         }
@@ -288,15 +287,15 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     let savedBindingRegs = Array<String>()
     let savedBindingTypes = Array<String>()
     var savedBindingIdx = 0
-    while savedBindingIdx < varNames.length() {
-        savedBindingNames.push(varNames[savedBindingIdx])
-        if savedBindingIdx < varRegs.length() {
-            savedBindingRegs.push(varRegs[savedBindingIdx])
+    while savedBindingIdx < getSharedCodegenState().varNames.length() {
+        savedBindingNames.push(getSharedCodegenState().varNames[savedBindingIdx])
+        if savedBindingIdx < getSharedCodegenState().varRegs.length() {
+            savedBindingRegs.push(getSharedCodegenState().varRegs[savedBindingIdx])
         } else {
             savedBindingRegs.push("")
         }
-        if savedBindingIdx < varTypes.length() {
-            savedBindingTypes.push(varTypes[savedBindingIdx])
+        if savedBindingIdx < getSharedCodegenState().varTypes.length() {
+            savedBindingTypes.push(getSharedCodegenState().varTypes[savedBindingIdx])
         } else {
             savedBindingTypes.push("")
         }
@@ -315,19 +314,19 @@ fun generateClosureState(ctx: CodegenLoweringContext,
     envRecordType = envRecordType + " }"
     let definition = emitClosureFunctionDefinitionState(ctx, expr, signature,
         closureName, returnLlvmType, paramList, envRecordType, captureNames,
-        captureTypes, ownedEnvironment, getSharedCodegenState().output)
+        captureTypes, ownedEnvironment)
 
     unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     var restoreBindingIdx = 0
     while restoreBindingIdx < savedBindingNames.length() {
-        if restoreBindingIdx < varNames.length() {
-            varNames[restoreBindingIdx] = savedBindingNames[restoreBindingIdx]
+        if restoreBindingIdx < getSharedCodegenState().varNames.length() {
+            getSharedCodegenState().varNames[restoreBindingIdx] = savedBindingNames[restoreBindingIdx]
         }
-        if restoreBindingIdx < varRegs.length() {
-            varRegs[restoreBindingIdx] = savedBindingRegs[restoreBindingIdx]
+        if restoreBindingIdx < getSharedCodegenState().varRegs.length() {
+            getSharedCodegenState().varRegs[restoreBindingIdx] = savedBindingRegs[restoreBindingIdx]
         }
-        if restoreBindingIdx < varTypes.length() {
-            varTypes[restoreBindingIdx] = savedBindingTypes[restoreBindingIdx]
+        if restoreBindingIdx < getSharedCodegenState().varTypes.length() {
+            getSharedCodegenState().varTypes[restoreBindingIdx] = savedBindingTypes[restoreBindingIdx]
         }
         restoreBindingIdx = restoreBindingIdx + 1
     }
@@ -339,33 +338,33 @@ fun generateClosureState(ctx: CodegenLoweringContext,
         return "@" + quoteIdentIfNeededImpl(closureName)
     }
     if ownedEnvironment {
-        return generateOwnedClosureEnvironment(output, closureName, envRecordType,
-            captureNames, captureSlots, captureTypes, captureLlvmTypes, varNames)
+        return generateOwnedClosureEnvironment(getSharedCodegenState().output, closureName, envRecordType,
+            captureNames, captureSlots, captureTypes, captureLlvmTypes, getSharedCodegenState().varNames)
     }
     // The environment lives in the enclosing frame, beside the captured
     // locals it points to. It owns nothing, so it has no drop function.
     let record = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + record + " = alloca " + envRecordType + ", align 8\n")
-    output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
+    getSharedCodegenState().output.append("  " + record + " = alloca " + envRecordType + ", align 8\n")
+    getSharedCodegenState().output.append("  store ptr @" + quoteIdentIfNeededImpl(closureName) + ", ptr " + record + "\n")
     let dropAddress = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + dropAddress + " = getelementptr inbounds " + envRecordType +
+    getSharedCodegenState().output.append("  " + dropAddress + " = getelementptr inbounds " + envRecordType +
         ", ptr " + record + ", i32 0, i32 1\n")
-    output.append("  store ptr null, ptr " + dropAddress + "\n")
+    getSharedCodegenState().output.append("  store ptr null, ptr " + dropAddress + "\n")
     var recordField = 0
     while recordField < captureNames.length() {
         let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
         let recordFieldIndex = recordField + 2
-        output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+        getSharedCodegenState().output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
             ", ptr " + record + ", i32 0, i32 " + recordFieldIndex.toString() + "\n")
-        output.append("  store ptr " + captureSlots[recordField] + ", ptr " + fieldAddress + "\n")
+        getSharedCodegenState().output.append("  store ptr " + captureSlots[recordField] + ", ptr " + fieldAddress + "\n")
         recordField = recordField + 1
     }
     let recordWord = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + recordWord + " = ptrtoint ptr " + record + " to i64\n")
+    getSharedCodegenState().output.append("  " + recordWord + " = ptrtoint ptr " + record + " to i64\n")
     let taggedWord = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
+    getSharedCodegenState().output.append("  " + taggedWord + " = or i64 " + recordWord + ", 1\n")
     let closureValue = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
+    getSharedCodegenState().output.append("  " + closureValue + " = inttoptr i64 " + taggedWord + " to ptr\n")
     return closureValue
 }
 
@@ -443,21 +442,20 @@ fun generateOwnedClosureEnvironment(output: StringBuilder, closureName: String,
 }
 
 fun generateUiCallbackState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let closureId = reserveFeatureClosureIdImpl()
     let closureName = moduleOwnedGeneratedFunctionSymbolImpl(
         "__seen_ui_callback_" + closureId.toString())
 
     let clSavedState = beginLoweringNestedScratch(ctx, "Int")
-    let definition = emitUiCallbackDefinitionState(ctx, expr, closureName,
-        getSharedCodegenState().output)
+    let definition = emitUiCallbackDefinitionState(ctx, expr, closureName)
 
     unsafe { restoreLoweringNestedScratch(ctx, clSavedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
 
     let clResultReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + clResultReg + " = ptrtoint ptr @" +
+    getSharedCodegenState().output.append("  " + clResultReg + " = ptrtoint ptr @" +
         quoteIdentIfNeededImpl(closureName) + " to i64\n")
     return clResultReg
 }
@@ -470,11 +468,11 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, signature: TypeRef, closureName: String,
     returnLlvmType: String, paramList: String, envRecordType: String,
     captureNames: Array<String>, captureTypes: Array<String>,
-    ownedEnvironment: Bool, entryOutput: StringBuilder) r: String {
+    ownedEnvironment: Bool) r: String {
 
-    entryOutput.append("define " + returnLlvmType + " @" + quoteIdentIfNeededImpl(closureName) +
+    getSharedCodegenState().output.append("define " + returnLlvmType + " @" + quoteIdentIfNeededImpl(closureName) +
         "(" + paramList + ") {\n")
-    entryOutput.append("entry:\n")
+    getSharedCodegenState().output.append("entry:\n")
 
     // Parameters bind in the nested function's own tables (the nested
     // scratch replaced them); the enclosing tables are left alone.
@@ -485,7 +483,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
         let parameterType = normalizeSeenTypeNameImpl(parameter.canonicalIdentity())
         var cpLocal: String = "%__cp" + paramIdx.toString()
         if not moduleRefParameterUsesInoutSlotImpl(parameter.ownership, parameterType) {
-            cpLocal = prepareFunctionParameterStorageImpl(entryOutput,
+            cpLocal = prepareFunctionParameterStorageImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), isDataTypeImpl(parameterType) == 1,
                 mapStorageTypeForParameterState(parameterType), "__cp" + paramIdx.toString())
         }
@@ -508,12 +506,12 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
         if not shadowed {
             let fieldAddress = getNextRegFn(getFeatureRegBoxImpl())
             let envFieldIndex = envField + 2
-            entryOutput.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
+            getSharedCodegenState().output.append("  " + fieldAddress + " = getelementptr inbounds " + envRecordType +
                 ", ptr %__seen_env, i32 0, i32 " + envFieldIndex.toString() + "\n")
             var slot = fieldAddress
             if not ownedEnvironment {
                 slot = getNextRegFn(getFeatureRegBoxImpl())
-                entryOutput.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
+                getSharedCodegenState().output.append("  " + slot + " = load ptr, ptr " + fieldAddress + "\n")
             }
             bindClosureVariableFromState(captureNames[envField], slot,
                 captureTypes[envField], getSharedCodegenState())
@@ -531,7 +529,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
         restoreParserClosureBlockAt(declBlockId, declBlock)
     }
     reserveClosureBodyScratchFromState(expr, getSharedCodegenState())
-    emitClosureOwnershipEntryState(entryOutput)
+    emitClosureOwnershipEntryState(getSharedCodegenState().output)
     dropBeginFunctionBodyState(ctx)
     registerClosureParamsFromState(signature, expr, getSharedCodegenState())
     beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
@@ -566,7 +564,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
     if not isLoweringBlockTerminated(ctx) {
         // Use the ordinary declared-result return edge, including owned Copy
         // acquisition, temporaries, local owners and deferred cleanup.
-        emitClosureReturnFromState(ctx, expr, getSharedCodegenState())
+        emitClosureReturnFromState(ctx, expr)
     }
     endClosureDeferScopeImpl(enclosingDefers)
     cseClear()
@@ -574,7 +572,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
     getSharedCodegenState().output.append("}\n\n")
 
     dropFinishFunctionBodyState(ctx)
-    return entryOutput.toString()
+    return getSharedCodegenState().output.toString()
 }
 
 // The shared state's output and binding tables are disjoint fields of one
@@ -621,10 +619,9 @@ fun registerClosureParamsFromState(signature: TypeRef,
 }
 
 fun emitClosureReturnFromState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, state: CodegenState) r: Void {
+    expr: ParserExpressionNode) r: Void {
 
-    generateReturnExpressionState(ctx, state.output, expr.operands[0],
-        state.varNames, state.varRegs, state.stringConstants,
+    generateReturnExpressionState(ctx, expr.operands[0],
         getFeatureDeferCountImpl(),
         getFeatureErrdeferCountImpl(),
         getFeatureErrdeferTempAllocaImpl())
@@ -633,17 +630,16 @@ fun emitClosureReturnFromState(ctx: CodegenLoweringContext,
 // The UI callback's function, emitted like a closure's (see
 // emitClosureFunctionDefinitionState). Returns the definition.
 fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, closureName: String,
-    entryOutput: StringBuilder) r: String {
+    expr: ParserExpressionNode, closureName: String) r: String {
 
-    entryOutput.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
+    getSharedCodegenState().output.append("define i64 @" + quoteIdentIfNeededImpl(closureName) +
         "() {\n")
-    entryOutput.append("entry:\n")
+    getSharedCodegenState().output.append("entry:\n")
     // The callback body leaves its slot while it is lowered (see
     // restoreUiSlotBlock): lowering reaches other registered bodies.
     let callbackBlock = takeUiSlotBlock(expr, 0)
     collectLoweringVariableDeclarations(ctx, callbackBlock)
-    emitClosureOwnershipEntryState(entryOutput)
+    emitClosureOwnershipEntryState(getSharedCodegenState().output)
     dropBeginFunctionBodyState(ctx)
     beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
     let enclosingDefers = beginClosureDeferScopeImpl()
@@ -662,5 +658,5 @@ fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
     getSharedCodegenState().output.append("}\n\n")
 
     dropFinishFunctionBodyState(ctx)
-    return entryOutput.toString()
+    return getSharedCodegenState().output.toString()
 }

@@ -1,7 +1,6 @@
 // ir_call_implicit_this_driver.seen - implicit this call lowering.
 
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_fixups.{resolveRealParserMisplacedMethodReturnTypeImpl}
 import codegen.ir_call_implicit_this_emit.{emitPreparedMisplacedParserImplicitThisCallImpl, emitPreparedStringBuilderImplicitThisCallImpl, emitPreparedNormalImplicitThisCallImpl}
@@ -18,30 +17,27 @@ import codegen.ir_method_receiver_predicates.{isStringBuilderRuntimeMethodImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 
 fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, funcName: String,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode, funcName: String) r: String {
 
-    let thisIdx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames), "this")
+    let thisIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), "this")
     if thisIdx < 0 {
         return ""
     }
 
-    let thisType = varTypes[thisIdx]
+    let thisType = getSharedCodegenState().varTypes[thisIdx]
     let misplacedRetType = resolveRealParserMisplacedMethodReturnTypeImpl(
         funcName)
     let misplacedPlan = planImplicitThisCallImpl(thisIdx, thisType,
         misplacedRetType, "", false, expr.arguments.length())
     if misplacedPlan.shouldUseMisplacedRealParserMethod {
-        let thisReg = varRegs[thisIdx]
+        let thisReg = getSharedCodegenState().varRegs[thisIdx]
         let methodFuncName = thisType + "_" + funcName
-        prepareCallArgumentsWithDefaultsState(ctx, output, methodFuncName,
-            expr.arguments, false, false, false, "", varNames, varRegs,
-            varTypes, stringConstants)
+        prepareCallArgumentsWithDefaultsState(ctx, methodFuncName,
+            expr.arguments, false, false, false, "")
         let mpTailCall = implicitThisTailCallFlagImpl(
             takeTailCallPositionImpl(getSharedCodegenState().functionOptions))
-        return emitPreparedMisplacedParserImplicitThisCallImpl(output,
+        return emitPreparedMisplacedParserImplicitThisCallImpl(getSharedCodegenState().output,
             quoteIdentIfNeededImpl(methodFuncName),
             misplacedRetType, thisReg, getDefaultFillArgRegsImpl(),
             getDefaultFillArgTypeStrsImpl(), mpTailCall)
@@ -55,11 +51,10 @@ fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
         misplacedRetType, methodRetType,
         isStringBuilderRuntimeMethodImpl(funcName), expr.arguments.length())
 
-    let thisReg = varRegs[thisIdx]
+    let thisReg = getSharedCodegenState().varRegs[thisIdx]
     let methodFuncName = thisType + "_" + funcName
-    prepareCallArgumentsWithDefaultsState(ctx, output, methodFuncName,
-        expr.arguments, false, true, false, "", varNames, varRegs,
-        varTypes, stringConstants)
+    prepareCallArgumentsWithDefaultsState(ctx, methodFuncName,
+        expr.arguments, false, true, false, "")
     let argRegs = getDefaultFillArgRegsImpl()
     let argTypeStrs = getDefaultFillArgTypeStrsImpl()
 
@@ -68,7 +63,7 @@ fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
         if implicitThisPlan.hasArg0 {
             sbArg0 = argRegs[0]
         }
-        return emitPreparedStringBuilderImplicitThisCallImpl(output,
+        return emitPreparedStringBuilderImplicitThisCallImpl(getSharedCodegenState().output,
             funcName, thisReg, sbArg0)
     }
 
@@ -78,7 +73,7 @@ fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
 
     let selfTailCall = implicitThisTailCallFlagImpl(
         takeTailCallPositionImpl(getSharedCodegenState().functionOptions))
-    return emitPreparedNormalImplicitThisCallImpl(output,
+    return emitPreparedNormalImplicitThisCallImpl(getSharedCodegenState().output,
         quoteIdentIfNeededImpl(methodFuncName),
         mapTypeState(methodRetType), thisReg, argRegs, argTypeStrs,
         selfTailCall)

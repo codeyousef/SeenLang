@@ -36,7 +36,7 @@ import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation, isLinkTypeName}
-import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters, getSharedCodegenState}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -408,23 +408,22 @@ fun ensureStructLiteralStorageCleanupState(structName: String,
 // acquired count in a separate slot so a later field's ? cleans it exactly
 // once. The source owner of a move-only field is emptied at that same point.
 fun parkStructLiteralFieldState(ctx: CodegenLoweringContext,
-    output: StringBuilder, valueExpr: ParserExpressionNode,
-    typeName: String, llvmType: String, valueReg: String,
-    varNames: Array<String>) r: String {
+    valueExpr: ParserExpressionNode,
+    typeName: String, llvmType: String, valueReg: String) r: String {
     if not dropGlueActive() { return valueReg }
     if typeName == "String" and llvmType == "%SeenString" {
         if valueReg == "0" or valueReg == "zeroinitializer" { return valueReg }
         let parked = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
+        getSharedCodegenState().output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
             ", %SeenString zeroinitializer\n")
-        if not dropStringRegisterTemp(output, parked) {
+        if not dropStringRegisterTemp(getSharedCodegenState().output, parked) {
             println("error[E_VALUE_REFERENCE_TRACKING]: cannot park String construction field")
             processExit(1)
         }
         return parked
     }
     if dropUsesMemberwiseCopyState(typeName) {
-        return parkOwnedValueArgumentCoreImpl(output, typeName, valueReg)
+        return parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, typeName, valueReg)
     }
     if dropKindOfTypeState(typeName) > 0 and
         (llvmType == "ptr" or llvmType == "i64") and
@@ -432,13 +431,13 @@ fun parkStructLiteralFieldState(ctx: CodegenLoweringContext,
         dropEnsureGlueState(typeName)
         let parked = getNextRegFn(getFeatureRegBoxImpl())
         if llvmType == "ptr" {
-            output.append("  " + parked + " = ptrtoint ptr " + valueReg + " to i64\n")
-        } else { output.append("  " + parked + " = add i64 " + valueReg + ", 0\n") }
-        if not dropRegisterOwnedHandleTemp(output, parked, typeName) {
+            getSharedCodegenState().output.append("  " + parked + " = ptrtoint ptr " + valueReg + " to i64\n")
+        } else { getSharedCodegenState().output.append("  " + parked + " = add i64 " + valueReg + ", 0\n") }
+        if not dropRegisterOwnedHandleTemp(getSharedCodegenState().output, parked, typeName) {
             println("error[E_VALUE_REFERENCE_TRACKING]: cannot park owning construction field")
             processExit(1)
         }
-        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+        dropMoveOutOfExprCtxState(ctx, valueExpr)
         // Pointer fields keep their actual storage representation; the
         // rollback handle has a distinct i64 identity in the ledger.
         if llvmType == "ptr" { return valueReg + "\t" + parked }
@@ -477,9 +476,7 @@ fun commitStructLiteralFieldsState(output: StringBuilder, records: String) r: Vo
 }
 
 fun generateStructLiteralState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     // Bind before choosing storage, including synthetic global initializers.
     dropBindCurrentModuleState()
@@ -496,7 +493,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         (structIdx < 0 or getGlobalStructFieldNamesImpl()[structIdx] == "") {
         if isClassTypeState(structName) or isClassHandleLikeTypeState(structName) {
             let unitReg = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + unitReg + " = ptrtoint ptr @seen_unit_singleton to i64\n")
+            getSharedCodegenState().output.append("  " + unitReg + " = ptrtoint ptr @seen_unit_singleton to i64\n")
             return unitReg
         }
         return "@seen_unit_singleton"
@@ -504,25 +501,25 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     appendStructLiteralFieldDefaultsState(expr, structName, structIdx)
     beginConstructionFieldRefsState()
     let layoutInfo = splitPipe(resolveStructLiteralLayoutInfoState(expr,
-        structName, structIdx, varNames, varTypes, stringConstants))
+        structName, structIdx, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants))
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
     var mallocReg: String = ""
     if dropActiveImmutableValueClass(structName) {
         dropEnsureValueLifetimeState(structName)
-        mallocReg = emitImmutableValueAllocationImpl(output,
+        mallocReg = emitImmutableValueAllocationImpl(getSharedCodegenState().output,
             structLayout, dropValueFieldsSymbol(structName, false))
     } else {
     if isDataTypeState(structName) {
-        mallocReg = emitTypedInlineStorageAllocImpl(output,
+        mallocReg = emitTypedInlineStorageAllocImpl(getSharedCodegenState().output,
             structLayout, structSize)
     } else {
     if isLinkableClassName(structName) {
         // @linkable objects live in the link allocator (design 3.6, L2).
-        mallocReg = emitLinkableAllocation(output,
+        mallocReg = emitLinkableAllocation(getSharedCodegenState().output,
             structSize, structLayout)
     } else {
-        mallocReg = emitTypedInlineStorageAllocImpl(output,
+        mallocReg = emitTypedInlineStorageAllocImpl(getSharedCodegenState().output,
             structLayout, structSize)
     }
     }
@@ -530,20 +527,20 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     // Pool memory is recycled; a literal that leaves fields out must not
     // expose stale bytes in them.
     if structLiteralOmitsFieldsState(expr, structIdx) {
-        output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
+        getSharedCodegenState().output.append("  call void @llvm.memset.p0.i64(ptr " + mallocReg +
             ", i8 0, i64 " + structSize.toString() + ", i1 false)\n")
     }
 
     if not isDataTypeState(structName) {
-        dropInitializeInheritedObjectState(output, structName, mallocReg)
+        dropInitializeInheritedObjectState(getSharedCodegenState().output, structName, mallocReg)
     }
     var pendingStorage: String = ""
     var pendingFields: String = ""
     if dropGlueActive() {
         ensureStructLiteralStorageCleanupState(structName, structLayout, structSize)
         pendingStorage = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + pendingStorage + " = ptrtoint ptr " + mallocReg + " to i64\n")
-        if not dropRegisterCleanupTemp(output, pendingStorage,
+        getSharedCodegenState().output.append("  " + pendingStorage + " = ptrtoint ptr " + mallocReg + " to i64\n")
+        if not dropRegisterCleanupTemp(getSharedCodegenState().output, pendingStorage,
             structLiteralStorageCleanupNameState(structName)) {
             println("error[E_VALUE_REFERENCE_TRACKING]: cannot park construction allocation")
             processExit(1)
@@ -559,7 +556,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         let fieldName = fieldExpr.variableName
         let fieldInfo = splitPipe(resolveStructLiteralFieldInfoState(
             structName, structIdx, fieldName, fieldExpr, fieldIdx,
-            varNames, varTypes, stringConstants))
+            getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants))
         let fieldType = fieldInfo[0]
         let gepIndex = fieldInfo[1].toInt()
         var fieldOwnedType = getSeenFieldTypeOrSlotDefaultState(structName, fieldName)
@@ -579,12 +576,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 fieldType.startsWith("%") {
 
                 let loadedFieldReg = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + loadedFieldReg + " = load " +
+                getSharedCodegenState().output.append("  " + loadedFieldReg + " = load " +
                     fieldType + ", ptr " + fieldReg + "\n")
                 let nestedType = inferLoweredExpressionType(ctx, fieldValueExpr)
                 if dropUsesMemberwiseCopyState(nestedType) {
                     dropValueAliasGroupTemp(fieldReg, loadedFieldReg, nestedType)
-                    if not dropTakeValueReferenceState(output, nestedType,
+                    if not dropTakeValueReferenceState(getSharedCodegenState().output, nestedType,
                         loadedFieldReg, false) {
                         println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep inline literal field")
                         processExit(1)
@@ -594,12 +591,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     // containing field: take its member temporaries back, or
                     // the statement end releases what the field still holds.
                     dropValueAliasGroupTemp(fieldReg, loadedFieldReg, nestedType)
-                    dropClaimInlineOwnerTempState(output, nestedType, loadedFieldReg)
+                    dropClaimInlineOwnerTempState(getSharedCodegenState().output, nestedType, loadedFieldReg)
                 }
                 if isDataTypeState(nestedType) {
                     // Its members move into the containing literal's inline
                     // field; only the temporary materialization header ends.
-                    releaseTypedLiteralStorageImpl(output, fieldReg,
+                    releaseTypedLiteralStorageImpl(getSharedCodegenState().output, fieldReg,
                         getDataTypeSizeState(nestedType), mapTypeState(nestedType))
                 }
                 fieldReg = loadedFieldReg
@@ -624,7 +621,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     isLinkTypeName(fieldSeenType) and
                     dropSourceOptionIdentity(fieldValueSeenType) != ""
                 if linkFromSourceOption {
-                    let adoptedReg = coerceOptionStoreValueCoreImpl(output,
+                    let adoptedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                         fieldSeenType,
                         fieldValueSeenType, rawFieldReg, fieldValueExpr.kind)
                     if adoptedReg != rawFieldReg {
@@ -640,9 +637,9 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     var boxSource = rawFieldReg
                     if dropGlueActive() and fieldValueSeenType == "String" and
                         rawFieldReg != "0" and rawFieldReg != "null" {
-                        boxSource = dropStringTakeValueState(output, fieldValueExpr, rawFieldReg)
+                        boxSource = dropStringTakeValueState(getSharedCodegenState().output, fieldValueExpr, rawFieldReg)
                     }
-                    let boxedReg = coerceOptionStoreValueCoreImpl(output,
+                    let boxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                         boxFieldSeenType,
                         fieldValueSeenType, boxSource, fieldValueExpr.kind)
                     if boxedReg != rawFieldReg {
@@ -655,17 +652,17 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 if not boxedIntoOption {
                     if fieldType == "i64" and
                         (semanticFieldType == "double" or semanticFieldType == "float") {
-                        let scalar = coerceValueForLlvmTargetImpl(output,
+                        let scalar = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
                             semanticFieldType,
                             fieldValueSeenType, fieldValueLlvmType, fieldReg)
-                        fieldReg = eraseFloatingWordImpl(output,
+                        fieldReg = eraseFloatingWordImpl(getSharedCodegenState().output,
                             semanticFieldType, scalar)
                     } else {
-                        fieldReg = coerceValueForLlvmTargetImpl(output,
+                        fieldReg = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
                             fieldType,
                             fieldValueSeenType, fieldValueLlvmType, fieldReg)
                     }
-                    fieldReg = coerceMethodCallHandleAssignmentImpl(output,
+                    fieldReg = coerceMethodCallHandleAssignmentImpl(getSharedCodegenState().output,
                         fieldType, fieldValueSeenType,
                         rawFieldReg, fieldValueExpr.kind, fieldReg,
                         getGlobalStructNamesImpl())
@@ -673,13 +670,13 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 if fieldType == "%SeenString" and
                     fieldValueSeenType == "String" {
                     // The new object keeps the String (E6).
-                    fieldReg = dropStringTakeValueState(output,
+                    fieldReg = dropStringTakeValueState(getSharedCodegenState().output,
                         fieldValueExpr, fieldReg)
                 }
                 if not boxedIntoOption and
                     dropUsesMemberwiseCopyState(fieldValueSeenType) {
                     if fieldType != mapTypeState(fieldValueSeenType) or
-                        not dropTakeValueReferenceState(output, fieldValueSeenType,
+                        not dropTakeValueReferenceState(getSharedCodegenState().output, fieldValueSeenType,
                             fieldReg, false) {
                         println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep literal field")
                         processExit(1)
@@ -688,8 +685,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
             }
         }
         if dropGlueActive() and fieldExpr.operands.length() > 0 {
-            let parked = parkStructLiteralFieldState(ctx, output,
-                fieldExpr.operands[0], fieldOwnedType, fieldType, fieldReg, varNames)
+            let parked = parkStructLiteralFieldState(ctx, fieldExpr.operands[0], fieldOwnedType, fieldType, fieldReg)
             var ledgerReg = parked
             let pointerSplit = parked.indexOf("\t")
             if pointerSplit >= 0 {
@@ -712,11 +708,11 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     }
 
     endConstructionFieldRefsState()
-    emitStructFieldStoresImpl(output, getFeatureRegBoxImpl(), structLayout,
+    emitStructFieldStoresImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), structLayout,
         mallocReg, slFieldRegs, slFieldTypes, slGepIndices)
     if pendingStorage != "" {
-        commitStructLiteralFieldsState(output, pendingFields)
-        if not dropClaimCleanupTemp(output, pendingStorage,
+        commitStructLiteralFieldsState(getSharedCodegenState().output, pendingFields)
+        if not dropClaimCleanupTemp(getSharedCodegenState().output, pendingStorage,
             structLiteralStorageCleanupNameState(structName)) {
             println("error[E_VALUE_REFERENCE_TRACKING]: missing construction allocation")
             processExit(1)
@@ -728,14 +724,14 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         let regionalDrop = dropRegionalUserDropCallbackState(structName)
         if regionalDrop != "" {
             let queued = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + queued + " = call i1 @seen_region_defer_drop(ptr " +
+            getSharedCodegenState().output.append("  " + queued + " = call i1 @seen_region_defer_drop(ptr " +
                 mallocReg + ", ptr " + regionalDrop + ") ; R5 creation order\n")
         }
     }
 
     if isClassTypeState(structName) or isClassHandleLikeTypeState(structName) {
         let i64Reg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + i64Reg + " = ptrtoint ptr " + mallocReg +
+        getSharedCodegenState().output.append("  " + i64Reg + " = ptrtoint ptr " + mallocReg +
             " to i64\n")
         return i64Reg
     }

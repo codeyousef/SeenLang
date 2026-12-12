@@ -1,7 +1,7 @@
 /// Resolve original storage for inline aggregate assignment receivers.
 /// Ordinary expression lowering intentionally returns aggregate value copies.
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -13,23 +13,21 @@ import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_member_assignment_driver.{emitAddressReceiverMemberAssignmentState}
 
 fun tryAssignInlineReceiverFieldState(ctx: CodegenLoweringContext,
-    output: StringBuilder, receiver: ParserExpressionNode, fieldName: String,
-    valueReg: String, valueKind: String, valueSeenType: String,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>) r: Bool {
+    receiver: ParserExpressionNode, fieldName: String,
+    valueReg: String, valueKind: String, valueSeenType: String) r: Bool {
 
     let receiverType = inferLoweredExpressionType(ctx, receiver)
     if not mapTypeState(receiverType).startsWith("%") { return false }
-    let address = assignmentReceiverAddressState(ctx, output, receiver,
-        varNames, varRegs, varTypes, 0)
+    let address = assignmentReceiverAddressState(ctx, receiver,
+        0)
     if address == "" { return false }
-    emitAddressReceiverMemberAssignmentState(output, address, receiverType,
+    emitAddressReceiverMemberAssignmentState(getSharedCodegenState().output, address, receiverType,
         fieldName, valueReg, valueKind, valueSeenType)
     return true
 }
 
 fun assignmentReceiverAddressState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expression: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    expression: ParserExpressionNode,
     depth: Int) r: String {
 
     if depth >= 128 { return "" }
@@ -38,39 +36,38 @@ fun assignmentReceiverAddressState(ctx: CodegenLoweringContext,
     let llvmType = mapTypeState(seenType)
     if not llvmType.startsWith("%") {
         let value = lowerExpression(ctx, expression)
-        return coerceValueForLlvmTargetImpl(output,
+        return coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
             "ptr", seenType, llvmType, value)
     }
     if expression.kind == "Variable" or expression.kind == "VarExpr" {
         var name = expression.variableName
         if name == "" { name = expression.literalValue }
-        let index = findActiveVariableIndexImpl(varNames,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), name)
-        if index >= 0 { return varRegs[index] }; return ""
+        let index = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), name)
+        if index >= 0 { return getSharedCodegenState().varRegs[index] }; return ""
     }
     if expression.kind != "MemberAccess" { return "" }
     if expression.operands.length() == 1 {
-        return assignmentReceiverFieldAddressState(ctx, output, expression,
-            expression.operands[0], varNames, varRegs, varTypes, depth)
+        return assignmentReceiverFieldAddressState(ctx, expression,
+            expression.operands[0], depth)
     }
     if expression.operands.length() == 0 and expression.literalValue != "" {
         let built = buildChainedPathExprImpl(expression.literalValue)
-        return assignmentReceiverFieldAddressState(ctx, output, expression,
-            built, varNames, varRegs, varTypes, depth)
+        return assignmentReceiverFieldAddressState(ctx, expression,
+            built, depth)
     }
     return ""
 }
 
 fun assignmentReceiverFieldAddressState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expression: ParserExpressionNode,
-    owner: ParserExpressionNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>, depth: Int) r: String {
+    expression: ParserExpressionNode,
+    owner: ParserExpressionNode, depth: Int) r: String {
 
     let ownerType = inferLoweredExpressionType(ctx, owner)
     if getFieldInfoState(ownerType, expression.variableName) < 0 { return "" }
-    let ownerPtr = assignmentReceiverAddressState(ctx, output, owner,
-        varNames, varRegs, varTypes, depth + 1)
+    let ownerPtr = assignmentReceiverAddressState(ctx, owner,
+        depth + 1)
     if ownerPtr == "" { return "" }
-    return generateFieldAccessPtrState(output, ownerPtr, ownerType,
+    return generateFieldAccessPtrState(getSharedCodegenState().output, ownerPtr, ownerType,
         expression.variableName)
 }

@@ -1,8 +1,8 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.source_coverage_state.{coverSourceBranch}
 // ir_forin_iterator_driver.seen - iterator-protocol for-in lowering.
 
 import parser.real_parser.{BlockNode, ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -15,12 +15,10 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 
 fun tryEmitIteratorProtocolForInLoopState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    loopBody: BlockNode, loopVarName: String, loopVarType: String,
+    ctx: CodegenLoweringContext, loopBody: BlockNode, loopVarName: String, loopVarType: String,
     loopVarReg: String, forInIterable: ParserExpressionNode,
     iterableType: String, condLabel: String, bodyLabel: String,
-    endLabel: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Bool {
+    endLabel: String) r: Bool {
 
     let iterLookupName = iteratorProtocolFunctionNameImpl(iterableType)
     let iterFuncRet = getFunctionReturnTypeStateImpl(iterLookupName,
@@ -33,40 +31,40 @@ fun tryEmitIteratorProtocolForInLoopState(
 
     let iterableReg = lowerExpression(ctx, forInIterable)
     let iterThisReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + iterThisReg + " = inttoptr i64 " + iterableReg +
+    getSharedCodegenState().output.append("  " + iterThisReg + " = inttoptr i64 " + iterableReg +
         " to ptr\n")
     let iterObjReg = getNextRegFn(getFeatureRegBoxImpl())
     let iterRetLlvm = mapTypeState(iterPlan.iterReturnType)
-    output.append("  " + iterObjReg + " = call " + iterRetLlvm + " @" +
+    getSharedCodegenState().output.append("  " + iterObjReg + " = call " + iterRetLlvm + " @" +
         quoteIdentIfNeededImpl(iterPlan.iterFuncName) + "(ptr " +
         iterThisReg + ")\n")
     let iterStoreReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + iterStoreReg + " = alloca i64, align 8\n")
-    output.append("  store i64 " + iterObjReg + ", ptr " +
+    getSharedCodegenState().output.append("  " + iterStoreReg + " = alloca i64, align 8\n")
+    getSharedCodegenState().output.append("  store i64 " + iterObjReg + ", ptr " +
         iterStoreReg + "\n")
-    let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-        varNames, varRegs, varTypes, boundedCount,
+        getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, boundedCount,
         loopVarName, loopVarReg, loopVarType))
 
-    output.append("  br label %" + condLabel + "\n")
-    output.append(condLabel + ":\n")
+    getSharedCodegenState().output.append("  br label %" + condLabel + "\n")
+    getSharedCodegenState().output.append(condLabel + ":\n")
     cseClear()
     let iterLoadReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + iterLoadReg + " = load i64, ptr " +
+    getSharedCodegenState().output.append("  " + iterLoadReg + " = load i64, ptr " +
         iterStoreReg + "\n")
     let iterPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + iterPtrReg + " = inttoptr i64 " + iterLoadReg +
+    getSharedCodegenState().output.append("  " + iterPtrReg + " = inttoptr i64 " + iterLoadReg +
         " to ptr\n")
     let hasNextReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + hasNextReg + " = call i1 @" +
+    getSharedCodegenState().output.append("  " + hasNextReg + " = call i1 @" +
         quoteIdentIfNeededImpl(iterPlan.hasNextFuncName) + "(ptr " +
         iterPtrReg + ")\n")
-    coverSourceBranch(output, hasNextReg)
-    output.append("  br i1 " + hasNextReg + ", label %" + bodyLabel +
+    coverSourceBranch(getSharedCodegenState().output, hasNextReg)
+    getSharedCodegenState().output.append("  br i1 " + hasNextReg + ", label %" + bodyLabel +
         ", label %" + endLabel + "\n")
 
-    output.append(bodyLabel + ":\n")
+    getSharedCodegenState().output.append(bodyLabel + ":\n")
     cseClear()
     setBlockTerminatedWithGlobalStateImpl(false)
     let nextRetType = getFunctionReturnTypeStateImpl(iterPlan.nextFuncName,
@@ -76,16 +74,16 @@ fun tryEmitIteratorProtocolForInLoopState(
         nextRetLlvm = mapTypeState(nextRetType)
     }
     let nextReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + nextReg + " = call " + nextRetLlvm + " @" +
+    getSharedCodegenState().output.append("  " + nextReg + " = call " + nextRetLlvm + " @" +
         quoteIdentIfNeededImpl(iterPlan.nextFuncName) + "(ptr " +
         iterPtrReg + ")\n")
     if loopVarReg != "" {
-        output.append("  store " + nextRetLlvm + " " + nextReg +
+        getSharedCodegenState().output.append("  store " + nextRetLlvm + " " + nextReg +
             ", ptr " + loopVarReg + "\n")
     }
     lowerBlock(ctx, loopBody)
     if not getBlockTerminatedWithGlobalStateImpl() {
-        output.append("  br label %" + condLabel + "\n")
+        getSharedCodegenState().output.append("  br label %" + condLabel + "\n")
     }
     return true
 }

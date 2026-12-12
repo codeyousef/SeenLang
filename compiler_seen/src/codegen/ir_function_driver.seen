@@ -2,7 +2,6 @@ import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCove
 // ir_function_driver.seen - recursive top-level function lowering.
 
 import parser.real_parser.{FunctionNode}
-import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropFunctionHasUnsafeBody, dropUnsafeEnter, dropUnsafeExit}
 import codegen.ir_autofree_state.{dropRegisterOwnParamsState, dropFunctionFallthroughState, dropBeginFunctionBodyState, dropFinishFunctionBodyState, dropStringNoteMainState, dropAsyncPromiseCleanupSymbolState}
 import codegen.ir_codegen_feature_state.{prepareFunctionPreBodyWithFeatureStateImpl, setFeatureCurrentClassParentNameImpl, setFeatureErrdeferTempAllocaImpl}
@@ -20,8 +19,7 @@ import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, resetFunc
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 
 fun prepareFunctionPreBodyAndTryEmitMainState(
-    ctx: CodegenLoweringContext, entryOutput: StringBuilder,
-    fn: FunctionNode, implFuncName: String,
+    ctx: CodegenLoweringContext, fn: FunctionNode, implFuncName: String,
     resolvedFunctionReturnType: String, returnTypeBox: Array<String>)
     r: Bool {
 
@@ -46,7 +44,7 @@ fun prepareFunctionPreBodyAndTryEmitMainState(
         return false
     }
     getCurrentFunctionEmissionStateImpl().isMainFunc = 1
-    let mainReturnType = emitMainFunctionEntryWithGlobalStateImpl(entryOutput,
+    let mainReturnType = emitMainFunctionEntryWithGlobalStateImpl(getSharedCodegenState().output,
         returnTypeBox[0])
     dropStringNoteMainState()
     // A function starts without an errdefer result slot: the previous
@@ -80,19 +78,14 @@ fun dropRegisterOwnParamsFromState(fn: FunctionNode, fnName: String,
 fun generateFunctionState(ctx: CodegenLoweringContext, fn: FunctionNode)
     r: Void {
 
-    generateFunctionFromCodegenState(ctx, fn, getSharedCodegenState())
+    generateFunctionFromCodegenState(ctx, fn)
 }
 
 fun generateFunctionFromCodegenState(ctx: CodegenLoweringContext,
-    fn: FunctionNode, codegen: CodegenState) r: Void {
+    fn: FunctionNode) r: Void {
 
-    let entryOutput = codegen.output
-    let varNames = codegen.varNames
-    let varTypes = codegen.varTypes
-    let stringConstants = codegen.stringConstants
-
-    let functionStart = beginFunctionGenerationState(entryOutput, fn, varNames,
-        varTypes, stringConstants)
+    let functionStart = beginFunctionGenerationState(getSharedCodegenState().output, fn, getSharedCodegenState().varNames,
+        getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants)
     if functionStart.shouldReturn {
         return
     }
@@ -100,7 +93,7 @@ fun generateFunctionFromCodegenState(ctx: CodegenLoweringContext,
 
     let returnTypeBox = Array<String>()
     returnTypeBox.push("")
-    if prepareFunctionPreBodyAndTryEmitMainState(ctx, entryOutput, fn,
+    if prepareFunctionPreBodyAndTryEmitMainState(ctx, fn,
         functionIdentity.implFuncName,
         functionIdentity.resolvedFunctionReturnType, returnTypeBox) {
         return
@@ -113,10 +106,10 @@ fun generateFunctionFromCodegenState(ctx: CodegenLoweringContext,
     body. Keep it before entry setup so parameter allocation and ML logs see the
     same function identity and attributes.
     ///
-    var funcAttrs = prepareFunctionAttributeGlobalStateImpl(entryOutput, fn)
+    var funcAttrs = prepareFunctionAttributeGlobalStateImpl(getSharedCodegenState().output, fn)
 
     let preludeAnalysis = prepareFunctionPreludeAnalysisWithMetricsStateImpl(
-        entryOutput, fn, fnName, funcAttrs)
+        getSharedCodegenState().output, fn, fnName, funcAttrs)
     funcAttrs = preludeAnalysis.funcAttrs
     applyFunctionPreludeMlLogsImpl(preludeAnalysis, fnName)
 

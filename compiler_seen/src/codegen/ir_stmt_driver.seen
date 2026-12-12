@@ -68,17 +68,11 @@ class StatementDriverState {
 fun generateStatementWithGlobalState(ctx: CodegenLoweringContext,
     stmt: StatementNode) r: Void {
 
-    generateStatementFromCodegenState(ctx, stmt, getSharedCodegenState())
+    generateStatementFromCodegenState(ctx, stmt)
 }
 
 fun generateStatementFromCodegenState(ctx: CodegenLoweringContext,
-    stmt: StatementNode, codegen: CodegenState) r: Void {
-
-    let output = codegen.output
-    let varNames = codegen.varNames
-    let varRegs = codegen.varRegs
-    let varTypes = codegen.varTypes
-    let stringConstants = codegen.stringConstants
+    stmt: StatementNode) r: Void {
 
     // FEL-3121: runtime safety traps report the enclosing statement's line.
     if stmt.line > 0 { setSafetyLineImpl(stmt.line) }
@@ -87,8 +81,7 @@ fun generateStatementFromCodegenState(ctx: CodegenLoweringContext,
         g_inductionVarName, getFeatureErrdeferTempAllocaImpl(),
         getFeatureTryCatchLabelImpl(), getFeatureTryCatchEndLabelImpl(),
         getFeatureInsideUnsafeImpl())
-    generateStatementState(ctx, output, stmt, varNames, varRegs, varTypes,
-        stringConstants, getFeatureDeferCountImpl(),
+    generateStatementState(ctx, stmt, getFeatureDeferCountImpl(),
         getFeatureErrdeferCountImpl(),
         g_deadStoreSkipVars, getFeatureDistinctTypeNamesImpl(),
         getFeatureBoundsCheckEnabledImpl(), getFeatureWarnUnusedResultImpl(),
@@ -103,16 +96,13 @@ fun generateStatementFromCodegenState(ctx: CodegenLoweringContext,
 }
 
 fun generateExpressionStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    boundsCheckEnabled: Int, warnUnusedResult: Int,
+    stmt: StatementNode, boundsCheckEnabled: Int, warnUnusedResult: Int,
     state: StatementDriverState) r: Void {
 
     let exprStmtAction = planFunctionBodyExpressionStatementImpl(
         stmt.expression)
     if exprStmtAction == 1 {
-        generateAssignmentExprState(ctx, output, stmt.expression, varNames,
-            varRegs, varTypes)
+        generateAssignmentExprState(ctx, stmt.expression)
         return
     }
     if exprStmtAction == 2 or exprStmtAction == 3 {
@@ -127,7 +117,7 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                 // The Value store loads and releases through its single
                 // evaluated destination address, including impure places.
             } else if exprStmtAction == 2 and
-                dropScopedClassExprPlaceState(placeType, dropPlace, varNames) {
+                dropScopedClassExprPlaceState(placeType, dropPlace, getSharedCodegenState().varNames) {
                 // A scoped class place with live-place flags is replaced by
                 // the member store itself (only its initialized fields are
                 // destroyed); releasing the old handle again here would run
@@ -136,7 +126,7 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                 dropPlaceIsPure = dropExprIsPurePlace(dropPlace)
                 if dropPlaceIsPure {
                     dropOldReg = dropBeginPlaceOverwriteState(ctx, dropPlace,
-                        stmt.expression.operands[1], varNames, varTypes)
+                        stmt.expression.operands[1])
                 }
             } else {
                 if dropPlace.operands.length() > 1 {
@@ -149,68 +139,55 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
                     }
                 }
                 if dropPlaceIsPure {
-                    dropOldReg = dropBeginElementOverwriteState(ctx, output,
-                        dropPlace, stmt.expression.operands[1], varNames,
-                        varTypes)
+                    dropOldReg = dropBeginElementOverwriteState(ctx, dropPlace, stmt.expression.operands[1])
                 }
             }
         }
         if exprStmtAction == 2 {
-            generateMemberAssignmentState(ctx, output, stmt.expression,
-                varNames, varRegs, varTypes)
+            generateMemberAssignmentState(ctx, stmt.expression)
         } else {
-            let assignResult = generateIndexAssignmentState(ctx, output,
-                stmt.expression, boundsCheckEnabled,
-                state.boundsCheckLabelCount, varNames)
+            let assignResult = generateIndexAssignmentState(ctx, stmt.expression, boundsCheckEnabled,
+                state.boundsCheckLabelCount)
             state.boundsCheckLabelCount = assignResult.boundsCheckLabelCount
         }
         if dropGlueActive() and stmt.expression.operands.length() > 1 {
             if exprStmtAction == 2 {
-                dropFinishPlaceOverwriteState(ctx, output,
-                    stmt.expression.operands[0], dropOldReg)
+                dropFinishPlaceOverwriteState(ctx, stmt.expression.operands[0], dropOldReg)
             } else {
-                dropFinishElementOverwriteState(ctx, output,
-                    stmt.expression.operands[0], dropOldReg)
+                dropFinishElementOverwriteState(ctx, stmt.expression.operands[0], dropOldReg)
             }
             // Writing a place back into itself moves nothing.
             if not dropOwnsInlineUserCleanupState(inferLoweredExpressionType(ctx,
                 stmt.expression.operands[0])) and not dropSamePlace(stmt.expression.operands[0],
                 stmt.expression.operands[1]) {
-                dropMoveOutOfExprCtxState(ctx, output,
-                    stmt.expression.operands[1], varNames)
+                dropMoveOutOfExprCtxState(ctx, stmt.expression.operands[1])
             }
         }
         return
     }
-    emitUnusedResultCallWarningImpl(output, stmt.expression, warnUnusedResult,
+    emitUnusedResultCallWarningImpl(getSharedCodegenState().output, stmt.expression, warnUnusedResult,
         state.tryCatchLabel, getGlobalFuncNamesImpl(),
         getGlobalFuncRetTypesImpl())
     if dropDiscardedRemoveRewritesState(ctx, stmt.expression) {
-        lowerDiscardedStatementExpressionState(ctx, output,
-            dropRewriteDiscardedRemoveState(stmt.expression), varNames, varTypes)
+        lowerDiscardedStatementExpressionState(ctx, dropRewriteDiscardedRemoveState(stmt.expression))
     } else {
-        lowerDiscardedStatementExpressionState(ctx, output, stmt.expression,
-            varNames, varTypes)
+        lowerDiscardedStatementExpressionState(ctx, stmt.expression)
     }
 }
 
 // A statement's value used only for its side effects.
 fun lowerDiscardedStatementExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, discardedExpr: ParserExpressionNode,
-    varNames: Array<String>, varTypes: Array<String>) r: Void {
+    discardedExpr: ParserExpressionNode) r: Void {
 
     let discardedValueReg = lowerExpression(ctx, discardedExpr)
-    dropDiscardedStatementValueState(ctx, output, discardedExpr,
-        discardedValueReg, varNames, varTypes,
-        isLoweringBlockTerminated(ctx))
+    dropDiscardedStatementValueState(ctx, discardedExpr,
+        discardedValueReg, isLoweringBlockTerminated(ctx))
 }
 
 fun generateTryCatchStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    state: StatementDriverState) r: Void {
+    stmt: StatementNode, state: StatementDriverState) r: Void {
 
-    let tryCatchContext = beginTryCatchStatementSnapshotImpl(output,
+    let tryCatchContext = beginTryCatchStatementSnapshotImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), state.tryCatchLabel,
         state.tryCatchEndLabel)
     state.tryCatchLabel = tryCatchContext.currentTryCatchLabel
@@ -218,45 +195,45 @@ fun generateTryCatchStatementState(ctx: CodegenLoweringContext,
     if stmt.thenBranch.statements.length() > 0 {
         lowerBlock(ctx, stmt.thenBranch)
     }
-    setBlockTerminatedWithGlobalStateImpl(finalizeTryCatchArmImpl(output,
+    setBlockTerminatedWithGlobalStateImpl(finalizeTryCatchArmImpl(getSharedCodegenState().output,
         isLoweringBlockTerminated(ctx), tryCatchContext.tryEndLabel))
 
-    emitTryCatchCatchHeaderImpl(output, tryCatchContext.tryCatchLabel)
+    emitTryCatchCatchHeaderImpl(getSharedCodegenState().output, tryCatchContext.tryCatchLabel)
     let savedCatchVarCount = getBoundedActiveVarCountWithGlobalStateImpl(
-        varNames)
-    let catchBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        getSharedCodegenState().varNames)
+    let catchBoundedCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     setActiveVarCountWithGlobalStateImpl(bindFunctionBodyCatchVariableImpl(
-        output, getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
+        getSharedCodegenState().output, getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
         catchBoundedCount, stmt.variableName))
     if stmt.elseBranch.statements.length() > 0 {
         lowerBlock(ctx, stmt.elseBranch)
     }
     setActiveVarCountWithGlobalStateImpl(savedCatchVarCount)
-    setBlockTerminatedWithGlobalStateImpl(finalizeTryCatchArmImpl(output,
+    setBlockTerminatedWithGlobalStateImpl(finalizeTryCatchArmImpl(getSharedCodegenState().output,
         isLoweringBlockTerminated(ctx), tryCatchContext.tryEndLabel))
-    emitTryCatchFooterImpl(output, tryCatchContext.tryEndLabel)
+    emitTryCatchFooterImpl(getSharedCodegenState().output, tryCatchContext.tryEndLabel)
 
     state.tryCatchLabel = tryCatchContext.savedTryCatchLabel
     state.tryCatchEndLabel = tryCatchContext.savedTryCatchEndLabel
 }
 
 fun generateRegionStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode) r: Void {
+    stmt: StatementNode) r: Void {
 
     let strategy = normalizeDeclaredTypeNodeImpl(stmt.variableType)
-    emitRegionStatementEnterImpl(output, getFeatureRegBoxImpl(), strategy,
+    emitRegionStatementEnterImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), strategy,
         stmt.variableName, regionRoutingActiveForCurrentModuleImpl(),
         getCurrentLoopEndLabelWithGlobalStateImpl())
     lowerBlock(ctx, stmt.thenBranch)
     let regionTerminated = isLoweringBlockTerminated(ctx)
-    emitRegionFrameLeaveImpl(output,
+    emitRegionFrameLeaveImpl(getSharedCodegenState().output,
         regionTerminated)
 }
 
 // outside { }: allocation inside the block goes to the allocator enclosing
 // the current region. Without an open routed region the block is plain.
 fun generateOutsideStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode) r: Void {
+    stmt: StatementNode) r: Void {
 
     if regionFrameActiveCountImpl() == 0 or
         not regionRoutingActiveForCurrentModuleImpl() {
@@ -264,18 +241,17 @@ fun generateOutsideStatementState(ctx: CodegenLoweringContext,
         lowerBlock(ctx, stmt.thenBranch)
         return
     }
-    output.append("  ; outside block\n")
-    emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(),
+    getSharedCodegenState().output.append("  ; outside block\n")
+    emitRegionOutsideEnterImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         getCurrentLoopEndLabelWithGlobalStateImpl())
     lowerBlock(ctx, stmt.thenBranch)
     let outsideTerminated = isLoweringBlockTerminated(ctx)
-    emitRegionFrameLeaveImpl(output,
+    emitRegionFrameLeaveImpl(getSharedCodegenState().output,
         outsideTerminated)
 }
 
 fun generateParallelForStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    stmt: StatementNode) r: Void {
 
     let rangeExpr = stmt.expression
     var startReg: String = ""
@@ -291,20 +267,20 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     let pforIdx = reserveFeatureParallelBodyIdImpl()
     let bodyFuncName = buildParallelForBodyFunctionNameImpl(pforIdx)
     let outerActiveCount = getBoundedActiveVarCountWithGlobalStateImpl(
-        varNames)
+        getSharedCodegenState().varNames)
     let captureNames = collectParallelCaptureNamesImpl(stmt.loopBody,
-        stmt.variableName, varNames, outerActiveCount)
+        stmt.variableName, getSharedCodegenState().varNames, outerActiveCount)
     let captureRegs = Array<String>()
     let captureTypes = Array<String>()
     let captureLlvmTypes = Array<String>()
     var captureIndex = 0
     while captureIndex < captureNames.length() {
-        let outerIndex = findActiveVariableIndexImpl(varNames,
+        let outerIndex = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
             outerActiveCount, captureNames[captureIndex])
         if outerIndex >= 0 {
-            captureRegs.push(varRegs[outerIndex])
-            captureTypes.push(varTypes[outerIndex])
-            captureLlvmTypes.push(mapTypeState(varTypes[outerIndex]))
+            captureRegs.push(getSharedCodegenState().varRegs[outerIndex])
+            captureTypes.push(getSharedCodegenState().varTypes[outerIndex])
+            captureLlvmTypes.push(mapTypeState(getSharedCodegenState().varTypes[outerIndex]))
         }
         captureIndex = captureIndex + 1
     }
@@ -319,40 +295,39 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
     let pforReturnType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
     let savedNestedState = beginLoweringNestedScratch(ctx, pforReturnType)
     let definition = emitParallelForBodyFunctionState(ctx, stmt, bodyFuncName,
-        environmentType, captureNames, captureRegs, captureTypes,
-        getSharedCodegenState().output)
+        environmentType, captureNames, captureRegs, captureTypes)
 
     unsafe { restoreLoweringNestedScratch(ctx, savedNestedState) }
     appendFeatureGeneratedDefinitionImpl(definition)
     var environmentReg: String = "null"
     if captureNames.length() > 0 {
         environmentReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + environmentReg + " = alloca " +
+        getSharedCodegenState().output.append("  " + environmentReg + " = alloca " +
             environmentType + "\n")
         captureIndex = 0
         while captureIndex < captureNames.length() and
             captureIndex < captureRegs.length() {
 
             let sourceValue = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + sourceValue + " = load " +
+            getSharedCodegenState().output.append("  " + sourceValue + " = load " +
                 captureLlvmTypes[captureIndex] + ", ptr " +
                 captureRegs[captureIndex] + "\n")
             let fieldPointer = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + fieldPointer +
+            getSharedCodegenState().output.append("  " + fieldPointer +
                 " = getelementptr inbounds " + environmentType + ", ptr " +
                 environmentReg + ", i32 0, i32 " +
                 captureIndex.toString() + "\n")
-            output.append("  store " + captureLlvmTypes[captureIndex] +
+            getSharedCodegenState().output.append("  store " + captureLlvmTypes[captureIndex] +
                 " " + sourceValue + ", ptr " + fieldPointer + "\n")
             captureIndex = captureIndex + 1
         }
     }
-    emitParallelForCallImpl(output, stmt.variableName, startReg, endReg,
+    emitParallelForCallImpl(getSharedCodegenState().output, stmt.variableName, startReg, endReg,
         bodyFuncName, environmentReg)
 }
 
 fun processComptimeStatementsState(ctx: CodegenLoweringContext,
-    output: StringBuilder, block: BlockNode) r: Void {
+    block: BlockNode) r: Void {
 
     var ctIdx = 0
     while ctIdx < block.statements.length() {
@@ -362,14 +337,14 @@ fun processComptimeStatementsState(ctx: CodegenLoweringContext,
             let ctVal = evaluateConstExprState(ctStmt.initializer)
             if shouldRegisterComptimeIntValueImpl(ctVal) {
                 registerComptimeVarState(ctStmt.variableName, ctVal)
-                emitComptimeIntNoteImpl(output, "let ",
+                emitComptimeIntNoteImpl(getSharedCodegenState().output, "let ",
                     ctStmt.variableName, ctVal)
             } else {
                 let ctStrVal = evaluateConstExprStrState(ctStmt.initializer)
                 if shouldRegisterComptimeStringValueImpl(ctStrVal) {
                     registerComptimeStrVarState(ctStmt.variableName,
                         ctStrVal)
-                    emitComptimeStringNoteImpl(output, "let ",
+                    emitComptimeStringNoteImpl(getSharedCodegenState().output, "let ",
                         ctStmt.variableName, ctStrVal)
                 }
             }
@@ -385,7 +360,7 @@ fun processComptimeStatementsState(ctx: CodegenLoweringContext,
                 if shouldApplyComptimeAssignmentUpdateImpl(ctAssignName,
                     ctNewVal) {
                     updateComptimeVarState(ctAssignName, ctNewVal)
-                    emitComptimeIntNoteImpl(output, "", ctAssignName,
+                    emitComptimeIntNoteImpl(getSharedCodegenState().output, "", ctAssignName,
                         ctNewVal)
                 }
             }
@@ -396,11 +371,10 @@ fun processComptimeStatementsState(ctx: CodegenLoweringContext,
                 let ctWhileCond = evaluateConstExprState(
                     ctStmt.loopCondition)
                 if not shouldContinueComptimeWhileImpl(ctWhileCond) { break }
-                processComptimeStatementsState(ctx, output,
-                    ctStmt.loopBody)
+                processComptimeStatementsState(ctx, ctStmt.loopBody)
                 ctWhileIter = ctWhileIter + 1
             }
-            emitComptimeWhileUnrolledNoteImpl(output, ctWhileIter)
+            emitComptimeWhileUnrolledNoteImpl(getSharedCodegenState().output, ctWhileIter)
         }
         if shouldEmitRuntimeComptimeStatementImpl(ctAction) {
             lowerStatement(ctx, ctStmt)
@@ -430,36 +404,36 @@ fun generateComptimeAssertState(output: StringBuilder,
 }
 
 fun generateComptimeIfState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode) r: Void {
+    stmt: StatementNode) r: Void {
 
     let condVal = evaluateConstExprState(stmt.expression)
     let branchAction = classifyComptimeIfBranchImpl(condVal,
         stmt.elseBranch.statements.length())
     if branchAction == 0 {
-        output.append("  ; ERROR: comptime if condition was not evaluable\n")
-        output.append("  unreachable\n")
+        getSharedCodegenState().output.append("  ; ERROR: comptime if condition was not evaluable\n")
+        getSharedCodegenState().output.append("  unreachable\n")
         return
     }
     if shouldGenerateComptimeIfThenImpl(branchAction) {
-        emitComptimeIfBranchNoteImpl(output, branchAction)
+        emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
         lowerBlock(ctx, stmt.thenBranch)
         return
     }
     if shouldGenerateComptimeIfElseImpl(branchAction) {
-        emitComptimeIfBranchNoteImpl(output, branchAction)
+        emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
         lowerBlock(ctx, stmt.elseBranch)
         return
     }
-    emitComptimeIfBranchNoteImpl(output, branchAction)
+    emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
 }
 
 fun generateUnsafeStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode,
+    stmt: StatementNode,
     state: StatementDriverState) r: Void {
 
     let insideUnsafeBox = Array<Int>()
     insideUnsafeBox.push(state.insideUnsafe)
-    enterUnsafeStatementImpl(output, insideUnsafeBox)
+    enterUnsafeStatementImpl(getSharedCodegenState().output, insideUnsafeBox)
     state.insideUnsafe = insideUnsafeBox[0]
     // FEL-1551: nested statements are lowered through
     // generateStatementWithGlobalState, which reads the global unsafe depth.
@@ -474,7 +448,7 @@ fun generateUnsafeStatementState(ctx: CodegenLoweringContext,
     }
     dropUnsafeExit()
     insideUnsafeBox[0] = state.insideUnsafe
-    exitUnsafeStatementImpl(output, insideUnsafeBox)
+    exitUnsafeStatementImpl(getSharedCodegenState().output, insideUnsafeBox)
     state.insideUnsafe = insideUnsafeBox[0]
 }
 
@@ -491,32 +465,27 @@ fun generateUiEffectStatementState(ctx: CodegenLoweringContext,
 }
 
 fun generateStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>, deferCount: Int,
+    stmt: StatementNode, deferCount: Int,
     errdeferCount: Int,
     deadStoreSkipVars: String,
     distinctTypeNames: String, boundsCheckEnabled: Int,
     warnUnusedResult: Int, mlUnrollThreshold: Int,
     mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
 
-    coverSourceStatement(output, stmt.line, stmt.column)
+    coverSourceStatement(getSharedCodegenState().output, stmt.line, stmt.column)
     dropNoteStatementPosition(stmt.line, stmt.column)
     let stringTempMark = dropStringStatementMarkState()
-    generateStatementDispatchState(ctx, output, stmt, varNames, varRegs,
-        varTypes, stringConstants, deferCount, errdeferCount,
+    generateStatementDispatchState(ctx, stmt, deferCount, errdeferCount,
         deadStoreSkipVars, distinctTypeNames,
         boundsCheckEnabled, warnUnusedResult, mlUnrollThreshold,
         mlVectorizeThreshold, state)
     // String temporaries of this statement (ergonomics E6).
-    dropStringStatementEndState(output, stringTempMark,
+    dropStringStatementEndState(getSharedCodegenState().output, stringTempMark,
         isLoweringBlockTerminated(ctx))
 }
 
 fun generateStatementDispatchState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>, deferCount: Int,
+    stmt: StatementNode, deferCount: Int,
     errdeferCount: Int,
     deadStoreSkipVars: String,
     distinctTypeNames: String, boundsCheckEnabled: Int,
@@ -525,31 +494,27 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
 
     let dispatchAction = planStatementDispatchImpl(stmt.kind)
     if dispatchAction == 1 {
-        generateLetStatementState(ctx, output, stmt, varNames, varRegs,
-            varTypes, stringConstants, deadStoreSkipVars)
+        generateLetStatementState(ctx, stmt, deadStoreSkipVars)
     }
     if dispatchAction == 2 {
         state.errdeferTempAlloca = generateReturnStatementState(ctx,
-            output, stmt, varNames, varRegs, stringConstants,
-            deferCount,
+            stmt, deferCount,
             errdeferCount, state.errdeferTempAlloca)
     }
     if dispatchAction == 3 {
-        generateExpressionStatementState(ctx, output, stmt, varNames,
-            varRegs, varTypes, boundsCheckEnabled, warnUnusedResult, state)
+        generateExpressionStatementState(ctx, stmt, boundsCheckEnabled, warnUnusedResult, state)
     }
     if dispatchAction == 4 {
-        let ifResult = generateIfStatementState(ctx, output, stmt,
-            varNames, varRegs, varTypes, state.branchesEliminated)
+        let ifResult = generateIfStatementState(ctx, stmt,
+            state.branchesEliminated)
         state.branchesEliminated = ifResult.branchesEliminated
     }
     if dispatchAction == 5 {
-        generateIfLetStatementState(ctx, output, stmt, varNames, varRegs,
-            varTypes)
+        generateIfLetStatementState(ctx, stmt)
     }
     if dispatchAction == 6 {
-        let loopResult = generateWhileStatementState(ctx, output, stmt,
-            varNames, varRegs, varTypes, stringConstants, state.loopsOptimized,
+        let loopResult = generateWhileStatementState(ctx, stmt,
+            state.loopsOptimized,
             state.reductionChainsDetected, state.inductionVarName,
             mlUnrollThreshold, mlVectorizeThreshold)
         state.loopsOptimized = loopResult.loopsOptimized
@@ -557,15 +522,13 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
         state.inductionVarName = loopResult.inductionVarName
     }
     if dispatchAction == 7 {
-        generateAssignmentStatementState(ctx, output, stmt, varNames,
-            varRegs, varTypes, distinctTypeNames)
+        generateAssignmentStatementState(ctx, stmt, distinctTypeNames)
     }
     if dispatchAction == 8 {
-        generateForInStatementState(ctx, output, stmt, varNames, varRegs,
-            varTypes)
+        generateForInStatementState(ctx, stmt)
     }
     if dispatchAction == 9 {
-        generateRegionStatementState(ctx, output, stmt)
+        generateRegionStatementState(ctx, stmt)
     }
     if dispatchAction == 10 or dispatchAction == 11 {
         // Leaving the loop body runs the defers registered inside it.
@@ -580,19 +543,19 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
         }
     }
     if dispatchAction == 10 {
-        dropLoopEdgeState(output)
-        emitRegionFramesExitLoopImpl(output,
+        dropLoopEdgeState(getSharedCodegenState().output)
+        emitRegionFramesExitLoopImpl(getSharedCodegenState().output,
             getCurrentLoopEndLabelWithGlobalStateImpl())
-        if emitContinueStatementImpl(output,
+        if emitContinueStatementImpl(getSharedCodegenState().output,
             getCurrentLoopCondLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)
         }
     }
     if dispatchAction == 11 {
-        dropLoopEdgeState(output)
-        emitRegionFramesExitLoopImpl(output,
+        dropLoopEdgeState(getSharedCodegenState().output)
+        emitRegionFramesExitLoopImpl(getSharedCodegenState().output,
             getCurrentLoopEndLabelWithGlobalStateImpl())
-        if emitBreakStatementImpl(output,
+        if emitBreakStatementImpl(getSharedCodegenState().output,
             getCurrentLoopEndLabelWithGlobalStateImpl()) == 1 {
             setBlockTerminatedWithGlobalStateImpl(true)
         }
@@ -607,25 +570,23 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
         lowerBlock(ctx, stmt.thenBranch)
     }
     if dispatchAction == 15 {
-        generateUnsafeStatementState(ctx, output, stmt, state)
+        generateUnsafeStatementState(ctx, stmt, state)
     }
     if dispatchAction == 16 {
-        generateTryCatchStatementState(ctx, output, stmt, varNames, varRegs,
-            varTypes, state)
+        generateTryCatchStatementState(ctx, stmt, state)
     }
     if dispatchAction == 17 {
-        generateParallelForStatementState(ctx, output, stmt, varNames,
-            varRegs, varTypes)
+        generateParallelForStatementState(ctx, stmt)
     }
     if dispatchAction == 18 {
-        output.append("  ; comptime block\n")
-        processComptimeStatementsState(ctx, output, stmt.thenBranch)
+        getSharedCodegenState().output.append("  ; comptime block\n")
+        processComptimeStatementsState(ctx, stmt.thenBranch)
     }
-    if dispatchAction == 19 { generateComptimeAssertState(output, stmt) }
-    if dispatchAction == 20 { generateComptimeIfState(ctx, output, stmt) }
+    if dispatchAction == 19 { generateComptimeAssertState(getSharedCodegenState().output, stmt) }
+    if dispatchAction == 20 { generateComptimeIfState(ctx, stmt) }
     if dispatchAction == 21 { generateUiEffectStatementState(ctx, stmt) }
     if dispatchAction == 22 {
-        generateOutsideStatementState(ctx, output, stmt)
+        generateOutsideStatementState(ctx, stmt)
     }
 }
 
@@ -636,14 +597,14 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
 fun emitParallelForBodyFunctionState(ctx: CodegenLoweringContext,
     stmt: StatementNode, bodyFuncName: String, environmentType: String,
     captureNames: Array<String>, captureRegs: Array<String>,
-    captureTypes: Array<String>, entryOutput: StringBuilder) r: String {
+    captureTypes: Array<String>) r: String {
 
-    entryOutput.append("define internal i64 " + bodyFuncName +
+    getSharedCodegenState().output.append("define internal i64 " + bodyFuncName +
         "(i64 %0, ptr %__seen_pfor_env) nounwind {\n")
-    entryOutput.append("entry:\n")
+    getSharedCodegenState().output.append("entry:\n")
     let inductionSlot = "%pfor.index.addr"
-    entryOutput.append("  " + inductionSlot + " = alloca i64\n")
-    entryOutput.append("  store i64 %0, ptr " + inductionSlot + "\n")
+    getSharedCodegenState().output.append("  " + inductionSlot + " = alloca i64\n")
+    getSharedCodegenState().output.append("  store i64 %0, ptr " + inductionSlot + "\n")
     dropBeginFunctionBodyState(ctx)
     bindNestedFunctionVariableFromState(stmt.variableName, inductionSlot,
         "Int", getSharedCodegenState())
@@ -671,7 +632,7 @@ fun emitParallelForBodyFunctionState(ctx: CodegenLoweringContext,
     }
     getSharedCodegenState().output.append("}\n\n")
     dropFinishFunctionBodyState(ctx)
-    return entryOutput.toString()
+    return getSharedCodegenState().output.toString()
 }
 
 // Bind a local of the nested function in the shared state's binding tables

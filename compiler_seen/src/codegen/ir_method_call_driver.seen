@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -9,7 +10,6 @@ import codegen.ir_drop_glue.{dropGlueActive, dropRegisterOwnedHandleTemp, dropCl
 // ir_method_call_driver.seen - recursive method-call lowering driver.
 
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_fixups.{isStandaloneParserWorkaroundImpl, emitStandaloneParserWorkaroundCallImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCClassNamesImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
@@ -48,10 +48,9 @@ import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
 import codegen.ir_call_args_driver.{emitMethodDisjointnessChecksState, prepareCallArgumentsState}
 
 fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
-    output: StringBuilder, args: Array<ParserExpressionNode>,
+    args: Array<ParserExpressionNode>,
     argRegs: Array<String>, argTypes: Array<String>, receiverType: String,
-    methodName: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Void {
+    methodName: String) r: Void {
 
     if receiverType.startsWith("dyn ") {
         var traitName = receiverType.substring(4, receiverType.length())
@@ -59,9 +58,8 @@ fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
         if traitIndex >= 0 { traitName = getGlobalStructNamesImpl()[traitIndex] }
         // These are the same trait declaration and physical argument
         // positions the vtable uses, including an explicit this offset.
-        prepareCallArgumentsState(ctx, output, traitName + "_" + methodName,
-            args, argRegs, argTypes, true, false, false, "dyn-call",
-            varNames, varRegs, varTypes)
+        prepareCallArgumentsState(ctx, traitName + "_" + methodName,
+            args, argRegs, argTypes, true, false, false, "dyn-call")
         return
     }
     var argIdx = 0
@@ -97,8 +95,7 @@ fun resolveLiteralMethodReceiverTypeWithState(literalValue: String,
 }
 
 fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, source: ParserExpressionNode,
-    varNames: Array<String>, varTypes: Array<String>) r: String {
+    source: ParserExpressionNode) r: String {
     let sourceType = inferLoweredExpressionType(ctx, source)
     var payloadType = dropSourceOptionPayload(sourceType)
     // A raw nullable Link is its direct handle word; its payload is the Link.
@@ -113,12 +110,12 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
         let directLink = sourceType.endsWith("?") and isLinkTypeName(payloadType)
         // A raw nullable Link word has no header: extracting the Copy handle
         // from a borrowed one copies the word and consumes nothing.
-        if not directLink and dropOwnsNullableViewHeaderState(ctx, source, varNames, varTypes) {
+        if not directLink and dropOwnsNullableViewHeaderState(ctx, source) {
             abort("error[E_BORROW_ESCAPES]: intoSome requires ownership of the nullable payload")
         }
         if dropGlueActive() and not directLink and
-            dropInitializerShapeState(ctx, source, varNames, varTypes) == 0 and
-            not dropExprIsOwnerFieldPathState(source, varNames) {
+            dropInitializerShapeState(ctx, source) == 0 and
+            not dropExprIsOwnerFieldPathState(source, getSharedCodegenState().varNames) {
             abort("error[E_OWNERSHIP_MOVE_FROM_PLACE]: intoSome requires an owned nullable value")
         }
         if payloadType == "Unknown" or payloadType.startsWith("generic:") {
@@ -132,18 +129,18 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
             // Capture the handle before detaching its old owner. The header is
             // released below, so neither a place nor a parked temporary may
             // retain responsibility for it.
-            dropMoveOutOfExprCtxState(ctx, output, source, varNames)
-            dropClaimOwnedHandleTemp(output, sourceWord, sourceType)
+            dropMoveOutOfExprCtxState(ctx, source)
+            dropClaimOwnedHandleTemp(getSharedCodegenState().output, sourceWord, sourceType)
         }
         if dropSourceOptionIdentity(sourceType) != "" {
-            return emitSourceOptionIntoSomeImpl(output,
+            return emitSourceOptionIntoSomeImpl(getSharedCodegenState().output,
                 sourceWord, mapTypeState(payloadType), payloadBytes,
                 // A function value, like a Link, is stored as its direct
                 // word in the Source Option's `T?` field, with no header.
                 boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType),
                 isTopLevelNullableTypeImpl(payloadType))
         }
-        return emitOptionIntoSomeImpl(output,
+        return emitOptionIntoSomeImpl(getSharedCodegenState().output,
             sourceWord, mapTypeState(payloadType), payloadBytes,
             boxedPayload, directLink)
     }
@@ -151,9 +148,7 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
 }
 
 fun generateMethodCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let methodName = expr.callee
     // intoSome with one argument is a consuming `expect(message)`
@@ -169,13 +164,12 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         setOptionIntoSomeFailMessageImpl(messageReg)
         var extraction: String = ""
         if expr.operands.length() > 0 {
-            extraction = tryGenerateOwnedOptionExtractionState(ctx, output,
-                expr.operands[0], varNames, varTypes)
+            extraction = tryGenerateOwnedOptionExtractionState(ctx, expr.operands[0])
         } else if expr.literalValue != "" {
             let source = buildChainedPathExprImpl(expr.literalValue)
             if source.kind != "None" {
                 extraction = tryGenerateOwnedOptionExtractionState(ctx,
-                    output, source, varNames, varTypes)
+                    source)
             }
         }
         setOptionIntoSomeFailMessageImpl(enclosingMessage)
@@ -184,20 +178,20 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             abort("error[E_OPTION_LAYOUT]: a consuming expect requires an owned Option with a concrete payload")
         }
     }
-    emitMethodDisjointnessChecksState(ctx, output, expr)
+    emitMethodDisjointnessChecksState(ctx, expr)
     // Owner of a native getOrDefault's fresh default, decided before the
     // receiver or arguments lower another getOrDefault.
     var defaultOwnerPolicy = 0
     if methodName == "getOrDefault" and expr.arguments.length() == 2 {
         defaultOwnerPolicy = dropTakeDefaultOwnerPolicyState()
         if defaultOwnerPolicy != 0 and dropInitializerShapeState(ctx,
-            expr.arguments[1], varNames, varTypes) != 1 {
+            expr.arguments[1]) != 1 {
             defaultOwnerPolicy = 0
         }
     }
-    if dropTryExplicitArrayFieldFreeState(ctx, output, expr, varNames) { return "0" }
+    if dropTryExplicitArrayFieldFreeState(ctx, expr) { return "0" }
     if expr.literalValue == "" and expr.operands.length() == 0 and
-        findActiveVariableIndexWithGlobalStateImpl(varNames, methodName) >= 0 {
+        findActiveVariableIndexWithGlobalStateImpl(getSharedCodegenState().varNames, methodName) >= 0 {
         let delegatedCallResult = lowerCallExpression(ctx, expr)
         dropMarkCallArgumentsPreparedState()
         return delegatedCallResult
@@ -212,7 +206,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         let receiverSegments = splitChainedPathImpl(expr.literalValue)
         if receiverSegments.length() > 0 {
             let baseReceiverName = receiverSegments[0]
-            let baseReceiverType = findVarTypeState(varNames, varTypes,
+            let baseReceiverType = findVarTypeState(getSharedCodegenState().varNames, getSharedCodegenState().varTypes,
                 baseReceiverName)
             let dottedBuildPlan = planDottedReceiverStageImpl(
                 expr.operands.length(), expr.literalValue,
@@ -245,20 +239,20 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         if dropGlueActive() and
             (methodName == "isErr" or methodName == "isOk" or methodName == "isOkay") and
             genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) and
-            dropInitializerShapeState(ctx, expr.operands[0], varNames, varTypes) == 1 {
+            dropInitializerShapeState(ctx, expr.operands[0]) == 1 {
             dropEnsureGlueState(receiverType)
-            dropRegisterOwnedHandleTemp(output, receiverReg, receiverType)
+            dropRegisterOwnedHandleTemp(getSharedCodegenState().output, receiverReg, receiverType)
         } else if dropGlueActive() and expr.operands[0].kind == "Call" and
             // A link dereference (`__seen_link_deref`) and other internal
             // calls yield a borrowed view of an existing owner.
             not expr.operands[0].callee.startsWith("__") and
-            dropInitializerShapeState(ctx, expr.operands[0], varNames, varTypes) == 1 and
+            dropInitializerShapeState(ctx, expr.operands[0]) == 1 and
             dropTemporaryReceiverDropsState(receiverType, methodName,
                 inferLoweredExpressionType(ctx, expr)) {
             dropEnsureGlueState(receiverType)
-            dropRegisterOwnedHandleTemp(output, receiverReg, receiverType)
+            dropRegisterOwnedHandleTemp(getSharedCodegenState().output, receiverReg, receiverType)
         }
-        let simdRedResult = emitSimdReductionImpl(output, getFeatureRegBoxImpl(),
+        let simdRedResult = emitSimdReductionImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             methodName, receiverReg, receiverType)
         if simdRedResult != "" {
             return simdRedResult
@@ -271,14 +265,13 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             var dynArgRegs = Array<String>()
             var dynArgTypes = Array<String>()
             if shouldPrepareEarlyMethodFastPathArgsImpl(receiverType) {
-                prepareMethodCallArgRegsAndTypesState(ctx, output, expr.arguments,
-                    dynArgRegs, dynArgTypes, receiverType, methodName,
-                    varNames, varRegs, varTypes)
+                prepareMethodCallArgRegsAndTypesState(ctx, expr.arguments,
+                    dynArgRegs, dynArgTypes, receiverType, methodName)
             }
             let explicitReceiverTypeBox = Array<String>()
             explicitReceiverTypeBox.push(receiverType)
             let explicitFastPath =
-                tryGeneratePreparedExplicitReceiverFastPathImpl(output,
+                tryGeneratePreparedExplicitReceiverFastPathImpl(getSharedCodegenState().output,
                     methodName, receiverReg, explicitReceiverTypeBox,
                     dynArgRegs,
                     dynArgTypes, getFeatureReprCClassNamesImpl())
@@ -306,7 +299,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         } else {
             let implicitDottedReceiver =
                 tryResolveImplicitThisDottedMethodReceiverWithOwnerState(
-                output, expr.literalValue, varNames, varRegs, varTypes)
+                getSharedCodegenState().output, expr.literalValue, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
             if implicitDottedReceiver.receiverReg != "" {
                 receiverReg = implicitDottedReceiver.receiverReg
                 receiverType = implicitDottedReceiver.receiverType
@@ -316,22 +309,22 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         if postLookupPhase.shouldTrySimpleLiteral {
             let varName = expr.literalValue
             let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
-                varNames)
-            let idx = findActiveVariableIndexImpl(varNames, activeCount,
+                getSharedCodegenState().varNames)
+            let idx = findActiveVariableIndexImpl(getSharedCodegenState().varNames, activeCount,
                 varName)
             var gvMcIdx = -1
             if idx < 0 {
                 gvMcIdx = findModuleConstantWithModuleStateImpl(varName)
             }
-            let thisIdx = findActiveVariableIndexImpl(varNames, activeCount,
+            let thisIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames, activeCount,
                 "this")
             let simpleLiteralPlan = planSimpleLiteralReceiverStageImpl(
                 hasDottedReceiver, expr.literalValue, idx, gvMcIdx,
                 receiverReg, thisIdx)
             if simpleLiteralPlan.shouldUseLocalLiteral {
-                let varReg = varRegs[idx]
-                let varType = varTypes[idx]
-                let localReceiver = emitLocalMethodReceiverLoadImpl(output,
+                let varReg = getSharedCodegenState().varRegs[idx]
+                let varType = getSharedCodegenState().varTypes[idx]
+                let localReceiver = emitLocalMethodReceiverLoadImpl(getSharedCodegenState().output,
                     mapTypeState(varType), varReg,
                     varType)
                 receiverReg = localReceiver.receiverReg
@@ -341,13 +334,12 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 var svDynArgTypes = Array<String>()
                 if shouldPrepareEarlyMethodFastPathArgsImpl(receiverType) and
                     not isCollectionReceiverTypeImpl(receiverType) {
-                    prepareMethodCallArgRegsAndTypesState(ctx, output,
-                        expr.arguments, svDynArgRegs, svDynArgTypes, receiverType,
-                        methodName, varNames, varRegs, varTypes)
+                    prepareMethodCallArgRegsAndTypesState(ctx, expr.arguments, svDynArgRegs, svDynArgTypes, receiverType,
+                        methodName)
                 }
                 let localVarFastPath =
                     tryGeneratePreparedLocalVariableReceiverFastPathImpl(
-                    output, methodName, receiverReg,
+                    getSharedCodegenState().output, methodName, receiverReg,
                     receiverType, getGlobalStructNamesImpl(),
                     getGlobalStructMethodNamesImpl(),
                     getGlobalStructMethodRetTypesImpl(), svDynArgRegs,
@@ -363,11 +355,11 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                         moduleConstantInvariantLoadSuffixWithModuleStateImpl(
                         gvMcIdx)
                     let moduleConstReceiver =
-                        emitModuleConstantMethodReceiverLoadImpl(output,
+                        emitModuleConstantMethodReceiverLoadImpl(getSharedCodegenState().output,
                         getFeatureRegBoxImpl(), "@" + varName, gvMcType,
                         gvMcInvSuffix,
                         resolveLiteralMethodReceiverTypeWithState(varName,
-                        varNames, varTypes, stringConstants), receiverReg,
+                        getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants), receiverReg,
                         receiverType)
                     receiverReg = moduleConstReceiver.receiverReg
                     receiverType = moduleConstReceiver.receiverType
@@ -376,11 +368,11 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                     if simpleLiteralPlan.shouldTryImplicitThisLiteral {
                         let implicitThisReceiverType =
                             resolveLiteralMethodReceiverTypeWithState(varName,
-                            varNames, varTypes, stringConstants)
+                            getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants)
                         let implicitThisReceiver =
                             tryResolveImplicitThisLiteralMethodReceiverWithOwnerState(
-                            output, varName, implicitThisReceiverType,
-                            varNames, varRegs, varTypes)
+                            getSharedCodegenState().output, varName, implicitThisReceiverType,
+                            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
                         if implicitThisReceiver.receiverReg != "" {
                             receiverReg = implicitThisReceiver.receiverReg
                             receiverType = implicitThisReceiver.receiverType
@@ -388,7 +380,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                         if receiverReg == "" {
                             let implicitThisFieldReceiver =
                                 tryGenerateImplicitThisFieldVariableState(
-                                output, varNames, varRegs, varTypes, varName)
+                                getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, varName)
                             if implicitThisFieldReceiver != "" {
                                 receiverReg = implicitThisFieldReceiver
                                 receiverType = implicitThisReceiverType
@@ -416,11 +408,11 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         let literalAddress = expr.literalValue == "" and
             expr.operands.length() > 0 and expr.operands[0].kind == "StructLiteral"
         if receiverOwns or (literalAddress and isInlineDataStructState(receiverType)) {
-            receiverReg = prepareValueReferenceCoreImpl(output, receiverType,
+            receiverReg = prepareValueReferenceCoreImpl(getSharedCodegenState().output, receiverType,
                 receiverReg, literalAddress, receiverOwns)
         }
         if receiverOwns {
-            receiverReg = parkOwnedValueArgumentCoreImpl(output, receiverType, receiverReg)
+            receiverReg = parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, receiverType, receiverReg)
             pendingValueReceiver = receiverReg
             pendingValueReceiverType = receiverType
         }
@@ -429,7 +421,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         // Every successful dispatch below transfers this same parked count.
         // A terminated caller path already emitted its ordinary temp cleanup.
         if pendingValueReceiver != "" and not isLoweringBlockTerminated(ctx) {
-            commitOwnedValueArgumentCoreImpl(output, pendingValueReceiverType,
+            commitOwnedValueArgumentCoreImpl(getSharedCodegenState().output, pendingValueReceiverType,
                 pendingValueReceiver)
         }
     }
@@ -440,9 +432,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if postResolutionPhase.shouldTryArrayMutator {
         let earlyArrayMutatorResult =
-            tryGenerateArrayMutatorMethodCallWithContextState(ctx, output,
-            expr, methodName, receiverReg, receiverType, varNames, varRegs,
-            varTypes)
+            tryGenerateArrayMutatorMethodCallWithContextState(ctx, expr, methodName, receiverReg, receiverType)
         if earlyArrayMutatorResult != "" {
             return earlyArrayMutatorResult
         }
@@ -450,17 +440,14 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if postResolutionPhase.shouldTryResolvedFastPath {
         let resolvedReceiverFastPath =
-            tryGenerateResolvedReceiverFastPathMethodCallState(ctx, output,
-            expr, methodName, receiverReg, receiverType, defaultOwnerPolicy)
+            tryGenerateResolvedReceiverFastPathMethodCallState(ctx, expr, methodName, receiverReg, receiverType, defaultOwnerPolicy)
         if resolvedReceiverFastPath != "" {
             return resolvedReceiverFastPath
         }
     }
 
     if postResolutionPhase.shouldTryStaticCall {
-        let staticCallResult = tryGenerateStaticMethodCallState(ctx, output,
-            expr, methodName, receiverReg, varNames, varRegs, varTypes,
-            stringConstants)
+        let staticCallResult = tryGenerateStaticMethodCallState(ctx, expr, methodName, receiverReg)
         if staticCallResult != "" {
             return staticCallResult
         }
@@ -490,17 +477,16 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         }
 
         if unresolvedFinalPlan.shouldUseStandaloneParserWorkaround {
-            prepareCallArgumentsWithDefaultsState(ctx, output, methodName,
-                expr.arguments, false, false, false, "", varNames, varRegs,
-                varTypes, stringConstants)
-            return emitStandaloneParserWorkaroundCallImpl(output,
+            prepareCallArgumentsWithDefaultsState(ctx, methodName,
+                expr.arguments, false, false, false, "")
+            return emitStandaloneParserWorkaroundCallImpl(getSharedCodegenState().output,
                 methodName,
                 getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl())
         }
 
         if unresolvedFinalPlan.shouldWarnAndApplyDefault {
             let unresolvedDefault =
-                emitPreparedUnresolvedReceiverDefaultImpl(output,
+                emitPreparedUnresolvedReceiverDefaultImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), methodName, receiverReg, receiverType,
                 activeClassName, expr.literalValue, expr.operands.length())
             if unresolvedDefault.resultReg != "" {
@@ -516,7 +502,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         isNumericReceiverMethodImpl(methodName))
 
     if postResolutionPhase.shouldTryLowering {
-        let noArgLower = tryEmitMethodLowerNoArgDriver(output, methodName,
+        let noArgLower = tryEmitMethodLowerNoArgDriver(getSharedCodegenState().output, methodName,
             receiverReg, receiverType, lowerPlan)
         if noArgLower != "" {
             return noArgLower
@@ -539,7 +525,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             sbArg0 = lowerExpression(ctx, expr.arguments[0])
         }
         let stringBuilderResult =
-            emitPreparedStringBuilderMethodLowerImpl(output,
+            emitPreparedStringBuilderMethodLowerImpl(getSharedCodegenState().output,
             methodName, receiverReg, receiverType,
             sbArg0, isFloatFused)
         if stringBuilderResult != "" {
@@ -549,7 +535,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if postResolutionPhase.shouldTryLowering and
         lowerPlan.shouldTryPrimitiveConversion {
-        let conversionResult = tryEmitMethodPrimitiveConversionDriver(output,
+        let conversionResult = tryEmitMethodPrimitiveConversionDriver(getSharedCodegenState().output,
             methodName, receiverReg, receiverType, lowerPlan)
         if conversionResult != "" {
             return conversionResult
@@ -565,7 +551,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         if lowerPlan.hasArg1 {
             numArg1 = lowerExpression(ctx, expr.arguments[1])
         }
-        let numericResult = emitPreparedNumericMethodLowerImpl(output,
+        let numericResult = emitPreparedNumericMethodLowerImpl(getSharedCodegenState().output,
             methodName, receiverReg, receiverType,
             numArg0, numArg1)
         if numericResult != "" {
@@ -583,7 +569,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         if lowerPlan.hasArg1 {
             strArg1 = lowerExpression(ctx, expr.arguments[1])
         }
-        let stringLikeResult = emitPreparedStringLikeMethodLowerImpl(output,
+        let stringLikeResult = emitPreparedStringLikeMethodLowerImpl(getSharedCodegenState().output,
             methodName, receiverReg, receiverType,
             strArg0, strArg1, strArgCount, getFeatureReprCClassNamesImpl(),
             getGlobalStructNamesImpl())
@@ -603,7 +589,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 receiverExpr.operands[0])
         }
     }
-    let finalTarget = resolveMethodDispatchTargetState(output, expr,
+    let finalTarget = resolveMethodDispatchTargetState(getSharedCodegenState().output, expr,
         methodName, receiverType, tracedUnwrapSourceType)
     if finalTarget.immediateResult != "" {
         return finalTarget.immediateResult
@@ -615,7 +601,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     if postResolutionPhase.shouldTryLowering and lowerPlan.shouldReadHotStateArg {
         hotStateArg = lowerExpression(ctx, expr.arguments[0])
     }
-    let hotReloadResult = tryEmitPreparedMethodHotReloadFinalState(output,
+    let hotReloadResult = tryEmitPreparedMethodHotReloadFinalState(getSharedCodegenState().output,
         methodName, receiverReg, receiverType, funcName,
         postResolutionPhase.shouldTryLowering, lowerPlan, hotStateArg)
     if hotReloadResult != "" {
@@ -630,9 +616,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     }
 
     if not shouldUseScalarFallback {
-        prepareCallArgumentsWithDefaultsState(ctx, output, funcName,
-            expr.arguments, true, true, false, "method-call", varNames, varRegs,
-            varTypes, stringConstants)
+        prepareCallArgumentsWithDefaultsState(ctx, funcName,
+            expr.arguments, true, true, false, "method-call")
     }
     var registeredMethodReturnType: String = ""
     var inferredMethodReturnType: String = ""
@@ -646,7 +631,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
         inferredMethodReturnType = inferLoweredExpressionType(ctx, expr)
     }
-    return emitPreparedFinalMethodCallDriverState(output, methodName,
+    return emitPreparedFinalMethodCallDriverState(getSharedCodegenState().output, methodName,
         receiverReg, receiverType, instanceTypeName, funcName,
         postResolutionPhase.shouldTryFinalDispatch, lowerPlan,
         shouldUseScalarFallback, expr.literalValue, scalarFallbackType,

@@ -1,5 +1,6 @@
 // ir_member_access_driver.seen - acyclic member/field access lowering leaves.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureRegBoxImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl, getFeatureBitfieldCountImpl}
@@ -436,9 +437,8 @@ fun tryGenerateEnumMemberAccessState(output: StringBuilder,
 }
 
 fun generateMemberAccessState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, enumVariantNames: String,
+    expr: ParserExpressionNode,
+    enumVariantNames: String,
     enumVariantParent: String, enumVariantTags: String,
     enumVariantFieldCounts: String, enumVariantCount: Int) r: String {
 
@@ -452,7 +452,7 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
     let operandCount = expr.operands.length()
 
     if operandCount == 0 and receiverName != "" and
-        findVarTypeState(varNames, varTypes, receiverName) == "" {
+        findVarTypeState(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, receiverName) == "" {
         let constantSymbol = genericAggregateStaticConstantSymbolImpl(receiverName,
             fieldName)
         if constantSymbol != "" {
@@ -465,7 +465,7 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
 
     if operandCount == 0 and receiverName == "this" {
         let explicitThisField = tryGenerateImplicitThisFieldVariableState(
-            output, varNames, varRegs, varTypes, fieldName)
+            getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, fieldName)
         if explicitThisField != "" {
             return explicitThisField
         }
@@ -473,7 +473,7 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
 
     if operandCount > 0 and isExplicitThisReceiverExprState(expr.operands[0]) {
         let explicitThisField = tryGenerateImplicitThisFieldVariableState(
-            output, varNames, varRegs, varTypes, fieldName)
+            getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, fieldName)
         if explicitThisField != "" {
             return explicitThisField
         }
@@ -484,7 +484,7 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
         receiverName.contains(".") {
         let receiverSegments = splitChainedPathImpl(receiverName)
         if receiverSegments.length() > 0 and
-            findVarTypeState(varNames, varTypes, receiverSegments[0]) != "" {
+            findVarTypeState(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, receiverSegments[0]) != "" {
             dottedBaseKnown = true
         }
     }
@@ -498,15 +498,15 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
             rebuiltExpr.kind = "MemberAccess"
             rebuiltExpr.variableName = fieldName
             rebuiltExpr.operands.push(rebuiltReceiverExpr)
-            return generateMemberAccessState(ctx, output, rebuiltExpr,
-                varNames, varRegs, varTypes, enumVariantNames,
+            return generateMemberAccessState(ctx, rebuiltExpr,
+                enumVariantNames,
                 enumVariantParent, enumVariantTags, enumVariantFieldCounts,
                 enumVariantCount)
         }
     }
 
     if memberRoute.shouldTryEnum {
-        let enumResult = tryGenerateEnumMemberAccessState(output, receiverName,
+        let enumResult = tryGenerateEnumMemberAccessState(getSharedCodegenState().output, receiverName,
             fieldName, enumVariantNames, enumVariantParent, enumVariantTags,
             enumVariantFieldCounts, enumVariantCount)
         if enumResult != "" {
@@ -525,18 +525,18 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
             let payloadType = receiverType.substring(0, receiverType.length() - 1)
             if getFieldInfoState(payloadType, fieldName) >= 0 {
                 let payload = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
+                getSharedCodegenState().output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
                     receiverReg + ")\n")
                 receiverReg = payload
                 receiverType = payloadType
             }
         }
-        return generateExpressionReceiverMemberAccessState(output,
+        return generateExpressionReceiverMemberAccessState(getSharedCodegenState().output,
             receiverReg, receiverType, fieldName)
     }
 
-    let tailResult = tryGeneratePlannedMemberAccessTailState(output,
-        varNames, varRegs, varTypes, receiverName, fieldName,
+    let tailResult = tryGeneratePlannedMemberAccessTailState(getSharedCodegenState().output,
+        getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, receiverName, fieldName,
         memberRoute.shouldTrySwizzle, memberRoute.shouldTryVariableReceiver,
         memberRoute.shouldTryModuleConstantReceiver,
         memberRoute.shouldTryBracketPath, memberRoute.shouldTryChainedReceiver,

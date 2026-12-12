@@ -1,7 +1,6 @@
 // ir_binary_operand_driver.seen - shared binary operand lowering helpers.
 
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_literal_gen.{generateLiteralFree}
@@ -13,20 +12,18 @@ import codegen.ir_autofree_state.{dropStringNoteFreshPieceState}
 import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl}
 
 fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     if expr.kind == "Variable" or expr.kind == "VarExpr" {
         // A narrowed `String?` local is a String operand: read its typed
         // payload slot, not the Option box word (string_literal_null_text).
-        if narrowedValueTypeWithGlobalStateImpl(varNames, varTypes, expr) == "String" {
-            let narrowedReg = narrowedValueRegWithGlobalStateImpl(output,
-                getFeatureRegBoxImpl(), varNames, varRegs,
-                narrowedValueTypeWithGlobalStateImpl(varNames, varTypes, expr), expr)
+        if narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, expr) == "String" {
+            let narrowedReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
+                getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+                narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, expr), expr)
             if narrowedReg != "" { return narrowedReg }
         }
-        return generateVariableState(output, varNames, varRegs, varTypes,
+        return generateVariableState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
             expr)
     }
     if expr.kind == "Literal" {
@@ -68,37 +65,32 @@ fun collectStringConcatPieceTypesState(ctx: CodegenLoweringContext,
 
 // cursor[0] is the index of the next piece; resultBox[0] the folded value.
 fun emitStringConcatPiecesState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, forceFlatten: Bool,
-    pieceTypes: Array<String>, cursor: Array<Int>, resultBox: Array<String>,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+    expr: ParserExpressionNode, forceFlatten: Bool,
+    pieceTypes: Array<String>, cursor: Array<Int>, resultBox: Array<String>) r: Void {
 
     if stringConcatPieceFlattensState(expr, forceFlatten) {
-        emitStringConcatPiecesState(ctx, output, expr.operands[0], false,
-            pieceTypes, cursor, resultBox, varNames, varRegs, varTypes,
-            stringConstants)
-        emitStringConcatPiecesState(ctx, output, expr.operands[1], false,
-            pieceTypes, cursor, resultBox, varNames, varRegs, varTypes,
-            stringConstants)
+        emitStringConcatPiecesState(ctx, expr.operands[0], false,
+            pieceTypes, cursor, resultBox)
+        emitStringConcatPiecesState(ctx, expr.operands[1], false,
+            pieceTypes, cursor, resultBox)
         return
     }
     let pieceIdx = cursor[0]
-    let pieceReg = lowerBinaryOperandState(ctx, output, expr,
-        varNames, varRegs, varTypes, stringConstants)
-    let pieceStrReg = coerceStringConcatPieceRegImpl(output,
+    let pieceReg = lowerBinaryOperandState(ctx, expr)
+    let pieceStrReg = coerceStringConcatPieceRegImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), pieceReg, pieceTypes[pieceIdx])
     if pieceStrReg != pieceReg {
         // A converted piece is a fresh String (E6).
-        dropStringNoteFreshPieceState(output, pieceStrReg)
+        dropStringNoteFreshPieceState(getSharedCodegenState().output, pieceStrReg)
     }
     if pieceIdx == 0 {
         resultBox[0] = pieceStrReg
     } else {
         if pieceIdx > 1 {
-            dropStringNoteFreshPieceState(output, resultBox[0])
+            dropStringNoteFreshPieceState(getSharedCodegenState().output, resultBox[0])
         }
         let concatReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + concatReg +
+        getSharedCodegenState().output.append("  " + concatReg +
             " = call %SeenString @seen_str_concat_ss(%SeenString " +
             resultBox[0] + ", %SeenString " + pieceStrReg + ")\n")
         resultBox[0] = concatReg
@@ -107,9 +99,7 @@ fun emitStringConcatPiecesState(ctx: CodegenLoweringContext,
 }
 
 fun generateFlattenedStringConcatState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     var pieceTypes = Array<String>()
     collectStringConcatPieceTypesState(ctx, expr, pieceTypes, true)
@@ -120,7 +110,7 @@ fun generateFlattenedStringConcatState(ctx: CodegenLoweringContext,
     cursor.push(0)
     var resultBox = Array<String>()
     resultBox.push("")
-    emitStringConcatPiecesState(ctx, output, expr, true, pieceTypes, cursor,
-        resultBox, varNames, varRegs, varTypes, stringConstants)
+    emitStringConcatPiecesState(ctx, expr, true, pieceTypes, cursor,
+        resultBox)
     return resultBox[0]
 }

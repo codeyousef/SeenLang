@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_autofree_state.{dropParkIndexedSnapshotTempState}
 import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
 import codegen.ir_optimization.{emitNullPointerCheckImpl}
@@ -167,8 +168,7 @@ fun emitPreparedIndexAssignmentState(output: StringBuilder, arrayReg: String,
 }
 
 fun generateIndexAccessState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varRegs: Array<String>, varTypes: Array<String>,
+    expr: ParserExpressionNode,
     boundsCheckEnabled: Int, boundsCheckLabelCount: Int) r: IndexAccessResult {
 
     let idxBaseType = inferLoweredExpressionType(ctx, expr.operands[0])
@@ -176,7 +176,7 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
         let piaBaseReg = lowerExpression(ctx, expr.operands[0])
         let piaIdxReg = lowerExpression(ctx, expr.operands[1])
         return IndexAccessResult.new(
-            emitPreparedPointerIndexAccessImpl(output, getFeatureRegBoxImpl(),
+            emitPreparedPointerIndexAccessImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             piaBaseReg, piaIdxReg, pointerIndexElementLlvmTypeState(idxBaseType)), boundsCheckLabelCount)
     }
 
@@ -187,7 +187,7 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
             let idxBaseReg = lowerExpression(ctx, expr.operands[0])
             let idxIdxReg = lowerExpression(ctx, expr.operands[1])
             return IndexAccessResult.new(
-                emitPreparedOperatorIndexAccessCallImpl(output,
+                emitPreparedOperatorIndexAccessCallImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), idxBaseReg, idxIdxReg,
                 mapTypeState(idxOpRet), quoteIdentIfNeededImpl(idxOpFunc)),
                 boundsCheckLabelCount)
@@ -195,40 +195,40 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
     }
 
     var arrayReg = lowerExpression(ctx, expr.operands[0])
-    dropParkIndexedSnapshotTempState(ctx, output, expr.operands[0], arrayReg)
+    dropParkIndexedSnapshotTempState(ctx, expr.operands[0], arrayReg)
     let indexReg = lowerExpression(ctx, expr.operands[1])
-    arrayReg = applyBlockStatementsIndexAccessFallbackState(output,
-        arrayReg, expr.operands[0].variableName, varRegs, varTypes)
+    arrayReg = applyBlockStatementsIndexAccessFallbackState(getSharedCodegenState().output,
+        arrayReg, expr.operands[0].variableName, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
     // A runtime array held as a word handle (a native map's keys()/values()
     // snapshot is typed Vec<K>) is addressed as the array it points to.
     if arrayReg.startsWith("%") and
         mapTypeState(inferLoweredExpressionType(ctx, expr.operands[0])) == "i64" {
         let arrayPointer = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + arrayPointer + " = inttoptr i64 " + arrayReg + " to ptr\n")
+        getSharedCodegenState().output.append("  " + arrayPointer + " = inttoptr i64 " + arrayReg + " to ptr\n")
         arrayReg = arrayPointer
     }
     var checked = boundsCheckEnabled
     if checked == 1 and consumeBoundsProof(expr.operands[0], expr.operands[1]) {
-        output.append("  ; bounds-proof: canonical zero-to-stable-length read\n")
+        getSharedCodegenState().output.append("  ; bounds-proof: canonical zero-to-stable-length read\n")
         checked = 0
     }
     let snapshot = boundsSnapshotFor(expr.operands[0])
     if checked == 1 and snapshot >= 0 {
         // The loop cannot resize this array: compare against its snapshot length.
-        emitBoundsSiteFailBranchUnless(output, indexReg,
+        emitBoundsSiteFailBranchUnless(getSharedCodegenState().output, indexReg,
             boundsSnapshotLen(snapshot), boundsPredicateFor(expr.operands[0], expr.operands[1]))
         checked = 0
     }
-    let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg,
+    let nextBoundsCount = emitIndexBoundsCheckState(getSharedCodegenState().output, arrayReg,
         indexReg, checked, boundsCheckLabelCount)
     let arrayType = inferLoweredExpressionType(ctx, expr.operands[0])
     if snapshot >= 0 {
-        let snapshotRead = emitArrayElementLoadAtDataImpl(output, getFeatureRegBoxImpl(),
+        let snapshotRead = emitArrayElementLoadAtDataImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             arrayType, boundsSnapshotData(snapshot), indexReg)
         if snapshotRead != "" {
             return IndexAccessResult.new(snapshotRead, nextBoundsCount)
         }
     }
-    return IndexAccessResult.new(emitTypedIndexAccessState(output,
+    return IndexAccessResult.new(emitTypedIndexAccessState(getSharedCodegenState().output,
         arrayType, arrayReg, indexReg), nextBoundsCount)
 }

@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.source_coverage_state.{coverSourceBranch}
 ///
 ir_when_arm_gen.seen -- Shared when-arm emission helpers
@@ -114,25 +115,25 @@ fun normalizeWhenArmStoreValueImpl(output: StringBuilder, regBox: Array<Int>,
 // move-only sinks detach their source before another edge can clean it up.
 // Physical Data literals must become aggregate SSA even before Copy activation.
 fun prepareBranchResultValueState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expression: ParserExpressionNode, valueReg: String,
-    typeName: String, owning: Bool, varNames: Array<String>) r: String {
+    expression: ParserExpressionNode, valueReg: String,
+    typeName: String, owning: Bool) r: String {
     var value = valueReg
     if typeName == "String" and owning {
-        value = dropStringTakeValueState(output, expression, value)
+        value = dropStringTakeValueState(getSharedCodegenState().output, expression, value)
     } else if dropUsesMemberwiseCopyState(typeName) or isInlineDataStructState(typeName) {
-        value = prepareValueReferenceCoreImpl(output, typeName, value,
+        value = prepareValueReferenceCoreImpl(getSharedCodegenState().output, typeName, value,
             expression.kind == "StructLiteral", owning)
         if expression.kind == "StructLiteral" and value == valueReg and
             isInlineDataStructState(typeName) {
             value = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + value + " = load " + mapTypeState(typeName) +
+            getSharedCodegenState().output.append("  " + value + " = load " + mapTypeState(typeName) +
                 ", ptr " + valueReg + "\n")
-            releaseTypedLiteralStorageImpl(output, valueReg,
+            releaseTypedLiteralStorageImpl(getSharedCodegenState().output, valueReg,
                 getDataTypeSizeState(typeName), mapTypeState(typeName))
         }
     }
     if owning and typeName != "String" and not dropUsesMemberwiseCopyState(typeName) {
-        dropMoveOutOfExprCtxState(ctx, output, expression, varNames)
+        dropMoveOutOfExprCtxState(ctx, expression)
     }
     return value
 }

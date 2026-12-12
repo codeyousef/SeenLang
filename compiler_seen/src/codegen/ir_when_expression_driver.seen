@@ -3,7 +3,7 @@
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
-import codegen.ir_codegen_state.{getSharedCodegenState, CodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -18,7 +18,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_when_result_gen.{finalizeWhenResultImpl}
 
 fun emitWhenArmGuardState(ctx: CodegenLoweringContext,
-    output: StringBuilder, arm: ParserExpressionNode, armBodyLabel: String,
+    arm: ParserExpressionNode, armBodyLabel: String,
     nextCheckLabel: String) r: Void {
 
     if not shouldEmitWhenArmGuardImpl(arm.operands.length()) {
@@ -26,7 +26,7 @@ fun emitWhenArmGuardState(ctx: CodegenLoweringContext,
     }
     let guardReg = lowerExpression(ctx, arm.operands[2])
     let guardType = inferLoweredExpressionType(ctx, arm.operands[2])
-    emitWhenArmGuardImpl(output, getFeatureRegBoxImpl(), guardReg,
+    emitWhenArmGuardImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), guardReg,
         guardType, armBodyLabel, nextCheckLabel)
     cseClear()
 }
@@ -43,21 +43,18 @@ fun emitWhenPatternBindingsWithState(output: StringBuilder,
         enumVariantNames, enumVariantFieldTypes, enumVariantCount)
 }
 
-// The shared state's binding and constant tables are disjoint fields of one
-// state object; pass them from one place.
+// The return reads the shared state's output and bindings at each use.
 fun emitWhenArmReturnState(ctx: CodegenLoweringContext,
-    output: StringBuilder, returnValue: ParserExpressionNode,
-    state: CodegenState) r: Void {
+    returnValue: ParserExpressionNode) r: Void {
 
-    generateReturnExpressionState(ctx, output, returnValue,
-        state.varNames, state.varRegs, state.stringConstants,
+    generateReturnExpressionState(ctx, returnValue,
         getFeatureDeferCountImpl(),
         getFeatureErrdeferCountImpl(),
         getFeatureErrdeferTempAllocaImpl())
 }
 
 fun emitWhenArmResultState(ctx: CodegenLoweringContext,
-    output: StringBuilder, arm: ParserExpressionNode,
+    arm: ParserExpressionNode,
     resultLlvm: String, owning: Bool) r: String {
 
     let resultPlanSeed = planWhenArmResultImpl(arm.operands.length(), "", 0)
@@ -70,12 +67,10 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
         armResult.kind, armResult.operands.length())
     if resultPlan.resultAction == 1 {
         if resultPlan.shouldReadReturnValue {
-            emitWhenArmReturnState(ctx, output, armResult.operands[0],
-                getSharedCodegenState())
+            emitWhenArmReturnState(ctx, armResult.operands[0])
         } else {
             let emptyReturn = ParserExpressionNode.new()
-            emitWhenArmReturnState(ctx, output, emptyReturn,
-                getSharedCodegenState())
+            emitWhenArmReturnState(ctx, emptyReturn)
         }
         setBlockTerminatedWithGlobalStateImpl(true)
         return ""
@@ -88,9 +83,9 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     else { armResultReg = lowerExpression(ctx, armResult) }
     if shouldStoreWhenArmResultImpl(getBlockTerminatedWithGlobalStateImpl()) {
         let armResultType = inferLoweredExpressionType(ctx, armResult)
-        let prepared = prepareBranchResultValueState(ctx, output, armResult,
-            armResultReg, armResultType, owning, getSharedCodegenState().varNames)
-        let armStoreReg = coerceValueForLlvmTargetImpl(output,
+        let prepared = prepareBranchResultValueState(ctx, armResult,
+            armResultReg, armResultType, owning)
+        let armStoreReg = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
             resultLlvm, armResultType, mapTypeState(armResultType), prepared)
         return armStoreReg
     }
@@ -98,9 +93,8 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
 }
 
 fun generateWhenExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    stringConstants: Array<String>, enumVariantNames: String,
+    expr: ParserExpressionNode,
+    enumVariantNames: String,
     enumVariantTags: String, enumVariantFieldTypes: String,
     enumVariantCount: Int, owningResult: Bool) r: String {
 
@@ -118,7 +112,7 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     var resultLlvm = mapTypeState(resultType)
     if resultLlvm == "void" { resultLlvm = "i64" }
     let owning = owningResult or resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
-        dropInitializerShapeState(ctx, expr, varNames, getSharedCodegenState().varTypes) > 0
+        dropInitializerShapeState(ctx, expr) > 0
     var incoming: String = ""
 
     var armIdx = 0
@@ -128,26 +122,26 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         let armBodyLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         let nextCheckLabel = getNextBlockFn(getFeatureBlockBoxImpl())
 
-        emitWhenPatternBranchState(output, getFeatureRegBoxImpl(),
-            stringConstants, subjectReg, subjectLlvm, patternExpr,
+        emitWhenPatternBranchState(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+            getSharedCodegenState().stringConstants, subjectReg, subjectLlvm, patternExpr,
             armBodyLabel, nextCheckLabel, enumVariantNames, enumVariantTags,
             enumVariantCount)
 
-        output.append(armBodyLabel + ":\n")
+        getSharedCodegenState().output.append(armBodyLabel + ":\n")
         cseClear()
-        emitWhenArmGuardState(ctx, output, arm, armBodyLabel,
+        emitWhenArmGuardState(ctx, arm, armBodyLabel,
             nextCheckLabel)
-        emitWhenPatternBindingsWithState(output, subjectReg, subjectLlvm,
-            patternExpr, varNames, varRegs, enumVariantNames,
+        emitWhenPatternBindingsWithState(getSharedCodegenState().output, subjectReg, subjectLlvm,
+            patternExpr, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, enumVariantNames,
             enumVariantFieldTypes, enumVariantCount)
-        let armValue = emitWhenArmResultState(ctx, output, arm, resultLlvm, owning)
+        let armValue = emitWhenArmResultState(ctx, arm, resultLlvm, owning)
         if shouldBranchWhenArmToEndImpl(getBlockTerminatedWithGlobalStateImpl()) {
             // Nested expressions may end in a different basic block. Give
             // every live incoming edge one explicit, known predecessor.
             let incomingLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-            output.append("  br label %" + incomingLabel + "\n")
-            output.append(incomingLabel + ":\n")
-            output.append("  br label %" + endLabel + "\n")
+            getSharedCodegenState().output.append("  br label %" + incomingLabel + "\n")
+            getSharedCodegenState().output.append(incomingLabel + ":\n")
+            getSharedCodegenState().output.append("  br label %" + endLabel + "\n")
             var value = armValue
             if value == "" { value = "zeroinitializer" }
             if incoming != "" { incoming = incoming + ", " }
@@ -155,7 +149,7 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         }
         setBlockTerminatedWithGlobalStateImpl(false)
 
-        output.append(nextCheckLabel + ":\n")
+        getSharedCodegenState().output.append(nextCheckLabel + ":\n")
         cseClear()
         armIdx = armIdx + 1
     }
@@ -163,12 +157,12 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     // The final unmatched path carries the language's zero default. Even
     // exhaustive arms leave this unreachable predecessor in the emitted CFG.
     let fallthrough = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append("  br label %" + fallthrough + "\n")
-    output.append(fallthrough + ":\n")
-    output.append("  br label %" + endLabel + "\n")
+    getSharedCodegenState().output.append("  br label %" + fallthrough + "\n")
+    getSharedCodegenState().output.append(fallthrough + ":\n")
+    getSharedCodegenState().output.append("  br label %" + endLabel + "\n")
     if incoming != "" { incoming = incoming + ", " }
     incoming = incoming + "[ zeroinitializer, %" + fallthrough + " ]"
     cseClear()
-    return finalizeWhenResultImpl(output, getFeatureRegBoxImpl(), endLabel,
+    return finalizeWhenResultImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         incoming, resultLlvm)
 }

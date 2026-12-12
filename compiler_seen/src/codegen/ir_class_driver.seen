@@ -8,7 +8,7 @@ import codegen.ir_class_gen_support.{shouldSkipSourceClassMethodImpl, emitInheri
 import codegen.ir_class_generated_features.{emitGeneratedClassDecoratorMethodsImpl}
 import codegen.ir_class_gen_support.{prepareGeneratedClassDecoratorSnapshotImpl}
 import codegen.ir_class_type_alias_state.{emitTraitVtableTypeState, tryHandleTypeAliasClassState}
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_global_state.{registerClassTraitImplsWithGlobalStateImpl}
@@ -105,35 +105,29 @@ fun generateClassState(ctx: CodegenLoweringContext,
     enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
     binaryEndianness: String, binaryClassCount: Int) r: Void {
 
-    generateClassFromCodegenState(ctx, getSharedCodegenState(), classNode,
+    generateClassFromCodegenState(ctx, classNode,
         reprCClassNames, typeAliasNames, typeAliasTargets, typeAliasCount,
         enumTypeNames, binaryClassNames, binaryVersions, binaryEndianness,
         binaryClassCount)
 }
 
 fun generateClassFromCodegenState(ctx: CodegenLoweringContext,
-    codegen: CodegenState, classNode: ClassNode, reprCClassNames: String,
+    classNode: ClassNode, reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
     binaryEndianness: String, binaryClassCount: Int) r: Void {
-
-    let output = codegen.output
-    let varNames = codegen.varNames
-    let varRegs = codegen.varRegs
-    let varTypes = codegen.varTypes
-    let stringConstants = codegen.stringConstants
 
     let className = classNode.name
     if className == "" or genericBoundTemplateImpl(className, g_moduleFunctionOwner) {
         return
     }
 
-    if tryGenerateTraitClassState(ctx, output, classNode, varNames,
-        varRegs, varTypes, stringConstants) {
+    if tryGenerateTraitClassState(ctx, getSharedCodegenState().output, classNode, getSharedCodegenState().varNames,
+        getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants) {
         return
     }
 
-    if tryHandleTypeAliasClassState(output, classNode) {
+    if tryHandleTypeAliasClassState(getSharedCodegenState().output, classNode) {
         return
     }
 
@@ -145,17 +139,17 @@ fun generateClassFromCodegenState(ctx: CodegenLoweringContext,
     registerClassTraitImplsWithGlobalStateImpl(className)
 
     if decoratorSnapshot.isHotReload == 1 {
-        generateHotReloadMethodsImpl(output, classNode)
+        generateHotReloadMethodsImpl(getSharedCodegenState().output, classNode)
     }
 
-    emitGeneratedClassDecoratorMethodsImpl(output, classNode,
+    emitGeneratedClassDecoratorMethodsImpl(getSharedCodegenState().output, classNode,
         decoratorSnapshot.decoratorFlags, decoratorSnapshot.packetId,
         getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
         getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl(),
-        stringConstants, getStringConstantPrefixWithGlobalStateImpl(),
+        getSharedCodegenState().stringConstants, getStringConstantPrefixWithGlobalStateImpl(),
         binaryClassNames, binaryVersions, binaryEndianness, binaryClassCount)
-    emitInheritedClassMethodThunksImpl(output, getFeatureRegBoxImpl(),
+    emitInheritedClassMethodThunksImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         classNode, getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
         getGlobalStructMethodRetTypesImpl(), reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames)

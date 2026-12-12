@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_stmt_decl.{resolveForInPrivateSlotNameImpl}
 import codegen.ir_codegen_global_state.{getPreAllocatedRegsWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropInlineUserCleanupType, dropSetPlaceLive}
@@ -47,8 +48,7 @@ fun restoreForInLoopContextState(output: StringBuilder,
 }
 
 fun generateForInStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    stmt: StatementNode) r: Void {
 
     let loopContext = beginFunctionBodyLoopContextImpl(getFeatureBlockBoxImpl(),
         getCurrentLoopCondLabelWithGlobalStateImpl(),
@@ -57,7 +57,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     setCurrentLoopEndLabelWithGlobalStateImpl(loopContext.currentEndLabel)
     noteLoopDeferBaseImpl(loopContext.currentEndLabel)
     let savedForInVarCount =
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
 
     let forInLinkPinDepth = linkPinDepth()
     let loopVarName = stmt.variableName
@@ -70,7 +70,7 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
     }
     let loopVarStorage =
         resolveFunctionBodyForInLoopVariableStorageWithGlobalStateImpl(
-        output, getFeatureRegBoxImpl(), loopVarName, resolvedLoopVarType,
+        getSharedCodegenState().output, getFeatureRegBoxImpl(), loopVarName, resolvedLoopVarType,
         mapTypeState(resolvedLoopVarType))
     let loopVarType = loopVarStorage.seenType
     let loopVarReg = loopVarStorage.storageReg
@@ -90,13 +90,13 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         let startReg = lowerExpression(ctx, forInIterable.operands[0])
         let endReg = lowerExpression(ctx, forInIterable.operands[1])
         let idxReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-            output, getFeatureRegBoxImpl(), privateIndexName)
-        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+            getSharedCodegenState().output, getFeatureRegBoxImpl(), privateIndexName)
+        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes, boundedCount,
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, boundedCount,
             loopVarName, loopVarReg, loopVarType))
         cseClear()
-        emitIndexedForLoopHeaderImpl(output, getFeatureRegBoxImpl(),
+        emitIndexedForLoopHeaderImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             startReg, endReg, loopVarReg, idxReg, loopContext.condLabel,
             loopContext.bodyLabel, loopContext.endLabel)
         cseClear()
@@ -105,34 +105,34 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         var proof = BoundsProofPlan.create(loopVarName)
         if boundsEnabled == 1 {
             proof.free()
-            proof = proveRangeArrayBounds(stmt, varNames, varTypes,
-                getBoundedActiveVarCountWithGlobalStateImpl(varNames))
+            proof = proveRangeArrayBounds(stmt, getSharedCodegenState().varNames, getSharedCodegenState().varTypes,
+                getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames))
         }
         let proofScope = enterBoundsProof(proof)
         let incrementLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         setCurrentLoopCondLabelWithGlobalStateImpl(incrementLabel)
-        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(varNames))
+        dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames))
         lowerBlock(ctx, stmt.loopBody)
         dropLoopExit()
-        appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
+        appendBoundsLoopRecord(getSharedCodegenState().output, loopContext.loopMetaId, stmt.line, stmt.column,
             proofScope.plan.reason, boundsProofAccessCount(), boundsEnabled)
         leaveBoundsProof(proofScope)
         if not getBlockTerminatedWithGlobalStateImpl() {
-            output.append("  br label %" + incrementLabel + "\n")
+            getSharedCodegenState().output.append("  br label %" + incrementLabel + "\n")
         }
-        output.append(incrementLabel + ":\n")
-        emitForInIncrementImpl(output, getFeatureRegBoxImpl(), idxReg,
+        getSharedCodegenState().output.append(incrementLabel + ":\n")
+        emitForInIncrementImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), idxReg,
             loopContext.condLabel, loopContext.loopMetaIdStr)
     } else {
         let iterableType = inferLoweredExpressionType(ctx, forInIterable)
-        if tryEmitIteratorProtocolForInLoopState(ctx, output, stmt.loopBody,
+        if tryEmitIteratorProtocolForInLoopState(ctx, stmt.loopBody,
             loopVarName, loopVarType, loopVarReg, forInIterable,
             iterableType, loopContext.condLabel, loopContext.bodyLabel,
-            loopContext.endLabel, varNames, varRegs, varTypes) {
+            loopContext.endLabel) {
 
-            restoreForInLoopContextState(output, savedForInVarCount,
+            restoreForInLoopContextState(getSharedCodegenState().output, savedForInVarCount,
                 loopContext.savedCondLabel, loopContext.savedEndLabel,
-                loopContext.endLabel, varNames)
+                loopContext.endLabel, getSharedCodegenState().varNames)
             return
         }
         if linkLoweringActive() {
@@ -156,14 +156,14 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
 
             let drainName = privateDrainName
             drainSlotReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-                output, getFeatureRegBoxImpl(), drainName)
+                getSharedCodegenState().output, getFeatureRegBoxImpl(), drainName)
             drainIterType = iterType
-            output.append("  store ptr " + arrReg + ", ptr " + drainSlotReg +
+            getSharedCodegenState().output.append("  store ptr " + arrReg + ", ptr " + drainSlotReg +
                 "\n")
             let drainIndex =
-                getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+                getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
             setActiveVarCountWithGlobalStateImpl(
-                storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+                storeActiveVariableBindingImpl(getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
                 drainIndex, drainName, drainSlotReg, iterType))
             dropEnsureGlueState(iterType)
             dropRegisterOwner(drainName, drainSlotReg, iterType, drainIndex)
@@ -171,8 +171,8 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             if drainOwnsElements and dropOwnsInlineDataState(elementType) and
                 dropInlineUserCleanupType(elementType) {
                 drainConsumedSlot = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-                    output, getFeatureRegBoxImpl(), privateConsumedName)
-                output.append("  store i64 0, ptr " + drainConsumedSlot + "\n")
+                    getSharedCodegenState().output, getFeatureRegBoxImpl(), privateConsumedName)
+                getSharedCodegenState().output.append("  store i64 0, ptr " + drainConsumedSlot + "\n")
                 dropRegisterDrainPrefix(drainSlotReg, drainConsumedSlot)
             }
         }
@@ -183,62 +183,62 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             if arrReg == "0" {
                 arrStrReg = "zeroinitializer"
             }
-            output.append("  " + lenReg +
+            getSharedCodegenState().output.append("  " + lenReg +
                 " = extractvalue %SeenString " + arrStrReg + ", 0\n")
         } else {
-            lenReg = emitSeenArrayLengthLoadImpl(output,
+            lenReg = emitSeenArrayLengthLoadImpl(getSharedCodegenState().output,
                 arrReg, ", !tbaa !108")
         }
         let idxReg = resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl(
-            output, getFeatureRegBoxImpl(), privateIndexName)
-        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+            getSharedCodegenState().output, getFeatureRegBoxImpl(), privateIndexName)
+        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes, boundedCount,
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, boundedCount,
             loopVarName, loopVarReg, loopVarType))
         // A drain loop variable owns its element for one iteration: it
         // belongs to the loop body's owners (break and continue drop it).
-        var arrayLoopBase = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        var arrayLoopBase = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
         if drainOwnsElements {
             arrayLoopBase = arrayLoopBase - 1
-            emitDropZeroSlot(output, dropTypeKind(elementType), loopVarReg, elementType)
+            emitDropZeroSlot(getSharedCodegenState().output, dropTypeKind(elementType), loopVarReg, elementType)
             dropRegisterOwner(loopVarName, loopVarReg, elementType,
                 arrayLoopBase)
-            dropRegisterInlineOwnerPlacesState(output, loopVarReg, elementType,
+            dropRegisterInlineOwnerPlacesState(getSharedCodegenState().output, loopVarReg, elementType,
                 arrayLoopBase, false, false)
         }
         cseClear()
-        let loadIdx = emitIndexedForLoopHeaderImpl(output,
+        let loadIdx = emitIndexedForLoopHeaderImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), "0", lenReg, "", idxReg,
             loopContext.condLabel, loopContext.bodyLabel,
             loopContext.endLabel)
         cseClear()
         setBlockTerminatedWithGlobalStateImpl(false)
         if iterType == "String" {
-            emitStringForInElementImpl(output, getFeatureRegBoxImpl(),
+            emitStringForInElementImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                 arrReg, loadIdx, loopVarReg)
         } else {
             var isString = 0
             var isFloat = 0
             if elementType == "String" { isString = 1 }
             if elementType == "Float" { isFloat = 1 }
-            let refreshedBoundsCount = emitIndexBoundsCheckState(output, arrReg, loadIdx,
+            let refreshedBoundsCount = emitIndexBoundsCheckState(getSharedCodegenState().output, arrReg, loadIdx,
                 getFeatureBoundsCheckEnabledImpl(), getFeatureBoundsCheckLabelCountImpl())
             setFeatureBoundsCheckLabelCountImpl(refreshedBoundsCount)
-            emitForInElementFetchImpl(output, getFeatureRegBoxImpl(), arrReg,
+            emitForInElementFetchImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), arrReg,
                 loadIdx, loopVarReg, elementType, isString, isFloat)
             if drainOwnsElements {
                 // The element moved into the loop variable.
-                output.append("  call void @seen_arr_forget_at(ptr " +
+                getSharedCodegenState().output.append("  call void @seen_arr_forget_at(ptr " +
                     arrReg + ", i64 " + loadIdx + ")\n")
                 if drainConsumedSlot != "" {
                     let consumed = getNextRegFn(getFeatureRegBoxImpl())
-                    output.append("  " + consumed + " = add i64 " + loadIdx + ", 1\n")
-                    output.append("  store i64 " + consumed + ", ptr " + drainConsumedSlot + "\n")
-                    dropSetPlaceLive(output, loopVarReg, "", true)
+                    getSharedCodegenState().output.append("  " + consumed + " = add i64 " + loadIdx + ", 1\n")
+                    getSharedCodegenState().output.append("  store i64 " + consumed + ", ptr " + drainConsumedSlot + "\n")
+                    dropSetPlaceLive(getSharedCodegenState().output, loopVarReg, "", true)
                 }
             }
             if getFeatureBoundsCheckEnabledImpl() == 0 {
-                emitForInPrefetchImpl(output, getFeatureRegBoxImpl(),
+                emitForInPrefetchImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                     getFeatureBlockBoxImpl(), arrReg, loadIdx, lenReg, elementType)
             }
         }
@@ -247,32 +247,32 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         dropLoopEnter(arrayLoopBase)
         lowerBlock(ctx, stmt.loopBody)
         dropLoopExit()
-        appendBoundsLoopRecord(output, loopContext.loopMetaId, stmt.line, stmt.column,
+        appendBoundsLoopRecord(getSharedCodegenState().output, loopContext.loopMetaId, stmt.line, stmt.column,
             "mutable-iteration-state", 0, getFeatureBoundsCheckEnabledImpl())
         if not getBlockTerminatedWithGlobalStateImpl() {
-            output.append("  br label %" + incrementLabel + "\n")
+            getSharedCodegenState().output.append("  br label %" + incrementLabel + "\n")
         }
-        output.append(incrementLabel + ":\n")
+        getSharedCodegenState().output.append(incrementLabel + ":\n")
         if drainOwnsElements {
             // An element the body did not move is dropped here (continue
             // already dropped it and left the slot empty).
-            emitDropSlot(output, elementType,
+            emitDropSlot(getSharedCodegenState().output, elementType,
                 loopVarReg)
         }
-        emitForInIncrementImpl(output, getFeatureRegBoxImpl(), idxReg,
+        emitForInIncrementImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), idxReg,
             loopContext.condLabel, loopContext.loopMetaIdStr)
     }
 
-    restoreForInLoopContextState(output, savedForInVarCount,
+    restoreForInLoopContextState(getSharedCodegenState().output, savedForInVarCount,
         loopContext.savedCondLabel, loopContext.savedEndLabel,
-        loopContext.endLabel, varNames)
+        loopContext.endLabel, getSharedCodegenState().varNames)
     if drainSlotReg != "" {
         // The drained array and whatever elements a break left in it.
-        emitDropSlot(output, drainIterType,
+        emitDropSlot(getSharedCodegenState().output, drainIterType,
             drainSlotReg)
         dropForgetOwnersFrom(savedForInVarCount)
     }
     if linkLoweringActive() {
-        emitLinkPinReleasesDownTo(output, forInLinkPinDepth, false)
+        emitLinkPinReleasesDownTo(getSharedCodegenState().output, forInLinkPinDepth, false)
     }
 }

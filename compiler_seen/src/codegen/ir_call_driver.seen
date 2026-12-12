@@ -4,7 +4,6 @@ import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coe
 
 import codegen.source_coverage_state.{boundsSiteDebugAssertEnabled}
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropTempMark, dropGlueActive}
 import codegen.ir_autofree_state.{dropAfterCallState, dropPushCallPreparationState, dropPopCallPreparationState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
@@ -21,7 +20,7 @@ import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetI
 import codegen.ir_call_runtime_driver.{tryGenerateRuntimeBuiltinCallState, tryGenerateMathBuiltinCallState, tryGenerateCommandRuntimeBridgeCallState}
 import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, getGlobalFuncNamesImpl}
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_constructor_call_driver.{tryGenerateConstructorLikeCallState}
 import codegen.ir_decl_registry.{isAsyncFunctionStateImpl}
@@ -60,23 +59,16 @@ fun genericErasedCallAggregateTypeImpl(llvmType: String) r: Bool {
 fun generateCallWithGlobalState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
-    return generateCallFromCodegenState(ctx, expr, getSharedCodegenState())
+    return generateCallFromCodegenState(ctx, expr)
 }
 
 fun generateCallFromCodegenState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, codegen: CodegenState) r: String {
-
-    let output = codegen.output
-    let varNames = codegen.varNames
-    let varRegs = codegen.varRegs
-    let varTypes = codegen.varTypes
-    let stringConstants = codegen.stringConstants
+    expr: ParserExpressionNode) r: String {
 
     dropPushCallPreparationState()
     defer { dropPopCallPreparationState() }
     let dropCallTempMark = dropTempMark()
-    let result = generateCallState(ctx, output, expr, varNames, varRegs,
-        varTypes, stringConstants, boundsSiteDebugAssertEnabled(),
+    let result = generateCallState(ctx, expr, boundsSiteDebugAssertEnabled(),
         getFeatureBoundsCheckLabelCountImpl(),
         getFeatureComptimeParamCountImpl(),
         getFeatureComptimeParamFuncNamesImpl(), getFeatureInsideUnsafeImpl(),
@@ -87,27 +79,25 @@ fun generateCallFromCodegenState(ctx: CodegenLoweringContext,
     setFeatureBoundsCheckLabelCountImpl(result.boundsCheckLabelCount)
     // Moves required by the callee's conventions, then the temporaries
     // that were only lent to it (nothing unless drop mode is on).
-    dropAfterCallState(ctx, output, expr, varNames, dropCallTempMark,
+    dropAfterCallState(ctx, expr, dropCallTempMark,
         isLoweringBlockTerminated(ctx))
     return result.resultReg
 }
 
 fun tryGenerateMetaBuiltinCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     expr: ParserExpressionNode, funcName: String,
-    varNames: Array<String>, varTypes: Array<String>,
     insideUnsafe: Int) r: String {
     let metaPlan = planMetaBuiltinCallImpl(funcName,
         expr.arguments.length())
     if metaPlan.action == 0 or not genericAggregateMetaBuiltinAllowedImpl(
-        funcName, varNames, getBoundedActiveVarCountWithGlobalStateImpl(varNames)) {
+        funcName, getSharedCodegenState().varNames, getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)) {
         return ""
     }
 
 
     let nonTransmuteMetaResult =
-        tryGenerateNonTransmuteMetaBuiltinCallState(output, stringConstants,
-        expr, funcName, varNames, varTypes)
+        tryGenerateNonTransmuteMetaBuiltinCallState(getSharedCodegenState().output, getSharedCodegenState().stringConstants,
+        expr, funcName, getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
     if nonTransmuteMetaResult != "" {
         return nonTransmuteMetaResult
     }
@@ -120,7 +110,7 @@ fun tryGenerateMetaBuiltinCallState(ctx: CodegenLoweringContext,
         if metaPlan.hasArg0 {
             let tmSrcReg = lowerExpression(ctx, expr.arguments[0])
             let tmSrcType = inferLoweredExpressionType(ctx, expr.arguments[0])
-            return emitTransmuteImpl(output, getFeatureRegBoxImpl(),
+            return emitTransmuteImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                 tmSrcReg, mapTypeState(tmSrcType),
                 mapTypeState(metaPlan.targetTypeName))
         }
@@ -148,7 +138,7 @@ fun promoteIsUserFunctionState() r: Bool {
 // runtime, an array by seen_arr_clone (its elements must be Copy, which the
 // region checker enforces), a class instance by its clone() method.
 fun generatePromoteCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     // The copy is followed by the region exit, never by `ret`: it is not a
     // tail call even in `return promote(v)`.
@@ -186,11 +176,11 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
             cloneCall.operands.push(disjointCopyExpression(argument))
         }
         if routed {
-            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+            emitRegionOutsideEnterImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), "")
         }
         let clonedObject = lowerExpression(ctx, cloneCall)
         if routed {
-            emitRegionFrameLeaveImpl(output, false)
+            emitRegionFrameLeaveImpl(getSharedCodegenState().output, false)
         }
         return clonedObject
     }
@@ -198,14 +188,14 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
     let physical = mapTypeState(argumentType)
     if baseType == "String" and physical == "%SeenString" {
         if routed {
-            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+            emitRegionOutsideEnterImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), "")
         }
         let clonedString = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + clonedString +
+        getSharedCodegenState().output.append("  " + clonedString +
             " = call %SeenString @seen_string_clone_owned(%SeenString " +
             argumentReg + ")\n")
         if routed {
-            emitRegionFrameLeaveImpl(output, false)
+            emitRegionFrameLeaveImpl(getSharedCodegenState().output, false)
         }
         return clonedString
     }
@@ -213,19 +203,19 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
         physical == "ptr" {
 
         if routed {
-            emitRegionOutsideEnterImpl(output, getFeatureRegBoxImpl(), "")
+            emitRegionOutsideEnterImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), "")
         }
         let sourceWord = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + sourceWord + " = ptrtoint ptr " + argumentReg +
+        getSharedCodegenState().output.append("  " + sourceWord + " = ptrtoint ptr " + argumentReg +
             " to i64\n")
         let clonedWord = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + clonedWord +
+        getSharedCodegenState().output.append("  " + clonedWord +
             " = call i64 @seen_arr_clone(i64 " + sourceWord + ")\n")
         let clonedArray = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + clonedArray + " = inttoptr i64 " + clonedWord +
+        getSharedCodegenState().output.append("  " + clonedArray + " = inttoptr i64 " + clonedWord +
             " to ptr\n")
         if routed {
-            emitRegionFrameLeaveImpl(output, false)
+            emitRegionFrameLeaveImpl(getSharedCodegenState().output, false)
         }
         return clonedArray
     }
@@ -233,9 +223,7 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
 }
 
 fun generateCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>,
+    expr: ParserExpressionNode,
     boundsCheckEnabled: Int, boundsCheckLabelCount: Int,
     comptimeParamCount: Int, comptimeParamFuncNames: String,
     insideUnsafe: Int, currentClassParentName: String,
@@ -248,33 +236,30 @@ fun generateCallState(ctx: CodegenLoweringContext,
     if funcName == "promote" and expr.arguments.length() == 1 and
         not promoteIsUserFunctionState() {
 
-        return CallDriverResult.new(generatePromoteCallState(ctx, output,
-            expr), boundsCheckLabelCount)
+        return CallDriverResult.new(generatePromoteCallState(ctx, expr), boundsCheckLabelCount)
     }
 
-    let metaBuiltinResult = tryGenerateMetaBuiltinCallState(ctx, output,
-        stringConstants, expr, funcName, varNames, varTypes, insideUnsafe)
+    let metaBuiltinResult = tryGenerateMetaBuiltinCallState(ctx, expr, funcName, insideUnsafe)
     if metaBuiltinResult != "" {
         return CallDriverResult.new(metaBuiltinResult, boundsCheckLabelCount)
     }
 
-    if dropGlueActive() and dropCallIsNullableConstructorState(expr, varNames) and
-        dropOwnsNullableViewHeaderState(ctx, expr, varNames, varTypes) {
+    if dropGlueActive() and dropCallIsNullableConstructorState(expr, getSharedCodegenState().varNames) and
+        dropOwnsNullableViewHeaderState(ctx, expr) {
         // Some(projection) owns a new header but no resource count from
         // its payload. The expression producer parks the header afterwards.
         dropMarkCallArgumentsPreparedState()
         let payload = expr.arguments[0]
         let payloadType = inferLoweredExpressionType(ctx, payload)
         let original = lowerExpression(ctx, payload)
-        let value = prepareBorrowedNullablePayloadCoreImpl(output,
+        let value = prepareBorrowedNullablePayloadCoreImpl(getSharedCodegenState().output,
             payloadType, original, payload.kind == "StructLiteral")
-        return CallDriverResult.new(coerceBorrowedNullableTargetCoreImpl(output,
+        return CallDriverResult.new(coerceBorrowedNullableTargetCoreImpl(getSharedCodegenState().output,
             inferLoweredExpressionType(ctx, expr), payloadType, value), boundsCheckLabelCount)
     }
 
     let lowLevelBuiltinResult = tryGenerateLowLevelBuiltinCallState(ctx,
-        output, expr, funcName, varNames, varRegs, varTypes, stringConstants,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+        expr, funcName, getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
         insideUnsafe, boundsCheckEnabled, boundsCheckLabelCount,
         enumVariantNames, enumVariantFieldCounts, enumVariantCount)
     if lowLevelBuiltinResult.resultReg != "" {
@@ -283,7 +268,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
     }
 
     let constructorResult = tryGenerateConstructorLikeCallState(ctx,
-        output, expr, funcName)
+        expr, funcName)
     if constructorResult != "" {
         return CallDriverResult.new(constructorResult,
             lowLevelBuiltinResult.boundsCheckLabelCount)
@@ -293,7 +278,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
     funcName = strippedFuncName
 
     let runtimeBuiltinResult = tryGenerateRuntimeBuiltinCallState(ctx,
-        output, expr, funcName, currentClassParentName, varNames, varRegs)
+        expr, funcName, currentClassParentName)
     if runtimeBuiltinResult != "" {
         return CallDriverResult.new(runtimeBuiltinResult,
             lowLevelBuiltinResult.boundsCheckLabelCount)
@@ -306,8 +291,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
         shouldTryImplicitThisCall = false
     }
     if shouldTryImplicitThisCall {
-        let implicitThisResult = tryGenerateImplicitThisCallState(ctx, output,
-            expr, funcName, varNames, varRegs, varTypes, stringConstants)
+        let implicitThisResult = tryGenerateImplicitThisCallState(ctx, expr, funcName)
         if implicitThisResult != "" {
             return CallDriverResult.new(implicitThisResult,
                 lowLevelBuiltinResult.boundsCheckLabelCount)
@@ -316,11 +300,10 @@ fun generateCallState(ctx: CodegenLoweringContext,
     // Indirect lexical calls and implicit receiver methods have already won.
     // Use one native identity for the target and all declaration metadata.
     funcName = resolveModuleFreeFunctionSymbolImpl(funcName)
-    applyComptimeParamSpecializationState(output, comptimeParamCount,
+    applyComptimeParamSpecializationState(getSharedCodegenState().output, comptimeParamCount,
         comptimeParamFuncNames, funcName, expr)
 
-    let commandBridge = tryGenerateCommandRuntimeBridgeCallState(ctx, output,
-        expr, funcName)
+    let commandBridge = tryGenerateCommandRuntimeBridgeCallState(ctx, expr, funcName)
     if commandBridge != "" {
         return CallDriverResult.new(commandBridge,
             lowLevelBuiltinResult.boundsCheckLabelCount)
@@ -329,8 +312,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
     // A resolved declaration, including an ABI-preserving root/std import,
     // is a real call target rather than a spelling-based math intrinsic.
     if moduleSourceDeclarationOwnerImpl(expr.callee) == "" {
-        let mathBuiltinResult = tryGenerateMathBuiltinCallState(ctx, output,
-            expr, funcName)
+        let mathBuiltinResult = tryGenerateMathBuiltinCallState(ctx, expr, funcName)
         if mathBuiltinResult != "" {
             return CallDriverResult.new(mathBuiltinResult,
                 lowLevelBuiltinResult.boundsCheckLabelCount)
@@ -338,9 +320,9 @@ fun generateCallState(ctx: CodegenLoweringContext,
     }
     if not expr.callee.contains("<") and findGenericCallTypeImpl(funcName) >= 0 {
         var lexicalCall = false
-        var binding = getBoundedActiveVarCountWithGlobalStateImpl(varNames) - 1
+        var binding = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames) - 1
         while binding >= 0 {
-            if varNames[binding] == expr.callee { lexicalCall = true; break }
+            if getSharedCodegenState().varNames[binding] == expr.callee { lexicalCall = true; break }
             binding = binding - 1
         }
         if not lexicalCall {
@@ -362,9 +344,8 @@ fun generateCallState(ctx: CodegenLoweringContext,
         }
     }
 
-    prepareCallArgumentsWithDefaultsState(ctx, output, funcName,
-        expr.arguments, true, false, true, "fn call", varNames, varRegs,
-        varTypes, stringConstants)
+    prepareCallArgumentsWithDefaultsState(ctx, funcName,
+        expr.arguments, true, false, true, "fn call")
     if funcName == "indexOf" and getDefaultFillArgRegsImpl().length() == 2 {
         pushDefaultFillArgImpl("0", "i64")
     }
@@ -373,7 +354,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
     }
     if (funcName == "Ok" or funcName == "Err") and getDefaultFillArgRegsImpl().length() > 0 and
         not moduleNameShadowsPreludeConstructorImpl(funcName) {
-        let boxedResultPayload = emitResultRuntimeBuiltinCallImpl(output,
+        let boxedResultPayload = emitResultRuntimeBuiltinCallImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), funcName, getDefaultFillArgRegsImpl()[0], getDefaultFillArgTypeStrsImpl()[0])
         if boxedResultPayload != "" {
             setDefaultFillArgImpl(0, boxedResultPayload, "i64")
@@ -397,10 +378,10 @@ fun generateCallState(ctx: CodegenLoweringContext,
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] generic function parameter requires an aggregate value, not an erased word: " + expr.callee)
         }
         if wordType != "" and not getDefaultFillArgTypeStrsImpl()[genericArgument].startsWith("%") {
-            let boxed = emitResultRuntimeBuiltinCallImpl(output, getFeatureRegBoxImpl(), "Ok", getDefaultFillArgRegsImpl()[genericArgument], getDefaultFillArgTypeStrsImpl()[genericArgument])
+            let boxed = emitResultRuntimeBuiltinCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), "Ok", getDefaultFillArgRegsImpl()[genericArgument], getDefaultFillArgTypeStrsImpl()[genericArgument])
             if boxed != "" {
                 let physical = mapTypeState(wordType)
-                let coerced = coerceValueForLlvmTargetImpl(output, physical, "Int", "i64", boxed)
+                let coerced = coerceValueForLlvmTargetImpl(getSharedCodegenState().output, physical, "Int", "i64", boxed)
                 setDefaultFillArgImpl(genericArgument, coerced, physical)
             }
         }
@@ -409,12 +390,12 @@ fun generateCallState(ctx: CodegenLoweringContext,
 
     var tailPosition = takeTailCallPositionImpl(getSharedCodegenState().functionOptions)
     if erasedReturn and llvmReturnType != mapTypeState(returnType) { tailPosition = false }
-    let resultReg = emitRegularFunctionCallTailState(output, funcName,
+    let resultReg = emitRegularFunctionCallTailState(getSharedCodegenState().output, funcName,
         llvmReturnType, copyDefaultFillArgRegsImpl(), copyDefaultFillArgTypeStrsImpl(), tailPosition)
     var concreteResult = resultReg
     if erasedReturn {
-        let word = coerceValueForLlvmTargetImpl(output, "i64", "Int", llvmReturnType, resultReg)
-        concreteResult = reifyErasedWordImpl(output, mapTypeState(returnType), word)
+        let word = coerceValueForLlvmTargetImpl(getSharedCodegenState().output, "i64", "Int", llvmReturnType, resultReg)
+        concreteResult = reifyErasedWordImpl(getSharedCodegenState().output, mapTypeState(returnType), word)
     }
     return CallDriverResult.new(concreteResult,
         lowLevelBuiltinResult.boundsCheckLabelCount)

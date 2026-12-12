@@ -37,7 +37,7 @@ fun resolveArrayConstructorElementSizeState(funcName: String,
 }
 
 fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
+    expr: ParserExpressionNode,
     funcName: String) r: String {
 
     var fillKind: String = ""
@@ -76,33 +76,33 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
             let fillValue = lowerExpression(ctx, expr.arguments[1])
             let llvmElement = mapDataElementTypeState(arrayCtorPlan.elementType)
             let marker = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + marker + " = call ptr @llvm.stacksave()\n")
+            getSharedCodegenState().output.append("  " + marker + " = call ptr @llvm.stacksave()\n")
             var pointer = fillValue
             if expr.arguments[1].kind != "StructLiteral" {
                 pointer = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + pointer + " = alloca " + llvmElement + "\n")
-                output.append("  store " + llvmElement + " " + fillValue + ", ptr " + pointer + "\n")
+                getSharedCodegenState().output.append("  " + pointer + " = alloca " + llvmElement + "\n")
+                getSharedCodegenState().output.append("  store " + llvmElement + " " + fillValue + ", ptr " + pointer + "\n")
             }
-            let size = emitLlvmTypeSizeImpl(output, llvmElement)
-            let alignment = emitLlvmTypeAlignmentImpl(output, llvmElement)
+            let size = emitLlvmTypeSizeImpl(getSharedCodegenState().output, llvmElement)
+            let alignment = emitLlvmTypeAlignmentImpl(getSharedCodegenState().output, llvmElement)
             let array = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + array + " = call ptr @seen_arr_new_typed_filled(i64 " + size +
+            getSharedCodegenState().output.append("  " + array + " = call ptr @seen_arr_new_typed_filled(i64 " + size +
                 ", i64 " + alignment + ", i64 " + count + ", ptr " + pointer + ", ptr " + callback + ")\n")
             if expr.arguments[1].kind == "StructLiteral" {
-                releaseTypedLiteralStorageImpl(output, fillValue,
+                releaseTypedLiteralStorageImpl(getSharedCodegenState().output, fillValue,
                     getDataTypeSizeState(arrayCtorPlan.elementType), llvmElement)
             }
-            output.append("  call void @llvm.stackrestore(ptr " + marker + ")\n")
+            getSharedCodegenState().output.append("  call void @llvm.stackrestore(ptr " + marker + ")\n")
             return array
         }
         let llvmElement = mapDataElementTypeState(arrayCtorPlan.elementType)
         var count: String = ""
         if arrayCtorPlan.mode == 2 { count = lowerExpression(ctx, expr.arguments[0]) }
-        let typedArray = emitTypedArrayAllocationImpl(output, llvmElement)
+        let typedArray = emitTypedArrayAllocationImpl(getSharedCodegenState().output, llvmElement)
         if arrayCtorPlan.mode == 2 {
-            output.append("  call void @seen_bounds_check(i64 " + count + ", i64 9223372036854775807)\n")
-            let alignment = emitLlvmTypeAlignmentImpl(output, llvmElement)
-            output.append("  call void @seen_arr_reserve_typed(ptr " + typedArray +
+            getSharedCodegenState().output.append("  call void @seen_bounds_check(i64 " + count + ", i64 9223372036854775807)\n")
+            let alignment = emitLlvmTypeAlignmentImpl(getSharedCodegenState().output, llvmElement)
+            getSharedCodegenState().output.append("  call void @seen_arr_reserve_typed(ptr " + typedArray +
                 ", i64 " + count + ", i64 " + alignment + ")\n")
         }
         return typedArray
@@ -113,7 +113,7 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
     if arrayCtorPlan.mode == 1 {
         let countReg = lowerExpression(ctx, expr.arguments[0])
         let valueReg = lowerExpression(ctx, expr.arguments[1])
-        return emitArrayBulkInitImpl(output, getFeatureRegBoxImpl(),
+        return emitArrayBulkInitImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             getFeatureBlockBoxImpl(), countReg, valueReg,
             arrayCtorPlan.elementType, arrayCtorPlan.isZeroFill, alignTo)
     }
@@ -122,19 +122,18 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
         let capReg = lowerExpression(ctx, expr.arguments[0])
         let elemSz = resolveArrayConstructorElementSizeState(funcName,
             arrayCtorPlan.elementType)
-        return emitArrayPreallocImpl(output, getFeatureRegBoxImpl(), capReg,
+        return emitArrayPreallocImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), capReg,
             elemSz)
     }
 
     let elemSize = resolveArrayConstructorElementSizeState(funcName,
         arrayCtorPlan.elementType)
-    return emitArrayInlineImpl(output, getFeatureRegBoxImpl(), elemSize,
+    return emitArrayInlineImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), elemSize,
         alignTo)
 }
 
 fun tryGenerateSmallVecConstructorCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     if not shouldEmitSmallVecConstructorImpl(
         isSmallVecConstructorNameImpl(funcName)) {
@@ -144,13 +143,12 @@ fun tryGenerateSmallVecConstructorCallState(
     if shouldReadFirstConstructorArgImpl(expr.arguments.length()) {
         svCapArgReg = lowerExpression(ctx, expr.arguments[0])
     }
-    return emitSmallVecConstructorImpl(output, getFeatureRegBoxImpl(),
+    return emitSmallVecConstructorImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         funcName, svCapArgReg)
 }
 
 fun tryGenerateCollectionConstructorCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     if not shouldEmitCollectionConstructorImpl(
         isCollectionConstructorNameImpl(funcName)) {
@@ -160,7 +158,7 @@ fun tryGenerateCollectionConstructorCallState(
     if shouldReadFirstConstructorArgImpl(expr.arguments.length()) {
         colCapArg = lowerExpression(ctx, expr.arguments[0])
     }
-    return emitCollectionConstructorImpl(output, getFeatureRegBoxImpl(),
+    return emitCollectionConstructorImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         funcName, colCapArg, expr.arguments.length())
 }
 
@@ -177,8 +175,7 @@ fun coerceConstructorArgForLlvmTargetState(output: StringBuilder,
 }
 
 fun tryGenerateReprCClassConstructorCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String, structIdx: Int)
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String, structIdx: Int)
     r: String {
 
     if not isReprCConstructorTypeWithFeatureStateImpl(funcName) {
@@ -203,13 +200,13 @@ fun tryGenerateReprCClassConstructorCallState(
         let reprCFieldLlvmType = mapTypeState(reprCFieldPlan.fieldSeenType)
         let reprCArgSeenType =
             inferLoweredExpressionType(ctx, reprCArgExpr)
-        reprCArgRegs.push(coerceConstructorArgForLlvmTargetState(output,
+        reprCArgRegs.push(coerceConstructorArgForLlvmTargetState(getSharedCodegenState().output,
             reprCFieldLlvmType, reprCArgSeenType, reprCRawArgReg))
         reprCFieldTypes.push(reprCFieldLlvmType)
         reprCArgIdx = reprCArgIdx + 1
         typePos = reprCFieldPlan.nextTypePos
     }
-    return emitPreparedReprCConstructorImpl(output, getFeatureRegBoxImpl(),
+    return emitPreparedReprCConstructorImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         funcName, reprCArgRegs, reprCFieldTypes)
 }
 
@@ -371,8 +368,7 @@ fun appendPositionalFieldDefaultsState(expr: ParserExpressionNode,
 }
 
 fun emitClassConstructorArgumentStoresState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, ptrReg: String, structIdx: Int)
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, ptrReg: String, structIdx: Int)
     r: Void {
 
     if structIdx < 0 or expr.arguments.length() == 0 {
@@ -427,7 +423,7 @@ fun emitClassConstructorArgumentStoresState(
             if ctorArgReg == "0" or ctorArgReg == "null" or
                 (narrowPayloadTypeImpl(ctorValueSeenType) == "" and
                 not ctorValueSeenType.startsWith("Option")) {
-                let ctorBoxedReg = coerceOptionStoreValueCoreImpl(output,
+                let ctorBoxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                     ctorTypePlan.fieldSeenType,
                     ctorValueSeenType, ctorArgReg, ctorArgExpr.kind)
                 if ctorBoxedReg != ctorArgReg {
@@ -473,16 +469,16 @@ fun emitClassConstructorArgumentStoresState(
             // literal's value (all of it, and its references), and the
             // temporary literal storage is released.
             let dataType = ctorStorePlan.fieldSeenType
-            let prepared = prepareOwnedValueStoreCoreImpl(output, dataType,
+            let prepared = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, dataType,
                 ctorArgReg, true)
             if prepared != ctorArgReg {
                 ctorStoreReg = prepared
             } else {
                 let loaded = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + loaded + " = load " + ctorStoreLlvmType +
+                getSharedCodegenState().output.append("  " + loaded + " = load " + ctorStoreLlvmType +
                     ", ptr " + ctorArgReg + "\n")
                 dropValueAliasGroupTemp(ctorArgReg, loaded, dataType)
-                releaseTypedLiteralStorageImpl(output,
+                releaseTypedLiteralStorageImpl(getSharedCodegenState().output,
                     ctorArgReg, getDataTypeSizeState(dataType),
                     ctorStoreLlvmType)
                 ctorStoreReg = loaded
@@ -491,7 +487,7 @@ fun emitClassConstructorArgumentStoresState(
             var ctorArgSeenType =
                 inferLoweredExpressionType(ctx, ctorArgExpr)
             if ctorBoxedSeenType != "" { ctorArgSeenType = ctorBoxedSeenType }
-            ctorStoreReg = coerceConstructorArgForLlvmTargetState(output,
+            ctorStoreReg = coerceConstructorArgForLlvmTargetState(getSharedCodegenState().output,
                 ctorStoreLlvmType, ctorArgSeenType, ctorArgReg)
             if ctorStoreLlvmType == "%SeenString" and
                 ctorArgSeenType == "String" {
@@ -499,14 +495,14 @@ fun emitClassConstructorArgumentStoresState(
                 // construction: a computed string (a field default such as
                 // "r{w}x{h}", a concatenation) is not released with the
                 // statement's temporaries while the field still holds it.
-                ctorStoreReg = dropStringTakeValueState(output, ctorArgExpr,
+                ctorStoreReg = dropStringTakeValueState(getSharedCodegenState().output, ctorArgExpr,
                     ctorStoreReg)
             }
         }
         // Reserved after every value register above: SSA numbers follow
         // definition order.
         let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-        emitPreparedClassConstructorFieldStoreImpl(output, ctorFieldPtrReg,
+        emitPreparedClassConstructorFieldStoreImpl(getSharedCodegenState().output, ctorFieldPtrReg,
             ptrReg, ctorStorePlan.fieldOffset, ctorStoreLlvmType,
             ctorStoreReg, false, ctorIsDataField, 0)
         ctorByteOffset = ctorStorePlan.nextByteOffset
@@ -517,8 +513,7 @@ fun emitClassConstructorArgumentStoresState(
 }
 
 fun tryGenerateHeapClassConstructorCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String, structIdx: Int)
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String, structIdx: Int)
     r: String {
 
     if not shouldEmitHeapClassConstructorImpl(isClassTypeState(funcName)) {
@@ -526,17 +521,17 @@ fun tryGenerateHeapClassConstructorCallState(
     }
 
     appendPositionalFieldDefaultsState(expr, funcName, structIdx)
-    let ptrReg = emitClassHeapAllocationImpl(output,
+    let ptrReg = emitClassHeapAllocationImpl(getSharedCodegenState().output,
         structIdx)
-    emitClassArrayFieldInitializersFromImpl(output,
+    emitClassArrayFieldInitializersFromImpl(getSharedCodegenState().output,
         ptrReg, structIdx, getGlobalStructNamesImpl(),
         getGlobalStructSizesImpl(), getGlobalStructLayoutsImpl(),
         getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
         expr.arguments.length(), closedInlineDataNamesState())
-    emitClassConstructorArgumentStoresState(ctx, output, expr, ptrReg,
+    emitClassConstructorArgumentStoresState(ctx, expr, ptrReg,
         structIdx)
     let intReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + intReg + " = ptrtoint ptr " + ptrReg + " to i64\n")
+    getSharedCodegenState().output.append("  " + intReg + " = ptrtoint ptr " + ptrReg + " to i64\n")
     return intReg
 }
 
@@ -544,7 +539,7 @@ fun tryGenerateHeapClassConstructorCallState(
 // each field before later defaults/arguments can exit, then construct the SSA
 // aggregate. No class allocation or pointer-handle conversion is involved.
 fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, typeName: String,
+    expr: ParserExpressionNode, typeName: String,
     structIdx: Int) r: String {
     if not isInlineDataStructState(typeName) { return "" }
     if structIdx < 0 { abort("error[E_VALUE_LAYOUT]: Data constructor has no registered layout") }
@@ -633,10 +628,10 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
         var valueKind = valueExpr.kind
         if isDataTypeState(valueType) and valueExpr.kind == "StructLiteral" {
             let loaded = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + loaded + " = load " + mapTypeState(valueType) +
+            getSharedCodegenState().output.append("  " + loaded + " = load " + mapTypeState(valueType) +
                 ", ptr " + value + "\n")
             dropValueAliasGroupTemp(value, loaded, valueType)
-            releaseTypedLiteralStorageImpl(output, value,
+            releaseTypedLiteralStorageImpl(getSharedCodegenState().output, value,
                 getDataTypeSizeState(valueType), mapTypeState(valueType))
             value = loaded
             valueKind = "__seen_inline_ssa"
@@ -646,11 +641,11 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
             (value == "0" or value == "null" or
             (narrowPayloadTypeImpl(valueType) == "" and not valueType.startsWith("Option"))) {
             let boxType = optionFieldBoxTypeState(fieldType, valueType)
-            value = coerceOptionStoreValueCoreImpl(output,
+            value = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                 boxType, valueType, value, valueKind)
             ownedType = boxType
         } else {
-            value = coerceConstructorArgForLlvmTargetState(output, llvmType, valueType, value)
+            value = coerceConstructorArgForLlvmTargetState(getSharedCodegenState().output, llvmType, valueType, value)
         }
         var pendingKind = 0
         var pendingReg: String = ""
@@ -666,28 +661,28 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
                     earlier = earlier + 1
                 }
                 if sharesEarlierField {
-                    value = emitDropStringTake(output, getFeatureRegBoxImpl(), value)
+                    value = emitDropStringTake(getSharedCodegenState().output, getFeatureRegBoxImpl(), value)
                 } else {
-                    value = dropStringTakeValueState(output, valueExpr, value)
+                    value = dropStringTakeValueState(getSharedCodegenState().output, valueExpr, value)
                 }
-                value = parkStringCallArgumentCoreImpl(output, value)
+                value = parkStringCallArgumentCoreImpl(getSharedCodegenState().output, value)
                 pendingReg = value
                 pendingKind = 1
             } else {
                 if dropUsesMemberwiseCopyState(ownedType) {
-                    value = prepareOwnedValueStoreCoreImpl(output, ownedType, value, false)
-                    value = parkOwnedValueArgumentCoreImpl(output, ownedType, value)
+                    value = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, ownedType, value, false)
+                    value = parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, ownedType, value)
                     pendingReg = value
                     pendingKind = 2
                 } else {
                     if dropOwnsInlineDataState(ownedType) {
-                        value = prepareOwnedValueStoreCoreImpl(output, ownedType, value, false)
+                        value = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, ownedType, value, false)
                     }
-                    pendingReg = parkOrdinaryCallArgumentCoreImpl(output, ownedType, value)
+                    pendingReg = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, ownedType, value)
                     if pendingReg != "" {
                         pendingKind = 3
                         if dropOwnsInlineDataState(ownedType) { value = pendingReg }
-                        dropMoveOutOfExprCtxState(ctx, output, valueExpr, getSharedCodegenState().varNames)
+                        dropMoveOutOfExprCtxState(ctx, valueExpr)
                     }
                 }
             }
@@ -706,30 +701,30 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
     index = 0
     while index < regs.length() {
         let next = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + next + " = insertvalue " + llvmType + " " +
+        getSharedCodegenState().output.append("  " + next + " = insertvalue " + llvmType + " " +
             aggregate + ", " + llvmTypes[index] + " " + regs[index] + ", " + index.toString() + "\n")
         aggregate = next
         index = index + 1
     }
     if not aggregate.startsWith("%") {
         aggregate = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + aggregate + " = select i1 true, " + llvmType +
+        getSharedCodegenState().output.append("  " + aggregate + " = select i1 true, " + llvmType +
             " zeroinitializer, " + llvmType + " zeroinitializer\n")
     }
     index = 0
     while index < pendingRegs.length() {
         if pendingKinds[index] == 1 {
             if pendingRegs[index] != "0" and pendingRegs[index] != "zeroinitializer" and
-                not dropStringClaimTemp(output, pendingRegs[index]) {
+                not dropStringClaimTemp(getSharedCodegenState().output, pendingRegs[index]) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: missing Data constructor String field " +
                     index.toString() + " of " + typeName + " (" + pendingRegs[index] + ")")
             }
         }
         if pendingKinds[index] == 2 {
-            commitOwnedValueArgumentCoreImpl(output, pendingTypes[index], pendingRegs[index])
+            commitOwnedValueArgumentCoreImpl(getSharedCodegenState().output, pendingTypes[index], pendingRegs[index])
         }
         if pendingKinds[index] == 3 {
-            commitOrdinaryCallArgumentCoreImpl(output, pendingTypes[index], pendingRegs[index])
+            commitOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, pendingTypes[index], pendingRegs[index])
         }
         index = index + 1
     }
@@ -737,45 +732,41 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
 }
 
 fun tryGenerateClassConstructorCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     let structIdx = findStructReg(funcName, getGlobalStructNamesImpl())
-    let dataResult = tryGenerateInlineDataConstructorCallState(ctx, output,
-        expr, funcName, structIdx)
+    let dataResult = tryGenerateInlineDataConstructorCallState(ctx, expr, funcName, structIdx)
     if dataResult != "" { return dataResult }
     if not isClassTypeState(funcName) { return "" }
 
     let reprCResult = tryGenerateReprCClassConstructorCallState(ctx,
-        output, expr, funcName, structIdx)
+        expr, funcName, structIdx)
     if reprCResult != "" {
         return reprCResult
     }
-    return tryGenerateHeapClassConstructorCallState(ctx, output, expr,
+    return tryGenerateHeapClassConstructorCallState(ctx, expr,
         funcName, structIdx)
 }
 
 fun tryGenerateConstructorLikeCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
-    let arrayCtorResult = tryGenerateArrayConstructorCallState(ctx, output,
-        expr, funcName)
+    let arrayCtorResult = tryGenerateArrayConstructorCallState(ctx, expr, funcName)
     if arrayCtorResult != "" {
         return arrayCtorResult
     }
 
     let smallVecCtorResult = tryGenerateSmallVecConstructorCallState(ctx,
-        output, expr, funcName)
+        expr, funcName)
     if smallVecCtorResult != "" {
         return smallVecCtorResult
     }
 
     let collectionCtorResult = tryGenerateCollectionConstructorCallState(ctx,
-        output, expr, funcName)
+        expr, funcName)
     if collectionCtorResult != "" {
         return collectionCtorResult
     }
 
-    return tryGenerateClassConstructorCallState(ctx, output, expr, funcName)
+    return tryGenerateClassConstructorCallState(ctx, expr, funcName)
 }

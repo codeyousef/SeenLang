@@ -3709,15 +3709,15 @@ def class_method_context_array_findings(root: Path) -> list[Finding]:
         return []
     body_line, body_text = body
     findings: list[Finding] = []
-    # Either bind the reacquired state to locals, or (since the FEL-3128
-    # migration, which avoids owning bindings of the shared state) pass a
-    # fresh getSharedCodegenState() to both the collection and body helpers.
-    bound = (
-        "let collectionState = getSharedCodegenState()" in body_text
-        and "let methodState = getSharedCodegenState()" in body_text
+    # Since the FEL-3128 migration the shared codegen state is the only owner
+    # of the variable arrays: the method helpers take none and read
+    # getSharedCodegenState().varNames/varRegs/varTypes at each use, after the
+    # reset/clear callbacks installed them. Any other array handed along here
+    # was captured before those callbacks.
+    without_point_of_use = re.sub(
+        r"getSharedCodegenState\(\)\.var(Names|Regs|Types)\b", "", body_text
     )
-    reacquired_inline = body_text.count("getSharedCodegenState())") >= 2
-    if not bound and not reacquired_inline:
+    if re.search(r"\b(var|methodVar)(Names|Regs|Types)\b", without_point_of_use):
         findings.append(
             Finding(
                 path,

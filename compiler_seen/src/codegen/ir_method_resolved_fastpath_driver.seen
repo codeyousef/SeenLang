@@ -1,7 +1,7 @@
 // ir_method_resolved_fastpath_driver.seen - resolved receiver fast paths.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_call_plan.{planResolvedReceiverFastPathImpl, shouldReadOptionDefaultFastPathArgImpl, shouldReadSmallVecFastPathArgImpl, shouldReadReceiverFastPathArgImpl}
 import codegen.ir_method_fastpath_emit.{emitResolvedReceiverFastPathActionImpl}
@@ -13,8 +13,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{isOptionReceiverTypeImpl, isSmallVecReceiverTypeImpl, isCollectionReceiverTypeImpl, isArrayReceiverTypeImpl, nativeCollectionMethodImpl}
 
 fun tryGenerateResolvedReceiverFastPathMethodCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, methodName: String, receiverReg: String,
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, methodName: String, receiverReg: String,
     receiverType: String, defaultOwnerPolicy: Int = 0) r: String {
 
     let fastPathPlan = planResolvedReceiverFastPathImpl(receiverReg,
@@ -57,9 +56,9 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         collArg0Type = inferLoweredExpressionType(ctx, expr.arguments[0])
         collArg0Llvm = mapTypeState(collArg0Type)
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) {
-            collArg0s = prepareOwnedValueStoreCoreImpl(output, collArg0Type,
+            collArg0s = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, collArg0Type,
                 collArg0s, expr.arguments[0].kind == "StructLiteral")
-            collArg0s = parkOwnedValueArgumentCoreImpl(output, collArg0Type, collArg0s)
+            collArg0s = parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, collArg0Type, collArg0s)
         }
     }
     if fastPathPlan.action == 3 and
@@ -73,9 +72,9 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         collArg1Type = inferLoweredExpressionType(ctx, expr.arguments[1])
         collArg1Llvm = mapTypeState(collArg1Type)
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) {
-            collArg1s = prepareOwnedValueStoreCoreImpl(output, collArg1Type,
+            collArg1s = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, collArg1Type,
                 collArg1s, expr.arguments[1].kind == "StructLiteral")
-            collArg1s = parkOwnedValueArgumentCoreImpl(output, collArg1Type, collArg1s)
+            collArg1s = parkOwnedValueArgumentCoreImpl(getSharedCodegenState().output, collArg1Type, collArg1s)
         }
     }
     if fastPathPlan.action == 4 and
@@ -94,13 +93,13 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
     if fastPathPlan.action == 4 {
         // Automatic drop: clear and truncate drop the tail they forget.
         if methodName == "clear" and expr.arguments.length() == 0 {
-            dropArrayTailState(output, receiverReg, receiverType, "0")
+            dropArrayTailState(getSharedCodegenState().output, receiverReg, receiverType, "0")
         }
         if methodName == "truncate" and expr.arguments.length() == 1 {
-            dropArrayTailState(output, receiverReg, receiverType, arrArg0)
+            dropArrayTailState(getSharedCodegenState().output, receiverReg, receiverType, arrArg0)
         }
     }
-    let result = emitResolvedReceiverFastPathActionImpl(output,
+    let result = emitResolvedReceiverFastPathActionImpl(getSharedCodegenState().output,
         fastPathPlan.action, methodName, receiverReg, receiverType,
         optDefaultRegS, svArgReg, collArg0s, collArg1s, arrArg0, arrArg1,
         arrArg0Type, arrArg1Type, collArg0Llvm, collArg1Llvm)
@@ -108,7 +107,7 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         expr.arguments.length() == 2 {
         // The result may be the default itself: own a fresh default until
         // the statement or the let's binding ends (never at the call).
-        dropOwnNativeMapDefaultState(output, defaultOwnerPolicy,
+        dropOwnNativeMapDefaultState(getSharedCodegenState().output, defaultOwnerPolicy,
             defaultOwnerPolicy != 0, collArg1s, collArg1Type)
     }
     if result != "" and fastPathPlan.action == 3 {
@@ -116,11 +115,11 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         // leaves them parked for statement cleanup while normal lowering runs.
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 0) and
             expr.arguments.length() > 0 {
-            commitOwnedValueArgumentCoreImpl(output, collArg0Type, collArg0s)
+            commitOwnedValueArgumentCoreImpl(getSharedCodegenState().output, collArg0Type, collArg0s)
         }
         if nativeCollectionStoresArgumentImpl(receiverType, methodName, 1) and
             expr.arguments.length() > 1 {
-            commitOwnedValueArgumentCoreImpl(output, collArg1Type, collArg1s)
+            commitOwnedValueArgumentCoreImpl(getSharedCodegenState().output, collArg1Type, collArg1s)
         }
     }
     return result

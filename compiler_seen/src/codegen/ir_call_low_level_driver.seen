@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -74,7 +75,6 @@ fun emitPreparedSimpleLowLevelBuiltinCallState(output: StringBuilder,
 }
 
 fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder,
     funcName: String, insideUnsafe: Int, boundsCheckEnabled: Int,
     lowArg0: String, lowArg1: String, lowArg2: String,
     boundsCheckLabelCount: Int) r: LowLevelBuiltinEmitResult {
@@ -89,31 +89,31 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     let afterLabel = "yield.after.cancel." + count.toString()
     var yieldCounterBox = Array<Int>()
     yieldCounterBox.push(getCurrentFunctionEmissionStateImpl().yieldCounter)
-    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
-    let yieldResult = emitAsyncYieldCallImpl(output,
+    getSharedCodegenState().output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
+    let yieldResult = emitAsyncYieldCallImpl(getSharedCodegenState().output,
         yieldCounterBox, cancelLabel,
         getCurrentFunctionEmissionStateImpl().asyncCoroHdl,
         getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + ".suspend")
-    output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
+    getSharedCodegenState().output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     getCurrentFunctionEmissionStateImpl().yieldCounter = yieldCounterBox[0]
-    output.append("  br label %" + afterLabel + "\n")
-    output.append(cancelLabel + ":\n")
-    output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
+    getSharedCodegenState().output.append("  br label %" + afterLabel + "\n")
+    getSharedCodegenState().output.append(cancelLabel + ":\n")
+    getSharedCodegenState().output.append("  call void @seen_async_context_resume(ptr %seen.async.context)\n")
     let saved = dropBeginCleanupEdge()
     let movedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let movedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     cseClear()
-    emitPendingReturnDefersState(ctx, output, getFeatureDeferCountImpl())
-    dropReturnEdgeState(output, "")
-    emitLinkPinReleasesForReturn(output)
-    emitRegionFramesExitAllImpl(output)
-    output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
-    output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + "\n")
+    emitPendingReturnDefersState(ctx, getFeatureDeferCountImpl())
+    dropReturnEdgeState(getSharedCodegenState().output, "")
+    emitLinkPinReleasesForReturn(getSharedCodegenState().output)
+    emitRegionFramesExitAllImpl(getSharedCodegenState().output)
+    getSharedCodegenState().output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
+    getSharedCodegenState().output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + "\n")
     dropEndCleanupEdge(saved)
     saved.free()
     getCurrentFunctionEmissionStateImpl().movedVarNames = movedNames
     getCurrentFunctionEmissionStateImpl().movedVarCount = movedCount
-    output.append(afterLabel + ":\n")
+    getSharedCodegenState().output.append(afterLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     cseClear()
     return LowLevelBuiltinEmitResult.new(yieldResult, boundsCheckLabelCount)
@@ -226,9 +226,8 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
 }
 
 fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, funcName: String,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>, activeVarCount: Int,
+    expr: ParserExpressionNode, funcName: String,
+    activeVarCount: Int,
     insideUnsafe: Int, boundsCheckEnabled: Int,
     boundsCheckLabelCount: Int, enumVariantNames: String,
     enumVariantFieldCounts: String, enumVariantCount: Int)
@@ -248,18 +247,18 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
     let lowPlan = planLowLevelBuiltinCallImpl(funcName,
         expr.arguments.length(), isPtrBuiltinCallImpl(funcName),
         isSimdBuiltinCallImpl(funcName, isSimdValueTypeImpl(funcName)),
-        varNames, activeVarCount, enumVariantCount, lowIsVariantCall,
+        getSharedCodegenState().varNames, activeVarCount, enumVariantCount, lowIsVariantCall,
         lowVariantFieldCount)
     if lowPlan.action == 0 and
         stripGenericCalleeNameImpl(funcName).endsWith(".__default") and
-        genericAggregateMetaBuiltinAllowedImpl(funcName, varNames, activeVarCount) {
+        genericAggregateMetaBuiltinAllowedImpl(funcName, getSharedCodegenState().varNames, activeVarCount) {
         lowPlan.action = 9
     }
     if (lowPlan.action == 3 or lowPlan.action == 9) and
-        not genericAggregateMetaBuiltinAllowedImpl(funcName, varNames, activeVarCount) {
+        not genericAggregateMetaBuiltinAllowedImpl(funcName, getSharedCodegenState().varNames, activeVarCount) {
         // A local callable with this spelling still uses the existing indirect
         // call path; an ordinary source function falls through to regular ABI.
-        let indirect = planIndirectCallImpl(funcName, varNames, activeVarCount)
+        let indirect = planIndirectCallImpl(funcName, getSharedCodegenState().varNames, activeVarCount)
         lowPlan.action = 0
         if indirect.isIndirect {
             lowPlan.action = 12
@@ -292,14 +291,14 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
     }
 
     if (lowPlan.action >= 1 and lowPlan.action <= 9) or lowPlan.action == 14 {
-        return emitPreparedSimpleLowLevelBuiltinCallState(output,
+        return emitPreparedSimpleLowLevelBuiltinCallState(getSharedCodegenState().output,
             lowPlan.action, funcName, insideUnsafe, boundsCheckEnabled,
             boundsCheckLabelCount, lowArg0, lowArg1, lowArg2)
     }
 
     if lowPlan.action == 10 {
         if lowArgPlan.shouldUseAsyncYieldState {
-            return emitPreparedAsyncYieldBuiltinCallState(ctx, output, funcName,
+            return emitPreparedAsyncYieldBuiltinCallState(ctx, funcName,
                 insideUnsafe, boundsCheckEnabled, lowArg0, lowArg1,
                 lowArg2, boundsCheckLabelCount)
         }
@@ -323,7 +322,7 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
             }
             simdPreArgIdx = simdPreArgIdx + 1
         }
-        let simdEmit = emitPreparedSimdLowLevelBuiltinCallState(output,
+        let simdEmit = emitPreparedSimdLowLevelBuiltinCallState(getSharedCodegenState().output,
             lowPlan.action, funcName, insideUnsafe, boundsCheckEnabled,
             lowArg0, lowArg1, lowArg2, simdArgs, simdArgTypes,
             simdConstIndices, boundsCheckLabelCount)
@@ -334,14 +333,13 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
 
     if lowArgPlan.shouldPrepareIndirectArgs {
         let target = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + target + " = load ptr, ptr " +
-            varRegs[lowPlan.indirectVarIndex] + "\n")
+        getSharedCodegenState().output.append("  " + target + " = load ptr, ptr " +
+            getSharedCodegenState().varRegs[lowPlan.indirectVarIndex] + "\n")
         let signatureKey = indirectPreparedSignatureState(ctx, expr,
-            varTypes[lowPlan.indirectVarIndex])
+            getSharedCodegenState().varTypes[lowPlan.indirectVarIndex])
         if signatureKey != "" {
-            prepareCallArgumentsWithDefaultsState(ctx, output, signatureKey,
-                expr.arguments, true, false, true, "indirect call", varNames,
-                varRegs, varTypes, stringConstants)
+            prepareCallArgumentsWithDefaultsState(ctx, signatureKey,
+                expr.arguments, true, false, true, "indirect call")
             if getDefaultFillArgRegsImpl().length() != expr.arguments.length() or
                 getDefaultFillArgRegsImpl().length() != getDefaultFillArgTypeStrsImpl().length() {
                 abort("error[E_FUNCTION_VALUE_ABI]: callback argument preparation lost its checked arity")
@@ -353,7 +351,7 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
                 if expected != previous {
                     let original = getDefaultFillArgRegsImpl()[argument]
                     let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
-                    let converted = coerceValueForLlvmTargetImpl(output,
+                    let converted = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
                         expected, actual, previous, original)
                     if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
                         abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")
@@ -364,7 +362,7 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
             }
             let resultType = normalizeSeenTypeNameImpl(
                 paramSeenTypeImpl(signatureKey, expr.arguments.length()))
-            return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(output,
+            return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), target, mapTypeState(resultType), getDefaultFillArgRegsImpl(),
                 getDefaultFillArgTypeStrsImpl()), boundsCheckLabelCount)
         }

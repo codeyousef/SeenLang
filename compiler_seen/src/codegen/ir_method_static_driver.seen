@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
 // ir_method_static_driver.seen - prepared static method dispatch driver.
 
@@ -48,9 +49,8 @@ fun emitPreparedStaticMethodCallDriverState(output: StringBuilder,
 }
 
 fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, methodName: String,
-    receiverReg: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>)
+    expr: ParserExpressionNode, methodName: String,
+    receiverReg: String)
     r: String {
 
     if not shouldTryStaticMethodCallImpl(receiverReg, expr.literalValue) {
@@ -61,10 +61,10 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
         expr.literalValue))
     let potentialClassName = classNames[0]
     let fullClassName = classNames[1]
-    let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+    let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     if not isStaticMethodReceiverReferenceImpl(findActiveVariableIndexImpl(
-        varNames, activeCount, expr.literalValue),
-        findActiveVariableIndexImpl(varNames, activeCount,
+        getSharedCodegenState().varNames, activeCount, expr.literalValue),
+        findActiveVariableIndexImpl(getSharedCodegenState().varNames, activeCount,
         potentialClassName)) {
 
         return ""
@@ -83,7 +83,7 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
         staticMethodFunctionNameImpl(resolvedStaticClassName, methodName))
     if not asyncFactory and shouldTryNoArgStaticFactoryImpl(isUppercase, methodName) {
         let staticFactoryResult: String = tryGenerateStaticFactoryMethodCallImpl(
-            output, methodName, potentialClassName,
+            getSharedCodegenState().output, methodName, potentialClassName,
             fullClassName, "", 0)
         if staticFactoryResult != "" {
             return staticFactoryResult
@@ -93,7 +93,7 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
         if needsStaticFactoryArgumentImpl(methodName, potentialClassName) {
             let staticFactoryArg0 = lowerExpression(ctx, expr.arguments[0])
             let staticFactoryResult: String =
-                tryGenerateStaticFactoryMethodCallImpl(output,
+                tryGenerateStaticFactoryMethodCallImpl(getSharedCodegenState().output,
                 methodName, potentialClassName,
                 fullClassName, staticFactoryArg0, expr.arguments.length())
             if staticFactoryResult != "" {
@@ -111,13 +111,12 @@ fun tryGenerateStaticMethodCallState(ctx: CodegenLoweringContext,
         registryReturnType = moduleStaticMethodReturnTypeImpl(sourceClassName,
             methodName)
     }
-    prepareCallArgumentsWithDefaultsState(ctx, output, funcName,
+    prepareCallArgumentsWithDefaultsState(ctx, funcName,
         expr.arguments, true,
-        shouldPromoteStaticMethodFloatArgsImpl(isUppercase), false, "",
-        varNames, varRegs, varTypes, stringConstants)
+        shouldPromoteStaticMethodFloatArgsImpl(isUppercase), false, "")
 
-    return emitPreparedStaticMethodCallDriverState(output, expr, methodName,
+    return emitPreparedStaticMethodCallDriverState(getSharedCodegenState().output, expr, methodName,
         potentialClassName, staticClassName, funcName, registryReturnType,
         copyDefaultFillArgRegsImpl(), copyDefaultFillArgTypeStrsImpl(),
-        varNames, varTypes)
+        getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
 }

@@ -20,7 +20,7 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwn
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState, takeOwningExpressionRequest}
+import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest}
 import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
@@ -131,29 +131,22 @@ fun storeExpressionDriverStateToGlobals(state: ExpressionDriverState)
 fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
-    return generateExpressionFromCodegenState(ctx, expr,
-        getSharedCodegenState())
+    return generateExpressionFromCodegenState(ctx, expr)
 }
 
 fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, codegen: CodegenState) r: String {
+    expr: ParserExpressionNode) r: String {
 
-    let output = codegen.output
-    let varNames = codegen.varNames
-    let varRegs = codegen.varRegs
-    let varTypes = codegen.varTypes
-    let stringConstants = codegen.stringConstants
     let owningResult = takeOwningExpressionRequest()
     let state = loadExpressionDriverStateFromGlobals()
-    var result = generateExpressionState(ctx, output, expr, varNames,
-        varRegs, varTypes, stringConstants, state, owningResult)
+    var result = generateExpressionState(ctx, expr, state, owningResult)
     storeExpressionDriverStateToGlobals(state)
-    result = dropNullableHeaderProducedState(ctx, output, expr, result, varNames, varTypes)
-    result = dropStringAcquireBorrowedResultState(ctx, output, expr, result, varNames, varTypes)
+    result = dropNullableHeaderProducedState(ctx, expr, result)
+    result = dropStringAcquireBorrowedResultState(ctx, expr, result)
     // A fresh String result is released when its statement ends (E6).
-    dropStringNoteProducedState(ctx, output, expr, result, varNames, varTypes)
+    dropStringNoteProducedState(ctx, expr, result)
     let owningBranch = owningResult and (expr.kind == "IfExpression" or expr.kind == "WhenExpression")
-    dropValueNoteProducedState(ctx, output, expr, result, varNames, varTypes, owningBranch)
+    dropValueNoteProducedState(ctx, expr, result, owningBranch)
     return result
 }
 
@@ -170,9 +163,7 @@ fun generateLiteralExpressionState(ctx: CodegenLoweringContext,
 }
 
 fun generateStringInterpolationState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>,
+    expr: ParserExpressionNode,
     state: ExpressionDriverState) r: String {
 
     let numParts = expr.arguments.length()
@@ -187,106 +178,95 @@ fun generateStringInterpolationState(ctx: CodegenLoweringContext,
         if i < numExprs {
             let interpExpr = expr.operands[i]
             exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
-            let interpReg = generateExpressionState(ctx, output, interpExpr,
-                varNames, varRegs, varTypes, stringConstants, state, false)
-            dropStringNoteProducedState(ctx, output, interpExpr, interpReg,
-                varNames, varTypes)
+            let interpReg = generateExpressionState(ctx, interpExpr,
+                state, false)
+            dropStringNoteProducedState(ctx, interpExpr, interpReg)
             exprRegs.push(interpReg)
         }
         i = i + 1
     }
     if dropGlueActive() {
-        return dropStringInterpolationState(output, partRegs, exprRegs,
+        return dropStringInterpolationState(getSharedCodegenState().output, partRegs, exprRegs,
             exprTypes)
     }
-    return generateStringInterpolationFromPartsImpl(output,
+    return generateStringInterpolationFromPartsImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), partRegs, exprRegs, exprTypes)
 }
 
 fun generateConstructionExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>,
-    stringConstants: Array<String>, state: ExpressionDriverState) r: String {
+    expr: ParserExpressionNode,
+    state: ExpressionDriverState) r: String {
 
     if expr.kind == "StructLiteral" {
-        let structLiteralReg = generateStructLiteralState(ctx, output, expr,
-            varNames, varTypes, stringConstants)
+        let structLiteralReg = generateStructLiteralState(ctx, expr)
         // O2: owners stored into a literal move into it.
-        dropMoveStructLiteralFieldsState(ctx, output, expr, varNames)
+        dropMoveStructLiteralFieldsState(ctx, expr)
         return structLiteralReg
     }
     if expr.kind == "ArrayLiteral" {
-        let arrayLiteralReg = generateArrayLiteralState(ctx, output, expr, varNames)
-        dropMoveExprListCtxState(ctx, output, expr.arguments, varNames)
+        let arrayLiteralReg = generateArrayLiteralState(ctx, expr)
+        dropMoveExprListCtxState(ctx, expr.arguments)
         return arrayLiteralReg
     }
     if expr.kind == "StringInterpolation" {
-        return generateStringInterpolationState(ctx, output, expr, varNames,
-            varRegs, varTypes, stringConstants, state)
+        return generateStringInterpolationState(ctx, expr, state)
     }
     return ""
 }
 
 fun generateConditionalExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>,
+    expr: ParserExpressionNode,
     state: ExpressionDriverState, owningResult: Bool) r: String {
 
     if expr.kind == "Elvis" or expr.kind == "NullCoalesce" {
-        return generateElvisState(ctx, output, expr, varNames, varTypes)
+        return generateElvisState(ctx, expr)
     }
     if expr.kind == "SafeNavigation" {
-        return generateSafeNavigationState(ctx, output, expr, varNames,
-            varRegs, varTypes, state.enumVariantNames,
+        return generateSafeNavigationState(ctx, expr, state.enumVariantNames,
             state.enumVariantParent, state.enumVariantTags,
             state.enumVariantFieldCounts, state.enumVariantCount)
     }
     if expr.kind == "WhenExpression" {
-        return generateWhenExpressionState(ctx, output, expr, varNames,
-            varRegs, stringConstants, state.enumVariantNames,
+        return generateWhenExpressionState(ctx, expr, state.enumVariantNames,
             state.enumVariantTags, state.enumVariantFieldTypes,
             state.enumVariantCount, owningResult)
     }
     if expr.kind == "IfExpression" {
-        return generateIfExpressionState(ctx, output, expr, owningResult)
+        return generateIfExpressionState(ctx, expr, owningResult)
     }
     return ""
 }
 
 fun generateSpecialExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, state: ExpressionDriverState,
+    expr: ParserExpressionNode,
+    state: ExpressionDriverState,
     owningResult: Bool) r: String {
 
     if expr.kind == "Await" {
-        return generateAwaitExpressionState(ctx, output, expr,
+        return generateAwaitExpressionState(ctx, expr,
             state.asyncFuncNames, state.asyncFuncRetTypes,
-            state.asyncFuncCount, varNames)
+            state.asyncFuncCount)
     }
     if expr.kind == "Unary" {
-        return generateUnaryState(ctx, output, expr, state.insideUnsafe,
-            varNames, varRegs, varTypes)
+        return generateUnaryState(ctx, expr, state.insideUnsafe)
     }
     if expr.kind == "Cast" {
-        return emitCastSpecialExpressionState(ctx, output, expr, varNames, owningResult)
+        return emitCastSpecialExpressionState(ctx, expr, owningResult)
     }
     if expr.kind == "IsExpression" {
-        return emitIsExpressionTestState(ctx, output, expr,
+        return emitIsExpressionTestState(ctx, expr,
             state.enumVariantNames, state.enumVariantTags,
             state.enumVariantCount)
     }
     if expr.kind == "Closure" {
-        return generateClosureState(ctx, output, expr, varNames, varRegs, varTypes, owningResult)
+        return generateClosureState(ctx, expr, owningResult)
     }
     if expr.kind == "UiCallback" {
-        return generateUiCallbackState(ctx, output, expr)
+        return generateUiCallbackState(ctx, expr)
     }
     if expr.kind == "TryPropagate" {
-        return emitTryPropagateExpressionState(ctx, output, expr,
-            getCurrentFunctionReturnTypeWithGlobalStateImpl(), varNames)
+        return emitTryPropagateExpressionState(ctx, expr,
+            getCurrentFunctionReturnTypeWithGlobalStateImpl())
     }
     return ""
 }
@@ -294,42 +274,33 @@ fun generateSpecialExpressionState(ctx: CodegenLoweringContext,
 // Integration (safety/drop x safety/links): the method call itself, link
 // aware when the program has @linkable classes; automatic drop wraps it.
 fun generateMethodCallCoreState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     if linkLoweringActive() {
-        return generateLinkAwareMethodCallState(ctx, output, expr, varNames,
-            varRegs, varTypes, stringConstants)
+        return generateLinkAwareMethodCallState(ctx, expr)
     }
-    return generateMethodCallState(ctx, output, expr, varNames, varRegs,
-        varTypes, stringConstants)
+    return generateMethodCallState(ctx, expr)
 }
 
 fun generateMethodCallWithDropState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     if not dropGlueActive() {
-        return generateMethodCallCoreState(ctx, output, expr, varNames, varRegs,
-            varTypes, stringConstants)
+        return generateMethodCallCoreState(ctx, expr)
     }
     // D5: free() on an owner local is an early drop.
-    let manualFree = dropTryManualFreeState(ctx, output, expr, varNames, varTypes)
+    let manualFree = dropTryManualFreeState(ctx, expr)
     if manualFree == 1 {
         return "0"
     }
     dropPushCallPreparationState()
     defer { dropPopCallPreparationState() }
     let methodTempMark = dropTempMark()
-    let methodCallReg = generateMethodCallCoreState(ctx, output, expr,
-        varNames, varRegs, varTypes, stringConstants)
+    let methodCallReg = generateMethodCallCoreState(ctx, expr)
     if manualFree == 2 {
-        dropAfterUserFreeState(output, expr, varNames)
+        dropAfterUserFreeState(getSharedCodegenState().output, expr, getSharedCodegenState().varNames)
     }
-    dropAfterMethodCallState(ctx, output, expr, varNames, varTypes,
-        methodTempMark, isLoweringBlockTerminated(ctx))
+    dropAfterMethodCallState(ctx, expr, methodTempMark, isLoweringBlockTerminated(ctx))
     return methodCallReg
 }
 
@@ -351,24 +322,24 @@ fun linkValueAsI64State(output: StringBuilder, valueReg: String,
 }
 
 fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let callee = expr.callee
     if callee == "__seen_link_live_count" {
         let liveReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + liveReg +
+        getSharedCodegenState().output.append("  " + liveReg +
             " = call i64 @seen_link_live_count()\n")
         return liveReg
     }
     if callee == "__seen_link_reclaimed_bytes" {
         let reclaimedReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + reclaimedReg +
+        getSharedCodegenState().output.append("  " + reclaimedReg +
             " = call i64 @seen_link_reclaimed_bytes()\n")
         return reclaimedReg
     }
     if callee == "__seen_link_retired_count" {
         let retiredReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + retiredReg +
+        getSharedCodegenState().output.append("  " + retiredReg +
             " = call i64 @seen_link_retired_count()\n")
         return retiredReg
     }
@@ -377,10 +348,10 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
     }
     let argExpr = expr.arguments[0]
     let argType = inferLoweredExpressionType(ctx, argExpr)
-    let argReg = linkValueAsI64State(output, lowerExpression(ctx, argExpr),
+    let argReg = linkValueAsI64State(getSharedCodegenState().output, lowerExpression(ctx, argExpr),
         argType)
     if callee == "__seen_link_deref" {
-        return emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
+        return emitLinkCheckedAccess(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             getFeatureBlockBoxImpl(), argReg, expr.operator)
     }
     if callee == "link" {
@@ -388,38 +359,37 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
             return argReg
         }
         if isLinkableClassName(argType) {
-            return emitLinkMakeInline(output, getFeatureRegBoxImpl(),
+            return emitLinkMakeInline(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                 getFeatureBlockBoxImpl(), argReg)
         }
-        return emitLinkMakeChecked(output, getFeatureRegBoxImpl(), argReg)
+        return emitLinkMakeChecked(getSharedCodegenState().output, getFeatureRegBoxImpl(), argReg)
     }
     if callee == "__seen_link_free" {
         // The free consumes its argument: an owner local passed here moves
         // into the free, so its scope-exit drop must not free it again.
-        emitLinkableFree(output, getFeatureRegBoxImpl(), argReg)
-        dropMoveOutOfExprCtxState(ctx, output, argExpr,
-            getSharedCodegenState().varNames)
+        emitLinkableFree(getSharedCodegenState().output, getFeatureRegBoxImpl(), argReg)
+        dropMoveOutOfExprCtxState(ctx, argExpr)
         return "0"
     }
     if callee == "__seen_link_slot" {
         // Owner slot of the object a link names: the instant check, then
         // the header's owner index (-1 for none). Never binds the object.
-        let slotObjReg = emitLinkCheckedAccess(output, getFeatureRegBoxImpl(),
+        let slotObjReg = emitLinkCheckedAccess(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             getFeatureBlockBoxImpl(), argReg, "")
         let slotPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + slotPtrReg + " = inttoptr i64 " + slotObjReg +
+        getSharedCodegenState().output.append("  " + slotPtrReg + " = inttoptr i64 " + slotObjReg +
             " to ptr\n")
         let slotReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + slotReg +
+        getSharedCodegenState().output.append("  " + slotReg +
             " = call i64 @seen_link_owner_index(ptr " + slotPtrReg + ")\n")
         return slotReg
     }
     if callee == "__seen_link_owner_index" {
         let ownerPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + ownerPtrReg + " = inttoptr i64 " + argReg +
+        getSharedCodegenState().output.append("  " + ownerPtrReg + " = inttoptr i64 " + argReg +
             " to ptr\n")
         let ownerReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + ownerReg +
+        getSharedCodegenState().output.append("  " + ownerReg +
             " = call i64 @seen_link_owner_index(ptr " + ownerPtrReg + ")\n")
         return ownerReg
     }
@@ -427,15 +397,15 @@ fun generateLinkBuiltinCallState(ctx: CodegenLoweringContext,
         expr.arguments.length() == 2 {
         let indexReg = lowerExpression(ctx, expr.arguments[1])
         let setPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + setPtrReg + " = inttoptr i64 " + argReg +
+        getSharedCodegenState().output.append("  " + setPtrReg + " = inttoptr i64 " + argReg +
             " to ptr\n")
-        output.append("  call void @seen_link_set_owner_index(ptr " +
+        getSharedCodegenState().output.append("  call void @seen_link_set_owner_index(ptr " +
             setPtrReg + ", i64 " + indexReg + ")\n")
         return "0"
     }
     // An unknown __seen_link_ name has no lowering: fail the compile instead
     // of guessing.
-    output.append("  call void @seen_error_unknown_link_builtin()\n")
+    getSharedCodegenState().output.append("  call void @seen_error_unknown_link_builtin()\n")
     return "0"
 }
 
@@ -495,14 +465,14 @@ fun pinLinkFieldArgumentsState(ctx: CodegenLoweringContext,
 // The link-specific forms of a method call on a known receiver (isAlive, and
 // free of a link or of a linkable object). "" when none applies.
 fun generateLinkReceiverSpecialCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, callee: String, argumentCount: Int,
+    callee: String, argumentCount: Int,
     receiverExpr: ParserExpressionNode, receiverType: String) r: String {
 
     if callee == "isAlive" and argumentCount == 0 and
         isLinkTypeName(receiverType) {
-        let aliveLinkReg = linkValueAsI64State(output,
+        let aliveLinkReg = linkValueAsI64State(getSharedCodegenState().output,
             lowerExpression(ctx, receiverExpr), receiverType)
-        return emitLinkIsAlive(output, getFeatureRegBoxImpl(), aliveLinkReg)
+        return emitLinkIsAlive(getSharedCodegenState().output, getFeatureRegBoxImpl(), aliveLinkReg)
     }
 
     if callee == "free" and argumentCount == 0 {
@@ -510,14 +480,14 @@ fun generateLinkReceiverSpecialCallState(ctx: CodegenLoweringContext,
             // A link does not own its target. The semantic pass reports
             // E_LINK_NOT_OWNER where it knows the type; this undeclared
             // symbol makes every other case fail at compile time too.
-            output.append("  call void " +
+            getSharedCodegenState().output.append("  call void " +
                 "@seen_error_a_link_does_not_own_its_target_and_cannot_free_it()\n")
             return "0"
         }
         if isLinkableClassName(receiverType) {
-            let freedReg = linkValueAsI64State(output,
+            let freedReg = linkValueAsI64State(getSharedCodegenState().output,
                 lowerExpression(ctx, receiverExpr), receiverType)
-            emitLinkableFree(output, getFeatureRegBoxImpl(), freedReg)
+            emitLinkableFree(getSharedCodegenState().output, getFeatureRegBoxImpl(), freedReg)
             return "0"
         }
     }
@@ -525,36 +495,29 @@ fun generateLinkReceiverSpecialCallState(ctx: CodegenLoweringContext,
 }
 
 fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
-    normalizeLinkReceiverState(expr, varNames, varTypes, stringConstants)
+    normalizeLinkReceiverState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants)
     if expr.operands.length() == 0 {
         // A named receiver: nothing in the AST to pin through.
         let namedReceiver = linkMethodNamedReceiverExprState(expr)
         if namedReceiver.kind == "None" {
-            return generateMethodCallState(ctx, output, expr, varNames,
-                varRegs, varTypes, stringConstants)
+            return generateMethodCallState(ctx, expr)
         }
         let namedType = inferLoweredExpressionType(ctx, namedReceiver)
-        let namedSpecial = generateLinkReceiverSpecialCallState(ctx, output,
-            expr.callee, expr.arguments.length(), namedReceiver, namedType)
+        let namedSpecial = generateLinkReceiverSpecialCallState(ctx, expr.callee, expr.arguments.length(), namedReceiver, namedType)
         if namedSpecial != "" { return namedSpecial }
         let namedPinDepth = linkPinDepth()
         pinLinkFieldArgumentsState(ctx, expr.arguments)
-        let namedCallReg = generateMethodCallState(ctx, output, expr,
-            varNames, varRegs, varTypes, stringConstants)
-        emitLinkPinReleasesDownTo(output, namedPinDepth, false)
+        let namedCallReg = generateMethodCallState(ctx, expr)
+        emitLinkPinReleasesDownTo(getSharedCodegenState().output, namedPinDepth, false)
         return namedCallReg
     }
     if expr.operands[0].kind == "None" {
-        return generateMethodCallState(ctx, output, expr, varNames, varRegs,
-            varTypes, stringConstants)
+        return generateMethodCallState(ctx, expr)
     }
     let receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
-    let special = generateLinkReceiverSpecialCallState(ctx, output,
-        expr.callee, expr.arguments.length(), expr.operands[0], receiverType)
+    let special = generateLinkReceiverSpecialCallState(ctx, expr.callee, expr.arguments.length(), expr.operands[0], receiverType)
     if special != "" { return special }
 
     // A borrow through a link that spans a call (L3): pin the object the
@@ -572,7 +535,7 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
         if receiverIdentity != "" and
             hasConventionMarkImpl("ownedrecv!" + receiverIdentity) and
             isLinkDerefNode(expr.operands[0]) {
-            output.append("  call void @seen_error_link_receiver_cannot_supply_owner()\n")
+            getSharedCodegenState().output.append("  call void @seen_error_link_receiver_cannot_supply_owner()\n")
             return "0"
         }
         linkMarkReceiverSpine(expr.operands[0], receiverMode)
@@ -580,16 +543,13 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
         linkBuiltinMethodMutates(expr.callee) {
         linkMarkReceiverSpine(expr.operands[0], "excl")
     }
-    let callReg = generateMethodCallState(ctx, output, expr, varNames,
-        varRegs, varTypes, stringConstants)
-    emitLinkPinReleasesDownTo(output, pinDepth, false)
+    let callReg = generateMethodCallState(ctx, expr)
+    emitLinkPinReleasesDownTo(getSharedCodegenState().output, pinDepth, false)
     return callReg
 }
 
 fun generateExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>,
+    expr: ParserExpressionNode,
     state: ExpressionDriverState, owningResult: Bool) r: String {
 
     if expr.kind == "Literal" {
@@ -616,14 +576,13 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
             mapTypeState(expr.literalType))
     }
     if expr.kind == "Variable" or expr.kind == "VarExpr" {
-        return generateVariableState(output, varNames, varRegs, varTypes,
+        return generateVariableState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
             expr)
     }
     if expr.kind == "Binary" {
-        let binaryResult = generateBinaryState(ctx, output, expr,
+        let binaryResult = generateBinaryState(ctx, expr,
             state.boundsCheckLabelCount, state.panicOnOverflow,
-            state.inductionVarName, varNames, varRegs, varTypes,
-            stringConstants)
+            state.inductionVarName)
         state.boundsCheckLabelCount = binaryResult.boundsCheckLabelCount
         state.constantsFolded = state.constantsFolded +
             binaryResult.constantsFoldedDelta
@@ -636,26 +595,26 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         // generateOwnershipIntrinsicState).
         return expr.literalValue
     }
-    let rawOwnerKind = codegenRawOwnerOperationKind(expr, varNames)
+    let rawOwnerKind = codegenRawOwnerOperationKind(expr, getSharedCodegenState().varNames)
     if rawOwnerKind > 0 {
-        return generateRawOwnerOperationState(ctx, output, expr, rawOwnerKind, varNames)
+        return generateRawOwnerOperationState(ctx, expr, rawOwnerKind)
     }
-    let intrinsicKind = codegenOwnershipIntrinsicKind(expr, varNames)
+    let intrinsicKind = codegenOwnershipIntrinsicKind(expr, getSharedCodegenState().varNames)
     if intrinsicKind > 0 {
-        let intrinsicReg = generateOwnershipIntrinsicState(ctx, output, expr,
-            intrinsicKind, varNames, varRegs, varTypes)
+        let intrinsicReg = generateOwnershipIntrinsicState(ctx, expr,
+            intrinsicKind)
         state.boundsCheckLabelCount = getFeatureBoundsCheckLabelCountImpl()
         return intrinsicReg
     }
     if expr.kind == "Call" {
         if linkLoweringActive() and isLinkBuiltinCallState(expr) {
-            return generateLinkBuiltinCallState(ctx, output, expr)
+            return generateLinkBuiltinCallState(ctx, expr)
         }
         if linkLoweringActive() {
             let argumentPinDepth = linkPinDepth()
             pinLinkFieldArgumentsState(ctx, expr.arguments)
             let pinnedCallReg = lowerCallExpression(ctx, expr)
-            emitLinkPinReleasesDownTo(output, argumentPinDepth, false)
+            emitLinkPinReleasesDownTo(getSharedCodegenState().output, argumentPinDepth, false)
             state.boundsCheckLabelCount = getFeatureBoundsCheckLabelCountImpl()
             return pinnedCallReg
         }
@@ -664,41 +623,37 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
         return callReg
     }
     if expr.kind == "MethodCall" {
-        let cloneReg = tryLowerCloneState(ctx, output, expr, varNames)
+        let cloneReg = tryLowerCloneState(ctx, expr)
         if cloneReg != "" {
             return cloneReg
         }
         beginMethodArgumentScope(expr.arguments)
-        let methodResult = generateMethodCallWithDropState(ctx, output, expr,
-            varNames, varRegs, varTypes, stringConstants)
+        let methodResult = generateMethodCallWithDropState(ctx, expr)
         endMethodArgumentScope()
         return methodResult
     }
     if expr.kind == "MemberAccess" {
-        return generateMemberAccessState(ctx, output, expr, varNames,
-            varRegs, varTypes, state.enumVariantNames,
+        return generateMemberAccessState(ctx, expr, state.enumVariantNames,
             state.enumVariantParent, state.enumVariantTags,
             state.enumVariantFieldCounts, state.enumVariantCount)
     }
     if expr.kind == "IndexAccess" {
-        let indexResult = generateIndexAccessState(ctx, output, expr,
-            varRegs, varTypes, state.boundsCheckEnabled,
+        let indexResult = generateIndexAccessState(ctx, expr,
+            state.boundsCheckEnabled,
             state.boundsCheckLabelCount)
         state.boundsCheckLabelCount = indexResult.boundsCheckLabelCount
         return indexResult.resultReg
     }
-    let constructionReg = generateConstructionExpressionState(ctx, output,
-        expr, varNames, varRegs, varTypes, stringConstants, state)
+    let constructionReg = generateConstructionExpressionState(ctx, expr, state)
     if constructionReg != "" {
         return constructionReg
     }
-    let conditionalReg = generateConditionalExpressionState(ctx, output,
-        expr, varNames, varRegs, varTypes, stringConstants, state, owningResult)
+    let conditionalReg = generateConditionalExpressionState(ctx, expr, state, owningResult)
     if conditionalReg != "" {
         return conditionalReg
     }
-    let specialReg = generateSpecialExpressionState(ctx, output, expr,
-        varNames, varRegs, varTypes, state, owningResult)
+    let specialReg = generateSpecialExpressionState(ctx, expr,
+        state, owningResult)
     if specialReg != "" {
         return specialReg
     }

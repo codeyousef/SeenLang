@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import env.env.{getOrDefault}
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, modulePhysicalClassNameForIdentityImpl}
@@ -44,22 +45,21 @@ fun coerceLetInitializerValueForLlvmTargetState(output: StringBuilder,
 }
 
 fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, reg: String,
+    stmt: StatementNode, reg: String,
     varType: String, llvmType: String, deadStoreSkipVars: String,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
     nullableHeaderDescriptor: String) r: Void {
 
     if stmt.initializer.kind == "None" {
         // FEL-3121: a local declared without an initializer starts as the
         // zero value of its type instead of an undefined stack slot.
         if safetyZeroInitImpl() and llvmType != "" and llvmType != "void" {
-            output.append("  store " + llvmType + " zeroinitializer, ptr " +
+            getSharedCodegenState().output.append("  store " + llvmType + " zeroinitializer, ptr " +
                 reg + "\n")
         }
         return
     }
     if shouldSkipDeadLiteralInitializerImpl(deadStoreSkipVars, stmt) {
-        emitDeadLiteralInitializerSkipNoteImpl(output, stmt.variableName)
+        emitDeadLiteralInitializerSkipNoteImpl(getSharedCodegenState().output, stmt.variableName)
         return
     }
     prepareModuleFunctionValueExpressionImpl(stmt.initializer, varType)
@@ -72,14 +72,14 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     var valueReg: String = ""
     var initializerType: String = ""
     if narrowPayloadTypeImpl(varType) == "" {
-        valueReg = narrowedValueRegWithGlobalStateImpl(output,
-            getFeatureRegBoxImpl(), varNames, varRegs,
-            narrowedValueTypeWithGlobalStateImpl(varNames, varTypes, stmt.initializer),
+        valueReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, stmt.initializer),
             stmt.initializer)
     }
     if valueReg != "" {
         initializerType = narrowedValueTypeWithGlobalStateImpl(
-            varNames, varTypes, stmt.initializer)
+            getSharedCodegenState().varNames, getSharedCodegenState().varTypes, stmt.initializer)
     } else {
         // A bound closure outlives its expression: it owns its environment.
         if (dropStatementDeclaredWithVarState(stmt) and not dropCastIsHandleViewState(ctx, stmt.initializer)) or
@@ -89,8 +89,8 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     }
     if nullableHeaderDescriptor != "" {
         if llvmType != "i64" { abort("error[E_NULLABLE_HEADER_LAYOUT]: view header binding requires its word ABI") }
-        let header = dropTakeNullableHeaderBindingState(output, nullableHeaderDescriptor, valueReg)
-        emitDeclarationInitializerStoreImpl(output, "i64", header, reg)
+        let header = dropTakeNullableHeaderBindingState(getSharedCodegenState().output, nullableHeaderDescriptor, valueReg)
+        emitDeclarationInitializerStoreImpl(getSharedCodegenState().output, "i64", header, reg)
         setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
         return
     }
@@ -102,12 +102,12 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         var literalStorageReg = valueReg
         if isClassTypeState(initializerType) {
             let storagePtrReg = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + storagePtrReg + " = inttoptr i64 " +
+            getSharedCodegenState().output.append("  " + storagePtrReg + " = inttoptr i64 " +
                 valueReg + " to ptr\n")
             literalStorageReg = storagePtrReg
         }
         let loadedValueReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + loadedValueReg + " = load " + llvmType +
+        getSharedCodegenState().output.append("  " + loadedValueReg + " = load " + llvmType +
             ", ptr " + literalStorageReg + "\n")
         dropValueAliasGroupTemp(literalStorageReg, loadedValueReg, varType)
         valueReg = loadedValueReg
@@ -116,14 +116,14 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         println("let-type " + stmt.variableName + " declared=" + varType +
             " initializer=" + initializerType + " kind=" + stmt.initializer.kind)
     }
-    valueReg = prepareOwnedValueStoreState(output, varType, valueReg, false)
+    valueReg = prepareOwnedValueStoreState(getSharedCodegenState().output, varType, valueReg, false)
     // A String boxed into a `T?` slot needs its own count in the box: claim
     // a fresh temporary or retain a borrowed value (dropNoteLetBindingState
     // then makes the binding own the box).
     if initializerType == "String" and isTopLevelNullableTypeImpl(varType) {
-        valueReg = dropStringTakeValueState(output, stmt.initializer, valueReg)
+        valueReg = dropStringTakeValueState(getSharedCodegenState().output, stmt.initializer, valueReg)
     }
-    var storedValueReg = coerceOptionStoreValueCoreImpl(output,
+    var storedValueReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
         varType, initializerType, valueReg, stmt.initializer.kind)
     var storedValueType = initializerType
     if storedValueReg != valueReg {
@@ -137,52 +137,50 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         let concreteName = modulePhysicalClassNameForIdentityImpl(
             trimGenericTypeNameImpl(storedValueType), getGlobalStructNamesImpl())
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        storedValueReg = emitDynTraitBoxImpl(output,
+        storedValueReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
             storedValueReg, concreteName, traitName)
         storedValueType = varType
     }
-    storedValueReg = coerceLetInitializerValueForLlvmTargetState(output,
+    storedValueReg = coerceLetInitializerValueForLlvmTargetState(getSharedCodegenState().output,
         llvmType, storedValueType, storedValueReg)
     if stmt.initializer.kind == "StructLiteral" and llvmType == "i64" and
         not isClassTypeState(initializerType) and storedValueReg == valueReg and
         storedValueReg.startsWith("%") {
 
         let handleReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + handleReg + " = ptrtoint ptr " +
+        getSharedCodegenState().output.append("  " + handleReg + " = ptrtoint ptr " +
             storedValueReg + " to i64\n")
         storedValueReg = handleReg
     }
-    emitDeclarationInitializerStoreImpl(output, llvmType, storedValueReg,
+    emitDeclarationInitializerStoreImpl(getSharedCodegenState().output, llvmType, storedValueReg,
         reg)
     if varType == "String" and llvmType == "%SeenString" {
         // The binding owns one count (E6): claim a temporary or copy.
-        let ownedReg = dropStringTakeValueState(output, stmt.initializer,
+        let ownedReg = dropStringTakeValueState(getSharedCodegenState().output, stmt.initializer,
             storedValueReg)
         if ownedReg != storedValueReg {
-            emitDeclarationInitializerStoreImpl(output, llvmType, ownedReg,
+            emitDeclarationInitializerStoreImpl(getSharedCodegenState().output, llvmType, ownedReg,
                 reg)
         }
     }
     if stmt.initializer.kind == "StructLiteral" and
         llvmType.startsWith("%") and isDataTypeState(initializerType) {
         let literalSize = getDataTypeSizeState(initializerType)
-        releaseTypedLiteralStorageImpl(output, literalStorageReg, literalSize, llvmType)
+        releaseTypedLiteralStorageImpl(getSharedCodegenState().output, literalStorageReg, literalSize, llvmType)
     }
 }
 
 fun generateLetStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>, deadStoreSkipVars: String) r: Void {
+    stmt: StatementNode, deadStoreSkipVars: String) r: Void {
 
-    emitRefBindingDisjointnessChecksState(ctx, output, stmt)
+    emitRefBindingDisjointnessChecksState(ctx, stmt)
     let declaredType = normalizeDeclaredTypeNodeImpl(stmt.variableType)
     prepareModuleFunctionValueExpressionImpl(stmt.initializer, declaredType)
     var initializerType: String = ""
     if shouldInferDeclarationInitializerTypeImpl(declaredType,
         stmt.initializer.kind) != 0 {
         initializerType = inferDeclarationInitializerTypeState(
-            stmt.initializer, varNames, varTypes, stringConstants)
+            stmt.initializer, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants)
     }
     let letPlan = prepareLetStatementPlanWithGlobalStateImpl(stmt,
         declaredType, initializerType)
@@ -190,9 +188,9 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     let llvmType = mapTypeState(varType)
     if stmt.bindingKind == "ref" and moduleCopyParameterUsesInoutSlotImpl("ref", varType) {
         if linkLoweringActive() { linkMarkReceiverSpine(stmt.initializer, "refpin") }
-        let address = resolveMemberwiseValuePlaceState(ctx, output, stmt.initializer, varType, varNames, varRegs, varTypes)
-        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
-        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+        let address = resolveMemberwiseValuePlaceState(ctx, stmt.initializer, varType)
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
+        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
             activeCount, stmt.variableName, address, varType))
         dropRegisterBorrowedCountSlot(address)
         return
@@ -203,29 +201,29 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     if preAllocatedReg != "" {
         preAllocatedLlvmType = mapTypeState(letPlan.preAllocatedType)
     }
-    let reg = resolveLetStatementAllocaImpl(output, getFeatureRegBoxImpl(),
+    let reg = resolveLetStatementAllocaImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         preAllocatedReg, preAllocatedLlvmType, llvmType)
     // Resolve the initializer while the old shadowed binding is visible.
     // Only the completed independent header becomes the new owner.
     var nullableHeaderDescriptor: String = ""
-    if dropGlueActive() and dropOwnsNullableViewHeaderState(ctx, stmt.initializer, varNames, varTypes) {
+    if dropGlueActive() and dropOwnsNullableViewHeaderState(ctx, stmt.initializer) {
         nullableHeaderDescriptor = dropNullableHeaderDescriptorState(ctx,
-            stmt.initializer, varNames, varTypes)
+            stmt.initializer)
     } else if not dropGlueActive() and stmt.bindingKind != "ref" and
         legacyHeaderLetSafeState(stmt) {
         nullableHeaderDescriptor = dropLegacyNullableHeaderBindingState(ctx,
-            stmt.initializer, varNames, varTypes)
+            stmt.initializer)
     }
     if nullableHeaderDescriptor == "" {
-        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes, activeCount,
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, activeCount,
             stmt.variableName, reg, varType))
     }
-    dropPrepareLetSlotState(output, stmt, reg, varType, llvmType)
+    dropPrepareLetSlotState(getSharedCodegenState().output, stmt, reg, varType, llvmType)
     var elvisOwnerSlot: String = ""
     if nullableHeaderDescriptor == "" and
-        dropElvisFlaggedOwnerState(ctx, stmt.initializer, varNames, varTypes) {
+        dropElvisFlaggedOwnerState(ctx, stmt.initializer) {
         elvisOwnerSlot = dropElvisOwnerSlotRegState(letPlan.preIdx)
         if elvisOwnerSlot != "" { dropRequestElvisOwnerState() }
     }
@@ -235,23 +233,23 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
         defaultOwnerSlot = dropDefaultOwnerSlotRegState(letPlan.preIdx)
         if defaultOwnerSlot != "" { dropRequestLetDefaultOwnerState() }
     }
-    emitLetStatementInitializerState(ctx, output, stmt, reg, varType,
-        llvmType, deadStoreSkipVars, varNames, varRegs, varTypes, nullableHeaderDescriptor)
+    emitLetStatementInitializerState(ctx, stmt, reg, varType,
+        llvmType, deadStoreSkipVars, nullableHeaderDescriptor)
     if nullableHeaderDescriptor != "" {
-        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
         setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes, activeCount,
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, activeCount,
             stmt.variableName, reg, varType))
     } else if stmt.bindingKind != "ref" {
-        applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
+        applyMoveAssignmentSemanticsState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
             stmt.initializer)
     }
-    dropNoteLetBindingState(ctx, output, stmt, varNames, varTypes, reg,
+    dropNoteLetBindingState(ctx, stmt, reg,
         varType, llvmType, nullableHeaderDescriptor)
     if elvisOwnerSlot != "" {
-        dropNoteElvisOwnerState(ctx, output, stmt, varNames, elvisOwnerSlot)
+        dropNoteElvisOwnerState(ctx, stmt, elvisOwnerSlot)
     }
     if defaultOwnerSlot != "" {
-        dropNoteLetDefaultOwnerState(output, stmt, varNames, defaultOwnerSlot)
+        dropNoteLetDefaultOwnerState(getSharedCodegenState().output, stmt, getSharedCodegenState().varNames, defaultOwnerSlot)
     }
 }

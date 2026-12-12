@@ -14,7 +14,7 @@ import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import typechecker.ownership_rules.{disjointCopyExpression}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
@@ -38,43 +38,37 @@ fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
 }
 
 fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
-    output: StringBuilder, branchExpr: ParserExpressionNode,
+    branchExpr: ParserExpressionNode,
     branchLabelPrefix: String, mergeLabel: String, owning: Bool) r: String {
 
     var rawBranch: String = ""
     if owning { rawBranch = lowerOwningExpression(ctx, branchExpr) }
     else { rawBranch = lowerExpression(ctx, branchExpr) }
-    let branchReg = prepareBranchResultValueState(ctx, output, branchExpr,
-        rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning,
-        getSharedCodegenState().varNames)
+    let branchReg = prepareBranchResultValueState(ctx, branchExpr,
+        rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning)
     let nextRegister = getFeatureRegBoxImpl()[0].toString()
-    return emitIfExpressionBranchValueImpl(output, branchReg,
+    return emitIfExpressionBranchValueImpl(getSharedCodegenState().output, branchReg,
         branchLabelPrefix, mergeLabel, nextRegister)
 }
 
 // `return v` as an if-expression branch: the same return (with defers and
 // cleanup) as a `when` arm's, then the branch block is terminated.
 fun emitIfExpressionReturnState(ctx: CodegenLoweringContext,
-    output: StringBuilder, branchExpr: ParserExpressionNode) r: Void {
+    branchExpr: ParserExpressionNode) r: Void {
     // A bare `return` has no value: an empty node stands for it.
     if branchExpr.operands.length() > 0 {
-        emitIfExpressionReturnValueFromState(ctx, output,
-            branchExpr.operands[0], getSharedCodegenState())
+        emitIfExpressionReturnValueFromState(ctx, branchExpr.operands[0])
     } else {
-        emitIfExpressionReturnValueFromState(ctx, output,
-            ParserExpressionNode.new(), getSharedCodegenState())
+        emitIfExpressionReturnValueFromState(ctx, ParserExpressionNode.new())
     }
     setBlockTerminatedWithGlobalStateImpl(true)
 }
 
-// The shared state's binding tables are disjoint fields of one state object;
-// pass them from one place.
+// The return reads the shared state's output and bindings at each use.
 fun emitIfExpressionReturnValueFromState(ctx: CodegenLoweringContext,
-    output: StringBuilder, returnValue: ParserExpressionNode,
-    state: CodegenState) r: Void {
+    returnValue: ParserExpressionNode) r: Void {
 
-    generateReturnExpressionState(ctx, output, returnValue,
-        state.varNames, state.varRegs, state.stringConstants,
+    generateReturnExpressionState(ctx, returnValue,
         getFeatureDeferCountImpl(),
         getFeatureErrdeferCountImpl(),
         getFeatureErrdeferTempAllocaImpl())
@@ -110,7 +104,7 @@ fun setIfBorrowedPlaceSelectionImpl(selecting: Bool) r: Bool {
 }
 
 fun generateIfExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
+    expr: ParserExpressionNode,
     owningResult: Bool) r: String {
 
     // The arms are read through expr.operands[1] and [2] at each use: an arm
@@ -121,7 +115,7 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     let condReg = lowerExpression(ctx, condExpr)
     let condExprType = normalizeIfConditionTypeImpl(condExpr,
         inferLoweredExpressionType(ctx, condExpr))
-    let condBool = emitConditionToI1Impl(output,
+    let condBool = emitConditionToI1Impl(getSharedCodegenState().output,
         condReg, condExprType)
 
     let ifRegBox = getFeatureRegBoxImpl()
@@ -130,7 +124,7 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     let elseLabel = "if.expr.else." + labelSuffix
     let mergeLabel = "if.expr.merge." + labelSuffix
 
-    output.append("  br i1 " + condBool + ", label %" + thenLabel +
+    getSharedCodegenState().output.append("  br i1 " + condBool + ", label %" + thenLabel +
         ", label %" + elseLabel + "\n")
 
     let thenReturns = expr.operands[1].kind == "ReturnExpr"
@@ -143,38 +137,35 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
         not owningResult and ifExpressionSelectsLocalsImpl(expr)
     let owning = not borrowedSelection and (owningResult or resultType == "String" or
         dropUsesMemberwiseCopyState(resultType) or
-        dropInitializerShapeState(ctx, expr, getSharedCodegenState().varNames,
-            getSharedCodegenState().varTypes) > 0)
-    output.append(thenLabel + ":\n")
+        dropInitializerShapeState(ctx, expr) > 0)
+    getSharedCodegenState().output.append(thenLabel + ":\n")
     var ifSideIdx = emitIfExpressionSideEffectsState(ctx, expr, 0, true)
     var thenReg: String = ""
     var thenPhiLabel: String = ""
-    if thenReturns { emitIfExpressionReturnState(ctx, output, expr.operands[1]) }
+    if thenReturns { emitIfExpressionReturnState(ctx, expr.operands[1]) }
     else {
-        let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-            expr.operands[1], "if.expr.then", mergeLabel, owning))
+        let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, expr.operands[1], "if.expr.then", mergeLabel, owning))
         thenReg = thenInfo[0]
         thenPhiLabel = thenInfo[1]
     }
 
-    output.append(elseLabel + ":\n")
+    getSharedCodegenState().output.append(elseLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     emitIfExpressionSideEffectsState(ctx, expr, ifSideIdx, false)
     var elseReg: String = ""
     var elsePhiLabel: String = ""
-    if elseReturns { emitIfExpressionReturnState(ctx, output, expr.operands[2]) }
+    if elseReturns { emitIfExpressionReturnState(ctx, expr.operands[2]) }
     else {
-        let elseInfo = splitPipe(emitIfExpressionBranchValueState(ctx, output,
-            expr.operands[2], "if.expr.else", mergeLabel, owning))
+        let elseInfo = splitPipe(emitIfExpressionBranchValueState(ctx, expr.operands[2], "if.expr.else", mergeLabel, owning))
         elseReg = elseInfo[0]
         elsePhiLabel = elseInfo[1]
     }
 
-    output.append(mergeLabel + ":\n")
+    getSharedCodegenState().output.append(mergeLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     if thenReturns and elseReturns {
         // Both branches left the function: the merge is never reached.
-        output.append("  unreachable\n")
+        getSharedCodegenState().output.append("  unreachable\n")
         setBlockTerminatedWithGlobalStateImpl(true)
         return "0"
     }
@@ -183,7 +174,7 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     if thenReturns { return elseReg }
     if elseReturns { return thenReg }
     let irType = mapTypeState(resultType)
-    let merged = emitPhiMergeValueState(output, irType, thenReg, thenPhiLabel,
+    let merged = emitPhiMergeValueState(getSharedCodegenState().output, irType, thenReg, thenPhiLabel,
         elseReg, elsePhiLabel)
     if borrowedSelection { dropNoteBorrowedSelectionResultState(merged) }
     return merged
@@ -218,30 +209,30 @@ fun optionHandlePayloadState(seenType: String) r: String {
 }
 
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, leftReg: String,
-    flaggedOwner: Bool, varNames: Array<String>) r: String {
+    expr: ParserExpressionNode, leftReg: String,
+    flaggedOwner: Bool) r: String {
 
-    let noneReg = emitOptionIsNoneState(output, leftReg)
-    let branchLabels = splitPipe(emitNullishBranchingImpl(output,
+    let noneReg = emitOptionIsNoneState(getSharedCodegenState().output, leftReg)
+    let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), noneReg))
     let thenLabel = branchLabels[0]
     let elseLabel = branchLabels[1]
     let endLabel = branchLabels[2]
-    let payloadReg = emitOptionPayloadState(output, leftReg)
-    emitNullishBranchToEndImpl(output, endLabel)
-    enterNullishElseBranchImpl(output, elseLabel)
+    let payloadReg = emitOptionPayloadState(getSharedCodegenState().output, leftReg)
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
+    enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
-    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1], varNames) }
+    if flaggedOwner { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append("  br label %" + elseJoinLabel + "\n")
-    output.append(elseJoinLabel + ":\n")
-    emitNullishBranchToEndImpl(output, endLabel)
-    let merged = finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+    getSharedCodegenState().output.append("  br label %" + elseJoinLabel + "\n")
+    getSharedCodegenState().output.append(elseJoinLabel + ":\n")
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
+    let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         "i64", payloadReg, thenLabel, rightReg, elseJoinLabel)
     if flaggedOwner {
-        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(output,
+        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
             elseJoinLabel))
     }
@@ -249,8 +240,7 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
 }
 
 fun generateElvisState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varTypes: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     // Taken before the operands are lowered: a `?:` nested in them is not
     // the let's own operator.
@@ -260,34 +250,34 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     // A temporary nullable header found arm is released with the
     // statement's temporaries, like any other call result.
     if optionHandlePayloadState(leftType) != "" {
-        return generateOptionElvisState(ctx, output, expr, leftReg,
-            flaggedOwner, varNames)
+        return generateOptionElvisState(ctx, expr, leftReg,
+            flaggedOwner)
     }
     let llvmType = mapTypeState(leftType)
-    let cmpReg = emitNullishCheckComparisonImpl(output,
+    let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), leftReg, llvmType)
-    let branchLabels = splitPipe(emitNullishBranchingImpl(output,
+    let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), cmpReg))
     let thenLabel = branchLabels[0]
     let elseLabel = branchLabels[1]
     let endLabel = branchLabels[2]
 
-    emitNullishBranchToEndImpl(output, endLabel)
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
 
-    enterNullishElseBranchImpl(output, elseLabel)
+    enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
     let rightReg = lowerExpression(ctx, expr.operands[1])
-    if flaggedOwner { dropElvisMoveFallbackState(output, expr.operands[1], varNames) }
+    if flaggedOwner { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append("  br label %" + elseJoinLabel + "\n")
-    output.append(elseJoinLabel + ":\n")
-    emitNullishBranchToEndImpl(output, endLabel)
+    getSharedCodegenState().output.append("  br label %" + elseJoinLabel + "\n")
+    getSharedCodegenState().output.append(elseJoinLabel + ":\n")
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
 
-    let merged = finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+    let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         llvmType, leftReg, thenLabel, rightReg, elseJoinLabel)
     if flaggedOwner and llvmType == "i64" {
-        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(output,
+        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
             elseJoinLabel))
     }
@@ -295,8 +285,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
 }
 
 fun generateSafeNavigationState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
+    expr: ParserExpressionNode,
     enumVariantNames: String, enumVariantParent: String,
     enumVariantTags: String, enumVariantFieldCounts: String,
     enumVariantCount: Int) r: String {
@@ -307,24 +296,24 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
     if optionPayload != "" {
         let fieldLlvm = getFieldTypeState(optionPayload, expr.variableName)
         if fieldLlvm != "" {
-            let noneReg = emitOptionIsNoneState(output, recvReg)
-            let optLabels = splitPipe(emitNullishBranchingImpl(output,
+            let noneReg = emitOptionIsNoneState(getSharedCodegenState().output, recvReg)
+            let optLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
                 getFeatureBlockBoxImpl(), noneReg))
-            let payloadReg = emitOptionPayloadState(output, recvReg)
-            let fieldReg = generateExpressionReceiverMemberAccessState(output,
+            let payloadReg = emitOptionPayloadState(getSharedCodegenState().output, recvReg)
+            let fieldReg = generateExpressionReceiverMemberAccessState(getSharedCodegenState().output,
                 payloadReg, optionPayload, expr.variableName)
-            emitNullishBranchToEndImpl(output, optLabels[2])
-            enterNullishElseBranchImpl(output, optLabels[1])
+            emitNullishBranchToEndImpl(getSharedCodegenState().output, optLabels[2])
+            enterNullishElseBranchImpl(getSharedCodegenState().output, optLabels[1])
             let fieldDefault = defaultValueForLlvmTypeImpl(fieldLlvm)
-            emitNullishBranchToEndImpl(output, optLabels[2])
-            return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(),
+            emitNullishBranchToEndImpl(getSharedCodegenState().output, optLabels[2])
+            return finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                 optLabels[2], fieldLlvm, fieldReg, optLabels[0], fieldDefault,
                 optLabels[1])
         }
     }
-    let cmpReg = emitNullishCheckComparisonImpl(output,
+    let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), recvReg, mapTypeState(recvType))
-    let branchLabels = splitPipe(emitNullishBranchingImpl(output,
+    let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), cmpReg))
     let thenLabel = branchLabels[0]
     let elseLabel = branchLabels[1]
@@ -334,22 +323,22 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
     // stays in this expression).
     let memberExpr = buildSafeNavigationMemberExprImpl(expr.variableName,
         disjointCopyExpression(expr.operands[0]))
-    let memberReg = generateMemberAccessState(ctx, output, memberExpr,
-        varNames, varRegs, varTypes, enumVariantNames, enumVariantParent,
+    let memberReg = generateMemberAccessState(ctx, memberExpr,
+        enumVariantNames, enumVariantParent,
         enumVariantTags, enumVariantFieldCounts, enumVariantCount)
     let memberType = inferLoweredExpressionType(ctx, memberExpr)
     let memberLlvm = mapTypeState(memberType)
     // The member access may open blocks of its own (a link's generation
     // check does); the phi must name the block that actually reaches the end.
     let thenJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
-    output.append("  br label %" + thenJoinLabel + "\n")
-    output.append(thenJoinLabel + ":\n")
-    emitNullishBranchToEndImpl(output, endLabel)
+    getSharedCodegenState().output.append("  br label %" + thenJoinLabel + "\n")
+    getSharedCodegenState().output.append(thenJoinLabel + ":\n")
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
 
-    enterNullishElseBranchImpl(output, elseLabel)
+    enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
     let defaultVal = defaultValueForLlvmTypeImpl(memberLlvm)
-    emitNullishBranchToEndImpl(output, endLabel)
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
 
-    return finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), endLabel,
+    return finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         memberLlvm, memberReg, thenJoinLabel, defaultVal, elseLabel)
 }

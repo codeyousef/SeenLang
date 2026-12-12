@@ -1,11 +1,11 @@
 // ir_special_expr_driver.seen - cast/is/try-propagate expression leaves.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_drop_glue.{dropGlueActive, emitDropValue}
 import parser.real_parser.{ParserExpressionNode}
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
-import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState, dropEnsureGlueState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureErrdeferCountImpl}
@@ -22,8 +22,8 @@ import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_return_statement_driver.{emitErrorExitDefersState}
 
 fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, owningResult: Bool) r: String {
+    expr: ParserExpressionNode,
+    owningResult: Bool) r: String {
 
     // Casts preserve the sink convention, but an ordinary read must not
     // acquire ownership just because its operand is a conditional. A cast
@@ -37,7 +37,7 @@ fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
         cSrcReg = lowerOwningExpression(ctx, expr.operands[0])
         // A selected branch already detached its source. A direct named or
         // field operand still needs its one move; the outer Cast is no place.
-        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+        dropMoveOutOfExprCtxState(ctx, expr.operands[0])
     } else {
         cSrcReg = lowerExpression(ctx, expr.operands[0])
     }
@@ -55,17 +55,17 @@ fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
     let sourcePhysical = mapTypeState(cSrcType)
     let targetPhysical = mapTypeState(cTgtType)
     if sourcePhysical == "ptr" and targetPhysical == "i64" {
-        return emitCastExprImpl(output, getFeatureRegBoxImpl(), cSrcReg, "ptr", "Int")
+        return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "ptr", "Int")
     }
     if sourcePhysical == "i64" and targetPhysical == "ptr" {
-        return emitCastExprImpl(output, getFeatureRegBoxImpl(), cSrcReg, "Int", "ptr")
+        return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "Int", "ptr")
     }
-    return emitCastExprImpl(output, getFeatureRegBoxImpl(), cSrcReg,
+    return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg,
         cSrcType, cTgtType)
 }
 
 fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
+    expr: ParserExpressionNode,
     enumVariantNames: String, enumVariantTags: String,
     enumVariantCount: Int) r: String {
 
@@ -75,10 +75,10 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
         let isTagIdx = lookupEnumVariantTagStateImpl(isTypeName,
             enumVariantNames, enumVariantTags, enumVariantCount)
         let isTagLoad = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + isTagLoad + " = load i64, ptr " +
+        getSharedCodegenState().output.append("  " + isTagLoad + " = load i64, ptr " +
             isSubjectReg + "\n")
         let isCmpReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + isCmpReg + " = icmp eq i64 " + isTagLoad +
+        getSharedCodegenState().output.append("  " + isCmpReg + " = icmp eq i64 " + isTagLoad +
             ", " + isTagIdx.toString() + "\n")
         return isCmpReg
     }
@@ -101,8 +101,8 @@ fun resultRegisterExpressionState(value: String, typeName: String)
 }
 
 fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    currentFunctionReturnType: String, varNames: Array<String>) r: String {
+    expr: ParserExpressionNode,
+    currentFunctionReturnType: String) r: String {
 
     // Propagation always consumes its Result, including a conditional or
     // cast selecting an existing owner rather than constructing a new one.
@@ -137,14 +137,14 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         let tryOkLabel = "try.ok." + tryLabelSuffix
         let tryErrLabel = "try.err." + tryLabelSuffix
 
-        output.append("  br i1 " + tryIsErrReg + ", label %" +
+        getSharedCodegenState().output.append("  br i1 " + tryIsErrReg + ", label %" +
             tryErrLabel + ", label %" + tryOkLabel + "\n")
 
-        output.append(tryErrLabel + ":\n")
+        getSharedCodegenState().output.append(tryErrLabel + ":\n")
         // Either propagate the Err wrapper or drop it for a non-Result
         // return. In both cases take the original before defers can replace
         // the source slot, just as on an ordinary return edge.
-        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+        dropMoveOutOfExprCtxState(ctx, expr.operands[0])
         var propagatedReg: String = tryInnerReg
         if concreteResult != "" and targetConcreteResult != "" and
             concreteResult != targetConcreteResult {
@@ -187,7 +187,7 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         emitErrorExitDefersState(ctx, getFeatureDeferCountImpl(),
             getFeatureErrdeferCountImpl())
         // The early return leaves every pinned loop of this function.
-        emitLinkPinReleasesForReturn(output)
+        emitLinkPinReleasesForReturn(getSharedCodegenState().output)
         let tryRetType = mapTypeState(currentFunctionReturnType)
         // A non-Result return does not hand the wrapper to its caller.
         // Dispose of its error payload and storage, including a fresh source
@@ -195,7 +195,7 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         if not returningResult {
             if dropGlueActive() {
                 dropEnsureGlueState(tryInnerType)
-                emitDropValue(output, tryInnerType,
+                emitDropValue(getSharedCodegenState().output, tryInnerType,
                     tryInnerReg)
             } else {
                 // Releasing the explicitly consumed container is intrinsic
@@ -211,9 +211,9 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
             }
         }
         // Error propagation leaves every scope of the function (D1).
-        dropReturnEdgeState(output, "")
+        dropReturnEdgeState(getSharedCodegenState().output, "")
         // Drop values before releasing their region's storage.
-        emitRegionFramesExitAllImpl(output)
+        emitRegionFramesExitAllImpl(getSharedCodegenState().output)
         let asyncState = getCurrentFunctionEmissionStateImpl()
         if asyncState.asyncCoroHdl != "" {
             if tryRetType != "void" {
@@ -222,40 +222,40 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
                     promised = propagatedReg
                     if tryRetType == "ptr" {
                         promised = getNextRegFn(getFeatureRegBoxImpl())
-                        output.append("  " + promised + " = inttoptr i64 " + propagatedReg + " to ptr\n")
+                        getSharedCodegenState().output.append("  " + promised + " = inttoptr i64 " + propagatedReg + " to ptr\n")
                     }
                 }
-                output.append("  store " + tryRetType + " " + promised +
+                getSharedCodegenState().output.append("  store " + tryRetType + " " + promised +
                     ", ptr " + asyncState.asyncPromise + "\n")
             }
-            output.append("  br label %" + asyncState.asyncFinalLabel + "\n")
+            getSharedCodegenState().output.append("  br label %" + asyncState.asyncFinalLabel + "\n")
         } else if tryRetType == "void" {
-            output.append("  ret void\n")
+            getSharedCodegenState().output.append("  ret void\n")
         } else if returningResult {
             if tryRetType == "ptr" {
                 let tryPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + tryPtrReg + " = inttoptr i64 " +
+                getSharedCodegenState().output.append("  " + tryPtrReg + " = inttoptr i64 " +
                     propagatedReg + " to ptr\n")
-                output.append("  ret ptr " + tryPtrReg + "\n")
+                getSharedCodegenState().output.append("  ret ptr " + tryPtrReg + "\n")
             } else {
-                output.append("  ret " + tryRetType + " " + propagatedReg + "\n")
+                getSharedCodegenState().output.append("  ret " + tryRetType + " " + propagatedReg + "\n")
             }
         } else if tryRetType == "ptr" {
-            output.append("  ret ptr null\n")
+            getSharedCodegenState().output.append("  ret ptr null\n")
         } else if tryRetType == "double" or tryRetType == "float" {
-            output.append("  ret " + tryRetType + " 0.0\n")
+            getSharedCodegenState().output.append("  ret " + tryRetType + " 0.0\n")
         } else {
-            output.append("  ret " + tryRetType + " 0\n")
+            getSharedCodegenState().output.append("  ret " + tryRetType + " 0\n")
         }
 
-        output.append(tryOkLabel + ":\n")
+        getSharedCodegenState().output.append(tryOkLabel + ":\n")
         cseClear()
         let tryUnwrapCall = ParserExpressionNode.new()
         tryUnwrapCall.kind = "MethodCall"
         // Success consumes the same wrapper as the error edge. intoOk
         // moves the payload and releases the arrays/container exactly once;
         // its specialised lowering also releases erased String/data boxes.
-        dropMoveOutOfExprCtxState(ctx, output, expr.operands[0], varNames)
+        dropMoveOutOfExprCtxState(ctx, expr.operands[0])
         tryUnwrapCall.variableName = "intoOk"
         tryUnwrapCall.callee = "intoOk"
         tryUnwrapCall.operands.push(resultRegisterExpressionState(tryInnerReg,
@@ -263,7 +263,7 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         let payloadReg = lowerExpression(ctx, tryUnwrapCall)
         if inferLoweredExpressionType(ctx, expr) == "String" {
             // The count moved out of storage belongs to this expression.
-            dropStringNoteFreshPieceState(output, payloadReg)
+            dropStringNoteFreshPieceState(getSharedCodegenState().output, payloadReg)
         }
         return payloadReg
     }

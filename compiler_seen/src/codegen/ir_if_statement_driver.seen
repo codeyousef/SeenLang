@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 // ir_if_statement_driver.seen - if/if-let statement lowering.
 
@@ -29,7 +30,7 @@ class IfStatementDriverResult {
 }
 
 fun tryEmitConstantIfStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, branchesEliminated: Int)
+    stmt: StatementNode, branchesEliminated: Int)
     r: IfStatementDriverResult {
 
     if sourceCoverageActive() { return IfStatementDriverResult.new(branchesEliminated) }
@@ -40,13 +41,13 @@ fun tryEmitConstantIfStatementState(ctx: CodegenLoweringContext,
     var newBranchesEliminated = branchesEliminated + 1
     if constantIfAction == 1 {
         mlLogDecision("branch-elim", "folded", "if-true")
-        emitFunctionBodyConstantIfNoteImpl(output, constantIfAction)
+        emitFunctionBodyConstantIfNoteImpl(getSharedCodegenState().output, constantIfAction)
         lowerBlock(ctx, stmt.thenBranch)
         return IfStatementDriverResult.new(newBranchesEliminated)
     }
     if constantIfAction == 2 {
         mlLogDecision("branch-elim", "folded", "if-false")
-        emitFunctionBodyConstantIfNoteImpl(output, constantIfAction)
+        emitFunctionBodyConstantIfNoteImpl(getSharedCodegenState().output, constantIfAction)
         if stmt.elseBranch.statements.length() > 0 {
             lowerBlock(ctx, stmt.elseBranch)
         }
@@ -56,9 +57,7 @@ fun tryEmitConstantIfStatementState(ctx: CodegenLoweringContext,
 }
 
 fun tryEmitPairedAssignmentSelectIfStatementState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    stmt: StatementNode, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, branchesEliminated: Int)
+    ctx: CodegenLoweringContext, stmt: StatementNode, branchesEliminated: Int)
     r: IfStatementDriverResult {
 
     let selectPlan = planPairedAssignmentSelectIfImpl(stmt)
@@ -66,8 +65,8 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
-    let varIdx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+    let varIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
         selectPlan.assignName)
     if varIdx < 0 {
         return IfStatementDriverResult.new(branchesEliminated)
@@ -75,10 +74,10 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
 
     // An owning slot is assigned through the assignment driver so the old
     // value is dropped and a named source is moved; never through a select.
-    if dropSlotIsOwner(varRegs[varIdx]) {
+    if dropSlotIsOwner(getSharedCodegenState().varRegs[varIdx]) {
         return IfStatementDriverResult.new(branchesEliminated)
     }
-    let varType = varTypes[varIdx]
+    let varType = getSharedCodegenState().varTypes[varIdx]
     let llvmType = mapTypeState(varType)
     if llvmType != "i64" and llvmType != "double" {
         return IfStatementDriverResult.new(branchesEliminated)
@@ -94,33 +93,31 @@ fun tryEmitPairedAssignmentSelectIfStatementState(
     let condReg = lowerExpression(ctx, stmt.condition)
     let thenReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.thenBranch.statements[0]))
     let elseReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.elseBranch.statements[0]))
-    emitFunctionBodyPairedSelectStoreImpl(output, getFeatureRegBoxImpl(),
-        condReg, llvmType, thenReg, elseReg, varRegs[varIdx])
+    emitFunctionBodyPairedSelectStoreImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+        condReg, llvmType, thenReg, elseReg, getSharedCodegenState().varRegs[varIdx])
     mlLogDecision("select", "if-else", selectPlan.assignName)
     return IfStatementDriverResult.new(branchesEliminated + 1)
 }
 
 fun tryEmitSingleArmSelectIfStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    branchesEliminated: Int) r: IfStatementDriverResult {
+    stmt: StatementNode, branchesEliminated: Int) r: IfStatementDriverResult {
 
     let singlePlan = planSingleArmSelectIfImpl(stmt)
     if not singlePlan.isValid {
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
-    let singleIdx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+    let singleIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
         singlePlan.assignName)
     if singleIdx < 0 {
         return IfStatementDriverResult.new(branchesEliminated)
     }
 
-    if dropSlotIsOwner(varRegs[singleIdx]) {
+    if dropSlotIsOwner(getSharedCodegenState().varRegs[singleIdx]) {
         return IfStatementDriverResult.new(branchesEliminated)
     }
-    let singleType = varTypes[singleIdx]
+    let singleType = getSharedCodegenState().varTypes[singleIdx]
     let singleLlvmType = mapTypeState(singleType)
     if singleLlvmType != "i64" and singleLlvmType != "double" {
         return IfStatementDriverResult.new(branchesEliminated)
@@ -133,16 +130,14 @@ fun tryEmitSingleArmSelectIfStatementState(ctx: CodegenLoweringContext,
 
     let condReg = lowerExpression(ctx, stmt.condition)
     let rhsReg = lowerExpression(ctx, selectAssignmentRhsImpl(stmt.thenBranch.statements[0]))
-    emitFunctionBodySingleArmSelectStoreImpl(output, getFeatureRegBoxImpl(),
-        condReg, singleLlvmType, rhsReg, varRegs[singleIdx])
+    emitFunctionBodySingleArmSelectStoreImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+        condReg, singleLlvmType, rhsReg, getSharedCodegenState().varRegs[singleIdx])
     mlLogDecision("select", "max-min", singlePlan.assignName)
     return IfStatementDriverResult.new(branchesEliminated + 1)
 }
 
 fun tryEmitSelectOptimizedIfStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    branchesEliminated: Int) r: IfStatementDriverResult {
+    stmt: StatementNode, branchesEliminated: Int) r: IfStatementDriverResult {
 
     if sourceCoverageActive() { return IfStatementDriverResult.new(branchesEliminated) }
     // With owners in scope an assignment may move its source or drop the
@@ -151,20 +146,18 @@ fun tryEmitSelectOptimizedIfStatementState(ctx: CodegenLoweringContext,
         return IfStatementDriverResult.new(branchesEliminated)
     }
     let pairedResult = tryEmitPairedAssignmentSelectIfStatementState(ctx,
-        output, stmt, varNames, varRegs, varTypes, branchesEliminated)
+        stmt, branchesEliminated)
     if pairedResult.branchesEliminated != branchesEliminated {
         return pairedResult
     }
-    return tryEmitSingleArmSelectIfStatementState(ctx, output, stmt,
-        varNames, varRegs, varTypes, branchesEliminated)
+    return tryEmitSingleArmSelectIfStatementState(ctx, stmt,
+        branchesEliminated)
 }
 
 fun generateIfStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    branchesEliminated: Int) r: IfStatementDriverResult {
+    stmt: StatementNode, branchesEliminated: Int) r: IfStatementDriverResult {
 
-    let constantResult = tryEmitConstantIfStatementState(ctx, output, stmt,
+    let constantResult = tryEmitConstantIfStatementState(ctx, stmt,
         branchesEliminated)
     if constantResult.branchesEliminated != branchesEliminated {
         return constantResult
@@ -175,8 +168,7 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     let narrowTrue = narrowNamesWhenTrueImpl(stmt.condition)
     let narrowFalse = narrowNamesWhenFalseImpl(stmt.condition)
     if narrowTrue.length() == 0 and narrowFalse.length() == 0 {
-        let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, output,
-            stmt, varNames, varRegs, varTypes, branchesEliminated)
+        let selectResult = tryEmitSelectOptimizedIfStatementState(ctx, stmt, branchesEliminated)
         if selectResult.branchesEliminated != branchesEliminated {
             return selectResult
         }
@@ -184,36 +176,34 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
 
     let condReg = lowerExpression(ctx, stmt.condition)
     let condType = inferLoweredExpressionType(ctx, stmt.condition)
-    let condBool = emitConditionToI1Impl(output,
+    let condBool = emitConditionToI1Impl(getSharedCodegenState().output,
         condReg, condType)
-    coverSourceBranch(output, condBool)
-    let branching = emitFunctionBodyIfBranchingImpl(output,
+    coverSourceBranch(getSharedCodegenState().output, condBool)
+    let branching = emitFunctionBodyIfBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), condBool,
         computeIfBranchWeightMetadataForStatementImpl(stmt))
     let hasElseBranch = stmt.elseBranch.statements.length() > 0
     let beforeMovedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let beforeMovedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
-    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
-    let _ = bindNarrowedNamesWithGlobalStateImpl(output, getFeatureRegBoxImpl(),
-        varNames, varRegs, varTypes, narrowTrue, stmt.line, stmt.column, "t")
-    bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
-        narrowTrue, stmt.line, stmt.column, "t")
+    let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
+    let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+        getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, narrowTrue, stmt.line, stmt.column, "t")
+    bindNarrowedPathsState(ctx, narrowTrue, stmt.line, stmt.column, "t")
     lowerBlock(ctx, stmt.thenBranch)
     setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     let thenTerminated = getBlockTerminatedWithGlobalStateImpl()
     let thenMovedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let thenMovedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
-    finalizeConditionalEndBlockImpl(output, thenTerminated,
+    finalizeConditionalEndBlockImpl(getSharedCodegenState().output, thenTerminated,
         branching.endLabel)
-    output.append(branching.elseLabel + ":\n")
+    getSharedCodegenState().output.append(branching.elseLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     restoreMovedVariablesImpl(getCurrentFunctionEmissionStateImpl(), beforeMovedNames, beforeMovedCount)
     if hasElseBranch {
-        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
-            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, narrowFalse,
+        let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, narrowFalse,
             stmt.line, stmt.column, "e")
-        bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
-            narrowFalse, stmt.line, stmt.column, "e")
+        bindNarrowedPathsState(ctx, narrowFalse, stmt.line, stmt.column, "e")
         lowerBlock(ctx, stmt.elseBranch)
         setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     }
@@ -231,19 +221,18 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         mergeMovedVariablesImpl(getCurrentFunctionEmissionStateImpl(), thenMovedNames, thenMovedCount,
             elseMovedNames, elseMovedCount)
     }
-    finalizeConditionalEndBlockImpl(output, elseTerminated,
+    finalizeConditionalEndBlockImpl(getSharedCodegenState().output, elseTerminated,
         branching.endLabel)
     let allBranchesTerminated =
         hasElseBranch and thenTerminated and elseTerminated
     if not allBranchesTerminated {
-        output.append(branching.endLabel + ":\n")
+        getSharedCodegenState().output.append(branching.endLabel + ":\n")
         // `if x == null { return }` narrows x for the rest of the block.
         let afterNames = narrowNamesAfterIfImpl(stmt, narrowTrue, narrowFalse)
-        let _ = bindNarrowedNamesWithGlobalStateImpl(output,
-            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, afterNames,
+        let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, afterNames,
             stmt.line, stmt.column, "a")
-        bindNarrowedPathsState(ctx, output, varNames, varRegs, varTypes,
-            afterNames, stmt.line, stmt.column, "a")
+        bindNarrowedPathsState(ctx, afterNames, stmt.line, stmt.column, "a")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
     return IfStatementDriverResult.new(branchesEliminated)
@@ -261,8 +250,7 @@ fun emitIfLetLinkBindingState(output: StringBuilder, varNames: Array<String>,
 }
 
 fun generateIfLetStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    stmt: StatementNode) r: Void {
 
     // `if let n = l` on a Link<T>? (a nullable i64, design 3.6 L1): test the
     // value against 0 and bind the same i64 as a non-null Link<T>.
@@ -311,44 +299,44 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
     var branchReg = condReg
     if plainSubjectType != "" {
         branchReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + branchReg + " = icmp eq i64 0, 0\n")
+        getSharedCodegenState().output.append("  " + branchReg + " = icmp eq i64 0, 0\n")
     }
     if linkSubjectType != "" {
         branchReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + branchReg + " = icmp ne i64 " + condReg +
+        getSharedCodegenState().output.append("  " + branchReg + " = icmp ne i64 " + condReg +
             ", 0\n")
     }
     if optionPayloadType != "" {
         branchReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + branchReg + " = call i1 @__seen_opt_has(i64 " +
+        getSharedCodegenState().output.append("  " + branchReg + " = call i1 @__seen_opt_has(i64 " +
             condReg + ")\n")
     }
-    coverSourceBranch(output, branchReg)
-    let branching = emitFunctionBodyIfBranchingImpl(output,
+    coverSourceBranch(getSharedCodegenState().output, branchReg)
+    let branching = emitFunctionBodyIfBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), branchReg, "")
     let savedIfLetVarCount =
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames)
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     let beforeMovedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let beforeMovedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     var boundCount = 0
     if linkSubjectType != "" {
-        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
-            varTypes, savedIfLetVarCount, stmt.variableName, condReg,
+        boundCount = emitIfLetLinkBindingState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            getSharedCodegenState().varTypes, savedIfLetVarCount, stmt.variableName, condReg,
             linkSubjectType)
     } else if plainSubjectType != "" {
-        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
-            varTypes, savedIfLetVarCount, stmt.variableName, condReg,
+        boundCount = emitIfLetLinkBindingState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            getSharedCodegenState().varTypes, savedIfLetVarCount, stmt.variableName, condReg,
             plainSubjectType)
     } else if optionPayloadType != "" {
         let payloadReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + payloadReg + " = call i64 @__seen_opt_val(i64 " +
+        getSharedCodegenState().output.append("  " + payloadReg + " = call i64 @__seen_opt_val(i64 " +
             condReg + ")\n")
-        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
-            varTypes, savedIfLetVarCount, stmt.variableName, payloadReg,
+        boundCount = emitIfLetLinkBindingState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            getSharedCodegenState().varTypes, savedIfLetVarCount, stmt.variableName, payloadReg,
             optionPayloadType)
     } else {
-        boundCount = emitIfLetBindingStateImpl(output, getFeatureRegBoxImpl(),
-            varNames, varRegs, varTypes, savedIfLetVarCount, stmt.variableName,
+        boundCount = emitIfLetBindingStateImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, savedIfLetVarCount, stmt.variableName,
             condReg)
     }
     setActiveVarCountWithGlobalStateImpl(boundCount)
@@ -358,9 +346,9 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
     let thenMovedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let thenMovedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     let hasElseBranch = stmt.elseBranch.statements.length() > 0
-    finalizeConditionalEndBlockImpl(output, thenTerminated,
+    finalizeConditionalEndBlockImpl(getSharedCodegenState().output, thenTerminated,
         branching.endLabel)
-    output.append(branching.elseLabel + ":\n")
+    getSharedCodegenState().output.append(branching.elseLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     restoreMovedVariablesImpl(getCurrentFunctionEmissionStateImpl(), beforeMovedNames, beforeMovedCount)
     if hasElseBranch {
@@ -380,12 +368,12 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
         mergeMovedVariablesImpl(getCurrentFunctionEmissionStateImpl(), thenMovedNames, thenMovedCount,
             elseMovedNames, elseMovedCount)
     }
-    finalizeConditionalEndBlockImpl(output, elseTerminated,
+    finalizeConditionalEndBlockImpl(getSharedCodegenState().output, elseTerminated,
         branching.endLabel)
     let allBranchesTerminated =
         hasElseBranch and thenTerminated and elseTerminated
     if not allBranchesTerminated {
-        output.append(branching.endLabel + ":\n")
+        getSharedCodegenState().output.append(branching.endLabel + ":\n")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
 }
@@ -393,9 +381,7 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
 // FEL-3121: bind narrowed field paths (`if this.tail != null`). The path is
 // evaluated once on entry and its unwrapped handle kept in the reserved slot;
 // the pre-scan renamed the path's receivers in the region to that binding.
-fun bindNarrowedPathsState(ctx: CodegenLoweringContext, output: StringBuilder,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
-    names: Array<String>, line: Int, column: Int, tag: String) r: Void {
+fun bindNarrowedPathsState(ctx: CodegenLoweringContext, names: Array<String>, line: Int, column: Int, tag: String) r: Void {
 
     var i = 0
     while i < names.length() {
@@ -423,8 +409,8 @@ fun bindNarrowedPathsState(ctx: CodegenLoweringContext, output: StringBuilder,
                 while earlier < i {
                     let prefix = names[earlier]
                     if prefix.length() > prefixLength and path.startsWith(prefix + ".") and
-                        findActiveVariableIndexImpl(varNames,
-                            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+                        findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+                            getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
                             narrowReceiverNameImpl(prefix)) >= 0 {
                         prefixLength = prefix.length()
                         place = narrowReceiverNameImpl(prefix) + path.substring(prefixLength, path.length())
@@ -433,14 +419,14 @@ fun bindNarrowedPathsState(ctx: CodegenLoweringContext, output: StringBuilder,
                 }
                 let boxReg = lowerExpression(ctx, narrowPathExprImpl(place))
                 let valueReg = getNextRegFn(getFeatureRegBoxImpl())
-                output.append("  " + valueReg +
+                getSharedCodegenState().output.append("  " + valueReg +
                     " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                output.append("  store i64 " + valueReg + ", ptr " + slotReg +
+                getSharedCodegenState().output.append("  store i64 " + valueReg + ", ptr " + slotReg +
                     "\n")
                 let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
-                    varNames)
+                    getSharedCodegenState().varNames)
                 setActiveVarCountWithGlobalStateImpl(
-                    storeActiveVariableBindingImpl(varNames, varRegs, varTypes,
+                    storeActiveVariableBindingImpl(getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
                         activeCount, receiverName, slotReg, payload))
             }
         }

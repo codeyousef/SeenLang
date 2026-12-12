@@ -1,5 +1,6 @@
 // ir_unary_driver.seen - recursive unary expression lowering.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureBitfieldCountImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl}
@@ -82,7 +83,7 @@ fun tryEmitUnaryAddressOfMemberFieldState(output: StringBuilder,
 }
 
 fun tryEmitOverloadedUnaryState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     if expr.operands.length() == 0 {
         return ""
@@ -94,22 +95,22 @@ fun tryEmitOverloadedUnaryState(ctx: CodegenLoweringContext,
         return ""
     }
     let unaryValReg = lowerExpression(ctx, expr.operands[0])
-    return emitOverloadedUnaryCallImpl(output, getFeatureRegBoxImpl(),
+    return emitOverloadedUnaryCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         quoteIdentIfNeededImpl(unaryPlan.funcName), unaryPlan.retLlvmType,
         unaryValReg)
 }
 
 fun emitUnaryNegationState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let operandReg = lowerExpression(ctx, expr.operands[0])
     let operandType = inferLoweredExpressionType(ctx, expr.operands[0])
-    return emitUnaryNegationImpl(output, operandReg,
+    return emitUnaryNegationImpl(getSharedCodegenState().output, operandReg,
         operandType)
 }
 
 fun tryEmitNegatedComparisonState(ctx: CodegenLoweringContext,
-    output: StringBuilder, innerExpr: ParserExpressionNode) r: String {
+    innerExpr: ParserExpressionNode) r: String {
 
     if innerExpr.kind != "Binary" {
         return ""
@@ -127,49 +128,47 @@ fun tryEmitNegatedComparisonState(ctx: CodegenLoweringContext,
     }
     let aReg = lowerExpression(ctx, innerExpr.operands[0])
     let bReg = lowerExpression(ctx, innerExpr.operands[1])
-    return emitNegatedComparisonImpl(output, getFeatureRegBoxImpl(),
+    return emitNegatedComparisonImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         flippedOp, aReg, bReg)
 }
 
 fun emitUnaryLogicalNotState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let innerExpr = expr.operands[0]
-    let negatedCmpReg = tryEmitNegatedComparisonState(ctx, output, innerExpr)
+    let negatedCmpReg = tryEmitNegatedComparisonState(ctx, innerExpr)
     if negatedCmpReg != "" {
         return negatedCmpReg
     }
     let operandReg = lowerExpression(ctx, innerExpr)
     let operandType = inferLoweredExpressionType(ctx, innerExpr)
-    return emitUnaryLogicalNotImpl(output, getFeatureRegBoxImpl(),
+    return emitUnaryLogicalNotImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         operandReg, operandType)
 }
 
 fun emitUnaryAddressOfState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, insideUnsafe: Int,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    expr: ParserExpressionNode, insideUnsafe: Int) r: String {
 
     let addrOperand = expr.operands[0]
     let addrType = inferLoweredExpressionType(ctx, addrOperand)
-    let memberFieldReg = tryEmitUnaryAddressOfMemberFieldState(output,
-        addrOperand, varNames, varRegs, varTypes)
+    let memberFieldReg = tryEmitUnaryAddressOfMemberFieldState(getSharedCodegenState().output,
+        addrOperand, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
     if memberFieldReg != "" {
         return memberFieldReg
     }
     if addrOperand.kind == "Variable" or addrOperand.kind == "VarExpr" {
         var addrVarName = addrOperand.variableName
         if addrVarName == "" { addrVarName = addrOperand.literalValue }
-        let addrIdx = findActiveVariableIndexImpl(varNames,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames),
+        let addrIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
             addrVarName)
         if addrIdx >= 0 {
-            let addrVarReg = varRegs[addrIdx]
+            let addrVarReg = getSharedCodegenState().varRegs[addrIdx]
             if isClassTypeState(addrType) {
-                return emitUnaryAddressOfClassValueImpl(output,
+                return emitUnaryAddressOfClassValueImpl(getSharedCodegenState().output,
                     getFeatureRegBoxImpl(), addrVarReg)
             }
-            return emitUnaryAddressOfVariablePtrImpl(output,
+            return emitUnaryAddressOfVariablePtrImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), addrVarReg)
         }
     }
@@ -177,7 +176,7 @@ fun emitUnaryAddressOfState(ctx: CodegenLoweringContext,
 }
 
 fun emitUnaryDereferenceState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
+    expr: ParserExpressionNode,
     insideUnsafe: Int) r: String {
 
     let derefValReg = lowerExpression(ctx, expr.operands[0])
@@ -197,36 +196,33 @@ fun emitUnaryDereferenceState(ctx: CodegenLoweringContext,
             loadLlvmType = pointeeScalar
         }
     }
-    return emitUnaryDereferenceImpl(output, getFeatureRegBoxImpl(),
+    return emitUnaryDereferenceImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         derefValReg, loadLlvmType)
 }
 
 fun generateUnaryState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, insideUnsafe: Int,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    expr: ParserExpressionNode, insideUnsafe: Int) r: String {
 
-    let overloadedUnaryReg = tryEmitOverloadedUnaryState(ctx, output, expr)
+    let overloadedUnaryReg = tryEmitOverloadedUnaryState(ctx, expr)
     if overloadedUnaryReg != "" {
         return overloadedUnaryReg
     }
     if expr.operator == "-" {
-        return emitUnaryNegationState(ctx, output, expr)
+        return emitUnaryNegationState(ctx, expr)
     }
     if expr.operator == "not" or expr.operator == "!" {
-        return emitUnaryLogicalNotState(ctx, output, expr)
+        return emitUnaryLogicalNotState(ctx, expr)
     }
     if expr.operator == "&" {
-        return emitUnaryAddressOfState(ctx, output, expr, insideUnsafe,
-            varNames, varRegs, varTypes)
+        return emitUnaryAddressOfState(ctx, expr, insideUnsafe)
     }
     if expr.operator == "*" {
-        return emitUnaryDereferenceState(ctx, output, expr, insideUnsafe)
+        return emitUnaryDereferenceState(ctx, expr, insideUnsafe)
     }
     if isUnaryBitwiseNotOperatorImpl(expr.operator) {
         let operandReg = lowerExpression(ctx, expr.operands[0])
         let operandType = inferLoweredExpressionType(ctx, expr.operands[0])
-        return emitUnaryBitwiseNotImpl(output, getFeatureRegBoxImpl(),
+        return emitUnaryBitwiseNotImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             operandReg, operandType)
     }
     return getNextRegFn(getFeatureRegBoxImpl())

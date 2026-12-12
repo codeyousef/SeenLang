@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
@@ -85,8 +86,7 @@ fun generateAssignmentValueForSeenTypeState(
 }
 
 fun tryGenerateModuleConstantAssignmentState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    varName: String, valueExpr: ParserExpressionNode) r: Int {
+    ctx: CodegenLoweringContext, varName: String, valueExpr: ParserExpressionNode) r: Int {
 
     let constIdx = findModuleConstant(varName)
     if constIdx < 0 {
@@ -105,17 +105,17 @@ fun tryGenerateModuleConstantAssignmentState(
     if rawNullable {
         var payload = rawValueReg
         if valueSeenType == "String" {
-            payload = dropStringTakeValueState(output, valueExpr, rawValueReg)
+            payload = dropStringTakeValueState(getSharedCodegenState().output, valueExpr, rawValueReg)
         } else if targetType == "Float?" and valueSeenType == "Int" and
             not narrowIsNullLiteralImpl(valueExpr) {
-            payload = coerceAssignmentValueForLlvmTargetState(output, "double", valueSeenType, rawValueReg)
+            payload = coerceAssignmentValueForLlvmTargetState(getSharedCodegenState().output, "double", valueSeenType, rawValueReg)
         }
-        storedValueReg = coerceOptionStoreValueCoreImpl(output,
+        storedValueReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
             targetType, valueSeenType, payload, valueExpr.kind)
     } else {
-        let valueReg = prepareOwnedValueStoreState(output, targetType, rawValueReg,
+        let valueReg = prepareOwnedValueStoreState(getSharedCodegenState().output, targetType, rawValueReg,
             valueExpr.kind == "StructLiteral")
-        storedValueReg = coerceAssignmentValueForLlvmTargetState(output, constType, valueSeenType, valueReg)
+        storedValueReg = coerceAssignmentValueForLlvmTargetState(getSharedCodegenState().output, constType, valueSeenType, valueReg)
     }
     let ownedBox = rawNullable and dropKindOfTypeState(targetType) == 4
     // A function-typed global owns the closure environment it holds
@@ -125,11 +125,11 @@ fun tryGenerateModuleConstantAssignmentState(
     if (ownedBox or ownedFunction or dropUsesMemberwiseCopyState(targetType)) and
         not dropOverwriteSuppressed() {
         oldValue = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
+        getSharedCodegenState().output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
     }
-    emitStoreValueToPtrImpl(output, constType, storedValueReg,
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, constType, storedValueReg,
         "@" + varName)
-    dropTrackValueGlobalState(output, targetType, varName, constIdx)
+    dropTrackValueGlobalState(getSharedCodegenState().output, targetType, varName, constIdx)
     if oldValue != "" and ownedFunction {
         // The global slot may be a word or a pointer. Self-assignment keeps
         // the live record; glue ignores a plain code pointer or zero.
@@ -138,24 +138,24 @@ fun tryGenerateModuleConstantAssignmentState(
         var newWord = storedValueReg
         if constType == "ptr" {
             oldWord = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + oldWord + " = ptrtoint ptr " + oldValue + " to i64\n")
+            getSharedCodegenState().output.append("  " + oldWord + " = ptrtoint ptr " + oldValue + " to i64\n")
             newWord = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + newWord + " = ptrtoint ptr " + storedValueReg + " to i64\n")
+            getSharedCodegenState().output.append("  " + newWord + " = ptrtoint ptr " + storedValueReg + " to i64\n")
         }
         let differentFunction = getNextRegFn(getFeatureRegBoxImpl())
         let retiredFunction = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + differentFunction + " = icmp ne i64 " + oldWord + ", " + newWord + "\n")
-        output.append("  " + retiredFunction + " = select i1 " + differentFunction + ", i64 " +
+        getSharedCodegenState().output.append("  " + differentFunction + " = icmp ne i64 " + oldWord + ", " + newWord + "\n")
+        getSharedCodegenState().output.append("  " + retiredFunction + " = select i1 " + differentFunction + ", i64 " +
             oldWord + ", i64 0\n")
-        emitDropHandle(output, targetType, retiredFunction)
+        emitDropHandle(getSharedCodegenState().output, targetType, retiredFunction)
     } else if oldValue != "" and ownedBox {
         // Self-assignment keeps the live header. A zero handle is a no-op for glue.
         let different = getNextRegFn(getFeatureRegBoxImpl())
         let retired = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + different + " = icmp ne i64 " + oldValue + ", " + storedValueReg + "\n")
-        output.append("  " + retired + " = select i1 " + different + ", i64 " + oldValue + ", i64 0\n")
-        emitDropValue(output, targetType, retired)
-    } else if oldValue != "" and not dropEmitValueReferenceState(output,
+        getSharedCodegenState().output.append("  " + different + " = icmp ne i64 " + oldValue + ", " + storedValueReg + "\n")
+        getSharedCodegenState().output.append("  " + retired + " = select i1 " + different + ", i64 " + oldValue + ", i64 0\n")
+        emitDropValue(getSharedCodegenState().output, targetType, retired)
+    } else if oldValue != "" and not dropEmitValueReferenceState(getSharedCodegenState().output,
         targetType, oldValue, false, false) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten global Value")
     }
@@ -163,18 +163,16 @@ fun tryGenerateModuleConstantAssignmentState(
 }
 
 fun tryGenerateImplicitThisFieldAssignmentState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    varName: String, valueExpr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    ctx: CodegenLoweringContext, varName: String, valueExpr: ParserExpressionNode)
     r: Int {
 
-    let thisIdx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames), "this")
+    let thisIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), "this")
     if thisIdx < 0 {
         return 0
     }
 
-    let thisType = varTypes[thisIdx]
+    let thisType = getSharedCodegenState().varTypes[thisIdx]
     let structIdx = findStructReg(thisType, getGlobalStructNamesImpl())
     if structIdx < 0 {
         return 0
@@ -194,16 +192,16 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         fieldPlace.literalValue = "this"
         fieldPlace.variableName = varName
         if dropOwnsInlineUserCleanupState(fieldSeenType) or
-            dropScopedClassExprPlaceState(fieldSeenType, fieldPlace, varNames) {
+            dropScopedClassExprPlaceState(fieldSeenType, fieldPlace, getSharedCodegenState().varNames) {
             let inlineValue = generateAssignmentValueForSeenTypeState(ctx, valueExpr, fieldSeenType)
-            if not tryAssignMemberwiseValueFieldState(ctx, output, fieldPlace, valueExpr,
-                inlineValue, varNames, varRegs, varTypes) {
+            if not tryAssignMemberwiseValueFieldState(ctx, fieldPlace, valueExpr,
+                inlineValue) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline field overwrite")
             }
             if not dropOwnsInlineUserCleanupState(fieldSeenType) and
                 not dropSameInlinePlaceState(fieldPlace, valueExpr) and
                 dropTransparentVariableNameState(valueExpr) != varName {
-                dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+                dropMoveOutOfExprCtxState(ctx, valueExpr)
             }
             // The specialized sink handled source transfer (or self-store).
             return 2
@@ -213,9 +211,9 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         fieldSeenType)
     let fieldType = getFieldTypeState(thisType, varName)
     let valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
-    let valueToStore = prepareOwnedValueStoreState(output, fieldSeenType,
+    let valueToStore = prepareOwnedValueStoreState(getSharedCodegenState().output, fieldSeenType,
         valueReg, valueExpr.kind == "StructLiteral")
-    let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
+    let storedValueReg = coerceAssignmentValueForLlvmTargetState(getSharedCodegenState().output,
         fieldType, valueSeenType, valueToStore)
     var oldValueReg: String = ""
     if dropUsesMemberwiseCopyState(fieldSeenType) and not dropOverwriteSuppressed() {
@@ -237,14 +235,14 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         if dropStringFieldOwnedState(ctx, thisField) {
             stringOldReg = lowerExpression(ctx, thisField)
         }
-        thisStoredReg = dropStringTakeValueState(output, valueExpr,
+        thisStoredReg = dropStringTakeValueState(getSharedCodegenState().output, valueExpr,
             storedValueReg)
     }
-    emitImplicitThisFieldStoreImpl(output,
-        varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
+    emitImplicitThisFieldStoreImpl(getSharedCodegenState().output,
+        getSharedCodegenState().varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
         fieldIdx, fieldType, thisStoredReg)
-    dropStringFinishLocalAssignState(output, stringOldReg)
-    if oldValueReg != "" and not dropEmitValueReferenceState(output,
+    dropStringFinishLocalAssignState(getSharedCodegenState().output, stringOldReg)
+    if oldValueReg != "" and not dropEmitValueReferenceState(getSharedCodegenState().output,
         fieldSeenType, oldValueReg, false, false) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value references")
     }
@@ -252,29 +250,26 @@ fun tryGenerateImplicitThisFieldAssignmentState(
 }
 
 fun tryGenerateFallbackAssignmentTargetState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    varName: String, valueExpr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    ctx: CodegenLoweringContext, varName: String, valueExpr: ParserExpressionNode)
     r: Int {
 
-    if tryGenerateModuleConstantAssignmentState(ctx, output, varName,
+    if tryGenerateModuleConstantAssignmentState(ctx, varName,
         valueExpr) == 1 {
         // A global or field now owns the value: a named owner source moves.
-        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+        dropMoveOutOfExprCtxState(ctx, valueExpr)
         return 1
     }
     let implicitFieldAssigned = tryGenerateImplicitThisFieldAssignmentState(
-        ctx, output, varName, valueExpr, varNames, varRegs, varTypes)
+        ctx, varName, valueExpr)
     if implicitFieldAssigned == 1 {
-        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+        dropMoveOutOfExprCtxState(ctx, valueExpr)
     }
     if implicitFieldAssigned == 2 { return 1 }
     return implicitFieldAssigned
 }
 
 fun emitDistinctAssignmentTypeWarningState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    varType: String, valueExpr: ParserExpressionNode,
+    ctx: CodegenLoweringContext, varType: String, valueExpr: ParserExpressionNode,
     distinctTypeNames: String) r: Void {
 
     if distinctTypeNames == "" or
@@ -283,19 +278,17 @@ fun emitDistinctAssignmentTypeWarningState(
     }
     let rhsType = inferLoweredExpressionType(ctx, valueExpr)
     if rhsType != "" and rhsType != varType {
-        emitDistinctTypeMismatchWarningImpl(output, rhsType, varType)
+        emitDistinctTypeMismatchWarningImpl(getSharedCodegenState().output, rhsType, varType)
     }
 }
 
 fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
-    output: StringBuilder, idx: Int, valueExpr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    idx: Int, valueExpr: ParserExpressionNode) r: String {
 
-    let varType = varTypes[idx]
+    let varType = getSharedCodegenState().varTypes[idx]
     let rawValueReg = generateAssignmentValueForSeenTypeState(ctx, valueExpr,
         varType)
-    let valueReg = prepareOwnedValueStoreState(output, varType, rawValueReg,
+    let valueReg = prepareOwnedValueStoreState(getSharedCodegenState().output, varType, rawValueReg,
         valueExpr.kind == "StructLiteral")
     let llvmType = mapTypeState(varType)
     var valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
@@ -304,7 +297,7 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     if narrowPayloadTypeImpl(varType) != "" and
         (narrowPayloadTypeImpl(valueSeenType) == "" or valueReg == "0" or
             valueReg == "null") {
-        assignedReg = coerceOptionStoreValueCoreImpl(output,
+        assignedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
             varType, valueSeenType, valueReg,
             valueExpr.kind)
         if assignedReg != valueReg { valueSeenType = varType }
@@ -315,196 +308,189 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         let concreteName = modulePhysicalClassNameForIdentityImpl(
             trimGenericTypeNameImpl(valueSeenType), getGlobalStructNamesImpl())
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        assignedReg = emitDynTraitBoxImpl(output,
+        assignedReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
             assignedReg, concreteName, traitName)
         valueSeenType = varType
     }
-    let storedValueReg = coerceAssignmentValueForLlvmTargetState(output,
+    let storedValueReg = coerceAssignmentValueForLlvmTargetState(getSharedCodegenState().output,
         llvmType, valueSeenType, assignedReg)
     // D1(b): the old value of an owning local is dropped after the
     // right-hand side was evaluated and stored; a named owner source moves.
     var dropOldReg: String = ""
     let copiesValue = dropUsesMemberwiseCopyState(varType)
-    let scopedClass = dropOwnsScopedClassSlotState(varType, varRegs[idx])
-    let classSelf = scopedClass and dropTransparentVariableNameState(valueExpr) == varNames[idx]
+    let scopedClass = dropOwnsScopedClassSlotState(varType, getSharedCodegenState().varRegs[idx])
+    let classSelf = scopedClass and dropTransparentVariableNameState(valueExpr) == getSharedCodegenState().varNames[idx]
     let inlineCleanup = dropOwnsInlineUserCleanupState(varType)
-    let inlineSelf = inlineCleanup and dropTransparentVariableNameState(valueExpr) == varNames[idx]
+    let inlineSelf = inlineCleanup and dropTransparentVariableNameState(valueExpr) == getSharedCodegenState().varNames[idx]
     if inlineCleanup {
         if not inlineSelf {
             // The RHS count is already acquired in SSA. Detach its original
             // owner before snapshotting an overlapping old destination.
-            dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+            dropMoveOutOfExprCtxState(ctx, valueExpr)
             if not dropOverwriteSuppressed() {
-                dropOldReg = dropBeginInlineLocalOverwriteState(output, varRegs[idx], varType)
+                dropOldReg = dropBeginInlineLocalOverwriteState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], varType)
             }
         }
     } else if scopedClass {
         if not classSelf and not dropOverwriteSuppressed() {
-            dropOldReg = dropBeginScopedClassLocalOverwriteState(output, varRegs[idx], varType)
+            dropOldReg = dropBeginScopedClassLocalOverwriteState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], varType)
         }
     } else if copiesValue {
         // A ref parameter points at the caller's owning slot even though it
         // is not itself registered as an owner in this function.
         if not dropOverwriteSuppressed() {
             dropOldReg = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + dropOldReg + " = load " + llvmType +
-                ", ptr " + varRegs[idx] + "\n")
+            getSharedCodegenState().output.append("  " + dropOldReg + " = load " + llvmType +
+                ", ptr " + getSharedCodegenState().varRegs[idx] + "\n")
         }
     } else {
-        dropOldReg = dropBeginOwnerOverwriteState(ctx, output, varRegs[idx],
-            valueExpr, varNames, varTypes)
+        // The slot register is copied out: the overwrite reads the bindings.
+        let slotReg = getSharedCodegenState().varRegs[idx]
+        dropOldReg = dropBeginOwnerOverwriteState(ctx, slotReg, valueExpr)
     }
     // E6: an owning String local releases its old value after the new one
     // was claimed or copied (so "s = s" is safe).
-    let stringOldReg = dropStringBeginLocalAssignState(output, varRegs[idx],
+    let stringOldReg = dropStringBeginLocalAssignState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx],
         varType)
     var localStoredReg = storedValueReg
     if varType == "String" and llvmType == "%SeenString" {
-        localStoredReg = dropStringTakeValueState(output, valueExpr,
+        localStoredReg = dropStringTakeValueState(getSharedCodegenState().output, valueExpr,
             storedValueReg)
     }
-    emitStoreValueToPtrImpl(output, llvmType, localStoredReg, varRegs[idx])
-    dropStringFinishLocalAssignState(output, stringOldReg)
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, localStoredReg, getSharedCodegenState().varRegs[idx])
+    dropStringFinishLocalAssignState(getSharedCodegenState().output, stringOldReg)
     if inlineCleanup {
         if not inlineSelf {
-            dropReviveInlineLocalState(output, varRegs[idx], varType)
-            dropFinishInlineOverwriteState(output, varType, dropOldReg)
+            dropReviveInlineLocalState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], varType)
+            dropFinishInlineOverwriteState(getSharedCodegenState().output, varType, dropOldReg)
         } else {
             // `mark = mark as T` stores the same live value back; lowering
             // the cast may already have marked the local moved.
-            dropReviveInlineLocalState(output, varRegs[idx], varType)
+            dropReviveInlineLocalState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], varType)
         }
     } else if scopedClass {
         if not classSelf {
-            dropFinishScopedClassLocalOverwriteState(output, varRegs[idx], varType, dropOldReg)
+            dropFinishScopedClassLocalOverwriteState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], varType, dropOldReg)
         }
     } else if copiesValue {
-        if dropOldReg != "" and not dropEmitValueReferenceState(output,
+        if dropOldReg != "" and not dropEmitValueReferenceState(getSharedCodegenState().output,
             varType, dropOldReg, false, false) {
             abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value slot")
         }
-    } else { dropFinishOwnerOverwriteState(output, varRegs[idx], dropOldReg) }
+    } else { dropFinishOwnerOverwriteState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], dropOldReg) }
     // `x = x` moves nothing.
-    if not inlineCleanup and not classSelf and dropExprVariableName(valueExpr) != varNames[idx] {
-        dropMoveOutOfExprCtxState(ctx, output, valueExpr, varNames)
+    if not inlineCleanup and not classSelf and dropExprVariableName(valueExpr) != getSharedCodegenState().varNames[idx] {
+        dropMoveOutOfExprCtxState(ctx, valueExpr)
     }
     return varType
 }
 
 fun generateAssignmentExprState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    expr: ParserExpressionNode)
     r: Void {
 
-    generateNamedAssignmentState(ctx, output, expr.variableName,
-        expr.operands[0], varNames, varRegs, varTypes)
+    generateNamedAssignmentState(ctx, expr.variableName,
+        expr.operands[0])
 }
 
 // `varName = value`, from its parts (an assignment node or an ownership
 // operation's place and value).
 fun generateNamedAssignmentState(ctx: CodegenLoweringContext,
-    output: StringBuilder, varName: String, value: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    varName: String, value: ParserExpressionNode)
     r: Void {
 
-    let idx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames), varName)
+    let idx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), varName)
 
     if idx < 0 {
-        tryGenerateFallbackAssignmentTargetState(ctx, output, varName,
-            value, varNames, varRegs, varTypes)
+        tryGenerateFallbackAssignmentTargetState(ctx, varName,
+            value)
         return
     }
 
-    emitLocalVariableAssignmentState(ctx, output, idx, value,
-        varNames, varRegs, varTypes)
+    emitLocalVariableAssignmentState(ctx, idx, value)
 }
 
 fun generateAssignmentStatementState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    distinctTypeNames: String) r: Void {
+    stmt: StatementNode, distinctTypeNames: String) r: Void {
 
     let varName = stmt.variableName
-    let idx = findActiveVariableIndexImpl(varNames,
-        getBoundedActiveVarCountWithGlobalStateImpl(varNames), varName)
+    let idx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+        getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), varName)
 
     if idx < 0 {
-        tryGenerateFallbackAssignmentTargetState(ctx, output, varName,
-            stmt.initializer, varNames, varRegs, varTypes)
+        tryGenerateFallbackAssignmentTargetState(ctx, varName,
+            stmt.initializer)
         return
     }
 
-    let varType = varTypes[idx]
-    emitDistinctAssignmentTypeWarningState(ctx, output, varType,
+    let varType = getSharedCodegenState().varTypes[idx]
+    emitDistinctAssignmentTypeWarningState(ctx, varType,
         stmt.initializer, distinctTypeNames)
-    emitLocalVariableAssignmentState(ctx, output, idx, stmt.initializer,
-        varNames, varRegs, varTypes)
-    applyMoveAssignmentSemanticsState(output, varNames, varRegs, varTypes,
+    emitLocalVariableAssignmentState(ctx, idx, stmt.initializer)
+    applyMoveAssignmentSemanticsState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
         stmt.initializer)
-    emitTriviallyCopyableAssignmentNoteState(output, varType)
+    emitTriviallyCopyableAssignmentNoteState(getSharedCodegenState().output, varType)
 }
 
 fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
-    output: StringBuilder, place: ParserExpressionNode, value: ParserExpressionNode,
-    valueReg: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Bool {
+    place: ParserExpressionNode, value: ParserExpressionNode,
+    valueReg: String) r: Bool {
 
     let fieldType = inferLoweredExpressionType(ctx, place)
     let physicalOwner = dropOwnsInlineDataState(fieldType)
-    let scopedClass = dropScopedClassExprPlaceState(fieldType, place, varNames)
+    let scopedClass = dropScopedClassExprPlaceState(fieldType, place, getSharedCodegenState().varNames)
     if not dropUsesMemberwiseCopyState(fieldType) and not physicalOwner and not scopedClass { return false }
     if (physicalOwner or scopedClass) and dropSameInlinePlaceState(place, value) { return true }
     if place.operands.length() > 0 {
-        return assignMemberwiseValueFieldThroughState(ctx, output, place,
+        return assignMemberwiseValueFieldThroughState(ctx, place,
             place.operands[0], value, valueReg, fieldType, physicalOwner,
-            scopedClass, varNames, varRegs, varTypes)
+            scopedClass)
     }
     // A receiver written as a path (or the implicit `this`) gets its own node.
     var name = place.literalValue
     if name == "" { name = "this" }
-    return assignMemberwiseValueFieldThroughState(ctx, output, place,
+    return assignMemberwiseValueFieldThroughState(ctx, place,
         buildChainedPathExprImpl(name), value, valueReg, fieldType,
-        physicalOwner, scopedClass, varNames, varRegs, varTypes)
+        physicalOwner, scopedClass)
 }
 
 fun assignMemberwiseValueFieldThroughState(ctx: CodegenLoweringContext,
-    output: StringBuilder, place: ParserExpressionNode,
+    place: ParserExpressionNode,
     receiver: ParserExpressionNode, value: ParserExpressionNode,
     valueReg: String, fieldType: String, physicalOwner: Bool,
-    scopedClass: Bool, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: Bool {
+    scopedClass: Bool) r: Bool {
 
     let receiverType = inferLoweredExpressionType(ctx, receiver)
-    let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
-        varNames, varRegs, varTypes, 0)
+    let receiverPtr = assignmentReceiverAddressState(ctx, receiver,
+        0)
     if receiverPtr == "" {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot resolve Value field storage")
     }
-    let address = generateFieldAccessPtrState(output, receiverPtr, receiverType,
+    let address = generateFieldAccessPtrState(getSharedCodegenState().output, receiverPtr, receiverType,
         place.variableName)
-    let stored = prepareOwnedValueStoreState(output, fieldType, valueReg,
+    let stored = prepareOwnedValueStoreState(getSharedCodegenState().output, fieldType, valueReg,
         value.kind == "StructLiteral")
     let llvmType = mapTypeState(fieldType)
     let inlineCleanup = dropOwnsInlineUserCleanupState(fieldType) or scopedClass
     var oldToken: String = ""
     var oldValue: String = ""
     if inlineCleanup {
-        if not scopedClass { dropMoveOutOfExprCtxState(ctx, output, value, varNames) }
+        if not scopedClass { dropMoveOutOfExprCtxState(ctx, value) }
         if not dropOverwriteSuppressed() {
-            oldToken = dropBeginInlinePlaceOverwriteState(output, fieldType, address, place, varNames)
+            oldToken = dropBeginInlinePlaceOverwriteState(getSharedCodegenState().output, fieldType, address, place, getSharedCodegenState().varNames)
         }
     } else if not dropOverwriteSuppressed() {
         oldValue = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + oldValue + " = load " + llvmType + ", ptr " + address + "\n")
+        getSharedCodegenState().output.append("  " + oldValue + " = load " + llvmType + ", ptr " + address + "\n")
     }
-    emitStoreValueToPtrImpl(output, llvmType, stored, address)
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, stored, address)
     if inlineCleanup {
-        dropReviveInlinePlaceState(output, fieldType, address, place, varNames)
-        dropFinishInlineOverwriteState(output, fieldType, oldToken)
+        dropReviveInlinePlaceState(getSharedCodegenState().output, fieldType, address, place, getSharedCodegenState().varNames)
+        dropFinishInlineOverwriteState(getSharedCodegenState().output, fieldType, oldToken)
     } else if oldValue != "" {
-        if physicalOwner { emitDropValue(output, fieldType, oldValue) }
-        else if not dropEmitValueReferenceState(output, fieldType, oldValue, false, false) {
+        if physicalOwner { emitDropValue(getSharedCodegenState().output, fieldType, oldValue) }
+        else if not dropEmitValueReferenceState(getSharedCodegenState().output, fieldType, oldValue, false, false) {
             abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value field")
         }
     }
@@ -512,19 +498,17 @@ fun assignMemberwiseValueFieldThroughState(ctx: CodegenLoweringContext,
 }
 
 fun generateMemberAssignmentState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    expr: ParserExpressionNode)
     r: Void {
 
-    generateMemberAssignmentPartsState(ctx, output, expr.operands[0],
-        expr.operands[1], varNames, varRegs, varTypes)
+    generateMemberAssignmentPartsState(ctx, expr.operands[0],
+        expr.operands[1])
 }
 
 // `memberAccess = value`, from its parts.
 fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
-    output: StringBuilder, memberAccess: ParserExpressionNode,
-    value: ParserExpressionNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    memberAccess: ParserExpressionNode,
+    value: ParserExpressionNode) r: Void {
 
     if linkLoweringActive() {
         // Inference rewrites a link receiver into its checked dereference.
@@ -545,28 +529,27 @@ fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
     prepareModuleFunctionValueExpressionImpl(value, inferLoweredExpressionType(ctx, memberAccess))
     var valueReg = lowerOwningExpression(ctx, value)
     let valueSeenType = inferLoweredExpressionType(ctx, value)
-    if tryAssignMemberwiseValueFieldState(ctx, output, memberAccess, value,
-        valueReg, varNames, varRegs, varTypes) { return }
+    if tryAssignMemberwiseValueFieldState(ctx, memberAccess, value,
+        valueReg) { return }
     if valueSeenType == "String" {
         // A field keeps its String (E6): claim a temporary or copy.
-        valueReg = dropStringTakeValueState(output, value, valueReg)
+        valueReg = dropStringTakeValueState(getSharedCodegenState().output, value, valueReg)
     }
 
     if memberAccess.operands.length() > 0 and memberAccess.literalValue == "" {
         let receiverExpr = memberAccess.operands[0]
         var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-        if tryAssignInlineReceiverFieldState(ctx, output, receiverExpr,
-            fieldName, valueReg, value.kind, valueSeenType,
-            varNames, varRegs, varTypes) {
+        if tryAssignInlineReceiverFieldState(ctx, receiverExpr,
+            fieldName, valueReg, value.kind, valueSeenType) {
             return
         }
         var receiverReg = lowerExpression(ctx, receiverExpr)
         let payloadType = nullableMemberReceiverPayloadType(receiverType, fieldName)
         if payloadType != "" {
-            receiverReg = emitNullableReceiverPayloadState(output, receiverReg)
+            receiverReg = emitNullableReceiverPayloadState(getSharedCodegenState().output, receiverReg)
             receiverType = payloadType
         }
-        if emitValueReceiverMemberAssignmentState(output, receiverReg,
+        if emitValueReceiverMemberAssignmentState(getSharedCodegenState().output, receiverReg,
             receiverType, fieldName, valueReg, value.kind,
             valueSeenType) == 1 {
             return
@@ -579,9 +562,8 @@ fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
         if receiverExpr.kind != "" {
             // Named native locals and chained inline fields both require
             // their original aggregate storage, never a loaded class handle.
-            if tryAssignInlineReceiverFieldState(ctx, output, receiverExpr,
-                fieldName, valueReg, value.kind, valueSeenType,
-                varNames, varRegs, varTypes) {
+            if tryAssignInlineReceiverFieldState(ctx, receiverExpr,
+                fieldName, valueReg, value.kind, valueSeenType) {
                 return
             }
             if receiverName.contains(".") {
@@ -589,10 +571,10 @@ fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
                 var receiverReg = lowerExpression(ctx, receiverExpr)
                 let payloadType = nullableMemberReceiverPayloadType(receiverType, fieldName)
                 if payloadType != "" {
-                    receiverReg = emitNullableReceiverPayloadState(output, receiverReg)
+                    receiverReg = emitNullableReceiverPayloadState(getSharedCodegenState().output, receiverReg)
                     receiverType = payloadType
                 }
-                if emitValueReceiverMemberAssignmentState(output, receiverReg,
+                if emitValueReceiverMemberAssignmentState(getSharedCodegenState().output, receiverReg,
                     receiverType, fieldName, valueReg, value.kind,
                     valueSeenType) == 1 {
                     return
@@ -601,13 +583,13 @@ fun generateMemberAssignmentPartsState(ctx: CodegenLoweringContext,
         }
     }
 
-    if emitNamedReceiverMemberAssignmentState(output, receiverName,
-        fieldName, valueReg, value.kind, valueSeenType, varNames, varRegs,
-        varTypes) == 1 {
+    if emitNamedReceiverMemberAssignmentState(getSharedCodegenState().output, receiverName,
+        fieldName, valueReg, value.kind, valueSeenType, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+        getSharedCodegenState().varTypes) == 1 {
         return
     }
-    emitImplicitThisMemberAssignmentState(output, receiverName, fieldName,
-        valueReg, value.kind, valueSeenType, varNames, varRegs, varTypes)
+    emitImplicitThisMemberAssignmentState(getSharedCodegenState().output, receiverName, fieldName,
+        valueReg, value.kind, valueSeenType, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
 }
 
 // A field written through a `T?` receiver (this.outcome.status = v) lives in
@@ -631,27 +613,24 @@ fun emitNullableReceiverPayloadState(output: StringBuilder, boxReg: String)
 
 // Store `value` into `place` as an assignment statement would.
 fun emitOwnershipIntrinsicStoreState(ctx: CodegenLoweringContext,
-    output: StringBuilder, place: ParserExpressionNode,
-    value: ParserExpressionNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+    place: ParserExpressionNode,
+    value: ParserExpressionNode) r: Void {
 
     if place.kind == "VarExpr" or place.kind == "Variable" {
         var targetName = place.variableName
         if targetName == "" {
             targetName = place.literalValue
         }
-        generateNamedAssignmentState(ctx, output, targetName, value,
-            varNames, varRegs, varTypes)
+        generateNamedAssignmentState(ctx, targetName, value)
         return
     }
     if place.kind == "MemberAccess" {
-        generateMemberAssignmentPartsState(ctx, output, place, value,
-            varNames, varRegs, varTypes)
+        generateMemberAssignmentPartsState(ctx, place, value)
         return
     }
-    let indexResult = generateIndexAssignmentPartsState(ctx, output, place,
+    let indexResult = generateIndexAssignmentPartsState(ctx, place,
         value, getFeatureBoundsCheckEnabledImpl(),
-        getFeatureBoundsCheckLabelCountImpl(), varNames)
+        getFeatureBoundsCheckLabelCountImpl())
     setFeatureBoundsCheckLabelCountImpl(indexResult.boundsCheckLabelCount)
 }
 
@@ -659,42 +638,41 @@ fun emitOwnershipIntrinsicStoreState(ctx: CodegenLoweringContext,
 // and the replacement store, so receiver/index side effects cannot redirect
 // one half of take/replace/swap to a different slot.
 fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
-    output: StringBuilder, place: ParserExpressionNode, typeName: String,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    place: ParserExpressionNode, typeName: String)
     r: String {
 
     if place.kind == "Variable" or place.kind == "VarExpr" {
         var name = place.variableName
         if name == "" { name = place.literalValue }
-        let idx = findActiveVariableIndexImpl(varNames,
-            getBoundedActiveVarCountWithGlobalStateImpl(varNames), name)
-        if idx >= 0 { return varRegs[idx] }
+        let idx = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
+            getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), name)
+        if idx >= 0 { return getSharedCodegenState().varRegs[idx] }
         if findModuleConstant(name) >= 0 { return "@" + name }
         let thisExpr = buildChainedPathExprImpl("this")
         let thisType = inferLoweredExpressionType(ctx, thisExpr)
-        let thisAddress = assignmentReceiverAddressState(ctx, output, thisExpr,
-            varNames, varRegs, varTypes, 0)
+        let thisAddress = assignmentReceiverAddressState(ctx, thisExpr,
+            0)
         if thisAddress != "" {
-            return generateFieldAccessPtrState(output, thisAddress, thisType, name)
+            return generateFieldAccessPtrState(getSharedCodegenState().output, thisAddress, thisType, name)
         }
     }
     if place.kind == "MemberAccess" {
         if place.operands.length() > 0 {
             let receiverType = inferLoweredExpressionType(ctx, place.operands[0])
-            let receiverPtr = assignmentReceiverAddressState(ctx, output, place.operands[0],
-                varNames, varRegs, varTypes, 0)
+            let receiverPtr = assignmentReceiverAddressState(ctx, place.operands[0],
+                0)
             if receiverPtr != "" {
-                return generateFieldAccessPtrState(output, receiverPtr, receiverType, place.variableName)
+                return generateFieldAccessPtrState(getSharedCodegenState().output, receiverPtr, receiverType, place.variableName)
             }
         } else {
             var name = place.literalValue
             if name == "" { name = "this" }
             let receiver = buildChainedPathExprImpl(name)
             let receiverType = inferLoweredExpressionType(ctx, receiver)
-            let receiverPtr = assignmentReceiverAddressState(ctx, output, receiver,
-                varNames, varRegs, varTypes, 0)
+            let receiverPtr = assignmentReceiverAddressState(ctx, receiver,
+                0)
             if receiverPtr != "" {
-                return generateFieldAccessPtrState(output, receiverPtr, receiverType, place.variableName)
+                return generateFieldAccessPtrState(getSharedCodegenState().output, receiverPtr, receiverType, place.variableName)
             }
         }
     }
@@ -706,21 +684,21 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
         let llvmType = mapTypeState(typeName)
         var data: String = ""
         if baseType.startsWith("Array<") {
-            let labels = emitIndexBoundsCheckState(output, base, index,
+            let labels = emitIndexBoundsCheckState(getSharedCodegenState().output, base, index,
                 getFeatureBoundsCheckEnabledImpl(), getFeatureBoundsCheckLabelCountImpl())
             setFeatureBoundsCheckLabelCountImpl(labels)
             let dataSlot = getNextRegFn(getFeatureRegBoxImpl())
             data = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + dataSlot + " = getelementptr inbounds %SeenArray, ptr " +
+            getSharedCodegenState().output.append("  " + dataSlot + " = getelementptr inbounds %SeenArray, ptr " +
                 base + ", i32 0, i32 3\n")
-            output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
+            getSharedCodegenState().output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
         } else if baseType.startsWith("*") {
             data = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + data + " = inttoptr i64 " + base + " to ptr\n")
+            getSharedCodegenState().output.append("  " + data + " = inttoptr i64 " + base + " to ptr\n")
         }
         if data != "" {
             let address = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + address + " = getelementptr " + llvmType +
+            getSharedCodegenState().output.append("  " + address + " = getelementptr " + llvmType +
                 ", ptr " + data + ", i64 " + index + "\n")
             return address
         }
@@ -747,8 +725,8 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
         let llvmType = mapTypeState(typeName)
         let valueReg = lowerExpression(ctx, place)
         let slot = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + slot + " = alloca " + llvmType + ", align 8\n")
-        output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
+        getSharedCodegenState().output.append("  " + slot + " = alloca " + llvmType + ", align 8\n")
+        getSharedCodegenState().output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
         return slot
     }
     abort("error[E_VALUE_REFERENCE_TRACKING]: cannot resolve Value transfer storage")
@@ -756,17 +734,16 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
 }
 
 fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
-    typeName: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    expr: ParserExpressionNode, kind: Int,
+    typeName: String) r: String {
 
-    let address = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[0],
-        typeName, varNames, varRegs, varTypes)
+    let address = resolveMemberwiseValuePlaceState(ctx, expr.arguments[0],
+        typeName)
     let llvmType = mapTypeState(typeName)
     let old = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + old + " = load " + llvmType + ", ptr " + address + "\n")
+    getSharedCodegenState().output.append("  " + old + " = load " + llvmType + ", ptr " + address + "\n")
     if kind == 1 {
-        emitStoreValueToPtrImpl(output, llvmType, "zeroinitializer", address)
+        emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, "zeroinitializer", address)
         return old
     }
     if kind == 2 {
@@ -774,23 +751,22 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
         prepareModuleFunctionValueExpressionImpl(value, typeName)
         let raw = lowerOwningExpression(ctx, value)
         if isLoweringBlockTerminated(ctx) { return "0" }
-        let stored = prepareOwnedValueStoreState(output, typeName, raw,
+        let stored = prepareOwnedValueStoreState(getSharedCodegenState().output, typeName, raw,
             value.kind == "StructLiteral")
         if dropOwnsInlineUserCleanupState(typeName) {
-            dropMoveOutOfExprCtxState(ctx, output, value, varNames)
+            dropMoveOutOfExprCtxState(ctx, value)
         }
-        emitStoreValueToPtrImpl(output, llvmType, stored, address)
-        dropReviveInlinePlaceState(output, typeName, address, expr.arguments[0], varNames)
+        emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, stored, address)
+        dropReviveInlinePlaceState(getSharedCodegenState().output, typeName, address, expr.arguments[0], getSharedCodegenState().varNames)
         return old
     }
-    let otherAddress = resolveMemberwiseValuePlaceState(ctx, output,
-        expr.arguments[1], typeName, varNames, varRegs, varTypes)
+    let otherAddress = resolveMemberwiseValuePlaceState(ctx, expr.arguments[1], typeName)
     let other = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + other + " = load " + llvmType + ", ptr " + otherAddress + "\n")
-    emitStoreValueToPtrImpl(output, llvmType, other, address)
-    emitStoreValueToPtrImpl(output, llvmType, old, otherAddress)
-    dropReviveInlinePlaceState(output, typeName, address, expr.arguments[0], varNames)
-    dropReviveInlinePlaceState(output, typeName, otherAddress, expr.arguments[1], varNames)
+    getSharedCodegenState().output.append("  " + other + " = load " + llvmType + ", ptr " + otherAddress + "\n")
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, other, address)
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, llvmType, old, otherAddress)
+    dropReviveInlinePlaceState(getSharedCodegenState().output, typeName, address, expr.arguments[0], getSharedCodegenState().varNames)
+    dropReviveInlinePlaceState(getSharedCodegenState().output, typeName, otherAddress, expr.arguments[1], getSharedCodegenState().varNames)
     return "0"
 }
 
@@ -799,30 +775,29 @@ fun generateMemberwiseOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 // swapping. Resolve each place once and evaluate the replacement before
 // storing so nested expression effects keep their normal cleanup rules.
 fun generateStringOwnershipIntrinsicState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>) r: String {
-    let address = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[0],
-        "String", varNames, varRegs, varTypes)
+    expr: ParserExpressionNode, kind: Int) r: String {
+    let address = resolveMemberwiseValuePlaceState(ctx, expr.arguments[0],
+        "String")
     let old = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + old + " = load %SeenString, ptr " + address + "\n")
+    getSharedCodegenState().output.append("  " + old + " = load %SeenString, ptr " + address + "\n")
     if kind == 1 {
-        emitStoreValueToPtrImpl(output, "%SeenString", "zeroinitializer", address)
+        emitStoreValueToPtrImpl(getSharedCodegenState().output, "%SeenString", "zeroinitializer", address)
         return old
     }
     if kind == 2 {
         let value = expr.arguments[1]
         let raw = lowerOwningExpression(ctx, value)
         if isLoweringBlockTerminated(ctx) { return "0" }
-        let acquired = dropStringTakeValueState(output, value, raw)
-        emitStoreValueToPtrImpl(output, "%SeenString", acquired, address)
+        let acquired = dropStringTakeValueState(getSharedCodegenState().output, value, raw)
+        emitStoreValueToPtrImpl(getSharedCodegenState().output, "%SeenString", acquired, address)
         return old
     }
-    let otherAddress = resolveMemberwiseValuePlaceState(ctx, output, expr.arguments[1],
-        "String", varNames, varRegs, varTypes)
+    let otherAddress = resolveMemberwiseValuePlaceState(ctx, expr.arguments[1],
+        "String")
     let other = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + other + " = load %SeenString, ptr " + otherAddress + "\n")
-    emitStoreValueToPtrImpl(output, "%SeenString", other, address)
-    emitStoreValueToPtrImpl(output, "%SeenString", old, otherAddress)
+    getSharedCodegenState().output.append("  " + other + " = load %SeenString, ptr " + otherAddress + "\n")
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, "%SeenString", other, address)
+    emitStoreValueToPtrImpl(getSharedCodegenState().output, "%SeenString", old, otherAddress)
     return "0"
 }
 
@@ -832,18 +807,17 @@ fun generateStringOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 // `b`. The read value is the result. No old value is released here: it is
 // handed to the caller (take, replace) or to the other place (swap).
 fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
-    varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>)
+    expr: ParserExpressionNode, kind: Int)
     r: String {
 
     let place = expr.arguments[0]
     let oldType = inferLoweredExpressionType(ctx, place)
     if oldType == "String" {
-        return generateStringOwnershipIntrinsicState(ctx, output, expr, kind, varNames, varRegs, varTypes)
+        return generateStringOwnershipIntrinsicState(ctx, expr, kind)
     }
     if dropUsesMemberwiseCopyState(oldType) or dropOwnsInlineUserCleanupState(oldType) {
-        return generateMemberwiseOwnershipIntrinsicState(ctx, output, expr,
-            kind, oldType, varNames, varRegs, varTypes)
+        return generateMemberwiseOwnershipIntrinsicState(ctx, expr,
+            kind, oldType)
     }
     let oldReg = lowerExpression(ctx, place)
     // Automatic drop: the old value is the result (take, replace) or goes to
@@ -860,39 +834,35 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
             // here: inside a region it is regional and the place, declared
             // outside, would keep it past region teardown.
             let zero = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + zero + " = add i64 0, 0 ; take: empty " +
+            getSharedCodegenState().output.append("  " + zero + " = add i64 0, 0 ; take: empty " +
                 oldType + " handle\n")
             nullValue.kind = "PrecomputedValue"
             nullValue.variableName = ""
             nullValue.literalValue = zero
             nullValue.literalType = oldType
         }
-        emitOwnershipIntrinsicStoreState(ctx, output, place, nullValue,
-            varNames, varRegs, varTypes)
+        emitOwnershipIntrinsicStoreState(ctx, place, nullValue)
         dropSuppressOverwriteEnd()
         return oldReg
     }
     if kind == 2 {
-        emitOwnershipIntrinsicStoreState(ctx, output, place,
-            expr.arguments[1], varNames, varRegs, varTypes)
+        emitOwnershipIntrinsicStoreState(ctx, place,
+            expr.arguments[1])
         if place.kind != "VarExpr" and place.kind != "Variable" {
-            dropMoveOutOfExprCtxState(ctx, output, expr.arguments[1],
-                varNames)
+            dropMoveOutOfExprCtxState(ctx, expr.arguments[1])
         }
         dropSuppressOverwriteEnd()
         return oldReg
     }
     let other = expr.arguments[1]
-    emitOwnershipIntrinsicStoreState(ctx, output, place, other, varNames,
-        varRegs, varTypes)
+    emitOwnershipIntrinsicStoreState(ctx, place, other)
     // The old value of `a` is already in a register: hand it to the store
     // as a precomputed expression of its type.
     let saved = ParserExpressionNode.new()
     saved.kind = "PrecomputedValue"
     saved.literalValue = oldReg
     saved.literalType = oldType
-    emitOwnershipIntrinsicStoreState(ctx, output, other, saved, varNames,
-        varRegs, varTypes)
+    emitOwnershipIntrinsicStoreState(ctx, other, saved)
     dropSuppressOverwriteEnd()
     return "0"
 }
@@ -901,20 +871,19 @@ fun generateOwnershipIntrinsicState(ctx: CodegenLoweringContext,
 // value out of its source with no drop and yields its address word;
 // adoptRawOwner<T>(address) yields that address as a fresh owner of T.
 fun generateRawOwnerOperationState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, kind: Int,
-    varNames: Array<String>) r: String {
+    expr: ParserExpressionNode, kind: Int) r: String {
     let argument = expr.arguments[0]
     if kind == 1 {
         let valueType = inferLoweredExpressionType(ctx, argument)
         let valueReg = lowerOwningExpression(ctx, argument)
-        dropMoveOutOfExprCtxState(ctx, output, argument, varNames)
+        dropMoveOutOfExprCtxState(ctx, argument)
         let layout = mapTypeState(valueType)
         if layout == "i64" { return valueReg }
         if layout != "ptr" {
             abort("error[E_RAW_OWNER_LAYOUT]: intoRawOwner needs a heap owner, not " + valueType)
         }
         let word = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + word + " = ptrtoint ptr " + valueReg + " to i64\n")
+        getSharedCodegenState().output.append("  " + word + " = ptrtoint ptr " + valueReg + " to i64\n")
         return word
     }
     let ownerType = inferLoweredExpressionType(ctx, expr)
@@ -925,24 +894,24 @@ fun generateRawOwnerOperationState(ctx: CodegenLoweringContext,
         abort("error[E_RAW_OWNER_LAYOUT]: adoptRawOwner needs a heap owner type, not " + ownerType)
     }
     let owner = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + owner + " = inttoptr i64 " + address + " to ptr\n")
+    getSharedCodegenState().output.append("  " + owner + " = inttoptr i64 " + address + " to ptr\n")
     return owner
 }
 
 fun generateIndexAssignmentState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    boundsCheckEnabled: Int, boundsCheckLabelCount: Int, varNames: Array<String>)
+    expr: ParserExpressionNode,
+    boundsCheckEnabled: Int, boundsCheckLabelCount: Int)
     r: AssignmentDriverResult {
 
-    return generateIndexAssignmentPartsState(ctx, output, expr.operands[0],
-        expr.operands[1], boundsCheckEnabled, boundsCheckLabelCount, varNames)
+    return generateIndexAssignmentPartsState(ctx, expr.operands[0],
+        expr.operands[1], boundsCheckEnabled, boundsCheckLabelCount)
 }
 
 // `indexAccess = value`, from its parts.
 fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
-    output: StringBuilder, indexAccess: ParserExpressionNode,
+    indexAccess: ParserExpressionNode,
     value: ParserExpressionNode, boundsCheckEnabled: Int,
-    boundsCheckLabelCount: Int, varNames: Array<String>)
+    boundsCheckLabelCount: Int)
     r: AssignmentDriverResult {
 
     let array = indexAccess.operands[0]
@@ -958,42 +927,42 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
     let elementType = inferLoweredExpressionType(ctx, indexAccess)
     let physicalElement = dropOwnsInlineDataState(elementType)
     if arrayType.startsWith("Array<") and (dropUsesMemberwiseCopyState(elementType) or physicalElement) {
-        let nextBoundsCount = emitIndexBoundsCheckState(output, arrayReg, indexReg,
+        let nextBoundsCount = emitIndexBoundsCheckState(getSharedCodegenState().output, arrayReg, indexReg,
             boundsCheckEnabled, boundsCheckLabelCount)
         if physicalElement and dropSameInlinePlaceState(indexAccess, value) {
             return AssignmentDriverResult.new(nextBoundsCount)
         }
-        let stored = prepareOwnedValueStoreState(output, elementType, valueReg,
+        let stored = prepareOwnedValueStoreState(getSharedCodegenState().output, elementType, valueReg,
             value.kind == "StructLiteral")
         let inlineCleanup = dropOwnsInlineUserCleanupState(elementType)
         var oldToken: String = ""
         var inlineAddress: String = ""
         var oldValue: String = ""
         if inlineCleanup {
-            dropMoveOutOfExprCtxState(ctx, output, value, varNames)
+            dropMoveOutOfExprCtxState(ctx, value)
             inlineAddress = getNextRegFn(getFeatureRegBoxImpl())
-            output.append("  " + inlineAddress + " = call ptr @seen_arr_get_element_ptr(ptr " +
+            getSharedCodegenState().output.append("  " + inlineAddress + " = call ptr @seen_arr_get_element_ptr(ptr " +
                 arrayReg + ", i64 " + indexReg + ")\n")
             if not dropOverwriteSuppressed() {
-                oldToken = dropBeginInlinePlaceOverwriteState(output, elementType,
-                    inlineAddress, indexAccess, varNames)
+                oldToken = dropBeginInlinePlaceOverwriteState(getSharedCodegenState().output, elementType,
+                    inlineAddress, indexAccess, getSharedCodegenState().varNames)
             }
         } else if not dropOverwriteSuppressed() {
-            oldValue = emitTypedIndexAccessState(output, arrayType, arrayReg, indexReg)
+            oldValue = emitTypedIndexAccessState(getSharedCodegenState().output, arrayType, arrayReg, indexReg)
         }
         if inlineCleanup {
-            emitStoreValueToPtrImpl(output, mapTypeState(elementType), stored, inlineAddress)
+            emitStoreValueToPtrImpl(getSharedCodegenState().output, mapTypeState(elementType), stored, inlineAddress)
         } else {
-            emitPreparedIndexAssignmentState(output, arrayReg, indexReg, stored,
+            emitPreparedIndexAssignmentState(getSharedCodegenState().output, arrayReg, indexReg, stored,
                 arrayType, "PrecomputedValue", elementType, 0, nextBoundsCount,
                 "", "", "")
         }
         if inlineCleanup {
-            dropReviveInlinePlaceState(output, elementType, inlineAddress, indexAccess, varNames)
-            dropFinishInlineOverwriteState(output, elementType, oldToken)
+            dropReviveInlinePlaceState(getSharedCodegenState().output, elementType, inlineAddress, indexAccess, getSharedCodegenState().varNames)
+            dropFinishInlineOverwriteState(getSharedCodegenState().output, elementType, oldToken)
         } else if oldValue != "" {
-            if physicalElement { emitDropValue(output, elementType, oldValue) }
-            else if not dropEmitValueReferenceState(output, elementType, oldValue, false, false) {
+            if physicalElement { emitDropValue(getSharedCodegenState().output, elementType, oldValue) }
+            else if not dropEmitValueReferenceState(getSharedCodegenState().output, elementType, oldValue, false, false) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value element")
             }
         }
@@ -1001,7 +970,7 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
     }
     var checked = boundsCheckEnabled
     if checked == 1 and consumeBoundsProof(array, index) {
-        output.append("  ; bounds-proof: canonical zero-to-stable-length write\n")
+        getSharedCodegenState().output.append("  ; bounds-proof: canonical zero-to-stable-length write\n")
         checked = 0
     }
     var snapshotLen: String = ""
@@ -1013,7 +982,7 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
         snapshotData = boundsSnapshotData(snapshot)
         snapshotInRange = boundsPredicateFor(array, index)
     }
-    let newBoundsCount = emitPreparedIndexAssignmentState(output, arrayReg,
+    let newBoundsCount = emitPreparedIndexAssignmentState(getSharedCodegenState().output, arrayReg,
         indexReg, valueReg, arrayType, value.kind, valueSeenType,
         checked, boundsCheckLabelCount, snapshotLen, snapshotData, snapshotInRange)
     return AssignmentDriverResult.new(newBoundsCount)

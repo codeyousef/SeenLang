@@ -1,7 +1,7 @@
 // ir_await_driver.seen - recursive await expression lowering.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl, g_moduleFunctionOwner}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -11,16 +11,16 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 
 fun generateAwaitExpressionState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
+    expr: ParserExpressionNode,
     asyncFuncNames: String, asyncFuncRetTypes: String,
-    asyncFuncCount: Int, varNames: Array<String>) r: String {
+    asyncFuncCount: Int) r: String {
 
     let futureExpr = expr.operands[0]
     // Await consumes the selected frame even when its operand is a wrapper
     // around a conditional of existing Future owners.
     let hdlReg = lowerOwningExpression(ctx, futureExpr)
     // Await consumes the unique frame owner before reading its promise.
-    dropMoveOutOfExprCtxState(ctx, output, futureExpr, varNames)
+    dropMoveOutOfExprCtxState(ctx, futureExpr)
     let futureType = inferLoweredExpressionType(ctx, futureExpr)
     var payload = semanticFuturePayload(futureType)
     if payload == "" {
@@ -30,8 +30,8 @@ fun generateAwaitExpressionState(ctx: CodegenLoweringContext,
     var resultLlvmType: String = resolveAwaitExpressionResultLlvmTypeState(
         futureExpr, asyncFuncNames, asyncFuncRetTypes, asyncFuncCount)
     if payload != "" { resultLlvmType = mapTypeState(payload) }
-    emitAwaitPollLoopImpl(output, getFeatureRegBoxImpl(),
+    emitAwaitPollLoopImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         hdlReg)
-    return emitAwaitResultValueImpl(output, getFeatureRegBoxImpl(), hdlReg,
+    return emitAwaitResultValueImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), hdlReg,
         resultLlvmType)
 }

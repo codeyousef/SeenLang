@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 // ir_array_literal_driver.seen - array literal allocation and push leaves.
 
@@ -179,18 +180,18 @@ fun generateArrayLiteralElementValueState(ctx: CodegenLoweringContext,
 }
 
 fun generateArrayLiteralState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode, varNames: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
     let savedPendingType = getPendingArrayLiteralTypeWithGlobalStateImpl()
     let elementType = resolveArrayLiteralElementTypeState(ctx, expr)
-    let arrReg = emitArrayLiteralAllocationState(output, elementType)
+    let arrReg = emitArrayLiteralAllocationState(getSharedCodegenState().output, elementType)
     var pendingOwner: String = ""
     let ownerType = "Array<" + elementType + ">"
     if dropGlueActive() and expr.arguments.length() > 0 {
         dropEnsureGlueState(ownerType)
         pendingOwner = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + pendingOwner + " = ptrtoint ptr " + arrReg + " to i64\n")
-        if not dropRegisterOwnedHandleTemp(output, pendingOwner, ownerType) {
+        getSharedCodegenState().output.append("  " + pendingOwner + " = ptrtoint ptr " + arrReg + " to i64\n")
+        if not dropRegisterOwnedHandleTemp(getSharedCodegenState().output, pendingOwner, ownerType) {
             abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park partial Array literal")
         }
     }
@@ -206,15 +207,15 @@ fun generateArrayLiteralState(ctx: CodegenLoweringContext,
         }
         let argType = resolveArrayLiteralElementSeenTypeState(ctx, elemExpr,
             elementType)
-        emitArrayLiteralElementPushState(output, arrReg, argReg, argType,
+        emitArrayLiteralElementPushState(getSharedCodegenState().output, arrReg, argReg, argType,
             elemExpr.kind == "StructLiteral")
         // The initialized prefix owns each consumed element immediately;
         // later element propagation must not drop its previous owner too.
-        dropMoveOutOfExprCtxState(ctx, output, elemExpr, varNames)
+        dropMoveOutOfExprCtxState(ctx, elemExpr)
         elemIdx = elemIdx + 1
     }
 
-    if pendingOwner != "" and not dropClaimOwnedHandleTemp(output, pendingOwner, ownerType) {
+    if pendingOwner != "" and not dropClaimOwnedHandleTemp(getSharedCodegenState().output, pendingOwner, ownerType) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot transfer completed Array literal")
     }
     setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)

@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, optionStoreInnerTypeCoreImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -92,20 +93,18 @@ fun generateArraySwapMutatorMethodCallState(output: StringBuilder,
 }
 
 fun tryGenerateArrayMutatorMethodCallWithContextState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, methodName: String, receiverReg: String,
-    receiverType: String, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, methodName: String, receiverReg: String,
+    receiverType: String) r: String {
 
     let receiverIsArray = isArrayReceiverTypeImpl(receiverType)
     let mutatorPlan = planArrayMutatorMethodImpl(methodName,
         receiverIsArray, expr.arguments.length())
 
     if mutatorPlan.action == 1 {
-        return tryGenerateArrayFreeMutatorMethodCallState(output,
+        return tryGenerateArrayFreeMutatorMethodCallState(getSharedCodegenState().output,
             receiverReg, receiverType, methodName, expr.literalValue,
-            expr.variableName, expr.arguments.length(), varNames, varRegs,
-            varTypes)
+            expr.variableName, expr.arguments.length(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            getSharedCodegenState().varTypes)
     }
 
     if mutatorPlan.action == 2 {
@@ -123,7 +122,7 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
         }
         if elementType != "" and optionStoreInnerTypeCoreImpl(elementType) != "" and
             argType != elementType {
-            let boxedReg = coerceOptionStoreValueCoreImpl(output,
+            let boxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                 elementType, argType, argReg,
                 argExpr.kind)
             if boxedReg != argReg {
@@ -131,19 +130,19 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
                 argType = elementType
             }
         }
-        let pushResult = generateArrayPushMutatorMethodCallState(output,
+        let pushResult = generateArrayPushMutatorMethodCallState(getSharedCodegenState().output,
             receiverReg, receiverType,
             expr.literalValue, receiverIsArray, argReg, argType,
-            argExpr.kind == "StructLiteral", varNames, varRegs, varTypes)
+            argExpr.kind == "StructLiteral", getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
         if pushResult != "" {
             return pushResult
         }
     }
 
     if mutatorPlan.action == 3 {
-        let popResult = generateArrayPopMutatorMethodCallState(output,
-            receiverReg, receiverType, expr.literalValue, varNames, varRegs,
-            varTypes)
+        let popResult = generateArrayPopMutatorMethodCallState(getSharedCodegenState().output,
+            receiverReg, receiverType, expr.literalValue, getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
+            getSharedCodegenState().varTypes)
         if popResult != "" {
             return popResult
         }
@@ -152,9 +151,9 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
     if mutatorPlan.action == 4 {
         let idxAReg = lowerExpression(ctx, expr.arguments[0])
         let idxBReg = lowerExpression(ctx, expr.arguments[1])
-        let swapResult = generateArraySwapMutatorMethodCallState(output,
-            receiverReg, expr.literalValue, idxAReg, idxBReg, varNames,
-            varRegs, varTypes, receiverType)
+        let swapResult = generateArraySwapMutatorMethodCallState(getSharedCodegenState().output,
+            receiverReg, expr.literalValue, idxAReg, idxBReg, getSharedCodegenState().varNames,
+            getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, receiverType)
         if swapResult != "" {
             return swapResult
         }
@@ -171,10 +170,10 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
             valueType = inferLoweredExpressionType(ctx, expr.arguments[1])
             valueIsLiteral = expr.arguments[1].kind == "StructLiteral"
         }
-        let arrayPtr = tryResolveArrayMutatorPointerFromLiteralState(output,
-            varNames, varRegs, varTypes,
+        let arrayPtr = tryResolveArrayMutatorPointerFromLiteralState(getSharedCodegenState().output,
+            getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
             expr.literalValue)
-        return emitPreparedArrayRelocationMutatorMethodStateImpl(output,
+        return emitPreparedArrayRelocationMutatorMethodStateImpl(getSharedCodegenState().output,
             arrayPtr, receiverReg, receiverType,
             methodName, index, value, valueType, valueIsLiteral)
     }

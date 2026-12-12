@@ -1,5 +1,6 @@
 // ir_call_runtime_driver.seen - recursive runtime and math call drivers.
 
+import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl}
@@ -16,8 +17,7 @@ import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState}
 
 fun tryGenerateOptionRuntimeBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     if not isOptionRuntimeCallPlanImpl(funcName) or
         moduleNameShadowsPreludeConstructorImpl(funcName) {
@@ -29,10 +29,10 @@ fun tryGenerateOptionRuntimeBuiltinCallState(
         argReg = lowerExpression(ctx, expr.arguments[0])
         argType = inferLoweredExpressionType(ctx, expr.arguments[0])
         let activeValue = dropUsesMemberwiseCopyState(argType)
-        argReg = prepareOwnedValueStoreCoreImpl(output, argType, argReg,
+        argReg = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, argType, argReg,
             expr.arguments[0].kind == "StructLiteral")
         if isDataTypeState(argType) {
-            return emitOptionAggregateConstructorImpl(output,
+            return emitOptionAggregateConstructorImpl(getSharedCodegenState().output,
                 argReg, mapTypeState(argType),
                 getDataTypeSizeState(argType), expr.arguments[0].kind == "StructLiteral" and
                     not activeValue)
@@ -42,7 +42,7 @@ fun tryGenerateOptionRuntimeBuiltinCallState(
     if isClassTypeState(argType) {
         isClassArg = 1
     }
-    return emitOptionRuntimeBuiltinCallImpl(output,
+    return emitOptionRuntimeBuiltinCallImpl(getSharedCodegenState().output,
         funcName, argReg, argType, isClassArg)
 }
 
@@ -83,8 +83,7 @@ fun tryGenerateEmptyRuntimeBuiltinCallState(
 }
 
 fun tryGeneratePrintRuntimeBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     if not isPrintRuntimeCallPlanImpl(funcName) {
         return ""
@@ -92,15 +91,14 @@ fun tryGeneratePrintRuntimeBuiltinCallState(
     if shouldReadPrintRuntimeArgImpl(funcName, expr.arguments.length()) {
         let argType = inferLoweredExpressionType(ctx, expr.arguments[0])
         let argReg = lowerExpression(ctx, expr.arguments[0])
-        return emitPrintLikeCallImpl(output,
+        return emitPrintLikeCallImpl(getSharedCodegenState().output,
             funcName, argReg, argType)
     }
     return "0"
 }
 
 fun tryGenerateIoRuntimeBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     let ioAction = runtimeIoCallActionImpl(funcName, expr.arguments.length())
     if ioAction == 0 {
@@ -109,39 +107,38 @@ fun tryGenerateIoRuntimeBuiltinCallState(
 
     if ioAction == 1 {
         let argReg = lowerExpression(ctx, expr.arguments[0])
-        return emitReadTextRuntimeCallImpl(output, getFeatureRegBoxImpl(),
+        return emitReadTextRuntimeCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             argReg)
     }
 
     if ioAction == 2 {
         let pathReg = lowerExpression(ctx, expr.arguments[0])
         let contentReg = lowerExpression(ctx, expr.arguments[1])
-        return emitWriteTextRuntimeCallImpl(output, getFeatureRegBoxImpl(),
+        return emitWriteTextRuntimeCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             pathReg, contentReg)
     }
 
     if ioAction == 3 {
-        return emitArgsRuntimeCallImpl(output, getFeatureRegBoxImpl())
+        return emitArgsRuntimeCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl())
     }
 
     if ioAction == 5 {
         let pathReg = lowerExpression(ctx, expr.arguments[0])
-        return emitReadFileBytesPathRuntimeCallImpl(output,
+        return emitReadFileBytesPathRuntimeCallImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), pathReg)
     }
     return "0"
 }
 
 fun tryGeneratePanicRuntimeBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     if not isPanicRuntimeCallPlanImpl(funcName) {
         return ""
     }
     if shouldReadPanicRuntimeArgImpl(funcName, expr.arguments.length()) {
         let argReg = lowerExpression(ctx, expr.arguments[0])
-        let panicResult = emitPanicRuntimeCallImpl(output, getFeatureRegBoxImpl(),
+        let panicResult = emitPanicRuntimeCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             argReg)
         setBlockTerminatedWithGlobalStateImpl(true)
         return panicResult
@@ -150,24 +147,22 @@ fun tryGeneratePanicRuntimeBuiltinCallState(
 }
 
 fun tryGenerateRuntimeBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String,
-    currentClassParentName: String, varNames: Array<String>,
-    varRegs: Array<String>) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String,
+    currentClassParentName: String) r: String {
 
     let runtimePlan = planRuntimeBuiltinDispatchImpl(funcName,
         expr.arguments.length())
     if runtimePlan.shouldTryOption {
         let optionResult = tryGenerateOptionRuntimeBuiltinCallState(ctx,
-            output, expr, funcName)
+            expr, funcName)
         if optionResult != "" {
             return optionResult
         }
     }
 
     if runtimePlan.shouldTrySuper {
-        let superResult = tryGenerateSuperRuntimeBuiltinCallState(output,
-            funcName, currentClassParentName, varNames, varRegs)
+        let superResult = tryGenerateSuperRuntimeBuiltinCallState(getSharedCodegenState().output,
+            funcName, currentClassParentName, getSharedCodegenState().varNames, getSharedCodegenState().varRegs)
         if superResult != "" {
             return superResult
         }
@@ -183,41 +178,38 @@ fun tryGenerateRuntimeBuiltinCallState(
 
     if runtimePlan.shouldTryPrint {
         let printResult = tryGeneratePrintRuntimeBuiltinCallState(ctx,
-            output, expr, funcName)
+            expr, funcName)
         if printResult != "" {
             return printResult
         }
     }
 
     if runtimePlan.shouldTryIo {
-        let ioResult = tryGenerateIoRuntimeBuiltinCallState(ctx, output,
-            expr, funcName)
+        let ioResult = tryGenerateIoRuntimeBuiltinCallState(ctx, expr, funcName)
         if ioResult != "" {
             return ioResult
         }
     }
 
     if runtimePlan.shouldTryPanic {
-        return tryGeneratePanicRuntimeBuiltinCallState(ctx, output, expr,
+        return tryGeneratePanicRuntimeBuiltinCallState(ctx, expr,
             funcName)
     }
     return ""
 }
 
 fun tryGenerateCommandRuntimeBridgeCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, functionSymbol: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, functionSymbol: String) r: String {
 
     if functionSymbol != "__ExecuteCommand" or expr.arguments.length() != 1 {
         return ""
     }
     let argument = lowerExpression(ctx, expr.arguments[0])
-    return emitCommandResultRuntimeBridgeImpl(output, getFeatureRegBoxImpl(), argument)
+    return emitCommandResultRuntimeBridgeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), argument)
 }
 
 fun tryGenerateMathBuiltinCallState(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, funcName: String) r: String {
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     let argCount = expr.arguments.length()
     if not isMathRuntimeCallPlanImpl(funcName) {
@@ -231,7 +223,7 @@ fun tryGenerateMathBuiltinCallState(
     if shouldReadMathRuntimeArgImpl(argCount, 1) {
         mArg1 = lowerExpression(ctx, expr.arguments[1])
     }
-    let mResult = emitMathBuiltinCallImpl(output, getFeatureRegBoxImpl(),
+    let mResult = emitMathBuiltinCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         funcName, mArg0, mArg1)
     if mResult != "" {
         return mResult

@@ -1,8 +1,7 @@
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState}
 // ir_block_driver.seen - block scope/defer/dead-code lowering.
 
 import parser.real_parser.{BlockNode, ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropScopeExitState, dropBeginTakeRestoreState, dropEndTakeRestoreState, dropBeginDefaultOwnerPolicyState, dropEndDefaultOwnerPolicyState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, setFeatureDeferCountImpl}
 import codegen.ir_codegen_feature_state.{featureDeferExprCopyAtImpl}
@@ -36,14 +35,13 @@ class BlockDriverResult {
 fun generateBlockWithGlobalState(ctx: CodegenLoweringContext,
     block: BlockNode) r: Void {
 
-    generateBlockFromCodegenState(ctx, block, getSharedCodegenState())
+    generateBlockFromCodegenState(ctx, block)
 }
 
 fun generateBlockFromCodegenState(ctx: CodegenLoweringContext,
-    block: BlockNode, codegen: CodegenState) r: Void {
+    block: BlockNode) r: Void {
 
-    let result = generateBlockState(ctx, codegen.output, block,
-        codegen.varNames,
+    let result = generateBlockState(ctx, block,
         getFeatureDeferCountImpl(), g_deadStoreSkipVars,
         g_deadStoresEliminated, g_deadStatementsEliminated)
     setFeatureDeferCountImpl(result.deferCount)
@@ -53,18 +51,17 @@ fun generateBlockFromCodegenState(ctx: CodegenLoweringContext,
 }
 
 fun generateBlockState(ctx: CodegenLoweringContext,
-    output: StringBuilder, block: BlockNode, varNames: Array<String>,
-    deferCount: Int,
+    block: BlockNode, deferCount: Int,
     deadStoreSkipVars: String, deadStoresEliminated: Int,
     deadStatementsEliminated: Int) r: BlockDriverResult {
 
     let savedErrdeferCount = getFeatureErrdeferCountImpl()
     let blockScope = captureFunctionBodyBlockScopeImpl(deferCount,
         deadStoreSkipVars, getBoundedActiveVarCountWithGlobalStateImpl(
-        varNames))
+        getSharedCodegenState().varNames))
 
     let deadStoreScan = scanFunctionBodyDeadStorePatternsSnapshotImpl(
-        output, block, deadStoresEliminated, deadStoreSkipVars)
+        getSharedCodegenState().output, block, deadStoresEliminated, deadStoreSkipVars)
     var newDeadStoresEliminated = deadStoreScan.deadStoresEliminated
     var newDeadStoreSkipVars = deadStoreScan.deadStoreSkipVars
     var newDeadStatementsEliminated = deadStatementsEliminated
@@ -73,7 +70,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
     while i < block.statements.length() {
         if isLoweringBlockTerminated(ctx) {
             let deadCodeNotice =
-                emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl(output,
+                emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl(getSharedCodegenState().output,
                     block, i, newDeadStatementsEliminated)
             newDeadStatementsEliminated =
                 deadCodeNotice.deadStatementsEliminated
@@ -87,7 +84,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
         if block.statements[i].kind == "Return" {
             setBlockTerminatedWithGlobalStateImpl(true)
             let deadCodeNotice =
-                emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl(output,
+                emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl(getSharedCodegenState().output,
                     block, i + 1, newDeadStatementsEliminated)
             newDeadStatementsEliminated =
                 deadCodeNotice.deadStatementsEliminated
@@ -98,7 +95,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
 
     // Defers registered in this block run at its normal end, newest first.
     // (Under drop mode they run before the drops of this block's locals.)
-    var deferCleanupIdx = beginFunctionBodyBlockDeferredCleanupImpl(output,
+    var deferCleanupIdx = beginFunctionBodyBlockDeferredCleanupImpl(getSharedCodegenState().output,
         blockScope.savedDeferCount, getFeatureDeferCountImpl(),
         isLoweringBlockTerminated(ctx))
     while deferCleanupIdx >= blockScope.savedDeferCount {
@@ -108,7 +105,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
     setFeatureErrdeferCountImpl(savedErrdeferCount)
 
     // D1: defer blocks run before the drops of the same scope.
-    dropScopeExitState(output, blockScope.savedActiveVarCount,
+    dropScopeExitState(getSharedCodegenState().output, blockScope.savedActiveVarCount,
         isLoweringBlockTerminated(ctx))
     setActiveVarCountWithGlobalStateImpl(blockScope.savedActiveVarCount)
     return BlockDriverResult.new(blockScope.savedDeferCount,
