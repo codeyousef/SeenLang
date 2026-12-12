@@ -1,0 +1,114 @@
+// Trailing lambdas, as in Kotlin: a block after a call's closing paren, or
+// after a name with no parentheses, is a lambda passed as the last argument.
+// `{ a, b -> ... }` names its parameters; a block without a header takes
+// `it` when it names it. The lambda is the last parameter even after named
+// arguments or when parameters with defaults come before it. Conditions of if, while, for and match keep their
+// `{` as the body (inside parentheses a block is a lambda again), and
+// `Name { field: v }` stays a struct literal.
+
+class Point {
+    var x: Int
+    var y: Int
+}
+
+class Box {
+    var v: Int
+
+    fun map(f: (Int) -> Int) r: Int {
+        return f(this.v)
+    }
+
+    fun ok() r: Bool {
+        return this.v > 0
+    }
+}
+
+fun Box.combine(extra: Int, f: (Int, Int) -> Int) r: Int {
+    return f(this.v, extra)
+}
+
+class Handler {
+    var label: String
+    var step: (Int) -> Int
+
+    static fun new(label: String, own step: (Int) -> Int) r: Handler {
+        return Handler{label: label, step: step}
+    }
+
+    fun call(x: Int) r: Int {
+        let step = this.step
+        return step(x)
+    }
+}
+
+class Adder(amount: Int, step: (Int) -> Int) {
+    fun run() r: Int {
+        let step = this.step
+        return step(this.amount)
+    }
+}
+
+fun apply(x: Int, f: (Int) -> Int) r: Int {
+    return f(x)
+}
+
+fun run(f: () -> Int) r: Int {
+    return f()
+}
+
+fun twice(f: (Int) -> Int) r: Int {
+    return f(f(1))
+}
+
+fun pair(f: (Int, Int) -> Int) r: Int {
+    return f(3, 4)
+}
+
+fun scaled(x: Int, factor: Int = 2, f: (Int) -> Int) r: Int {
+    return f(x * factor)
+}
+
+fun positive(x: Int) r: Bool {
+    return x > 0
+}
+
+fun main() {
+    let base = 100
+    let a = apply(3) { v -> v + 1 }
+    let b = run { 5 }
+    let c = twice { it * 3 }
+    let box = Box{v: 2}
+    let d = box.map { it + 10 }
+    let e = box.map() { x -> x * x }
+    let f = pair { l, r -> l * 10 + r }
+    let g = run {
+        let t = 2
+        t * 21
+    }
+    let h = apply(1) { v -> v + base }
+    let i = box.combine(5) { l, r -> l * r }
+    let k = scaled(x: 4, factor: 3) { it + 1 }
+    let s = scaled(4) { it - 1 }
+    let handler = Handler.new("inc") { it + 1 }
+    let m = handler.call(41)
+    let adder = Adder(3) { v -> v * 7 }
+    let nested = run { twice { it + run { 1 } } }
+    let n = run { apply(2) { it * it } }
+    println("trailing {a} {b} {c} {d} {e} {f} {g} {h} {i} {k} {s} {handler.label}:{m} {adder.run()} {nested} {n}")
+
+    var shapes = 0
+    if positive(a) { shapes += 1 }
+    if box.ok() { shapes += 10 }
+    var w = 0
+    while positive(3 - w) { w += 1 }
+    if positive(apply(1) { it - 1 }) { shapes += 20000 }
+    for item in 0..(apply(1) { it + 1 }) { shapes += 100 }
+    let picked = match (apply(1) { it }) {
+        1 -> 1000
+        _ -> 5000
+    }
+    shapes += picked
+    let p = Point { x: 1, y: 2 }
+    let q = Point{x: 3, y: 4}
+    println("blocks {shapes} {w} {p.x + q.y}")
+}

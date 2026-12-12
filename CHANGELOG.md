@@ -13,6 +13,23 @@ memory-safety work is complete.
 
 ### Added
 
+- Trailing lambdas, as in Kotlin: a block after a call's closing paren is a
+  lambda passed as the call's last argument (`apply(3) { v -> v + 1 }`), and
+  so is a block after a name (`run { ... }`, `items.forEach { ... }`). The
+  lambda names its parameters before `->`; a block without a header takes
+  `it` when its body names it. It is passed as the callee's last parameter,
+  which must take a function (`E_CALL_ARITY` otherwise), also after named
+  arguments and over defaulted parameters of a module's own functions. It
+  works for functions, methods, extensions and constructors. The `{` after
+  the head of `if`, `while`, `for` and `match` still opens the body (inside
+  parentheses a block after a call is a lambda again), `Name { field: v }`
+  stays a struct literal, and facade component bodies keep slot blocks. A
+  block after a call had been parsed and silently dropped, so
+  `apply(3) { v -> v + 1 }` ran with a null function. A lambda passed to a
+  generic function no longer binds its type arguments as `() -> Unknown`
+  (`E_TYPE_BOUND`); its parameters take the types the other arguments bind.
+  Code generation still cannot lower a generic function that takes a function
+  parameter (`E_FUNCTION_VALUE_ABI`), with or without a trailing lambda.
 - `JsonValue.getMut(key)` and `JsonValue.getAtMut(index)` give exclusive
   (`ref`) access to a child of a JSON tree, so a nested node of a parsed
   document can be changed in place. `get` and `getAt` stay shared borrows. A
@@ -988,7 +1005,7 @@ memory-safety work is complete.
   so `five(1, 2)` for a five-parameter function ran and printed 3. The rule
   covers free, imported, extern and runtime-provided functions, static and
   instance methods, extensions, trait and bound generic methods, and function
-  values; a trailing block is not an argument and is reported as such. Stale
+  values; a trailing lambda counts as the last argument. Stale
   compiler unit tests that still called `dropBindRegistry` with the old seven
   arguments and `dropAppendObjectGlue` without its `firstField` now bind the
   codegen registry tables and pass every argument.

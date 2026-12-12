@@ -217,6 +217,13 @@ expect_output immutable_field_controls en "fields 7 3 2"
 expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
 expect_output call_argument_types en "types 7 3 42 2 102"
 
+# Trailing lambdas: a block after a call's parentheses or a name is the
+# last argument, for functions, methods, extensions and constructors; the
+# `{` of an if, while, for or match head still opens its body.
+expect_output trailing_lambda en "trailing 4 5 9 12 4 34 42 101 10 13 7 inc:42 21 3 4
+blocks 1211 3 5"
+expect_output arabic_trailing_lambda ar "arabic-trailing 40 2 4"
+
 check_rejected() {
     local fixture=$1 code=$2
     set +e
@@ -278,7 +285,10 @@ check_rejected call_imported_arity "E_CALL_ARITY]: 'scaled' takes 1 to 2 argumen
 check_rejected call_method_arity "E_CALL_ARITY]: 'Account.deposit' takes 2 arguments but this call passes 1; missing 'fee'"
 check_rejected call_static_arity "E_CALL_ARITY]: 'Account.new' takes 1 argument but this call passes 2"
 check_rejected call_function_value_arity "E_CALL_ARITY]: function value 'f' takes 2 arguments but this call passes 1"
-check_rejected call_trailing_block "a trailing block is not passed as an argument"
+check_rejected trailing_lambda_not_function "E_CALL_ARITY]: a trailing lambda is passed as the last parameter of 'add', but 'y' is not a function"
+check_rejected trailing_lambda_no_parameters "E_CALL_ARITY]: 'one' takes no arguments, so it cannot take a trailing lambda"
+check_rejected trailing_lambda_skips_default "E_CALL_ARITY]: 'Box.scaled' takes its trailing lambda as 'f', so pass 'factor' in the parentheses before it"
+check_rejected trailing_lambda_parameter_count "E_ARGUMENT_TYPE]: argument 'f' of 'apply' is a lambda taking 0 parameters, but the parameter is '(Int) -> Int'; name its parameter"
 # Arguments must be of their parameter's type (E_ARGUMENT_TYPE).
 check_rejected call_argument_type_string "E_ARGUMENT_TYPE]: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"
 check_rejected call_argument_type_class "E_ARGUMENT_TYPE]: argument 'p' of 'report'"

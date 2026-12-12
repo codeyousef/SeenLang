@@ -28,7 +28,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
-import parser.real_parser.{cloneParserExpression, getUiCallArgName}
+import parser.real_parser.{cloneParserExpression, getUiCallArgName, parserClosureIsTrailingLambda}
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
@@ -4062,6 +4062,8 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
             return label + " is a lambda taking " + localPlural(written, "parameter") +
                 ", but the parameter is '" + functionFormal.canonicalIdentity() + "'" + hint
         }
+        // A trailing lambda for a value parameter is the arity rule's.
+        if parserClosureIsTrailingLambda(argument) { return "" }
         let valueFormal = parseTypeRef(formalSpelling, 0, 0, "")
         if not valueFormal.valid or valueFormal.kind != "named" or
             valueFormal.isOpen(names) or valueFormal.isOpen(classNames) { return "" }
@@ -4386,7 +4388,10 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
     i = 0
     while i < expression.arguments.length() {
         let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
-        if formal.valid and formal.isOpen(names) and
+        // A closure literal binds no type argument: its parameters take the
+        // types the other arguments bind (localExpectedArgumentTypeInContext),
+        // and its own type is "() -> Unknown" until then.
+        if expression.arguments[i].kind != "Closure" and formal.valid and formal.isOpen(names) and
             localResolveTypeRef(resolver.env, registry, formal, declaredModule, canonical, classOwner) {
             var actualSpelling = localTypeOfExpression(resolver.env, registry, expression.arguments[i])
             // A generic call whose result is fixed only by its context

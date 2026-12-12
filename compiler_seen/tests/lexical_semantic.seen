@@ -1,6 +1,7 @@
 import bootstrap.frontend.{run_frontend_declarations}
 import lexer.lexer.{newSeenLexerCompat}
-import parser.real_parser.{newRealParserCompat, getParserRecoveryErrorCount}
+import parser.real_parser.{newRealParserCompat, getParserRecoveryErrorCount, parserCallHasTrailingLambda}
+import bootstrap.frontend.{frontendNormalizeNamedArguments}
 import typechecker.determinism.{DeterminismEffectGraph}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode}
 import parser.real_parser.{ParamNode, TypeNode, AnnotationNode, ImportSymbolNode}
@@ -2145,10 +2146,20 @@ fun testCallArity() r: Void {
     arityExpectRejected(arityDeclarations() +
         "fun run(f: (Int, Int) -> Int) r: Int { return f(1) }\n",
         "function value 'f' takes 2 arguments but this call passes 1", "function value")
+    // A trailing lambda is the last argument.
+    arityExpectAccepted(arityDeclarations() +
+        "fun main() r: Int {\n" +
+        "    let c = Counter.make(1)\n" +
+        "    return apply(3) { v -> v + 1 } + apply(3) { it * 2 }\n" +
+        "}\n", "trailing lambdas")
     arityExpectRejected(arityDeclarations() +
-        "fun main() r: Int { return apply(3) { println(\"x\") } }\n",
-        "'apply' takes 2 arguments but this call passes 1; missing 'f' (pass them, or give those parameters default values) (a trailing block is not passed",
-        "trailing block")
+        "fun main() r: Int { return five(1, 2, 3, 4) { 5 } }\n",
+        "a trailing lambda is passed as the last parameter of 'five', but 'e' is not a function",
+        "trailing lambda for a value parameter")
+    arityExpectRejected(arityDeclarations() +
+        "fun none() r: Int { return 1 }\nfun main() r: Int { return none { 2 } }\n",
+        "'none' takes no arguments, so it cannot take a trailing lambda",
+        "trailing lambda for a function without parameters")
 
     // Imported callees are checked with their declaring module's signature.
     let registry = SemanticDeclarationRegistry.new()
@@ -2244,6 +2255,99 @@ fun testArgumentTypes() r: Void {
         "matching named, constructor, function value and lambda arguments are accepted:\n" + accepted2)
 }
 
+fun trailingCallAt(program: ProgramNode, statement: Int) r: ParserExpressionNode {
+    let body = program.items[program.items.length() - 1].function.body
+    let st = body.statements[statement]
+    if st.initializer.kind != "None" and st.initializer.kind != "" { return st.initializer }
+    if st.condition.kind != "None" and st.condition.kind != "" { return st.condition }
+    return st.expression
+}
+
+fun trailingLambdaParameters(call: ParserExpressionNode) r: String {
+    let lambda = call.arguments[call.arguments.length() - 1]
+    var text = lambda.kind + ":"
+    var i = 0
+    while i < lambda.arguments.length() {
+        if i > 0 { text = text + "," }
+        text = text + lambda.arguments[i].literalValue
+        i = i + 1
+    }
+    return text
+}
+
+fun trailingDeclarations() r: String {
+    return "class Point {\n    var x: Int\n    var y: Int\n}\n" +
+    "class Box {\n    var v: Int\n" +
+    "    fun map(f: (Int) -> Int) r: Int { return f(this.v) }\n" +
+    "    fun scaled(x: Int, factor: Int = 2, f: (Int) -> Int) r: Int { return f(x * factor) }\n}\n" +
+    "fun Box.combine(extra: Int, f: (Int, Int) -> Int) r: Int { return f(this.v, extra) }\n" +
+    "fun apply(x: Int, f: (Int) -> Int) r: Int { return f(x) }\n" +
+    "fun run(f: () -> Int) r: Int { return f() }\n" +
+    "fun scaled(x: Int, factor: Int = 2, f: (Int) -> Int) r: Int { return f(x * factor) }\n" +
+    "fun positive(x: Int) r: Bool { return x > 0 }\n"
+}
+
+// Trailing lambdas, as in Kotlin: a block after a call's parentheses or
+// after a name is a lambda passed as the last argument, except where `{`
+// opens a statement body (conditions of if, while, for and match).
+fun testTrailingLambdas() r: Void {
+    let program = arityProgram(trailingDeclarations() +
+        "fun main() r: Int {\n" +
+        "    let a = apply(3) { v -> v + 1 }\n" +
+        "    let b = run { 5 }\n" +
+        "    let c = apply(1) { it * 2 }\n" +
+        "    let box = Box{{v: 2}}\n" +
+        "    let d = box.map { it + 10 }\n" +
+        "    let e = box.combine(5) { l, r -> l * r }\n" +
+        "    if positive(a) {{ println(\"p\") }}\n" +
+        "    if positive(apply(1) { it - 1 }) {{ println(\"q\") }}\n" +
+        "    let p = Point {{ x: 1, y: 2 }}\n" +
+        "    return a + b + c + d + e + p.x\n" +
+        "}\n")
+    let a = trailingCallAt(program, 0)
+    semanticExpect(a.kind == "Call" and a.arguments.length() == 2 and
+        parserCallHasTrailingLambda(a) and trailingLambdaParameters(a) == "Closure:v",
+        "apply(3) { v -> ... } passes a one-parameter lambda last")
+    let b = trailingCallAt(program, 1)
+    semanticExpect(b.kind == "Call" and b.arguments.length() == 1 and
+        trailingLambdaParameters(b) == "Closure:", "run { 5 } passes a lambda without parameters")
+    semanticExpect(trailingLambdaParameters(trailingCallAt(program, 2)) == "Closure:it",
+        "a header-less lambda naming it takes it")
+    let d = trailingCallAt(program, 4)
+    semanticExpect(d.kind == "MethodCall" and d.callee == "map" and
+        trailingLambdaParameters(d) == "Closure:it", "box.map { ... } is a method call")
+    semanticExpect(trailingLambdaParameters(trailingCallAt(program, 5)) == "Closure:l,r",
+        "{ l, r -> ... } names two parameters")
+    let condition = trailingCallAt(program, 6)
+    semanticExpect(condition.kind == "Call" and condition.arguments.length() == 1 and
+        not parserCallHasTrailingLambda(condition), "an if condition's `{` opens its body")
+    let nested = trailingCallAt(program, 7)
+    semanticExpect(nested.arguments.length() == 1 and
+        parserCallHasTrailingLambda(nested.arguments[0]),
+        "inside parentheses a block after a call is a trailing lambda again")
+    semanticExpect(trailingCallAt(program, 8).kind == "StructLiteral",
+        "Name { field: v } stays a struct literal")
+
+    // Named arguments, and defaults between the arguments and the lambda.
+    let named = arityProgram(trailingDeclarations() +
+        "fun main() r: Int { return scaled(x: 4, factor: 3) { it + 1 } + scaled(4) { it } }\n")
+    frontendNormalizeNamedArguments(named)
+    let namedRegistry = SemanticDeclarationRegistry.new()
+    collectLexicalSemanticModule(named, "trailing", "trailing.seen", namedRegistry)
+    let namedText = arityDiagnostics(checkLexicalSemanticModule(named, "trailing",
+        "trailing.seen", namedRegistry))
+    semanticExpect(not namedText.contains("E_CALL_ARITY") and not namedText.contains("E_ARGUMENT_TYPE"),
+        "a trailing lambda after named arguments or skipped defaults is the last parameter:\n" + namedText)
+    arityExpectRejected(trailingDeclarations() +
+        "fun use(box: Box) r: Int { return box.scaled(4) { it } }\n",
+        "'Box.scaled' takes its trailing lambda as 'f', so pass 'factor' in the parentheses before it",
+        "a method whose defaulted parameter would take the lambda")
+    let count = argumentTypeDiagnostics(trailingDeclarations() +
+        "fun main() r: Int { return apply(3) { 5 } }\n")
+    semanticExpect(count.contains("E_ARGUMENT_TYPE: argument 'f' of 'apply' is a lambda taking 0 parameters, but the parameter is '(Int) -> Int'; name its parameter"),
+        "a lambda must take its function type's parameters:\n" + count)
+}
+
 fun main() r: Int {
     testNullableDefaultRootIdentity()
     testDestructorSignatureValidation()
@@ -2286,6 +2390,7 @@ fun main() r: Int {
     testAmbientParallelCaptures()
     testCallArity()
     testArgumentTypes()
+    testTrailingLambdas()
     return 0
 }
 
