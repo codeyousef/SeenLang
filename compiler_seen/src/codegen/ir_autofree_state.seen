@@ -954,6 +954,145 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, output: StringBuilder,
         fallbackType, activeIndex)
 }
 
+// Owner of the fresh default of a native map `getOrDefault(key, T{..})`.
+// The runtime returns the found value or the default itself, so the result
+// may borrow the default: it cannot be released when the call returns. The
+// statement decides (dropBeginDefaultOwnerPolicyState):
+//   0 unowned: a binding may keep the result beyond the statement (an
+//     assignment, a let or var whose initializer only contains the call),
+//     or the statement kind is not one of those below;
+//   1 the statement's temporary, in an expression statement that assigns
+//     nothing, an `if` condition or a `return`: no binding outlives the
+//     statement (the reference check rejects any other escape);
+//   2 `let x = map.getOrDefault(k, T{..})`: a hidden slot reserved for the
+//     let (dropDefaultOwnerSlotNameState) owns the default until the
+//     binding's scope ends, like the `?:` owner slot.
+var g_dropDefaultOwnerPolicy: Int = 0
+var g_dropDefaultOwnerReg: String = ""
+var g_dropDefaultOwnerType: String = ""
+
+fun dropDefaultOwnerSlotNameState(letIndex: Int) r: String {
+    return "@default-owned:" + letIndex.toString()
+}
+
+// The reserved hidden default-owner slot of the let at pre-allocation index
+// letIndex, or "".
+fun dropDefaultOwnerSlotRegState(letIndex: Int) r: String {
+    if letIndex < 0 { return "" }
+    let name = dropDefaultOwnerSlotNameState(letIndex)
+    let names = getPreAllocatedVarsWithGlobalStateImpl()
+    let regs = getPreAllocatedRegsWithGlobalStateImpl()
+    var i = 0
+    while i < names.length() and i < regs.length() {
+        if names[i] == name { return regs[i] }
+        i = i + 1
+    }
+    return ""
+}
+
+// `let x = recv.getOrDefault(key, default)` exactly: the let reserves the
+// default's hidden owner slot.
+fun dropLetInitializerIsMapDefaultState(initializer: ParserExpressionNode) r: Bool {
+    return initializer.kind == "MethodCall" and
+        initializer.callee == "getOrDefault" and
+        initializer.arguments.length() == 2
+}
+
+fun dropBeginDefaultOwnerPolicyState(stmt: StatementNode) r: Int {
+    let saved = g_dropDefaultOwnerPolicy
+    g_dropDefaultOwnerPolicy = 0
+    let kind = stmt.kind
+    let top = stmt.expression.kind
+    let assigns = top == "Assignment" or top == "MemberAssignment" or
+        top == "IndexAssignment"
+    if (kind == "Expression" and not assigns) or kind == "If" or
+        kind == "Return" {
+        g_dropDefaultOwnerPolicy = 1
+    }
+    return saved
+}
+
+fun dropEndDefaultOwnerPolicyState(saved: Int) r: Void {
+    g_dropDefaultOwnerPolicy = saved
+}
+
+// Called before a getOrDefault call lowers its receiver: the let's owner
+// (policy 2) belongs to that outermost call only; a call nested in its
+// operands leaves its default unowned.
+fun dropTakeDefaultOwnerPolicyState() r: Int {
+    let policy = g_dropDefaultOwnerPolicy
+    if policy == 2 { g_dropDefaultOwnerPolicy = 0 }
+    return policy
+}
+
+// A nested function body (closure, parallel body) lowered inside a
+// statement never sees that statement's policy or pending let owner.
+var g_dropDefaultOwnerSavedPolicies: Array<Int> = Array<Int>()
+var g_dropDefaultOwnerSavedRegs: Array<String> = Array<String>()
+var g_dropDefaultOwnerSavedTypes: Array<String> = Array<String>()
+
+fun dropEnterNestedDefaultOwnerPolicyState() r: Void {
+    g_dropDefaultOwnerSavedPolicies.push(g_dropDefaultOwnerPolicy)
+    g_dropDefaultOwnerSavedRegs.push(g_dropDefaultOwnerReg)
+    g_dropDefaultOwnerSavedTypes.push(g_dropDefaultOwnerType)
+    g_dropDefaultOwnerPolicy = 0
+    g_dropDefaultOwnerReg = ""
+    g_dropDefaultOwnerType = ""
+}
+
+fun dropLeaveNestedDefaultOwnerPolicyState() r: Void {
+    if g_dropDefaultOwnerSavedPolicies.length() == 0 { return }
+    g_dropDefaultOwnerPolicy = g_dropDefaultOwnerSavedPolicies.pop()
+    g_dropDefaultOwnerReg = g_dropDefaultOwnerSavedRegs.pop()
+    g_dropDefaultOwnerType = g_dropDefaultOwnerSavedTypes.pop()
+}
+
+// After the native call: give a fresh owned default (an i64 class handle)
+// the owner its policy names.
+fun dropOwnNativeMapDefaultState(output: StringBuilder, policy: Int,
+    freshDefault: Bool, defaultReg: String, defaultType: String) r: Void {
+    if not dropGlueActive() or not freshDefault or policy == 0 { return }
+    if not defaultReg.startsWith("%") { return }
+    if defaultType == "" or defaultType == "String" or
+        dropUsesMemberwiseCopyState(defaultType) or
+        dropOwnsInlineDataState(defaultType) or
+        dropKindOfTypeState(defaultType) == 0 or
+        mapTypeState(defaultType) != "i64" { return }
+    dropEnsureGlueState(defaultType)
+    if policy == 1 {
+        dropRegisterOwnedHandleTemp(output, defaultReg, defaultType)
+        return
+    }
+    g_dropDefaultOwnerReg = defaultReg
+    g_dropDefaultOwnerType = defaultType
+}
+
+// The let requests its hidden owner before its initializer is lowered.
+fun dropRequestLetDefaultOwnerState() r: Void {
+    g_dropDefaultOwnerPolicy = 2
+    g_dropDefaultOwnerReg = ""
+    g_dropDefaultOwnerType = ""
+}
+
+// After the let stored its value: the default's word goes to the hidden
+// slot, registered as the owner dropped when the binding's scope ends.
+fun dropNoteLetDefaultOwnerState(output: StringBuilder, stmt: StatementNode,
+    varNames: Array<String>, ownerSlot: String) r: Void {
+    g_dropDefaultOwnerPolicy = 0
+    let reg = g_dropDefaultOwnerReg
+    let typeName = g_dropDefaultOwnerType
+    g_dropDefaultOwnerReg = ""
+    g_dropDefaultOwnerType = ""
+    if reg == "" or ownerSlot == "" { return }
+    output.append("  store i64 " + reg + ", ptr " + ownerSlot +
+        " ; getOrDefault default owned until the binding's scope ends\n")
+    let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
+        stmt.variableName)
+    if activeIndex < 0 { return }
+    dropRegisterOwner("@default-owned:" + stmt.variableName, ownerSlot,
+        typeName, activeIndex)
+}
+
 // Owner-table entry of the owner local this expression names, or -1.
 fun dropOwnerEntryOfExprState(expr: ParserExpressionNode,
     varNames: Array<String>) r: Int {
