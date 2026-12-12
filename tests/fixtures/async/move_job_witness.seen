@@ -1,14 +1,18 @@
 import move_job_witness_support.{MoveJob}
-import async.executor_core.{ExecutorOwnedJob, executorCaptureWitness, executorDropWitness}
+import async.executor_core.{ExecutorOwnedJob, executorCaptureWitness}
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let job = MoveJob{number: 7}
-    let discarded = executorCaptureWitness(job); executorDropWitness(discarded)
+    // Capture only borrows the move-only job: it stays usable afterwards.
+    let witness = executorCaptureWitness(job)
     if job.number != 7 { return 1 }
     let owner = ExecutorOwnedJob<MoveJob>.own(job)
     let value = owner.take()
-    if value.number != 7 { return 2 }; value.release()
+    if value.number != 7 { return 2 }
+    // Owner binding kept the very job the witness was captured from.
+    if witness.address != value as UInt64 { return 3 }
+    value.release()
     if seen_memory_used_bytes() != memory { abort("move-only job witness leaked allocations") }
     println("PASS: borrowed witness capture preserves a move-only job until owner binding")
     return 0

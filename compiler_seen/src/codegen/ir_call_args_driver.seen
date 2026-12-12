@@ -26,7 +26,7 @@ import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeNa
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, functionReturnTypeRecordedWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMovedVariableImpl}
@@ -282,12 +282,23 @@ fun callArgumentIsFunctionItemState(argExpr: ParserExpressionNode,
         resolveModuleFreeFunctionSymbolImpl(argExpr.variableName)) != ""
 }
 
-// The callee's written result type as declared in source ("" when unknown).
-fun callDeclaredResultSpellingState(funcName: String) r: String {
-    if g_moduleFunctionBindingsActive == 0 { return "" }
-    let index = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, funcName)
-    if index < 0 { return "" }
-    return moduleFunctionBindingRegistryImpl().callableReturnTypeName(index)
+// Registry row of the callee, or -1. Method and static calls reach codegen as
+// the lowered symbol `Owner_method` (generic owners by their base name); the
+// registry knows them as `Owner.method`, so each `_` is tried as the
+// separator, leftmost first.
+fun callDeclaredResultIndexState(funcName: String) r: Int {
+    if g_moduleFunctionBindingsActive == 0 or funcName == "" { return -1 }
+    let direct = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, funcName)
+    if direct >= 0 { return direct }
+    var cut = funcName.indexOf("_", 1)
+    while cut > 0 and cut + 1 < funcName.length() {
+        let dotted = funcName.substring(0, cut) + "." +
+            funcName.substring(cut + 1, funcName.length())
+        let index = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, dotted)
+        if index >= 0 { return index }
+        cut = funcName.indexOf("_", cut + 1)
+    }
+    return -1
 }
 
 // A scalar (or scalar-only wrapper) result holds no reference, and a String
@@ -295,6 +306,49 @@ fun callDeclaredResultSpellingState(funcName: String) r: String {
 // vtable} box alive, so the box is the call statement's temporary.
 fun dynBoxCannotOutliveResultState(resultType: String) r: Bool {
     return resultType == "String" or dropScalarWrapperResultState(resultType)
+}
+
+// 1 when this result spelling cannot hold the box, 0 when it may, -1 when it
+// says nothing. Registry spellings keep their convention prefix
+// (`borrow:dyn T`); an empty or Unknown spelling is not a Void result there.
+fun dynBoxDeclaredResultVerdictState(spelling: String) r: Int {
+    var resultType = spelling
+    let colon = resultType.indexOf(":", 0)
+    if colon > 0 and resultType.indexOf("::", 0) != colon {
+        let convention = resultType.substring(0, colon)
+        if convention == "borrow" or convention == "ref" or convention == "own" or
+            convention == "move" or convention == "inout" {
+            resultType = resultType.substring(colon + 1, resultType.length())
+        }
+    }
+    if resultType == "" or resultType == "Unknown" { return -1 }
+    if dynBoxCannotOutliveResultState(resultType) { return 1 }
+    return 0
+}
+
+// The box built for a borrowed `dyn` argument may be released at the end of
+// the call statement only when the callee's result is known not to hold it.
+// Both result sources are consulted; any one that may hold the box (a
+// `borrow dyn T` result handing the argument back, or an owner built around
+// it) keeps the box alive, and so does a callee neither source knows: an
+// unreleased box costs its 16 bytes, a released one leaves the result
+// dangling.
+fun dynArgumentBoxEndsWithCallState(funcName: String) r: Bool {
+    var known = false
+    if functionReturnTypeRecordedWithGlobalStateImpl(funcName) {
+        // A registered function with no written result lowers as Void.
+        if not dynBoxCannotOutliveResultState(
+            getFunctionReturnTypeWithGlobalStateImpl(funcName)) { return false }
+        known = true
+    }
+    let index = callDeclaredResultIndexState(funcName)
+    if index >= 0 {
+        let verdict = dynBoxDeclaredResultVerdictState(
+            moduleFunctionBindingRegistryImpl().callableReturnTypeName(index))
+        if verdict == 0 { return false }
+        if verdict == 1 { known = true }
+    }
+    return known
 }
 
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
@@ -660,8 +714,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             not dropCalleeIsConstructorState(funcName) and
             // Any other result may hold the box itself (`borrow dyn T`) or
             // an owner built around it.
-            (dynBoxCannotOutliveResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
-                dynBoxCannotOutliveResultState(callDeclaredResultSpellingState(funcName))) {
+            dynArgumentBoxEndsWithCallState(funcName) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.

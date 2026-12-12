@@ -1,0 +1,41 @@
+// A `borrow dyn` result that hands back a borrowed argument is the box the
+// caller built for that argument: the box must outlive the call statement,
+// and the result is only a view, so the object is dropped once, by its owner.
+// Free, method, static and imported callees all take this path. Each owning
+// `dyn` local after a call allocates a box that would reuse a released one.
+import views.{Valued, Lens, view}
+
+var drops: Int = 0
+
+class Provider {
+    var number: Int
+    fun value() r: Int { return this.number }
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+fun localView(borrow provider: dyn Valued) r: borrow dyn Valued { return provider }
+
+fun borrowedResults() r: Int {
+    let provider = Provider{number: 11}
+    let lens = Lens{tag: 0}
+    let local = localView(provider)
+    let first: dyn Valued = Provider{number: 100}
+    let imported = view(provider)
+    let second: dyn Valued = Provider{number: 100}
+    let looked = lens.look(provider)
+    let third: dyn Valued = Provider{number: 100}
+    let peeked = Lens.peek(provider)
+    let fourth: dyn Valued = Provider{number: 100}
+    return local.value() + imported.value() + looked.value() + peeked.value() +
+        first.value() + second.value() + third.value() + fourth.value()
+}
+
+fun main() r: Int {
+    let total = borrowedResults()
+    println("borrowed results " + total.toString() + " drops " + drops.toString())
+    // Four views of 11, four boxed fillers of 100; the provider and the
+    // fillers are each dropped exactly once.
+    if total != 444 or drops != 5 { return 1 }
+    println("PASS: borrowed dyn results outlive their call and never own the object")
+    return 0
+}

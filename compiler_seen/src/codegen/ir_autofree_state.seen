@@ -1963,8 +1963,12 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
                 }
                 if findStructReg(expr.literalValue,
                     getGlobalStructNamesImpl()) >= 0 {
-                    // Static method of a class: a factory.
-                    return true
+                    // Static method of a class: a factory, unless it hands
+                    // back a borrow (`static fun view(borrow x: dyn T) r:
+                    // borrow dyn T`): dropping that result dropped the
+                    // caller's object through the box.
+                    return not dropStaticMethodReturnsBorrowState(
+                        expr.literalValue, methodName)
                 }
                 receiverType = inferLoweredExpressionType(ctx,
                     dropVariableExprNamed(expr.literalValue))
@@ -2057,6 +2061,14 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     // the method's own result convention when that pass has not run here.
     return not dropMethodIdentityReturnsBorrowState(
         moduleReceiverMethodIdentityImpl(receiverType, methodName))
+}
+
+// A static method's result is a borrow: by its lowered `Owner_method` mark
+// (generic owners by base name) or its declared result convention.
+fun dropStaticMethodReturnsBorrowState(owner: String, methodName: String) r: Bool {
+    if dropCalleeReturnsBorrowState(dropGenericBase(owner) + "_" + methodName) { return true }
+    return dropMethodIdentityReturnsBorrowState(
+        moduleReceiverMethodIdentityImpl(owner, methodName))
 }
 
 // True when a resolved method identity's result is a borrow: written
