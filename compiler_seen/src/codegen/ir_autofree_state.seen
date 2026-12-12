@@ -14,7 +14,7 @@ import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl
 import typechecker.ownership_rules.{functionTypeParameterConvention}
 import typechecker.ownership_rules.{ownershipCastReadsAddress, conventionForResult}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
-import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot}
+import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot, dropRegisterBorrowBindingSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
 import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
@@ -23,7 +23,7 @@ import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dr
 import codegen.ir_drop_glue.{dropSetCurrentResultHeaderView, dropCurrentResultHeaderView, dropSetCurrentResultCopiesScalarNullable}
 import typechecker.ownership_rules.{ownershipScalarNullableType}
 import codegen.ir_value_coercion.{emitBorrowedNullableHeaderSnapshotCoreImpl}
-import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges}
+import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges, initializerShape}
 import codegen.ir_drop_glue.{dropBindClassDestructorFieldPaths, dropClassDestructorFlagPaths}
 import codegen.ir_drop_glue.{dropBeginScopedClassPlaceOverwrite, dropScopedClassOwnerType, dropBeginScopedClassOverwrite, dropScopedClassInlineType, dropBeginInlineOverwrite, dropFinishInlineOverwrite, dropClaimOwnedHandleTemp}
 import codegen.ir_drop_glue.{dropProjectionStorageDefinitionsFor, emitDropRegionalInlineTreeForOwner, emitDropRegionalInlineTree, dropInlineUserCleanupType}
@@ -2578,7 +2578,18 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
         dropDetachOwnerFieldState(ctx, stmt.initializer, true)
         owns = true
     }
-    if not owns { return }
+    if not owns {
+        // A `var` bound to a name or a place it does not own is a borrow
+        // binding (3.9). Assigning it later re-points the borrow, so the
+        // assigned place keeps its owner (emitLocalVariableAssignmentState).
+        let syntacticShape = initializerShape(stmt.initializer)
+        if dropStatementDeclaredWithVarState(stmt) and kind != 0 and
+            llvmType == dropSlotLlvmType(kind, varType) and slotReg.startsWith("%") and
+            (syntacticShape == 2 or syntacticShape == 3) {
+            dropRegisterBorrowBindingSlot(slotReg)
+        }
+        return
+    }
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(getSharedCodegenState().varNames,
         stmt.variableName)
     if activeIndex < 0 { return }

@@ -1,0 +1,56 @@
+// OUTPUT: repoint=4 data=4 leaked=0
+// A `var` bound to a borrowed parameter is a borrow binding. Pointing it at
+// an owner's field re-points the borrow: the field stays with its owner,
+// which still reads it and drops it. Moving the field out had emptied the
+// owner's field and left the array with no owner at all (a leak).
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Item { var v: Int }
+
+class Holder {
+    var items: Array<Item>
+    var count: Int
+}
+
+data Frame {
+    items: Array<Item>,
+    count: Int,
+}
+
+fun nextItems(items: Array<Item>) r: Array<Item> {
+    var next: Array<Item> = []
+    for x in items { next.push(Item{v: x.v + 1}) }
+    return next
+}
+
+fun repoint(items: Array<Item>) r: Int {
+    var active = items
+    let holder = Holder{items: nextItems(active), count: 0}
+    active = holder.items
+    return active.length() + holder.items.length()
+}
+
+fun repointData(items: Array<Item>) r: Int {
+    var active = items
+    let frame = Frame{items: nextItems(active), count: 0}
+    active = frame.items
+    return active.length() + frame.items.length()
+}
+
+fun round() r: Int {
+    let start: Array<Item> = [Item{v: 1}, Item{v: 2}]
+    return repoint(start) * 10 + repointData(start)
+}
+
+fun main() r: Int {
+    let first = round()
+    let baseline = unsafe { seen_memory_used_bytes() }
+    var i = 0
+    while i < 50 {
+        if round() != first { abort("re-pointed borrow changed the result") }
+        i = i + 1
+    }
+    let leaked = unsafe { seen_memory_used_bytes() } - baseline
+    println("repoint={first / 10} data={first % 10} leaked={leaked as Int}")
+    return 0
+}

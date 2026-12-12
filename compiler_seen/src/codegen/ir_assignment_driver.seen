@@ -8,7 +8,7 @@ import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
 import codegen.ir_autofree_state.{dropEnsureGlueState, dropCalleeReturnsBorrowState, dropCallBaseName, dropMethodIdentityReturnsBorrowState}
-import codegen.ir_drop_glue.{emitDropHandle}
+import codegen.ir_drop_glue.{emitDropHandle, dropIsBorrowBindingSlot}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
@@ -378,8 +378,11 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
             abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value slot")
         }
     } else { dropFinishOwnerOverwriteState(getSharedCodegenState().output, getSharedCodegenState().varRegs[idx], dropOldReg) }
-    // `x = x` moves nothing.
-    if not inlineCleanup and not classSelf and dropExprVariableName(valueExpr) != getSharedCodegenState().varNames[idx] {
+    // `x = x` moves nothing, and neither does pointing a borrow binding at
+    // a place: the place's owner still drops it. Moving it left the value
+    // with no owner (a leak) and emptied the place it still reads.
+    if not inlineCleanup and not classSelf and dropExprVariableName(valueExpr) != getSharedCodegenState().varNames[idx] and
+        not dropIsBorrowBindingSlot(getSharedCodegenState().varRegs[idx]) {
         dropMoveOutOfExprCtxState(ctx, valueExpr)
     }
     return varType
