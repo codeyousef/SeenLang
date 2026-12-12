@@ -119,6 +119,14 @@ dropped twice. A legal partial move can also free an owned field early.
 In safe code, freeing a borrowed owner is `E_DROP_NOT_OWNER`. A link
 does not own its target.
 
+Inside `unsafe`, `this.field.free()` through a borrowed receiver releases the
+field's storage in place and leaves it in the field. Assigning the field later
+in the same block (`this.field = v`) would drop that storage again, so it is
+`E_OWNERSHIP_USE_AFTER_MOVE`: assign the field without the `free()`, and the
+assignment drops the old value whole. A `free()` on a path that then leaves
+the block (`return`, `break`) is not affected. A field written without
+`this.` is not tracked by this check.
+
 Drops are not run when the program stops on a panic (index out of bounds,
 stale link, allocation failure).
 
