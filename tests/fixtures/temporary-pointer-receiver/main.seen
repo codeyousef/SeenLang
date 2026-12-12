@@ -1,0 +1,43 @@
+// A fresh Array or Map receiver (`parts(x).length()`) lowers to a pointer.
+// It is parked as a statement temporary by its i64 handle word and released
+// once the scalar result was read, also on the short-circuit path where the
+// receiver call never runs.
+
+fun parts(text: String) r: Array<String> {
+    return text.split(",")
+}
+
+fun counts(text: String) r: Map<String, Int> {
+    let table = Map<String, Int>()
+    table.insert(text, text.length())
+    table.insert(text + "!", text.length() + 1)
+    return table
+}
+
+fun trimmed(text: String) r: String {
+    return text.trim()
+}
+
+fun linkLike(typeName: String) r: Bool {
+    let spelling = trimmed(typeName)
+    if not spelling.endsWith("?") { return false }
+    let payload = trimmed(spelling.substring(0, spelling.length() - 1))
+    return trimmed(payload) == "a,b" and parts(payload).length() == 2
+}
+
+fun main() {
+    var total = 0
+    var round = 0
+    while round < 64 {
+        total = total + parts("x,y,z").length()
+        total = total + counts("p,q").length()
+        if linkLike(" a,b? ") { total = total + 1 }
+        if linkLike(" c? ") { total = total + 100 }
+        if linkLike("plain") { total = total + 1000 }
+        round = round + 1
+    }
+    if total != 64 * 6 {
+        abort("temporary pointer receiver count mismatch: " + total.toString())
+    }
+    println("PASS: fresh pointer receivers park as handle words and release once")
+}

@@ -6,7 +6,7 @@ import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, gen
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl, setOptionIntoSomeFailMessageImpl, optionIntoSomeFailMessageImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
-import codegen.ir_drop_glue.{dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropSourceOptionIdentity, dropSourceOptionPayload}
+import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp, dropSourceOptionIdentity, dropSourceOptionPayload}
 // ir_method_call_driver.seen - recursive method-call lowering driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -16,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropEnsureGlueState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
+import codegen.ir_autofree_state.{dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -240,8 +240,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             (methodName == "isErr" or methodName == "isOk" or methodName == "isOkay") and
             genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) and
             dropInitializerShapeState(ctx, expr.operands[0]) == 1 {
-            dropEnsureGlueState(receiverType)
-            dropRegisterOwnedHandleTemp(getSharedCodegenState().output, receiverReg, receiverType)
+            dropParkTemporaryReceiverState(receiverReg, receiverType)
         } else if dropGlueActive() and expr.operands[0].kind == "Call" and
             // A link dereference (`__seen_link_deref`) and other internal
             // calls yield a borrowed view of an existing owner.
@@ -249,8 +248,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             dropInitializerShapeState(ctx, expr.operands[0]) == 1 and
             dropTemporaryReceiverDropsState(receiverType, methodName,
                 inferLoweredExpressionType(ctx, expr)) {
-            dropEnsureGlueState(receiverType)
-            dropRegisterOwnedHandleTemp(getSharedCodegenState().output, receiverReg, receiverType)
+            dropParkTemporaryReceiverState(receiverReg, receiverType)
         }
         let simdRedResult = emitSimdReductionImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
             methodName, receiverReg, receiverType)

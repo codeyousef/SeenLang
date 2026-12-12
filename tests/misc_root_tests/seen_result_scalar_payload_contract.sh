@@ -87,12 +87,15 @@ for seen_type, llvm in widths.items():
     assert re.search(r'call i64 @[^ (]+\(' + llvm + r' %', body), \
         "make" + seen_type + " must pass its payload as " + llvm
 main = body_of(consumer, "main")
+# An unwrap of a temporary or of a local at its last use is lowered to its
+# consuming form intoOk (the payload moves out of the Result); either form
+# must return the exact payload width.
 for seen_type, llvm in widths.items():
-    assert re.search(r'call ' + llvm + r' @[^ (]*unwrap"?\(', main), \
+    assert re.search(r'call ' + llvm + r' @[^ (]*(unwrap|intoOk)"?\(', main), \
         "unwrap of Result<" + seen_type + "> must return " + llvm
 for ir in (provider, consumer):
     assert not re.search(r'call i64 @Ok\(', ir), "erased Ok constructor call"
-    assert not re.search(r'call [^@\n]*@Result_(unwrap|unwrapErr|isErr|isOkay)\(', ir), \
+    assert not re.search(r'call [^@\n]*@Result_(unwrap|unwrapErr|intoOk|intoErr|isErr|isOkay)\(', ir), \
         "erased Result method call"
     assert not re.search(r'bitcast i64 .* to float', ir), "width-invalid Float32 bitcast"
 print("PASS: concrete Result scalar payload widths")

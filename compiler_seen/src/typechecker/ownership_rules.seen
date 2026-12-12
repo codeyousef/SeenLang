@@ -2013,8 +2013,26 @@ fun ownershipTypeIsValue(registry: SemanticDeclarationRegistry,
         typeIdentity.contains("?") or typeIdentity.contains("generic:") {
         return false
     }
-    let index = registry.findCanonical(typeIdentity)
+    var index = registry.findCanonical(typeIdentity)
     if index < 0 { return false }
+    // An alias is a Value exactly when its target is. The target is spelled
+    // in the alias declaration's own module, and only a plain named target
+    // can be a Value; follow the chain without recursing.
+    var hops = 0
+    while registry.kinds[index] == "TypeAlias" {
+        if hops > 8 { return false }
+        let target = registry.decoratorFirstArgument(
+            registry.canonicalNames[index], "type_alias").trim()
+        if target == "" or target.contains("<") or target.contains("?") or
+            target.contains("(") or target.contains("[") or
+            target.contains(" ") { return false }
+        if target == "String" { return true }
+        if semanticIsBuiltinType(target) { return false }
+        let targetIndex = registry.lookupIndex(registry.modules[index], target)
+        if targetIndex < 0 { return false }
+        index = targetIndex
+        hops = hops + 1
+    }
     if registry.kinds[index] != "Struct" { return false }
     let canonical = registry.canonicalNames[index]
     if registry.hasDecorator(canonical, "c_resource") or

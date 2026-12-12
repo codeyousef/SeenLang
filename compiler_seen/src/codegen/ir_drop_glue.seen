@@ -687,8 +687,9 @@ fun dropRawNullableLinkType(typeName: String) r: Bool {
     let spelling = dropTrim(typeName)
     if not spelling.endsWith("?") { return false }
     let payload = dropTrim(spelling.substring(0, spelling.length() - 1))
-    return dropGenericBase(payload) == "Link" and
-        dropGenericArguments(payload).length() == 1
+    if dropGenericBase(payload) != "Link" { return false }
+    let arguments = dropGenericArguments(payload)
+    return arguments.length() == 1
 }
 
 // Bind the generic parameter names of every Seen class: names[i] is a
@@ -784,7 +785,8 @@ fun dropClassIndexOfBase(typeName: String) r: Int {
 fun dropClassIndex(typeName: String) r: Int {
     let idx = dropClassIndexOfBase(dropCanonicalType(typeName))
     if idx < 0 { return -1 }
-    if dropGenericParameterList(dropCanonicalType(typeName)).length() > 0 {
+    let parameters = dropGenericParameterList(dropCanonicalType(typeName))
+    if parameters.length() > 0 {
         return -1
     }
     return idx
@@ -878,7 +880,8 @@ fun dropGenericInstanceIndex(typeName: String) r: Int {
     if idx < 0 { return -1 }
     let params = dropGenericParameterList(base)
     if params.length() == 0 { return -1 }
-    if params.length() != dropGenericArguments(canonical).length() {
+    let arguments = dropGenericArguments(canonical)
+    if params.length() != arguments.length() {
         return -1
     }
     return idx
@@ -978,7 +981,8 @@ fun dropTypeKind(typeName: String) r: Int {
     if dropArrayElementType(typeName) != "" { return 2 }
     if ownershipNullableHeaderPayload(typeName) != "" { return 4 }
     if dropOptionPayloadType(typeName) != "" { return 4 }
-    if dropHashMapArguments(typeName).length() == 2 { return 5 }
+    let mapArguments = dropHashMapArguments(typeName)
+    if mapArguments.length() == 2 { return 5 }
     let collection = dropRuntimeCollectionBase(typeName)
     if collection == "Vec" { return 6 }
     if collection == "BTreeMap" { return 7 }
@@ -2672,7 +2676,8 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     var chainField = -1
     if allowChain { chainField = dropObjectChainField(typeName, classIdx, fieldTypes) }
     if chainField >= 0 {
-        let stateBytes = 8 + dropClassDestructorFlagPaths(typeName).length()
+        let flagPaths = dropClassDestructorFlagPaths(typeName)
+        let stateBytes = 8 + flagPaths.length()
         output.append("define linkonce_odr " + dropRegionalDefinitionMarker(typeName) +
             " nounwind {\nentry:\n")
         output.append("  call void @seen_drop_frames_run(i64 %h, ptr @\"" +
@@ -2838,7 +2843,8 @@ fun dropAppendHierarchyScopedGlue(output: StringBuilder, typeName: String,
     while schemaIndex < schemaTypes.length() {
         let schemaClass = dropClassStorageIndexOfBase(dropGenericBase(schemaTypes[schemaIndex]))
         if schemaClass < 0 { abort("error[E_CLASS_LAYOUT]: missing inherited cleanup prefix layout") }
-        let prefix = dropInlinePlaceFieldTypes(schemaTypes[schemaIndex]).length()
+        let prefixTypes = dropInlinePlaceFieldTypes(schemaTypes[schemaIndex])
+        let prefix = prefixTypes.length()
         dropAppendObjectGlue(output, typeName, classIdx, fieldTypes, "", pending,
             concrete + ".__residual." + schemaIndex.toString(), false, prefix)
         schemaIndex = schemaIndex + 1
@@ -2868,7 +2874,8 @@ fun dropAppendHierarchyDescriptor(output: StringBuilder, typeName: String,
     var stateBytes = 0
     if chain >= 0 and dropGlueActive() {
         step = "ptr @\"" + dropHierarchyConcreteName(typeName) + ".__chain_step\""
-        stateBytes = 8 + dropClassDestructorFlagPaths(typeName).length()
+        let flagPaths = dropClassDestructorFlagPaths(typeName)
+        stateBytes = 8 + flagPaths.length()
     }
     output.append("@\"" + dropHierarchyDescriptorName(typeName) +
         "\" = linkonce_odr constant { ptr, ptr, i64, i64, i64, ptr, i64, ptr } { ptr @\"" +

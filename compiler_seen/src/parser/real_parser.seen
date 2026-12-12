@@ -2490,7 +2490,7 @@ class RealParser {
         g_parserRegionDepth = savedRegionDepth - 1
         parseBlockIntoField()
         g_parserRegionDepth = savedRegionDepth
-        stmt.thenBranch = this.lastParsedBlock
+        stmt.thenBranch = takeLastParsedBlock()
         return stmt
     }
 
@@ -3141,7 +3141,7 @@ class RealParser {
         // trace.toString())
         instantiateParserTraitDefaultMethods(this.currentProgram, implBlockMark)
         resolveImplicitReceiverTypeParameters()
-        return this.currentProgram
+        return takeCurrentProgram()
     }
 
     // Implicit prelude: Result, Ok, Err (core.result), Option, Some, None
@@ -3450,7 +3450,7 @@ class RealParser {
         instantiateParserTraitDefaultMethods(this.currentProgram, implBlockMark)
         resolveImplicitReceiverTypeParameters()
         injectPreludeImports()
-        return this.currentProgram
+        return takeCurrentProgram()
     }
 
     fun pushCImportDirectiveFromDecorator(dec: AnnotationNode) r: Void {
@@ -5092,7 +5092,7 @@ class RealParser {
         item.visibility = inferVisibility(this.lastFunction.name)
         item.line = this.lastFunction.line
         item.column = this.lastFunction.column
-        item.function = this.lastFunction
+        item.function = takeLastFunction()
         // trace
         traceParse("push Function " + item.name)
         this.currentProgram.items.push(item)
@@ -5166,7 +5166,7 @@ class RealParser {
         item.visibility = inferVisibility(this.lastFunction.name)
         item.line = this.lastFunction.line
         item.column = this.lastFunction.column
-        item.function = this.lastFunction
+        item.function = takeLastFunction()
         this.currentProgram.items.push(item)
     }
 
@@ -5479,7 +5479,7 @@ class RealParser {
                             }
                             this.lastFunction.isStatic = true
                             traceParsedFunctionShape("method", this.lastFunction)
-                            classNode.methods.push(this.lastFunction)
+                            classNode.methods.push(takeLastFunction())
                         }
                         classTokenHandled = true
                     }
@@ -5553,7 +5553,7 @@ class RealParser {
                         }
                         this.lastFunction.isStatic = false
                         traceParsedFunctionShape("method", this.lastFunction)
-                        classNode.methods.push(this.lastFunction)
+                        classNode.methods.push(takeLastFunction())
                         // trace
                         classTokenHandled = true
                     }
@@ -5770,7 +5770,7 @@ class RealParser {
                             }
                             this.lastFunction.isStatic = true
                             traceParsedFunctionShape("method", this.lastFunction)
-                            classNode.methods.push(this.lastFunction)
+                            classNode.methods.push(takeLastFunction())
                         }
                         classIntoTokenHandled = true
                     }
@@ -5856,7 +5856,7 @@ class RealParser {
                             this.lastFunction.isAsync = true
                         }
                         traceParsedFunctionShape("method", this.lastFunction)
-                        classNode.methods.push(this.lastFunction)
+                        classNode.methods.push(takeLastFunction())
                         classIntoTokenHandled = true
                     }
                 }
@@ -6090,7 +6090,7 @@ class RealParser {
             this.lastFunction.body = makeReturnBlock(defaultExpr, field.line,
                 field.column)
         }
-        classNode.methods.push(this.lastFunction)
+        classNode.methods.push(takeLastFunction())
     }
 
     ///
@@ -6465,7 +6465,7 @@ class RealParser {
             this.lastFunction.isAsync = true
         }
         traceParsedFunctionShape("method", this.lastFunction)
-        classNode.methods.push(this.lastFunction)
+        classNode.methods.push(takeLastFunction())
     }
 
     fun parseClassDeclarationItemInto() r: Void {
@@ -7617,10 +7617,10 @@ class RealParser {
     ///
     fun parseBlockIntoField() r: Void {
         // The stacks own the saved cursors; restoring pops them back.
-        this.blockStack.push(this.currentBlock)
-        this.statementStack.push(this.lastStatement)
+        this.blockStack.push(replace(this.currentBlock, BlockNode.new()))
+        this.statementStack.push(replace(this.lastStatement,
+            StatementNode.new()))
         this.blockStackDepth = this.blockStackDepth + 1
-        this.currentBlock = BlockNode.new()
         var loopCount = 0
         while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
             // Compound statements may be followed by optional separators.
@@ -7635,15 +7635,39 @@ class RealParser {
             parseStatementInto()
         }
         consume(SeenTokenType.RightBrace, "Expected '}' after block")
-        this.lastParsedBlock = this.currentBlock
-        this.currentBlock = this.blockStack.pop()
+        this.lastParsedBlock = replace(this.currentBlock, this.blockStack.pop())
         this.lastStatement = this.statementStack.pop()
         this.blockStackDepth = this.blockStackDepth - 1
     }
 
     fun parseBlock() r: BlockNode {
         parseBlockIntoField()
-        return this.lastParsedBlock
+        return takeLastParsedBlock()
+    }
+
+    ///
+    The scratch fields hand a finished node to the AST through replace():
+    the field keeps a fresh node, so parse methods only lend the parser out
+    (rule O6). Moving the field itself (rule O7) made every recursive parse
+    method consume `this`, and the parser was dropped while still in use.
+    ///
+    fun takeLastParsedBlock() r: BlockNode {
+        return replace(this.lastParsedBlock, BlockNode.new())
+    }
+
+    // The finished program leaves the parser owned by the caller; returning
+    // the field itself would only lend it out for the parser's lifetime.
+    fun takeCurrentProgram() r: ProgramNode {
+        return replace(this.currentProgram, ProgramNode.new())
+    }
+
+    fun takeLastFunction() r: FunctionNode {
+        return replace(this.lastFunction, FunctionNode.new())
+    }
+
+    fun commitLastStatement() r: Void {
+        this.currentBlock.statements.push(replace(this.lastStatement,
+            StatementNode.new()))
     }
 
     ///
@@ -7664,20 +7688,20 @@ class RealParser {
         if matchTokenStr(SeenTokenType.KeywordLet) {
             parseLetStatementField()
             if expandStatementArrayBuilder() { return }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // 'const' treated as 'let' in statement context
         if matchTokenStr(SeenTokenType.KeywordConst) {
             parseLetStatementField()
             if expandStatementArrayBuilder() { return }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if matchTokenStr(SeenTokenType.KeywordVar) {
             parseVarStatementField()
             if expandStatementArrayBuilder() { return }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Borrow binding: ref x = place
@@ -7690,17 +7714,17 @@ class RealParser {
         if matchTokenStr(SeenTokenType.KeywordReturn) {
             parseReturnStatementField()
             if expandStatementArrayBuilder() { return }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if matchTokenStr(SeenTokenType.KeywordIf) {
             parseIfStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if matchTokenStr(SeenTokenType.KeywordWhile) {
             parseStableWhileStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // `loop {` starts a loop; `loop.f()` or `loop = x` uses a binding
@@ -7712,7 +7736,7 @@ class RealParser {
             this.lastStatement.loopCondition = makeLiteral("true", "Bool")
             consume(SeenTokenType.LeftBrace, "Expected '{' after loop")
             this.lastStatement.loopBody = parseBlock()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         var matchedParallelFor = false
@@ -7728,51 +7752,51 @@ class RealParser {
         }
         if matchedParallelFor {
             parseParallelForStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if matchTokenStr(SeenTokenType.KeywordFor) {
             parseForInStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Comptime block/assert/if (parsed as identifier to avoid keyword loading fragility)
         if checkToken(SeenTokenType.Identifier) and peek().getValue() == "comptime" {
             advance()  // consume 'comptime'
             parseComptimeStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if checkUiBindingStatementStart("state") {
             advance()
             parseUiStateLikeStatementField("UiState")
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if checkUiBindingStatementStart("computed") {
             advance()
             parseUiStateLikeStatementField("UiComputed")
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         if checkUiEffectStatementStart() {
             advance()
             parseUiEffectStatementField()
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Continue statement
         if matchTokenStr(SeenTokenType.KeywordContinue) {
             this.lastStatement.kind = "Continue"
             if matchTokenStr(SeenTokenType.Semicolon) { }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Break statement
         if matchTokenStr(SeenTokenType.KeywordBreak) {
             this.lastStatement.kind = "Break"
             if matchTokenStr(SeenTokenType.Semicolon) { }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Region block statement
@@ -7803,7 +7827,7 @@ class RealParser {
             // current block like every other keyword branch. Without the push
             // the whole unsafe block was silently dropped from the function
             // body, so any return inside it never executed.
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // defer statement: consume keyword, parse expression/block
@@ -7824,7 +7848,7 @@ class RealParser {
                 this.lastStatement.thenBranch = deferSingle
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // errdefer statement: like defer but only runs on error returns
@@ -7844,7 +7868,7 @@ class RealParser {
                 this.lastStatement.thenBranch = errdeferSingle
             }
             if matchTokenStr(SeenTokenType.Semicolon) { }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Ordinary function blocks use this field parser directly, so try
@@ -7855,7 +7879,7 @@ class RealParser {
             tryStmt.column = stmtStartTok.getColumn()
             parseTryCatchStatementInto(tryStmt)
             this.lastStatement = tryStmt
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Throw statement (treated like expression statement but with throw keyword consumed)
@@ -7863,14 +7887,14 @@ class RealParser {
             this.lastStatement.kind = "Throw"
             this.lastStatement.expression = parseExpression()
             if matchTokenStr(SeenTokenType.Semicolon) { }
-            this.currentBlock.statements.push(this.lastStatement)
+            commitLastStatement()
             return
         }
         // Expression statement
         parseExpressionStatementField()
         hoistCompoundAssignmentTemps()
         if expandStatementArrayBuilder() { return }
-        this.currentBlock.statements.push(this.lastStatement)
+        commitLastStatement()
     }
 
     // Parse one statement into `block` through parseStatementInto, so every
@@ -7882,13 +7906,12 @@ class RealParser {
         if matchTokenStr(SeenTokenType.Semicolon) {
             return block
         }
-        this.blockStack.push(this.currentBlock)
-        this.statementStack.push(this.lastStatement)
+        this.blockStack.push(replace(this.currentBlock, block))
+        this.statementStack.push(replace(this.lastStatement,
+            StatementNode.new()))
         this.blockStackDepth = this.blockStackDepth + 1
-        this.currentBlock = block
         parseStatementInto()
-        var filled = this.currentBlock
-        this.currentBlock = this.blockStack.pop()
+        let filled = replace(this.currentBlock, this.blockStack.pop())
         this.lastStatement = this.statementStack.pop()
         this.blockStackDepth = this.blockStackDepth - 1
         return filled
@@ -8190,7 +8213,7 @@ class RealParser {
         g_parserRegionDepth = g_parserRegionDepth + 1
         parseBlockIntoField()
         g_parserRegionDepth = g_parserRegionDepth - 1
-        stmt.thenBranch = this.lastParsedBlock
+        stmt.thenBranch = takeLastParsedBlock()
         return stmt
     }
 
@@ -9589,7 +9612,7 @@ class RealParser {
         parseBlockIntoField()
         let callbackExpr = ParserExpressionNode.new()
         callbackExpr.kind = "UiCallback"
-        registerUiSlotBlock(callbackExpr, "body", this.lastParsedBlock)
+        registerUiSlotBlock(callbackExpr, "body", takeLastParsedBlock())
         return callbackExpr
     }
 
@@ -9939,7 +9962,7 @@ class RealParser {
         } else {
             stmt.expression.operands[1] = makeVariable(builtName)
         }
-        this.currentBlock.statements.push(this.lastStatement)
+        commitLastStatement()
         return true
     }
 
@@ -10408,16 +10431,15 @@ class RealParser {
                     let wrapStmt = StatementNode.new()
                     wrapStmt.kind = "Expression"
                     wrapStmt.expression = closureBody
-                    this.blockStack.push(this.currentBlock)
-                    this.statementStack.push(this.lastStatement)
+                    this.blockStack.push(replace(this.currentBlock, wrapBlock))
+                    this.statementStack.push(replace(this.lastStatement,
+                        wrapStmt))
                     this.blockStackDepth = this.blockStackDepth + 1
-                    this.currentBlock = wrapBlock
-                    this.lastStatement = wrapStmt
                     hoistCompoundAssignmentTemps()
-                    var hoistedBlock = this.currentBlock
-                    var hoistedStmt = this.lastStatement
-                    this.currentBlock = this.blockStack.pop()
-                    this.lastStatement = this.statementStack.pop()
+                    let hoistedBlock = replace(this.currentBlock,
+                        this.blockStack.pop())
+                    let hoistedStmt = replace(this.lastStatement,
+                        this.statementStack.pop())
                     this.blockStackDepth = this.blockStackDepth - 1
                     hoistedBlock.statements.push(hoistedStmt)
                     return makeBlockClosure(hoistedBlock, closureParams)
@@ -10983,7 +11005,7 @@ class RealParser {
         parseBlockIntoField()
         this.lastStatement.kind = "While"
         this.lastStatement.loopCondition = stableWhileCondition
-        this.lastStatement.loopBody = this.lastParsedBlock
+        this.lastStatement.loopBody = takeLastParsedBlock()
         return
     }
 
@@ -10995,7 +11017,7 @@ class RealParser {
         parseBlockIntoField()
         stmt.kind = "While"
         stmt.loopCondition = stableWhileCondition
-        stmt.loopBody = this.lastParsedBlock
+        stmt.loopBody = takeLastParsedBlock()
         return
     }
 
@@ -11011,7 +11033,7 @@ class RealParser {
         parseBlockIntoField()
         stmt.kind = "While"
         stmt.loopCondition = stableWhileCondition
-        stmt.loopBody = this.lastParsedBlock
+        stmt.loopBody = takeLastParsedBlock()
         return stmt
     }
 

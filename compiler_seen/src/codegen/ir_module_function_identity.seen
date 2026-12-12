@@ -802,6 +802,17 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
         let identity = moduleReceiverMethodIdentityImpl(bare, method)
         if identity.length() <= method.length() + 1 { return "" }
         receiverOwner = identity.substring(0, identity.length() - method.length() - 1)
+    } else if receiverType.contains("::") and not receiverType.contains("<") and
+        g_moduleFunctionBindingRegistry.findCanonical(receiverType) >= 0 {
+        // A generic class named by its canonical declaration with the
+        // arguments already stripped (a receiver typed by `type Frozen =
+        // Reading<Score>` expands to `module::Reading<...>`). It is not a
+        // closed type, but the declaration itself owns the method; the
+        // canonical spelling is never a native symbol.
+        let declared = g_moduleFunctionBindingRegistry.findCanonical(receiverType)
+        let declaredKind = g_moduleFunctionBindingRegistry.kinds[declared]
+        if declaredKind != "Class" and declaredKind != "Struct" { return "" }
+        receiverOwner = g_moduleFunctionBindingRegistry.canonicalNames[declared]
     } else {
         return ""
     }
