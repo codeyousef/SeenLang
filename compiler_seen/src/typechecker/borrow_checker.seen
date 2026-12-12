@@ -8456,9 +8456,39 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
     let text = bcText(bc, value, 0)
     if bc.returnConvention == "borrow" or bc.returnConvention == "ref" {
         bcEval(bc, registry, localTypes, program, value, 0)
+        let freshHeaderResult = bc.closureDepth == 0 and
+            functionResultHasBorrowedNullablePayload(bc.functionCanonical)
+        if not freshHeaderResult and
+            bcOwnsNullableViewHeader(bc, registry, program, value) {
+            // A written `borrow T?`/`ref T?` result borrows a header that
+            // outlives the call. A header this function owns (one a call
+            // inside it created, such as `box.first()` or `map.get(k)`, or
+            // a local holding one) is released when it returns, so the
+            // caller would read a dangling header even though its payload
+            // is rooted in a parameter. Only an inferred result may hand a
+            // fresh header to the caller.
+            var nullableType = bc.returnType
+            if not nullableType.endsWith("?") { nullableType = nullableType + "?" }
+            let message = "cannot return " + bcQuote(text) + " as a `" +
+                bc.returnConvention + "` result: its nullable header is a " +
+                "temporary of " + bcQuote(bc.functionName) +
+                bcNote(bcQuote(bc.functionName) + " declares `r: " +
+                    bc.returnConvention + " " + nullableType + "`, a " +
+                    "borrow of a header that outlives the call") +
+                bcNote("returned value, " + bcPosition(bc.currentLine,
+                    bc.currentColumn) + ": " + bcQuote(text) + " is a " +
+                    "nullable header owned by " + bcQuote(bc.functionName) +
+                    ", which is dropped when the function returns") +
+                bcHelp("declare the result without a convention, `r: " +
+                    nullableType + "`, so Seen infers that the caller " +
+                    "receives the header, or return an owned copy with " +
+                    "`.clone()`")
+            bcReportHere(bc, "E_BORROW_RETURN_ROOT", message)
+            return
+        }
         let paths = Array<String>()
         let flags = Array<Int>()
-        if bc.closureDepth == 0 and functionResultHasBorrowedNullablePayload(bc.functionCanonical) {
+        if freshHeaderResult {
             bcCollectNullablePayloadHolds(bc, registry, program, value, paths, flags, 0)
         } else {
             let exclusive = bc.returnConvention == "ref"
