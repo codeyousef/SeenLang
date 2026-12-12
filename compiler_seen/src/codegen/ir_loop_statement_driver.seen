@@ -21,7 +21,7 @@ import codegen.ir_function_body.{beginFunctionBodyLoopContextImpl, restoreFuncti
 import codegen.ir_literal_gen.{generateLiteralFree}
 import codegen.ir_loop_metadata_driver.{appendLoopTileHint, appendNestedLoopMetadataId, appendReductionLoopMetadataId}
 import codegen.ir_loop_plan.{planMemcpyOptimizedWhileLoopImpl, iteratorProtocolFunctionNameImpl, planIteratorProtocolForInLoopImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerExpressionInto, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerExpressionInto, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl}
 import codegen.ir_if_statement_driver.{bindNarrowedPathsState}
@@ -249,9 +249,7 @@ fun lowerWhileComparisonOperandState(ctx: CodegenLoweringContext,
             mapTypeState(varTypes[localIdx]), varRegs[localIdx])
     }
     if expr.kind == "Literal" {
-        syncLoweringState(ctx)
         let litReg = generateLiteralFree(getSharedCodegenState(), expr)
-        writeBackLoweringState(ctx)
         return litReg
     }
 
@@ -597,10 +595,7 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     var condReg = tryGenerateWhileComparisonConditionState(ctx, output,
         stmt.loopCondition, varNames, varRegs, varTypes, stringConstants)
     if condReg == "" {
-        unsafe {
-            condReg = lowerExpressionInto(ctx, output, stmt.loopCondition,
-                varNames, varRegs, varTypes, stringConstants)
-        }
+        condReg = lowerExpressionInto(ctx, stmt.loopCondition)
     }
     coverSourceBranch(output, condReg)
     emitWhileConditionBranchState(output, condReg, breakFlagVar,

@@ -8,7 +8,7 @@ import codegen.ir_class_gen_support.{shouldSkipSourceClassMethodImpl, emitInheri
 import codegen.ir_class_generated_features.{emitGeneratedClassDecoratorMethodsImpl}
 import codegen.ir_class_gen_support.{prepareGeneratedClassDecoratorSnapshotImpl}
 import codegen.ir_class_type_alias_state.{emitTraitVtableTypeState, tryHandleTypeAliasClassState}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
@@ -18,7 +18,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_decl_features.{generateHotReloadMethodsImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_decl_registry.{registerFunctionStateImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_return_type_driver.{resolveMethodReturnTypeState}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
@@ -153,14 +153,31 @@ fun generatePlainLargeClassState(ctx: CodegenLoweringContext,
     setFeatureCurrentClassParentNameImpl("")
 }
 
+// A class is lowered into the shared codegen state's output and bindings,
+// their one owner.
 fun generateClassState(ctx: CodegenLoweringContext,
-    output: StringBuilder, classNode: ClassNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>,
-    stringConstants: Array<String>, reprCClassNames: String,
+    classNode: ClassNode, reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
     binaryEndianness: String, binaryClassCount: Int) r: Void {
+
+    generateClassFromCodegenState(ctx, getSharedCodegenState(), classNode,
+        reprCClassNames, typeAliasNames, typeAliasTargets, typeAliasCount,
+        enumTypeNames, binaryClassNames, binaryVersions, binaryEndianness,
+        binaryClassCount)
+}
+
+fun generateClassFromCodegenState(ctx: CodegenLoweringContext,
+    codegen: CodegenState, classNode: ClassNode, reprCClassNames: String,
+    typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
+    enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
+    binaryEndianness: String, binaryClassCount: Int) r: Void {
+
+    let output = codegen.output
+    let varNames = codegen.varNames
+    let varRegs = codegen.varRegs
+    let varTypes = codegen.varTypes
+    let stringConstants = codegen.stringConstants
 
     let className = classNode.name
     if className == "" or genericBoundTemplateImpl(className, g_moduleFunctionOwner) {

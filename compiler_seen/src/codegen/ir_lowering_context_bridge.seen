@@ -1,7 +1,6 @@
 // ir_lowering_context_bridge.seen - callback ABI bridge for recursive lowering.
 
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode, StatementNode, ParserExpressionNode}
-import str.string.{StringBuilder}
 import codegen.ir_lowering_context.{CodegenLoweringContext}
 import codegen.ir_codegen_state.{FunctionLoweringOptions, getSharedCodegenState, setOwningExpressionRequest}
 import codegen.ir_codegen_feature_state.{setFeatureCurrentClassParentNameImpl}
@@ -15,12 +14,6 @@ import codegen.ir_program_driver.{generateProgramClassesState}
 extern fun LLVMIRGenerator_generateExpression(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String
 @safe
-extern fun LLVMIRGenerator_generateExpressionIntoCallback(
-    ctx: CodegenLoweringContext, output: StringBuilder,
-    expr: ParserExpressionNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>) r: String
-@safe
 extern fun LLVMIRGenerator_generateCall(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String
 @safe
@@ -31,10 +24,6 @@ extern fun LLVMIRGenerator_reset(ctx: CodegenLoweringContext) r: Void
 @safe
 extern fun LLVMIRGenerator_resetSharedModuleGenerationScratchState(
     ctx: CodegenLoweringContext) r: Void
-@safe
-extern fun LLVMIRGenerator_syncState(ctx: CodegenLoweringContext) r: Void
-@safe
-extern fun LLVMIRGenerator_writeBackState(ctx: CodegenLoweringContext) r: Void
 @safe
 extern fun LLVMIRGenerator_isBlockTerminated(
     ctx: CodegenLoweringContext) r: Bool
@@ -149,13 +138,12 @@ fun lowerOwningExpression(ctxHandle: CodegenLoweringContext,
     return result
 }
 
+// Lowers into the shared state's current output and bindings, the one owner
+// of both, bypassing the method-argument evaluate-once table.
 fun lowerExpressionInto(ctxHandle: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
-    return LLVMIRGenerator_generateExpressionIntoCallback(ctxHandle,
-        output, expr, varNames, varRegs, varTypes, stringConstants)
+    return LLVMIRGenerator_generateExpression(ctxHandle, expr)
 }
 
 fun inferLoweredExpressionType(ctxHandle: CodegenLoweringContext,
@@ -190,14 +178,6 @@ fun resetLoweringGenerator(ctxHandle: CodegenLoweringContext) r: Void {
 fun resetLoweringSharedModuleScratch(ctxHandle: CodegenLoweringContext)
     r: Void {
     LLVMIRGenerator_resetSharedModuleGenerationScratchState(ctxHandle)
-}
-
-fun syncLoweringState(ctxHandle: CodegenLoweringContext) r: Void {
-    LLVMIRGenerator_syncState(ctxHandle)
-}
-
-fun writeBackLoweringState(ctxHandle: CodegenLoweringContext) r: Void {
-    LLVMIRGenerator_writeBackState(ctxHandle)
 }
 
 fun lowerProgramClasses(ctxHandle: CodegenLoweringContext,

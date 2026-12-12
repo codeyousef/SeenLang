@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 ///
 ir_enum_ctor_gen.seen -- Shared enum-constructor emission helpers
 Extracted from llvm_ir_gen.seen to keep enum allocation/store IR thin.
@@ -9,7 +10,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_enum_lookup.{lookupEnumVariantTagImpl, lookupEnumParentImpl, lookupEnumFieldTypeImpl, lookupEnumFieldCountImpl, isEnumVariantImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 
 class EnumConstructorPlan {
     var tag: Int
@@ -144,12 +145,26 @@ fun emitEnumConstructorFieldStoresState(ctx: CodegenLoweringContext,
         enumVariantFieldTypes, enumVariantCount)
 }
 
+// The facade's enum constructor callback: the object is built in the shared
+// codegen state's output, its one owner.
 fun generateEnumConstructorState(ctx: CodegenLoweringContext,
-    output: StringBuilder, variantName: String, expr: ParserExpressionNode,
+    variantName: String, expr: ParserExpressionNode,
     enumVariantNames: String, enumVariantTags: String,
     enumVariantFieldTypes: String, enumVariantFieldCounts: String,
     enumVariantCount: Int) r: String {
 
+    return generateEnumConstructorIntoState(ctx, getSharedCodegenState(),
+        variantName, expr, enumVariantNames, enumVariantTags,
+        enumVariantFieldTypes, enumVariantFieldCounts, enumVariantCount)
+}
+
+fun generateEnumConstructorIntoState(ctx: CodegenLoweringContext,
+    codegen: CodegenState, variantName: String, expr: ParserExpressionNode,
+    enumVariantNames: String, enumVariantTags: String,
+    enumVariantFieldTypes: String, enumVariantFieldCounts: String,
+    enumVariantCount: Int) r: String {
+
+    let output = codegen.output
     let enumCtorPlan = planEnumConstructorImpl(variantName,
         enumVariantNames, enumVariantTags, enumVariantFieldCounts,
         enumVariantCount)

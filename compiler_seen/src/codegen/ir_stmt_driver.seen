@@ -21,7 +21,7 @@ import codegen.ir_let_statement_driver.{generateLetStatementState}
 import codegen.ir_loop_context.{emitContinueStatementImpl, emitBreakStatementImpl}
 import codegen.ir_loop_statement_driver.{generateWhileStatementState}
 import codegen.ir_forin_statement_driver.{generateForInStatementState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn, setSafetyLineImpl}
 import codegen.ir_return_statement_driver.{generateReturnStatementState}
 import codegen.ir_stmt_comptime.{classifyComptimeStatementKindImpl, shouldProcessComptimeLetImpl, shouldRegisterComptimeIntValueImpl, shouldRegisterComptimeStringValueImpl, shouldProcessComptimeAssignmentImpl, shouldApplyComptimeAssignmentUpdateImpl, shouldProcessComptimeWhileImpl, shouldContinueComptimeWhileImpl, shouldEmitRuntimeComptimeStatementImpl, resolveComptimeAssignmentTargetImpl, emitComptimeIntNoteImpl, emitComptimeStringNoteImpl, emitComptimeWhileUnrolledNoteImpl, resolveComptimeAssertMessageImpl, emitComptimeAssertFailureNoteImpl, emitComptimeAssertAbortImpl, emitComptimeAssertPassedNoteImpl, classifyComptimeAssertResultImpl, classifyComptimeIfBranchImpl, shouldGenerateComptimeIfThenImpl, shouldGenerateComptimeIfElseImpl, emitComptimeIfBranchNoteImpl, registerComptimeVarState, updateComptimeVarState, registerComptimeStrVarState, evaluateConstExprStrState, evaluateConstExprState}
@@ -63,10 +63,22 @@ class StatementDriverState {
     }
 }
 
+// A statement is lowered into the shared codegen state's output and
+// bindings, their one owner.
 fun generateStatementWithGlobalState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>,
-    stringConstants: Array<String>) r: Void {
+    stmt: StatementNode) r: Void {
+
+    generateStatementFromCodegenState(ctx, stmt, getSharedCodegenState())
+}
+
+fun generateStatementFromCodegenState(ctx: CodegenLoweringContext,
+    stmt: StatementNode, codegen: CodegenState) r: Void {
+
+    let output = codegen.output
+    let varNames = codegen.varNames
+    let varRegs = codegen.varRegs
+    let varTypes = codegen.varTypes
+    let stringConstants = codegen.stringConstants
 
     // FEL-3121: runtime safety traps report the enclosing statement's line.
     if stmt.line > 0 { setSafetyLineImpl(stmt.line) }

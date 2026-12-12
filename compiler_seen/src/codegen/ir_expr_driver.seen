@@ -20,12 +20,12 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwn
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
-import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState, takeOwningExpressionRequest}
 import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
 import codegen.ir_literal_gen.{generateLiteralFree}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{generateMemberAccessState}
 import codegen.ir_method_call_driver.{generateMethodCallState}
 import codegen.ir_ml_logging.{mlLogDecision}
@@ -125,11 +125,24 @@ fun storeExpressionDriverStateToGlobals(state: ExpressionDriverState)
     g_stringsDeduped = state.stringsDeduped
 }
 
+// The output buffer, string table and active bindings have one owner, the
+// shared codegen state: an expression is lowered into them, never into
+// buffers a caller lends.
 fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
-    output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: String {
+    expr: ParserExpressionNode) r: String {
 
+    return generateExpressionFromCodegenState(ctx, expr,
+        getSharedCodegenState())
+}
+
+fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, codegen: CodegenState) r: String {
+
+    let output = codegen.output
+    let varNames = codegen.varNames
+    let varRegs = codegen.varRegs
+    let varTypes = codegen.varTypes
+    let stringConstants = codegen.stringConstants
     let owningResult = takeOwningExpressionRequest()
     let state = loadExpressionDriverStateFromGlobals()
     var result = generateExpressionState(ctx, output, expr, varNames,
@@ -147,9 +160,7 @@ fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
 fun generateLiteralExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, state: ExpressionDriverState) r: String {
 
-    syncLoweringState(ctx)
     let litResult = generateLiteralFree(getSharedCodegenState(), expr)
-    writeBackLoweringState(ctx)
     if expr.literalType == "String" and expr.literalValue.length() <= 15 {
         state.stringsDeduped = state.stringsDeduped + 1
         mlLogDecision("sso", "inlined", "len:" +

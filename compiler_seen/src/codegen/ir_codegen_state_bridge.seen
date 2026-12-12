@@ -1,15 +1,13 @@
 // ir_codegen_state_bridge.seen - shared module generation scratch reset.
 
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{CodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{clearFeatureGeneratedDefinitionsImpl, g_closureCount, g_closureDefs, g_comptimeCount, g_comptimeNames, g_comptimeValues, g_intrinsicCount, g_intrinsicFuncNames, g_intrinsicLlvmNames, g_pforCount, g_sendTypes, g_shareTypes}
 import codegen.ir_string_collect.{resetStringConstCache}
 import codegen.ir_type_info.{resetTypeInfoLookupCaches}
 import codegen.ir_infer_type.{resetMethodBoolSuffixCache}
 
 class SharedModuleGenerationScratchState {
-    var output: StringBuilder
-    var stringConstants: Array<String>
     var closureCount: Int
     var closureDefs: String
     var pforCount: Int
@@ -24,8 +22,6 @@ class SharedModuleGenerationScratchState {
 
     static fun new() r: SharedModuleGenerationScratchState {
         return SharedModuleGenerationScratchState{
-            output: StringBuilder.new(),
-            stringConstants: Array<String>(),
             closureCount: 0,
             closureDefs: "",
             pforCount: 0,
@@ -50,10 +46,11 @@ fun resetSharedModuleGenerationScratchStateImpl()
     return SharedModuleGenerationScratchState.new()
 }
 
-fun resetSharedModuleGenerationScratchAndGlobalsImpl()
-    r: SharedModuleGenerationScratchState {
-
+// A fresh shared module: new output and string table in their one owner,
+// the shared codegen state, and the module scratch globals cleared.
+fun resetSharedModuleGenerationScratchAndGlobalsImpl() r: Void {
     let scratchState = resetSharedModuleGenerationScratchStateImpl()
+    resetCodegenStateModuleOutputImpl(getSharedCodegenState())
     g_closureCount = scratchState.closureCount
     g_closureDefs = scratchState.closureDefs
     clearFeatureGeneratedDefinitionsImpl()
@@ -66,20 +63,20 @@ fun resetSharedModuleGenerationScratchAndGlobalsImpl()
     g_intrinsicCount = scratchState.intrinsicCount
     g_sendTypes = scratchState.sendTypes
     g_shareTypes = scratchState.shareTypes
-    return scratchState
 }
 
-// The generator facade's buffers at a lowering boundary. They are the only
-// values still exchanged: everything else the helpers share has one module
-// global owner in ir_codegen_state.
-fun lendGeneratorBuffersImpl(state: CodegenState, output: StringBuilder,
-    stringConstants: Array<String>, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
+// The output buffer, string table and active bindings have one owner, the
+// shared codegen state: the generator facade holds no copy, so nothing is
+// exchanged at a lowering boundary. These install fresh buffers there.
+fun resetCodegenStateModuleOutputImpl(state: CodegenState) r: Void {
+    state.output = StringBuilder.new()
+    state.stringConstants = Array<String>()
+}
 
-    state.output = output
-    state.stringConstants = stringConstants
-    state.varNames = varNames
-    state.varRegs = varRegs
-    state.varTypes = varTypes
+fun resetCodegenStateModuleBuffersImpl(state: CodegenState) r: Void {
+    resetCodegenStateModuleOutputImpl(state)
+    state.varNames = Array<String>()
+    state.varRegs = Array<String>()
+    state.varTypes = Array<String>()
     state.indent = 0
 }

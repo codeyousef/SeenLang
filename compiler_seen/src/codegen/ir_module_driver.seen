@@ -2,26 +2,52 @@ import codegen.source_coverage_state.{finishSourceCoverageModule}
 // ir_module_driver.seen - recursive module generation orchestration.
 
 import parser.real_parser.{ProgramNode}
-import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{CodegenState, FunctionLoweringOptions, getSharedCodegenState}
 import codegen.ir_codegen_global_state.{setStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
 import codegen.ir_function_usage.{emitUnusedTopLevelFunctionWarningsImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_module_entry_driver.{emitMultipleModuleEntryState, emitSingleModuleEntryState}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_module_entry_driver.{SingleModuleEntryState, emitMultipleModuleEntryState, emitSingleModuleEntryState}
 import codegen.ir_module_tail_driver.{emitSharedModuleTailState}
 import codegen.ir_program_flow_plan.{shouldVisitProgramFlowIndexImpl}
 import codegen.ir_call_args_driver.{resetBindingDisjointnessChecks, addProgramBindingDisjointnessChecks}
 
+///
+The module output buffer and string table have one owner, the shared codegen
+state; the facade has already installed fresh ones there. Module drivers
+reach them through the state at each step instead of taking them as
+parameters, so no caller lends a buffer that lowering also reaches.
+///
 fun generateMultipleState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     programs: Array<ProgramNode>) r: String {
 
-    emitMultipleState(ctx, output, stringConstants, programs)
-    return output.toString()
+    emitMultipleState(ctx, programs)
+    return getSharedCodegenState().output.toString()
+}
+
+fun emitMultipleModuleEntryFromState(state: CodegenState,
+    programs: Array<ProgramNode>) r: Int {
+    return emitMultipleModuleEntryState(state.output, state.stringConstants,
+        programs)
+}
+
+fun emitSingleModuleEntryFromState(state: CodegenState,
+    program: ProgramNode, moduleIndex: Int) r: SingleModuleEntryState {
+    return emitSingleModuleEntryState(state.output, state.stringConstants,
+        program, moduleIndex)
+}
+
+fun emitSharedModuleTailFromState(state: CodegenState,
+    stringConstCountBeforeGen: Int, moduleIndex: Int,
+    globalInitializationIndex: Int, clearModuleCse: Bool,
+    writeLogBeforeMetadata: Bool, functionOptions: FunctionLoweringOptions)
+    r: Void {
+    emitSharedModuleTailState(state.output, state.stringConstants,
+        stringConstCountBeforeGen, moduleIndex, globalInitializationIndex,
+        clearModuleCse, writeLogBeforeMetadata, functionOptions)
 }
 
 fun emitMultipleState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     programs: Array<ProgramNode>) r: Void {
 
     setStringConstantPrefixWithGlobalStateImpl("")
@@ -31,10 +57,9 @@ fun emitMultipleState(ctx: CodegenLoweringContext,
     before functions so method and field layouts are ready for call/body
     lowering across every input program.
     ///
-    let stringConstCountBeforeGen = emitMultipleModuleEntryState(output,
-        stringConstants, programs)
+    let stringConstCountBeforeGen = emitMultipleModuleEntryFromState(
+        getSharedCodegenState(), programs)
 
-    syncLoweringState(ctx)
     resetBindingDisjointnessChecks()
     var checkPi = 0
     while shouldVisitProgramFlowIndexImpl(checkPi, programs.length()) {
@@ -54,30 +79,27 @@ fun emitMultipleState(ctx: CodegenLoweringContext,
         fnPi = fnPi + 1
     }
 
-    emitSharedModuleTailState(output, stringConstants,
+    emitSharedModuleTailFromState(getSharedCodegenState(),
         stringConstCountBeforeGen, 0, 0, false, false,
         currentLoweringFunctionOptions(ctx))
-    finishSourceCoverageModule(output)
+    finishSourceCoverageModule(getSharedCodegenState().output)
 }
 
 fun generateSingleState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     program: ProgramNode, moduleIndex: Int) r: String {
 
-    emitSingleState(ctx, output, stringConstants, program, moduleIndex)
-    return output.toString()
+    emitSingleState(ctx, program, moduleIndex)
+    return getSharedCodegenState().output.toString()
 }
 
 fun emitSingleState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     program: ProgramNode, moduleIndex: Int) r: Void {
 
-    emitSingleWithInitializationState(ctx, output, stringConstants,
-        program, moduleIndex, moduleIndex)
+    emitSingleWithInitializationState(ctx, program, moduleIndex,
+        moduleIndex)
 }
 
 fun emitSingleWithInitializationState(ctx: CodegenLoweringContext,
-    output: StringBuilder, stringConstants: Array<String>,
     program: ProgramNode, moduleIndex: Int,
     globalInitializationIndex: Int) r: Void {
 
@@ -88,22 +110,23 @@ fun emitSingleWithInitializationState(ctx: CodegenLoweringContext,
     setStringConstantPrefixWithGlobalStateImpl(
         "M" + moduleIndex.toString() + ".")
 
-    let moduleEntry = emitSingleModuleEntryState(output, stringConstants,
+    let moduleEntry = emitSingleModuleEntryFromState(getSharedCodegenState(),
         program, moduleIndex)
     let stringConstCountBeforeGen = moduleEntry.stringConstCountBeforeGen
     let definedFuncs = moduleEntry.definedFuncs
 
-    syncLoweringState(ctx)
     resetBindingDisjointnessChecks()
     addProgramBindingDisjointnessChecks(program)
     lowerProgramClasses(ctx, program)
     lowerProgramTopLevelFunctions(ctx, program, moduleIndex, false)
 
-    emitLateUserDeclaresWithModuleStateImpl(output, definedFuncs)
-    emitUnusedTopLevelFunctionWarningsImpl(output, program)
-    emitSharedModuleTailState(output, stringConstants,
+    emitLateUserDeclaresWithModuleStateImpl(getSharedCodegenState().output,
+        definedFuncs)
+    emitUnusedTopLevelFunctionWarningsImpl(getSharedCodegenState().output,
+        program)
+    emitSharedModuleTailFromState(getSharedCodegenState(),
         stringConstCountBeforeGen, moduleIndex, globalInitializationIndex,
         true, true,
         currentLoweringFunctionOptions(ctx))
-    finishSourceCoverageModule(output)
+    finishSourceCoverageModule(getSharedCodegenState().output)
 }

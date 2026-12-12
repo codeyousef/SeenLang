@@ -49,7 +49,7 @@ import codegen.ir_optimization.{getNextRegFn, getNextBlockFn, narrowOptionMember
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
 import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, syncLoweringState, writeBackLoweringState}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, narrowedBindingIndexWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
@@ -4406,10 +4406,8 @@ fun dropRestoreEntryOutput(state: CodegenState, saved: Array<StringBuilder>,
 
 // The body is then lowered into getSharedCodegenState().output.
 fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
-    syncLoweringState(ctx)
     dropInstallBodyOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
         StringBuilder.new())
-    writeBackLoweringState(ctx)
     dropBindCurrentModuleState()
     if dropGlueActive() { dropStringEnsureHelpersState() }
     dropBeginStringFunctionSlots()
@@ -4420,7 +4418,6 @@ fun dropBeginFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
 fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
     entryOutput: StringBuilder) r: Void {
     emitDropStringFunctionSlots(entryOutput)
-    syncLoweringState(ctx)
     let finished = Array<StringBuilder>()
     dropRestoreEntryOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
         finished)
@@ -4430,7 +4427,6 @@ fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext,
     // append copies the bytes; flatten owns an independent buffer even when
     // this compiler module has automatic cleanup disabled during migration.
     unsafe { seen_string_release_owned(contents) }
-    writeBackLoweringState(ctx)
     unsafe { seen_sb_free_owned(body) }
 }
 

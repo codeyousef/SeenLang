@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_module_function_identity.{moduleClassInheritanceOwnerImpl}
 // ir_decl_registration_driver.seen - public declaration scan orchestration.
 
@@ -132,8 +133,14 @@ fun preRegisterProgramAbiDecoratorsState(program: ProgramNode) r: Void {
     }
 }
 
-fun registerDeclarationsState(program: ProgramNode, varNames: Array<String>,
-    varTypes: Array<String>, stringConstants: Array<String>) r: Void {
+// Declarations are prepared against the shared codegen state's bindings and
+// string table, their one owner.
+fun registerDeclarationsState(program: ProgramNode) r: Void {
+    registerDeclarationsFromCodegenState(program, getSharedCodegenState())
+}
+
+fun registerDeclarationsFromCodegenState(program: ProgramNode,
+    codegen: CodegenState) r: Void {
 
     // Declaration registration is a two-step pass: capture mutable owner state,
     // prepare items against that snapshot, then apply the updated state once.
@@ -144,7 +151,7 @@ fun registerDeclarationsState(program: ProgramNode, varNames: Array<String>,
     let declItemContext = createDeclarationItemContextFromOwnerState(
         declState)
     let preparedItems = collectPreparedDeclarationItemsState(program,
-        varNames, varTypes, stringConstants)
+        codegen.varNames, codegen.varTypes, codegen.stringConstants)
     // The item context keeps the captured pass state; finish the pass and
     // apply it through the context, which owns it from here on.
     collectDefaultConstantMetadataIntoContextImpl(program, declItemContext)

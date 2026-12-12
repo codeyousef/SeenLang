@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 // ir_block_driver.seen - block scope/defer/dead-code lowering.
 
 import parser.real_parser.{BlockNode, ParserExpressionNode}
@@ -8,7 +9,7 @@ import codegen.ir_codegen_feature_state.{getFeatureErrdeferCountImpl, setFeature
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{g_deadStatementsEliminated, g_deadStoresEliminated, g_deadStoreSkipVars}
 import codegen.ir_function_body.{captureFunctionBodyBlockScopeImpl, scanFunctionBodyDeadStorePatternsSnapshotImpl, emitFunctionBodyTrailingDeadCodeNoticeSnapshotImpl, beginFunctionBodyBlockDeferredCleanupImpl}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, syncLoweringState, writeBackLoweringState, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 
 class BlockDriverResult {
     var deferCount: Int
@@ -29,11 +30,19 @@ class BlockDriverResult {
     }
 }
 
+// A block is lowered into the shared codegen state's output and bindings,
+// their one owner.
 fun generateBlockWithGlobalState(ctx: CodegenLoweringContext,
-    output: StringBuilder, block: BlockNode,
-    varNames: Array<String>) r: Void {
+    block: BlockNode) r: Void {
 
-    let result = generateBlockState(ctx, output, block, varNames,
+    generateBlockFromCodegenState(ctx, block, getSharedCodegenState())
+}
+
+fun generateBlockFromCodegenState(ctx: CodegenLoweringContext,
+    block: BlockNode, codegen: CodegenState) r: Void {
+
+    let result = generateBlockState(ctx, codegen.output, block,
+        codegen.varNames,
         getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(), g_deadStoreSkipVars,
         g_deadStoresEliminated, g_deadStatementsEliminated)
     setFeatureDeferCountImpl(result.deferCount)
