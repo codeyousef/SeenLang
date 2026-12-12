@@ -6045,27 +6045,11 @@ fun localStatementPosition(statement: StatementNode) r: String {
         statement.column.toString()
 }
 
-// The block at frame `level`. Frames are a statement path from the function
-// body: indices[l] is the statement index inside the block at level l, and
-// roles[l] says which block of the statement at level l - 1 the block at
-// level l is (0 then, 1 else, 2 loop body).
-@return_convention(borrow)
-fun localBlockAtLevel(block: BlockNode, indices: Array<Int>,
-    roles: Array<Int>, from: Int, level: Int) r: BlockNode {
-    if from >= level { return block }
-    let statement = block.statements[indices[from]]
-    let role = roles[from + 1]
-    if role == 0 {
-        return localBlockAtLevel(statement.thenBranch, indices, roles,
-            from + 1, level)
-    }
-    if role == 1 {
-        return localBlockAtLevel(statement.elseBranch, indices, roles,
-            from + 1, level)
-    }
-    return localBlockAtLevel(statement.loopBody, indices, roles, from + 1,
-        level)
-}
+// Frames are a statement path from the function body: indices[l] is the
+// statement index inside the block at level l, and roles[l] says which block
+// of the statement at level l - 1 the block at level l is (0 then, 1 else,
+// 2 loop body). The blocks are borrowed from `body`, so each scan below walks
+// down to its level in a local instead of returning a block.
 
 // Whether `name` is dead after the statement the frames end at: "" when it
 // is (the extraction may consume), "line L, column C" naming a later
@@ -6079,20 +6063,36 @@ fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
     let root = placeRoot(name)
     var declaringLevel = -1
     var declaringIndex = -1
-    var level = top
-    while level >= 0 and declaringLevel < 0 {
-        let block = localBlockAtLevel(body, indices, roles, 0, level)
+    var declaredInitializerKind = ""
+    var declaredLine = 0
+    var declaredColumn = 0
+    // Innermost declaration of the root: the last match walking down.
+    var block = body
+    var level = 0
+    while level <= top {
         var j = indices[level] - 1
-        while j >= 0 and declaringLevel < 0 {
+        var found = false
+        while j >= 0 and not found {
             let candidate = block.statements[j]
             if (candidate.kind == "Let" or candidate.kind == "Var") and
                 candidate.variableName == root {
+                found = true
                 declaringLevel = level
                 declaringIndex = j
+                declaredInitializerKind = candidate.initializer.kind
+                declaredLine = candidate.line
+                declaredColumn = candidate.column
             }
             j = j - 1
         }
-        level = level - 1
+        if level < top {
+            let frame = block.statements[indices[level]]
+            let role = roles[level + 1]
+            if role == 0 { block = frame.thenBranch }
+            else if role == 1 { block = frame.elseBranch }
+            else { block = frame.loopBody }
+        }
+        level = level + 1
     }
     if declaringLevel < 0 {
         // A parameter may supply the owning root for a field. Its own
@@ -6100,44 +6100,60 @@ fun localLastUseAfter(body: BlockNode, indices: Array<Int>,
         if root == name { return "-" }
         declaringLevel = 0
     } else {
-        let declaringBlock = localBlockAtLevel(body, indices, roles, 0, declaringLevel)
-        let declared = declaringBlock.statements[declaringIndex]
-        let initializerKind = declared.initializer.kind
-        if root == name and not anyInitializer and initializerKind != "Call" and
-            initializerKind != "MethodCall" {
+        if root == name and not anyInitializer and
+            declaredInitializerKind != "Call" and
+            declaredInitializerKind != "MethodCall" {
             return "-"
         }
-        declaration[0] = declared.line
-        declaration[1] = declared.column
+        declaration[0] = declaredLine
+        declaration[1] = declaredColumn
     }
     if root != name {
         var regionDepth = 0
+        var scope = body
         level = 0
         while level < top {
-            let scope = localBlockAtLevel(body, indices, roles, 0, level)
             let frame = scope.statements[indices[level]]
             if frame.kind == "Region" { regionDepth += 1 }
             if frame.kind == "Outside" and regionDepth > 0 { regionDepth -= 1 }
             if level + 1 == declaringLevel and regionDepth > 0 { return "-" }
             if level >= declaringLevel and roles[level + 1] == 2 { return "-" }
+            let role = roles[level + 1]
+            if role == 0 { scope = frame.thenBranch }
+            else if role == 1 { scope = frame.elseBranch }
+            else { scope = frame.loopBody }
             level += 1
         }
         // Region allocations alias freely; outer heap places stay read-only.
         if regionDepth > 0 { return "-" }
     }
-    let innermostBlock = localBlockAtLevel(body, indices, roles, 0, top)
-    let innermost = innermostBlock.statements[indices[top]]
-    if innermost.kind == "Return" or innermost.kind == "Throw" { return "" }
     level = top
     while level >= declaringLevel {
-        let block = localBlockAtLevel(body, indices, roles, 0, level)
-        var k = indices[level] + 1
-        while k < block.statements.length() {
-            let later = block.statements[k]
-            if localStatementMentions(later, name) > 0 {
-                return localStatementPosition(later)
+        var later = body
+        var from = 0
+        while from < level {
+            let frame = later.statements[indices[from]]
+            let role = roles[from + 1]
+            if role == 0 { later = frame.thenBranch }
+            else if role == 1 { later = frame.elseBranch }
+            else { later = frame.loopBody }
+            from = from + 1
+        }
+        if level == top {
+            let innermost = later.statements[indices[top]]
+            if innermost.kind == "Return" or innermost.kind == "Throw" {
+                return ""
             }
-            if later.kind == "Return" or later.kind == "Throw" { return "" }
+        }
+        var k = indices[level] + 1
+        while k < later.statements.length() {
+            let statement = later.statements[k]
+            if localStatementMentions(statement, name) > 0 {
+                return localStatementPosition(statement)
+            }
+            if statement.kind == "Return" or statement.kind == "Throw" {
+                return ""
+            }
             k = k + 1
         }
         // Leaving a loop body the local was not declared in: it is read
