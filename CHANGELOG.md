@@ -938,6 +938,23 @@ memory-safety work is complete.
 
 ### Fixed
 
+- `if let child = owner.get(k) { child.set(...) }` is rejected with
+  E_BORROW_IMMUTABLE: a nullable lookup lends its payload shared, and the
+  `if let` binding of it had been inferred exclusive when the body wrote
+  through it. Use the exclusive accessor (`getMut`) instead.
+- A call whose argument applies the parameter's generic type to other type
+  arguments (`Result<Bool, Refused<X, E>>` where `Result<Bool, E>` is
+  expected) is rejected with E_TYPE_ARGUMENT_MISMATCH; it had been accepted.
+- `cell.get().unwrap()` on the `Result` of a generic class's method frees the
+  temporary; it leaked one Result per call.
+- A `ref` result passed straight to a `ref` parameter
+  (`named(field(root, k), n)`) compiles; it stopped the compiler with
+  E_VALUE_REFERENCE_TRACKING. `if let x = value.getMut(k)` on a non-nullable
+  value binds the value itself; it had produced invalid IR or a wrong
+  receiver type.
+- A scalar local passed to a `ref`-returning call is not a root of the
+  returned borrow, so returning that call's result no longer reports
+  E_BORROW_RETURN_ROOT.
 - `extends Base<T>` keeps its type arguments. The parser stopped after the
   parent's name, so the class body that followed was silently dropped, and
   inherited methods could not see the subclass's type argument.
