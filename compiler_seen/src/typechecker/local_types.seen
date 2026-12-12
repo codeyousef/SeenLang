@@ -3813,6 +3813,131 @@ fun localGenericForeignHandleAbi(registry: SemanticDeclarationRegistry,
         localForeignHandleTypeStable(env, registry, rawResult)
 }
 
+// Both sides spell an application of the same generic type: its type
+// arguments must be the same types (containers are invariant). Scalars of
+// one family (Int and Int64) are one type; a nullable argument must stay
+// nullable. Anything this cannot judge (a generic parameter, Any, a
+// function type, an unresolved part) agrees.
+fun localClosedTypeArgumentsAgree(registry: SemanticDeclarationRegistry, formal: TypeRef,
+    actual: TypeRef, depth: Int) r: Bool {
+    if depth > 64 or not formal.valid or not actual.valid { return true }
+    if formal.kind != "named" or actual.kind != "named" { return true }
+    var formalBase = formal.base
+    if formal.identityBase != "" { formalBase = formal.identityBase }
+    var actualBase = actual.base
+    if actual.identityBase != "" { actualBase = actual.identityBase }
+    // `Option<X>` and `X?` are one type.
+    if depth > 0 and localIsOptionBase(formalBase) and formal.arguments.length() == 1 and
+        not formal.nullable and actual.nullable {
+        let inner = formal.arguments[0]
+        if inner.nullable { return false }
+        let unwrapped = parseTypeRef(actual.canonicalIdentity(), 0, 0, "")
+        unwrapped.nullable = false
+        return localClosedTypeArgumentsAgree(registry, inner, unwrapped, depth + 1)
+    }
+    if depth > 0 and localIsOptionBase(actualBase) and actual.arguments.length() == 1 and
+        not actual.nullable and formal.nullable {
+        let inner = actual.arguments[0]
+        if inner.nullable { return false }
+        let unwrapped = parseTypeRef(formal.canonicalIdentity(), 0, 0, "")
+        unwrapped.nullable = false
+        return localClosedTypeArgumentsAgree(registry, unwrapped, inner, depth + 1)
+    }
+    if formalBase == "" or actualBase == "" or formalBase == "Any" or actualBase == "Any" or
+        formalBase == "Unknown" or actualBase == "Unknown" or
+        formalBase == "Null" or actualBase == "Null" or
+        formalBase.startsWith("generic:") or actualBase.startsWith("generic:") {
+        return true
+    }
+    if depth > 0 and formal.nullable != actual.nullable { return false }
+    let formalFamily = localScalarArgumentFamily(formalBase)
+    let actualFamily = localScalarArgumentFamily(actualBase)
+    if formalFamily != "" or actualFamily != "" {
+        if depth == 0 { return true }
+        return formalFamily == actualFamily and formal.arguments.length() == 0 and
+            actual.arguments.length() == 0
+    }
+    if formalBase != actualBase {
+        // A different type at the top is a question for the argument check
+        // proper; inside a type argument it is a different instantiation.
+        // A trait or a class hierarchy is left to that check as well.
+        if depth == 0 { return true }
+        let formalIndex = registry.findCanonical(formalBase)
+        if formalIndex >= 0 and registry.kinds[formalIndex] == "Trait" { return true }
+        if semanticClassHasInheritance(registry, formalBase) or
+            semanticClassHasInheritance(registry, actualBase) { return true }
+        return false
+    }
+    if formal.arguments.length() != actual.arguments.length() { return depth == 0 }
+    var i = 0
+    while i < formal.arguments.length() {
+        if not localClosedTypeArgumentsAgree(registry, formal.arguments[i], actual.arguments[i], depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun localIsOptionBase(base: String) r: Bool {
+    return base == "Option" or base == "seen_std.src.core.option::Option"
+}
+
+// A value of `Result<Bool, A>` passed where the parameter is the closed
+// `Result<Bool, B>` (B not A) was accepted: generic calls unify their open
+// parameters, but nothing compared the arguments of a closed generic
+// parameter type. Report E_TYPE_ARGUMENT_MISMATCH for such an argument; a
+// value converted to the parameter's nullable form (T into T?) is allowed.
+fun localCheckClosedArgumentTypes(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, index: Int, receiver: String,
+    names: Array<String>, line: Int, column: Int) r: Void {
+    let kind = registry.kinds[index]
+    if kind != "Function" and kind != "Method" { return }
+    let canonical = registry.canonicalNames[index]
+    let declaredModule = registry.modules[index]
+    var classOwner: String = ""
+    if kind == "Method" { classOwner = localMethodOwner(canonical) }
+    let classNames = localGenericNames(resolver.env, registry, classOwner)
+    let list = registry.callableParameterTypeList(index)
+    var offset = 0
+    if kind == "Function" and receiver != "" { offset = 1 }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        let spelling = localParameterSpelling(list, i + offset)
+        if spelling != "" and argument.kind != "Closure" and spelling.contains("<") {
+            let formal = parseTypeRef(spelling, 0, 0, "")
+            if formal.valid and formal.kind == "named" and formal.arguments.length() > 0 and
+                not formal.isOpen(names) and not formal.isOpen(classNames) and
+                localResolveTypeRef(resolver.env, registry, formal, declaredModule, canonical, classOwner) {
+                let actualSpelling = localTypeOfExpression(resolver.env, registry, argument)
+                if actualSpelling != "" and actualSpelling.contains("<") and
+                    not actualSpelling.contains("generic:") and not actualSpelling.contains("Unknown") {
+                    let actual = parseTypeRef(actualSpelling, 0, 0, "")
+                    if actual.valid and actual.kind == "named" and actual.arguments.length() > 0 {
+                        let emptyNames = Array<String>()
+                        let emptyValues = Array<TypeRef>()
+                        let remaining = [1048576]
+                        let semanticFormal = localCallUnificationType(resolver.env, registry,
+                            typeRefSubstitute(formal, emptyNames, emptyValues), 0, remaining)
+                        let semanticActual = localCallUnificationType(resolver.env, registry,
+                            typeRefSubstitute(actual, emptyNames, emptyValues), 0, remaining)
+                        if not localClosedTypeArgumentsAgree(registry, semanticFormal, semanticActual, 0) {
+                            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_ARGUMENT_MISMATCH",
+                                "argument " + (i + 1).toString() + " of '" + canonical + "' has type '" +
+                                    semanticActual.canonicalIdentity() + "', but the parameter is '" +
+                                    semanticFormal.canonicalIdentity() +
+                                    "': the type arguments of a generic type must be the same types",
+                                resolver.env.file, line, column))
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     var index = localCalleeIndex(resolver.env, registry, expression)
@@ -3881,6 +4006,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
     let canonical = registry.canonicalNames[index]
     let declaredModule = registry.modules[index]
     let names = localGenericNames(resolver.env, registry, canonical)
+    localCheckClosedArgumentTypes(resolver, registry, expression, index, receiver, names, line, column)
     var i = 0
     if names.length() == 0 { return }
     var bindingsValid = true
