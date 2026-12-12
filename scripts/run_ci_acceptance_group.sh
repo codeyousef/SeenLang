@@ -5,10 +5,6 @@ ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)"
 CANDIDATE="$ROOT_DIR/target/seen-build/bootstrap-candidate"
 CHECKER="$ROOT_DIR/scripts/ci_bootstrap_candidate.py"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
-# Temporary (FEL-3125, design section 8): this repository's old-style suites
-# compile under the internal unmigrated switch. New memory-safety tests set it
-# to 0 themselves. The 0.23.0 release gate fails while this line exists.
-export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
 fail() { echo "ci-acceptance: core.001b.invalid: $*" >&2; exit 126; }
 
 # This is only re-entry routing, never a scope or compiler attestation.

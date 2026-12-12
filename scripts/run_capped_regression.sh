@@ -417,9 +417,5 @@ export SEEN_ATTESTED_COMPILER_RUNNER
 # acceptance harness exports them; standalone regression runs need the same.
 export SEEN_COMPILER_SOURCE_ROOT="${SEEN_COMPILER_SOURCE_ROOT:-$REPO_ROOT}"
 export SEEN_DATA_PATH="${SEEN_DATA_PATH:-$REPO_ROOT/languages}"
-# Temporary (FEL-3125, design section 8): this repository's old-style suites
-# compile under the internal unmigrated switch. New memory-safety tests set it
-# to 0 themselves. The 0.23.0 release gate fails while this line exists.
-export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
 unset LD_PRELOAD
 exec "${COMMAND[@]}"

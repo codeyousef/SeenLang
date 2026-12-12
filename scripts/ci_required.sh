@@ -2,10 +2,6 @@
 
 set -euo pipefail
 
-# Temporary (FEL-3125, design section 8): this repository's old-style suites
-# compile under the internal unmigrated switch. New memory-safety tests set it
-# to 0 themselves. The 0.23.0 release gate fails while this line exists.
-export SEEN_INTERNAL_UNMIGRATED_TESTS="${SEEN_INTERNAL_UNMIGRATED_TESTS:-1}"
 
 # Match the conventional GitHub-hosted Linux runner stack. Inheriting a
 # larger developer-shell limit can hide release-mode stack regressions.

@@ -101,7 +101,7 @@ run_compiler gpu emit "$ROOT_DIR/tests/production_gpu_runtime/vulkan_foundation_
     --output "$TMP_DIR/foundation.spv" --reflection "$TMP_DIR/foundation.json" \
     > "$TMP_DIR/foundation-emit.log" 2>&1
 spirv-val --target-env vulkan1.2 "$TMP_DIR/foundation.spv" > "$TMP_DIR/foundation-validate.log" 2>&1
-SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_vulkan_fixture release soak "$ROOT_DIR/tests/production_gpu_runtime/async_stress_soak_contract.seen"
+compile_vulkan_fixture release soak "$ROOT_DIR/tests/production_gpu_runtime/async_stress_soak_contract.seen"
 # Successful compiler intermediates are not soak evidence. Remove only this
 # invocation's owned IR tree; preserve all diagnostics on a failed compile.
 if [ -e "$TMP_DIR/soak-release-ir" ]; then
