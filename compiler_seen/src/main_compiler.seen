@@ -299,6 +299,7 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl, storeGenericAggregateReparseResultImpl}
+import codegen.ir_generic_aggregate.{prepareGenericMethodReceiverClassImpl}
 import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateRewriteCountImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, takeGenericFunctionItemDemandImpl, restoreGenericFunctionItemDemandImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, normalizeImportedReceiverCallsInRegistryImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
@@ -8671,6 +8672,9 @@ fun prepareGenericAggregateDemands(inputFile: String,
     while i < genericAggregateDemandsImpl().length() or
         callbackIndex < genericFunctionItemDemandsImpl().length() {
         if i >= genericAggregateDemandsImpl().length() {
+            // A callback method copy of a generic class belongs to the
+            // receiver's concrete class: instantiate that class first.
+            if prepareGenericMethodReceiverClassImpl(callbackIndex) { continue }
             // Copy the demand's spellings: parsing and normalization may grow
             // the demand table, so the row is re-borrowed only for the call
             // that instantiates it.
