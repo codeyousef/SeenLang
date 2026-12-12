@@ -977,6 +977,38 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A value whose type is a transparent alias of a builtin (`type Label =
+  String`) is now treated as that builtin everywhere: `==`/`!=` against the
+  base type type-checks and compares contents (it compared as always-unequal),
+  method calls (`label.length()`) dispatch to the base type, alias-typed
+  arguments, results and locals are owned and dropped like the base type, and
+  an imported function's `r: Label` resolves in its declaring module.
+  `distinct` types stay distinct.
+- Assigning to a `String` module global now takes ownership of the value and
+  releases the old one: the global kept a value the statement's cleanup freed,
+  so later reads saw freed memory (`g = f()`, global initializers).
+- Passing `if c { a } else { b }` over `String` locals to a borrowing
+  parameter released one count of the selected local per call.
+- A `String` local handed to an `own` parameter at its last use leaked when an
+  earlier `let` had read it into a fresh value (`let n = name.length()`).
+- Passing a concrete value as `borrow dyn Trait` no longer leaks its 16-byte
+  trait box, and a `borrow dyn` result no longer dangles when its box is
+  freed at statement end; a static method returning `borrow dyn` no longer
+  drops the caller's object. Boxes for `Array<dyn T>.push` use the trait's
+  declared (quoted) vtable name, so they link.
+- Executor job witnesses are plain data (`ExecutorJobWitness`) that own
+  nothing; `executorCaptureWitness` borrowed a trait box nobody could free.
+  `ExecutorOwnedJob.bind` and `OwnedAsyncIoJob.bind` no longer free the
+  borrowed witness box their caller also frees (a double free that could
+  surface as `Option_unwrap: called on null`).
+- Calling a method an unimported `HashMap` or `BTreeMap` does not have
+  (`map.put(k, v)`) is rejected at check time and points to `insert`; it had
+  failed at link time as an undefined `HashMap_put`.
+- The borrow checker no longer rejects returning a parameter of a `String`
+  alias type as an owned result (`E_BORROW_ESCAPES`).
+- AddressSanitizer builds register pool slabs as LeakSanitizer root regions,
+  so objects reachable only from pool memory are no longer reported as leaks.
+
 - A `when` arm or an if-expression side effect written as an assignment
   (`when v { 2 -> x = 5 else -> x = 0 }`, `x += 1`, `obj.f = v`, `a[i] = v`)
   stored nothing: it was lowered as a value. It is now lowered as an
