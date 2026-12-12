@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{codegenRegBox}
 ///
 ir_string_interp_gen.seen — Shared string-interpolation emission helpers
 Extracted from llvm_ir_gen.seen to keep string-interpolation codegen thin.
@@ -15,10 +16,9 @@ fun normalizeSeenStringValueRegImpl(valueReg: String) r: String {
     return valueReg
 }
 
-fun emitSeenStringConcatImpl(output: StringBuilder, regBox: Array<Int>,
-    leftReg: String, rightReg: String) r: String {
+fun emitSeenStringConcatImpl(output: StringBuilder, leftReg: String, rightReg: String) r: String {
 
-    let concatReg = getNextRegFn(regBox)
+    let concatReg = getNextRegFn(codegenRegBox())
     output.append("  " + concatReg +
         " = call %SeenString @seen_str_concat_ss(%SeenString " +
         normalizeSeenStringValueRegImpl(leftReg) + ", %SeenString " +
@@ -27,19 +27,19 @@ fun emitSeenStringConcatImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun convertInterpolatedValueToStringImpl(output: StringBuilder,
-    regBox: Array<Int>, exprReg: String, exprType: String) r: String {
+    exprReg: String, exprType: String) r: String {
 
     if exprType == "String" {
         return normalizeSeenStringValueRegImpl(exprReg)
     }
     if exprType == "Int" {
-        let strExprReg = getNextRegFn(regBox)
+        let strExprReg = getNextRegFn(codegenRegBox())
         output.append("  " + strExprReg +
             " = call %SeenString @seen_int_to_string(i64 " + exprReg + ")\n")
         return strExprReg
     }
     if exprType == "Float" {
-        let strExprReg = getNextRegFn(regBox)
+        let strExprReg = getNextRegFn(codegenRegBox())
         let doubleExprReg = normalizeDoubleLiteralForLlvmImpl(exprReg)
         output.append("  " + strExprReg +
             " = call %SeenString @seen_float_to_string(double " +
@@ -54,16 +54,16 @@ fun convertInterpolatedValueToStringImpl(output: StringBuilder,
         exprType == "Int64" or exprType == "UInt" or exprType == "UInt8" or
         exprType == "UInt16" or exprType == "UInt32" or exprType == "UInt64" or
         exprType == "Float32" or exprType == "Float64" {
-        return emitToStringMethodImpl(output, regBox, exprReg, exprType, 0)
+        return emitToStringMethodImpl(output, exprReg, exprType, 0)
     }
     if exprType == "Bool" {
-        let strExprReg = getNextRegFn(regBox)
+        let strExprReg = getNextRegFn(codegenRegBox())
         output.append("  " + strExprReg +
             " = call %SeenString @seen_bool_to_string(i1 " + exprReg + ")\n")
         return strExprReg
     }
     if exprType == "Char" {
-        let strExprReg = getNextRegFn(regBox)
+        let strExprReg = getNextRegFn(codegenRegBox())
         output.append("  " + strExprReg +
             " = call %SeenString @seen_char_to_str(i64 " + exprReg + ")\n")
         return strExprReg
@@ -72,7 +72,7 @@ fun convertInterpolatedValueToStringImpl(output: StringBuilder,
 }
 
 fun generateStringInterpolationFromPartsImpl(output: StringBuilder,
-    regBox: Array<Int>, partRegs: Array<String>, exprRegs: Array<String>,
+    partRegs: Array<String>, exprRegs: Array<String>,
     exprTypes: Array<String>) r: String {
 
     var resultReg = ""
@@ -82,13 +82,13 @@ fun generateStringInterpolationFromPartsImpl(output: StringBuilder,
         if resultReg == "" {
             resultReg = partReg
         } else {
-            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+            resultReg = emitSeenStringConcatImpl(output, resultReg,
                 partReg)
         }
         if i < exprRegs.length() {
             let exprStringReg = convertInterpolatedValueToStringImpl(output,
-                regBox, exprRegs[i], exprTypes[i])
-            resultReg = emitSeenStringConcatImpl(output, regBox, resultReg,
+                exprRegs[i], exprTypes[i])
+            resultReg = emitSeenStringConcatImpl(output, resultReg,
                 exprStringReg)
         }
         i = i + 1
