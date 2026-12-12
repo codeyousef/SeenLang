@@ -971,6 +971,21 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A `var` borrow pointed at a place owned by an inner block (`e = local[0]`,
+  `b = other.item`, `text = sb.view()`, an `if let` binding's field, a
+  `getOrDefault` default) and used after that block, a `break` or the next
+  loop iteration dropped the owner is rejected with E_BORROW_ESCAPES (Rust's
+  E0597). It had been accepted and read freed memory. Pointing the borrow
+  elsewhere before its next use is still accepted.
+- An extension whose body never names `this` (`fun Array<Int>.doubled(v: Int)
+  r: Int { return v * 2 }`, or one that reaches the receiver's fields
+  implicitly) is an instance extension: `values.doubled(5)` passes the
+  receiver as the receiver. It had no receiver parameter, so the call passed
+  the receiver in the slot of `5` and returned an address, and a generic one
+  (`fun <T> Array<T>.selected(value: T?)`) was rejected with E_TYPE_BOUND.
+  Passing a non-null value to a `T?` parameter now binds `T`
+  (`values.selected(values[0])`). Only a constructor-style `fun Type.new()`
+  that never names `this` stays a static function.
 - `if let child = owner.get(k) { child.set(...) }` is rejected with
   E_BORROW_IMMUTABLE: a nullable lookup lends its payload shared, and the
   `if let` binding of it had been inferred exclusive when the body wrote

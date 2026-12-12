@@ -25,6 +25,19 @@ timeout --foreground --kill-after=5s 60s "$TMP_DIR/physical-layout-refresh" \
     >"$TMP_DIR/physical-layout-refresh.run.log" 2>&1
 grep -Fxq 'PASS: graph layout refresh preserves exact declaration owner' \
     "$TMP_DIR/physical-layout-refresh.run.log"
+# Module-owned function, class-row, Array and drop-glue identities. Held
+# migration, like generic_parameter_lookup below: the test keeps the global
+# binding registry (moduleFunctionBindingRegistryImpl) in locals across calls
+# that use it, which all-rules checking rejects. Compile it under the
+# unmigrated switch until it is rewritten around that accessor.
+SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
+    "$ROOT_DIR/compiler_seen/tests/module_function_identity.seen" \
+    "$TMP_DIR/module-function-identity" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/module-function-identity.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$TMP_DIR/module-function-identity" \
+    >"$TMP_DIR/module-function-identity.run.log" 2>&1
+grep -Fxq 'PASS: hosted native symbols follow lexical module ownership and preserve explicit ABI' \
+    "$TMP_DIR/module-function-identity.run.log"
 # Held LocalTypeEnv migration: this compiler test aliases the global
 # generic-aggregate registry into LocalTypeEnv.new and resolveLocalTypes,
 # which store it, so all-rules checking correctly rejects it. Compile it

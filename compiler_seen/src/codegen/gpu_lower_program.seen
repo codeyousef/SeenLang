@@ -121,6 +121,29 @@ fun lowerGpuFunctions(sources: Array<FunctionNode>, path: String) r: Result<GpuI
     // The context owns the module and diagnostics while bodies are lowered.
     let context = gpuCreateLowerContext(module, validation)
     gpuPopulateLowering(context, sources)
+    return gpuFinishLowering(context)
+}
+
+/// One borrowed function through the same two passes, without an owning
+/// source array: the single-function frontend (gpuCheckFunction) need not
+/// copy the caller's AST.
+fun lowerGpuFunction(source: FunctionNode, path: String) r: Result<GpuIrModule, GpuIrValidation> {
+    let validation = GpuIrValidation.create(); let created = GpuIrModule.create(path)
+    if created.isErr() {
+        let error: GpuIrDiagnostic = created.intoErr(); validation.reject(error.code, error.message, -1, -1, -1)
+        error.free(); return Err<GpuIrModule, GpuIrValidation>(validation)
+    }
+    let module: GpuIrModule = created.intoOk()
+    let signature = gpuLowerSignature(source, validation, 0)
+    if signature.isOkay() { module.functions.push(signature.intoOk()) } else { signature.releaseContainer() }
+    let context = gpuCreateLowerContext(module, validation)
+    if context.validation.valid { context.beginFunction(0); gpuLowerFunction(context, source) }
+    return gpuFinishLowering(context)
+}
+
+// Release the lowering context, then attach locations to its diagnostics or
+// verify the lowered module.
+fun gpuFinishLowering(context: GpuLowerContext) r: Result<GpuIrModule, GpuIrValidation> {
     context.budget.free(); context.registerTypes.free(); context.names.free(); context.registers.free(); context.slots.free()
     var lowered = context.module
     var diagnostics = context.validation

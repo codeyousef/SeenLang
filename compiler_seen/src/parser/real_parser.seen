@@ -1589,11 +1589,13 @@ fun parserContextualIdentifierTypeStrs() r: Array<String> {
 
 ///
 `fun Type.m()` and `fun Type<A>.m()` declare the free function `Type_m`.
-When its body uses `this` and it declares no typed receiver, give it the
-typed receiver parameter `this: Type<A>` (the impl-method shape), so a
-call `value.m()` passes the receiver and the body reads it. Without one
-`this` had no binding in code generation. A `Type.new()` style function
-that never mentions `this` stays an ordinary free function.
+It is an instance extension: unless it declares a typed receiver itself,
+give it the typed receiver parameter `this: Type<A>` (the impl-method
+shape), so a call `value.m()` passes the receiver and the body reads it,
+also when the body never names `this` (it may ignore the receiver or reach
+its fields implicitly). Without one, `value.m(x)` passed the receiver in
+the slot of `x`. Only the constructor-style factory `fun Type.new()` that
+never mentions `this` stays an ordinary free function (`Type.new()`).
 ///
 fun addImplicitExtensionReceiverTo(function: FunctionNode, receiverSpelling: String,
     scanStart: Int, tokens: Array<Token>, current: Int) r: Void {
@@ -1616,7 +1618,7 @@ fun addImplicitExtensionReceiverTo(function: FunctionNode, receiverSpelling: Str
         }
         index = index + 1
     }
-    if not mentions { return }
+    if not mentions and function.name.endsWith("_new") { return }
     if not parseTypeRef(receiverSpelling, 0, 0, "").valid { return }
     let receiver = ParamNode.new()
     receiver.name = "this"

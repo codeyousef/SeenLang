@@ -1,12 +1,19 @@
 import bootstrap.frontend.{run_frontend}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, SemanticDiagnostic}
 import typechecker.borrow_checker.{bcElementType, bcTypeCopy, BorrowCheck, checkBorrowsModule}
+import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import typechecker.local_types.{LocalTypeEnv, localBuiltinMethodTypeUncached, localTypeOfExpression, resolveLocalTypes}
 fun requirePointerType(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
 fun requirePointerBorrowCode(source: String, expected: String) r: Void {
+    requirePointerCheckerCode(source, expected, false)
+}
+fun requirePointerOwnershipCode(source: String, expected: String) r: Void {
+    requirePointerCheckerCode(source, expected, true)
+}
+fun requirePointerCheckerCode(source: String, expected: String, ownership: Bool) r: Void {
     let frontend = run_frontend(source, "pointer-owner-control.seen", "en")
     requirePointerType(frontend.success, "pointer ownership control parses")
     let registry = SemanticDeclarationRegistry.new()
@@ -18,8 +25,14 @@ fun requirePointerBorrowCode(source: String, expected: String) r: Void {
         "pointer-owner-control.seen", registry)
     requirePointerType(types.diagnostics.length() == 0,
         "pointer ownership control types resolve")
-    let diagnostics = checkBorrowsModule(frontend.program, "p",
-        "pointer-owner-control.seen", registry, types)
+    var diagnostics = Array<SemanticDiagnostic>()
+    if ownership {
+        diagnostics = checkOwnershipModule(frontend.program, "p",
+            "pointer-owner-control.seen", registry, types)
+    } else {
+        diagnostics = checkBorrowsModule(frontend.program, "p",
+            "pointer-owner-control.seen", registry, types)
+    }
     var found = false
     var i = 0
     while i < diagnostics.length() {
@@ -111,7 +124,13 @@ fun main() r: Int {
         "non-Copy and unproved generic pointees never gain a scalar Copy proof")
     requirePointerBorrowCode("class Entry { var seed: Int }\nfun invalid(values: *Entry) r: Void { unsafe { var chosen = values[0]; chosen = Entry{{seed: 1}}; println(chosen.seed) } }\n",
         "E_BORROW_MIXED_INIT")
-    requirePointerBorrowCode("fun invalid<T>(values: *T) r: T { unsafe { return values[0] } }\n",
+    // A raw pointer is a Copy value, not a borrow: returning the element it
+    // reaches as an owned T moves out of a place the function does not own,
+    // which is the ownership checker's rejection. A binding of that element
+    // is a borrow, which the reference check keeps from leaving as owned.
+    requirePointerOwnershipCode("fun invalid<T>(values: *T) r: T { unsafe { return values[0] } }\n",
+        "E_OWNERSHIP_MOVE_FROM_PLACE")
+    requirePointerBorrowCode("fun invalid<T>(values: *T) r: T { unsafe { let element = values[0]; return element } }\n",
         "E_BORROW_ESCAPES")
     println("PASS: native CString and pointer casts preserve authoritative expression types")
     return 0

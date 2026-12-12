@@ -1,0 +1,38 @@
+// An extension `fun Type.m()` whose body never names `this` is still an
+// instance extension: `value.m(x)` passes the receiver. The parser gave it no
+// receiver parameter, so the call passed the receiver in the slot of `x`
+// (`values.doubled(5)` returned an address), and the checker unified the
+// receiver with the first parameter (`values.selected(null)` was rejected
+// with E_TYPE_BOUND). Only the static-style `fun Type.new()` stays free.
+class Entry {
+    let number: Int
+}
+
+class Counter {
+    var count: Int
+}
+
+fun Array<Int>.doubled(value: Int) r: Int { return value * 2 }
+
+fun <T> Array<T>.selected(value: T?) r: T? { return value }
+
+fun Counter.new() r: Counter { return Counter{count: 7} }
+
+fun Counter.bump(amount: Int) r: Int { return amount + 1 }
+
+fun main() r: Int {
+    let values = Array<Int>()
+    values.push(4)
+    if values.doubled(5) != 10 { abort("unused-receiver extension lost its argument") }
+    let entries = Array<Entry>()
+    entries.push(Entry{number: 9})
+    let none = entries.selected(null)
+    if none != null { abort("generic unused-receiver extension invented a value") }
+    let some = entries.selected(entries[0])
+    if some == null { abort("generic unused-receiver extension lost its argument") }
+    let counter = Counter.new()
+    if counter.count != 7 { abort("static-style Type.new() extension changed") }
+    if counter.bump(2) != 3 { abort("unused-receiver extension on a class lost its argument") }
+    println("extension receivers ok")
+    return 0
+}
