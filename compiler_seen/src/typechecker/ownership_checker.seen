@@ -2,8 +2,7 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.local_types.{localTypeIsRawNullable}
-import parser.real_parser.{takeParserClosureBlockAt, restoreParserClosureBlockAt}
-import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureBlockId, parserClosureBlockAt}
+import parser.real_parser.{closureHasBlock, parserClosureBlockId, parserClosureBlockAt}
 import parser.real_parser.{parserClosureCaptureNames, functionReceiverConvention}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
 import typechecker.local_types.{localArgumentIsReadOnly}
@@ -2406,11 +2405,11 @@ fun ownClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeT
         }
         ownBeginScope(c)
         if closureHasBlock(closure) {
-            // The walk owns the body: it is taken out of the parser's closure registry
-            // and put back afterwards, so no borrow of the registry is held across
-            // calls that read other bodies (a body cannot contain its own closure).
-            let blockId = parserClosureBlockId(closure)
-            let block = takeParserClosureBlockAt(blockId)
+            // The check only reads the body, through a shared borrow of the
+            // parser's closure registry: deferred statements in it are replayed
+            // by looking the body up there (ownRunDeferred), so it must stay in
+            // place (a taken body would read as empty).
+            let block = parserClosureBlockAt(parserClosureBlockId(closure))
             var statement = 0
             while statement < block.statements.length() {
                 c.statementPath.push(statement)
@@ -2418,7 +2417,6 @@ fun ownClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeT
                 c.statementPath.pop()
                 statement = statement + 1
             }
-            restoreParserClosureBlockAt(blockId, block)
         }
         if closure.operands.length() > 0 {
             if c.returnsBorrow != 0 { ownRead(c, rootFunction, localTypes, registry, closure.operands[0]) }
