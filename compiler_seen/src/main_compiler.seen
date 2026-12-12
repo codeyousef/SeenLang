@@ -9015,11 +9015,26 @@ fun validatePreparedBoundGenericGraph(inputFile: String,
     defer { clearWrittenConventionGraph() }
     if not genericBoundMethodBodiesRequiredImpl() { return true }
     setGenericBoundConventionsReadyImpl(false)
+    // A prepared graph is the compilation's binding registry, which preparing
+    // each module extends: the passes read it through its accessor at each
+    // use (graphPassRegistry), so it is not handed to them. Their registry
+    // parameter, an empty one here, is not read in prepared mode.
+    let unread = SemanticDeclarationRegistry.new()
     if inferConventionsForGraph(inputFile, modulePaths, language,
-        genericAggregateRegistryImpl(), true, scratchRoot) != 0 { return false }
+        unread, true, scratchRoot) != 0 { return false }
     setGenericBoundConventionsReadyImpl(true)
     return validateLexicalSemanticModulePaths(modulePaths, language,
-        genericAggregateRegistryImpl(), 0, true) == 0
+        unread, 0, true) == 0
+}
+
+// The declaration registry a graph pass reads at one use: the caller's
+// registry, or for a prepared graph the compilation's binding registry
+// through its accessor. Preparing a module extends that registry, so the
+// pass holds no borrow of it across the preparation.
+fun graphPassRegistry(prepared: Bool, registry: SemanticDeclarationRegistry)
+    r: SemanticDeclarationRegistry {
+    if prepared { return genericAggregateRegistryImpl() }
+    return registry
 }
 
 fun moduleIdentitiesHaveHostedNativeFunctions(identities: Array<String>) r: Bool {
@@ -9262,7 +9277,8 @@ fun conventionModuleRecord(modulePath: String, identity: String,
     let program = frontend.program
     let consuming = safetyModuleGetsAllRules(modulePath)
     let eligible = (not prepared or previous != "") and
-        conventionRegistryIndependent(program, identity, registry)
+        conventionRegistryIndependent(program, identity,
+            graphPassRegistry(prepared, registry))
     var sourceEnd = -1
     if prepared and eligible {
         let newline = previous.indexOf("\n", 0)
@@ -9280,9 +9296,11 @@ fun conventionModuleRecord(modulePath: String, identity: String,
     if prepared and (genericAggregateDemandsImpl().length() > 0 or
         genericFunctionItemDemandsImpl().length() > 0) {
         if not reuse {
-            let types = conventionModuleLocalTypes(program, identity, modulePath, registry, consuming)
+            let types = conventionModuleLocalTypes(program, identity, modulePath,
+                graphPassRegistry(prepared, registry), consuming)
             extractionChanged = types.rewroteConsumingExtraction
-            written = conventionSummaryOfModule(program, identity, registry, types)
+            written = conventionSummaryOfModule(program, identity,
+                graphPassRegistry(prepared, registry), types)
         }
         let before = genericAggregateRewriteCountImpl()
         let beforeDiscovery = genericAggregateDiscoveryEffectsImpl()
@@ -9295,8 +9313,10 @@ fun conventionModuleRecord(modulePath: String, identity: String,
             return tag + written
         }
     } else if reuse { return "r\n" + written }
-    let types = conventionModuleLocalTypes(program, identity, modulePath, registry, consuming)
-    let summary = conventionSummaryOfModule(program, identity, registry, types)
+    let types = conventionModuleLocalTypes(program, identity, modulePath,
+        graphPassRegistry(prepared, registry), consuming)
+    let summary = conventionSummaryOfModule(program, identity,
+        graphPassRegistry(prepared, registry), types)
     if not prepared and eligible {
         let frame = StringBuilder.new()
         defer { unsafe { seen_sb_free_owned(frame) } }
@@ -9342,6 +9362,8 @@ fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
         not safetyUnmigratedListContains(listIdentity)
 }
 
+// A prepared graph reads the binding registry through graphPassRegistry;
+// `registry` is read only for an unprepared graph.
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry, prepared: Bool, scratchRoot: String) r: Int {
 
@@ -9408,7 +9430,10 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     // The link-only walk keeps just linkable rows, which only a module that
     // spells a link, link(x) or a Linkable-bounded generic can produce.
     var linkableGenericNames = Array<String>()
-    if linkOnly { linkableGenericNames = linkableBoundGenericLeafNames(registry) }
+    if linkOnly {
+        linkableGenericNames = linkableBoundGenericLeafNames(
+            graphPassRegistry(prepared, registry))
+    }
     i = 0
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
@@ -9665,7 +9690,9 @@ fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
 ///
 Run the full-body half of the lexical semantic gate over a complete module
 graph. No LLVM generator or codegen state is created here, so the check command can
-share the exact compile validation path without entering lowering.
+share the exact compile validation path without entering lowering. A
+prepared graph reads the binding registry through graphPassRegistry;
+`registry` is read only for an unprepared graph.
 ///
 fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     language: String, registry: SemanticDeclarationRegistry,
@@ -9711,7 +9738,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
                 } else {
                     if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
                     let semanticChecked = checkResolvedLexicalSemanticModule(
-                        frontend, modulePath, registry)
+                        frontend, modulePath, graphPassRegistry(prepared, registry))
                     if not semanticChecked.success {
                         println("  Semantic validation failed for: " +
                             modulePath)
@@ -9737,7 +9764,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             }
             if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
             let semanticChecked = checkResolvedLexicalSemanticModule(frontend,
-                modulePath, registry)
+                modulePath, graphPassRegistry(prepared, registry))
             if not semanticChecked.success {
                 println("  Semantic validation failed for: " + modulePath)
                 printLexicalSemanticDiagnostics(semanticChecked)
