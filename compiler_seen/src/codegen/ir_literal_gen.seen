@@ -4,7 +4,7 @@ Extracted from ir_function_gen.seen
 ///
 
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_codegen_state.{CodegenState, csGetNextReg, codegenStringConstantPrefix}
+import codegen.ir_codegen_state.{getSharedCodegenState, csGetNextReg, codegenStringConstantPrefix}
 import codegen.ir_optimization.{parseIntManual}
 import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_string_collect.{hexToDecimalImpl, cacheStringConstUnchecked}
@@ -15,8 +15,8 @@ import typechecker.safety_mode.{dropModeEnabled}
 ==========================================================================
 generateLiteralFree — Generate IR for literal expressions
 ==========================================================================
-Extracted from LLVMIRGenerator.generateLiteral. Takes CodegenState so it
-can read/write shared output buffer, string constants, and SSA registers.
+Extracted from LLVMIRGenerator.generateLiteral. Reaches the shared codegen
+state through its accessor for the output buffer and string constants.
 
 Handles: Int/Integer, Char, Bool/Boolean, String (with SSO), Float
 Note: g_stringsDeduped counter and mlLogDecision are omitted (stats only,
@@ -38,7 +38,9 @@ fun normalizeDoubleLiteralForLlvmImpl(value: String) r: String {
     return value + ".0"
 }
 
-fun generateLiteralFree(s: CodegenState, expr: ParserExpressionNode) r: String {
+// The output buffer and string table have one owner, the shared codegen
+// state: a literal is lowered into them through its accessor.
+fun generateLiteralFree(expr: ParserExpressionNode) r: String {
     if expr.literalType == "Int" or expr.literalType == "Integer" {
         let value = expr.literalValue
         if value.startsWith("0x") or value.startsWith("0X") or value.startsWith("0b") or value.startsWith("0B") or value.startsWith("0o") or value.startsWith("0O") {
@@ -58,7 +60,7 @@ fun generateLiteralFree(s: CodegenState, expr: ParserExpressionNode) r: String {
     }
     if expr.literalType == "String" {
         // Find string constant index (or add if not pre-registered by collectStringConstants)
-        var idx = findStringConstantIndexImpl(s.stringConstants,
+        var idx = findStringConstantIndexImpl(getSharedCodegenState().stringConstants,
             expr.literalValue)
         if idx < 0 {
             ///
@@ -67,30 +69,30 @@ fun generateLiteralFree(s: CodegenState, expr: ParserExpressionNode) r: String {
             after function generation, instead of placing a global definition
             inside the current function body.
             ///
-            s.stringConstants.push(expr.literalValue)
+            getSharedCodegenState().stringConstants.push(expr.literalValue)
             cacheStringConstUnchecked(expr.literalValue)
-            idx = s.stringConstants.length() - 1
+            idx = getSharedCodegenState().stringConstants.length() - 1
         }
 
         // Convert to SeenString
-        let ptrReg = csGetNextReg(s)
+        let ptrReg = csGetNextReg(getSharedCodegenState())
         let strLen = expr.literalValue.length() + 1
-        s.output.append("  " + ptrReg + " = getelementptr [" + strLen.toString() + " x i8], ptr @.str." + codegenStringConstantPrefix() + idx.toString() + ", i64 0, i64 0\n")
+        getSharedCodegenState().output.append("  " + ptrReg + " = getelementptr [" + strLen.toString() + " x i8], ptr @.str." + codegenStringConstantPrefix() + idx.toString() + ", i64 0, i64 0\n")
 
         // Small string optimization (9.11b): strings <= 15 bytes inline insertvalue (skip strlen call)
         // With automatic drop every literal is built inline: its bytes carry
         // a static header (ergonomics E6) and strlen is not needed.
         if expr.literalValue.length() <= 15 or dropModeEnabled() {
             let ssoLen = expr.literalValue.length()
-            let ssoR1 = csGetNextReg(s)
-            s.output.append("  " + ssoR1 + " = insertvalue %SeenString undef, i64 " + ssoLen.toString() + ", 0 ; SSO inline: len=" + ssoLen.toString() + "\n")
-            let ssoR2 = csGetNextReg(s)
-            s.output.append("  " + ssoR2 + " = insertvalue %SeenString " + ssoR1 + ", ptr " + ptrReg + ", 1\n")
+            let ssoR1 = csGetNextReg(getSharedCodegenState())
+            getSharedCodegenState().output.append("  " + ssoR1 + " = insertvalue %SeenString undef, i64 " + ssoLen.toString() + ", 0 ; SSO inline: len=" + ssoLen.toString() + "\n")
+            let ssoR2 = csGetNextReg(getSharedCodegenState())
+            getSharedCodegenState().output.append("  " + ssoR2 + " = insertvalue %SeenString " + ssoR1 + ", ptr " + ptrReg + ", 1\n")
             return ssoR2
         }
 
-        let strReg = csGetNextReg(s)
-        s.output.append("  " + strReg + " = call %SeenString @seen_cstr_to_str(ptr " + ptrReg + ")\n")
+        let strReg = csGetNextReg(getSharedCodegenState())
+        getSharedCodegenState().output.append("  " + strReg + " = call %SeenString @seen_cstr_to_str(ptr " + ptrReg + ")\n")
         return strReg
     }
     if expr.literalType == "Float" {
