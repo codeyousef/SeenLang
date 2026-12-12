@@ -275,6 +275,13 @@ fun callDeclaredResultSpellingState(funcName: String) r: String {
 
 fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
 
+// A scalar (or scalar-only wrapper) result holds no reference, and a String
+// result holds only text: neither can keep a borrowed argument's {data,
+// vtable} box alive, so the box is the call statement's temporary.
+fun dynBoxCannotOutliveResultState(resultType: String) r: Bool {
+    return resultType == "String" or dropScalarWrapperResultState(resultType)
+}
+
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
     dropBindCurrentModuleState()
     let name = dynArgumentBoxReleaseName()
@@ -649,8 +656,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             not dropCalleeIsConstructorState(funcName) and
             // Any other result may hold the box itself (`borrow dyn T`) or
             // an owner built around it.
-            (dropScalarWrapperResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
-                dropScalarWrapperResultState(callDeclaredResultSpellingState(funcName))) {
+            (dynBoxCannotOutliveResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
+                dynBoxCannotOutliveResultState(callDeclaredResultSpellingState(funcName))) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.
