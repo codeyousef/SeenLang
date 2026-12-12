@@ -4,6 +4,7 @@ import typechecker.local_types.{normalizeImportedReceiverCalls}
 import codegen.ir_module_function_identity.{takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
+import codegen.ir_generic_aggregate.{genericAggregateConcreteClassNameImpl, setGenericAggregateCallbackTemplateImpl}
 import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericCallbackOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, setGenericAggregateOpenOwnerImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.safety_mode.{dropModeEnabled}
@@ -357,6 +358,8 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     g_genericAggregateValueNames.push("this")
     var previousOpenParameters = Array<String>()
     let ownParameterCount = genericParameterCount(function.decorators)
+    let previousCallbackTemplate = setGenericAggregateCallbackTemplateImpl(
+        genericCallbackMethodImpl(function))
     if ownParameterCount > 0 {
         let openParameters = Array<String>()
         var p = 0
@@ -417,6 +420,7 @@ fun visitGenericAggregateFunctionImpl(function: FunctionNode,
     let functionValueNames = replace(g_genericAggregateValueNames,
         previousValueNames)
     functionValueNames.free()
+    let _ = setGenericAggregateCallbackTemplateImpl(previousCallbackTemplate)
     let _ = setGenericAggregateVisitContextImpl(previousContext)
 }
 
@@ -616,6 +620,62 @@ fun discoverGenericCallbackMethodsImpl(classNode: ClassNode, moduleName: String)
     }
 }
 
+// A generic method whose parameters or result have a function type over its
+// own type parameters.
+fun genericCallbackMethodImpl(method: FunctionNode) r: Bool {
+    let count = genericParameterCount(method.decorators)
+    if count == 0 or method.isExtern { return false }
+    let own = Array<String>()
+    var p = 0
+    while p < count {
+        own.push(genericParameterNameAt(method.decorators, p))
+        p = p + 1
+    }
+    let open = genericSignatureOpenFunctionTypeImpl(method, own)
+    own.free()
+    return open
+}
+
+// `spelling` with each open identity `generic:P` of a parameter P in
+// `parameters` written as P again.
+fun genericPlainParameterSpellingImpl(spelling: String, parameters: Array<String>) r: String {
+    if not spelling.contains("generic:") { return spelling }
+    var text = spelling
+    var p = 0
+    while p < parameters.length() {
+        let marker = "generic:" + parameters[p]
+        var out = ""
+        var start = 0
+        var at = text.indexOf(marker, 0)
+        while at >= 0 {
+            let end = at + marker.length()
+            var boundary = end == text.length()
+            if not boundary {
+                let next = text.byteAt(end)
+                boundary = not ((next >= 48 and next <= 57) or (next >= 65 and next <= 90) or
+                    (next >= 97 and next <= 122) or next == 95 or next == 58)
+            }
+            if boundary {
+                out = out + text.substring(start, at) + parameters[p]
+                start = end
+            }
+            at = text.indexOf(marker, end)
+        }
+        text = out + text.substring(start, text.length())
+        p = p + 1
+    }
+    return text
+}
+
+fun genericMethodNameListedImpl(names: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun genericOpenFunctionTypeImpl(spelling: String, parameters: Array<String>,
     depth: Int) r: Bool {
     if spelling == "" or spelling == "Unknown" { return false }
@@ -676,6 +736,15 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
         if genericHierarchyBodyBlockImpl(classNode.methods[i].body, moduleName,
             parameters, budget, 0) { required = true }
         if genericSignatureOpenFunctionTypeImpl(classNode.methods[i], parameters) { callback = true }
+        // A callback method (a function type over its own parameters) is
+        // copied per closed class and method arguments; each copy is a
+        // method of the receiver's concrete class, so the class is lowered
+        // per closed use too.
+        if genericCallbackMethodImpl(classNode.methods[i]) {
+            callback = true
+            noteGenericCallbackOwnerImpl(semanticCanonicalDeclaration(moduleName,
+                classNode.name + "." + classNode.methods[i].name))
+        }
         i = i + 1
     }
     if required or callback {
@@ -1086,11 +1155,45 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
             owner, semanticCanonicalDeclaration(owner, declaration), name, 0)
         methodIndex = methodIndex + 1
     }
+    // A callback method is lowered only as its per-argument copies
+    // (instantiateGenericMethodItemImpl); like a required generic method of
+    // a plain class, its template has no body. Its source spelling tells:
+    // the visit resolves the open parameters it leaves.
+    let callbackMethods = Array<String>()
+    methodIndex = 0
+    while methodIndex < classNode.methods.length() {
+        if genericCallbackMethodImpl(classNode.methods[methodIndex]) {
+            callbackMethods.push(classNode.methods[methodIndex].name)
+            classNode.methods[methodIndex].body = BlockNode.new()
+        }
+        methodIndex = methodIndex + 1
+    }
     visitGenericAggregateClassImpl(classNode, owner, parameters,
         arguments, firstInstantiation, true)
     methodIndex = 0
     while methodIndex < classNode.methods.length() {
         stripInstantiatedWhereBoundsImpl(classNode.methods[methodIndex], parameters)
+        if genericMethodNameListedImpl(callbackMethods, classNode.methods[methodIndex].name) {
+            let callback = classNode.methods[methodIndex]
+            // Calls from the class's other methods bind the method's own
+            // parameters through this signature (`(Int) -> R`), so they keep
+            // their source names rather than the visit's open identities.
+            let own = Array<String>()
+            var p = 0
+            while p < genericParameterCount(callback.decorators) {
+                own.push(genericParameterNameAt(callback.decorators, p))
+                p = p + 1
+            }
+            callback.returnType.typeName = genericPlainParameterSpellingImpl(
+                callback.returnType.typeName, own)
+            p = 0
+            while p < callback.params.length() {
+                callback.params[p].paramType.typeName = genericPlainParameterSpellingImpl(
+                    callback.params[p].paramType.typeName, own)
+                p = p + 1
+            }
+            own.free()
+        }
         methodIndex = methodIndex + 1
     }
     parameters.free()
@@ -1134,6 +1237,19 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
         methodIndex = methodIndex + 1
     }
     collectGenericFunctionItemsImpl(concrete, owner, firstInstantiation)
+    // A callback method's template stays registered (calls from the class's
+    // other methods resolve through it to the copies), but its spelling is
+    // open in the method's own parameters, so it is never lowered.
+    let concreteMethods = concrete.items[0].classNode.methods
+    methodIndex = concreteMethods.length() - 1
+    while methodIndex >= 0 {
+        if genericMethodNameListedImpl(callbackMethods, concreteMethods[methodIndex].name) {
+            noteGenericAggregateRewriteImpl()
+            concreteMethods.remove(methodIndex)
+        }
+        methodIndex = methodIndex - 1
+    }
+    callbackMethods.free()
     arguments.free()
     if concrete.items.length() != 1 or
         genericAggregateDemandAtImpl(demandIndex).ownedItems.length() != 0 {
@@ -1278,6 +1394,10 @@ fun instantiateGenericFunctionItemImpl(item: ItemNode,
 // markers, is substituted with the demand's concrete type arguments, renamed
 // per receiver class and argument set, and registered as a method of the
 // same class. The class item carries it until it joins the real class.
+// A callback method of a generic class is made the same way from the
+// demand's class arguments followed by the method's own: the class item
+// becomes the receiver's concrete class (fields substituted, class markers
+// dropped), and the copy is registered and placed as a method of that class.
 fun instantiateGenericMethodItemImpl(item: ItemNode,
     demand: GenericFunctionItemDemand, methodName: String) r: Void {
     let classNode = item.classNode
@@ -1296,7 +1416,16 @@ fun instantiateGenericMethodItemImpl(item: ItemNode,
     if method.isExtern or method.hasDecorator("export") {
         rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] cannot specialize an extern/exported method: " + demand.declaration)
     }
+    let firstInstantiation = not demand.instantiated
+    let classParameterCount = genericParameterCount(classNode.decorators)
     let parameters = Array<String>()
+    let classParameters = Array<String>()
+    i = 0
+    while i < classParameterCount {
+        parameters.push(genericParameterNameAt(classNode.decorators, i))
+        classParameters.push(genericParameterNameAt(classNode.decorators, i))
+        i = i + 1
+    }
     i = 0
     while i < genericParameterCount(method.decorators) {
         parameters.push(genericParameterNameAt(method.decorators, i))
@@ -1305,6 +1434,41 @@ fun instantiateGenericMethodItemImpl(item: ItemNode,
     if parameters.length() != demand.arguments.length() {
         rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] method type argument count mismatch: " + demand.declaration)
     }
+    if classParameterCount > 0 {
+        let classArguments = Array<TypeRef>()
+        i = 0
+        while i < classParameterCount {
+            classArguments.push(parseTypeRef(demand.arguments[i].canonicalIdentity(), 0, 0, ""))
+            i = i + 1
+        }
+        let sourceClass = classNode.name
+        let concreteClass = genericAggregateConcreteClassNameImpl(sourceClass,
+            classParameters, classArguments, demand.owner, firstInstantiation)
+        if concreteClass == "" or genericAggregateRegistryImpl().findCanonical(
+            semanticCanonicalDeclaration(demand.owner, concreteClass)) < 0 {
+            rejectGenericAggregateImpl("Error: [E_GENERIC_METHOD_SPECIALIZATION] concrete receiver class unavailable: " + demand.key)
+        }
+        // A bare literal of the class in the copy denotes the receiver's
+        // instantiation, as in the concrete class's own methods.
+        bindGenericAggregateSelfLiteralBlockImpl(method.body, demand.owner,
+            semanticCanonicalDeclaration(demand.owner, sourceClass), concreteClass, 0)
+        visitGenericAggregateClassImpl(classNode, demand.owner, classParameters,
+            classArguments, firstInstantiation, true)
+        let classDecorators = Array<AnnotationNode>()
+        i = 0
+        while i < classNode.decorators.length() {
+            let decorator = classNode.decorators[i]
+            if decorator.name != "generic_parameter" {
+                classDecorators.push(copyGenericAggregateAnnotationImpl(decorator))
+            }
+            i = i + 1
+        }
+        classNode.decorators = classDecorators
+        classNode.name = concreteClass
+        item.name = concreteClass
+        classArguments.free()
+    }
+    classParameters.free()
     let decorators = Array<AnnotationNode>()
     i = 0
     while i < method.decorators.length() {
@@ -1315,7 +1479,6 @@ fun instantiateGenericMethodItemImpl(item: ItemNode,
         i = i + 1
     }
     method.decorators = decorators
-    let firstInstantiation = not demand.instantiated
     visitGenericAggregateFunctionImpl(method, demand.owner, parameters,
         demand.arguments, firstInstantiation, true)
     method.name = demand.name

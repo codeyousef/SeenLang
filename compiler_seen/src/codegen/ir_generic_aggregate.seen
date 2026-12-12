@@ -8,7 +8,7 @@ import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, res
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
-import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
+import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi, localSpecializableGenericMethod, localGenericClassCallbackMethod}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
 import process.process.{processExit}
@@ -1331,6 +1331,37 @@ fun genericAggregateClosedTypeImpl(typeRef: TypeRef, depth: Int) r: Bool {
     return true
 }
 
+// Set while the visitor is in the template of a callback method or function
+// (a function type over its own type parameters). That template is never
+// lowered: each closed use gets its own copy, where these spellings are
+// closed. An aggregate open in its own parameters keeps its spelling there.
+var g_genericAggregateCallbackTemplate: Bool = false
+
+fun setGenericAggregateCallbackTemplateImpl(template: Bool) r: Bool {
+    let previous = g_genericAggregateCallbackTemplate
+    g_genericAggregateCallbackTemplate = template
+    return previous
+}
+
+// Every open leaf of typeRef is a type parameter and every other part is a
+// resolved closed type.
+fun genericAggregateOpenOnlyInParametersImpl(typeRef: TypeRef, depth: Int) r: Bool {
+    if depth > 128 or not typeRef.valid or typeRef.kind != "named" { return false }
+    if typeRef.arguments.length() == 0 {
+        if typeRef.identityBase.startsWith("generic:") { return true }
+        return genericAggregateClosedTypeImpl(typeRef, 0)
+    }
+    if typeRef.identityBase == "" or typeRef.identityBase.startsWith("generic:") { return false }
+    var i = 0
+    while i < typeRef.arguments.length() {
+        if not genericAggregateOpenOnlyInParametersImpl(typeRef.arguments[i], depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
 fun setGenericAggregateOpenOwnerImpl(owner: String) r: String {
     let previous = g_genericAggregateOpenOwner
     g_genericAggregateOpenOwner = owner
@@ -1687,6 +1718,11 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
             rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
             return
         }
+        if g_genericAggregateCallbackTemplate and
+            genericAggregateOpenOnlyInParametersImpl(typeRef, 0) {
+            rewriteGenericAggregateArgumentsImpl(typeRef, moduleName, discover, depth)
+            return
+        }
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] partially open aggregate instantiation requires unsupported specialization: " + owner)
     }
     if g_moduleFunctionBindingRegistry.hasDecorator(owner, "trait") {
@@ -1957,16 +1993,95 @@ fun genericMethodClassOwnerImpl(canonical: String) r: String {
 }
 
 // A generic method can be specialized per type-argument set when its class
-// is not itself generic: the copy is an ordinary method of that class.
+// is not itself generic (the copy is an ordinary method of that class), or
+// when it is a callback method of a generic class: the copy is then a method
+// of the receiver's concrete class, per closed class and method arguments.
 fun genericMethodSpecializableImpl(registry: SemanticDeclarationRegistry,
     canonical: String) r: Bool {
-    let index = registry.findCanonical(canonical)
-    if index < 0 or registry.kinds[index] != "Method" or
-        registry.genericParameterCountForOwner(canonical) == 0 { return false }
-    let owner = genericMethodClassOwnerImpl(canonical)
-    let classIndex = registry.findCanonical(owner)
-    return classIndex >= 0 and registry.kinds[classIndex] == "Class" and
-        registry.genericParameterCountForOwner(owner) == 0
+    return localSpecializableGenericMethod(registry, registry.findCanonical(canonical))
+}
+
+// The generic class `className` (declared in `moduleName`) whose methods are
+// lowered per closed use: the concrete class its use with `arguments` for
+// `parameters` lowers to, or "" when that use keeps the erased class. In
+// discovery the use is recorded as a class demand when it is new.
+fun genericAggregateConcreteClassNameImpl(className: String,
+    parameters: Array<String>, arguments: Array<TypeRef>, moduleName: String,
+    discover: Bool) r: String {
+    if parameters.length() == 0 or parameters.length() != arguments.length() {
+        return ""
+    }
+    var spelling = className + "<"
+    var i = 0
+    while i < parameters.length() {
+        if i > 0 { spelling = spelling + "," }
+        spelling = spelling + parameters[i]
+        i = i + 1
+    }
+    spelling = spelling + ">"
+    let source = parseTypeRef(spelling, 0, 0, "")
+    if not source.valid { return "" }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let values = Array<TypeRef>()
+    i = 0
+    while i < arguments.length() {
+        values.push(typeRefSubstitute(arguments[i], emptyNames, emptyValues))
+        i = i + 1
+    }
+    let closed = typeRefSubstitute(source, parameters, values)
+    genericAggregateResolveTypeImpl(closed, moduleName, 0)
+    let lowered = typeRefSubstitute(closed, emptyNames, emptyValues)
+    rewriteGenericAggregateRefImpl(lowered, moduleName, discover, 0)
+    values.free()
+    emptyNames.free()
+    emptyValues.free()
+    if lowered.kind != "named" or lowered.arguments.length() != 0 or
+        lowered.base == className { return "" }
+    return lowered.base
+}
+
+// A callback method copy of a generic class is a method of the receiver's
+// concrete class. Record that class's demand before the copy is made, so
+// the class is instantiated (and registered) first. True when a class
+// demand was added.
+fun prepareGenericMethodReceiverClassImpl(index: Int) r: Bool {
+    if index < 0 or index >= g_genericFunctionItemDemands.length() { return false }
+    let declaration = g_genericFunctionItemDemands[index].declaration
+    let owner = g_genericFunctionItemDemands[index].owner
+    let dot = declaration.indexOf(".", 0)
+    if dot <= 0 { return false }
+    let className = declaration.substring(0, dot)
+    let classCanonical = semanticCanonicalDeclaration(owner, className)
+    let registry = genericAggregateRegistryImpl()
+    let parameters = Array<String>()
+    var g = 0
+    while g < registry.genericOwners.length() {
+        if registry.genericOwners[g] == classCanonical { parameters.push(registry.genericNames[g]) }
+        g = g + 1
+    }
+    if parameters.length() == 0 or
+        parameters.length() > g_genericFunctionItemDemands[index].arguments.length() {
+        parameters.free()
+        return false
+    }
+    let arguments = Array<TypeRef>()
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    var a = 0
+    while a < parameters.length() {
+        arguments.push(typeRefSubstitute(g_genericFunctionItemDemands[index].arguments[a],
+            emptyNames, emptyValues))
+        a = a + 1
+    }
+    emptyNames.free()
+    emptyValues.free()
+    let before = g_genericAggregateDemands.length()
+    let _ = genericAggregateConcreteClassNameImpl(className, parameters, arguments,
+        owner, true)
+    parameters.free()
+    arguments.free()
+    return g_genericAggregateDemands.length() != before
 }
 
 fun genericHierarchyLayoutOwnerImpl(owner: String) r: Bool {
@@ -2509,24 +2624,60 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             i = i + 1
             continue
         }
+        // A generic method of a concrete class made from a generic class is
+        // that source class's callback method: one copy per closed class and
+        // method arguments, whether the call names the source class
+        // (`Box<Int>`) or the concrete one (a call inside another method of
+        // the concrete class).
+        var useCanonical = use.canonical
+        let useArguments = Array<TypeRef>()
+        let emptyUseNames = Array<String>()
+        let emptyUseValues = Array<TypeRef>()
+        let concreteClass = genericMethodClassOwnerImpl(use.canonical)
+        var classSource = ""
+        if concreteClass != "" {
+            classSource = genericAggregateRegistryImpl().concreteTypeSourceIdentity(concreteClass)
+        }
+        if classSource != "" {
+            let sourceClass = parseTypeRef(classSource, 0, 0, "")
+            var sourceCanonical = sourceClass.identityBase
+            if sourceCanonical == "" { sourceCanonical = sourceClass.base }
+            let sourceMethod = sourceCanonical + use.canonical.substring(concreteClass.length(),
+                use.canonical.length())
+            if sourceClass.valid and localGenericClassCallbackMethod(genericAggregateRegistryImpl(),
+                genericAggregateRegistryImpl().findCanonical(sourceMethod)) {
+                useCanonical = sourceMethod
+                var s = 0
+                while s < sourceClass.arguments.length() {
+                    useArguments.push(typeRefSubstitute(sourceClass.arguments[s],
+                        emptyUseNames, emptyUseValues))
+                    s = s + 1
+                }
+            }
+        }
+        var u = 0
+        while u < use.arguments.length() {
+            useArguments.push(use.arguments[u])
+            u = u + 1
+        }
         var useDeclaration = -1
-        if discover { useDeclaration = genericAggregateRegistryImpl().findCanonical(use.canonical) }
+        if discover { useDeclaration = genericAggregateRegistryImpl().findCanonical(useCanonical) }
         if discover and localDeclarationNeedsConcreteRefAbi(genericAggregateRegistryImpl(),
             useDeclaration) {
             // Reuse the existing finite body-demand worklist so generic
             // forwarding callers are specialized transitively as well.
-            markGenericHierarchyCallerImpl(use.canonical)
+            markGenericHierarchyCallerImpl(useCanonical)
         }
         var closed = true
         var sensitive = false
-        var key = use.canonical + "<"
+        var key = useCanonical + "<"
         var a = 0
-        while a < use.arguments.length() {
-            genericAggregateResolveTypeImpl(use.arguments[a], moduleName, 0)
-            if not genericAggregateClosedTypeImpl(use.arguments[a], 0) { closed = false }
-            if genericAggregateSensitiveActualImpl(use.arguments[a], moduleName, 0) { sensitive = true }
+        while a < useArguments.length() {
+            genericAggregateResolveTypeImpl(useArguments[a], moduleName, 0)
+            if not genericAggregateClosedTypeImpl(useArguments[a], 0) { closed = false }
+            if genericAggregateSensitiveActualImpl(useArguments[a], moduleName, 0) { sensitive = true }
             if a > 0 { key = key + "," }
-            key = key + use.arguments[a].canonicalIdentity()
+            key = key + useArguments[a].canonicalIdentity()
             a = a + 1
         }
         key = key + ">"
@@ -2535,16 +2686,16 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         let trustedDefault = genericAggregateTrustedDefaultImpl(reference, moduleName)
         if discover and use.isCall and not trustedDefault {
             a = 0
-            while a < use.arguments.length() {
-                noteGenericHierarchyCallerImpl(use.arguments[a], use.canonical, 0)
+            while a < useArguments.length() {
+                noteGenericHierarchyCallerImpl(useArguments[a], useCanonical, 0)
                 a = a + 1
             }
-            if closed { noteGenericHierarchyClosedCallImpl(use.canonical, key) }
+            if closed { noteGenericHierarchyClosedCallImpl(useCanonical, key) }
             solveGenericHierarchyBodyCallsImpl()
         }
         if closed and not trustedDefault and
             (not use.isCall or use.forceSpecialization or sensitive or
-                genericHierarchyBodyRequiredImpl(use.canonical)) {
+                genericHierarchyBodyRequiredImpl(useCanonical)) {
             let found = ensureGenericFunctionDemandImpl(reference, discover)
             if not discover {
                 let demand = genericFunctionItemDemandAtImpl(found)
@@ -2589,8 +2740,9 @@ fun appendGenericFunctionItemsImpl(program: ProgramNode, moduleName: String) r: 
             noteGenericAggregateRewriteImpl()
             let owned = genericFunctionItemDemandAtImpl(i).ownedItems.pop()
             if genericFunctionItemIsMethodImpl(genericFunctionItemDemandAtImpl(i)) {
-                // A method copy joins its own class in the defining module.
-                let className = genericFunctionItemMethodClassImpl(genericFunctionItemDemandAtImpl(i))
+                // A method copy joins its own class in the defining module:
+                // for a generic class, the receiver's concrete class.
+                let className = owned.classNode.name
                 var placed = false
                 var c = 0
                 while c < program.items.length() and not placed {

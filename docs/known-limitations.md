@@ -106,15 +106,9 @@ the nondeterministic usage where allowed.
   `E_CAPTURE_SHARE`, `E_LINK_SEND`), and a function value whose captures are
   not visible at that store (a parameter or a closure bound to a name first)
   is rejected.
-- A generic method of a generic class cannot take or return a function over
-  its own type parameters (`class Box<T> { fun map<R>(f: (T) -> R) }`):
-  `E_GENERIC_METHOD_SPECIALIZATION`, because methods of generic classes are
-  not copied per method type argument. Use a generic free function
-  (`fun map<T, R>(box: Box<T>, f: (T) -> R)`); generic free functions,
-  generic methods of plain classes and generic-class methods over the class's
-  own parameters take function values. A lambda binds a type argument through
-  its result only when its value is its whole body; otherwise pass the type
-  arguments (`mapAll<String, Int>(words) { ... }`) or annotate the result.
+- A lambda passed to a generic call binds a type argument through its result
+  only when its value is its whole body; otherwise pass the type arguments
+  (`mapAll<String, Int>(words) { ... }`) or annotate the result.
 - In the 0.23.0 development compiler, user modules receive ownership and
   reference checks for ordinary owned types as well as resource types.
   If the compiled program includes a module on the internal migration list,

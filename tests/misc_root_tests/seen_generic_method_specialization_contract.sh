@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Generic method specialization: a generic method of a plain class whose body
 # needs concrete types is copied per receiver class and type-argument set,
-# and each call reaches its own copy. The fixture checks under the full rules
-# and runs in the default and old-style modes. A generic method of a generic
-# class is not specialized and stays a hard E_GENERIC_METHOD_SPECIALIZATION.
+# and each call reaches its own copy; so is a generic method of a generic
+# class whose signature has a function type over its own parameters, per
+# closed receiver class and method arguments. The fixtures check under the
+# full rules and run in the default and old-style modes. Any other generic
+# method of a generic class whose body needs concrete types is not
+# specialized and stays a hard E_GENERIC_METHOD_SPECIALIZATION.
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -46,6 +49,7 @@ CASES=(
     "methods|$FIXTURES/method_copies.seen|PASS: generic methods are specialized per receiver class and type arguments"
     "functions|$FIXTURES/function_copy_mutates.seen|PASS: specialized generic copies keep the template's parameter conventions"
     "classes|$FIXTURES/class_method_mutates.seen|PASS: generic class methods keep their argument conventions"
+    "class-callbacks|$FIXTURES/generic_class_callback_method.seen|PASS: generic class callback methods are copied per receiver class and method arguments"
 )
 for entry in "${CASES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
@@ -68,11 +72,7 @@ for entry in "${CASES[@]}"; do
     done
 done
 
-# The second takes a function over its own type parameter: the checker
-# rejects it at its declaration, before code generation could meet an open
-# callback type.
-for invalid in "$FIXTURES/invalid/generic_class_method.seen" \
-    "$FIXTURES/invalid/generic_class_callback_method.seen"; do
+for invalid in "$FIXTURES/invalid/generic_class_method.seen"; do
     name="$(basename "$invalid" .seen)"
     if bash "$ATTESTED_SEEN" "$COMPILER" check "$invalid" >"$WORK/invalid-$name.log" 2>&1; then
         fail "$name: a generic method of a generic class was accepted"
@@ -80,7 +80,4 @@ for invalid in "$FIXTURES/invalid/generic_class_method.seen" \
     grep -Fq E_GENERIC_METHOD_SPECIALIZATION "$WORK/invalid-$name.log" ||
         { tail -n 40 "$WORK/invalid-$name.log" >&2; fail "$name: missing E_GENERIC_METHOD_SPECIALIZATION"; }
 done
-grep -Fq "generic_class_callback_method.seen:6:" "$WORK/invalid-generic_class_callback_method.log" ||
-    { tail -n 40 "$WORK/invalid-generic_class_callback_method.log" >&2
-        fail "generic_class_callback_method: diagnostic does not name the method"; }
-echo 'PASS: generic methods are specialized per class and type arguments; generic-class methods stay errors'
+echo 'PASS: generic methods are specialized per class and type arguments; other generic-class methods needing concrete bodies stay errors'

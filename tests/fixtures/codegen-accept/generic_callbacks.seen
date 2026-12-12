@@ -1,13 +1,17 @@
 // EXPECT-OUTPUT: twice=6 shout=hi!! scaled=12 capture=21 ask=why??
 // EXPECT-OUTPUT: lengths=1,2,3 labels=n1|n2 sum=10 joined=abc
 // EXPECT-OUTPUT: forward=25 forwardText=x?? method=5,a! box=6 holder=8,b!
+// EXPECT-OUTPUT: map=n4,8 chain=v5 twice=6 seq=100,3,s1s2s3s4,8
 // EXPECT-OUTPUT: PASS: generic functions take function values per instantiation
 // A generic function, method or class that takes or stores a function over
 // its type parameters is lowered per instantiation: `(T) -> T` becomes
 // `(Int) -> Int` in the copy for Int, with the same function-value ABI as a
 // non-generic parameter (function items, capture-free and capturing
 // closures, trailing lambdas). The templates are never lowered, and
-// `unused` below is never instantiated.
+// `unused` below is never instantiated. A generic method of a generic class
+// (`Box<T>.map<R>`) is copied per closed receiver class and method type
+// arguments, also when another method of the class or a generic function
+// calls it, and in chains of calls.
 
 fun applyTwice<T>(x: T, f: (T) -> T) r: T {
     return f(f(x))
@@ -55,6 +59,52 @@ class Box<T>(var value: T) {
         this.value = f(this.value)
         return this.value
     }
+    fun map<R>(f: (T) -> R) r: Box<R> {
+        return Box<R>(f(this.value))
+    }
+    // Inside Box<Int>, both calls reach Box<Int>'s copy of map for Int.
+    fun mapTwice(f: (T) -> T) r: Box<T> {
+        return this.map(f).map(f)
+    }
+}
+
+// A collection in the style of the standard library's: map and fold are
+// copied per element type and result type, count per element type.
+class Seq<T> {
+    var items: Array<T>
+    fun map<R>(f: (T) -> R) r: Seq<R> {
+        let out = Array<R>()
+        var i = 0
+        while i < this.items.length() {
+            out.push(f(this.items[i]))
+            i = i + 1
+        }
+        return Seq<R>{items: out}
+    }
+    fun count(keep: (T) -> Bool) r: Int {
+        var kept = 0
+        var i = 0
+        while i < this.items.length() {
+            if keep(this.items[i]) { kept = kept + 1 }
+            i = i + 1
+        }
+        return kept
+    }
+    fun fold<A>(initial: A, f: (A, T) -> A) r: A {
+        var acc = initial
+        var i = 0
+        while i < this.items.length() {
+            acc = f(acc, this.items[i])
+            i = i + 1
+        }
+        return acc
+    }
+}
+
+// Forwards its function to the method: the copy for String calls
+// Seq<String>'s copy of map for Int.
+fun remap<T>(items: Seq<T>, f: (T) -> Int) r: Seq<Int> {
+    return items.map(f)
 }
 
 class Holder<T>(var f: (T) -> T) {
@@ -67,6 +117,7 @@ class Holder<T>(var f: (T) -> T) {
 fun inc(a: Int) r: Int { return a + 1 }
 fun shout(s: String) r: String { return s + "!" }
 fun len(s: String) r: Int { return s.length() }
+fun label(n: Int) r: String { return "n" + n.toString() }
 
 fun check(condition: Bool, label: String) r: Void {
     if not condition { abort("generic callbacks: " + label) }
@@ -114,6 +165,26 @@ fun main() r: Int {
     let heldText = words2.run("b")
     check(boxed == 6 and box.value == 6 and held == 8 and heldText == "b!", "generic classes")
     println("forward={forward} forwardText={forwardText} method={viaMethod},{viaMethodText} box={boxed} holder={held},{heldText}")
+
+    let source = Box<Int>(4)
+    let namedBox = source.map(label)
+    let doubledBox = source.map { it * 2 }
+    let chainedBox = source.map { it + 1 }.map { "v" + it.toString() }
+    let twiceBox = source.mapTwice(inc)
+    let named = namedBox.value
+    let doubled = doubledBox.value
+    let chained = chainedBox.value
+    let twice2 = twiceBox.value
+    let seq = Seq<Int>{items: [1, 2, 3, 4]}
+    let total = seq.map { it * 10 }.fold(0) { acc, x -> acc + x }
+    let kept = seq.map { it * 10 }.count { it > 15 }
+    let names = seq.map { "s" + it.toString() }
+    let joinedNames = names.fold("") { acc, s -> acc + s }
+    let lengthSum = remap(names, len).fold(0) { acc, n -> acc + n }
+    check(named == "n4" and doubled == 8 and chained == "v5" and twice2 == 6 and
+        source.value == 4 and total == 100 and kept == 3 and joinedNames == "s1s2s3s4" and lengthSum == 8,
+        "generic class callback methods")
+    println("map={named},{doubled} chain={chained} twice={twice2} seq={total},{kept},{joinedNames},{lengthSum}")
     println("PASS: generic functions take function values per instantiation")
     return 0
 }
