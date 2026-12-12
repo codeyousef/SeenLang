@@ -1,0 +1,24 @@
+// FEL-3115: iteration re-checks the array when the body shrinks it. Safe
+// code cannot shrink an iterated array (reject_for_in_shrink.seen,
+// E_BORROW_CONFLICT); an alias made in unsafe code still can, and the loop
+// must trap instead of reading past the new length.
+fun aliasOf(values: Array<Int>) r: Array<Int> {
+    unsafe {
+        let raw = values as *Void
+        return raw as Array<Int>
+    }
+}
+
+fun main() r: Int {
+    let values = Array<Int>()
+    values.push(7)
+    values.push(8)
+    let alias = aliasOf(values)
+    var total = 0
+    for value in values { // TRAP
+        total = total + value
+        alias.clear()
+    }
+    println("unreachable " + total.toString())
+    return 0
+}

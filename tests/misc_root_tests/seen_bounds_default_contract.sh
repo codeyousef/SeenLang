@@ -102,6 +102,14 @@ expect_trap trap_array_uint8_write 5 2 yes
 expect_trap trap_array_bool_write 5 2 yes
 expect_trap trap_while_snapshot 3 3 yes
 expect_trap trap_range_predicate 6 6 yes
+# Safe code cannot shrink an array a for-in iterates: compile-time rejection.
+status=0
+run_compiler check "$FIXTURES/reject_for_in_shrink.seen" --frozen >"$TMP_DIR/reject_for_in_shrink.log" 2>&1 || status=$?
+[ "$status" -ne 0 ] || fail 'reject_for_in_shrink: shrinking an iterated array was accepted'
+[ "$(sed 's/\x1b\[[0-9;]*m//g' "$TMP_DIR/reject_for_in_shrink.log" | grep -c '^error\[')" -eq 1 ] &&
+    grep -Fq 'error[E_BORROW_CONFLICT]' "$TMP_DIR/reject_for_in_shrink.log" &&
+    grep -Fq 'reject_for_in_shrink.seen:9:9' "$TMP_DIR/reject_for_in_shrink.log" ||
+    fail 'reject_for_in_shrink: expected exactly E_BORROW_CONFLICT at 9:9'
 # Runtime-checked buffers: index and length.
 expect_trap trap_byte_array_get 3 1 no
 expect_trap trap_byte_array_set 3 1 no
