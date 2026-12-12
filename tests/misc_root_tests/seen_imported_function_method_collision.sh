@@ -96,6 +96,9 @@ SEEN
 cat >"$TMP_DIR/main.seen" <<'SEEN'
 import math_utils.{relu, acceptsBase, ScalarBase, aliasLabel}
 
+// A transparent local alias compares with its target type.
+type Name = String
+
 class ScalarChild extends ScalarBase {
 }
 
@@ -128,6 +131,8 @@ fun main() r: Int {
     let label = "imported label"
     let copied = aliasLabel(label)
     if copied != label or label.length() != 14 { return 5 }
+    let name: Name = "local"
+    if name != "local" or "local" != name { return 6 }
     return 0
 }
 SEEN
