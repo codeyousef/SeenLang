@@ -14,21 +14,32 @@ fun gpuFixture(source: String) r: OwnedFrontend {
     let frontend = runOwnedFrontendCompat(source, "gpu-contract.seen", "en")
     gpuRequire(frontend.result.success); return frontend
 }
-// The function is borrowed until the frontend owner releases its full AST.
-fun gpuFixtureFunction(frontend: OwnedFrontend) r: FunctionNode {
+fun gpuFixtureIndex(borrow frontend: OwnedFrontend) r: Int {
     let program = frontend.result.program
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
-        if item.itemType == "Function" and (gpuFunctionStage(item.function) & 1) != 0 { return item.function }
+        if item.itemType == "Function" and (gpuFunctionStage(item.function) & 1) != 0 { return i }
         i = i + 1
     }
     abort("parsed compute definition was lost")
-    return FunctionNode.new()
+    return -1
+}
+// The function is borrowed until the frontend owner releases its full AST.
+fun gpuFixtureFunction(borrow frontend: OwnedFrontend) r: borrow FunctionNode {
+    return frontend.result.program.items[gpuFixtureIndex(frontend)].function
+}
+// Synthetic nodes and array growth belong to the same test AST owner.
+fun gpuGrowStatements(ref frontend: OwnedFrontend, count: Int) r: Void {
+    let index = gpuFixtureIndex(frontend); frontend.allocations.recording = true; var round = 0
+    while round < count {
+        let statement = StatementNode.new(); statement.kind = "Return"
+        frontend.result.program.items[index].function.body.statements.push(statement); round = round + 1
+    }
+    frontend.allocations.pause()
 }
 fun gpuReleaseDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Void {
-    var i = 0
-    while i < diagnostics.length() { diagnostics[i].location.free(); diagnostics[i].free(); i = i + 1 }; diagnostics.free()
+    while diagnostics.length() > 0 { let diagnostic = diagnostics.pop(); diagnostic.location.free(); diagnostic.free() }; diagnostics.free()
 }
 fun gpuExpect(source: String, code: String) r: Void {
     let frontend = gpuFixture(source); let function = gpuFixtureFunction(frontend)
@@ -99,12 +110,7 @@ fun main() r: Int { unsafe {
     }
     stableOwner.release()
     let boundedOwner = gpuFixture("@compute(64) fun bounded() { }")
-    let bounded = gpuFixtureFunction(boundedOwner); let allocations = boundedOwner.allocations
-    // Synthetic nodes and array growth belong to the same test AST owner.
-    allocations.recording = true
-    let statement = StatementNode.new(); statement.kind = "Return"; round = 0
-    while round < 65537 { bounded.body.statements.push(statement); round = round + 1 }
-    allocations.pause()
+    gpuGrowStatements(boundedOwner, 65537); let bounded = gpuFixtureFunction(boundedOwner)
     let diagnostics = gpuCheckFunction(bounded, "gpu-contract.seen"); gpuRequire(diagnostics.length() > 0 and diagnostics.length() <= 64)
     var limited = false; round = 0
     while round < diagnostics.length() { if diagnostics[round].code == "E_GPU_LIMIT" { limited = true }; round = round + 1 }
