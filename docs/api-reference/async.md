@@ -70,14 +70,15 @@ the job if admission fails. Failed admission retains the owner for retry or
 `release()`. Successful join returns the concrete job and consumes its wrapper
 and dispatch box; failed/cancelled/unjoined work releases them through the same
 owner. Generic scheduling code never calls unresolved methods on `T`.
-For a move-only concrete job, capture its dispatch first:
-`let witness = executorCaptureWitness(job)`, then
-`ExecutorOwnedJob<Job>.bind(job, witness)`. `pool.submit(job, context)` takes
-ownership of the job like `spawn` and needs no witness.
-Capture borrows the concrete job and allocates only its trait box. Bind the box
-or pass it to `executorDropWitness` while that job is still alive; dropping a
-witness leaves concrete-job ownership intact. If the argument is already a
-boxed witness, ownership of that box transfers to the returned value.
+A move-only concrete job is owned with `ExecutorOwnedJob<Job>.own(job)`, which
+needs no witness: `Job` is closed, so `run` and `release` dispatch through its
+own methods. `pool.submit(job, context)` takes ownership of the job like
+`spawn` and needs no witness either.
+`executorCaptureWitness(job)` returns an `ExecutorJobWitness`, the address of
+the job it was captured from. Capture only borrows the job for the call: the
+job is neither moved nor dropped, and no trait box is built. The witness owns
+nothing, so there is nothing to drop; compare `witness.address` with the job an
+owner hands back to check that binding kept the same object.
 
 
 Saturation returns `async.limit` before admission and retains the caller's

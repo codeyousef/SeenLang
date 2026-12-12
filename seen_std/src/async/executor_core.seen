@@ -761,15 +761,23 @@ fun executorWitnessMatches(value: UInt64, address: UInt64) r: Bool { unsafe {
     let words = address as *UInt64; return words[0] == value
 } }
 
-/// Capture dispatch without moving the concrete job. Argument coercion creates
-/// the owned trait box; the returned box must be bound or dropped while the
-/// exclusively owned concrete job remains alive. No job destructor runs here.
-fun executorCaptureWitness(borrow witness: dyn ExecutorJob) r: borrow dyn ExecutorJob {
-    return witness
+/// The identity of the concrete job a dispatch view runs: its address. A
+/// witness owns neither the job nor a trait box, so it is a plain value with
+/// nothing to drop or bind.
+data struct ExecutorJobWitness(address: UInt64)
+
+/// Capture a job's witness. The job is borrowed only for the call: it is
+/// neither moved nor dropped, and no trait box is built for it.
+fun executorCaptureWitness<J: ExecutorJob>(borrow job: J) r: ExecutorJobWitness {
+    var address = 0 as UInt64
+    unsafe { address = job as UInt64 }
+    return ExecutorJobWitness(address)
 }
 
 /// Gives up an owning trait object whose concrete job is owned elsewhere (by
-/// raw address): only the {data, vtable} box is freed, the job is not dropped.
+/// raw address, as a ticket's joined job is): only the {data, vtable} box is
+/// freed, the job is not dropped. The caller owns the box; a borrowed view is
+/// never passed here.
 fun executorDropWitness(own witness: dyn ExecutorJob) r: Void {
     let box = intoRawOwner(witness)
     unsafe { releaseTraitDispatchBox(box) }
