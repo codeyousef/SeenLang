@@ -1918,11 +1918,14 @@ fun parseModuleSource(source: String, path: String, lang: String) r: FrontendRes
 var g_traitDefaultModulePaths: Array<String> = Array<String>()
 var g_traitDefaultModulePrograms: Array<ProgramNode> = Array<ProgramNode>()
 
-fun traitDefaultModuleProgram(path: String, lang: String) r: ProgramNode {
+// The index in g_traitDefaultModulePrograms of the module at `path`,
+// parsing it the first time it is asked for. The table owns the program;
+// callers borrow it by index.
+fun traitDefaultModuleIndex(path: String, lang: String) r: Int {
     var i = 0
     while i < g_traitDefaultModulePaths.length() {
         if g_traitDefaultModulePaths[i] == path {
-            return g_traitDefaultModulePrograms[i]
+            return i
         }
         i = i + 1
     }
@@ -1938,94 +1941,117 @@ fun traitDefaultModuleProgram(path: String, lang: String) r: ProgramNode {
     }
     g_traitDefaultModulePaths.push(path)
     g_traitDefaultModulePrograms.push(program)
-    return program
+    return g_traitDefaultModulePrograms.length() - 1
 }
 
-// Where an imported trait is declared: its declaration, the declaring
-// module, and the import path that reaches that module from the
-// implementing module (through `pub import` facades).
+// Where an imported trait is declared: the declaring module (an index in
+// g_traitDefaultModulePrograms), the trait's item in it, and the import
+// path that reaches that module from the implementing module (through
+// `pub import` facades).
 class ImportedTraitDeclaration {
     var found: Bool
-    var traitClass: ClassNode
-    var program: ProgramNode
+    var programIndex: Int
+    var itemIndex: Int
     var importPath: Array<String>
 }
 
 fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
     sourceDir: String, lang: String, depth: Int) r: ImportedTraitDeclaration {
-    let result = ImportedTraitDeclaration{ found: false,
-        traitClass: mainCompilerEmptyClassNode(),
-        program: mainCompilerEmptyProgramNode(), importPath: importPath }
+    let result = ImportedTraitDeclaration{ found: false, programIndex: -1,
+        itemIndex: -1, importPath: copyStringArray(importPath) }
     if depth > 8 { return result }
     let modulePath = resolveImportPath(importPath, sourceDir)
     if modulePath == "" { return result }
-    let program = traitDefaultModuleProgram(modulePath, lang)
+    let programIndex = traitDefaultModuleIndex(modulePath, lang)
+    var traitItem = -1
+    var genericTrait = false
+    var facadeItem = -1
+    var facadeSymbol = -1
+    let program = g_traitDefaultModulePrograms[programIndex]
     var i = 0
-    while i < program.items.length() {
+    while i < program.items.length() and traitItem < 0 {
         let item = program.items[i]
         if item.itemType == "Class" and item.classNode.name == name and
             item.classNode.hasDecorator("trait") {
-            if item.classNode.hasDecorator("generic_parameter") {
-                return result
-            }
-            result.found = true
-            result.traitClass = item.classNode
-            result.program = program
-            return result
+            traitItem = i
+            genericTrait = item.classNode.hasDecorator("generic_parameter")
         }
         i = i + 1
     }
-    // A facade re-exports the trait with `pub import`.
-    i = 0
+    if traitItem < 0 {
+        // A facade re-exports the trait with `pub import`.
+        i = 0
+        while i < program.items.length() and facadeItem < 0 {
+            let item = program.items[i]
+            if item.itemType == "Import" and item.visibility == "public" {
+                var s = 0
+                while s < item.importSymbols.length() and facadeItem < 0 {
+                    let symbol = item.importSymbols[s]
+                    if importSymbolVisibleName(symbol) == name {
+                        facadeItem = i
+                        facadeSymbol = s
+                    }
+                    s = s + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    if traitItem >= 0 {
+        if not genericTrait {
+            result.found = true
+            result.programIndex = programIndex
+            result.itemIndex = traitItem
+        }
+        return result
+    }
+    if facadeItem >= 0 {
+        let facadeImport = g_traitDefaultModulePrograms[programIndex].items[facadeItem]
+        let facadeName: String = facadeImport.importSymbols[facadeSymbol].name
+        let facadePath = copyStringArray(facadeImport.importPath)
+        return findImportedTraitDeclaration(facadePath, facadeName,
+            getSourceDir(modulePath), lang, depth + 1)
+    }
+    return result
+}
+
+// The declaration of the trait `traitName` that `program` imports, found
+// through the import that binds that name.
+fun findImplTraitDeclaration(program: ProgramNode, traitName: String,
+    sourceDir: String, lang: String) r: ImportedTraitDeclaration {
+    var i = 0
     while i < program.items.length() {
         let item = program.items[i]
-        if item.itemType == "Import" and item.visibility == "public" {
+        if item.itemType == "Import" {
             var s = 0
             while s < item.importSymbols.length() {
                 let symbol = item.importSymbols[s]
-                if importSymbolVisibleName(symbol) == name {
+                if importSymbolVisibleName(symbol) == traitName {
                     return findImportedTraitDeclaration(item.importPath,
-                        symbol.name, getSourceDir(modulePath), lang,
-                        depth + 1)
+                        symbol.name, sourceDir, lang, 0)
                 }
                 s = s + 1
             }
         }
         i = i + 1
     }
-    return result
+    return ImportedTraitDeclaration{ found: false, programIndex: -1,
+        itemIndex: -1, importPath: Array<String>() }
 }
 
 fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
     lang: String) r: Void {
-    let program = frontend.program
     var block = 0
-    while block < program.importedImplTraits.length() {
-        let traitName = program.importedImplTraits[block]
-        let targetName = program.importedImplTargets[block]
-        var i = 0
-        var done = false
-        while i < program.items.length() and not done {
-            let item = program.items[i]
-            if item.itemType == "Import" {
-                var s = 0
-                while s < item.importSymbols.length() and not done {
-                    let symbol = item.importSymbols[s]
-                    if importSymbolVisibleName(symbol) == traitName {
-                        done = true
-                        let declaration = findImportedTraitDeclaration(
-                            item.importPath, symbol.name, getSourceDir(path),
-                            lang, 0)
-                        if declaration.found {
-                            frontendAdoptTraitDefaults(frontend, path,
-                                declaration.program, declaration.traitClass,
-                                declaration.importPath, traitName, targetName)
-                        }
-                    }
-                    s = s + 1
-                }
-            }
-            i = i + 1
+    while block < frontend.program.importedImplTraits.length() {
+        let traitName: String = frontend.program.importedImplTraits[block]
+        let targetName: String = frontend.program.importedImplTargets[block]
+        let declaration = findImplTraitDeclaration(frontend.program,
+            traitName, getSourceDir(path), lang)
+        if declaration.found {
+            let traitProgram = g_traitDefaultModulePrograms[declaration.programIndex]
+            frontendAdoptTraitDefaults(frontend, path, traitProgram,
+                traitProgram.items[declaration.itemIndex].classNode,
+                declaration.importPath, traitName, targetName)
         }
         block = block + 1
     }
