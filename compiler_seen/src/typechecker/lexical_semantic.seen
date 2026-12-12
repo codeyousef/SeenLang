@@ -19,7 +19,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
-import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock}
+import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock, getUiSlotCount}
 import parser.real_parser.{seenGlobalIsThreadLocal}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
@@ -44,6 +44,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleOnUnmigratedList, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
 import env.env.{getOrDefault}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, unresolvedBuiltinNeverReturns}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypeParameterCount}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
@@ -888,6 +889,14 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     }
     registry.setCallableSignature(canonical, returnSpelling,
         parameterSpellings)
+    var parameterNames = ""
+    var nameIndex = 0
+    while nameIndex < function.params.length() {
+        if nameIndex > 0 { parameterNames = parameterNames + ";" }
+        parameterNames = parameterNames + function.params[nameIndex].name
+        nameIndex = nameIndex + 1
+    }
+    registry.setCallableParameterNames(canonical, parameterNames)
     if kind == "Method" and ownerPrefix != "" and function.name == "drop" and
         semanticValidDropFunction(function) {
         registry.registerLifecycleDestructor(canonical)
@@ -1240,6 +1249,12 @@ var g_semSigParams: Array<String> = Array<String>()
 var g_semSigReturns: Array<String> = Array<String>()
 var g_semSigRawParams: Array<String> = Array<String>()
 var g_semSigReceiverMutates: Array<Int> = Array<Int>()
+// Declared parameter names ("|#|"-joined), counts and call shape of each
+// signature, for the call arity rule (E_CALL_ARITY).
+var g_semSigParamNames: Array<String> = Array<String>()
+var g_semSigParamCounts: Array<Int> = Array<Int>()
+var g_semSigStatic: Array<Int> = Array<Int>()
+var g_semSigVariadic: Array<Int> = Array<Int>()
 // Registry declaration index -> signature index (-1 when none).
 var g_semSigByDeclaration: Array<Int> = Array<Int>()
 
@@ -1364,6 +1379,23 @@ fun semNullRecordSignature(registry: SemanticDeclarationRegistry,
     }
     g_semSigRawParams.push(rawParams)
     g_semSigReceiverMutates.push(mutates)
+    var paramNames = ""
+    var n = 0
+    while n < function.params.length() {
+        if n > 0 { paramNames = paramNames + "|#|" }
+        paramNames = paramNames + function.params[n].name
+        n = n + 1
+    }
+    g_semSigParamNames.push(paramNames)
+    g_semSigParamCounts.push(function.params.length())
+    var isStatic = 0
+    if function.isStatic { isStatic = 1 }
+    g_semSigStatic.push(isStatic)
+    var variadic = 0
+    if function.hasDecorator("variadic") or function.hasDecorator("variadic_generic") {
+        variadic = 1
+    }
+    g_semSigVariadic.push(variadic)
     g_semSigNames.push(canonical)
     g_semSigModules.push(moduleName)
     g_semSigParams.push(params)
@@ -3706,6 +3738,353 @@ fun semanticCheckChainRootKnown(result: LexicalSemanticResult, registry: Semanti
         file, line, column)
 }
 
+// ---------------------------------------------------------------------------
+// Call arity (E_CALL_ARITY). A call must pass exactly the arguments its
+// callee declares: every parameter without a default is given, positionally
+// or by name, and no argument is left over. Code generation used to
+// zero-fill a missing argument and drop an extra one, so `five(1, 2)` for a
+// five-parameter function ran with 0 for the other three. The rule applies
+// to every callee this pass resolves: free, imported, extern and
+// runtime-provided functions, static and instance methods (the receiver is
+// not an argument), extensions, trait implementations, bound generic and
+// dyn trait methods, and local function values by their type's arity.
+// Constructors are checked by semanticCheckConstruction. A callee this pass
+// cannot resolve (a builtin method, an unknown receiver) is left alone.
+// ---------------------------------------------------------------------------
+
+fun semSigJoinedPart(joined: String, index: Int) r: String {
+    var start = 0
+    var current = 0
+    while start <= joined.length() {
+        var stop = joined.indexOf("|#|", start)
+        if stop < 0 { stop = joined.length() }
+        if current == index { return joined.substring(start, stop) }
+        if stop >= joined.length() { return "" }
+        current = current + 1
+        start = stop + 3
+    }
+    return ""
+}
+
+fun semanticArityParameterName(signature: Int, index: Int) r: String {
+    if signature < 0 or signature >= g_semSigParamNames.length() { return "" }
+    return semSigJoinedPart(g_semSigParamNames[signature], index)
+}
+
+fun semanticArityParameterHasDefault(signature: Int, index: Int) r: Bool {
+    return semNullSignatureParamRaw(signature, index).contains("~default~")
+}
+
+fun semanticArityQuotedList(names: Array<String>) r: String {
+    var text = ""
+    var i = 0
+    while i < names.length() {
+        if i > 0 { text = text + ", " }
+        text = text + "'" + names[i] + "'"
+        i = i + 1
+    }
+    return text
+}
+
+fun semanticArityTrailingBlockHint(expression: ParserExpressionNode) r: String {
+    if getUiSlotCount(expression) == 0 { return "" }
+    return " (a trailing block is not passed as an argument; pass the function value inside the parentheses)"
+}
+
+// Receiver shape of a call: 0 a call without a receiver (a free function,
+// or a method of the enclosing class called implicitly), 1 an instance call
+// `value.m(...)`, 2 a static call `Type.m(...)`.
+// Returns "" when the call fits declaration `index`, "?" when the shape is
+// not one this rule judges, otherwise the reason it does not fit.
+fun semanticArityMismatch(registry: SemanticDeclarationRegistry, index: Int,
+    receiverMode: Int, expression: ParserExpressionNode, shown: String) r: String {
+
+    if index < 0 or index >= registry.kinds.length() { return "?" }
+    let kind = registry.kinds[index]
+    if kind != "Function" and kind != "Method" { return "?" }
+    let signature = semNullSignatureForDeclaration(index)
+    if signature < 0 or signature >= g_semSigParamCounts.length() { return "?" }
+    if g_semSigVariadic[signature] == 1 { return "" }
+    let total = g_semSigParamCounts[signature]
+    var first = 0
+    if total > 0 {
+        let receiverName = semanticArityParameterName(signature, 0)
+        let typedReceiver = receiverName == "this" or receiverName == "self"
+        if kind == "Method" {
+            if receiverMode == 2 and g_semSigStatic[signature] == 0 { return "?" }
+            if typedReceiver { first = 1 }
+        } else if receiverMode == 1 {
+            // An extension or impl function receives the value as `this`.
+            if not typedReceiver { return "?" }
+            first = 1
+        }
+    } else if kind == "Function" and receiverMode == 1 {
+        return "?"
+    }
+    let declared = total - first
+    var positional = 0
+    var sawNamed = false
+    let named = Array<String>()
+    var ai = 0
+    while ai < expression.arguments.length() {
+        let argName = getUiCallArgName(expression, ai)
+        if argName == "" {
+            // A positional argument after a named one is the frontend's error.
+            if sawNamed { return "?" }
+            positional = positional + 1
+        } else {
+            sawNamed = true
+            var found = -1
+            var pi = first
+            while pi < total {
+                if semanticArityParameterName(signature, pi) == argName { found = pi }
+                pi = pi + 1
+            }
+            if found < 0 {
+                return "'" + shown + "' has no parameter named '" + argName + "'"
+            }
+            if found - first < positional or semanticNameListContains(named, argName) {
+                return "'" + shown + "' is given parameter '" + argName + "' twice"
+            }
+            named.push(argName)
+        }
+        ai = ai + 1
+    }
+    var required = 0
+    var pr = first
+    while pr < total {
+        if not semanticArityParameterHasDefault(signature, pr) { required = required + 1 }
+        pr = pr + 1
+    }
+    var takes = declared.toString()
+    if required != declared { takes = required.toString() + " to " + declared.toString() }
+    var noun = " arguments"
+    if declared == 1 and required == declared { noun = " argument" }
+    if positional > declared {
+        return "'" + shown + "' takes " + takes + noun + " but this call passes " +
+            positional.toString() + "; remove the extra arguments"
+    }
+    let missing = Array<String>()
+    var mi = first + positional
+    while mi < total {
+        let parameterName = semanticArityParameterName(signature, mi)
+        if not semanticNameListContains(named, parameterName) and
+            not semanticArityParameterHasDefault(signature, mi) {
+            missing.push(parameterName)
+        }
+        mi = mi + 1
+    }
+    if missing.length() == 0 { return "" }
+    return "'" + shown + "' takes " + takes + noun + " but this call passes " +
+        expression.arguments.length().toString() + "; missing " +
+        semanticArityQuotedList(missing) +
+        " (pass them, or give those parameters default values)"
+}
+
+// Reports the call when no candidate declaration fits it. Candidates are
+// the declarations the call may reach; a call fits when any of them takes
+// it (an implicit-receiver call may reach a free function or a method).
+fun semanticReportArity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    candidates: Array<Int>, modes: Array<Int>, expression: ParserExpressionNode,
+    shown: String, file: String, line: Int, column: Int) r: Void {
+
+    var reason = ""
+    var i = 0
+    while i < candidates.length() {
+        let mismatch = semanticArityMismatch(registry, candidates[i], modes[i],
+            expression, shown)
+        if mismatch == "" or mismatch == "?" { return }
+        if reason == "" { reason = mismatch }
+        i = i + 1
+    }
+    if reason == "" { return }
+    result.addError("E_CALL_ARITY", reason + semanticArityTrailingBlockHint(expression),
+        file, line, column)
+}
+
+// Declarations `fun Leaf.method(...)` (the free function Leaf_method) and
+// inherent impl methods; code generation binds them program-wide.
+fun semanticArityAddExtensions(registry: SemanticDeclarationRegistry, leaf: String,
+    method: String, candidates: Array<Int>, modes: Array<Int>, mode: Int) r: Void {
+
+    let extension = leaf + "_" + method
+    var row = registry.firstNamed(extension)
+    while row >= 0 {
+        if registry.kinds[row] == "Function" {
+            candidates.push(row)
+            modes.push(mode)
+        }
+        row = registry.nextNamed(row, extension)
+    }
+}
+
+fun semanticArityLeaf(canonical: String) r: String {
+    let qualifier = canonical.lastIndexOf("::")
+    if qualifier < 0 { return canonical }
+    return canonical.substring(qualifier + 2, canonical.length())
+}
+
+fun semanticArityMethodName(callee: String) r: String {
+    let open = callee.indexOf("<", 0)
+    if open > 0 { return callee.substring(0, open) }
+    return callee
+}
+
+// The class whose methods an unqualified call may reach implicitly: the
+// receiver type of an instance method, else the class of a static method.
+fun semanticArityEnclosingClass(ownerType: String, genericOwner: String) r: String {
+    if ownerType != "" { return ownerType }
+    let qualifier = genericOwner.lastIndexOf("::")
+    if qualifier < 0 { return "" }
+    let dot = genericOwner.lastIndexOf(".")
+    if dot <= qualifier { return "" }
+    return genericOwner.substring(0, dot)
+}
+
+fun semanticCheckCallArity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings, moduleName: String,
+    ownerType: String, genericOwner: String, file: String, line: Int, column: Int) r: Void {
+
+    let candidates = Array<Int>()
+    let modes = Array<Int>()
+    let argumentCount = expression.arguments.length()
+    if expression.kind == "Call" {
+        let callee = expression.callee
+        if callee == "" or callee == "__seen_parse_error" { return }
+        let binding = bindings.lookup(callee)
+        if binding != "" {
+            // A function value: its type states the arity.
+            let parameters = functionTypeParameterCount(binding)
+            if parameters >= 0 and parameters != argumentCount {
+                var noun = " arguments"
+                if parameters == 1 { noun = " argument" }
+                result.addError("E_CALL_ARITY", "function value '" + callee +
+                    "' takes " + parameters.toString() + noun +
+                    " but this call passes " + argumentCount.toString() +
+                    semanticArityTrailingBlockHint(expression), file, line, column)
+            }
+            return
+        }
+        // take(place), replace(place, value) and swap(a, b) are operations
+        // unless a same-named function takes exactly those arguments.
+        if ownershipIntrinsicCandidate(callee, argumentCount) != 0 { return }
+        let index = registry.lookupCallableIndex(moduleName, callee)
+        if index == -2 { return }
+        if index >= 0 {
+            let kind = registry.kinds[index]
+            if kind != "Function" and kind != "Method" { return }
+            var mode = 0
+            if kind == "Method" { mode = 2 }
+            candidates.push(index)
+            modes.push(mode)
+        }
+        let enclosing = semanticArityEnclosingClass(ownerType, genericOwner)
+        if enclosing != "" and not callee.contains("<") and not callee.contains(".") {
+            let method = registry.instanceMethodIndex(enclosing, callee)
+            if method >= 0 {
+                candidates.push(method)
+                modes.push(0)
+            }
+        }
+        semanticReportArity(result, registry, candidates, modes, expression,
+            semanticArityMethodName(callee), file, line, column)
+        return
+    }
+    if expression.kind != "MethodCall" { return }
+    let method = semanticArityMethodName(expression.callee)
+    if method == "" { return }
+    // Operations every value has.
+    if method == "free" or method == "drop" or method == "clone" or
+        method == "toString" or method == "equals" { return }
+    if expression.operands.length() == 0 and expression.literalValue != "" and
+        expression.literalValue != "this" and
+        bindings.lookup(expression.literalValue) == "" {
+        // `Type.m(...)` or `module.f(...)`.
+        let name = expression.literalValue
+        if registry.hasVisibleInstanceField(ownerType, name) { return }
+        let typeIndex = registry.lookupIndex(moduleName, name)
+        if typeIndex >= 0 {
+            let typeKind = registry.kinds[typeIndex]
+            if typeKind != "Class" and typeKind != "Struct" and
+                typeKind != "Enum" and typeKind != "Trait" { return }
+            let typeCanonical = registry.canonicalNames[typeIndex]
+            let staticIndex = registry.findCanonical(typeCanonical + "." + method)
+            if staticIndex >= 0 {
+                candidates.push(staticIndex)
+                modes.push(2)
+            }
+            semanticArityAddExtensions(registry, semanticArityLeaf(typeCanonical),
+                method, candidates, modes, 2)
+        } else if typeIndex == -1 {
+            let qualified = registry.lookupIndex(moduleName, name + "." + method)
+            if qualified >= 0 and registry.kinds[qualified] == "Function" {
+                candidates.push(qualified)
+                modes.push(0)
+            }
+        }
+        semanticReportArity(result, registry, candidates, modes, expression,
+            name + "." + method, file, line, column)
+        return
+    }
+    var receiver = ""
+    if expression.operands.length() > 0 {
+        receiver = semanticExpressionBindingIdentity(result, registry,
+            expression.operands[0], bindings, moduleName)
+    } else if expression.literalValue != "" {
+        receiver = bindings.lookup(expression.literalValue)
+    }
+    if receiver == "" or receiver == "Unknown" { return }
+    if receiver.endsWith("?") or receiver.startsWith("*") or
+        receiver.startsWith("(") { return }
+    if receiver.startsWith("generic:") {
+        let bound = semanticBoundMethodIndex(registry, receiver,
+            g_semanticCurrentFunction, method)
+        if bound >= 0 {
+            candidates.push(bound)
+            modes.push(1)
+        }
+        semanticReportArity(result, registry, candidates, modes, expression,
+            method, file, line, column)
+        return
+    }
+    var target = receiver
+    if target.startsWith("dyn ") { target = target.substring(4, target.length()) }
+    if semNullIsLinkBase(semNullBase(target)) {
+        let open = target.indexOf("<", 0)
+        if open < 0 or not target.endsWith(">") { return }
+        target = target.substring(open + 1, target.length() - 1)
+    }
+    let base = semNullBase(target)
+    if base == "" or semanticIsBuiltinType(base) or
+        semanticBuiltinGenericArity(base) >= 0 { return }
+    var index = registry.findCanonical(base)
+    if index < 0 { index = registry.lookupIndex(moduleName, base) }
+    if index < 0 { return }
+    let kind = registry.kinds[index]
+    if kind != "Class" and kind != "Struct" and kind != "Enum" and kind != "Trait" { return }
+    let owner = registry.canonicalNames[index]
+    // A field holding a function value is called like a method.
+    if registry.hasVisibleInstanceField(owner, method) { return }
+    var methodIndex = registry.instanceMethodIndex(owner, method)
+    if methodIndex < 0 and kind == "Trait" {
+        methodIndex = registry.findCanonical(owner + "." + method)
+    }
+    if methodIndex >= 0 {
+        candidates.push(methodIndex)
+        modes.push(1)
+    }
+    let implIndex = registry.implMethodIndex(moduleName, target, method,
+        g_semanticCurrentFunction)
+    if implIndex >= 0 {
+        candidates.push(implIndex)
+        modes.push(1)
+    }
+    semanticArityAddExtensions(registry, semanticArityLeaf(owner), method,
+        candidates, modes, 1)
+    semanticReportArity(result, registry, candidates, modes, expression,
+        semanticArityLeaf(owner) + "." + method, file, line, column)
+}
+
 fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String, file: String, line: Int, column: Int,
@@ -3755,6 +4134,10 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
     if expression.kind == "Call" or expression.kind == "StructLiteral" {
         semanticCheckConstruction(result, registry, expression, moduleName, file, line,
             column)
+    }
+    if expression.kind == "Call" or expression.kind == "MethodCall" {
+        semanticCheckCallArity(result, registry, expression, bindings, moduleName,
+            ownerType, genericOwner, file, line, column)
     }
     // Statements bind side effects of a compound-assignment target once (the
     // parser clears the marker there). An expression position such as a

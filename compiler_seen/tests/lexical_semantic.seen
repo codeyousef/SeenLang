@@ -2048,6 +2048,172 @@ fun testNullableDefaultRootIdentity() r: Void {
         "null defaults must reject owning roots, nullable children, and nominal Option shadows")
 }
 
+fun arityProgram(text: String) r: ProgramNode {
+    let lexer = newSeenLexerCompat(text, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    semanticExpect(getParserRecoveryErrorCount() == 0, "parse arity source")
+    return program
+}
+
+// Codes and messages of the diagnostics, one per line.
+fun arityDiagnostics(result: LexicalSemanticResult) r: String {
+    var text = ""
+    var i = 0
+    while i < result.diagnostics.length() {
+        text = text + result.diagnostics[i].code + ": " + result.diagnostics[i].message + "\n"
+        i = i + 1
+    }
+    return text
+}
+
+fun arityCheck(text: String) r: String {
+    let registry = SemanticDeclarationRegistry.new()
+    return arityDiagnostics(runLexicalSemanticPass(arityProgram(text), "arity",
+        "arity.seen", registry))
+}
+
+fun arityExpectAccepted(text: String, label: String) r: Void {
+    let diagnostics = arityCheck(text)
+    if diagnostics.contains("E_CALL_ARITY") {
+        abort("call arity rejected " + label + ":\n" + diagnostics)
+    }
+}
+
+fun arityExpectRejected(text: String, expected: String, label: String) r: Void {
+    let diagnostics = arityCheck(text)
+    if not diagnostics.contains("E_CALL_ARITY: " + expected) {
+        abort("call arity did not reject " + label + " with '" + expected + "':\n" + diagnostics)
+    }
+}
+
+fun arityDeclarations() r: String {
+    return "fun five(a: Int, b: Int, c: Int, d: Int, e: Int) r: Int { return a + b + c + d + e }\n" +
+    "fun withDefault(a: Int, b: Int = 10) r: Int { return a + b }\n" +
+    "fun apply(x: Int, f: (Int) -> Int) r: Int { return f(x) }\n" +
+    "class Counter {\n" +
+    "    var total: Int\n" +
+    "    fun add(x: Int, y: Int = 1) r: Int { return this.total + x + y }\n" +
+    "    fun twice(x: Int) r: Int { return add(x, x) }\n" +
+    "    static fun make(start: Int) r: Counter { return Counter{{total: start}} }\n" +
+    "}\n" +
+    "fun Counter.bump(by: Int) r: Int { return this.total + by }\n"
+}
+
+// FEL: a call whose argument count does not match its callee's parameters
+// is rejected instead of zero-filling or dropping arguments.
+fun testCallArity() r: Void {
+    arityExpectAccepted(arityDeclarations() +
+        "fun main() r: Int {\n" +
+        "    let c = Counter.make(1)\n" +
+        "    return five(1, 2, 3, 4, 5) + withDefault(1) + withDefault(1, 2) +\n" +
+        "        withDefault(1, b: 3) + withDefault(b: 3, a: 1) +\n" +
+        "        apply(3, |v| v + 1) + c.add(1) + c.add(1, y: 2) + c.twice(2) + c.bump(2)\n" +
+        "}\n", "matching calls, defaults, named arguments, methods and extensions")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return five(1, 2) }\n",
+        "'five' takes 5 arguments but this call passes 2; missing 'c', 'd', 'e'", "too few")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return five(1, 2, 3, 4, 5, 6) }\n",
+        "'five' takes 5 arguments but this call passes 6", "too many")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return withDefault(1, 2, 3) }\n",
+        "'withDefault' takes 1 to 2 arguments but this call passes 3", "too many with a default")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return withDefault(1, c: 2) }\n",
+        "'withDefault' has no parameter named 'c'", "unknown named argument")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return withDefault(1, a: 2) }\n",
+        "'withDefault' is given parameter 'a' twice", "named argument repeating a positional one")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return withDefault(b: 2) }\n",
+        "'withDefault' takes 1 to 2 arguments but this call passes 1; missing 'a'",
+        "named arguments leaving a required parameter")
+    arityExpectRejected(arityDeclarations() +
+        "fun use(c: Counter) r: Int { return c.add() }\n",
+        "'Counter.add' takes 1 to 2 arguments but this call passes 0; missing 'x'", "instance method")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { let c = Counter.make(1, 2)\n return c.total }\n",
+        "'Counter.make' takes 1 argument but this call passes 2", "static method")
+    arityExpectRejected(arityDeclarations() +
+        "fun use(c: Counter) r: Int { return c.bump() }\n",
+        "'Counter.bump' takes 1 argument but this call passes 0; missing 'by'", "extension method")
+    arityExpectRejected(arityDeclarations() +
+        "class Twice {\n    fun pair(a: Int, b: Int) r: Int { return a + b }\n" +
+        "    fun one() r: Int { return pair(1) }\n}\n",
+        "'pair' takes 2 arguments but this call passes 1; missing 'b'", "implicit receiver method")
+    arityExpectRejected(arityDeclarations() +
+        "fun run(f: (Int, Int) -> Int) r: Int { return f(1) }\n",
+        "function value 'f' takes 2 arguments but this call passes 1", "function value")
+    arityExpectRejected(arityDeclarations() +
+        "fun main() r: Int { return apply(3) { println(\"x\") } }\n",
+        "'apply' takes 2 arguments but this call passes 1; missing 'f' (pass them, or give those parameters default values) (a trailing block is not passed",
+        "trailing block")
+
+    // Imported callees are checked with their declaring module's signature.
+    let registry = SemanticDeclarationRegistry.new()
+    let provider = arityProgram("pub fun pair(a: Int, b: Int) r: Int { return a + b }\n")
+    let consumer = arityProgram("import provider.{{pair}}\nfun main() r: Int { return pair(1) + pair(a: 1, b: 2) }\n")
+    collectLexicalSemanticModule(provider, "provider", "provider.seen", registry)
+    collectLexicalSemanticModule(consumer, "consumer", "consumer.seen", registry)
+    let imported = arityDiagnostics(checkLexicalSemanticModule(consumer, "consumer",
+        "consumer.seen", registry))
+    semanticExpect(imported.contains("E_CALL_ARITY: 'pair' takes 2 arguments but this call passes 1; missing 'b'") and
+        imported.indexOf("E_CALL_ARITY", imported.indexOf("E_CALL_ARITY", 0) + 1) < 0,
+        "an imported function is checked once, by its own signature:\n" + imported)
+}
+
+fun argumentTypeDiagnostics(text: String) r: String {
+    let registry = SemanticDeclarationRegistry.new()
+    let program = arityProgram(text)
+    collectLexicalSemanticModule(program, "argtypes", "argtypes.seen", registry)
+    return arityDiagnostics(checkLexicalSemanticModule(program, "argtypes",
+        "argtypes.seen", registry))
+}
+
+fun argumentTypeDeclarations() r: String {
+    return "class Problem {\n    var code: Int\n}\n" +
+    "class Detailed extends Problem {\n    var detail: Int\n}\n" +
+    "class Other {\n    var code: Int\n}\n" +
+    "fun report(p: Problem) r: Int { return p.code }\n" +
+    "fun h(x: Int) r: Int { return x }\n" +
+    "fun narrow(x: Int32) r: Int32 { return x }\n" +
+    "fun label(text: String, note: String?) r: Int { return text.length() }\n" +
+    "fun flag(on: Bool) r: Bool { return on }\n"
+}
+
+// E_ARGUMENT_TYPE: an argument must be of its closed parameter's kind.
+fun testArgumentTypes() r: Void {
+    let accepted = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int {\n" +
+        "    let d = Detailed{{code: 1, detail: 2}}\n" +
+        "    let p = Problem{{code: 3}}\n" +
+        "    let small = narrow(7)\n" +
+        "    let ok = flag(true)\n" +
+        "    return report(d) + report(p) + h(4) + label(\"a\", null) + label(\"b\", \"c\")\n" +
+        "}\n")
+    semanticExpect(not accepted.contains("E_ARGUMENT_TYPE"),
+        "matching argument types are accepted:\n" + accepted)
+    let text = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int { return h(\"str\") }\n")
+    semanticExpect(text.contains("E_ARGUMENT_TYPE: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"),
+        "a String argument for an Int parameter is rejected:\n" + text)
+    let other = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int {\n    let o = Other{{code: 1}}\n    return report(o)\n}\n")
+    semanticExpect(other.contains("E_ARGUMENT_TYPE: argument 'p' of 'report'") and
+        other.contains("Other'"),
+        "an unrelated class argument is rejected:\n" + other)
+    let parent = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun takesDetailed(d: Detailed) r: Int { return d.detail }\n" +
+        "fun main() r: Int {\n    let p = Problem{{code: 1}}\n    return takesDetailed(p)\n}\n")
+    semanticExpect(parent.contains("E_ARGUMENT_TYPE: argument 'd' of 'takesDetailed'"),
+        "a parent class is not its subclass:\n" + parent)
+    let flagged = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int { if flag(1) { return 1 }\n return 0 }\n")
+    semanticExpect(flagged.contains("E_ARGUMENT_TYPE: argument 'on' of 'flag' has type 'Int', but the parameter is 'Bool'"),
+        "an Int argument for a Bool parameter is rejected:\n" + flagged)
+}
+
 fun main() r: Int {
     testNullableDefaultRootIdentity()
     testDestructorSignatureValidation()
@@ -2088,6 +2254,8 @@ fun main() r: Int {
     testStaticFactoryGenericBounds()
     testTypedImmutableParallelCaptures()
     testAmbientParallelCaptures()
+    testCallArity()
+    testArgumentTypes()
     return 0
 }
 

@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames, structFieldTypes, structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes}
 import codegen.ir_index_access_gen.{emitFallbackIndexElementAccessImpl}
 import codegen.ir_decl_feature_runtime.{emitFeatureDecls}
 import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
@@ -25,6 +26,32 @@ import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl, moduleMethodReceiverAliasImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
+
+// The drop glue reads the class tables of the codegen registry
+// (ir_codegen_state owns them); dropBindRegistry only binds it to them.
+fun bindDropRegistryTables(move names: Array<String>, move layouts: Array<String>,
+    move fieldTypes: Array<String>, move sizes: Array<Int>,
+    move methodNames: Array<String>, move methodReturns: Array<String>,
+    excludedTypes: String) r: Void {
+    // Rows stay rectangular: field names and LLVM field types are unused here.
+    let fieldNames = Array<String>()
+    let llvmFieldTypes = Array<String>()
+    var row = 0
+    while row < names.length() {
+        fieldNames.push("")
+        llvmFieldTypes.push("")
+        row = row + 1
+    }
+    structFieldNames = fieldNames
+    structLlvmFieldTypes = llvmFieldTypes
+    structNames = names
+    structLayouts = layouts
+    structFieldTypes = fieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodReturns
+    dropBindRegistry(excludedTypes)
+}
 fun requireModuleIdentity(value: Bool) r: Void {
     if not value { abort("module-owned native function identity failed") }
 }
@@ -114,10 +141,9 @@ fun sourceOptionIdentity() r: Void {
     let optionLayouts = ["{ i1, i64 }"]
     let optionFields = ["Bool|T?"]
     let optionSizes = [16]
-    let noMethods = [""]
-    dropBindRegistry(optionNames, optionLayouts, optionFields, optionSizes,
-        noMethods, noMethods, "")
     dropBindGenericParameters(optionNames, ["T"])
+    bindDropRegistryTables(optionNames, optionLayouts, optionFields, optionSizes,
+        [""], [""], "")
     requireModuleIdentity(dropTypeKind("Option<Int>") == 3 and
         dropTypeKind("Int?") == 4 and dropTypeKind("Link<Int>?") == 0 and
         dropTypeKind("Option<Link<Int>>") == 3)
@@ -261,8 +287,15 @@ fun nominalBuiltinCleanupIdentities() r: Void {
         i = i + 1
     }
     setDropModeEnabled(true)
-    dropBindRegistry(names, layouts, fields, sizes, methods, returns, "")
     dropBindGenericParameters(names, parameters)
+    // The registry takes its own copy of the names; the checks below read them.
+    let registryNames = Array<String>()
+    i = 0
+    while i < names.length() {
+        registryNames.push(names[i])
+        i = i + 1
+    }
+    bindDropRegistryTables(registryNames, layouts, fields, sizes, methods, returns, "")
     i = 0
     while i < names.length() {
         let closed = "nominal::" + names[i] + "<Int>"
@@ -364,7 +397,7 @@ fun canonicalPhysicalClassRows() r: Void {
         modulePhysicalInstanceMethodSymbolImpl("second::Shard", "count", ["ImportedShard"]) == "")
     setDropModeEnabled(true)
     dropResetFunctionState()
-    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+    bindDropRegistryTables(["ImportedShard"], ["{ ptr, ptr }"],
         ["Array<String>|Array<String>"], [16], [""], [""], "")
     requireModuleIdentity(dropTypeKind("first::Shard") == 1 and
         dropTypeKind("Array<first::Shard>") == 2 and dropTypeKind("Option<first::Shard>") == 4 and
@@ -374,10 +407,10 @@ fun canonicalPhysicalClassRows() r: Void {
     let canonicalCleanup = dropGlueDefinitionsFor("Array<first::Shard>")
     requireModuleIdentity(canonicalCleanup.contains("call void @\"ImportedShard.__drop\"") and
         canonicalCleanup.contains("call void @\"Array<String>.__drop\""))
-    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+    bindDropRegistryTables(["ImportedShard"], ["{ ptr, ptr }"],
         ["Array<String>|Array<String>"], [16], [""], [""], "ImportedShard")
     requireModuleIdentity(dropTypeKind("first::Shard") == 0)
-    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+    bindDropRegistryTables(["ImportedShard"], ["{ ptr, ptr }"],
         ["Array<String>|Array<String>"], [16], [""], [""], "")
     dropBindValueLayouts("ImportedShard", "")
     dropBindOwnedInlineLayouts("ImportedShard")
@@ -396,7 +429,7 @@ fun canonicalPhysicalClassRows() r: Void {
     requireModuleIdentity(retainedCleanup.contains("ImportedShard.__value_release") and
         not retainedCleanup.contains("first::Shard.__value_release"))
     dropResetValueLayouts()
-    dropBindRegistry(["ImportedShard"], ["{ ptr, ptr }"],
+    bindDropRegistryTables(["ImportedShard"], ["{ ptr, ptr }"],
         ["Array<String>|Array<String>"], [16], ["drop"], ["Void"], "")
     dropGlueSyncModule("canonical.destructor", 0)
     let destructorCleanup = dropGlueDefinitionsFor("first::Shard")

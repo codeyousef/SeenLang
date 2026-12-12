@@ -1,5 +1,5 @@
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, semanticNativeMapAllocationPayload, semanticBoundMethodIndex, semanticBoundGenericOwner}
-import typechecker.semantic_registry.{semanticClassHasInheritance}
+import typechecker.semantic_registry.{semanticClassHasInheritance, semanticClassInheritanceParent}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 // local_types.seen - local type resolution for migrated modules.
 // Work item T1 (FEL-3117/FEL-3127), design section 9 row T1 and rule O9.
@@ -28,7 +28,7 @@ import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
-import parser.real_parser.{cloneParserExpression}
+import parser.real_parser.{cloneParserExpression, getUiCallArgName}
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
@@ -3945,6 +3945,142 @@ fun localCheckClosedArgumentTypes(resolver: LocalTypeResolver, registry: Semanti
     }
 }
 
+// ---------------------------------------------------------------------------
+// Argument types (E_ARGUMENT_TYPE). A call passed any value to any parameter:
+// `h("text")` for an Int parameter or a `Wrong` object where a `Problem` is
+// declared compiled and reinterpreted the bits. An argument and its closed
+// parameter type must be of one kind: numbers (any scalar width and the
+// conversions the language performs, Char included), Bool, String, or a
+// class/struct that is the parameter's class or descends from it. Nullable
+// wrappers (T into T?, Option<X> as X?) are seen through; null safety
+// judges the nullability itself. Generic and open parameters, function
+// types, traits, links (link() is inserted), pointers, Any and anything
+// unresolved are left to the checks that own them.
+// ---------------------------------------------------------------------------
+
+// The kind of a resolved type for the argument check, or "" when this
+// check does not judge it. `base` receives the class identity of "class".
+fun localArgumentKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
+    base: Array<String>) r: String {
+    if not reference.valid or reference.kind != "named" { return "" }
+    var name = reference.base
+    if reference.identityBase != "" { name = reference.identityBase }
+    if localIsOptionBase(name) or name.endsWith("::Option") {
+        if reference.arguments.length() != 1 { return "" }
+        return localArgumentKind(registry, reference.arguments[0], base)
+    }
+    if name == "" or name == "Any" or name == "Unknown" or name == "Null" or
+        name.startsWith("generic:") { return "" }
+    if localScalarArgumentFamily(name) != "" or name == "Char" { return "number" }
+    if name == "Bool" { return "bool" }
+    if name == "String" { return "string" }
+    let index = registry.findCanonical(name)
+    if index < 0 { return "" }
+    let kind = registry.kinds[index]
+    if kind != "Class" and kind != "Struct" { return "" }
+    base.push(registry.canonicalNames[index])
+    return "class"
+}
+
+// True when class `actual` is class `formal` or descends from it.
+fun localClassDescendsFrom(registry: SemanticDeclarationRegistry, actual: String,
+    formal: String) r: Bool {
+    var current = actual
+    var depth = 0
+    while current != "" and depth < 64 {
+        if current == formal { return true }
+        current = semanticClassInheritanceParent(registry, current)
+        depth = depth + 1
+    }
+    return false
+}
+
+// A default the frontend filled in from declaration text it could not type
+// (`facadeMakeDefaultExpression` marks such text Int). It is the callee's
+// own default, not a written argument.
+fun localArgumentIsUntypedDefault(argument: ParserExpressionNode) r: Bool {
+    if argument.kind != "Literal" or argument.literalType != "Int" { return false }
+    let text = argument.literalValue
+    if text == "" { return true }
+    var i = 0
+    if text.byteAt(0) == 45 { i = 1 }
+    if i >= text.length() { return true }
+    while i < text.length() {
+        let ch = text.byteAt(i)
+        let digit = ch >= 48 and ch <= 57
+        let hex = (ch >= 97 and ch <= 102) or (ch >= 65 and ch <= 70) or ch == 120 or ch == 88 or ch == 95
+        if not digit and not hex { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localCheckArgumentTypes(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, index: Int, receiver: String,
+    names: Array<String>, line: Int, column: Int) r: Void {
+    let kind = registry.kinds[index]
+    if kind != "Function" and kind != "Method" { return }
+    let canonical = registry.canonicalNames[index]
+    let declaredModule = registry.modules[index]
+    var classOwner: String = ""
+    if kind == "Method" { classOwner = localMethodOwner(canonical) }
+    let classNames = localGenericNames(resolver.env, registry, classOwner)
+    let list = registry.callableParameterTypeList(index)
+    let parameterNames = registry.callableParameterNameList(index)
+    var offset = registry.callableReceiverOffset(index)
+    if kind == "Function" and receiver != "" { offset = 1 }
+    var shown = canonical
+    let qualifier = shown.lastIndexOf("::")
+    if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+    var i = 0
+    while i < expression.arguments.length() {
+        let argument = expression.arguments[i]
+        // A named argument's slot is the frontend's to place.
+        if getUiCallArgName(expression, i) != "" { return }
+        let spelling = localParameterSpelling(list, i + offset)
+        if spelling != "" and argument.kind != "Closure" and argument.kind != "UiCallback" and
+            not localArgumentIsUntypedDefault(argument) {
+            let formal = parseTypeRef(spelling, 0, 0, "")
+            if formal.valid and formal.kind == "named" and
+                not formal.isOpen(names) and not formal.isOpen(classNames) and
+                localResolveTypeRef(resolver.env, registry, formal, declaredModule, canonical, classOwner) {
+                let actualSpelling = localTypeOfExpression(resolver.env, registry, argument)
+                if actualSpelling != "" and not actualSpelling.contains("generic:") and
+                    not actualSpelling.contains("Unknown") {
+                    let actual = parseTypeRef(actualSpelling, 0, 0, "")
+                    if actual.valid and actual.kind == "named" {
+                        let emptyNames = Array<String>()
+                        let emptyValues = Array<TypeRef>()
+                        let remaining = [1048576]
+                        let semanticFormal = localCallUnificationType(resolver.env, registry,
+                            typeRefSubstitute(formal, emptyNames, emptyValues), 0, remaining)
+                        let semanticActual = localCallUnificationType(resolver.env, registry,
+                            typeRefSubstitute(actual, emptyNames, emptyValues), 0, remaining)
+                        let formalClass = Array<String>()
+                        let actualClass = Array<String>()
+                        let formalKind = localArgumentKind(registry, semanticFormal, formalClass)
+                        let actualKind = localArgumentKind(registry, semanticActual, actualClass)
+                        var agrees = formalKind == "" or actualKind == "" or formalKind == actualKind
+                        if agrees and formalKind == "class" and actualKind == "class" {
+                            agrees = localClassDescendsFrom(registry, actualClass[0], formalClass[0])
+                        }
+                        if not agrees {
+                            var parameter = localParameterSpelling(parameterNames, i + offset)
+                            if parameter == "" { parameter = (i + 1).toString() }
+                            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_ARGUMENT_TYPE",
+                                "argument '" + parameter + "' of '" + shown + "' has type '" +
+                                    semanticActual.canonicalIdentity() + "', but the parameter is '" +
+                                    semanticFormal.canonicalIdentity() + "'",
+                                resolver.env.file, line, column))
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, line: Int, column: Int) r: Void {
     var index = localCalleeIndex(resolver.env, registry, expression)
@@ -4014,6 +4150,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
     let declaredModule = registry.modules[index]
     let names = localGenericNames(resolver.env, registry, canonical)
     localCheckClosedArgumentTypes(resolver, registry, expression, index, receiver, names, line, column)
+    localCheckArgumentTypes(resolver, registry, expression, index, receiver, names, line, column)
     var i = 0
     if names.length() == 0 { return }
     var bindingsValid = true
