@@ -1,0 +1,43 @@
+// EXPECT: E_BORROW_CONFLICT
+// The nullable form of exclusive mode (design 10.1, F6b): `first` is written
+// through, so it holds `users` exclusively while live, and a second lookup
+// of the same key may not hand out another alias of that user meanwhile.
+class User {
+    var visits: Int
+}
+
+class Entry {
+    var key: Int
+    var value: User
+}
+
+class Users {
+    var entries: Array<Entry>
+
+    fun findIndex(key: Int) r: Int {
+        var i = 0
+        while i < this.entries.length() {
+            if this.entries[i].key == key { return i }
+            i = i + 1
+        }
+        return -1
+    }
+
+    fun get(key: Int) r: User? {
+        let i = this.findIndex(key)
+        if i < 0 { return null }
+        return this.entries[i].value
+    }
+}
+
+fun main() r: Int {
+    let users = Users{entries: Array<Entry>()}
+    users.entries.push(Entry{key: 1, value: User{visits: 3}})
+    let first = users.get(1)
+    let second = users.get(1)
+    if first != null {
+        first.visits = 10
+    }
+    if second != null { println("{second.visits}") }
+    return 0
+}

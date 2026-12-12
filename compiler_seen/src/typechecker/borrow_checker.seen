@@ -3687,8 +3687,12 @@ fun bcCollectHolds(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
         let callee = bcResolveCall(bc, registry, program, expression)
         if callee.result != "borrow" and callee.result != "ref" { return }
         if bcCallResultIsCopy(bc, registry, program, expression, callee) { return }
+        // An exclusive binding of a mode-polymorphic result (E5) holds its
+        // receiver (or getter globals) exclusively for its live range, so
+        // any later use of the receiver there, a shared call of the same
+        // accessor included, conflicts with it.
         let resultExclusive = callee.result == "ref" or
-            (exclusive and bcGlobalModePolymorphicCall(bc, registry, program, expression))
+            (exclusive and bcModePolymorphicCall(bc, registry, program, expression))
         let globals = conventionGlobalResultRoots(callee.canonical)
         var globalStart = 0
         var globalEnd = 0
@@ -4812,11 +4816,14 @@ fun bcGlobalModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRe
     return true
 }
 
-// E5: a method whose result is an inferred borrow of its receiver and whose
-// body only reads the receiver serves exclusive callers too: writing through
-// its result is an exclusive borrow of the receiver for the result's live
-// range. Sound because the callee is checked read-only and borrows are
-// second-class, so the result is the only alias it leaves behind.
+// E5: a method whose result is an inferred borrow of its receiver only and
+// whose body only reads the receiver serves exclusive callers too: writing
+// through its result is an exclusive borrow of the receiver for the
+// result's live range. Sound because the callee is checked read-only and
+// borrows are second-class, so the result is the only alias it leaves
+// behind. A result that may also be a place of a parameter
+// (`return fallback`) is not: taking the receiver exclusively would leave
+// that parameter's caller-side owner shared while the result writes it.
 fun bcModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, call: ParserExpressionNode)
     r: Bool {
 
@@ -4824,8 +4831,10 @@ fun bcModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry
     if bcGlobalModePolymorphicCall(bc, registry, program, call) { return true }
     if not bcCallHasReceiver(bc, registry, program, call) { return false }
     let callee = bcResolveCall(bc, registry, program, call)
+    defer { bcReleaseResolvedCallee(callee) }
     return callee.result == "borrow" and callee.declaredResult == "" and
-        callee.canonical != "" and callee.receiver == "borrow"
+        callee.canonical != "" and callee.receiver == "borrow" and
+        conventionResultOnlyReceiver(callee.canonical)
 }
 
 // E5 on a nullable payload view (design 10.1): the lookup is called

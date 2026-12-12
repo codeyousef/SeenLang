@@ -1,0 +1,31 @@
+// EXPECT: E_BORROW_IMMUTABLE
+// Exclusive mode (E5) is only for accessors whose result borrows their
+// receiver alone. `pick` may also return its `fallback` parameter, so
+// writing through its result would change `h.slot` while `seen` still
+// shares it: the result is a shared borrow.
+class Slot {
+    var x: Int
+}
+
+class Holder {
+    var slot: Slot
+}
+
+class Cells {
+    var slots: Array<Slot>
+
+    fun pick(i: Int, fallback: Slot) r: Slot {
+        if i < this.slots.length() { return this.slots[i] }
+        return fallback
+    }
+}
+
+fun main() r: Int {
+    let c = Cells{slots: Array<Slot>()}
+    let h = Holder{slot: Slot{x: 0}}
+    let seen = h.slot
+    let s = c.pick(0, h.slot)
+    s.x = 1
+    println("{seen.x}")
+    return 0
+}
