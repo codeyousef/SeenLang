@@ -10,7 +10,7 @@ import lexer.lexer.{SeenLexer, newSeenLexerCompat}
 import lexer.interfaces.{Token}
 import lexer.token_type.{SeenTokenType}
 import parser.real_parser.{setParserPreludeForFile}
-import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, getUiSlotCount, getUiSlotName, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock}
+import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, registerUiCallArgName, parserCallHasTrailingLambda, getUiSlotCount, getUiSlotName, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.interfaces.{TypeChecker, newTypeCheckerCompat}
 import typechecker.interfaces.{TypeError}
 import macro.expander.{MacroExpander, newMacroExpanderCompat}
@@ -532,6 +532,30 @@ fun facadeArgumentLooksCallback(expr: ParserExpressionNode) r: Bool {
     return expr.kind == "UiCallback" or expr.kind == "Closure"
 }
 
+// A trailing lambda is passed as the callee's last parameter. After named
+// arguments (`f(a: 1) { ... }`), or when parameters with defaults come
+// between the positional arguments and the last one (`f(1) { ... }` for
+// `f(a, b = 2, g)`), it names that parameter so the call is normalized
+// like a named one.
+// The parameter name a call's trailing lambda takes, or "" when it stays
+// positional. Validation reads it; normalization records it.
+fun facadeTrailingLambdaName(expr: ParserExpressionNode, func: FunctionNode) r: String {
+    let paramCount = func.params.length()
+    if func.name == "" or paramCount == 0 or not parserCallHasTrailingLambda(expr) { return "" }
+    let last = expr.arguments.length() - 1
+    if getUiCallArgName(expr, last) != "" { return "" }
+    let skipsDefaults = expr.kind == "Call" and func.params[0].name != "this" and
+        expr.arguments.length() < paramCount
+    if not facadeCallHasNamedArgs(expr) and not skipsDefaults { return "" }
+    return func.params[paramCount - 1].name
+}
+
+fun facadeNameTrailingLambda(expr: ParserExpressionNode, func: FunctionNode) r: Void {
+    let name = facadeTrailingLambdaName(expr, func)
+    if name == "" { return }
+    registerUiCallArgName(expr, expr.arguments.length() - 1, name)
+}
+
 fun facadeValidateNamedCall(result: FrontendResult, fileLabel: String,
     expr: ParserExpressionNode, func: FunctionNode) r: Void {
 
@@ -541,6 +565,7 @@ fun facadeValidateNamedCall(result: FrontendResult, fileLabel: String,
     if func.name == "" {
         return
     }
+    let trailingName = facadeTrailingLambdaName(expr, func)
     if expr.callee == "new" {
         return
     }
@@ -550,7 +575,8 @@ fun facadeValidateNamedCall(result: FrontendResult, fileLabel: String,
     var positionalCount = 0
     var ai = 0
     while ai < expr.arguments.length() {
-        let argName = facadeCallArgName(expr, ai)
+        var argName = facadeCallArgName(expr, ai)
+        if argName == "" and ai == expr.arguments.length() - 1 { argName = trailingName }
         if argName == "" {
             if sawNamed {
                 facadeAddDiagnostic(result, fileLabel, "error", "FEL276",
@@ -624,6 +650,7 @@ fun facadeValidateNamedCall(result: FrontendResult, fileLabel: String,
 fun facadeNormalizeNamedCall(expr: ParserExpressionNode,
     func: FunctionNode) r: Void {
 
+    facadeNameTrailingLambda(expr, func)
     if func.name == "" or not facadeCallHasNamedArgs(expr) {
         return
     }

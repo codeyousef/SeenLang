@@ -19,7 +19,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode}
 import parser.real_parser.{ParserExpressionNode, TypeNode, AnnotationNode}
 import parser.real_parser.{ParamNode}
-import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock, getUiSlotCount}
+import parser.real_parser.{getUiCallArgName, closureHasBlock, getClosureBlock, parserCallHasTrailingLambda}
 import parser.real_parser.{seenGlobalIsThreadLocal}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes,
     simdComparisonMaskName, simdIsComparisonOperator, simdConstructorLaneSupported,
@@ -44,7 +44,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule}
 import typechecker.safety_mode.{moduleOnUnmigratedList, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
 import env.env.{getOrDefault}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, unresolvedBuiltinNeverReturns}
-import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypeParameterCount}
+import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypeParameterCount, functionTypeIsFunction}
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
@@ -3786,9 +3786,38 @@ fun semanticArityQuotedList(names: Array<String>) r: String {
     return text
 }
 
-fun semanticArityTrailingBlockHint(expression: ParserExpressionNode) r: String {
-    if getUiSlotCount(expression) == 0 { return "" }
-    return " (a trailing block is not passed as an argument; pass the function value inside the parentheses)"
+// Whether a declared parameter type takes a function value: 1 a function
+// type (nullable or not), 0 a builtin value type or a declared class,
+// struct or enum, -1 unknown here (a generic parameter, an alias, a trait).
+fun semanticArityFunctionParameter(registry: SemanticDeclarationRegistry,
+    moduleName: String, raw: String) r: Int {
+    var spelling = raw
+    let defaultAt = spelling.indexOf("~default~", 0)
+    if defaultAt >= 0 { spelling = spelling.substring(0, defaultAt) }
+    if functionTypeIsFunction(spelling) { return 1 }
+    if spelling.endsWith("?") {
+        spelling = spelling.substring(0, spelling.length() - 1)
+        if spelling.startsWith("(") and spelling.endsWith(")") {
+            spelling = spelling.substring(1, spelling.length() - 1)
+        }
+        if functionTypeIsFunction(spelling) { return 1 }
+    }
+    let colon = spelling.indexOf(":", 0)
+    if colon >= 0 and not spelling.contains("::") {
+        spelling = spelling.substring(colon + 1, spelling.length())
+    }
+    var base = spelling
+    let open = base.indexOf("<", 0)
+    if open > 0 { base = base.substring(0, open) }
+    if base == "" or base == "Any" or base == "ptr" or base == "Ptr" { return -1 }
+    if semanticIsBuiltinType(base) { return 0 }
+    var index = registry.lookupIndex(moduleName, base)
+    if index < 0 { index = registry.findCanonical(base) }
+    if index < 0 { return -1 }
+    let kind = registry.kinds[index]
+    if kind != "Class" and kind != "Struct" and kind != "Enum" { return -1 }
+    if registry.hasDecorator(registry.canonicalNames[index], "type_alias") { return -1 }
+    return 0
 }
 
 // Receiver shape of a call: 0 a call without a receiver (a free function,
@@ -3822,12 +3851,31 @@ fun semanticArityMismatch(registry: SemanticDeclarationRegistry, index: Int,
         return "?"
     }
     let declared = total - first
+    // A trailing lambda (`f(x) { ... }`) is the call's last argument and is
+    // passed as the callee's last parameter, which must take a function.
+    let trailing = parserCallHasTrailingLambda(expression)
+    let lastArgument = expression.arguments.length() - 1
+    if trailing {
+        if declared == 0 {
+            return "'" + shown + "' takes no arguments, so it cannot take a trailing lambda"
+        }
+        let lastParameter = semanticArityParameterName(signature, total - 1)
+        if semanticArityFunctionParameter(registry, registry.modules[index],
+            semNullSignatureParamRaw(signature, total - 1)) == 0 {
+            return "a trailing lambda is passed as the last parameter of '" + shown +
+                "', but '" + lastParameter + "' is not a function"
+        }
+    }
     var positional = 0
     var sawNamed = false
     let named = Array<String>()
     var ai = 0
     while ai < expression.arguments.length() {
-        let argName = getUiCallArgName(expression, ai)
+        var argName = getUiCallArgName(expression, ai)
+        if argName == "" and trailing and ai == lastArgument and sawNamed {
+            // After named arguments the trailing lambda names the last one.
+            argName = semanticArityParameterName(signature, total - 1)
+        }
         if argName == "" {
             // A positional argument after a named one is the frontend's error.
             if sawNamed { return "?" }
@@ -3864,6 +3912,19 @@ fun semanticArityMismatch(registry: SemanticDeclarationRegistry, index: Int,
         return "'" + shown + "' takes " + takes + noun + " but this call passes " +
             positional.toString() + "; remove the extra arguments"
     }
+    if trailing and not sawNamed and first + positional < total {
+        // The lambda would land on an earlier parameter: the ones between
+        // must be passed before it.
+        let skipped = Array<String>()
+        var si = first + positional - 1
+        while si < total - 1 {
+            skipped.push(semanticArityParameterName(signature, si))
+            si = si + 1
+        }
+        return "'" + shown + "' takes its trailing lambda as '" +
+            semanticArityParameterName(signature, total - 1) + "', so pass " +
+            semanticArityQuotedList(skipped) + " in the parentheses before it"
+    }
     let missing = Array<String>()
     var mi = first + positional
     while mi < total {
@@ -3898,8 +3959,7 @@ fun semanticReportArity(result: LexicalSemanticResult, registry: SemanticDeclara
         i = i + 1
     }
     if reason == "" { return }
-    result.addError("E_CALL_ARITY", reason + semanticArityTrailingBlockHint(expression),
-        file, line, column)
+    result.addError("E_CALL_ARITY", reason, file, line, column)
 }
 
 // Declarations `fun Leaf.method(...)` (the free function Leaf_method) and
@@ -3960,8 +4020,8 @@ fun semanticCheckCallArity(result: LexicalSemanticResult, registry: SemanticDecl
                 if parameters == 1 { noun = " argument" }
                 result.addError("E_CALL_ARITY", "function value '" + callee +
                     "' takes " + parameters.toString() + noun +
-                    " but this call passes " + argumentCount.toString() +
-                    semanticArityTrailingBlockHint(expression), file, line, column)
+                    " but this call passes " + argumentCount.toString(),
+                    file, line, column)
             }
             return
         }

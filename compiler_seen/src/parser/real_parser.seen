@@ -872,6 +872,41 @@ fun restoreUiSlotBlock(expr: ParserExpressionNode, index: Int,
 // entry here; no string field is reused, so type inference is unaffected.
 var g_closureBlocks: Array<BlockNode> = Array<BlockNode>()
 
+// Trailing lambdas, as in Kotlin: a block after a call's closing paren
+// (`apply(3) { v -> v + 1 }`) or after a name (`run { ... }`,
+// `items.forEach { ... }`) is a lambda passed as the call's last argument.
+// Inside a facade component body a block without a parameter header stays a
+// UI slot block. The block ids of the closures written this way are kept so
+// diagnostics can name them.
+var g_parserFacadeComponentDepth: Int = 0
+var g_trailingLambdaBlockIds: Array<Int> = Array<Int>()
+// One entry per header-less trailing lambda being parsed: 1 once its body
+// names `it`, which then becomes its single parameter.
+var g_trailingLambdaItUses: Array<Int> = Array<Int>()
+
+fun parserClosureIsTrailingLambda(expr: ParserExpressionNode) r: Bool {
+    let blockId = parserClosureBlockId(expr)
+    if blockId < 0 { return false }
+    var i = g_trailingLambdaBlockIds.length() - 1
+    while i >= 0 {
+        if g_trailingLambdaBlockIds[i] == blockId { return true }
+        i = i - 1
+    }
+    return false
+}
+
+// True when the last argument of a call was written as a trailing lambda.
+fun parserCallHasTrailingLambda(call: ParserExpressionNode) r: Bool {
+    let count = call.arguments.length()
+    if count == 0 { return false }
+    return parserClosureIsTrailingLambda(call.arguments[count - 1])
+}
+
+fun parserNoteTrailingLambdaIt() r: Void {
+    let depth = g_trailingLambdaItUses.length()
+    if depth > 0 { g_trailingLambdaItUses[depth - 1] = 1 }
+}
+
 fun registerClosureBlock(expr: ParserExpressionNode, block: BlockNode) r: Void {
     let marker = ParserExpressionNode.new()
     marker.kind = "Literal"
@@ -2530,7 +2565,9 @@ class RealParser {
             if checkNameLikeToken() and peek().getValue() == "component" {
                 advance()
                 this.pendingDecorators.push(AnnotationNode.new("facade_component"))
+                g_parserFacadeComponentDepth = g_parserFacadeComponentDepth + 1
                 parseFunctionItemInto()
+                g_parserFacadeComponentDepth = g_parserFacadeComponentDepth - 1
                 continue
             }
 
@@ -3033,7 +3070,9 @@ class RealParser {
             if checkNameLikeToken() and peek().getValue() == "component" {
                 advance()
                 this.pendingDecorators.push(AnnotationNode.new("facade_component"))
+                g_parserFacadeComponentDepth = g_parserFacadeComponentDepth + 1
                 parseFunctionDeclarationItemInto()
+                g_parserFacadeComponentDepth = g_parserFacadeComponentDepth - 1
                 continue
             }
 
@@ -9290,6 +9329,88 @@ class RealParser {
         return uiExpr
     }
 
+    // Cursor on `{`. `{ name :` starts field initializers, not a lambda.
+    fun trailingBlockLooksLikeFields() r: Bool {
+        return peekAt(1).getType() == SeenTokenType.Identifier and
+            peekAt(2).getType() == SeenTokenType.Colon
+    }
+
+    // Cursor on `{`: true for a parameter header `{ ->`, `{ a ->` or
+    // `{ a, b ->`.
+    fun trailingLambdaHeaderFollows() r: Bool {
+        var offset = 1
+        if peekAt(offset).getType() == SeenTokenType.Arrow { return true }
+        while peekAt(offset).getType() == SeenTokenType.Identifier {
+            offset = offset + 1
+            if peekAt(offset).getType() == SeenTokenType.Arrow { return true }
+            if peekAt(offset).getType() != SeenTokenType.Comma { return false }
+            offset = offset + 1
+        }
+        return false
+    }
+
+    // Cursor on `{` after a call, a name or `receiver.name`. The lambda
+    // `{ a, b -> body }` (or `{ body }`, whose parameter is `it` when the body
+    // names it) becomes the call's last argument: `f(x) { ... }` is
+    // `f(x, |..| { ... })`, `f { ... }` is `f(|..| { ... })` and
+    // `items.each { ... }` is `items.each(|..| { ... })`.
+    fun trailingLambdaCallExpression(move expr: ParserExpressionNode) r: ParserExpressionNode {
+        if expr.kind == "MemberAccess" {
+            // As for `receiver.name(`: the member access becomes the call.
+            expr.kind = "MethodCall"
+            expr.callee = expr.variableName
+            return expr
+        }
+        return ensureUiCallExpression(expr)
+    }
+
+    fun parseTrailingLambdaInto(move expr: ParserExpressionNode) r: ParserExpressionNode {
+        let callExpr = trailingLambdaCallExpression(expr)
+        let hasHeader = trailingLambdaHeaderFollows()
+        advance() // consume {
+        let params = Array<ParserExpressionNode>()
+        if hasHeader {
+            var reservedParamAt = -1
+            while checkToken(SeenTokenType.Identifier) {
+                if reservedParamAt < 0 and isReservedBindingNameAtCurrent() {
+                    reservedParamAt = this.current
+                }
+                let paramToken = advance()
+                let paramNode = ParserExpressionNode.new()
+                paramNode.kind = "Literal"
+                paramNode.literalValue = paramToken.getValue()
+                paramNode.literalType = "String"
+                params.push(paramNode)
+                if not matchTokenStr(SeenTokenType.Comma) {
+                    break
+                }
+            }
+            if reservedParamAt >= 0 {
+                let headerEnd = this.current
+                this.current = reservedParamAt
+                rejectReservedBindingName()
+                this.current = headerEnd
+            }
+            consume(SeenTokenType.Arrow, "Expected '->' after trailing lambda parameters")
+        } else {
+            g_trailingLambdaItUses.push(0)
+        }
+        let body = parseBlock()
+        if not hasHeader {
+            if g_trailingLambdaItUses.pop() == 1 {
+                let itParam = ParserExpressionNode.new()
+                itParam.kind = "Literal"
+                itParam.literalValue = "it"
+                itParam.literalType = "String"
+                params.push(itParam)
+            }
+        }
+        let closure = makeBlockClosure(body, params)
+        g_trailingLambdaBlockIds.push(parserClosureBlockId(closure))
+        callExpr.arguments.push(closure)
+        return callExpr
+    }
+
     fun isArrayBuilderCallee(callee: String) r: Bool {
         if callee == "Array" {
             return true
@@ -9470,6 +9591,10 @@ class RealParser {
                 trace
                 ///
                 let emptyArgs = checkToken(getRightParenType())
+                // Inside the parentheses no statement body can follow, so a
+                // block after a call is a trailing lambda even in a condition.
+                let argumentSuppression = g_uiTrailingBlockSuppressionDepth
+                g_uiTrailingBlockSuppressionDepth = 0
                 if not emptyArgs {
                     // trace
                     parseCallArgumentInto(expr)
@@ -9484,6 +9609,7 @@ class RealParser {
                     }
                     // trace
                 }
+                g_uiTrailingBlockSuppressionDepth = argumentSuppression
 
                 // trace
                 consume(getRightParenType(), "Expected ')' after arguments")
@@ -9497,9 +9623,24 @@ class RealParser {
                     callTokenHandled = true
                 }
             }
+            // A block after a call or a name: a trailing lambda (a UI slot
+            // block inside a facade component). Conditions of if, while,
+            // for, match and similar heads suppress this, so their `{`
+            // opens the statement's body.
             if not callTokenHandled and g_uiTrailingBlockSuppressionDepth == 0 and checkToken(SeenTokenType.LeftBrace) {
-                if expr.kind == "Call" or expr.kind == "MethodCall" or expr.kind == "VarExpr" {
-                    expr = parseUiSlotBlockInto(expr)
+                if expr.kind == "Call" or expr.kind == "MethodCall" or expr.kind == "VarExpr" or
+                    (expr.kind == "MemberAccess" and not trailingBlockLooksLikeFields()) {
+                    // `Name{}` after a name the struct-literal lookahead
+                    // could not confirm (a non-Latin class declared later)
+                    // keeps its earlier meaning, a construction.
+                    let emptyAfterName = expr.kind == "VarExpr" and
+                        peekAt(1).getType() == SeenTokenType.RightBrace
+                    if emptyAfterName or
+                        (g_parserFacadeComponentDepth > 0 and not trailingLambdaHeaderFollows()) {
+                        expr = parseUiSlotBlockInto(expr)
+                    } else {
+                        expr = parseTrailingLambdaInto(expr)
+                    }
                     callTokenHandled = true
                 }
             }
@@ -9906,10 +10047,14 @@ class RealParser {
             this.current = closureSaved
         }
 
-        // Parenthesized expression
+        // Parenthesized expression. As in call arguments, a block after a
+        // call inside the parentheses is a trailing lambda.
         if checkToken(getLeftParenType()) {
             advance()
+            let parenSuppression = g_uiTrailingBlockSuppressionDepth
+            g_uiTrailingBlockSuppressionDepth = 0
             let expr = parseExpression()
+            g_uiTrailingBlockSuppressionDepth = parenSuppression
             consume(getRightParenType(), "Expected ')' after expression")
             return expr
         }
@@ -10063,6 +10208,7 @@ class RealParser {
             Regular identifier/variable - use the same pattern as makeLiteral
             trace
             ///
+            if name == "it" { parserNoteTrailingLambdaIt() }
             return makeVariable(name)
         }
 

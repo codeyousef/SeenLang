@@ -278,6 +278,28 @@ fun endDeferBodyScopeImpl(saved: Array<Int>) r: Void {
     g_errdeferCount = errdeferCount
 }
 
+// A closure or UI callback body is lowered as a function of its own in the
+// middle of its enclosing function. Its exits run only the defers it
+// registers, and those must not stay registered for the enclosing
+// function's later exits: hide every enclosing defer and errdefer (and the
+// enclosing errdefer return slot) while the body is lowered, then restore.
+var g_closureErrdeferTempAllocas: Array<String> = Array<String>()
+
+fun beginClosureDeferScopeImpl() r: Array<Int> {
+    // No defer has a sequence below 0, so every registered one is hidden.
+    let saved = beginDeferBodyScopeImpl(0)
+    g_closureErrdeferTempAllocas.push(g_errdeferTempAlloca)
+    g_errdeferTempAlloca = ""
+    return saved
+}
+
+fun endClosureDeferScopeImpl(saved: Array<Int>) r: Void {
+    endDeferBodyScopeImpl(saved)
+    if g_closureErrdeferTempAllocas.length() > 0 {
+        g_errdeferTempAlloca = g_closureErrdeferTempAllocas.pop()
+    }
+}
+
 // Defer count at the start of each loop, keyed by the loop's end label, so
 // `break`/`continue` run the defers registered inside the loop body.
 var g_loopDeferLabels: Array<String> = Array<String>()

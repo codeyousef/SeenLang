@@ -13,6 +13,23 @@ memory-safety work is complete.
 
 ### Added
 
+- Trailing lambdas, as in Kotlin: a block after a call's closing paren is a
+  lambda passed as the call's last argument (`apply(3) { v -> v + 1 }`), and
+  so is a block after a name (`run { ... }`, `items.forEach { ... }`). The
+  lambda names its parameters before `->`; a block without a header takes
+  `it` when its body names it. It is passed as the callee's last parameter,
+  which must take a function (`E_CALL_ARITY` otherwise), also after named
+  arguments and over defaulted parameters of a module's own functions. It
+  works for functions, methods, extensions and constructors. The `{` after
+  the head of `if`, `while`, `for` and `match` still opens the body (inside
+  parentheses a block after a call is a lambda again), `Name { field: v }`
+  stays a struct literal, and facade component bodies keep slot blocks. A
+  block after a call had been parsed and silently dropped, so
+  `apply(3) { v -> v + 1 }` ran with a null function. A lambda passed to a
+  generic function no longer binds its type arguments as `() -> Unknown`
+  (`E_TYPE_BOUND`); its parameters take the types the other arguments bind.
+  Code generation still cannot lower a generic function that takes a function
+  parameter (`E_FUNCTION_VALUE_ABI`), with or without a trailing lambda.
 - `JsonValue.getMut(key)` and `JsonValue.getAtMut(index)` give exclusive
   (`ref`) access to a child of a JSON tree, so a nested node of a parsed
   document can be changed in place. `get` and `getAt` stay shared borrows. A
@@ -955,6 +972,21 @@ memory-safety work is complete.
 - A scalar local passed to a `ref`-returning call is not a root of the
   returned borrow, so returning that call's result no longer reports
   E_BORROW_RETURN_ROOT.
+- `E_ARGUMENT_TYPE` also judges constructor arguments (against the fields
+  they initialize, positional or named), named arguments (against the
+  parameter they name), arguments to a local function value (against its
+  type), and function parameters: a lambda must take the function type's
+  parameters (it stopped code generation with E_FUNCTION_VALUE_ABI) and a
+  number, Bool, String or object is not a function (`apply(3, 7)` compiled
+  and called address 7).
+- A closure lowered after another reused that closure's cached arithmetic:
+  `apply(3, |v| v + 1)` then `apply(4, |w| w + 1)` returned an undefined
+  register and failed IR verification. Each closure body starts and leaves
+  with an empty expression cache.
+- A defer inside a closure runs once, when the closure returns. It had stayed
+  registered for the enclosing function's exits, so it ran again there (and
+  failed to link when it named a captured local out of scope), and the
+  enclosing function's defers ran at the closure's own returns.
 - An argument must be of its parameter's type: a call whose argument is a
   String, Bool, number or class where the closed parameter type is another of
   these, or a class that is not the parameter's class or a subclass of it, is
@@ -973,7 +1005,7 @@ memory-safety work is complete.
   so `five(1, 2)` for a five-parameter function ran and printed 3. The rule
   covers free, imported, extern and runtime-provided functions, static and
   instance methods, extensions, trait and bound generic methods, and function
-  values; a trailing block is not an argument and is reported as such. Stale
+  values; a trailing lambda counts as the last argument. Stale
   compiler unit tests that still called `dropBindRegistry` with the old seven
   arguments and `dropAppendObjectGlue` without its `firstField` now bind the
   codegen registry tables and pass every argument.

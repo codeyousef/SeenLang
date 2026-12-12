@@ -69,6 +69,37 @@ expect_output() {
     fi
 }
 
+# Compiles a happy fixture with the address sanitizer; the program must print
+# the expected output and the sanitizer must report nothing.
+expect_asan_clean() {
+    local fixture=$1 expected=$2
+    run_compiler compile "$FIXTURES/happy/$fixture.seen" \
+        "$WORK_DIR/${fixture}_asan" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 \
+        --opt-jobs 1 --sanitize=address \
+        >"$WORK_DIR/${fixture}_asan.compile.log" 2>&1 || {
+        tail -n 40 "$WORK_DIR/${fixture}_asan.compile.log" >&2
+        echo "FAIL: $fixture did not compile with ASan" >&2
+        exit 1
+    }
+    local asan_status=0
+    timeout --foreground --kill-after=5s 120s \
+        bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+        --target-root "$WORK_DIR" \
+        --compile-log "$WORK_DIR/${fixture}_asan.compile.log" \
+        -- "$WORK_DIR/${fixture}_asan" \
+        >"$WORK_DIR/${fixture}_asan.out" \
+        2>"$WORK_DIR/${fixture}_asan.err" || asan_status=$?
+    if [ "$asan_status" -ne 0 ] ||
+        [ "$(cat "$WORK_DIR/${fixture}_asan.out")" != "$expected" ] ||
+        grep -Eq "AddressSanitizer|LeakSanitizer|runtime error:" \
+            "$WORK_DIR/${fixture}_asan.err"; then
+        echo "FAIL: $fixture under ASan (exit $asan_status)" >&2
+        cat "$WORK_DIR/${fixture}_asan.out" \
+            "$WORK_DIR/${fixture}_asan.err" >&2
+        exit 1
+    fi
+}
+
 expect_output primary_constructor en "point 3 14
 literal 1 2
 config svc:3:42 hits=102 tags=2 last=102
@@ -109,9 +140,28 @@ expect_output defer_exits en "1ba|dc|2c|e3ee||fEf|fEPg|f4g rv=10 e=12 p1err=1 p2
 
 expect_output arabic_defer ar "arabic-defer 22"
 
+# A defer inside a closure runs once, when the closure returns: it was left
+# registered for the enclosing function's exits (printed again there, or
+# failing to link when the captured name was not in scope), and the
+# enclosing function's defers ran at the closure's exits.
+defer_closure_expected="each 1 of 1
+each 2 of 1
+v 1 20
+closure body
+closure defer 2
+work exit a
+r 2
+end
+main exit"
+expect_output defer_closure en "$defer_closure_expected"
+expect_asan_clean defer_closure "$defer_closure_expected"
+
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
 expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
+
+# Each closure body has its own expression cache (registers are per function).
+expect_output closure_expression_cache en "cache 4 5 6 5"
 
 expect_output prelude en "prelude 6 1 2 1"
 
@@ -132,31 +182,7 @@ positional_expected="positional 1 3 9
 labelled box 4 5 6
 rounds 516390 leaked 0"
 expect_output positional_data_field en "$positional_expected"
-run_compiler compile "$FIXTURES/happy/positional_data_field.seen" \
-    "$WORK_DIR/positional_data_field_asan" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 \
-    --opt-jobs 1 --sanitize=address \
-    >"$WORK_DIR/positional_data_field_asan.compile.log" 2>&1 || {
-    tail -n 40 "$WORK_DIR/positional_data_field_asan.compile.log" >&2
-    echo "FAIL: positional_data_field did not compile with ASan" >&2
-    exit 1
-}
-asan_status=0
-timeout --foreground --kill-after=5s 120s \
-    bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
-    --target-root "$WORK_DIR" \
-    --compile-log "$WORK_DIR/positional_data_field_asan.compile.log" \
-    -- "$WORK_DIR/positional_data_field_asan" \
-    >"$WORK_DIR/positional_data_field_asan.out" \
-    2>"$WORK_DIR/positional_data_field_asan.err" || asan_status=$?
-if [ "$asan_status" -ne 0 ] ||
-    [ "$(cat "$WORK_DIR/positional_data_field_asan.out")" != "$positional_expected" ] ||
-    grep -Eq "AddressSanitizer|LeakSanitizer|runtime error:" \
-        "$WORK_DIR/positional_data_field_asan.err"; then
-    echo "FAIL: positional_data_field under ASan (exit $asan_status)" >&2
-    cat "$WORK_DIR/positional_data_field_asan.out" \
-        "$WORK_DIR/positional_data_field_asan.err" >&2
-    exit 1
-fi
+expect_asan_clean positional_data_field "$positional_expected"
 
 # assert is in the implicit prelude: no import needed, an explicit import
 # still works, a local declaration wins (no prelude module joins the graph),
@@ -190,6 +216,13 @@ expect_output immutable_field_controls en "fields 7 3 2"
 
 expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
 expect_output call_argument_types en "types 7 3 42 2 102"
+
+# Trailing lambdas: a block after a call's parentheses or a name is the
+# last argument, for functions, methods, extensions and constructors; the
+# `{` of an if, while, for or match head still opens its body.
+expect_output trailing_lambda en "trailing 4 5 9 12 4 34 42 101 10 13 7 inc:42 21 3 4
+blocks 1211 3 5"
+expect_output arabic_trailing_lambda ar "arabic-trailing 40 2 4"
 
 check_rejected() {
     local fixture=$1 code=$2
@@ -252,11 +285,18 @@ check_rejected call_imported_arity "E_CALL_ARITY]: 'scaled' takes 1 to 2 argumen
 check_rejected call_method_arity "E_CALL_ARITY]: 'Account.deposit' takes 2 arguments but this call passes 1; missing 'fee'"
 check_rejected call_static_arity "E_CALL_ARITY]: 'Account.new' takes 1 argument but this call passes 2"
 check_rejected call_function_value_arity "E_CALL_ARITY]: function value 'f' takes 2 arguments but this call passes 1"
-check_rejected call_trailing_block "a trailing block is not passed as an argument"
+check_rejected trailing_lambda_not_function "E_CALL_ARITY]: a trailing lambda is passed as the last parameter of 'add', but 'y' is not a function"
+check_rejected trailing_lambda_no_parameters "E_CALL_ARITY]: 'one' takes no arguments, so it cannot take a trailing lambda"
+check_rejected trailing_lambda_skips_default "E_CALL_ARITY]: 'Box.scaled' takes its trailing lambda as 'f', so pass 'factor' in the parentheses before it"
+check_rejected trailing_lambda_parameter_count "E_ARGUMENT_TYPE]: argument 'f' of 'apply' is a lambda taking 0 parameters, but the parameter is '(Int) -> Int'; name its parameter"
 # Arguments must be of their parameter's type (E_ARGUMENT_TYPE).
 check_rejected call_argument_type_string "E_ARGUMENT_TYPE]: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"
 check_rejected call_argument_type_class "E_ARGUMENT_TYPE]: argument 'p' of 'report'"
 check_rejected call_argument_type_method "E_ARGUMENT_TYPE]: argument 'amount' of 'Account.deposit' has type 'Bool', but the parameter is 'Int'"
+check_rejected call_argument_type_constructor "E_ARGUMENT_TYPE]: argument '2' of 'Point' has type 'String', but the parameter is 'Int'"
+check_rejected call_argument_type_named "E_ARGUMENT_TYPE]: argument 'factor' of 'scaled' has type 'String', but the parameter is 'Int'"
+check_rejected call_argument_type_function_value "E_ARGUMENT_TYPE]: argument 1 of function value 'inc' has type 'Bool', but the parameter is 'Int'"
+check_rejected call_argument_type_function_parameter "E_ARGUMENT_TYPE]: argument 'f' of 'apply' has type 'Int', but the parameter is '(Int) -> Int'"
 
 # A default that names a later field is reported once.
 order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"

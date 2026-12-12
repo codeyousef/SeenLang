@@ -142,13 +142,59 @@ let total = add(5)
 A call passes every parameter that has no default, positionally or by name
 (`add(b: 1, a: 2)`), and nothing more; otherwise it is `E_CALL_ARITY`, which
 names the missing parameters. The receiver of a method call is not an
-argument, and a block written after a call (`apply(3) { ... }`) is not passed
-as one: give a function value inside the parentheses (`apply(3, |v| v + 1)`).
+argument; a trailing lambda (below) is the last one.
 Each argument must also be of its parameter's type (`E_ARGUMENT_TYPE`): a
 number, `Bool`, `String` or class value cannot stand for another of these,
 and a class argument must be the parameter's class or a subclass of it.
 Integer literals convert to sized integers, and a value or `null` may be
-passed for a nullable parameter.
+passed for a nullable parameter. Named arguments are judged against the
+parameter they name, constructor arguments against the fields they
+initialize, and the arguments of a function value against its type. A
+function parameter takes a function or a lambda with exactly its parameters.
+
+### Trailing lambdas
+
+As in Kotlin, a block written after a call's closing parenthesis is a lambda
+passed as the call's last argument, and a call that passes only a lambda
+may leave out the parentheses:
+
+```seen
+fun apply(x: Int, f: (Int) -> Int) r: Int = f(x)
+fun run(f: () -> Int) r: Int = f()
+fun combine(a: Int, b: Int, f: (Int, Int) -> Int) r: Int = f(a, b)
+
+let a = apply(3) { v -> v + 1 }        // apply(3, |v| v + 1)
+let b = run { 5 }                      // run(|| 5)
+let c = apply(4) { it * 2 }            // one parameter, named `it`
+let d = combine(2, 3) { x, y -> x * y }
+let e = run {
+    let base = 40
+    base + 2
+}
+let f = box.map { it + 1 }             // a method: box.map(|it| it + 1)
+```
+
+Parameters come before `->`; a block without that header takes one
+parameter named `it` when its body names `it`, and none otherwise. The body
+is a block whose last expression is the value, as for `|x| { ... }`.
+
+The lambda is passed as the callee's last parameter, which must take a
+function: `E_CALL_ARITY` reports a lambda given to a function whose last
+parameter is a value or that has no parameters, and `E_ARGUMENT_TYPE` a
+lambda whose parameter count differs from the function type's. After named
+arguments the lambda still goes to the last parameter
+(`scaled(x: 4, factor: 3) { it + 1 }`), and for a function of the same
+module defaulted parameters before it take their defaults
+(`scaled(4) { it + 1 }`); a method or imported function needs those
+parameters written. Trailing lambdas work for free functions, methods,
+extensions, static factories and constructors (`Adder(3) { v -> v * 7 }`).
+
+The `{` after the head of `if`, `while`, `for`, `match` and similar
+statements opens the statement's body, so `if ready(x) { ... }` is not a
+call with a lambda. Inside parentheses a block after a call is a lambda
+again: `if positive(apply(1) { it - 1 }) { ... }`. `Name { field: v }` (and
+an empty `Name {}`) stays a struct literal. Inside a facade component body a
+block without a `->` header is a UI slot block.
 
 ## Facade Components
 
@@ -557,7 +603,8 @@ let filtered = items.filter(|x| x > 0)
 ```
 
 Closures use `|params| expression` syntax, or a block body whose last
-expression is the value (Kotlin's `{ x -> stmt; value }`):
+expression is the value (Kotlin's `{ x -> stmt; value }`, which is also how
+a [trailing lambda](#trailing-lambdas) is written):
 
 ```seen
 let score = |x| {
