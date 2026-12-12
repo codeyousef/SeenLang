@@ -1,9 +1,15 @@
-// A `borrow dyn` result that hands back a borrowed argument is the box the
-// caller built for that argument: the box must outlive the call statement,
-// and the result is only a view, so the object is dropped once, by its owner.
-// Free, method, static and imported callees all take this path. Each owning
-// `dyn` local after a call allocates a box that would reuse a released one.
+// A borrowed `dyn` argument's {data, vtable} box. When the callee's result
+// cannot hold it (a scalar, or an owned result, which may not keep a borrow),
+// the box is the call statement's temporary. A `borrow dyn` result that hands
+// the argument back is the box itself: it lives until the frame that borrowed
+// the object exits, and a function whose own result forwards such a view
+// passes it to its caller. Free, method, static and imported callees, a
+// repeated view of one object, a view carried out of a loop past a later
+// view at the same call site, and views forwarded through a call and a
+// return all keep their object; the object is dropped once, by its owner,
+// and no box outlives its frame (allocator bytes return to the baseline).
 import views.{Valued, Lens, view}
+extern "C" fun seen_memory_used_bytes() r: Int64
 
 var drops: Int = 0
 
@@ -13,7 +19,19 @@ class Provider {
     fun drop() r: Void { drops = drops + 1 }
 }
 
+class Tag { var number: Int }
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
 fun localView(borrow provider: dyn Valued) r: borrow dyn Valued { return provider }
+fun count(borrow provider: dyn Valued) r: Int { return provider.value() }
+fun tag(borrow provider: dyn Valued) r: Tag { return Tag{number: provider.value()} }
+fun viewOf(borrow provider: Provider) r: borrow dyn Valued { return view(provider) }
+fun asValued(borrow provider: Provider) r: borrow dyn Valued { return provider }
 
 fun borrowedResults() r: Int {
     let provider = Provider{number: 11}
@@ -30,12 +48,81 @@ fun borrowedResults() r: Int {
         first.value() + second.value() + third.value() + fourth.value()
 }
 
+// Scalar and owned results: each box ends with its statement.
+fun statementViews() r: Int {
+    let provider = Provider{number: 2}
+    var total = 0
+    var i = 0
+    while i < 50 {
+        total = total + count(provider)
+        let made = tag(provider)
+        total = total + made.number
+        i = i + 1
+    }
+    return total
+}
+
+// Viewing one object again reuses its live box: the loop allocates nothing.
+fun repeatedViews() r: Int {
+    let provider = Provider{number: 3}
+    let first = view(provider)
+    let settled = usedBytes()
+    var total = first.value()
+    var i = 1
+    while i < 50 {
+        let again = view(provider)
+        total = total + again.value()
+        i = i + 1
+    }
+    if usedBytes() != settled { return -1 }
+    return total
+}
+
+// best keeps the box of an earlier iteration while the same call site views
+// later elements: each view keeps its own box until the frame exits.
+fun loopCarriedViews() r: Int {
+    let items = Array<Provider>()
+    items.push(Provider{number: 4})
+    items.push(Provider{number: 9})
+    items.push(Provider{number: 6})
+    var best = view(items[0])
+    var i = 1
+    while i < items.length() {
+        let candidate = view(items[i])
+        if candidate.value() > best.value() { best = candidate }
+        i = i + 1
+    }
+    return best.value()
+}
+
+// A view built inside a callee for its borrowed parameter reaches this frame.
+fun forwardedViews() r: Int {
+    let provider = Provider{number: 5}
+    let viaCall = viewOf(provider)
+    let viaReturn = asValued(provider)
+    return viaCall.value() + viaReturn.value()
+}
+
+fun check(name: String, result: Int, expectedResult: Int, expectedDrops: Int,
+    baseline: Int64) r: Bool {
+    let leaked = usedBytes() - baseline
+    println(name + " result " + result.toString() + " drops " + drops.toString() +
+        " leaked " + (leaked as Int).toString())
+    let ok = result == expectedResult and drops == expectedDrops and leaked == (0 as Int64)
+    drops = 0
+    return ok
+}
+
 fun main() r: Int {
-    let total = borrowedResults()
-    println("borrowed results " + total.toString() + " drops " + drops.toString())
+    let baseline = usedBytes()
     // Four views of 11, four boxed fillers of 100; the provider and the
     // fillers are each dropped exactly once.
-    if total != 444 or drops != 5 { return 1 }
-    println("PASS: borrowed dyn results outlive their call and never own the object")
+    var ok = check("borrowed", borrowedResults(), 444, 5, baseline)
+    ok = check("statement", statementViews(), 200, 1, baseline) and ok
+    ok = check("repeated", repeatedViews(), 150, 1, baseline) and ok
+    ok = check("loop-carried", loopCarriedViews(), 9, 3, baseline) and ok
+    ok = check("forwarded", forwardedViews(), 10, 1, baseline) and ok
+    if not ok { return 1 }
+    println("PASS: borrowed dyn views live exactly as long as their borrow")
     return 0
 }

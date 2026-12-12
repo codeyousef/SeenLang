@@ -7,6 +7,18 @@ var g_dynParameterMetadata: String = ""
 fun getDynParameterMetadataImpl() r: String { return g_dynParameterMetadata }
 fun setDynParameterMetadataImpl(metadata: String) r: Void { g_dynParameterMetadata = metadata }
 
+// Set when a declaration's borrowed result is spelled with `dyn`: its
+// callers may receive a view box built for one of their arguments.
+var g_dynViewResultDeclared: Int = 0
+fun noteDynViewResultDeclaredImpl() r: Void { g_dynViewResultDeclared = 1 }
+
+// False when no declaration takes a `dyn` parameter or returns a borrowed
+// `dyn` value: no function can then build or receive a borrowed view box,
+// and exits need no release point.
+fun dynViewsPossibleImpl() r: Bool {
+    return g_dynParameterMetadata != "" or g_dynViewResultDeclared == 1
+}
+
 fun recordPreRegisteredDynParameterImpl(implFuncName: String, paramIdx: Int,
     preTypeName: String, dynParamFuncsBox: Array<String>) r: Void {
 
@@ -24,6 +36,59 @@ fun recordPreRegisteredDynParameterImpl(implFuncName: String, paramIdx: Int,
     }
 }
 
+// The written result of a function that takes a `dyn` parameter, recorded
+// under the same name as its parameter rows ("name:r:<result>|", "" for
+// Void) so a call that boxes an argument always finds it: whether the
+// result may hold that box decides how long the box lives
+// (ir_call_args_driver.seen dynArgumentBoxMayOutliveCallState).
+fun recordDynParameterResultImpl(implFuncName: String, fn: FunctionNode,
+    dynParamFuncsBox: Array<String>) r: Void {
+
+    if dynParamFuncsBox.length() == 0 { return }
+    if not ("|" + dynParamFuncsBox[0]).contains("|" + implFuncName + ":") { return }
+    var spelling = normalizeDeclaredTypeNodeImpl(fn.returnType)
+    if spelling.contains("|") { spelling = spelling.replace("|", "/") }
+    var decorator = 0
+    while decorator < fn.decorators.length() {
+        if fn.decorators[decorator].name == "return_convention" {
+            let words = fn.decorators[decorator].arguments
+            var at = 0
+            while at < words.length() {
+                if words[at] == "borrow" or words[at] == "\"borrow\"" or
+                    words[at] == "ref" or words[at] == "\"ref\"" {
+                    spelling = "borrow:" + spelling
+                }
+                at = at + 1
+            }
+        }
+        decorator = decorator + 1
+    }
+    let entry = implFuncName + ":r:" + spelling + "|"
+    if ("|" + dynParamFuncsBox[0]).contains("|" + implFuncName + ":r:") { return }
+    if dynParamFuncsBox[0].length() + entry.length() > 8388608 {
+        abort("Error: [E_DYN_PARAMETER_LIMIT] trait parameter metadata exceeds its byte ceiling")
+    }
+    dynParamFuncsBox[0] = dynParamFuncsBox[0] + entry
+}
+
+// The written result recorded for funcName, or "#unknown" when the
+// function has no `dyn` parameter row.
+fun lookupDynParameterResultImpl(funcName: String, dynParamFuncs: String)
+    r: String {
+
+    if dynParamFuncs == "" or funcName == "" { return "#unknown" }
+    let key = funcName + ":r:"
+    var at = dynParamFuncs.indexOf(key, 0)
+    while at > 0 and dynParamFuncs.byteAt(at - 1) != 124 {
+        at = dynParamFuncs.indexOf(key, at + 1)
+    }
+    if at < 0 { return "#unknown" }
+    let start = at + key.length()
+    var end = dynParamFuncs.indexOf("|", start)
+    if end < 0 { end = dynParamFuncs.length() }
+    return dynParamFuncs.substring(start, end)
+}
+
 /// Register call-site-visible trait parameters during Pass 1, before bodies
 /// are streamed or discarded. Indices exclude an explicit method receiver.
 fun registerDeclaredDynParametersImpl(fn: FunctionNode,
@@ -35,5 +100,6 @@ fun registerDeclaredDynParametersImpl(fn: FunctionNode,
         recordPreRegisteredDynParameterImpl(name, i - receiverOffset, parameterType, metadata)
         i = i + 1
     }
+    recordDynParameterResultImpl(name, fn, metadata)
     g_dynParameterMetadata = metadata[0]; metadata.free()
 }

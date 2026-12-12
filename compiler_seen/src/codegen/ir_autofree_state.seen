@@ -53,6 +53,9 @@ import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatu
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, narrowedBindingIndexWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_drop_glue.{dropNoteDynViewExit, dropDynViewFrameNoted, dropDynViewExitCount, dropDynViewExitMarker}
+import codegen.ir_dyn_parameter_metadata.{dynViewsPossibleImpl}
+import codegen.ir_call_args.{trimGenericTypeNameImpl}
 import codegen.ir_string_interp_gen.{emitSeenStringConcatImpl, convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_enum_lookup.{isEnumVariantImpl}
@@ -64,7 +67,7 @@ import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggr
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, builtinMapMethodTakesDefault, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
-import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
+import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, dynTraitVtableSymbolImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
@@ -849,6 +852,167 @@ fun dropEnsureDynBoxReleaseState() r: String {
         dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
     }
     return name
+}
+
+// Borrowed `dyn` views. A concrete value passed to a `borrow dyn T`
+// parameter, or returned as a function's borrowed `dyn T` result, is wrapped
+// in a {data, vtable} view box. When the call's result cannot hold the box,
+// the box is the call statement's temporary (dropEnsureDynBoxReleaseState).
+// Otherwise the box must live as long as the borrow it serves, which the
+// borrow checker bounds by the frame that owns the borrowed root: a borrow
+// cannot be stored in a field, element or owned result (E_BORROW_ESCAPES),
+// and a returned borrow must be rooted in a borrow/ref parameter
+// (E_BORROW_RETURN_ROOT), i.e. in the caller's frame.
+//
+// Such boxes are 24 bytes {data, vtable, next} on a per-thread stack headed
+// by @__seen_dyn_views. A function that builds one, or calls a function that
+// may hand one back, loads the head at entry and releases every box pushed
+// since then at each exit. A function whose own result may be such a view
+// never releases: its views pass to its caller's frame. A box with the same
+// data and vtable as the newest live box reuses it, so a loop viewing one
+// object does not grow the stack. Coroutine bodies have no entry ledger:
+// before calling a function that may hand back a view they push a pin, and
+// a release orphans everything above the lowest pin in its range (those
+// views stay valid across suspension) instead of freeing it.
+fun dropEnsureDynViewHelpersState() r: Void {
+    dropBindCurrentModuleState()
+    let name = "__seen_dyn_view_box"
+    if dropGlueWasEmitted(name) { return }
+    let d = StringBuilder.new()
+    d.append("@__seen_dyn_views = linkonce_odr thread_local global ptr null\n\n")
+    d.append("define linkonce_odr i64 @__seen_dyn_view_box(ptr %data, ptr %vtable) nounwind {\nentry:\n")
+    d.append("  %head = load ptr, ptr @__seen_dyn_views\n")
+    d.append("  %has = icmp ne ptr %head, null\n")
+    d.append("  br i1 %has, label %check, label %fresh\ncheck:\n")
+    d.append("  %hd = load ptr, ptr %head\n")
+    d.append("  %vp = getelementptr inbounds ptr, ptr %head, i64 1\n")
+    d.append("  %hv = load ptr, ptr %vp\n")
+    d.append("  %sd = icmp eq ptr %hd, %data\n")
+    d.append("  %sv = icmp eq ptr %hv, %vtable\n")
+    d.append("  %same = and i1 %sd, %sv\n")
+    d.append("  br i1 %same, label %reuse, label %fresh\nreuse:\n")
+    d.append("  %r = ptrtoint ptr %head to i64\n  ret i64 %r\nfresh:\n")
+    d.append("  %b = call ptr @seen_pool_alloc(i64 24)\n")
+    d.append("  store ptr %data, ptr %b\n")
+    d.append("  %bv = getelementptr inbounds ptr, ptr %b, i64 1\n")
+    d.append("  store ptr %vtable, ptr %bv\n")
+    d.append("  %bn = getelementptr inbounds ptr, ptr %b, i64 2\n")
+    d.append("  store ptr %head, ptr %bn\n")
+    d.append("  store ptr %b, ptr @__seen_dyn_views\n")
+    d.append("  %r2 = ptrtoint ptr %b to i64\n  ret i64 %r2\n}\n\n")
+    d.append("define linkonce_odr void @__seen_dyn_view_pin() nounwind {\nentry:\n")
+    d.append("  %head = load ptr, ptr @__seen_dyn_views\n")
+    d.append("  %b = call ptr @seen_pool_alloc(i64 24)\n")
+    d.append("  store ptr null, ptr %b\n")
+    d.append("  %pin = inttoptr i64 -1 to ptr\n")
+    d.append("  %bv = getelementptr inbounds ptr, ptr %b, i64 1\n")
+    d.append("  store ptr %pin, ptr %bv\n")
+    d.append("  %bn = getelementptr inbounds ptr, ptr %b, i64 2\n")
+    d.append("  store ptr %head, ptr %bn\n")
+    d.append("  store ptr %b, ptr @__seen_dyn_views\n")
+    d.append("  ret void\n}\n\n")
+    d.append("define linkonce_odr void @__seen_dyn_view_release(ptr %mark) nounwind {\nentry:\n")
+    d.append("  %head = load ptr, ptr @__seen_dyn_views\n")
+    d.append("  %clean = icmp eq ptr %head, %mark\n")
+    d.append("  br i1 %clean, label %done, label %scan\nscan:\n")
+    d.append("  %cur = phi ptr [ %head, %entry ], [ %next, %step ]\n")
+    d.append("  %low = phi ptr [ null, %entry ], [ %low2, %step ]\n")
+    d.append("  %atmark = icmp eq ptr %cur, %mark\n")
+    d.append("  %atnull = icmp eq ptr %cur, null\n")
+    d.append("  %stop = or i1 %atmark, %atnull\n")
+    d.append("  br i1 %stop, label %start, label %step\nstep:\n")
+    d.append("  %vp = getelementptr inbounds ptr, ptr %cur, i64 1\n")
+    d.append("  %vt = load ptr, ptr %vp\n")
+    d.append("  %vw = ptrtoint ptr %vt to i64\n")
+    d.append("  %pinned = icmp eq i64 %vw, -1\n")
+    d.append("  %low2 = select i1 %pinned, ptr %cur, ptr %low\n")
+    d.append("  %np = getelementptr inbounds ptr, ptr %cur, i64 2\n")
+    d.append("  %next = load ptr, ptr %np\n")
+    d.append("  br label %scan\nstart:\n")
+    d.append("  %haspin = icmp ne ptr %low, null\n")
+    d.append("  br i1 %haspin, label %unpin, label %free\nunpin:\n")
+    d.append("  %lp = getelementptr inbounds ptr, ptr %low, i64 2\n")
+    d.append("  %below = load ptr, ptr %lp\n")
+    d.append("  call void @seen_pool_free(ptr %low, i64 24)\n")
+    d.append("  br label %free\nfree:\n")
+    d.append("  %first = phi ptr [ %head, %start ], [ %below, %unpin ]\n")
+    d.append("  br label %loop\nloop:\n")
+    d.append("  %n = phi ptr [ %first, %free ], [ %nn, %body ]\n")
+    d.append("  %endmark = icmp eq ptr %n, %mark\n")
+    d.append("  %endnull = icmp eq ptr %n, null\n")
+    d.append("  %end = or i1 %endmark, %endnull\n")
+    d.append("  br i1 %end, label %finish, label %body\nbody:\n")
+    d.append("  %nnp = getelementptr inbounds ptr, ptr %n, i64 2\n")
+    d.append("  %nn = load ptr, ptr %nnp\n")
+    d.append("  call void @seen_pool_free(ptr %n, i64 24)\n")
+    d.append("  br label %loop\nfinish:\n")
+    d.append("  store ptr %mark, ptr @__seen_dyn_views\n")
+    d.append("  br label %done\ndone:\n  ret void\n}\n\n")
+    appendFeatureGeneratedDefinitionImpl(d.toString())
+    dropGlueMarkEmitted(name)
+    dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+}
+
+// A view box for a concrete class handle: an i64 like any `dyn` value.
+fun emitDynViewBoxState(output: StringBuilder, valueReg: String,
+    valueType: String, traitName: String) r: String {
+    dropEnsureDynViewHelpersState()
+    let dataReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + dataReg + " = inttoptr i64 " + valueReg + " to ptr ; dyn view data\n")
+    let boxedReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + boxedReg + " = call i64 @__seen_dyn_view_box(ptr " + dataReg +
+        ", ptr " + dynTraitVtableSymbolImpl(trimGenericTypeNameImpl(valueType), traitName) +
+        ") ; dyn view\n")
+    return boxedReg
+}
+
+// True when a value of this type may be (or contain) a `dyn` view box. A
+// box is a `dyn` value: a type spelled without `dyn` (aliases resolved)
+// cannot hold one, except a borrowed result spelled by a bare name that is
+// not a known class or scalar (a type parameter, which an instance may bind
+// to `dyn T`). An empty spelling is unknown when unknownHolds. A `borrow:` /
+// `ref:` prefix makes the result borrowed, as borrowedResult does.
+fun dropDynViewTypeMayHoldState(spelling: String, unknownHolds: Bool,
+    borrowedResult: Bool) r: Bool {
+    var resultType = spelling.trim()
+    var borrowed = borrowedResult
+    var stripping = true
+    while stripping {
+        stripping = false
+        let colon = resultType.indexOf(":", 0)
+        if colon > 0 and resultType.indexOf("::", 0) != colon {
+            let convention = resultType.substring(0, colon)
+            if convention == "borrow" or convention == "ref" or convention == "own" or
+                convention == "move" or convention == "inout" {
+                if convention == "borrow" or convention == "ref" { borrowed = true }
+                resultType = resultType.substring(colon + 1, resultType.length()).trim()
+                stripping = true
+            }
+        }
+    }
+    if resultType == "" or resultType == "Unknown" { return unknownHolds }
+    if resultType.contains("dyn ") { return true }
+    var base = resultType
+    if base.endsWith("?") { base = base.substring(0, base.length() - 1).trim() }
+    let aliased = moduleMethodReceiverAliasImpl(base)
+    if aliased != "" { return aliased.contains("dyn ") }
+    if not borrowed or base == "String" or dropResultCannotBorrowState(base) { return false }
+    var i = 0
+    while i < base.length() {
+        let ch = base.byteAt(i)
+        let word = (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or
+            (ch >= 48 and ch <= 57) or ch == 95
+        if not word { return false }
+        i = i + 1
+    }
+    return findStructReg(base, getGlobalStructNamesImpl()) < 0
+}
+
+// The function being lowered may hand a view box to its caller: its result
+// is a borrow whose type may hold one. Its views are never released here.
+fun dropCurrentFunctionMayReturnViewState() r: Bool {
+    return dropCurrentResultBorrowed() and
+        dropDynViewTypeMayHoldState(getCurrentFunctionReturnTypeWithGlobalStateImpl(), true, true)
 }
 
 // The trait of a `dyn` receiver type (aliases resolved), or "".
@@ -3552,6 +3716,7 @@ fun dropFunctionFallthroughState(output: StringBuilder, terminated: Bool)
     if terminated { return }
     if dropGlueActive() { dropBindCurrentModuleState() }
     emitDropOwnersFrom(output, 0, "")
+    if dropGlueActive() and dynViewsPossibleImpl() { dropNoteDynViewExit(output) }
 }
 
 // return, "?" propagation and a returning when-arm leave every scope of the
@@ -3564,6 +3729,7 @@ fun dropReturnEdgeState(output: StringBuilder, skipVar: String) r: Void {
     dropBindCurrentModuleState()
     emitDropStringReleaseTempsFrom(output, 0)
     emitDropOwnersFrom(output, 0, skipVar)
+    if dynViewsPossibleImpl() { dropNoteDynViewExit(output) }
 }
 
 // break and continue leave the scopes of the innermost loop body.
@@ -4896,9 +5062,36 @@ fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
     dropRestoreEntryOutput(getSharedCodegenState(), g_dropSavedEntryOutputs,
         finished)
     emitDropStringFunctionSlots(getSharedCodegenState().output)
+    // Views built or received since entry are released at every exit,
+    // unless this function's result may be one of them.
+    let exits = dropDynViewExitCount()
+    let releasesViews = exits > 0 and dropDynViewFrameNoted() and
+        not dropCurrentFunctionMayReturnViewState()
+    if releasesViews {
+        dropEnsureDynViewHelpersState()
+        getSharedCodegenState().output.append(
+            "  %seen.dyn.views.mark = load ptr, ptr @__seen_dyn_views\n")
+    }
     let body = finished.pop()
     let contents = body.toString()
-    getSharedCodegenState().output.append(contents)
+    if exits > 0 {
+        let marker = dropDynViewExitMarker()
+        var release: String = ""
+        if releasesViews {
+            release = "  call void @__seen_dyn_view_release(ptr %seen.dyn.views.mark)\n"
+        }
+        var at = 0
+        var found = contents.indexOf(marker, 0)
+        while found >= 0 {
+            getSharedCodegenState().output.appendSlice(contents, at, found)
+            getSharedCodegenState().output.append(release)
+            at = found + marker.length()
+            found = contents.indexOf(marker, at)
+        }
+        getSharedCodegenState().output.appendSlice(contents, at, contents.length())
+    } else {
+        getSharedCodegenState().output.append(contents)
+    }
     // append copies the bytes; flatten owns an independent buffer even when
     // this compiler module has automatic cleanup disabled during migration.
     unsafe { seen_string_release_owned(contents) }

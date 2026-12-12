@@ -39,11 +39,34 @@ for profile in fast release undefined address; do
         'PASS: dyn boxes own their objects; borrowed dyn arguments are views'; do
         rg -Fxq "$line" "$TMP_DIR/dyn-ownership-$profile.log"
     done
-    # A `borrow dyn` result handing back a borrowed argument keeps that
-    # argument's box alive past the call (free, method, static and imported
-    # callees) and never drops the caller's object.
+    # Borrowed dyn views: a box the result cannot hold ends with its call
+    # statement; a `borrow dyn` result handing back a borrowed argument keeps
+    # that argument's box until the borrowing frame exits (free, method,
+    # static and imported callees, repeated views, loop-carried views,
+    # views forwarded through a call and a return). Exact drops, no leaked
+    # bytes.
     compile_case "$profile" dyn-borrowed-result "$ROOT_DIR/tests/codegen/dyn_borrowed_result/main.seen"
-    rg -Fxq 'borrowed results 444 drops 5' "$TMP_DIR/dyn-borrowed-result-$profile.log"
-    rg -Fxq 'PASS: borrowed dyn results outlive their call and never own the object' "$TMP_DIR/dyn-borrowed-result-$profile.log"
+    for line in 'borrowed result 444 drops 5 leaked 0' 'statement result 200 drops 1 leaked 0' \
+        'repeated result 150 drops 1 leaked 0' 'loop-carried result 9 drops 3 leaked 0' \
+        'forwarded result 10 drops 1 leaked 0' \
+        'PASS: borrowed dyn views live exactly as long as their borrow'; do
+        rg -Fxq "$line" "$TMP_DIR/dyn-borrowed-result-$profile.log"
+    done
 done
-echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults, dyn ownership and borrowed dyn results in fast release UBSan and ASan'
+# A view cannot be made to outlive the frame that owns its box: storing it,
+# returning it as an owner or past its object's block, capturing it in an
+# escaping closure, or replacing its object is rejected.
+for invalid in "$ROOT_DIR"/tests/codegen/dyn_borrowed_result/invalid/*.seen; do
+    code="$(sed -n '1s|^// EXPECT: ||p' "$invalid")"
+    [ -n "$code" ] || { echo "FAIL: $invalid names no expected code" >&2; exit 1; }
+    log="$TMP_DIR/dyn-view-invalid-$(basename "$invalid" .seen).log"
+    status=0
+    run_compiler check "$invalid" > "$log" 2>&1 || status=$?
+    case "$status" in
+        0) echo "FAIL: escaping dyn view accepted: $invalid" >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$status" ;;
+    esac
+    rg -Fq "error[$code]" "$log"
+    rg -q -F -- "--> $invalid:" "$log"
+done
+echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults, dyn ownership and borrowed dyn views in fast release UBSan and ASan; escaping views rejected'

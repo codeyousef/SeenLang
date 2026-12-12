@@ -1218,6 +1218,30 @@ var g_strSavedTypedSlotRows: Array<String> = Array<String>()
 var g_strSavedTypedSlotCounts: Array<Int> = Array<Int>()
 
 fun dropStringSlotCount() r: Int { return g_strSlotCount }
+
+// Borrowed `dyn` views (ir_autofree_state.seen dropEnsureDynViewHelpersState):
+// a function that builds a view box whose life may outlast its call
+// statement, or calls a function that may hand one back, releases the views
+// built since its entry at every exit. Exits are lowered before the body is
+// complete, so each one leaves g_dropDynViewExitMarker, which the body's
+// finish replaces with the release or removes.
+var g_dropDynViewFrame: Int = 0
+var g_dropDynViewExits: Int = 0
+var g_dropSavedDynViewFrames: Array<Int> = Array<Int>()
+var g_dropSavedDynViewExits: Array<Int> = Array<Int>()
+
+fun dropDynViewExitMarker() r: String { return "  ; seen.dyn.views.exit\n" }
+fun dropNoteDynViewFrame() r: Void { g_dropDynViewFrame = 1 }
+fun dropDynViewFrameNoted() r: Bool { return g_dropDynViewFrame == 1 }
+fun dropDynViewExitCount() r: Int { return g_dropDynViewExits }
+
+// Only a function with an entry ledger (not a coroutine body or a global
+// initializer) releases views; the others keep theirs alive.
+fun dropNoteDynViewExit(output: StringBuilder) r: Void {
+    if not dropStringSlotsReady() { return }
+    output.append(dropDynViewExitMarker())
+    g_dropDynViewExits = g_dropDynViewExits + 1
+}
 fun dropNoteStringSlot(index: Int) r: Void {
     if index >= g_strSlotCount { g_strSlotCount = index + 1 }
 }
@@ -1225,6 +1249,8 @@ fun dropNoteStringSlot(index: Int) r: Void {
 // Start metadata before lowering the detached body. Entry allocation happens
 // only after all producers (including synthesized field defaults) were seen.
 fun dropBeginStringFunctionSlots() r: Void {
+    g_dropDynViewFrame = 0
+    g_dropDynViewExits = 0
     g_strTempDepth = g_strTempFloor
     g_strSlotsReady = 0
     g_strSlotCount = 0
@@ -4652,6 +4678,8 @@ fun dropEnterNestedFunction() r: Void {
     dropPushSavedInt(g_dropSavedTempFloors, g_dropSavedDepth,
         g_dropTempFloor)
     dropPushSavedInt(g_strSavedSlotCounts, g_dropSavedDepth, g_strSlotCount)
+    dropPushSavedInt(g_dropSavedDynViewFrames, g_dropSavedDepth, g_dropDynViewFrame)
+    dropPushSavedInt(g_dropSavedDynViewExits, g_dropSavedDepth, g_dropDynViewExits)
     dropPushSavedInt(g_strSavedTypedSlotCounts, g_dropSavedDepth, g_strTypedSlotCount)
     dropPushSavedString(g_strSavedTypedSlotRows, g_dropSavedDepth, g_strTypedSlotRows)
     dropPushSavedInt(g_strSavedReady, g_dropSavedDepth, g_strSlotsReady)
@@ -4701,6 +4729,8 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropLoopFloor = g_dropSavedLoopFloors[g_dropSavedDepth]
     g_dropTempFloor = g_dropSavedTempFloors[g_dropSavedDepth]
     g_strSlotCount = g_strSavedSlotCounts[g_dropSavedDepth]
+    g_dropDynViewFrame = g_dropSavedDynViewFrames[g_dropSavedDepth]
+    g_dropDynViewExits = g_dropSavedDynViewExits[g_dropSavedDepth]
     g_strTypedSlotCount = g_strSavedTypedSlotCounts[g_dropSavedDepth]
     g_strTypedSlotRows = g_strSavedTypedSlotRows[g_dropSavedDepth]
     g_strSlotsReady = g_strSavedReady[g_dropSavedDepth]

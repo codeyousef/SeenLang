@@ -1,6 +1,6 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
-import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, dynTraitPhysicalNameImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleNameShadowsPreludeConstructorImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_drop_glue.{dropCurrentResultHeaderView, dropCurrentResultCopiesScalarNullable}
 import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSourceNullableHeaderTypeFor, ownershipExpressionName}
@@ -25,9 +25,9 @@ import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionA
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
-import codegen.ir_autofree_state.{dropStringBoxedReturnPayloadState, emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropKindOfTypeState, dropCompleteConstructorReturnState}
+import codegen.ir_autofree_state.{dropStringBoxedReturnPayloadState, emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropKindOfTypeState, dropCompleteConstructorReturnState, emitDynViewBoxState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
-import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType}
+import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType, dropStringSlotsReady}
 import codegen.ir_variable_gen.{getExprVariableNameImpl, findActiveVariableIndexImpl}
 import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, modulePhysicalClassNameForIdentityImpl}
@@ -486,13 +486,23 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     // concrete class into the trait's fat pointer, as a dyn argument does.
     if currentReturnType.startsWith("dyn ") and not returnExprType.startsWith("dyn ") and
         isClassTypeState(trimGenericTypeNameImpl(returnExprType)) {
-        let traitName = currentReturnType.substring(4, currentReturnType.length()).trim()
+        let traitName = dynTraitPhysicalNameImpl(
+            currentReturnType.substring(4, currentReturnType.length()).trim())
         let concreteName = modulePhysicalClassNameForIdentityImpl(
             trimGenericTypeNameImpl(returnExprType), getGlobalStructNamesImpl())
         returnExprType = concreteName
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        returnValueReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
-            returnValueReg, returnExprType, traitName)
+        if dropGlueActive() and dropStringSlotsReady() and
+            dropCurrentFunctionReturnsBorrowState() {
+            // `r: borrow dyn T` returning a borrowed concrete value: the box
+            // is a view the caller's frame releases (dropEnsureDynViewHelpersState);
+            // the object stays with its owner.
+            returnValueReg = emitDynViewBoxState(getSharedCodegenState().output,
+                returnValueReg, returnExprType, traitName)
+        } else {
+            returnValueReg = emitDynTraitBoxImpl(getSharedCodegenState().output,
+                returnValueReg, returnExprType, traitName)
+        }
         returnExprType = currentReturnType
     }
     let returnExprLlvmType = mapTypeState(returnExprType)

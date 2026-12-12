@@ -8,7 +8,7 @@ Extracted from llvm_ir_gen.seen to deduplicate single- and multi-module paths.
 import parser.real_parser.{ProgramNode, FunctionNode, seenGlobalIsThreadLocal}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropPhysicalType, dropActiveInlineValueType}
-import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
+import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl, dynTraitVtableSymbolImpl}
 import codegen.ir_optimization.{parseGlobalVarMutable, parseGlobalVarType, parseGlobalVarValue, pipeGet}
 import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreImpl}
 import codegen.ir_string_collect.{hexToDecimalImpl}
@@ -372,7 +372,10 @@ fun emitTraitVtableConstantsImpl(output: StringBuilder, traitImplRegistry: Strin
                 let traitName = entry.substring(0, colon1)
                 let className = entry.substring(colon1 + 1, colon2)
                 let pairName = className + "_for_" + traitName
-                if not emittedPairs.contains(pairName + "|") {
+                // Rows are `trait:class:method`; a canonical trait spelling
+                // (`pkg.mod::Trait`) splits into no class and names no table:
+                // boxes use the declared trait name (dynTraitPhysicalNameImpl).
+                if className != "" and not emittedPairs.contains(pairName + "|") {
                     emittedPairs = emittedPairs + pairName + "|"
                     var methods = ""
                     var methodCount = 0
@@ -414,7 +417,7 @@ fun emitTraitVtableConstantsImpl(output: StringBuilder, traitImplRegistry: Strin
                         // A box retains its own module's immutable table. Local
                         // linkage avoids duplicate definitions across workers;
                         // the pointer-array layout needs no imported type alias.
-                        output.append("@" + pairName + "_vtable = internal constant [" + (methodCount + 1).toString() + " x ptr] [ ptr " + dropSymbol + ", " + methods + " ]\n")
+                        output.append(dynTraitVtableSymbolImpl(className, traitName) + " = internal constant [" + (methodCount + 1).toString() + " x ptr] [ ptr " + dropSymbol + ", " + methods + " ]\n")
                     }
                 }
             }
