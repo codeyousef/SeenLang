@@ -14,6 +14,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl, emitOptionBorrowedPayloadHeaderImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{codegenStructNames}
 
 // One owning sink authority shared with stores, call arguments and boxes.
 // Borrowed arguments materialize literal storage without acquiring a count.
@@ -241,8 +242,7 @@ fun optionStoreValueIsNullCoreImpl(valueReg: String, valueKind: String)
 }
 
 fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
-    targetSeenType: String, sourceSeenType: String, valueReg: String, valueKind: String,
-    structNames: Array<String>) r: String {
+    targetSeenType: String, sourceSeenType: String, valueReg: String, valueKind: String) r: String {
 
     if isTopLevelNullableTypeImpl(targetSeenType) and isLinkTypeName(targetSeenType) {
         if dropSourceOptionIdentity(sourceSeenType) != "" and
@@ -281,7 +281,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
     if targetSourceOption != "" {
         let innerNullable = normalizeDeclaredTypePartsImpl(innerType, true)
         let inner = coerceOptionStoreValueCoreImpl(output,
-            innerNullable, sourceSeenType, valueReg, valueKind, structNames)
+            innerNullable, sourceSeenType, valueReg, valueKind)
         var present = "true"
         if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
             present = "false"
@@ -322,7 +322,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
             valueKind == "StructLiteral" and not activeValue and
                 not dropOwnsInlineDataState(innerType))
     }
-    let isClassArg = optionStoreInnerIsClassCoreImpl(innerType, structNames)
+    let isClassArg = optionStoreInnerIsClassCoreImpl(innerType, codegenStructNames())
     return emitTypedSomeConstructorState(output, stored, innerType,
         isClassArg)
 }

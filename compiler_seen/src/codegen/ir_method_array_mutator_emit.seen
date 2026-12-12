@@ -27,7 +27,7 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{findStructReg}
-import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters, codegenRegBox}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters, codegenRegBox, codegenBlockBox, codegenStructNames, codegenStructSizes}
 
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 
@@ -106,9 +106,8 @@ fun tryResolveArrayMutatorPointerFromLiteralState(output: StringBuilder,
 }
 
 fun emitArrayPushMutationImpl(output: StringBuilder,
-    blockLabelBox: Array<Int>, arrayPtrReg: String, argReg: String,
-    pushElemType: String, receiverType: String, argIsStructLiteral: Bool,
-    structNames: Array<String>) r: String {
+    arrayPtrReg: String, argReg: String,
+    pushElemType: String, receiverType: String, argIsStructLiteral: Bool) r: String {
 
     if arrayPtrReg == "" {
         return ""
@@ -141,9 +140,9 @@ fun emitArrayPushMutationImpl(output: StringBuilder,
         let capPtrReg = getNextRegFn(codegenRegBox())
         let capReg = getNextRegFn(codegenRegBox())
         let needsGrowReg = getNextRegFn(codegenRegBox())
-        let slowLabel = getNextBlockFn(blockLabelBox)
-        let fastLabel = getNextBlockFn(blockLabelBox)
-        let doneLabel = getNextBlockFn(blockLabelBox)
+        let slowLabel = getNextBlockFn(codegenBlockBox())
+        let fastLabel = getNextBlockFn(codegenBlockBox())
+        let doneLabel = getNextBlockFn(codegenBlockBox())
 
         output.append("  " + lenPtrReg +
             " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
@@ -488,13 +487,12 @@ fun emitPreparedArrayFreeMutatorImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayPushMutatorImpl(output: StringBuilder,
-    blockLabelBox: Array<Int>, arrayPtrReg: String,
+    arrayPtrReg: String,
     argReg: String, pushElemType: String, receiverType: String,
-    argIsStructLiteral: Bool, structNames: Array<String>) r: String {
+    argIsStructLiteral: Bool) r: String {
 
-    return emitArrayPushMutationImpl(output, blockLabelBox,
-        arrayPtrReg, argReg, pushElemType, receiverType, argIsStructLiteral,
-        structNames)
+    return emitArrayPushMutationImpl(output,
+        arrayPtrReg, argReg, pushElemType, receiverType, argIsStructLiteral)
 }
 
 fun emitPreparedArrayPopMutatorImpl(output: StringBuilder,
@@ -658,8 +656,7 @@ fun emitManualRawNullableStorageFreeImpl(output: StringBuilder,
 fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
     freeReceiverType: String, literalValue: String,
     variableName: String, freePtrReg: String, varNames: Array<String>,
-    varRegs: Array<String>, activeVarCount: Int, structNames: Array<String>,
-    structSizes: Array<Int>) r: String {
+    varRegs: Array<String>, activeVarCount: Int) r: String {
 
     // Explicit destruction must release the native buffer even while mixed
     // imports disable automatic glue. Source representation remains i64.
@@ -740,7 +737,7 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
     if isArrayType {
         let resolvedFreeEmitPlan = planArrayMutatorFreeEmitImpl(
             isArrayType, freePtrReg, literalValue,
-            isClassTypeImpl(freeReceiverType, structNames) == 1)
+            isClassTypeImpl(freeReceiverType, codegenStructNames()) == 1)
         if resolvedFreeEmitPlan.shouldEmitArrayFree {
             let freeElement = resolvePopElementTypeImpl(freeReceiverType)
             if isDataTypeState(freeElement) {
@@ -760,10 +757,10 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
     if isDataTypeState(freeReceiverType) { return "0" }
 
     let classFreePlan = planArrayMutatorFreeEmitImpl(isArrayType, "",
-        literalValue, isClassTypeImpl(freeReceiverType, structNames) == 1)
+        literalValue, isClassTypeImpl(freeReceiverType, codegenStructNames()) == 1)
     if classFreePlan.shouldEmitClassFree {
         let baseType = getBaseTypeNameImpl(freeReceiverType)
-        let sIdx = findStructReg(baseType, structNames)
+        let sIdx = findStructReg(baseType, codegenStructNames())
         var sSize = 0
         // Nullable T? is a boxed Option<T>, not a T allocation. Looking up
         // the stripped payload name made String? release 16 bytes even though
@@ -777,7 +774,7 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
             sSize = 24
         } else {
             if sIdx >= 0 {
-                sSize = structSizes[sIdx]
+                sSize = codegenStructSizes()[sIdx]
             }
         }
         let freeVarName = resolveArrayMutatorVariableNameImpl(literalValue,
@@ -820,10 +817,9 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
-    blockLabelBox: Array<Int>, arrayPtrReg: String,
+    arrayPtrReg: String,
     receiverReg: String, receiverIsArray: Bool, argReg: String,
-    argType: String, argIsStructLiteral: Bool, receiverType: String,
-    structNames: Array<String>) r: String {
+    argType: String, argIsStructLiteral: Bool, receiverType: String) r: String {
 
     let elemType = requireArrayMutatorElementTypeImpl(receiverType)
     let pushElemType = resolveArrayPushElementTypeImpl(argType, elemType)
@@ -844,8 +840,8 @@ fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
             literalAddress = false
         }
         return emitPreparedArrayPushMutatorImpl(output,
-            blockLabelBox, resolvedArrayPtrReg, stored, pushElemType,
-            receiverType, literalAddress, structNames)
+            resolvedArrayPtrReg, stored, pushElemType,
+            receiverType, literalAddress)
     }
     return ""
 }

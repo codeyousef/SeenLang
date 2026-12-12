@@ -9,7 +9,7 @@ import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeSt
 import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol}
 import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl, emitTypedInlineStorageAllocImpl, emitLlvmAllocationSizeImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructSizes, codegenStructLayouts, codegenStructFieldNames, codegenStructFieldTypes}
 
 fun resolveClassConstructorStructSizeImpl(structIdx: Int,
     structNames: Array<String>, structSizes: Array<Int>,
@@ -66,32 +66,38 @@ fun emitImmutableValueAllocationImpl(output: StringBuilder,
 }
 
 fun emitClassHeapAllocationImpl(output: StringBuilder,
-    structIdx: Int, structNames: Array<String>, structSizes: Array<Int>,
-    structLayouts: Array<String>) r: String {
+    structIdx: Int) r: String {
 
     let structSize = resolveClassConstructorStructSizeImpl(structIdx,
-        structNames, structSizes, structLayouts)
-    if structIdx >= 0 and dropActiveImmutableValueClass(structNames[structIdx]) {
-        return emitImmutableValueAllocationImpl(output,
-            structLayouts[structIdx],
-            dropValueFieldsSymbol(structNames[structIdx], false))
+        codegenStructNames(), codegenStructSizes(), codegenStructLayouts())
+    // The class row is read once: the emitters below reach the same tables.
+    var className = ""
+    var classLayout = ""
+    if structIdx >= 0 {
+        className = codegenStructNames()[structIdx]
+        classLayout = codegenStructLayouts()[structIdx]
     }
-    if structIdx >= 0 and isLinkableClassName(structNames[structIdx]) {
+    if structIdx >= 0 and dropActiveImmutableValueClass(className) {
+        return emitImmutableValueAllocationImpl(output,
+            classLayout,
+            dropValueFieldsSymbol(className, false))
+    }
+    if structIdx >= 0 and isLinkableClassName(className) {
         // @linkable objects live in the link allocator: type-stable slots
         // with the generation header in front (design 3.6, L2).
         let allocation = emitLinkableAllocation(output, structSize,
-            structLayouts[structIdx])
-        dropInitializeInheritedObjectState(output, structNames[structIdx], allocation)
+            classLayout)
+        dropInitializeInheritedObjectState(output, className, allocation)
         return allocation
     }
     if structIdx >= 0 {
-        let llvmLayout = structLayouts[structIdx]
+        let llvmLayout = classLayout
         let allocReg = emitTypedInlineStorageAllocImpl(output, llvmLayout, structSize)
         let bytes = emitLlvmAllocationSizeImpl(output, llvmLayout, structSize)
         output.append("  call void @llvm.memset.p0.i64(ptr " + allocReg +
             ", i8 0, i64 " + bytes + ", i1 false)\n")
-        dropInitializeInheritedObjectState(output, structNames[structIdx], allocReg)
-        let regionalDrop = dropRegionalUserDropCallbackState(structNames[structIdx])
+        dropInitializeInheritedObjectState(output, className, allocReg)
+        let regionalDrop = dropRegionalUserDropCallbackState(className)
         if regionalDrop != "" {
             let queued = getNextRegFn(codegenRegBox())
             output.append("  " + queued + " = call i1 @seen_region_defer_drop(ptr " +
@@ -235,21 +241,18 @@ Array/List field bootstrap for a class constructor. Returns the alloca used
 to store the constructor's live `this` pointer.
 ///
 fun emitConstructorAllocationImpl(output: StringBuilder, className: String,
-    structNames: Array<String>, structSizes: Array<Int>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, inlineDataTypes: String) r: String {
+    inlineDataTypes: String) r: String {
 
-    let cStructIdx = findStructReg(className, structNames)
-    let cAllocReg = emitClassHeapAllocationImpl(output, cStructIdx,
-        structNames, structSizes, structLayouts)
+    let cStructIdx = findStructReg(className, codegenStructNames())
+    let cAllocReg = emitClassHeapAllocationImpl(output, cStructIdx)
 
     let cThisReg = getNextRegFn(codegenRegBox())
     output.append("  " + cThisReg + " = alloca ptr\n")
     output.append("  store ptr " + cAllocReg + ", ptr " + cThisReg + "\n")
 
     emitClassArrayFieldInitializersImpl(output, cAllocReg, cStructIdx,
-        structNames, structSizes, structLayouts, structFieldNames,
-        structFieldTypes, inlineDataTypes)
+        codegenStructNames(), codegenStructSizes(), codegenStructLayouts(), codegenStructFieldNames(),
+        codegenStructFieldTypes(), inlineDataTypes)
 
     return cThisReg
 }

@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames}
 import parser.real_parser.{parserGlobalType, parserGlobalLiteral, seenGlobalIsThreadLocal}
 import codegen.ir_module_emit.{mapGlobalVarLlvmTypeImpl, computeGlobalVarInitializerImpl}
 import typechecker.lexical_semantic.{checkLexicalSemanticModule, resolveSemanticType, LexicalSemanticResult}
@@ -1056,8 +1057,8 @@ fun nativeBuilderFieldIdentity() r: Bool {
     let types = ["Int"]
     let llvmTypes = [""]
     if not moduleNativeStringBuilderTypeImpl("StringBuilder") or
-        resolveFieldAccessLayoutImpl("StringBuilder", "parts", names, layouts, fields) != "{ ptr, i64 }|0" or
-        resolveFieldAccessLayoutImpl("StringBuilder", "totalLength", names, layouts, fields) != "{ ptr, i64 }|1" or
+        resolveFieldAccessLayoutImpl("StringBuilder", "parts") != "{ ptr, i64 }|0" or
+        resolveFieldAccessLayoutImpl("StringBuilder", "totalLength") != "{ ptr, i64 }|1" or
         getSeenFieldTypeImpl("StringBuilder", "parts", names, fields, types) != "Array<UInt8>" or
         getSeenFieldTypeImpl("StringBuilder", "totalLength", names, fields, types) != "Int" or
         getSeenFieldTypeImpl("StringBuilder", "unknown", names, fields, types) != "" or
@@ -1080,8 +1081,16 @@ fun nativeBuilderFieldIdentity() r: Bool {
     names[0] = "StringBuilder"; layouts[0] = "{ i64, i1, i64 }"
     fields[0] = "data,parts,totalLength"; types[0] = "Int|Bool|Int"
     if moduleNativeStringBuilderTypeImpl("StringBuilder") or
-        moduleNativeStringBuilderTypeImpl("builder_fields::StringBuilder") or
-        resolveFieldAccessLayoutImpl("StringBuilder", "totalLength", names, layouts, fields) != "{ i64, i1, i64 }|2" or
+        moduleNativeStringBuilderTypeImpl("builder_fields::StringBuilder") { return false }
+    // The field layout lookup reads the codegen registry's class tables.
+    let savedNames = replace(structNames, ["StringBuilder"])
+    let savedLayouts = replace(structLayouts, ["{ i64, i1, i64 }"])
+    let savedFields = replace(structFieldNames, ["data,parts,totalLength"])
+    let nominalLayout = resolveFieldAccessLayoutImpl("StringBuilder", "totalLength")
+    structNames = savedNames
+    structLayouts = savedLayouts
+    structFieldNames = savedFields
+    if nominalLayout != "{ i64, i1, i64 }|2" or
         getSeenFieldTypeImpl("StringBuilder", "parts", names, fields, types) != "Bool" or
         resolveStructFieldLlvmTypeImpl("StringBuilder", "data", names, fields, types, llvmTypes, "", "", "", 0, "") != "i64" or
         resolveStructFieldLlvmTypeImpl("StringBuilder", "parts", names, fields, types, llvmTypes, "", "", "", 0, "") != "i1" { return false }

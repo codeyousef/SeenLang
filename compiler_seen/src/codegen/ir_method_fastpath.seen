@@ -21,7 +21,7 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, normalizeExplicitMeth
 import codegen.ir_type_mapping.{isClassTypeImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructMethodNames, codegenStructMethodRetTypes}
 
 fun emitPreparedDynTraitMethodCallImpl(output: StringBuilder,
     receiverReg: String, receiverType: String, methodName: String,
@@ -49,15 +49,14 @@ fun emitPreparedDynTraitMethodCallImpl(output: StringBuilder,
 }
 
 fun tryGeneratePreparedExplicitReceiverFastPathImpl(output: StringBuilder,
-    blockLabelBox: Array<Int>, methodName: String,
+    methodName: String,
     receiverReg: String, receiverTypeBox: Array<String>,
-    structNames: Array<String>, structMethodNames: Array<String>,
-    structMethodRetTypes: Array<String>, dynArgRegs: Array<String>,
+    dynArgRegs: Array<String>,
     dynArgTypes: Array<String>, reprCClassNames: String) r: String {
 
     let dynTraitResult = emitPreparedDynTraitMethodCallImpl(output,
-        receiverReg, receiverTypeBox[0], methodName, structNames,
-        structMethodNames, structMethodRetTypes, dynArgRegs, dynArgTypes, 0)
+        receiverReg, receiverTypeBox[0], methodName, codegenStructNames(),
+        codegenStructMethodNames(), codegenStructMethodRetTypes(), dynArgRegs, dynArgTypes, 0)
     if dynTraitResult != "" {
         return dynTraitResult
     }
@@ -71,7 +70,7 @@ fun tryGeneratePreparedExplicitReceiverFastPathImpl(output: StringBuilder,
         optDefaultReg = dynArgRegs[0]
     }
     let optionResult = tryGenerateExplicitOptionMethodCallImpl(output,
-        blockLabelBox, methodName, receiverReg, receiverTypeBox[0],
+        methodName, receiverReg, receiverTypeBox[0],
         optDefaultReg)
     if optionResult != "" {
         return optionResult
@@ -83,7 +82,7 @@ fun tryGeneratePreparedExplicitReceiverFastPathImpl(output: StringBuilder,
     }
     let hotReloadResult = tryGenerateExplicitHotReloadMethodCallImpl(output,
         methodName, receiverReg, receiverTypeBox[0], hotStateArg,
-        reprCClassNames, structNames)
+        reprCClassNames, codegenStructNames())
     if hotReloadResult != "" {
         return hotReloadResult
     }
@@ -122,7 +121,7 @@ fun tryGeneratePreparedLocalVariableReceiverFastPathImpl(output: StringBuilder,
 }
 
 fun tryGenerateExplicitOptionMethodCallImpl(output: StringBuilder,
-    blockLabelBox: Array<Int>, methodName: String, receiverReg: String,
+    methodName: String, receiverReg: String,
     receiverType: String, optDefaultReg: String) r: String {
 
     let isOptionType = receiverType == "Option" or
@@ -130,7 +129,7 @@ fun tryGenerateExplicitOptionMethodCallImpl(output: StringBuilder,
     if not isOptionType {
         return ""
     }
-    return emitOptionMethodImpl(output, blockLabelBox, methodName,
+    return emitOptionMethodImpl(output, methodName,
         receiverReg, receiverType, optDefaultReg)
 }
 

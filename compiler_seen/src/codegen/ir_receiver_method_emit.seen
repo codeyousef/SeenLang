@@ -11,7 +11,7 @@ import codegen.ir_type_mapping.{mapTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
 import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdScalarTypeImpl, simdLlvmSuffixImpl}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, codegenBlockBox}
 
 ///
 ============================================================
@@ -322,7 +322,7 @@ fun emitStringMethodImpl(output: StringBuilder,
 Option method dispatch: isSome, isNone, unwrapOr
 receiverReg is the i64 pointer-as-int, defaultReg is pre-generated default for unwrapOr
 ///
-fun emitOptionMethodImpl(output: StringBuilder, blockLabelBox: Array<Int>,
+fun emitOptionMethodImpl(output: StringBuilder,
     methodName: String, receiverReg: String, receiverType: String, defaultReg: String) r: String {
     if receiverType.endsWith("?") {
         let payload = receiverType.substring(0, receiverType.length() - 1)
@@ -383,9 +383,9 @@ fun emitOptionMethodImpl(output: StringBuilder, blockLabelBox: Array<Int>,
         if innerType == "Float" { storageType = "double" }
         let hasValueReg = getNextRegFn(codegenRegBox())
         output.append("  " + hasValueReg + " = call i1 @__seen_opt_has(i64 " + receiverReg + ")\n")
-        let someLabel = getNextBlockFn(blockLabelBox)
-        let noneLabel = getNextBlockFn(blockLabelBox)
-        let mergeLabel = getNextBlockFn(blockLabelBox)
+        let someLabel = getNextBlockFn(codegenBlockBox())
+        let noneLabel = getNextBlockFn(codegenBlockBox())
+        let mergeLabel = getNextBlockFn(codegenBlockBox())
         // None deliberately leaves its payload uninitialized. Never load it
         // speculatively, including for a String or separately boxed aggregate.
         output.append("  br i1 " + hasValueReg + ", label %" + someLabel + ", label %" + noneLabel + "\n" + someLabel + ":\n")

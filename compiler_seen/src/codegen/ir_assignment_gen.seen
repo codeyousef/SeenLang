@@ -20,7 +20,7 @@ import codegen.ir_assignment_coerce.{coerceAssignmentStoreValueCoreImpl, coerceM
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{getFieldInfoReg}
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructFieldNames, codegenStructFieldTypes, codegenStructLlvmFieldTypes}
 
 fun getPipeValueAtIndexImpl(values: String, wantedIdx: Int) r: String {
     var currentIdx = 0
@@ -60,19 +60,18 @@ fun mapAssignmentFieldTypeImpl(seenType: String, reprCClassNames: String,
 }
 
 fun resolveAssignmentFieldTypesImpl(structType: String, fieldName: String,
-    structNames: Array<String>, structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structLlvmFieldTypes: Array<String>, reprCClassNames: String, typeAliasNames: String,
+    reprCClassNames: String, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String) r: Array<String> {
 
     let fieldTypes = Array<String>()
-    let seenFieldType = getSeenFieldTypeOrSlotDefaultImpl(structType, fieldName, structNames, structFieldNames, structFieldTypes)
+    let seenFieldType = getSeenFieldTypeOrSlotDefaultImpl(structType, fieldName, codegenStructNames(), codegenStructFieldNames(), codegenStructFieldTypes())
     var llvmFieldType = ""
 
-    let structIdx = findStructIdx(structNames, structType)
+    let structIdx = findStructIdx(codegenStructNames(), structType)
     if structIdx >= 0 {
-        let llvmFieldTypesStr = structLlvmFieldTypes[structIdx]
+        let llvmFieldTypesStr = codegenStructLlvmFieldTypes()[structIdx]
         if llvmFieldTypesStr != "" {
-            let fieldIdx = getFieldInfoReg(structType, fieldName, structNames, structFieldNames)
+            let fieldIdx = getFieldInfoReg(structType, fieldName, codegenStructNames(), codegenStructFieldNames())
             if fieldIdx >= 0 {
                 llvmFieldType = getPipeValueAtIndexImpl(llvmFieldTypesStr, fieldIdx)
             }
@@ -86,7 +85,7 @@ fun resolveAssignmentFieldTypesImpl(structType: String, fieldName: String,
             llvmFieldType = "ptr"
         } else {
             llvmFieldType = mapAssignmentFieldTypeImpl(seenFieldType,
-                reprCClassNames, structNames, typeAliasNames,
+                reprCClassNames, codegenStructNames(), typeAliasNames,
                 typeAliasTargets, typeAliasCount, enumTypeNames)
         }
     }
@@ -151,9 +150,7 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
     receiverPtrReg: String, receiverType: String,
     fieldName: String, valueReg: String, valueKind: String,
     valueSeenType: String, allowBitfield: Int,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structLlvmFieldTypes: Array<String>, reprCClassNames: String,
+    reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, unionTypes: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: Int {
@@ -163,8 +160,7 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
     }
 
     let fieldTypes = resolveAssignmentFieldTypesImpl(receiverType, fieldName,
-        structNames, structFieldNames, structFieldTypes,
-        structLlvmFieldTypes, reprCClassNames, typeAliasNames,
+        reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames)
     if fieldTypes.length() < 2 or fieldTypes[1] == "" {
         return 0
@@ -172,28 +168,27 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
 
     if unionTypes != "" and unionTypes.contains(receiverType + "|") {
         var unionValueReg = coerceOptionStoreValueCoreImpl(output,
-            fieldTypes[1], valueSeenType, valueReg, valueKind, structNames)
+            fieldTypes[1], valueSeenType, valueReg, valueKind)
         var unionValueSeenType = valueSeenType
         if unionValueReg != valueReg {
             unionValueSeenType = fieldTypes[1]
         }
         unionValueReg = coerceAssignmentStoreValueCoreImpl(output,
-            fieldTypes[0], unionValueSeenType, unionValueReg, structNames)
+            fieldTypes[0], unionValueSeenType, unionValueReg, codegenStructNames())
         emitUnionFieldStoreImpl(output, fieldTypes[0], unionValueReg,
             receiverPtrReg)
         return 1
     }
 
     let fieldPtrReg = emitResolvedFieldAccessPtrImpl(output,
-        receiverPtrReg, receiverType, fieldName, structNames, structLayouts,
-        structFieldNames)
+        receiverPtrReg, receiverType, fieldName)
 
     if allowBitfield == 1 and bitfieldCount > 0 and fieldTypes[0] == "i64" {
         let bitfieldWidth = findFeatureBitfieldWidthImpl(receiverType + "." +
             fieldName)
         if bitfieldWidth > 0 {
             let bitfieldValueReg = coerceAssignmentStoreValueCoreImpl(output,
-                "i64", valueSeenType, valueReg, structNames)
+                "i64", valueSeenType, valueReg, codegenStructNames())
             if tryEmitBitfieldAssignmentStoreImpl(output, fieldPtrReg,
                 bitfieldValueReg, bitfieldWidth) == 1 {
                 return 1
@@ -216,17 +211,17 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
         isDataField = 1
     }
     var coercedValueReg = coerceOptionStoreValueCoreImpl(output,
-        fieldTypes[1], valueSeenType, valueReg, valueKind, structNames)
+        fieldTypes[1], valueSeenType, valueReg, valueKind)
     var coercedValueSeenType = valueSeenType
     if coercedValueReg != valueReg {
         coercedValueSeenType = fieldTypes[1]
         valueIsStructLit = 0
     }
     coercedValueReg = coerceAssignmentStoreValueCoreImpl(output,
-        fieldTypes[0], coercedValueSeenType, coercedValueReg, structNames)
+        fieldTypes[0], coercedValueSeenType, coercedValueReg, codegenStructNames())
     coercedValueReg = coerceMethodCallHandleAssignmentImpl(output,
         fieldTypes[0], coercedValueSeenType, coercedValueReg, valueKind,
-        coercedValueReg, structNames)
+        coercedValueReg, codegenStructNames())
     emitFieldStoreImpl(output, coercedValueReg, fieldTypes[0],
         fieldPtrReg, valueIsStructLit, isDataField)
     return 1
@@ -236,9 +231,7 @@ fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
     receiverReg: String, receiverType: String,
     fieldName: String, valueReg: String, valueKind: String,
     valueSeenType: String,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structLlvmFieldTypes: Array<String>, reprCClassNames: String,
+    reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, unionTypes: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: Int {
@@ -248,8 +241,8 @@ fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
     }
 
     var isClassReceiver = 0
-    if isClassTypeImpl(receiverType, structNames) == 1 or
-        isClassHandleLikeTypeImpl(receiverType, structNames) == 1 {
+    if isClassTypeImpl(receiverType, codegenStructNames()) == 1 or
+        isClassHandleLikeTypeImpl(receiverType, codegenStructNames()) == 1 {
         isClassReceiver = 1
     }
     var isDataReceiver = 0
@@ -262,8 +255,7 @@ fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
     return emitResolvedMemberAssignmentStoreImpl(output,
         receiverPtrReg, receiverType, fieldName, valueReg, valueKind,
         valueSeenType, 0,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
-        structLlvmFieldTypes, reprCClassNames, typeAliasNames,
+        reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, unionTypes,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
@@ -273,9 +265,7 @@ fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
     valueReg: String, valueKind: String, valueSeenType: String,
     varNames: Array<String>,
     activeVarCount: Int, varRegs: Array<String>, varTypes: Array<String>,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structLlvmFieldTypes: Array<String>, reprCClassNames: String,
+    reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, unionTypes: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: Int {
@@ -289,8 +279,8 @@ fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
     let varReg = varRegs[varIdx]
     let varType = varTypes[varIdx]
     var isClassReceiver = 0
-    if isClassTypeImpl(varType, structNames) == 1 or
-        isClassHandleLikeTypeImpl(varType, structNames) == 1 {
+    if isClassTypeImpl(varType, codegenStructNames()) == 1 or
+        isClassHandleLikeTypeImpl(varType, codegenStructNames()) == 1 {
         isClassReceiver = 1
     }
     var isDataReceiver = 0
@@ -302,8 +292,7 @@ fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
     return emitResolvedMemberAssignmentStoreImpl(output,
         receiverPtrReg, varType, fieldName, valueReg, valueKind,
         valueSeenType, 1,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
-        structLlvmFieldTypes, reprCClassNames, typeAliasNames,
+        reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, unionTypes,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
@@ -313,9 +302,7 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
     valueReg: String, valueKind: String, valueSeenType: String,
     varNames: Array<String>,
     activeVarCount: Int, varRegs: Array<String>, varTypes: Array<String>,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structLlvmFieldTypes: Array<String>, reprCClassNames: String,
+    reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
     enumTypeNames: String, unionTypes: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: Int {
@@ -329,8 +316,8 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
     let thisReg = varRegs[thisIdx]
     let thisType = varTypes[thisIdx]
     let firstFieldTypes = resolveAssignmentFieldTypesImpl(thisType,
-        receiverName, structNames, structFieldNames, structFieldTypes,
-        structLlvmFieldTypes, reprCClassNames, typeAliasNames,
+        receiverName,
+        reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames)
     if firstFieldTypes.length() < 2 or firstFieldTypes[1] == "" {
         return 0
@@ -341,11 +328,11 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
 
     let firstFieldType = firstFieldTypes[1]
     var nestedPtrReg = ""
-    if isClassTypeImpl(firstFieldType, structNames) == 1 or
-        isClassHandleLikeTypeImpl(firstFieldType, structNames) == 1 {
+    if isClassTypeImpl(firstFieldType, codegenStructNames()) == 1 or
+        isClassHandleLikeTypeImpl(firstFieldType, codegenStructNames()) == 1 {
         let firstFieldValReg = emitResolvedFieldAccessLoadImpl(output,
             thisPtrReg, thisType, receiverName, firstFieldTypes[0],
-            structNames, structLayouts, structFieldNames, 0, "", "", false)
+            0, "", "", false)
         emitNullHandleCheckImpl(output, firstFieldValReg, 1)
         let ptrConvReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrConvReg + " = inttoptr i64 " +
@@ -353,15 +340,13 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
         nestedPtrReg = ptrConvReg
     } else {
         nestedPtrReg = emitResolvedFieldAccessPtrImpl(output,
-            thisPtrReg, thisType, receiverName, structNames, structLayouts,
-            structFieldNames)
+            thisPtrReg, thisType, receiverName)
     }
 
     return emitResolvedMemberAssignmentStoreImpl(output,
         nestedPtrReg, firstFieldType, fieldName, valueReg, valueKind,
         valueSeenType, 0,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
-        structLlvmFieldTypes, reprCClassNames, typeAliasNames,
+        reprCClassNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, unionTypes,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
