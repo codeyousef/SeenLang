@@ -17,7 +17,8 @@ import codegen.ir_infer_method_leaf_driver.{inferStaticFactoryTypeForReceiver}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState}
 import codegen.ir_autofree_state.{dropBindCurrentModuleState, dropFieldPathRoot, dropCollectPlaceFieldNamesState}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
-import codegen.ir_autofree_state.{dropElvisOwnerSlotNameState, dropDefaultOwnerSlotNameState, dropLetInitializerIsMapDefaultState}
+import codegen.ir_autofree_state.{dropElvisOwnerSlotNameState, dropDefaultOwnerSlotNameState, dropDefaultAssignedSlotNameState, dropLetInitializerMapDefaultCallsState}
+import typechecker.ownership_rules.{ownershipAssignsMapDefaultLater}
 import codegen.ir_drop_glue.{dropOwnedInlineType, dropScopedClassOwnerType, dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
 
@@ -134,6 +135,10 @@ fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
     setActiveVarCountWithGlobalStateImpl(originalActive)
 }
 
+// The Var statement being collected is later assigned getOrDefault results
+// (ownershipAssignsMapDefaultLater): it reserves an assigned-default slot.
+var g_collectAssignsMapDefaultLater: Bool = false
+
 fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>, callables: Array<String>) r: Void {
     let mark = callables.length()
@@ -146,8 +151,11 @@ fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<Strin
             legacyHeaderBlockSafeState(block, i + 1, block.statements[i].variableName) {
             g_legacyHeaderLetKeys.push(legacyHeaderLetKeyState(block.statements[i]))
         }
+        g_collectAssignsMapDefaultLater = block.statements[i].kind == "Var" and
+            ownershipAssignsMapDefaultLater(block, i + 1, block.statements[i].variableName)
         let stmt = block.statements[i]
         collectStmtVarsState(stmt, varNames, varTypes, stringConstants, callables)
+        g_collectAssignsMapDefaultLater = false
         if stmt.kind == "If" {
             // `if x == null { return }`: x stays narrowed for the rest of
             // this block, in old-style modules too (reserveNarrowedSitesState
@@ -349,6 +357,8 @@ fun narrowPayloadMembersState(payload: String) r: Array<String> {
 fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>, callables: Array<String>) r: Void {
 
+    let assignsDefaultLater = g_collectAssignsMapDefaultLater
+    g_collectAssignsMapDefaultLater = false
     reserveShortCircuitNarrowingState(stmt.initializer, varNames, varTypes, callables)
     reserveShortCircuitNarrowingState(stmt.returnValue, varNames, varTypes, callables)
     reserveShortCircuitNarrowingState(stmt.expression, varNames, varTypes, callables)
@@ -384,11 +394,22 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
             appendCollectedDeclarationWithGlobalStateImpl(
                 dropElvisOwnerSlotNameState(letDeclarationIndex), varType)
         }
-        if dropGlueActive() and dropLetInitializerIsMapDefaultState(stmt.initializer) {
-            // The owner of `let x = map.getOrDefault(k, T{..})`'s fresh
-            // default, which the result may borrow (dropNoteLetDefaultOwnerState).
-            appendCollectedDeclarationWithGlobalStateImpl(
-                dropDefaultOwnerSlotNameState(letDeclarationIndex), varType)
+        if dropGlueActive() {
+            // The owners of the fresh defaults of the initializer's
+            // getOrDefault calls, which the result may borrow
+            // (dropNoteLetDefaultOwnerState), and of the defaults later
+            // assigned to the binding (dropNoteLetAssignedDefaultOwnerState).
+            let defaultCalls = dropLetInitializerMapDefaultCallsState(stmt.initializer)
+            var call = 0
+            while call < defaultCalls {
+                appendCollectedDeclarationWithGlobalStateImpl(
+                    dropDefaultOwnerSlotNameState(letDeclarationIndex, call), varType)
+                call = call + 1
+            }
+            if assignsDefaultLater {
+                appendCollectedDeclarationWithGlobalStateImpl(
+                    dropDefaultAssignedSlotNameState(letDeclarationIndex), varType)
+            }
         }
     }
     if collectedStmtKind == 2 {

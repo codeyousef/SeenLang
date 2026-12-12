@@ -8,6 +8,7 @@ import codegen.ir_drop_glue.{dropSourceOptionIdentity}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
+import typechecker.ownership_rules.{ownershipCountMapDefaultCalls, ownershipStatementAssignsMapDefault}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
@@ -956,28 +957,42 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, stmt: StatementNode, ow
 // The runtime returns the found value or the default itself, so the result
 // may borrow the default: it cannot be released when the call returns. The
 // statement decides (dropBeginDefaultOwnerPolicyState):
-//   0 unowned: a binding may keep the result beyond the statement (an
-//     assignment, a let or var whose initializer only contains the call),
-//     or the statement kind is not one of those below;
+//   0 unowned: the statement kind is not one of those below (the default
+//     leaks, which is safe);
 //   1 the statement's temporary, in an expression statement that assigns
-//     nothing, an `if` condition or a `return`: no binding outlives the
-//     statement (the reference check rejects any other escape);
-//   2 `let x = map.getOrDefault(k, T{..})`: a hidden slot reserved for the
-//     let (dropDefaultOwnerSlotNameState) owns the default until the
-//     binding's scope ends, like the `?:` owner slot.
+//     nothing, an `if` condition, a `while` condition (released after each
+//     evaluation) or a `return`: no binding outlives the statement (the
+//     borrow checker rejects a borrowed result that would, rule
+//     bcHasMapDefaultTemporary);
+//   2 a let or var whose initializer contains getOrDefault calls: one
+//     hidden slot per call (dropDefaultOwnerSlotNameState), zeroed before
+//     the initializer, owns that call's default until the binding's scope
+//     ends, like the `?:` owner slot. The borrow checker gives the binding
+//     a hidden owner root, so a borrow of it cannot leave that scope;
+//   3 `x = map.getOrDefault(k, T{..})` where x's let reserved an assigned
+//     default slot (ownershipAssignsMapDefaultLater): the slot drops the
+//     default it held and owns the new one until the next such assignment
+//     or x's scope end. The borrow checker treats that assignment as
+//     dropping the previous default.
+// A take (dropTakeDefaultOwnerPolicyState) answers the call with its owner:
+// 0, 1, 3, or 10 + k for the let's slot k.
 var g_dropDefaultOwnerPolicy: Int = 0
-var g_dropDefaultOwnerReg: String = ""
-var g_dropDefaultOwnerType: String = ""
+var g_dropDefaultOwnerSlots: Array<String> = Array<String>()
+var g_dropDefaultOwnerSlotTypes: Array<String> = Array<String>()
+var g_dropDefaultOwnerNext: Int = 0
+var g_dropDefaultOwnerTarget: String = ""
+var g_dropDefaultAssignedSlot: String = ""
+var g_dropDefaultAssignedType: String = ""
 
-fun dropDefaultOwnerSlotNameState(letIndex: Int) r: String {
-    return "@default-owned:" + letIndex.toString()
+fun dropDefaultOwnerSlotNameState(letIndex: Int, call: Int) r: String {
+    return "@default-owned:" + letIndex.toString() + ":" + call.toString()
 }
 
-// The reserved hidden default-owner slot of the let at pre-allocation index
-// letIndex, or "".
-fun dropDefaultOwnerSlotRegState(letIndex: Int) r: String {
-    if letIndex < 0 { return "" }
-    let name = dropDefaultOwnerSlotNameState(letIndex)
+fun dropDefaultAssignedSlotNameState(letIndex: Int) r: String {
+    return "@default-assigned:" + letIndex.toString()
+}
+
+fun dropPreAllocatedSlotRegState(name: String) r: String {
     let names = getPreAllocatedVarsWithGlobalStateImpl()
     let regs = getPreAllocatedRegsWithGlobalStateImpl()
     var i = 0
@@ -988,107 +1003,242 @@ fun dropDefaultOwnerSlotRegState(letIndex: Int) r: String {
     return ""
 }
 
-// `let x = recv.getOrDefault(key, default)` exactly: the let reserves the
-// default's hidden owner slot.
-fun dropLetInitializerIsMapDefaultState(initializer: ParserExpressionNode) r: Bool {
-    return initializer.kind == "MethodCall" and
-        initializer.callee == "getOrDefault" and
-        initializer.arguments.length() == 2
+// The reserved hidden default-owner slots of the let at pre-allocation
+// index letIndex, one per getOrDefault call of its initializer.
+fun dropDefaultOwnerSlotRegsState(letIndex: Int) r: Array<String> {
+    let slots = Array<String>()
+    if letIndex < 0 { return slots }
+    var call = 0
+    var reg = dropPreAllocatedSlotRegState(dropDefaultOwnerSlotNameState(letIndex, call))
+    while reg != "" {
+        slots.push(reg)
+        call = call + 1
+        reg = dropPreAllocatedSlotRegState(dropDefaultOwnerSlotNameState(letIndex, call))
+    }
+    return slots
+}
+
+// The reserved assigned-default slot of the let at letIndex, or "".
+fun dropDefaultAssignedSlotRegState(letIndex: Int) r: String {
+    if letIndex < 0 { return "" }
+    return dropPreAllocatedSlotRegState(dropDefaultAssignedSlotNameState(letIndex))
+}
+
+// Its getOrDefault calls: the let reserves one hidden owner slot for each.
+fun dropLetInitializerMapDefaultCallsState(initializer: ParserExpressionNode) r: Int {
+    return ownershipCountMapDefaultCalls(initializer)
 }
 
 fun dropBeginDefaultOwnerPolicyState(stmt: StatementNode) r: Int {
     let saved = g_dropDefaultOwnerPolicy
     g_dropDefaultOwnerPolicy = 0
+    g_dropDefaultOwnerTarget = ""
     let kind = stmt.kind
     let top = stmt.expression.kind
     let assigns = top == "Assignment" or top == "MemberAssignment" or
         top == "IndexAssignment"
     if (kind == "Expression" and not assigns) or kind == "If" or
-        kind == "Return" {
+        kind == "While" or kind == "Return" {
         g_dropDefaultOwnerPolicy = 1
+    }
+    if ownershipStatementAssignsMapDefault(stmt, stmt.expression.variableName) {
+        // Resolved at the call against the assigned binding's slot.
+        g_dropDefaultOwnerPolicy = 3
+        g_dropDefaultOwnerTarget = stmt.expression.variableName
     }
     return saved
 }
 
 fun dropEndDefaultOwnerPolicyState(saved: Int) r: Void {
     g_dropDefaultOwnerPolicy = saved
+    g_dropDefaultOwnerTarget = ""
 }
 
-// Called before a getOrDefault call lowers its receiver: the let's owner
-// (policy 2) belongs to that outermost call only; a call nested in its
+// Called before a getOrDefault call lowers its receiver. A let's slots are
+// claimed in lowering order, one per call; the assignment's slot belongs to
+// the outermost call only (the assigned value), so a call nested in its
 // operands leaves its default unowned.
 fun dropTakeDefaultOwnerPolicyState() r: Int {
     let policy = g_dropDefaultOwnerPolicy
-    if policy == 2 { g_dropDefaultOwnerPolicy = 0 }
+    if policy == 2 {
+        if g_dropDefaultOwnerNext >= g_dropDefaultOwnerSlots.length() { return 0 }
+        let claimed = g_dropDefaultOwnerNext
+        g_dropDefaultOwnerNext = g_dropDefaultOwnerNext + 1
+        return 10 + claimed
+    }
+    if policy == 3 {
+        g_dropDefaultOwnerPolicy = 0
+        g_dropDefaultAssignedSlot = ""
+        g_dropDefaultAssignedType = ""
+        let name = g_dropDefaultOwnerTarget
+        let activeIndex = findActiveVariableIndexWithGlobalStateImpl(
+            getSharedCodegenState().varNames, name)
+        let entry = dropFindOwner("@default-assigned:" + name, activeIndex)
+        if entry < 0 { return 0 }
+        g_dropDefaultAssignedSlot = dropOwnerReg(entry)
+        g_dropDefaultAssignedType = dropOwnerType(entry)
+        return 3
+    }
     return policy
 }
 
-// A nested function body (closure, parallel body) lowered inside a
-// statement never sees that statement's policy or pending let owner.
+// A nested function body (closure, parallel body), or a let nested in an
+// initializer, never sees the enclosing statement's policy or let owners:
+// they are saved on these stacks (slots flattened) and restored after it.
 var g_dropDefaultOwnerSavedPolicies: Array<Int> = Array<Int>()
-var g_dropDefaultOwnerSavedRegs: Array<String> = Array<String>()
-var g_dropDefaultOwnerSavedTypes: Array<String> = Array<String>()
+var g_dropDefaultOwnerSavedNext: Array<Int> = Array<Int>()
+var g_dropDefaultOwnerSavedTargets: Array<String> = Array<String>()
+var g_dropDefaultOwnerSavedCounts: Array<Int> = Array<Int>()
+var g_dropDefaultOwnerSavedSlots: Array<String> = Array<String>()
+var g_dropDefaultOwnerSavedSlotTypes: Array<String> = Array<String>()
+
+fun dropSaveDefaultOwnerState() r: Void {
+    g_dropDefaultOwnerSavedPolicies.push(g_dropDefaultOwnerPolicy)
+    g_dropDefaultOwnerSavedNext.push(g_dropDefaultOwnerNext)
+    g_dropDefaultOwnerSavedTargets.push(g_dropDefaultOwnerTarget)
+    g_dropDefaultOwnerSavedCounts.push(g_dropDefaultOwnerSlots.length())
+    var i = 0
+    while i < g_dropDefaultOwnerSlots.length() {
+        g_dropDefaultOwnerSavedSlots.push(g_dropDefaultOwnerSlots[i])
+        g_dropDefaultOwnerSavedSlotTypes.push(g_dropDefaultOwnerSlotTypes[i])
+        i = i + 1
+    }
+    g_dropDefaultOwnerPolicy = 0
+    g_dropDefaultOwnerNext = 0
+    g_dropDefaultOwnerTarget = ""
+    g_dropDefaultOwnerSlots = Array<String>()
+    g_dropDefaultOwnerSlotTypes = Array<String>()
+}
+
+fun dropRestoreDefaultOwnerState() r: Void {
+    if g_dropDefaultOwnerSavedPolicies.length() == 0 { return }
+    g_dropDefaultOwnerPolicy = g_dropDefaultOwnerSavedPolicies.pop()
+    g_dropDefaultOwnerNext = g_dropDefaultOwnerSavedNext.pop()
+    g_dropDefaultOwnerTarget = g_dropDefaultOwnerSavedTargets.pop()
+    let count = g_dropDefaultOwnerSavedCounts.pop()
+    let first = g_dropDefaultOwnerSavedSlots.length() - count
+    g_dropDefaultOwnerSlots = Array<String>()
+    g_dropDefaultOwnerSlotTypes = Array<String>()
+    var i = first
+    while i < g_dropDefaultOwnerSavedSlots.length() {
+        g_dropDefaultOwnerSlots.push(g_dropDefaultOwnerSavedSlots[i])
+        g_dropDefaultOwnerSlotTypes.push(g_dropDefaultOwnerSavedSlotTypes[i])
+        i = i + 1
+    }
+    while g_dropDefaultOwnerSavedSlots.length() > first {
+        g_dropDefaultOwnerSavedSlots.pop()
+        g_dropDefaultOwnerSavedSlotTypes.pop()
+    }
+}
 
 fun dropEnterNestedDefaultOwnerPolicyState() r: Void {
-    g_dropDefaultOwnerSavedPolicies.push(g_dropDefaultOwnerPolicy)
-    g_dropDefaultOwnerSavedRegs.push(g_dropDefaultOwnerReg)
-    g_dropDefaultOwnerSavedTypes.push(g_dropDefaultOwnerType)
-    g_dropDefaultOwnerPolicy = 0
-    g_dropDefaultOwnerReg = ""
-    g_dropDefaultOwnerType = ""
+    dropSaveDefaultOwnerState()
 }
 
 fun dropLeaveNestedDefaultOwnerPolicyState() r: Void {
-    if g_dropDefaultOwnerSavedPolicies.length() == 0 { return }
-    g_dropDefaultOwnerPolicy = g_dropDefaultOwnerSavedPolicies.pop()
-    g_dropDefaultOwnerReg = g_dropDefaultOwnerSavedRegs.pop()
-    g_dropDefaultOwnerType = g_dropDefaultOwnerSavedTypes.pop()
+    dropRestoreDefaultOwnerState()
 }
 
 // After the native call: give a fresh owned default (an i64 class handle)
 // the owner its policy names.
-fun dropOwnNativeMapDefaultState(output: StringBuilder, policy: Int,
-    freshDefault: Bool, defaultReg: String, defaultType: String) r: Void {
-    if not dropGlueActive() or not freshDefault or policy == 0 { return }
-    if not defaultReg.startsWith("%") { return }
+// A default this file may own: an i64 class handle with drop glue that the
+// borrow checker does not treat as Copy (bcMapDefaultIsTemporary). A Copy
+// (immutable value) default stays unowned: the checker lets its result be
+// used as a copy beyond any owner chosen here.
+fun dropOwnableMapDefaultTypeState(defaultType: String) r: Bool {
     if defaultType == "" or defaultType == "String" or
         dropUsesMemberwiseCopyState(defaultType) or
         dropOwnsInlineDataState(defaultType) or
         dropKindOfTypeState(defaultType) == 0 or
-        mapTypeState(defaultType) != "i64" { return }
+        mapTypeState(defaultType) != "i64" { return false }
+    return ownershipTypeIsCopy(genericAggregateRegistryImpl(),
+        g_moduleFunctionOwner, defaultType) != 1
+}
+
+fun dropOwnNativeMapDefaultState(output: StringBuilder, policy: Int,
+    freshDefault: Bool, defaultReg: String, defaultType: String) r: Void {
+    if not dropGlueActive() or not freshDefault or policy == 0 { return }
+    if not defaultReg.startsWith("%") { return }
+    if not dropOwnableMapDefaultTypeState(defaultType) { return }
     dropEnsureGlueState(defaultType)
     if policy == 1 {
         dropRegisterOwnedHandleTemp(output, defaultReg, defaultType)
         return
     }
-    g_dropDefaultOwnerReg = defaultReg
-    g_dropDefaultOwnerType = defaultType
-}
-
-// The let requests its hidden owner before its initializer is lowered.
-fun dropRequestLetDefaultOwnerState() r: Void {
-    g_dropDefaultOwnerPolicy = 2
-    g_dropDefaultOwnerReg = ""
-    g_dropDefaultOwnerType = ""
-}
-
-// After the let stored its value: the default's word goes to the hidden
-// slot, registered as the owner dropped when the binding's scope ends.
-fun dropNoteLetDefaultOwnerState(output: StringBuilder, stmt: StatementNode,
-    varNames: Array<String>, ownerSlot: String) r: Void {
-    g_dropDefaultOwnerPolicy = 0
-    let reg = g_dropDefaultOwnerReg
-    let typeName = g_dropDefaultOwnerType
-    g_dropDefaultOwnerReg = ""
-    g_dropDefaultOwnerType = ""
-    if reg == "" or ownerSlot == "" { return }
-    output.append("  store i64 " + reg + ", ptr " + ownerSlot +
+    if policy == 3 {
+        let slot = g_dropDefaultAssignedSlot
+        if slot == "" or g_dropDefaultAssignedType != defaultType { return }
+        // The binding no longer reads the default it held (the borrow
+        // checker rejected any other live borrow of it at this assignment).
+        emitDropSlotWithRegBox(output, defaultType, slot)
+        output.append("  store i64 " + defaultReg + ", ptr " + slot +
+            " ; getOrDefault default owned by the assigned binding\n")
+        return
+    }
+    let claimed = policy - 10
+    if claimed < 0 or claimed >= g_dropDefaultOwnerSlots.length() { return }
+    output.append("  store i64 " + defaultReg + ", ptr " +
+        g_dropDefaultOwnerSlots[claimed] +
         " ; getOrDefault default owned until the binding's scope ends\n")
+    g_dropDefaultOwnerSlotTypes[claimed] = defaultType
+}
+
+// The let requests its hidden owners before its initializer is lowered:
+// every slot starts empty, so a call that does not run (a short-circuit, a
+// branch) leaves nothing to drop, also on a later loop iteration.
+fun dropRequestLetDefaultOwnerState(output: StringBuilder,
+    slots: Array<String>) r: Void {
+    dropSaveDefaultOwnerState()
+    g_dropDefaultOwnerPolicy = 2
+    var i = 0
+    while i < slots.length() {
+        output.append("  store i64 0, ptr " + slots[i] + "\n")
+        g_dropDefaultOwnerSlots.push(slots[i])
+        g_dropDefaultOwnerSlotTypes.push("")
+        i = i + 1
+    }
+}
+
+// After the let stored its value: each slot a call filled is registered as
+// an owner dropped when the binding's scope ends.
+fun dropNoteLetDefaultOwnerState(stmt: StatementNode,
+    varNames: Array<String>) r: Void {
+    let slots = Array<String>()
+    let types = Array<String>()
+    var copied = 0
+    while copied < g_dropDefaultOwnerSlots.length() {
+        slots.push(g_dropDefaultOwnerSlots[copied])
+        types.push(g_dropDefaultOwnerSlotTypes[copied])
+        copied = copied + 1
+    }
+    dropRestoreDefaultOwnerState()
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
         stmt.variableName)
     if activeIndex < 0 { return }
-    dropRegisterOwner("@default-owned:" + stmt.variableName, ownerSlot,
-        typeName, activeIndex)
+    var i = 0
+    while i < slots.length() and i < types.length() {
+        if types[i] != "" {
+            dropRegisterOwner("@default-owned:" + stmt.variableName, slots[i],
+                types[i], activeIndex)
+        }
+        i = i + 1
+    }
+}
+
+// `var x` whose later statements assign it getOrDefault results: its
+// assigned-default slot starts empty and is the owner of the default the
+// binding last received, dropped when the binding's scope ends.
+fun dropNoteLetAssignedDefaultOwnerState(output: StringBuilder,
+    stmt: StatementNode, varNames: Array<String>, varType: String,
+    slot: String) r: Void {
+    output.append("  store i64 0, ptr " + slot + "\n")
+    if not dropOwnableMapDefaultTypeState(varType) { return }
+    let activeIndex = findActiveVariableIndexWithGlobalStateImpl(varNames,
+        stmt.variableName)
+    if activeIndex < 0 { return }
+    dropEnsureGlueState(varType)
+    dropRegisterOwner("@default-assigned:" + stmt.variableName, slot,
+        varType, activeIndex)
 }
 
 // Owner-table entry of the owner local this expression names, or -1.
