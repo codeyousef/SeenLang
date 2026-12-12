@@ -53,10 +53,10 @@ fun recoveryExpected(index: Int) r: UInt32 {
 // ACTUAL CPU fallback of the same reflected foundation task, using retained CPU
 // inputs, never GPU data read after loss. Shift/subtract differs from shader's
 // multiply and the independent arithmetic-progression consumer oracle.
-fun recoveryCpuFoundation(borrow input: OwnedBuffer<UInt32>, borrow output: OwnedBuffer<UInt32>, op: OperationContext) r: Result<Bool, GpuError> {
+fun recoveryCpuFoundation(borrow input: OwnedBuffer<UInt32>, ref output: OwnedBuffer<UInt32>, op: OperationContext) r: Result<Bool, GpuError> {
     let checked = gpuCheckOperation(op, "gpu.fixture.cpu_foundation"); if checked.isErr() { return checked }; checked.releaseContainer()
     var i = 0
-    while i < 37 { let value = input.data[i] as UInt64; output.data[i] = (((value << (3 as UInt32)) - value + (i as UInt64)) & (4294967295 as UInt64)) as UInt32; i = i + 1 }
+    while i < 37 { unsafe { let value = input.data[i] as UInt64; output.data[i] = (((value << (3 as UInt32)) - value + (i as UInt64)) & (4294967295 as UInt64)) as UInt32 }; i = i + 1 }
     return Ok<Bool, GpuError>(true)
 }
 fun recoveryError(borrow error: GpuError, lost: Bool, progress: UInt64) r: Void {
@@ -64,8 +64,8 @@ fun recoveryError(borrow error: GpuError, lost: Bool, progress: UInt64) r: Void 
     if lost { code = "gpu.device_lost"; native = -4 as Int64 }
     if error.code != code or error.progress != progress or error.nativeCode.isNone() or error.nativeCode.unwrap() != native { abort("GPU recovery lost original SDK code or accepted progress") }
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+fun fallbackContractRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 5 { abort("requires SPIR-V reflection explicit device class and fallback mode") }
     let mode = arguments[4]
     if mode != "oom-disabled" and mode != "oom-enabled" and mode != "lost-disabled" and mode != "lost-enabled" and mode != "lost-cpu-error" and mode != "oom-deadline" { abort("unknown native fallback mode") }
@@ -117,8 +117,8 @@ fun main() r: Int { unsafe {
         op.cancellation = true; op.monotonicDeadline = -1 as Int64; var fuel = 0
         while dispatch.pending and fuel < 1000000 {
             let observed = dispatch.poll()
-            if observed.isOkay() { if observed.unwrap() { abort("device loss was accepted as successful GPU output") } }
-            else { let error = observed.unwrapErr(); recoveryError(error, true, progress); error.release() }; observed.releaseContainer(); fuel = fuel + 1
+            if observed.isOkay() { if observed.intoOk() { abort("device loss was accepted as successful GPU output") } }
+            else { let error = observed.intoErr(); recoveryError(error, true, progress); error.release() }; fuel = fuel + 1
         }
         op.cancellation = false; op.monotonicDeadline = 9223372036854775807 as Int64
         if dispatch.pending or stream.core.inFlight != 0 { abort("native failed GPU task did not retire") }
@@ -168,6 +168,12 @@ fun main() r: Int { unsafe {
     released(input.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true)
     released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
     limits.free(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+/// The contract runs in fallbackContractRun so every local it creates has
+/// dropped before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    fallbackContractRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native GPU-to-CPU fallback ownership inventory did not drain") }
     println("PASS: actual reflected GPU failure, retirement-gated explicit CPU fallback, original causes, native retry and exact ownership")
     return 0

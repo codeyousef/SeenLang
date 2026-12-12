@@ -74,7 +74,12 @@ run_native_faults() {
 }
 for profile in fast release undefined address; do
     for name in "${native_fixtures[@]}"; do
-        compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        if [ "$name" = vulkan_resource ]; then
+            # Migrated to the full rules: a refused release hands its owner back.
+            (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen")
+        else
+            compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        fi
         seen_run_vulkan_reference "$profile" "$name"
     done
     compile_vulkan_fixture "$profile" vulkan_resource_fault "$ROOT_DIR/tests/production_gpu_runtime/vulkan_resource_fault_contract.seen"
@@ -86,7 +91,10 @@ for name in "${fixtures[@]}" "${native_fixtures[@]}" vulkan_properties_fuzz; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
     source="$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     if [ "$name" = vulkan_properties_fuzz ]; then source="$ROOT_DIR/tests/production_gpu_runtime/$name.seen"; fi
-    if [ "$name" = vulkan_resource ] || [ "$name" = vulkan_properties ]; then
+    if [ "$name" = vulkan_resource ]; then
+        (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture fast "coverage-$name" "$source")
+        run_fixture fast "coverage-$name"
+    elif [ "$name" = vulkan_properties ]; then
         compile_vulkan_fixture fast "coverage-$name" "$source"
         run_fixture fast "coverage-$name"
     else

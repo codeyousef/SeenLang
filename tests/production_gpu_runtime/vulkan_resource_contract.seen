@@ -13,7 +13,7 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun snapshot(result: Result<GpuStats, GpuError>) r: GpuStats {
     if result.isErr() { abort("Vulkan pool statistics unavailable") }
-    let stats = result.unwrap(); result.releaseContainer()
+    let stats = result.intoOk()
     if not stats.valid() { abort("Vulkan pool statistics violate accounting invariants") }
     return stats
 }
@@ -22,25 +22,25 @@ fun main() r: Int { unsafe {
     let op = operation(); let limits = GpuLimits.bounded(4, 2, 64, 1048576 as UInt64)
     let discovered = GpuVulkanProvider.discover(op, limits, true)
     if discovered.isErr() { abort("explicit Vulkan reference device unavailable") }
-    let provider = discovered.unwrap(); discovered.releaseContainer()
+    let provider = discovered.intoOk()
     let opened = openVulkanDevice(provider, 0, op)
     if opened.isErr() { abort("explicit Vulkan reference device selection failed") }
-    let device = opened.unwrap(); opened.releaseContainer()
+    let device = opened.intoOk()
     let created = device.createContext(op)
     if created.isErr() { abort("Vulkan resource context unavailable") }
-    let context = created.unwrap(); created.releaseContainer()
+    let context = created.intoOk()
     let kinds = [GpuMemoryKind.DeviceLocal, GpuMemoryKind.HostVisible, GpuMemoryKind.HostCoherent, GpuMemoryKind.Unified]
     var index = 0
     while index < kinds.length() {
         let pooled = GpuAllocator.create(context, kinds[index], 1024 as UInt64, 2, op)
         if pooled.isErr() { abort("Vulkan resource factory rejected a reference memory kind") }
-        var allocator = pooled.unwrap(); pooled.releaseContainer()
+        var allocator = pooled.intoOk()
         let firstResult = GpuBuffer<UInt32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         if firstResult.isErr() { abort("Vulkan native buffer allocation failed") }
-        let first = firstResult.unwrap(); firstResult.releaseContainer()
+        let first = firstResult.intoOk()
         let secondResult = GpuBuffer<Float32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         if secondResult.isErr() { abort("Vulkan native buffer suballocation failed") }
-        let second = secondResult.unwrap(); secondResult.releaseContainer()
+        let second = secondResult.intoOk()
         let firstOffset = first.byteOffset(); let secondOffset = second.byteOffset()
         if firstOffset.isErr() or secondOffset.isErr() or firstOffset.unwrap() != (0 as UInt64) or secondOffset.unwrap() != (256 as UInt64) or
             allocator.core.slots[first.slot].block != allocator.core.slots[second.slot].block {

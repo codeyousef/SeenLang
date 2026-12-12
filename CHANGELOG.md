@@ -757,7 +757,7 @@ memory-safety work is complete.
   dropped it. Generic owners (`GpuBuffer<T>`, `WorkerCompletionQueue<T>`) keep
   the old signature until the compiler specializes partially open generic
   aggregates; close them before releasing when they must survive a busy
-  result. Seven GPU contracts that check a busy release now run under the full
+  result. Ten GPU contracts that check a busy release now run under the full
   rules.
 - `AsyncByteSpan.take` and `AsyncFdStream.take` return the rejected owner:
   their error type is `core.ownership.Refused<OwnedBuffer<UInt8>, AsyncError>`
