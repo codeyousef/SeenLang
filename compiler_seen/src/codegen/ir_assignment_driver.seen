@@ -6,13 +6,13 @@ import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, bou
 import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
-import codegen.ir_autofree_state.{dropEnsureGlueState}
+import codegen.ir_autofree_state.{dropEnsureGlueState, dropCalleeReturnsBorrowState, dropCallBaseName, dropMethodIdentityReturnsBorrowState}
 import codegen.ir_drop_glue.{emitDropHandle}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
-import codegen.ir_module_function_identity.{modulePhysicalClassNameForIdentityImpl}
+import codegen.ir_module_function_identity.{modulePhysicalClassNameForIdentityImpl, moduleReceiverMethodIdentityImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, registerBoxedTraitImplWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
@@ -724,6 +724,32 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
                 ", ptr " + data + ", i64 " + index + "\n")
             return address
         }
+    }
+    // A call returning `ref`/`borrow` (`named(field(root, k), n)`) yields
+    // the handle of storage it borrows, not a place of this function: pass
+    // it through a slot of its own, as binding it to a local first does.
+    var borrowedCall = false
+    if place.kind == "Call" {
+        borrowedCall = dropCalleeReturnsBorrowState(dropCallBaseName(place.callee))
+    } else if place.kind == "MethodCall" {
+        var receiverType: String = ""
+        if place.operands.length() > 0 {
+            receiverType = inferLoweredExpressionType(ctx, place.operands[0])
+        } else if place.literalValue != "" {
+            receiverType = inferLoweredExpressionType(ctx, buildChainedPathExprImpl(place.literalValue))
+        }
+        if receiverType.startsWith("ref:") { receiverType = receiverType.substring(4, receiverType.length()) }
+        if receiverType.startsWith("borrow:") { receiverType = receiverType.substring(7, receiverType.length()) }
+        borrowedCall = receiverType != "" and dropMethodIdentityReturnsBorrowState(
+            moduleReceiverMethodIdentityImpl(receiverType, place.callee))
+    }
+    if borrowedCall {
+        let llvmType = mapTypeState(typeName)
+        let valueReg = lowerExpression(ctx, place)
+        let slot = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slot + " = alloca " + llvmType + ", align 8\n")
+        output.append("  store " + llvmType + " " + valueReg + ", ptr " + slot + "\n")
+        return slot
     }
     abort("error[E_VALUE_REFERENCE_TRACKING]: cannot resolve Value transfer storage")
     return ""

@@ -1,0 +1,49 @@
+// EXPECT-OUTPUT: ref result chain edited in place
+// `ref` results compose: one is passed straight to the `ref` parameter of
+// another (named(field(root, k), n)), bound by `if let` (the test always
+// holds for a non-nullable value), and returned again. Nothing outlives
+// the calls: no header, slot or temporary is retained.
+import json.value.{JsonValue, JsonValue_string, JsonValue_destroy}
+import json.parser.{parseJson, takeJsonParseResultValue, destroyJsonParseResult}
+
+@safe
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun field(ref value: JsonValue, key: String) r: ref JsonValue {
+    if let child = value.getMut(key) { return child }
+    abort("missing field")
+}
+
+fun named(ref entries: JsonValue, name: String) r: ref JsonValue {
+    var i = 0
+    while i < entries.length() {
+        if entries.getAt(i).unwrap().get("name").unwrap().getString() == name {
+            return entries.getAtMut(i)
+        }
+        i = i + 1
+    }
+    abort("missing entry")
+}
+
+fun edit(text: String) r: Void {
+    let tree = parseJson(text)
+    let root = takeJsonParseResultValue(tree); destroyJsonParseResult(tree, false)
+    named(field(root, "entries"), "b").set("x", JsonValue_string("y"))
+    let entry = named(field(root, "entries"), "a")
+    entry.set("x", JsonValue_string("z"))
+    if let list = root.getMut("entries") { list.getAtMut(0).set("n", JsonValue_string("w")) }
+    if root.get("entries").unwrap().getAt(1).unwrap().get("x").unwrap().getString() != "y" { abort("nested ref call edit lost") }
+    if root.get("entries").unwrap().getAt(0).unwrap().get("x").unwrap().getString() != "z" { abort("bound ref call edit lost") }
+    if root.get("entries").unwrap().getAt(0).unwrap().get("n").unwrap().getString() != "w" { abort("if-let ref edit lost") }
+    JsonValue_destroy(root)
+}
+
+fun main() r: Int {
+    let text = "{\"entries\": [{\"name\": \"a\"}, {\"name\": \"b\"}]}"
+    edit(text)
+    let before = seen_memory_used_bytes()
+    edit(text)
+    if seen_memory_used_bytes() != before { abort("ref result chain retained memory") }
+    println("ref result chain edited in place")
+    return 0
+}

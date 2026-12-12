@@ -1,5 +1,6 @@
 /// Explicit fixed-worker adapter support; never selected as hidden fallback.
 import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
 import core.option.{Option, Some, None}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
@@ -180,9 +181,15 @@ class WorkerCompletionQueue<T: Send + ExecutorJob + WorkerIoJob> {
         let closed = this.pool.close(); if closed.isErr() { return closed }; closed.releaseContainer()
         this.closed = true; return Ok<Bool, AsyncError>(true)
     }
-    fun release() r: Result<Bool, AsyncError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
-        let poolReleased = this.pool.release(); if poolReleased.isErr() { return poolReleased }; poolReleased.releaseContainer()
+    /// A refused release (jobs still running, or a pool that will not
+    /// release) hands the queue back in the Refused error, still usable.
+    fun release() r: Result<Bool, Refused<WorkerCompletionQueue<T>, AsyncError>> {
+        let closed = this.close()
+        if closed.isErr() { return Err(Refused<WorkerCompletionQueue<T>, AsyncError>{owner: this, error: closed.intoErr()}) }
+        closed.releaseContainer()
+        let poolReleased = this.pool.release()
+        if poolReleased.isErr() { return Err(Refused<WorkerCompletionQueue<T>, AsyncError>{owner: this, error: poolReleased.intoErr()}) }
+        poolReleased.releaseContainer()
         this.pool.free()
         let coreReleased = this.core.release(); coreReleased.releaseContainer()
         while this.joins.length() > 0 { this.joins.pop().free() }
@@ -190,6 +197,6 @@ class WorkerCompletionQueue<T: Send + ExecutorJob + WorkerIoJob> {
         let pending = replace(this.pendingCancellation, None<IoRegistration>())
         if pending.isSome() { pending.intoSome().free() } else { pending.free() }
         this.pendingCancellation.free()
-        this.free(); return Ok<Bool, AsyncError>(true)
+        this.free(); return Ok(true)
     }
 }

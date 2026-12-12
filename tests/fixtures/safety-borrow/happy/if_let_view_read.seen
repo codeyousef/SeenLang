@@ -1,0 +1,29 @@
+// EXPECT-OUTPUT: read=1 changed=6
+// `if let` over a nullable lookup reads its payload; changing it goes
+// through a place the binding is rooted in (made exclusive by E2).
+class Slot {
+    var count: Int
+}
+
+class Shelf {
+    var slots: Array<Slot>
+    var spare: Slot?
+
+    fun find(index: Int) r: Slot? {
+        if index < this.slots.length() { return this.slots[index] }
+        return null
+    }
+}
+
+fun main() r: Int {
+    let shelf = Shelf{slots: Array<Slot>(), spare: Slot{count: 2}}
+    shelf.slots.push(Slot{count: 1})
+    var read = 0
+    if let slot = shelf.find(0) { read = slot.count }
+    if let missing = shelf.find(3) { read = read + missing.count }
+    if let spare = shelf.spare { spare.count = 6 }
+    var changed = 0
+    if let spare = shelf.spare { changed = spare.count }
+    println("read={read} changed={changed}")
+    return 0
+}

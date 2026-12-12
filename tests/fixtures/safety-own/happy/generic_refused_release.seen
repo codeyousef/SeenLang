@@ -1,0 +1,32 @@
+// OUTPUT: generic owner handed back busy=true then released
+// A generic owner's release() returns Result<Bool, Refused<Cell<T>, String>>:
+// a type open in the class's own parameter inside another generic's
+// arguments. Each closed use (Cell<Int>) gets its own class body, where the
+// refusal type is closed, so a busy release hands the owner back.
+import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
+
+class Cell<T> {
+    var busy: Bool
+    var value: T
+
+    fun release() r: Result<Bool, Refused<Cell<T>, String>> {
+        if this.busy { return Err(Refused<Cell<T>, String>{owner: this, error: "busy"}) }
+        this.free()
+        return Ok(true)
+    }
+}
+
+fun main() r: Int {
+    var cell = Cell<Int>{busy: true, value: 3}
+    let refused = cell.release().intoErr()
+    let wasBusy = refused.error == "busy"
+    cell = refused.owner
+    cell.busy = false
+    if cell.value != 3 { return 1 }
+    let done = cell.release()
+    if done.isErr() { return 2 }
+    done.releaseContainer()
+    println("generic owner handed back busy={wasBusy} then released")
+    return 0
+}

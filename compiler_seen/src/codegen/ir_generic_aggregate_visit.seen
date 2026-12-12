@@ -3,7 +3,7 @@
 import typechecker.local_types.{normalizeImportedReceiverCalls}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl}
+import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, setGenericAggregateOpenOwnerImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticNativeMapAllocationPayload, SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
@@ -747,8 +747,14 @@ fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
             }
             let previousOpenParameters = replace(g_genericAggregateOpenParameters,
                 openParameters)
+            var openOwner = ""
+            if genericParameterCount(item.classNode.decorators) > 0 {
+                openOwner = semanticCanonicalDeclaration(moduleName, item.classNode.name)
+            }
+            let previousOpenOwner = setGenericAggregateOpenOwnerImpl(openOwner)
             visitGenericAggregateClassImpl(item.classNode, moduleName, empty,
                 emptyArguments, discover, false)
+            let _ = setGenericAggregateOpenOwnerImpl(previousOpenOwner)
             let classOpenParameters = replace(g_genericAggregateOpenParameters,
                 previousOpenParameters)
             classOpenParameters.free()

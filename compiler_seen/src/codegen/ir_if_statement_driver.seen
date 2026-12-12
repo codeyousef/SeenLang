@@ -294,8 +294,25 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
             }
         }
     }
+    // `if let x = e` on a non-nullable word-sized value (a `ref` result such
+    // as `json.getMut(k)`, a class handle): the test always holds and x is
+    // the value itself, with its own type, borrowed like a payload binding.
+    var plainSubjectType: String = ""
+    if linkSubjectType == "" and optionPayloadType == "" {
+        var subjectType = inferLoweredExpressionType(ctx, stmt.condition)
+        if subjectType.startsWith("ref:") { subjectType = subjectType.substring(4, subjectType.length()) }
+        if subjectType.startsWith("borrow:") { subjectType = subjectType.substring(7, subjectType.length()) }
+        if subjectType != "" and subjectType != "Unknown" and subjectType != "Bool" and
+            not isBoxedOptionSeenTypeImpl(subjectType) and mapTypeState(subjectType) == "i64" {
+            plainSubjectType = subjectType
+        }
+    }
     let condReg = lowerExpression(ctx, stmt.condition)
     var branchReg = condReg
+    if plainSubjectType != "" {
+        branchReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + branchReg + " = icmp eq i64 0, 0\n")
+    }
     if linkSubjectType != "" {
         branchReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + branchReg + " = icmp ne i64 " + condReg +
@@ -318,6 +335,10 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
         boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
             varTypes, savedIfLetVarCount, stmt.variableName, condReg,
             linkSubjectType)
+    } else if plainSubjectType != "" {
+        boundCount = emitIfLetLinkBindingState(output, varNames, varRegs,
+            varTypes, savedIfLetVarCount, stmt.variableName, condReg,
+            plainSubjectType)
     } else if optionPayloadType != "" {
         let payloadReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + payloadReg + " = call i64 @__seen_opt_val(i64 " +

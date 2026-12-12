@@ -48,7 +48,7 @@ import process.process.{runCommand, runProgram, runProgramRequest, CommandResult
 import env.env.{args, getOrDefault, set, removeEnv, has}
 import codegen.llvm_ir_gen.{LLVMIRGenerator, newLLVMIRGenerator, overrideTargetTriple}
 import parser.real_parser.{ProgramNode, ItemNode, ImportSymbolNode, ClassNode, FunctionNode, ParamNode, TypeNode, AnnotationNode, StatementNode, ParserExpressionNode, BlockNode, EnumNode, getUiSlotCount, getUiSlotBlock}
-import parser.real_parser.{closureHasBlock, getClosureBlock}
+import parser.real_parser.{closureHasBlock, getClosureBlock, cloneParserClass}
 import lexer.language_pack.{resolveLanguagesRoot, isLanguagePackCode, __CurrentExecutablePath}
 ///
 Frozen bootstrap compilers only discover imports directly reachable from this
@@ -8567,27 +8567,16 @@ fun prepareGenericAggregateDemands(inputFile: String,
             println("Error: [E_GENERIC_AGGREGATE] concrete class specialization requires source definitions, not a prebuilt interface: " + declaration)
             return false
         }
-        let frontend = parseModule(file, language)
-        if not frontend.success { printFrontendDiagnostics(frontend); return false }
-        normalizeImportedReceiverCalls(frontend.program, genericAggregateDemandAtImpl(i).owner, file,
-            genericAggregateRegistryImpl())
-        var found = false
-        var itemIndex = 0
-        while itemIndex < frontend.program.items.length() {
-            let item = frontend.program.items[itemIndex]
-            if item.itemType == "Class" and item.classNode.name == declaration {
-                frontend.program.items.swap(itemIndex, frontend.program.items.length() - 1)
-                let ownedItem = frontend.program.items.pop()
-                instantiateGenericAggregateClassImpl(ownedItem, i)
-                found = true
-                break
-            }
-            itemIndex = itemIndex + 1
-        }
-        if not found {
+        let demandOwner = genericAggregateDemandAtImpl(i).owner
+        let status = [0]
+        let ownedItem = genericTemplateClassItem(file, declaration,
+            demandOwner, file, language, status)
+        if status[0] == 1 { return false }
+        if status[0] != 0 {
             println("Error: [E_GENERIC_AGGREGATE] concrete class definition is unavailable: " + declaration)
             return false
         }
+        instantiateGenericAggregateClassImpl(ownedItem, i)
         i = i + 1
     }
     // Whether a closed type needs its own concrete class depends on its
@@ -8776,36 +8765,142 @@ fun prepareGenericAggregateClasses(inputFile: String,
     return true
 }
 
-// Each declaration/emission Program consumes a concrete class AST. Reparse
-// only after that owner was consumed; demand metadata never aliases its node.
+// Pristine template classes for concrete class materialization, keyed by
+// file, declaration, normalizing module and language. Every phase that
+// consumes a concrete class AST rematerializes it, once per demand; the
+// runtime never frees a parsed module (FEL-3112), so reparsing the whole
+// defining module each time (core.result, for every Result<A, B>, in every
+// phase) made the compiler's memory grow with phases times demands. A
+// template with no parser side tables (closure block or UI registries) is
+// copied from its first parse instead; the copy is a complete, independent
+// AST (every node field is copied), exactly what a fresh parse yields.
+var g_genericTemplateClassKeys: Array<String> = Array<String>()
+var g_genericTemplateClassItems: Array<ItemNode> = Array<ItemNode>()
+
+fun resetGenericTemplateClassCache() r: Void {
+    g_genericTemplateClassKeys = Array<String>()
+    g_genericTemplateClassItems = Array<ItemNode>()
+}
+
+fun genericTemplateExpressionCopyable(expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 512 { return false }
+    if closureHasBlock(expression) or expression.literalType.startsWith("__ui") or
+        expression.literalType == "__closure_block" { return false }
+    var i = 0
+    while i < expression.operands.length() {
+        if not genericTemplateExpressionCopyable(expression.operands[i], depth + 1) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if not genericTemplateExpressionCopyable(expression.arguments[i], depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun genericTemplateBlockCopyable(block: BlockNode, depth: Int) r: Bool {
+    if depth > 512 { return false }
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if not genericTemplateExpressionCopyable(statement.initializer, depth + 1) or
+            not genericTemplateExpressionCopyable(statement.returnValue, depth + 1) or
+            not genericTemplateExpressionCopyable(statement.expression, depth + 1) or
+            not genericTemplateExpressionCopyable(statement.condition, depth + 1) or
+            not genericTemplateExpressionCopyable(statement.loopCondition, depth + 1) or
+            not genericTemplateBlockCopyable(statement.thenBranch, depth + 1) or
+            not genericTemplateBlockCopyable(statement.elseBranch, depth + 1) or
+            not genericTemplateBlockCopyable(statement.loopBody, depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun genericTemplateClassCopyable(classNode: ClassNode) r: Bool {
+    var i = 0
+    while i < classNode.methods.length() {
+        if not genericTemplateBlockCopyable(classNode.methods[i].body, 0) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun copyGenericTemplateClassItem(item: ItemNode) r: ItemNode {
+    let copy = ItemNode.new()
+    copy.itemType = item.itemType
+    copy.name = item.name
+    copy.visibility = item.visibility
+    copy.line = item.line
+    copy.column = item.column
+    copy.globalIsPublic = item.globalIsPublic
+    copy.classNode = cloneParserClass(item.classNode)
+    return copy
+}
+
+// The class item for one concrete demand: a copy of the cached template, or
+// the class of a fresh parse (cached when copyable). status[0] is 0 when an
+// item is returned, 1 after a parse error (already printed), 2 when the
+// module declares no such class.
+fun genericTemplateClassItem(file: String, declaration: String, moduleName: String,
+    normalizePath: String, language: String, status: Array<Int>) r: ItemNode {
+    let key = file + "\t" + declaration + "\t" + moduleName + "\t" + normalizePath +
+        "\t" + language
+    var k = 0
+    while k < g_genericTemplateClassKeys.length() {
+        if g_genericTemplateClassKeys[k] == key {
+            status[0] = 0
+            return copyGenericTemplateClassItem(g_genericTemplateClassItems[k])
+        }
+        k = k + 1
+    }
+    let source = parseModule(file, language)
+    if not source.success {
+        printFrontendDiagnostics(source)
+        status[0] = 1
+        return ItemNode.new()
+    }
+    normalizeImportedReceiverCalls(source.program, moduleName, normalizePath, genericAggregateRegistryImpl())
+    var c = 0
+    while c < source.program.items.length() {
+        if source.program.items[c].itemType == "Class" and
+            source.program.items[c].classNode.name == declaration {
+            source.program.items.swap(c, source.program.items.length() - 1)
+            let ownedItem = source.program.items.pop()
+            if genericTemplateClassCopyable(ownedItem.classNode) {
+                g_genericTemplateClassKeys.push(key)
+                g_genericTemplateClassItems.push(copyGenericTemplateClassItem(ownedItem))
+            }
+            status[0] = 0
+            return ownedItem
+        }
+        c = c + 1
+    }
+    status[0] = 2
+    return ItemNode.new()
+}
+
+// Each declaration/emission Program consumes a concrete class AST. Reacquire
+// one only after that owner was consumed; demand metadata never aliases its
+// node.
 fun materializeGenericAggregateClassesForModule(moduleName: String,
     language: String) r: Bool {
+    let status = [0]
     var i = 0
     while i < genericAggregateDemandsImpl().length() {
         if genericAggregateDemandAtImpl(i).owner == moduleName and
             not genericAggregateDemandAtImpl(i).itemReady {
             let file = genericAggregateDemandAtImpl(i).file
             let declaration = genericAggregateDemandAtImpl(i).declaration
-            let source = parseModule(file, language)
-            if not source.success { printFrontendDiagnostics(source); return false }
-            normalizeImportedReceiverCalls(source.program, moduleName, "", genericAggregateRegistryImpl())
-            var found = false
-            var c = 0
-            while c < source.program.items.length() {
-                if source.program.items[c].itemType == "Class" and
-                    source.program.items[c].classNode.name == declaration {
-                    source.program.items.swap(c, source.program.items.length() - 1)
-                    let ownedItem = source.program.items.pop()
-                    instantiateGenericAggregateClassImpl(ownedItem, i)
-                    found = true
-                    break
-                }
-                c = c + 1
-            }
-            if not found {
+            let ownedItem = genericTemplateClassItem(file, declaration, moduleName, "", language, status)
+            if status[0] == 1 { return false }
+            if status[0] != 0 {
                 println("Error: [E_GENERIC_AGGREGATE] concrete class template unavailable: " + declaration)
                 return false
             }
+            instantiateGenericAggregateClassImpl(ownedItem, i)
         }
         i = i + 1
     }
@@ -16386,6 +16481,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         semanticRegistry)
     resetGenericAggregateSpecializationImpl()
+    resetGenericTemplateClassCache()
     registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
         genericAggregateRegistryImpl())
     if dropModeEnabled() {
@@ -18989,6 +19085,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     first so forward and cross-package references resolve against one registry.
     ///
     resetGenericAggregateSpecializationImpl()
+    resetGenericTemplateClassCache()
     let checkSemanticRegistry = SemanticDeclarationRegistry.new()
     registerLexicalSemanticAggregateDomains(resolvedInput, checkModulePaths,
         checkSemanticRegistry)
@@ -19326,6 +19423,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         jitInput, language, true, 0, "")
     if jitSemanticStatus != 0 { return jitSemanticStatus }
     resetGenericAggregateSpecializationImpl()
+    resetGenericTemplateClassCache()
     registerLexicalSemanticAggregateDomains(jitInput, modulePaths,
         genericAggregateRegistryImpl())
 

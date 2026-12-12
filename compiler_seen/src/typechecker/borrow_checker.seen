@@ -1131,6 +1131,23 @@ fun bcExpressionTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
     return bcTypeCopy(bc, registry, typeName)
 }
 
+// A plain scalar (number, Bool, Char, enum): a Copy value with no
+// reference inside it, so no borrow can be derived from it.
+fun bcScalarCopyType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Bool {
+    let core = bcTypeCore(typeName)
+    if core == "" or core.endsWith("?") or core.contains("<") { return false }
+    if core == "Bool" or core == "Char" or core == "Int" or core == "Int8" or
+        core == "Int16" or core == "Int32" or core == "Int64" or core == "UInt" or
+        core == "UInt8" or core == "UInt16" or core == "UInt32" or core == "UInt64" or
+        core == "Byte" or core == "Float" or core == "Float32" or core == "Float64" {
+        return true
+    }
+    var index = -1
+    if core.contains("::") { index = registry.findCanonical(core) }
+    if index < 0 { index = registry.lookupIndex(bc.moduleName, core) }
+    return index >= 0 and registry.kinds[index] == "Enum"
+}
+
 // 1 Copy, 0 owned, -1 unresolved.
 fun bcTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Int {
     let core = bcTypeCore(typeName)
@@ -2034,6 +2051,21 @@ fun bcBindingDescription(bc: BorrowCheck, binding: Int) r: String {
         " points to"
 }
 
+// E_BORROW_IMMUTABLE for a write through a nullable payload view
+// (`let box = owner.find(k)`, `if let item = owner.find(k)`): the view lends
+// its payload shared only, so name the view, the write and the exclusive
+// alternative.
+fun bcPayloadViewWriteMessage(bc: BorrowCheck, binding: Int, headline: String,
+    useText: String) r: String {
+    return headline +
+        bcNote("view built, " + bcPosition(bc.bLines[binding], bc.bColumns[binding]) +
+            ": " + bcQuote(bc.bNames[binding]) + " is a shared view of a place it does not own") +
+        bcNote("write, " + bcPosition(bc.currentLine, bc.currentColumn) + ": " +
+            bcQuote(useText)) +
+        bcHelp("take the payload through an exclusive accessor of its owner (a `ref` " +
+            "result such as `getMut`), or change an owned copy (`.clone()`)")
+}
+
 fun bcImmutableHelp(bc: BorrowCheck, binding: Int) r: String {
     let name = bc.bNames[binding]
     let flags = bc.bFlags[binding]
@@ -2229,7 +2261,10 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
     let binding = bcPlaceBinding(bc, place)
     if mode >= 2 and binding >= 0 and place != bc.bTokens[binding] and
         bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
-        bcReportHere(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or move its borrowed payload")
+        let viewMessage = bcPayloadViewWriteMessage(bc, binding,
+            "a nullable payload view cannot " + bcAccessVerb(mode, action) + " " +
+                bcQuote(bcDisplay(place)) + " in its borrowed payload", useText)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", viewMessage)
         return
     }
     if mode == 2 and binding >= 0 and bc.bKinds[binding] == 2 {
@@ -3648,7 +3683,14 @@ fun bcCollectHolds(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
         var i = 0
         while i < expression.arguments.length() {
             let convention = callee.conventionAt(i)
-            if (convention == "borrow" or convention == "ref") and
+            // A scalar passed to a `borrow` parameter is a copy: the result
+            // cannot borrow from it, so it is no root of the result.
+            var scalarCopy = false
+            if convention == "borrow" {
+                let argumentType = bcTypeOf(bc, registry, program, expression.arguments[i])
+                scalarCopy = bcScalarCopyType(bc, registry, argumentType)
+            }
+            if (convention == "borrow" or convention == "ref") and not scalarCopy and
                 not localImplicitNullableConstruction(callee.parameterTypeAt(i),
                     bcTypeOf(bc, registry, program, expression.arguments[i])) {
                 bcCollectHolds(bc, registry, program, expression.arguments[i], resultExclusive,
@@ -7733,7 +7775,10 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
                     bcHelp("read the payload through the view, or build the Option from an owned value (for example with `.clone()`)")
                 bcReportHere(bc, "E_BORROW_ESCAPES", message)
             } else {
-                bcReportHere(bc, "E_BORROW_IMMUTABLE", "a nullable payload view cannot mutate or consume the original payload owner")
+                let viewMessage = bcPayloadViewWriteMessage(bc, receiverBinding,
+                    "a nullable payload view cannot call " + bcQuote(expression.callee) +
+                        ", which modifies its borrowed payload", text)
+                bcReportHere(bc, "E_BORROW_IMMUTABLE", viewMessage)
             }
         }
         if receiverPlace == "" and expression.kind == "MethodCall" and
@@ -9106,7 +9151,12 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         isRef = true
         inferredExclusive = true
     }
-    if not isRef and shapeKind == 2 and name != "" and name != "_" and
+    // A nullable payload view (`if let child = root.get(k)`, or a binding
+    // of a view header) lends its payload shared only: neither E2 nor E5
+    // may turn it into an exclusive binding, exactly as for
+    // `let box = root.get(k); box.unwrap()`.
+    let payloadView = shapeKind == 2 and bcOwnsNullableViewHeader(bc, registry, program, initializer)
+    if not isRef and shapeKind == 2 and not payloadView and name != "" and name != "_" and
         bcExpressionIsPlaceKind(initializer) and
         bcPlace(bc, registry, program, initializer) != "" and bcTypeCopy(bc, registry, typeName) != 1 {
         // E2: written through in its scope, so an exclusive borrow.
@@ -9123,7 +9173,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             inferredExclusive = true
         }
     }
-    if not isRef and shapeKind == 2 and name != "" and name != "_" and
+    if not isRef and shapeKind == 2 and not payloadView and name != "" and name != "_" and
         bcModePolymorphicInnerCall(bc, registry, program, initializer, 0) {
         // E5: an accessor's result bound and then changed through is an
         // exclusive binding, exactly as the same call written at each use.

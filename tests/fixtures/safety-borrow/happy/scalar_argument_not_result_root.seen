@@ -1,0 +1,32 @@
+// EXPECT-OUTPUT: count=3 level=2
+// A scalar local passed to a `ref`-returning call is a copy, never a root of
+// the returned borrow: returning that call's result stays rooted in the
+// `ref` parameter alone (no E_BORROW_RETURN_ROOT for the local index).
+enum Level {
+    Low
+    High
+}
+
+class Node {
+    var items: Array<Int>
+    var count: Int
+    var level: Int
+}
+
+fun slot(ref node: Node, index: Int, level: Level) r: ref Node {
+    if index > 0 and level == Level.High { node.level = 2 }
+    return node
+}
+
+fun pick(ref node: Node, index: Int) r: ref Node {
+    let next = index + 1
+    let level = Level.High
+    return slot(node, next, level)
+}
+
+fun main() r: Int {
+    let node = Node{items: Array<Int>(), count: 0, level: 0}
+    pick(node, 2).count = 3
+    println("count={node.count} level={node.level}")
+    return 0
+}

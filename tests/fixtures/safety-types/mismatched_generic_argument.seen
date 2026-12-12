@@ -1,0 +1,43 @@
+// EXPECT: E_TYPE_ARGUMENT_MISMATCH
+// EXPECT-TEXT: the type arguments of a generic type must be the same types
+// A Result whose error is a refusal wrapper is not a Result of the bare
+// error: the parameter's closed type arguments must match the argument's.
+// Converting the whole value to the parameter's nullable form stays legal.
+class Problem {
+    var code: Int
+}
+
+class Handle {
+    var fd: Int
+}
+
+class Refusal<T, E> {
+    var owner: T
+    var error: E
+}
+
+class Outcome<T, E> {
+    var value: T
+    var error: E
+}
+
+fun problemCode(outcome: Outcome<Bool, Problem>) r: Int {
+    return outcome.error.code
+}
+
+fun maybeProblemCode(outcome: Outcome<Bool, Problem>?) r: Int {
+    if outcome == null { return 0 }
+    return 1
+}
+
+fun refused(handle: Handle) r: Outcome<Bool, Refusal<Handle, Problem>> {
+    return Outcome<Bool, Refusal<Handle, Problem>>{value: false,
+        error: Refusal<Handle, Problem>{owner: handle, error: Problem{code: 7}}}
+}
+
+fun main() r: Int {
+    let good = Outcome<Bool, Problem>{value: true, error: Problem{code: 1}}
+    let lifted = maybeProblemCode(good)
+    let code = problemCode(refused(Handle{fd: 3}))
+    return code + lifted
+}
