@@ -1,0 +1,99 @@
+// The compiler's parser declares `data TypeNode { ... }`, a legacy data class
+// that codegen stores and passes as an inline aggregate (the bootstrap type
+// tables), and replaces it through nested field paths with a call result
+// (`this.lastFunction.returnType = parsedScratchTypeNode()`). Drop glue read
+// that aggregate as a class handle: the overwrite compared and dropped it as
+// an i64 (invalid IR) and an owning TypeNode argument panicked with
+// E_VALUE_REFERENCE_TRACKING. It has no drop protocol; the owning classes
+// around it keep theirs, counted exactly, and the allocator returns to its
+// baseline (the names are static literals, so a stray release would show).
+extern "C" fun seen_memory_used_bytes() r: Int
+var legacyProbeDrops = 0
+
+data TypeNode { typeName: String; isNullable: Bool }
+
+class LegacyProbe {
+    var number: Int
+    fun drop() { legacyProbeDrops += 1 }
+}
+
+class LegacyFunction {
+    var returnType: TypeNode
+    var probe: LegacyProbe
+    static fun create(returnType: TypeNode, number: Int) r: LegacyFunction {
+        return LegacyFunction{returnType: returnType, probe: LegacyProbe{number: number}}
+    }
+}
+
+class LegacyParser {
+    var lastFunction: LegacyFunction
+    var nullable: Bool
+    fun scratchType(name: String) r: TypeNode {
+        return TypeNode{ typeName: name, isNullable: this.nullable }
+    }
+    fun parse(name: String, number: Int) r: Void {
+        this.nullable = number % 2 == 0
+        this.lastFunction.returnType = scratchType(name)
+        this.lastFunction.probe = LegacyProbe{number: number}
+    }
+}
+
+fun legacyBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+
+fun legacyDescribe(node: TypeNode) r: String {
+    if node.isNullable { return node.typeName + "?" }
+    return node.typeName
+}
+
+fun legacyRound() r: Void {
+    let before = legacyProbeDrops
+    let parser = LegacyParser{
+        lastFunction: LegacyFunction.create(TypeNode{ typeName: "Unknown", isNullable: false }, 0),
+        nullable: false }
+    parser.parse("Int", 1)
+    parser.parse("Float", 2)
+    parser.parse("Bool", 3)
+    if legacyProbeDrops != before + 3 {
+        abort("each nested-field overwrite must drop the replaced owner once")
+    }
+    if parser.lastFunction.returnType.typeName != "Bool" or
+        parser.lastFunction.returnType.isNullable or
+        parser.lastFunction.probe.number != 3 {
+        abort("nested-field overwrite lost the call result")
+    }
+    var local = parser.scratchType("Char")
+    local = parser.scratchType("String")
+    let described = legacyDescribe(local)
+    let passed = LegacyFunction.create(parser.scratchType("Int"), 7)
+    if passed.returnType.typeName != "Int" or passed.probe.number != 7 {
+        abort("an owning TypeNode argument lost its value")
+    }
+    passed.free()
+    parser.free()
+    if legacyProbeDrops != before + 5 or described != "String" {
+        abort("owners around the legacy inline field must drop exactly once")
+    }
+}
+
+fun main() r: Int {
+    legacyRound()
+    let baseline = legacyBytes()
+    let drops = legacyProbeDrops
+    var round = 0
+    while round < 100 {
+        legacyRound()
+        round = round + 1
+    }
+    if legacyProbeDrops != drops + 500 {
+        abort("legacy inline TypeNode owners did not drop exactly once")
+    }
+    if legacyBytes() != baseline {
+        abort("legacy inline TypeNode overwrites leaked or released storage twice")
+    }
+    println("PASS: legacy inline TypeNode overwrites and arguments keep exact counts")
+    return 0
+}

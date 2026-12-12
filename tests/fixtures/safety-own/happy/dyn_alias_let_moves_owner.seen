@@ -1,0 +1,31 @@
+// OUTPUT: alias views released 2
+// `let view: Alias = owner` with Alias = dyn Trait moves the owned trait
+// object into view, exactly as `let view = owner` and `let view: dyn Job =
+// owner` do: view is the owner and may consume it with release().
+trait Job {
+    fun run(this: Job) r: Int
+    fun release(own this) r: Bool
+}
+type JobView = dyn Job
+class Worker {
+    var number: Int
+    fun run() r: Int { return this.number }
+    fun release(own this) r: Bool { this.free(); return true }
+}
+fun viaAlias(job: dyn Job) r: Bool {
+    let view: JobView = job
+    let ran = view.run() == 1
+    return view.release() and ran
+}
+fun viaWritten(job: dyn Job) r: Bool {
+    let view: dyn Job = job
+    let ran = view.run() == 2
+    return view.release() and ran
+}
+fun main() r: Int {
+    var released = 0
+    if viaAlias(Worker{number: 1}) { released = released + 1 }
+    if viaWritten(Worker{number: 2}) { released = released + 1 }
+    println("alias views released " + released.toString())
+    return 0
+}

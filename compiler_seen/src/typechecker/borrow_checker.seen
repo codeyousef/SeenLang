@@ -2802,7 +2802,8 @@ fun bcDeclaredMethodResultIdentity(bc: BorrowCheck, registry: SemanticDeclaratio
 }
 
 // A receiver typed by a (non-distinct) type alias has its target's
-// methods: `type FrozenScore = Reading<Score>` gives `Reading<Score>`.
+// methods: `type FrozenScore = Reading<Score>` gives `Reading<Score>`, and
+// `type JobView = dyn Job` gives `dyn Job`.
 // Generic alias arguments resolve at the use, the target's names in the
 // alias's module. Anything not an alias is returned unchanged.
 fun bcExpandTypeAlias(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String,
@@ -2835,7 +2836,9 @@ fun bcExpandTypeAlias(bc: BorrowCheck, registry: SemanticDeclarationRegistry, ty
     }
     let target = parseTypeRef(targetSpelling, 0, 0, "")
     defer { target.free() }
-    if not target.valid or target.kind != "named" { return typeName }
+    // A trait-object alias (`type JobView = dyn Job`) has the trait's
+    // methods, so `view.release()` reaches the same declaration.
+    if not target.valid or (target.kind != "named" and target.kind != "dynamic") { return typeName }
     let substituted = typeRefSubstitute(target, names, reference.arguments)
     defer { substituted.free() }
     let aliasModule = registry.modules[declaration]

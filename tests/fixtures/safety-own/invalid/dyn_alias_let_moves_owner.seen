@@ -1,0 +1,23 @@
+// EXPECT: E_OWNERSHIP_USE_AFTER_MOVE
+// EXPECT-TEXT: 'job' is used after it was moved
+// `let view: JobView = job` (JobView = dyn Job) moves the owned trait object
+// into view, as an unannotated `let` does: job may no longer be consumed.
+trait Job {
+    fun run(this: Job) r: Int
+    fun release(own this) r: Bool
+}
+type JobView = dyn Job
+class Worker {
+    var number: Int
+    fun run() r: Int { return this.number }
+    fun release(own this) r: Bool { this.free(); return true }
+}
+fun viaOwner(job: dyn Job) r: Bool {
+    let view: JobView = job
+    let ran = view.run() == 1
+    return job.release() and ran
+}
+fun main() r: Int {
+    if not viaOwner(Worker{number: 1}) { return 1 }
+    return 0
+}
