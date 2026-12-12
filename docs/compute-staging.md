@@ -16,8 +16,8 @@ context remain borrowed until the mapped view closes. Read-only views reject
 writes, and all offsets are checked against the view rather than pool capacity.
 
 `gpuVkMapRegion(region, operation)` maps an already-held byte-region lease
-without acquiring a conflicting second lease. It consumes a valid region on
-success or failure; stale regions are rejected without transfer. The returned
+without acquiring a conflicting second lease. It consumes the region on
+success or failure; a stale region is rejected and released. The returned
 mapped owner releases the transferred region exactly once. This is the
 integration boundary used by prepared dispatches to retain their fault word.
 

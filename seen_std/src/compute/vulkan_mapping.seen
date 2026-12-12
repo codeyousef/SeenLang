@@ -103,12 +103,14 @@ fun gpuVkMapBuffer<T>(borrow buffer: GpuBuffer<T>, offset: UInt64, bytes: UInt64
     return gpuVkMapOwnedRegion(region, operation)
 }
 
-/// Consumes a valid existing byte lease on success and failure. Stale leases
-/// are rejected without transfer; no second, conflicting lease is acquired.
+/// Consumes the byte lease on success and failure; no second, conflicting
+/// lease is acquired. A stale lease is rejected and released here: a refused
+/// release drops with its result, which owns the lease again.
 fun gpuVkMapRegion(region: GpuBufferRegion, operation: OperationContext)
     r: Result<GpuVulkanMappedRegion, GpuError> {
     if not region.valid() {
-        return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "stale mapping region ownership is not transferred"))
+        let dropped = region.release()
+        return Err<GpuVulkanMappedRegion, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.map", "stale mapping region was released without mapping"))
     }
     if region.core.provider.value.backend() != GpuBackend.Vulkan {
         gpuVkDropMappingRegion(region)
