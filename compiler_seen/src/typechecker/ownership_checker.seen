@@ -910,6 +910,10 @@ fun ownPlaceText(expression: ParserExpressionNode) r: String {
         return receiver + "." + expression.callee + "(...)"
     }
     if expression.kind == "Call" { return expression.callee + "(...)" }
+    if expression.kind == "Unary" and expression.operator == "*" and
+        expression.operands.length() > 0 {
+        return "*" + ownPlaceText(expression.operands[0])
+    }
     return "this value"
 }
 
@@ -1307,6 +1311,8 @@ fun ownIsBorrowedValue(c: OwnChecker, registry: SemanticDeclarationRegistry, exp
         return ownIsBorrowedValue(c, registry, base)
     }
     if kind == "IndexAccess" { return true }
+    // A raw pointer load (`*pointer`) reads a value the pointee keeps owning.
+    if kind == "Unary" and expression.operator == "*" { return true }
     if kind == "MethodCall" { return ownCallResultIsBorrowed(c, registry, expression) }
     if kind == "Call" {
         let callee = localCalleeIndex(c.env, registry, expression)
@@ -1346,9 +1352,36 @@ fun ownCheckBorrowedConsumed(c: OwnChecker, rootBody: BlockNode, localTypes: Loc
         return
     }
     let placeText = ownPlaceText(expression)
+    if ownReadsThroughRawPointer(c, registry, expression) {
+        ownReportMoveFromRawPointer(c, placeText, context)
+        return
+    }
     let hint = ownExtractionMoveHint(c, expression)
     ownReportMoveFromPlace(c, placeText,
         "a value its container keeps owning", context, hint)
+}
+
+// True for a load through a raw pointer: `*pointer` or `pointer[i]`.
+fun ownReadsThroughRawPointer(c: OwnChecker, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.operands.length() == 0 { return false }
+    if expression.kind == "Unary" { return expression.operator == "*" }
+    if expression.kind != "IndexAccess" { return false }
+    return localTypeOfExpression(c.env, registry, expression.operands[0]).startsWith("*")
+}
+
+// Moving a non-Copy value out of a raw pointer load would make a second
+// owner of the pointee, which both owners then free (Rust E0507). `unsafe`
+// permits the load, not the move: the only audited way to turn an address
+// back into an owner is adoptRawOwner.
+fun ownReportMoveFromRawPointer(c: OwnChecker, placeText: String, context: String)
+    r: Void {
+    ownReportMoveFromPlace(c, placeText,
+        "a value behind a raw pointer, which keeps owning it even inside unsafe",
+        context, "moving it would make a second owner that frees it twice; " +
+        "keep borrowing it, copy the Copy fields you need or clone it, or " +
+        "hand the owner over as an address with intoRawOwner(...) and take " +
+        "it back exactly once with adoptRawOwner<T>(...)")
 }
 
 fun ownConsumesNullableFieldOfOwner(c: OwnChecker, registry: SemanticDeclarationRegistry,
@@ -1603,6 +1636,10 @@ fun ownConsumePlace(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
                 context, ownMoveHint(0))
             return
         }
+    }
+    if ownReadsThroughRawPointer(c, registry, expression) {
+        ownReportMoveFromRawPointer(c, placeText, context)
+        return
     }
     var what = "owned by its container"
     if fieldOnly == 0 { what = "an element owned by its container" }
@@ -2949,6 +2986,11 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         ownConsumePlace(c, rootBody, localTypes, registry, expression, context)
         return
     }
+    if kind == "Unary" and expression.operator == "*" {
+        ownRead(c, rootBody, localTypes, registry, expression)
+        ownCheckBorrowedConsumed(c, rootBody, localTypes, registry, expression, context)
+        return
+    }
     if kind == "IfExpression" {
         let _ = ownIfExpression(c, rootBody, localTypes, registry, expression, 1, false, context)
         return
@@ -3114,6 +3156,11 @@ fun ownInitializerValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
             if ownIsBorrowedValue(c, registry, initializer) {
                 return 2
             }
+        }
+        if kind == "Unary" and initializer.operator == "*" {
+            // `let e = *pointer` views the pointee; it never becomes a
+            // second owner of it.
+            return 2
         }
         return 1
     }
