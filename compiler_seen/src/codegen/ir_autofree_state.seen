@@ -255,40 +255,41 @@ fun dropBindValueLayoutMetadataState() r: Void {
     var valueClasses = ""
     var i = 0
     while i < getGlobalStructNamesImpl().length() {
-        if isDataTypeState(getGlobalStructNamesImpl()[i]) {
-            inlineTypes = inlineTypes + "|" + getGlobalStructNamesImpl()[i]
-            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) {
-                let directDrop = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
+        let structName = getGlobalStructNamesImpl()[i]
+        if isDataTypeState(structName) {
+            inlineTypes = inlineTypes + "|" + structName
+            if isInlineDataStructState(structName) {
+                let directDrop = moduleReceiverMethodIdentityImpl(structName, "drop")
                 if directDrop != "" and
                     genericAggregateRegistryImpl().isLifecycleDestructor(directDrop) {
-                    destructorRows = destructorRows + getGlobalStructNamesImpl()[i] + "\t" +
-                        getGlobalStructNamesImpl()[i] + "_drop\n"
+                    destructorRows = destructorRows + structName + "\t" +
+                        structName + "_drop\n"
                 }
             }
-            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
-                isImmutableValueTypeState(getGlobalStructNamesImpl()[i]) {
-                activeInlineTypes = activeInlineTypes + "|" + getGlobalStructNamesImpl()[i]
+            if isInlineDataStructState(structName) and
+                isImmutableValueTypeState(structName) {
+                activeInlineTypes = activeInlineTypes + "|" + structName
             }
-            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
-                dropInlineHasUserCleanupState(getGlobalStructNamesImpl()[i], 0) {
-                userCleanupTypes = userCleanupTypes + "|" + getGlobalStructNamesImpl()[i]
+            if isInlineDataStructState(structName) and
+                dropInlineHasUserCleanupState(structName, 0) {
+                userCleanupTypes = userCleanupTypes + "|" + structName
             }
-            if isInlineDataStructState(getGlobalStructNamesImpl()[i]) and
-                not isImmutableValueTypeState(getGlobalStructNamesImpl()[i]) {
-                ownedInlineTypes = ownedInlineTypes + "|" + getGlobalStructNamesImpl()[i]
+            if isInlineDataStructState(structName) and
+                not isImmutableValueTypeState(structName) {
+                ownedInlineTypes = ownedInlineTypes + "|" + structName
             }
         }
-        if isImmutableValueClassState(getGlobalStructNamesImpl()[i]) {
-            valueClasses = valueClasses + "|" + getGlobalStructNamesImpl()[i]
+        if isImmutableValueClassState(structName) {
+            valueClasses = valueClasses + "|" + structName
         } else if dropGlueActive() {
             // A generic instance hosted by another module (Ok, Err, storeErr
             // of core.result) stores a Value class this module cannot name by
             // its row. Resolve the row's declaration so the copy into owning
             // storage retains here exactly as in the declaring module; left
             // out, the instance moved a borrowed count (double release).
-            let declared = modulePhysicalClassCanonicalImpl(getGlobalStructNamesImpl()[i])
+            let declared = modulePhysicalClassCanonicalImpl(structName)
             if declared != "" and isImmutableValueClassState(declared) {
-                valueClasses = valueClasses + "|" + getGlobalStructNamesImpl()[i]
+                valueClasses = valueClasses + "|" + structName
             }
         }
         i = i + 1
@@ -309,18 +310,19 @@ fun dropBindValueLayoutMetadataState() r: Void {
     var destructorFieldRows: String = ""
     i = 0
     while i < getGlobalStructNamesImpl().length() {
-        var destructor = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
-        if dropHierarchyType(getGlobalStructNamesImpl()[i]) {
+        let structName = getGlobalStructNamesImpl()[i]
+        var destructor = moduleReceiverMethodIdentityImpl(structName, "drop")
+        if dropHierarchyType(structName) {
             // A descendant's prefix executes the actual inherited body; its
             // finite field paths must use that body's validated AST metadata.
-            destructor = dropCanonicalUserDestructorState(getGlobalStructNamesImpl()[i])
+            destructor = dropCanonicalUserDestructorState(structName)
         }
         if destructor != "" {
             let bodyPaths = dropSplitList(genericAggregateRegistryImpl().lifecycleDestructorFieldPaths(destructor), "\n")
             var bodyPath = 0
             while bodyPath < bodyPaths.length() {
-                let numeric = dropResolveDestructorFieldPathState(getGlobalStructNamesImpl()[i], bodyPaths[bodyPath])
-                if numeric != "" { destructorFieldRows = destructorFieldRows + getGlobalStructNamesImpl()[i] + "\t" + numeric + "\n" }
+                let numeric = dropResolveDestructorFieldPathState(structName, bodyPaths[bodyPath])
+                if numeric != "" { destructorFieldRows = destructorFieldRows + structName + "\t" + numeric + "\n" }
                 bodyPath = bodyPath + 1
             }
         }
@@ -330,19 +332,20 @@ fun dropBindValueLayoutMetadataState() r: Void {
     var frameTypes = ""
     i = 0
     while i < getGlobalStructNamesImpl().length() {
-        if dropGlueActive() and not isDataTypeState(getGlobalStructNamesImpl()[i]) {
-            let direct = moduleReceiverMethodIdentityImpl(getGlobalStructNamesImpl()[i], "drop")
-            let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + getGlobalStructNamesImpl()[i] + "|")
-            let foreignDestructor = lookupCResourceDestructorStateImpl(getGlobalStructNamesImpl()[i],
+        let structName = getGlobalStructNamesImpl()[i]
+        if dropGlueActive() and not isDataTypeState(structName) {
+            let direct = moduleReceiverMethodIdentityImpl(structName, "drop")
+            let excluded = ("|" + g_dropExcludedCache + "|").contains("|" + structName + "|")
+            let foreignDestructor = lookupCResourceDestructorStateImpl(structName,
                 getFeatureCResourceClassesImpl(), getFeatureCResourceDestructorsImpl())
-            if dropHierarchyType(getGlobalStructNamesImpl()[i]) and dropCanonicalUserDestructorState(getGlobalStructNamesImpl()[i]) != "" {
-                frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
+            if dropHierarchyType(structName) and dropCanonicalUserDestructorState(structName) != "" {
+                frameTypes = frameTypes + "|" + structName
             } else {
             if not excluded and (foreignDestructor == "" or foreignDestructor == "free") and
                 direct != "" and
                 genericAggregateRegistryImpl().isLifecycleDestructor(direct) {
-                if ("\n" + destructorFieldRows).contains("\n" + getGlobalStructNamesImpl()[i] + "\t") {
-                    frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
+                if ("\n" + destructorFieldRows).contains("\n" + structName + "\t") {
+                    frameTypes = frameTypes + "|" + structName
                 } else {
                     let rows = getGlobalStructFieldTypesImpl()
                     if i < rows.length() {
@@ -351,7 +354,7 @@ fun dropBindValueLayoutMetadataState() r: Void {
                         while field < fields.length() {
                             if dropOwnedInlineType(fields[field]) and
                                 dropInlineUserCleanupType(fields[field]) {
-                                frameTypes = frameTypes + "|" + getGlobalStructNamesImpl()[i]
+                                frameTypes = frameTypes + "|" + structName
                                 break
                             }
                             field = field + 1
@@ -2730,7 +2733,8 @@ fun dropRegisterInlineOwnerPlacesState(output: StringBuilder,
     while i < getPreAllocatedVarsWithGlobalStateImpl().length() and i < getPreAllocatedRegsWithGlobalStateImpl().length() {
         if getPreAllocatedVarsWithGlobalStateImpl()[i].startsWith(prefix) {
             let path = getPreAllocatedVarsWithGlobalStateImpl()[i].substring(prefix.length(), getPreAllocatedVarsWithGlobalStateImpl()[i].length())
-            if not dropBindPlaceLiveFlag(output, slot, path, getPreAllocatedRegsWithGlobalStateImpl()[i], activeIndex, initialized) {
+            let flagReg = getPreAllocatedRegsWithGlobalStateImpl()[i]
+            if not dropBindPlaceLiveFlag(output, slot, path, flagReg, activeIndex, initialized) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: cannot bind planned inline field validity")
             }
             dropEnsurePlannedPlaceStorageState(typeName, path)
