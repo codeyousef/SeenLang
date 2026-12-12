@@ -10,7 +10,9 @@ fun main() r: Int { unsafe {
     while iteration < 100 {
         let state = IrScalarState.create(); let output = [0, 0, 0, 0, 0, 0]; irRequire(state.addBuffer(output) == 0)
         let arguments = [0]; irRequire(runIrScalarWitness(module, state, 1, arguments)); arguments.free()
-        irRequire(output[0] == 8 and output[1] == 2 and output[2] == 2 and output[3] == 2 and output[4] == 1 and output[5] == -2147483648)
+        // The witness owns the buffer now; read the results back through it.
+        let observed = state.buffers[0]
+        irRequire(observed[0] == 8 and observed[1] == 2 and observed[2] == 2 and observed[3] == 2 and observed[4] == 1 and observed[5] == -2147483648)
         irRequire(state.barriers == 1 and state.faults == 0); state.release()
         irRequire(seen_memory_used_bytes() == baseline); iteration = iteration + 1
     }
@@ -20,7 +22,8 @@ fun main() r: Int { unsafe {
     let state = IrScalarState.create(); let input = [7]; let output = [0, 0, 0]
     irRequire(state.addBuffer(input) == 0 and state.addBuffer(output) == 1)
     let arguments = [0, 1]; irRequire(runIrScalarWitness(logical, state, 0, arguments)); arguments.free()
-    irRequire(output[0] == 42 and output[1] == 0 and output[2] == 0 and state.faults == 3)
+    let lazyOutput = state.buffers[1]
+    irRequire(lazyOutput[0] == 42 and lazyOutput[1] == 0 and lazyOutput[2] == 0 and state.faults == 3)
     state.release(); logical.release()
     println("PASS: GPU-001B scalar witness preserves short circuit effects and checked fault progress")
     let wide = irLowerSource("@compute(64) fun wide() { }")

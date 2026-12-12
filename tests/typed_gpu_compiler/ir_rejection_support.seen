@@ -9,7 +9,7 @@ import json.builder.{JsonBuilder_new, destroyJsonBuilder, releaseJsonText}
 fun rejectionExpect(program: ProgramNode, code: String, message: String, line: Int, column: Int, emit: Bool) r: Void {
     let result = lowerGpuProgram(program, "rejection.seen")
     if not result.isErr() { abort("GPU rejection fixture unexpectedly lowered successfully; expected " + code) }
-    let validation = result.unwrapErr(); result.releaseContainer()
+    let validation = result.intoErr()
     if validation.diagnostics.length() != 1 { abort("GPU rejection fixture expected exactly one diagnostic") }
     let error = validation.diagnostics[0]
     if error.code != code { abort("GPU rejection fixture diagnostic code differs from its golden") }
@@ -31,8 +31,8 @@ fun rejectionExpect(program: ProgramNode, code: String, message: String, line: I
 }
 fun rejectionObserve(program: ProgramNode, expected: Int) r: Void {
     let result = lowerGpuProgram(program, "observed.seen"); irRequire(result.isOkay())
-    let module = result.unwrap(); result.releaseContainer(); let state = IrScalarState.create(); let output = [0]
+    let module = result.intoOk(); let state = IrScalarState.create(); let output = [0]
     irRequire(state.addBuffer(output) == 0); let arguments = [0]
-    irRequire(runIrScalarWitness(module, state, 0, arguments) and output[0] == expected and state.faults == 0)
+    irRequire(runIrScalarWitness(module, state, 0, arguments) and state.buffers[0][0] == expected and state.faults == 0)
     arguments.free(); state.release(); module.release()
 }
