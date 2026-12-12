@@ -536,7 +536,9 @@ TOML
         # umask reaches the directories the compiler creates and its files
         # instead: 0277 leaves no write permission (worker write fault), 0466
         # a writable directory whose summaries cannot be read back (read
-        # fault). A check creates nothing else under the artifact root.
+        # fault). A check creates nothing else under the artifact root. The
+        # attested runner verifies containment with owner access and hands
+        # this exact umask to the compiler only.
         summary_status=0
         (umask 0277; run_compiler check "$SUMMARY_PROJECT/src/main.seen" --no-fork) \
             >"$WORK_DIR/summary-write-fault.log" 2>&1 || summary_status=$?

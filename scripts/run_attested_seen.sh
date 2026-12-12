@@ -13,6 +13,19 @@ fail() {
     exit 126
 }
 
+# The caller's umask belongs to the compiler it runs: a test may restrict it
+# to fault the compiler's own files. Containment verification below writes
+# and reads back its own private evidence, so it runs with the caller's
+# group/other mask but full owner access; the compiler gets the exact caller
+# umask at exec. Verification is never skipped or narrowed by the mask.
+CALLER_UMASK=$(umask)
+case "$CALLER_UMASK" in
+    [0-7][0-7][0-7][0-7]) ;;
+    *) fail "could not read the caller umask" ;;
+esac
+umask "$(printf '%04o' $((8#$CALLER_UMASK & 8#077)))" ||
+    fail "could not set the verification umask"
+
 LLVM_FAILURE_PROBE_STAGE=""
 if [ "${1:-}" = "--llvm-failure-probe" ]; then
     case "${2:-}" in opt|object) LLVM_FAILURE_PROBE_STAGE=$2 ;; *) fail 'invalid LLVM failure-probe stage' ;; esac
@@ -318,6 +331,7 @@ if [ "$DETERMINISTIC_ENVIRONMENT" = "1" ]; then
             OPTIONAL_ENV+=("$variable=${!variable}")
         fi
     done
+    umask "$CALLER_UMASK" || fail "could not restore the caller umask"
     exec env -i \
         LD_PRELOAD="$SERIALIZER" \
         SEEN_FORK_SERIALIZER_TARGET="$COMPILER" \
@@ -334,6 +348,7 @@ if [ "$DETERMINISTIC_ENVIRONMENT" = "1" ]; then
         "${OPTIONAL_ENV[@]}" "$COMPILER" "${ARGS[@]}"
 fi
 
+umask "$CALLER_UMASK" || fail "could not restore the caller umask"
 exec env -u SEEN_FORK_SERIALIZER_ROOT_PID -u SEEN_LLVM_FAILURE_PROBE_STAGE \
     "${CONSUMER_UNSET_ENV[@]}" \
     LD_PRELOAD="$SERIALIZER" \
