@@ -83,13 +83,13 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
                 output.append("  " + pointer + " = alloca " + llvmElement + "\n")
                 output.append("  store " + llvmElement + " " + fillValue + ", ptr " + pointer + "\n")
             }
-            let size = emitLlvmTypeSizeImpl(output, getFeatureRegBoxImpl(), llvmElement)
-            let alignment = emitLlvmTypeAlignmentImpl(output, getFeatureRegBoxImpl(), llvmElement)
+            let size = emitLlvmTypeSizeImpl(output, llvmElement)
+            let alignment = emitLlvmTypeAlignmentImpl(output, llvmElement)
             let array = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + array + " = call ptr @seen_arr_new_typed_filled(i64 " + size +
                 ", i64 " + alignment + ", i64 " + count + ", ptr " + pointer + ", ptr " + callback + ")\n")
             if expr.arguments[1].kind == "StructLiteral" {
-                releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), fillValue,
+                releaseTypedLiteralStorageImpl(output, fillValue,
                     getDataTypeSizeState(arrayCtorPlan.elementType), llvmElement)
             }
             output.append("  call void @llvm.stackrestore(ptr " + marker + ")\n")
@@ -98,10 +98,10 @@ fun tryGenerateArrayConstructorCallState(ctx: CodegenLoweringContext,
         let llvmElement = mapDataElementTypeState(arrayCtorPlan.elementType)
         var count: String = ""
         if arrayCtorPlan.mode == 2 { count = lowerExpression(ctx, expr.arguments[0]) }
-        let typedArray = emitTypedArrayAllocationImpl(output, getFeatureRegBoxImpl(), llvmElement)
+        let typedArray = emitTypedArrayAllocationImpl(output, llvmElement)
         if arrayCtorPlan.mode == 2 {
             output.append("  call void @seen_bounds_check(i64 " + count + ", i64 9223372036854775807)\n")
-            let alignment = emitLlvmTypeAlignmentImpl(output, getFeatureRegBoxImpl(), llvmElement)
+            let alignment = emitLlvmTypeAlignmentImpl(output, llvmElement)
             output.append("  call void @seen_arr_reserve_typed(ptr " + typedArray +
                 ", i64 " + count + ", i64 " + alignment + ")\n")
         }
@@ -172,7 +172,7 @@ fun coerceConstructorArgForLlvmTargetState(output: StringBuilder,
     if sourceSeenType != "" and sourceSeenType != "Unknown" {
         sourceLlvmType = mapTypeState(sourceSeenType)
     }
-    return coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+    return coerceValueForLlvmTargetImpl(output,
         targetLlvmType, sourceSeenType, sourceLlvmType, valueReg)
 }
 
@@ -428,7 +428,7 @@ fun emitClassConstructorArgumentStoresState(
                 (narrowPayloadTypeImpl(ctorValueSeenType) == "" and
                 not ctorValueSeenType.startsWith("Option")) {
                 let ctorBoxedReg = coerceOptionStoreValueCoreImpl(output,
-                    getFeatureRegBoxImpl(), ctorTypePlan.fieldSeenType,
+                    ctorTypePlan.fieldSeenType,
                     ctorValueSeenType, ctorArgReg, ctorArgExpr.kind,
                     getGlobalStructNamesImpl())
                 if ctorBoxedReg != ctorArgReg {
@@ -483,7 +483,7 @@ fun emitClassConstructorArgumentStoresState(
                 output.append("  " + loaded + " = load " + ctorStoreLlvmType +
                     ", ptr " + ctorArgReg + "\n")
                 dropValueAliasGroupTemp(ctorArgReg, loaded, dataType)
-                releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(),
+                releaseTypedLiteralStorageImpl(output,
                     ctorArgReg, getDataTypeSizeState(dataType),
                     ctorStoreLlvmType)
                 ctorStoreReg = loaded
@@ -527,10 +527,10 @@ fun tryGenerateHeapClassConstructorCallState(
     }
 
     appendPositionalFieldDefaultsState(expr, funcName, structIdx)
-    let ptrReg = emitClassHeapAllocationImpl(output, getFeatureRegBoxImpl(),
+    let ptrReg = emitClassHeapAllocationImpl(output,
         structIdx, getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
         getGlobalStructLayoutsImpl())
-    emitClassArrayFieldInitializersFromImpl(output, getFeatureRegBoxImpl(),
+    emitClassArrayFieldInitializersFromImpl(output,
         ptrReg, structIdx, getGlobalStructNamesImpl(),
         getGlobalStructSizesImpl(), getGlobalStructLayoutsImpl(),
         getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
@@ -638,7 +638,7 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
             output.append("  " + loaded + " = load " + mapTypeState(valueType) +
                 ", ptr " + value + "\n")
             dropValueAliasGroupTemp(value, loaded, valueType)
-            releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), value,
+            releaseTypedLiteralStorageImpl(output, value,
                 getDataTypeSizeState(valueType), mapTypeState(valueType))
             value = loaded
             valueKind = "__seen_inline_ssa"
@@ -648,7 +648,7 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
             (value == "0" or value == "null" or
             (narrowPayloadTypeImpl(valueType) == "" and not valueType.startsWith("Option"))) {
             let boxType = optionFieldBoxTypeState(fieldType, valueType)
-            value = coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
+            value = coerceOptionStoreValueCoreImpl(output,
                 boxType, valueType, value, valueKind, getGlobalStructNamesImpl())
             ownedType = boxType
         } else {

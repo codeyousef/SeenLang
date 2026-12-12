@@ -8,6 +8,7 @@ import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, safet
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_binary_plan.{rightShiftOpcodeForSeenTypeImpl,
+import codegen.ir_codegen_state.{codegenRegBox}
     rightShiftCountMaskForSeenTypeImpl}
 
 ///
@@ -42,7 +43,7 @@ fun integerDivisorNeedsCheckImpl(rightExprKind: String, rightReg: String)
     return allZero
 }
 
-fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: Array<Int>,
+fun emitBinaryOpImpl(output: StringBuilder, boundsLabelBox: Array<Int>,
     cseClearSignal: Array<Int>,
     operator: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String,
@@ -62,7 +63,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         if operator == "/" { float32Op = "fdiv" }
         if operator == "%" { float32Op = "frem" }
         if float32Op != "" {
-            let float32Result = getNextRegFn(regBox)
+            let float32Result = getNextRegFn(codegenRegBox())
             output.append("  " + float32Result + " = " + float32Op +
                 " float " + leftReg + ", " + rightReg + "\n")
             return float32Result
@@ -74,32 +75,32 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
             var leftStrReg = leftReg
             var rightStrReg = rightReg
             if leftType == "Char" {
-                leftStrReg = getNextRegFn(regBox)
+                leftStrReg = getNextRegFn(codegenRegBox())
                 output.append("  " + leftStrReg + " = call %SeenString @seen_char_to_str(i64 " + leftReg + ")\n")
             }
             if leftType != "Char" and leftType == "Int" {
-                leftStrReg = getNextRegFn(regBox)
+                leftStrReg = getNextRegFn(codegenRegBox())
                 output.append("  " + leftStrReg + " = call %SeenString @seen_int_to_string(i64 " + leftReg + ")\n")
             }
             if leftType == "Float" {
-                leftStrReg = getNextRegFn(regBox)
+                leftStrReg = getNextRegFn(codegenRegBox())
                 let doubleLeftReg = normalizeDoubleLiteralForLlvmImpl(leftReg)
                 output.append("  " + leftStrReg + " = call %SeenString @seen_float_to_string(double " + doubleLeftReg + ")\n")
             }
             if rightType == "Char" {
-                rightStrReg = getNextRegFn(regBox)
+                rightStrReg = getNextRegFn(codegenRegBox())
                 output.append("  " + rightStrReg + " = call %SeenString @seen_char_to_str(i64 " + rightReg + ")\n")
             }
             if rightType != "Char" and rightType == "Int" {
-                rightStrReg = getNextRegFn(regBox)
+                rightStrReg = getNextRegFn(codegenRegBox())
                 output.append("  " + rightStrReg + " = call %SeenString @seen_int_to_string(i64 " + rightReg + ")\n")
             }
             if rightType == "Float" {
-                rightStrReg = getNextRegFn(regBox)
+                rightStrReg = getNextRegFn(codegenRegBox())
                 let doubleRightReg = normalizeDoubleLiteralForLlvmImpl(rightReg)
                 output.append("  " + rightStrReg + " = call %SeenString @seen_float_to_string(double " + doubleRightReg + ")\n")
             }
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = call %SeenString @seen_str_concat_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
             if rightExprKind == "Literal" and rightLiteralValue == "" {
                 output.append("  ; COW candidate: string copy via concat with empty\n")
@@ -111,7 +112,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         }
         if leftType == "Float" or rightType == "Float" {
             if leftType == "Float" and rightType == "Float" {
-                let resultReg = getNextRegFn(regBox)
+                let resultReg = getNextRegFn(codegenRegBox())
                 let fLeft = normalizeDoubleLiteralForLlvmImpl(leftReg)
                 let fRight = normalizeDoubleLiteralForLlvmImpl(rightReg)
                 output.append("  " + resultReg + " = fadd " + fpFlagsImpl() + "double " + fLeft + ", " + fRight + "\n")
@@ -120,7 +121,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
             var fAddLeft = leftReg
             var fAddRight = rightReg
             if leftType != "Float" {
-                let cvtL = getNextRegFn(regBox)
+                let cvtL = getNextRegFn(codegenRegBox())
                 // FEL-1553: UInt64 converts unsigned.
                 var addLeftConv = "sitofp"
                 if leftType == "UInt64" {
@@ -130,7 +131,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 fAddLeft = cvtL
             }
             if rightType != "Float" {
-                let cvtR = getNextRegFn(regBox)
+                let cvtR = getNextRegFn(codegenRegBox())
                 var addRightConv = "sitofp"
                 if rightType == "UInt64" {
                     addRightConv = "uitofp"
@@ -138,13 +139,13 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 output.append("  " + cvtR + " = " + addRightConv + " i64 " + rightReg + " to double\n")
                 fAddRight = cvtR
             }
-            let fAddRes = getNextRegFn(regBox)
+            let fAddRes = getNextRegFn(codegenRegBox())
             let fAddLeftNorm = normalizeDoubleLiteralForLlvmImpl(fAddLeft)
             let fAddRightNorm = normalizeDoubleLiteralForLlvmImpl(fAddRight)
             output.append("  " + fAddRes + " = fadd " + fpFlagsImpl() + "double " + fAddLeftNorm + ", " + fAddRightNorm + "\n")
             return fAddRes
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         var isInductionIncr = false
             if inductionVarName != "" {
                 var leftVarName = leftLiteralValue
@@ -167,9 +168,9 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     // SSA numbers stay ascending; the checked value gets a new one.
                     let ovfResult = resultReg
                     output.append("  " + ovfResult + " = call " + ovfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "add.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
-                    let ovfVal = getNextRegFn(regBox)
+                    let ovfVal = getNextRegFn(codegenRegBox())
                     output.append("  " + ovfVal + " = extractvalue " + ovfTy + " " + ovfResult + ", 0\n")
-                    let ovfFlag = getNextRegFn(regBox)
+                    let ovfFlag = getNextRegFn(codegenRegBox())
                     output.append("  " + ovfFlag + " = extractvalue " + ovfTy + " " + ovfResult + ", 1\n")
                     let ovfPanic = "ovf_panic_" + ovfResult.substring(1, ovfResult.length())
                     let ovfOk = "ovf_ok_" + ovfResult.substring(1, ovfResult.length())
@@ -180,7 +181,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  unreachable\n")
                     output.append(ovfOk + ":\n")
                     cseClearSignal[0] = 1
-                    let checkedAddReg = getNextRegFn(regBox)
+                    let checkedAddReg = getNextRegFn(codegenRegBox())
                     output.append("  " + checkedAddReg + " = add i64 " + ovfVal + ", 0 ; checked add\n")
                     return checkedAddReg
                 } else {
@@ -190,19 +191,19 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         return resultReg
     }
 
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     var opHandled = false
     if (operator == "&" or operator == "|") and
         (leftType == "Bool" or rightType == "Bool") {
 
         var boolLeftReg = leftReg
         if leftType != "Bool" {
-            boolLeftReg = getNextRegFn(regBox)
+            boolLeftReg = getNextRegFn(codegenRegBox())
             output.append("  " + boolLeftReg + " = icmp ne i64 " + leftReg + ", 0\n")
         }
         var boolRightReg = rightReg
         if rightType != "Bool" {
-            boolRightReg = getNextRegFn(regBox)
+            boolRightReg = getNextRegFn(codegenRegBox())
             output.append("  " + boolRightReg + " = icmp ne i64 " + rightReg + ", 0\n")
         }
         if operator == "&" {
@@ -237,7 +238,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  " + resultReg + " = " + convSel5 + " i64 " + rightReg + " to double\n")
                     fSubRight = resultReg
                 }
-                let fSubRes = getNextRegFn(regBox)
+                let fSubRes = getNextRegFn(codegenRegBox())
                 let fSubLeftNorm = normalizeDoubleLiteralForLlvmImpl(fSubLeft)
                 let fSubRightNorm = normalizeDoubleLiteralForLlvmImpl(fSubRight)
                 output.append("  " + fSubRes + " = fsub " + fpFlagsImpl() + "double " + fSubLeftNorm + ", " + fSubRightNorm + "\n")
@@ -264,9 +265,9 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     // SSA numbers stay ascending; the checked value gets a new one.
                     let ovfSubResult = resultReg
                     output.append("  " + ovfSubResult + " = call " + sovfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "sub.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
-                    let ovfSubVal = getNextRegFn(regBox)
+                    let ovfSubVal = getNextRegFn(codegenRegBox())
                     output.append("  " + ovfSubVal + " = extractvalue " + sovfTy + " " + ovfSubResult + ", 0\n")
-                    let ovfSubFlag = getNextRegFn(regBox)
+                    let ovfSubFlag = getNextRegFn(codegenRegBox())
                     output.append("  " + ovfSubFlag + " = extractvalue " + sovfTy + " " + ovfSubResult + ", 1\n")
                     let ovfSubPanic = "ovf_panic_" + ovfSubResult.substring(1, ovfSubResult.length())
                     let ovfSubOk = "ovf_ok_" + ovfSubResult.substring(1, ovfSubResult.length())
@@ -277,7 +278,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  unreachable\n")
                     output.append(ovfSubOk + ":\n")
                     cseClearSignal[0] = 1
-                    let checkedSubReg = getNextRegFn(regBox)
+                    let checkedSubReg = getNextRegFn(codegenRegBox())
                     output.append("  " + checkedSubReg + " = add i64 " + ovfSubVal + ", 0 ; checked sub\n")
                     return checkedSubReg
                 } else {
@@ -312,7 +313,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  " + resultReg + " = " + convSel6 + " i64 " + rightReg + " to double\n")
                     fMulRight = resultReg
                 }
-                let fMulRes = getNextRegFn(regBox)
+                let fMulRes = getNextRegFn(codegenRegBox())
                 let fMulLeftNorm = normalizeDoubleLiteralForLlvmImpl(fMulLeft)
                 let fMulRightNorm = normalizeDoubleLiteralForLlvmImpl(fMulRight)
                 output.append("  " + fMulRes + " = fmul " + fpFlagsImpl() + "double " + fMulLeftNorm + ", " + fMulRightNorm + "\n")
@@ -326,9 +327,9 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 // SSA numbers stay ascending; the checked value gets a new one.
                 let ovfMulResult = resultReg
                 output.append("  " + ovfMulResult + " = call " + movfTy + " @llvm." + overflowSignPrefixImpl(leftType, rightType) + "mul.with.overflow.i64(i64 " + leftReg + ", i64 " + rightReg + ")\n")
-                let ovfMulVal = getNextRegFn(regBox)
+                let ovfMulVal = getNextRegFn(codegenRegBox())
                 output.append("  " + ovfMulVal + " = extractvalue " + movfTy + " " + ovfMulResult + ", 0\n")
-                let ovfMulFlag = getNextRegFn(regBox)
+                let ovfMulFlag = getNextRegFn(codegenRegBox())
                 output.append("  " + ovfMulFlag + " = extractvalue " + movfTy + " " + ovfMulResult + ", 1\n")
                 let ovfMulPanic = "ovf_panic_" + ovfMulResult.substring(1, ovfMulResult.length())
                 let ovfMulOk = "ovf_ok_" + ovfMulResult.substring(1, ovfMulResult.length())
@@ -339,7 +340,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                 output.append("  unreachable\n")
                 output.append(ovfMulOk + ":\n")
                 cseClearSignal[0] = 1
-                let checkedMulReg = getNextRegFn(regBox)
+                let checkedMulReg = getNextRegFn(codegenRegBox())
                 output.append("  " + checkedMulReg + " = add i64 " + ovfMulVal + ", 0 ; checked mul\n")
                 return checkedMulReg
             } else {
@@ -373,7 +374,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  " + resultReg + " = " + convSel7 + " i64 " + rightReg + " to double\n")
                     fDivRight = resultReg
                 }
-                let fDivRes = getNextRegFn(regBox)
+                let fDivRes = getNextRegFn(codegenRegBox())
                 let fDivLeftNorm = normalizeDoubleLiteralForLlvmImpl(fDivLeft)
                 let fDivRightNorm = normalizeDoubleLiteralForLlvmImpl(fDivRight)
                 output.append("  " + fDivRes + " = fdiv " + fpFlagsImpl() + "double " + fDivLeftNorm + ", " + fDivRightNorm + "\n")
@@ -419,7 +420,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
                     output.append("  " + resultReg + " = " + convSel8 + " i64 " + rightReg + " to double\n")
                     fRemRight = resultReg
                 }
-                let fRemRes = getNextRegFn(regBox)
+                let fRemRes = getNextRegFn(codegenRegBox())
                 let fRemLeftNorm = normalizeDoubleLiteralForLlvmImpl(fRemLeft)
                 let fRemRightNorm = normalizeDoubleLiteralForLlvmImpl(fRemRight)
                 output.append("  " + fRemRes + " = frem " + fpFlagsImpl() + "double " + fRemLeftNorm + ", " + fRemRightNorm + "\n")
@@ -460,7 +461,7 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         opHandled = true
     }
     if not opHandled {
-        let comparisonResult = emitComparisonBinaryOpImpl(output, regBox,
+        let comparisonResult = emitComparisonBinaryOpImpl(output,
             operator, resultReg, leftReg, rightReg, leftType, rightType,
             leftExprKind, leftLiteralValue, rightExprKind, rightLiteralValue,
             leftMappedType)
@@ -475,16 +476,16 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         if safetyPanicOnOverflowImpl() {
             output.append("  " + resultReg + " = icmp ugt i64 " + rightReg +
                 ", " + shlMask.toString() + "\n")
-            emitOverflowTrapImpl(output, regBox, resultReg, 6, leftReg,
+            emitOverflowTrapImpl(output, resultReg, 6, leftReg,
                 rightReg)
-            let checkedShlReg = getNextRegFn(regBox)
+            let checkedShlReg = getNextRegFn(codegenRegBox())
             output.append("  " + checkedShlReg + " = shl i64 " + leftReg +
                 ", " + rightReg + "\n")
             return checkedShlReg
         }
         output.append("  " + resultReg + " = and i64 " + rightReg + ", " +
             shlMask.toString() + "\n")
-        let maskedShlReg = getNextRegFn(regBox)
+        let maskedShlReg = getNextRegFn(codegenRegBox())
         output.append("  " + maskedShlReg + " = shl i64 " + leftReg + ", " +
             resultReg + "\n")
         return maskedShlReg
@@ -499,13 +500,13 @@ fun emitBinaryOpImpl(output: StringBuilder, regBox: Array<Int>, boundsLabelBox: 
         if safetyPanicOnOverflowImpl() {
             output.append("  " + resultReg + " = icmp ugt i64 " + rightReg +
                 ", " + shiftMask.toString() + "\n")
-            emitOverflowTrapImpl(output, regBox, resultReg, 6, leftReg,
+            emitOverflowTrapImpl(output, resultReg, 6, leftReg,
                 rightReg)
-            countReg = getNextRegFn(regBox)
+            countReg = getNextRegFn(codegenRegBox())
         }
         output.append("  " + countReg + " = and i64 " + rightReg +
             ", " + shiftMask.toString() + "\n")
-        let shiftResultReg = getNextRegFn(regBox)
+        let shiftResultReg = getNextRegFn(codegenRegBox())
         let shiftOpcode = rightShiftOpcodeForSeenTypeImpl(leftType)
         output.append("  " + shiftResultReg + " = " + shiftOpcode +
             " i64 " + leftReg + ", " + countReg + "\n")

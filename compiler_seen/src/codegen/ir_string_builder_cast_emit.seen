@@ -7,6 +7,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl, getFixedWidthScalarSizeImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 ///
 StringBuilder method dispatch: append, writeToFile, appendInt, appendFloat, appendChar, clear, length, toString
@@ -14,38 +15,38 @@ receiverPtrReg must be pre-converted via convertReceiverToPtr
 arg0 is pre-generated argument (or "" if none)
 isFloatAppendFused: 1 if detected sb.append(__FloatToString(x)) pattern
 ///
-fun emitStringBuilderMethodImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitStringBuilderMethodImpl(output: StringBuilder,
     methodName: String, receiverPtrReg: String, arg0: String,
     isFloatAppendFused: Int) r: String {
     if methodName == "writeToFile" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i1 @StringBuilder_writeToFile_impl(ptr " + receiverPtrReg + ", %SeenString " + arg0 + ")\n")
         return resultReg
     }
     if methodName == "append" {
         if isFloatAppendFused == 1 {
-            let callRegF = getNextRegFn(regBox)
+            let callRegF = getNextRegFn(codegenRegBox())
             let doubleArg0 = normalizeDoubleLiteralForLlvmImpl(arg0)
             output.append("  " + callRegF + " = call i64 @StringBuilder_appendFloat(ptr " + receiverPtrReg + ", double " + doubleArg0 + ")\n")
             return "0"
         }
-        let callReg = getNextRegFn(regBox)
+        let callReg = getNextRegFn(codegenRegBox())
         output.append("  " + callReg + " = call i64 @StringBuilder_append(ptr " + receiverPtrReg + ", %SeenString " + arg0 + ")\n")
         return "0"
     }
     if methodName == "appendInt" {
-        let callReg = getNextRegFn(regBox)
+        let callReg = getNextRegFn(codegenRegBox())
         output.append("  " + callReg + " = call i64 @StringBuilder_appendInt(ptr " + receiverPtrReg + ", i64 " + arg0 + ")\n")
         return "0"
     }
     if methodName == "appendFloat" {
-        let callReg = getNextRegFn(regBox)
+        let callReg = getNextRegFn(codegenRegBox())
         let doubleArg0 = normalizeDoubleLiteralForLlvmImpl(arg0)
         output.append("  " + callReg + " = call i64 @StringBuilder_appendFloat(ptr " + receiverPtrReg + ", double " + doubleArg0 + ")\n")
         return "0"
     }
     if methodName == "appendChar" {
-        let callReg = getNextRegFn(regBox)
+        let callReg = getNextRegFn(codegenRegBox())
         output.append("  " + callReg + " = call i64 @StringBuilder_appendChar(ptr " + receiverPtrReg + ", i64 " + arg0 + ")\n")
         return "0"
     }
@@ -54,17 +55,17 @@ fun emitStringBuilderMethodImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
     if methodName == "length" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @StringBuilder_length(ptr " + receiverPtrReg + ")\n")
         return resultReg
     }
     if methodName == "toString" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call %SeenString @StringBuilder_toString(ptr " + receiverPtrReg + ")\n")
         return resultReg
     }
     if methodName == "view" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call %SeenString @StringBuilder_view(ptr " + receiverPtrReg + ")\n")
         return resultReg
     }

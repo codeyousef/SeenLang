@@ -12,6 +12,7 @@ import codegen.ir_value_coercion.{loadOwnedLiteralValueImpl}
 import codegen.ir_declarations.{addStringConstantImpl}
 import codegen.ir_char_codes.{charToCodeStrImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 ///
 fillDefaultParamsImpl — Fill missing arguments with registered default values
@@ -202,23 +203,23 @@ output argRegs/argTypeStrs arrays.
 ///
 // Box a concrete class handle as a `dyn Trait` fat pointer {data, vtable}.
 // One construction for every boundary that converts T to dyn Trait.
-fun emitDynTraitBoxImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitDynTraitBoxImpl(output: StringBuilder,
     valueReg: String, valueType: String, traitName: String) r: String {
-    let dataPtrReg = getNextRegFn(regBox)
+    let dataPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + dataPtrReg + " = inttoptr i64 " + valueReg + " to ptr ; dyn box data\n")
-    let fatPtrReg = getNextRegFn(regBox)
+    let fatPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + fatPtrReg + " = call ptr @seen_pool_alloc(i64 16) ; dyn fat ptr\n")
     output.append("  store ptr " + dataPtrReg + ", ptr " + fatPtrReg + "\n")
     let baseTypeName = trimGenericTypeNameImpl(valueType)
-    let vtablePtrReg = getNextRegFn(regBox)
+    let vtablePtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + vtablePtrReg + " = getelementptr { ptr, ptr }, ptr " + fatPtrReg + ", i32 0, i32 1\n")
     output.append("  store ptr @" + baseTypeName + "_for_" + traitName + "_vtable, ptr " + vtablePtrReg + "\n")
-    let boxedReg = getNextRegFn(regBox)
+    let boxedReg = getNextRegFn(codegenRegBox())
     output.append("  " + boxedReg + " = ptrtoint ptr " + fatPtrReg + " to i64 ; dyn boxed\n")
     return boxedReg
 }
 
-fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
+fun appendPreparedCallArgImpl(output: StringBuilder,
     funcName: String, argReg: String, argType: String, argLlvmType: String,
     argKind: String, argIsReprCData: Bool, literalBytes: Int, argIdx: Int,
     argRegs: Array<String>, argTypeStrs: Array<String>, dynParamFuncs: String,
@@ -238,7 +239,7 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
         return
     }
     if argIsReprCData and argKind == "StructLiteral" {
-        let loadedReg = loadOwnedLiteralValueImpl(output, regBox,
+        let loadedReg = loadOwnedLiteralValueImpl(output,
             argLlvmType, argReg, literalBytes)
         argRegs.push(loadedReg)
         argTypeStrs.push(argLlvmType)
@@ -246,7 +247,7 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
     }
 
     if isDataTypeImpl(argType) == 1 {
-        let allocaReg = getNextRegFn(regBox)
+        let allocaReg = getNextRegFn(codegenRegBox())
         output.append("  " + allocaReg + " = alloca " + argLlvmType + "\n")
         output.append("  store " + argLlvmType + " " + argReg + ", ptr " + allocaReg + "\n")
         argRegs.push(allocaReg)
@@ -257,7 +258,7 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
     if enableDynBoxing and not argType.startsWith("dyn ") {
         let dynTraitName = lookupDynParamTraitImpl(funcName, argIdx, dynParamFuncs)
         if dynTraitName != "" {
-            let boxedReg = emitDynTraitBoxImpl(output, regBox, argReg, argType, dynTraitName)
+            let boxedReg = emitDynTraitBoxImpl(output, argReg, argType, dynTraitName)
             argRegs.push(boxedReg)
             argTypeStrs.push("i64")
             return
@@ -266,7 +267,7 @@ fun appendPreparedCallArgImpl(output: StringBuilder, regBox: Array<Int>,
 
     if enableFloatPromotion and argType == "Int" {
         if hasFloatParamFuncImpl(funcName, argIdx, floatParamFuncNames, floatParamParamIdxs) {
-            let promotedReg = getNextRegFn(regBox)
+            let promotedReg = getNextRegFn(codegenRegBox())
             output.append("  " + promotedReg + " = sitofp i64 " + argReg + " to double\n")
             argRegs.push(promotedReg)
             argTypeStrs.push("double")

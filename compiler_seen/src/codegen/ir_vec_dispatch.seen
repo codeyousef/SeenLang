@@ -7,6 +7,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, requireNativeCollectionWordLayoutImpl}
 import codegen.ir_drop_glue.{dropGenericArguments, dropGlueActive, dropCanonicalType}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 // Vec runtime function suffix based on element type
 fun vecSuffixImpl(hasStr: Bool, hasFloat: Bool) r: String {
@@ -24,19 +25,19 @@ fun vecArgTypeImpl(hasStr: Bool, hasFloat: Bool) r: String {
 
 // Convert the actual operand first to its element representation, then to
 // the native Vec slot. Float32 remains raw low bits in an integer word.
-fun vecNativeArgumentImpl(output: StringBuilder, regBox: Array<Int>,
+fun vecNativeArgumentImpl(output: StringBuilder,
     value: String, element: String, nativeType: String, actualLlvm: String)
     r: String {
     let expected = mapTypeState(element)
     requireNativeCollectionWordLayoutImpl(element, expected)
     var actual = actualLlvm
     if actual == "" { actual = expected }
-    let typed = coerceValueForLlvmTargetImpl(output, regBox, expected,
+    let typed = coerceValueForLlvmTargetImpl(output, expected,
         element, actual, value)
     if nativeType == "i64" and (expected == "float" or expected == "double") {
-        return eraseFloatingWordImpl(output, regBox, expected, typed)
+        return eraseFloatingWordImpl(output, expected, typed)
     }
-    return coerceValueForLlvmTargetImpl(output, regBox, nativeType,
+    return coerceValueForLlvmTargetImpl(output, nativeType,
         element, expected, typed)
 }
 
@@ -53,7 +54,7 @@ Emit LLVM IR for Vec method calls
 vecPtrReg must already be a ptr (inttoptr done by caller)
 arg0/arg1 are pre-generated argument registers ("0" if unused)
 ///
-fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitVecMethodCoreImpl(output: StringBuilder,
     methodName: String, vecPtrReg: String, arg0: String, arg1: String,
     hasStr: Bool, hasFloat: Bool, receiverType: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
@@ -71,7 +72,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
     var value1 = arg1
     if methodName == "push" or methodName == "tryPush" or
         methodName == "contains" or methodName == "indexOf" {
-        value0 = vecNativeArgumentImpl(output, regBox, arg0, element,
+        value0 = vecNativeArgumentImpl(output, arg0, element,
             argType, arg0LlvmType)
     } else if methodName == "get" or methodName == "set" or
         methodName == "remove" or methodName == "insert" or
@@ -79,34 +80,34 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
         methodName == "tryReserve" or methodName == "tryEnsureCapacity" {
         var actual = arg0LlvmType
         if actual == "" { actual = "i64" }
-        value0 = coerceValueForLlvmTargetImpl(output, regBox, "i64",
+        value0 = coerceValueForLlvmTargetImpl(output, "i64",
             "Int", actual, arg0)
     }
     if methodName == "set" or methodName == "insert" {
-        value1 = vecNativeArgumentImpl(output, regBox, arg1, element,
+        value1 = vecNativeArgumentImpl(output, arg1, element,
             argType, arg1LlvmType)
     }
     dropVecMutationState(output, vecPtrReg, element, methodName, value0, value1)
 
     // len/length
     if methodName == "len" or methodName == "length" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @Vec_len" + suffix + "(ptr " + vecPtrReg + ")\n")
         return resultReg
     }
 
     // capacity
     if methodName == "capacity" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @Vec_capacity" + suffix + "(ptr " + vecPtrReg + ")\n")
         return resultReg
     }
 
     // isEmpty
     if methodName == "isEmpty" {
-        let lenReg = getNextRegFn(regBox)
+        let lenReg = getNextRegFn(codegenRegBox())
         output.append("  " + lenReg + " = call i64 @Vec_len" + suffix + "(ptr " + vecPtrReg + ")\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = icmp eq i64 " + lenReg + ", 0\n")
         return resultReg
     }
@@ -119,7 +120,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // tryPush
     if methodName == "tryPush" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if dropGlueActive() and not stringElement and not floatElement and
             dropKindOfTypeState(element) > 0 {
             dropEnsureGlueState(element)
@@ -134,10 +135,10 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // get
     if methodName == "get" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call " + argType + " @Vec_get" + suffix + "(ptr " + vecPtrReg + ", i64 " + value0 + ")\n")
         if not stringElement and not floatElement {
-            return reifyErasedWordImpl(output, regBox, mapTypeState(element), resultReg)
+            return reifyErasedWordImpl(output, mapTypeState(element), resultReg)
         }
         return resultReg
     }
@@ -150,7 +151,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // pop
     if methodName == "pop" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if stringElement {
             output.append("  " + resultReg + " = call %SeenString @Vec_pop_str(ptr " + vecPtrReg + ")\n")
         } else {
@@ -161,7 +162,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
             }
         }
         if not stringElement and not floatElement {
-            return reifyErasedWordImpl(output, regBox, mapTypeState(element), resultReg)
+            return reifyErasedWordImpl(output, mapTypeState(element), resultReg)
         }
         return resultReg
     }
@@ -180,23 +181,23 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // tryReserve/tryEnsureCapacity
     if methodName == "tryReserve" or methodName == "tryEnsureCapacity" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @Vec_tryEnsureCapacity" + suffix + "(ptr " + vecPtrReg + ", i64 " + value0 + ")\n")
         return resultReg
     }
 
     // contains
     if methodName == "contains" {
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         output.append("  " + rawReg + " = call i64 @Vec_contains" + suffix + "(ptr " + vecPtrReg + ", " + argType + " " + value0 + ")\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = trunc i64 " + rawReg + " to i1\n")
         return resultReg
     }
 
     // indexOf
     if methodName == "indexOf" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @Vec_indexOf" + suffix + "(ptr " + vecPtrReg + ", " + argType + " " + value0 + ")\n")
         return resultReg
     }
@@ -209,10 +210,10 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // remove
     if methodName == "remove" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call " + argType + " @Vec_remove" + suffix + "(ptr " + vecPtrReg + ", i64 " + value0 + ")\n")
         if not stringElement and not floatElement {
-            return reifyErasedWordImpl(output, regBox, mapTypeState(element), resultReg)
+            return reifyErasedWordImpl(output, mapTypeState(element), resultReg)
         }
         return resultReg
     }
@@ -225,7 +226,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
 
     // first
     if methodName == "first" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if stringElement {
             output.append("  " + resultReg + " = call %SeenString @Vec_first_str(ptr " + vecPtrReg + ")\n")
         } else {
@@ -236,14 +237,14 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
             }
         }
         if not stringElement and not floatElement {
-            return reifyErasedWordImpl(output, regBox, mapTypeState(element), resultReg)
+            return reifyErasedWordImpl(output, mapTypeState(element), resultReg)
         }
         return resultReg
     }
 
     // last
     if methodName == "last" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if stringElement {
             output.append("  " + resultReg + " = call %SeenString @Vec_last_str(ptr " + vecPtrReg + ")\n")
         } else {
@@ -254,7 +255,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
             }
         }
         if not stringElement and not floatElement {
-            return reifyErasedWordImpl(output, regBox, mapTypeState(element), resultReg)
+            return reifyErasedWordImpl(output, mapTypeState(element), resultReg)
         }
         return resultReg
     }
@@ -275,7 +276,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
     // Array and leaves the Vec empty. Its storage width is the Array width,
     // even when the source Vec used 8-byte slots for narrow scalar values.
     if methodName == "toArray" or methodName == "drain" {
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         var operation = "Vec_toArray"
         if methodName == "drain" { operation = "Vec_drain" }
         if stringElement or floatElement {
@@ -290,7 +291,7 @@ fun emitVecMethodCoreImpl(output: StringBuilder, regBox: Array<Int>,
     }
 
     if methodName == "tryToArray" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if stringElement or floatElement {
             output.append("  " + resultReg + " = call i64 @Vec_tryToArray" +
                 suffix + "(ptr " + vecPtrReg + ")\n")

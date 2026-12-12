@@ -12,6 +12,7 @@ import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreIm
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_codegen_target_state.{foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 @safe
 extern "C" fun seen_sb_contains(bytes: Array<UInt8>, needle: String) r: Bool
@@ -167,18 +168,18 @@ Some/None Constructor IR Emission (extracted from generateCall)
 ============================================================
 ///
 
-fun emitSomeConstructorImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSomeConstructorImpl(output: StringBuilder,
     argReg: String, argType: String, isClassArg: Int) r: String {
 
-    let allocReg = getNextRegFn(regBox)
+    let allocReg = getNextRegFn(codegenRegBox())
     var someArgHandled = false
 
     if argType == "String" {
         output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 24) ; alloc-sinkable Option<String>\n")
-        let hasValuePtrReg = getNextRegFn(regBox)
+        let hasValuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, %SeenString }, ptr " + allocReg + ", i32 0, i32 0\n")
         output.append("  store i1 true, ptr " + hasValuePtrReg + "\n")
-        let valuePtrReg = getNextRegFn(regBox)
+        let valuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + valuePtrReg + " = getelementptr inbounds { i1, %SeenString }, ptr " + allocReg + ", i32 0, i32 1\n")
         output.append("  store %SeenString " + argReg + ", ptr " + valuePtrReg + "\n")
         someArgHandled = true
@@ -186,10 +187,10 @@ fun emitSomeConstructorImpl(output: StringBuilder, regBox: Array<Int>,
 
     if not someArgHandled and argType == "Bool" {
         output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 24) ; alloc-sinkable Option<Bool>\n")
-        let hasValuePtrReg = getNextRegFn(regBox)
+        let hasValuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i1 }, ptr " + allocReg + ", i32 0, i32 0\n")
         output.append("  store i1 true, ptr " + hasValuePtrReg + "\n")
-        let valuePtrReg = getNextRegFn(regBox)
+        let valuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + valuePtrReg + " = getelementptr inbounds { i1, i1 }, ptr " + allocReg + ", i32 0, i32 1\n")
         output.append("  store i1 " + argReg + ", ptr " + valuePtrReg + "\n")
         someArgHandled = true
@@ -197,10 +198,10 @@ fun emitSomeConstructorImpl(output: StringBuilder, regBox: Array<Int>,
 
     if not someArgHandled and argType == "Float" {
         output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 24) ; alloc-sinkable Option<Float>\n")
-        let hasValuePtrReg = getNextRegFn(regBox)
+        let hasValuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, double }, ptr " + allocReg + ", i32 0, i32 0\n")
         output.append("  store i1 true, ptr " + hasValuePtrReg + "\n")
-        let valuePtrReg = getNextRegFn(regBox)
+        let valuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + valuePtrReg + " = getelementptr inbounds { i1, double }, ptr " + allocReg + ", i32 0, i32 1\n")
         output.append("  store double " + argReg + ", ptr " + valuePtrReg + "\n")
         someArgHandled = true
@@ -213,44 +214,44 @@ fun emitSomeConstructorImpl(output: StringBuilder, regBox: Array<Int>,
         if scalarLlvmType == "float" {
             // Float32 is carried as its low 32 representation bits in the
             // erased word slot, never as a numeric integer conversion.
-            payloadReg = eraseFloatingWordImpl(output, regBox, "float", argReg)
+            payloadReg = eraseFloatingWordImpl(output, "float", argReg)
         } else if scalarLlvmType == "i8" or scalarLlvmType == "i16" or
             scalarLlvmType == "i32" {
 
             // Option's erased integer payload is an i64 slot. Preserve the
             // source integer's signedness while widening its concrete SSA
             // value before emitting the store.
-            payloadReg = coerceValueForLlvmTargetImpl(output, regBox,
+            payloadReg = coerceValueForLlvmTargetImpl(output,
                 "i64", argType, scalarLlvmType, argReg)
         }
-        let hasValuePtrReg = getNextRegFn(regBox)
+        let hasValuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + allocReg + ", i32 0, i32 0\n")
         output.append("  store i1 true, ptr " + hasValuePtrReg + "\n")
-        let valuePtrReg = getNextRegFn(regBox)
+        let valuePtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + valuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + allocReg + ", i32 0, i32 1\n")
         output.append("  store i64 " + payloadReg + ", ptr " + valuePtrReg + "\n")
     }
 
     // Convert to i64 (class types stored as pointer-as-int)
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = ptrtoint ptr " + allocReg + " to i64\n")
     return resultReg
 }
 
-fun emitNoneConstructorImpl(output: StringBuilder, regBox: Array<Int>) r: String {
+fun emitNoneConstructorImpl(output: StringBuilder) r: String {
     // Option<T> has one stable heap-box ABI. String is the widest built-in
     // payload ({ptr, i64}), so every Some/None box uses its padded 24-byte
     // layout. Keeping one concrete size is required because generic .free()
     // is lowered from the erased Option registry type and must return the
     // allocation to the same pool size class that created it.
-    let allocReg = getNextRegFn(regBox)
+    let allocReg = getNextRegFn(codegenRegBox())
     output.append("  " + allocReg + " = call ptr @seen_pool_alloc(i64 24) ; alloc-sinkable Option<None>\n")
     // Set hasValue = false
-    let hasValuePtrReg = getNextRegFn(regBox)
+    let hasValuePtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + allocReg + ", i32 0, i32 0\n")
     output.append("  store i1 false, ptr " + hasValuePtrReg + "\n")
     // Convert to i64 (class types stored as pointer-as-int)
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = ptrtoint ptr " + allocReg + " to i64\n")
     return resultReg
 }

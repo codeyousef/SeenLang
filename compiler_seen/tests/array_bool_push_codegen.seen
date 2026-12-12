@@ -6,6 +6,7 @@ import codegen.llvm_ir_gen.{LLVMIRGenerator}
 import codegen.ir_method_array_mutator_emit.{emitArrayPushMutationImpl}
 import codegen.ir_index_access_gen.{emitFallbackIndexElementAccessImpl}
 import codegen.ir_assignment_gen.{emitPrimitiveIndexAssignmentStoreImpl,
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters}
     emitGenericIndexAssignmentStoreImpl}
 
 fun arrayBoolPushExpect(condition: Bool, message: String) r: Void {
@@ -14,13 +15,12 @@ fun arrayBoolPushExpect(condition: Bool, message: String) r: Void {
 
 fun main() r: Int {
     let output = StringBuilder.new()
-    let registers = Array<Int>()
-    registers.push(0)
+    beginCodegenGlueRegisters(0)
     let blocks = Array<Int>()
     blocks.push(0)
     let structNames = Array<String>()
 
-    let result = emitArrayPushMutationImpl(output, registers, blocks,
+    let result = emitArrayPushMutationImpl(output, blocks,
         "%array", "%flag", "Bool", "Array<Bool>", false, structNames)
     let ir = output.toString()
 
@@ -37,10 +37,9 @@ fun main() r: Int {
         "Array<Bool>.push must not allocate loop-local scratch")
 
     let boolSetOutput = StringBuilder.new()
-    let boolSetRegisters = Array<Int>()
-    boolSetRegisters.push(0)
+    beginCodegenGlueRegisters(0)
     let boolSetResult = emitPrimitiveIndexAssignmentStoreImpl(boolSetOutput,
-        boolSetRegisters, "%array", "%index", "%flag", "Bool", "Bool",
+        "%array", "%index", "%flag", "Bool", "Bool",
         structNames)
     let boolSetIr = boolSetOutput.toString()
     arrayBoolPushExpect(boolSetResult == 1,
@@ -54,10 +53,9 @@ fun main() r: Int {
         "Array<Bool> assignment must not allocate scratch")
 
     let stringSetOutput = StringBuilder.new()
-    let stringSetRegisters = Array<Int>()
-    stringSetRegisters.push(0)
+    beginCodegenGlueRegisters(0)
     let stringSetResult = emitPrimitiveIndexAssignmentStoreImpl(
-        stringSetOutput, stringSetRegisters, "%strings", "%index", "%text",
+        stringSetOutput, "%strings", "%index", "%text",
         "String", "String", structNames)
     let stringSetIr = stringSetOutput.toString()
     arrayBoolPushExpect(stringSetResult == 1,
@@ -69,10 +67,9 @@ fun main() r: Int {
         "Array<String> assignment must not allocate scratch")
 
     let genericSetOutput = StringBuilder.new()
-    let genericSetRegisters = Array<Int>()
-    genericSetRegisters.push(0)
+    beginCodegenGlueRegisters(0)
     emitGenericIndexAssignmentStoreImpl(genericSetOutput,
-        genericSetRegisters, "%values", "%index", "%value", "U16", "i16",
+        "%values", "%index", "%value", "U16", "i16",
         0, "U16", structNames)
     let genericSetIr = genericSetOutput.toString()
     arrayBoolPushExpect(genericSetIr.contains("call ptr @llvm.stacksave()"),
@@ -82,12 +79,11 @@ fun main() r: Int {
         "generic Array assignment must restore synchronous scratch")
 
     let nestedOutput = StringBuilder.new()
-    let nestedRegisters = Array<Int>()
-    nestedRegisters.push(0)
+    beginCodegenGlueRegisters(0)
     let nestedBlocks = Array<Int>()
     nestedBlocks.push(0)
     let nestedResult = emitArrayPushMutationImpl(nestedOutput,
-        nestedRegisters, nestedBlocks, "%outer", "%inner", "Array<Int>",
+        nestedBlocks, "%outer", "%inner", "Array<Int>",
         "Array<Array<Int>>", false, structNames)
     let nestedIr = nestedOutput.toString()
 

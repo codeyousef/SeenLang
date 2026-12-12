@@ -17,6 +17,7 @@ import codegen.ir_path_expr.{splitFirstPathDotImpl, splitChainedPathImpl}
 import codegen.type_registry_core.{getFieldInfoReg, isClassTypeReg}
 import codegen.ir_string_collect.{typeNameListContainsImpl, extractStructFieldTypesImpl, getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 ///
 resolveFieldAccessLayoutImpl — resolve the LLVM layout string plus field index
@@ -83,7 +84,7 @@ fun resolveFieldAccessLayoutImpl(structType: String, fieldName: String,
     return defaultLayout + "|0"
 }
 
-fun emitResolvedFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitResolvedFieldAccessPtrImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>) r: String {
@@ -96,11 +97,11 @@ fun emitResolvedFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
         structLayout = layoutParts[0]
         fieldIndex = parseIntManual(layoutParts[1])
     }
-    return emitFieldAccessPtrImpl(output, regBox, ptrReg, structLayout,
+    return emitFieldAccessPtrImpl(output, ptrReg, structLayout,
         fieldIndex)
 }
 
-fun emitResolvedFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitResolvedFieldAccessLoadImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String, fieldType: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, bitfieldCount: Int,
@@ -128,80 +129,80 @@ fun emitResolvedFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
             pointerStorageToWord = not pointerValue
         }
     }
-    let fieldPtrReg = emitResolvedFieldAccessPtrImpl(output, regBox, ptrReg,
+    let fieldPtrReg = emitResolvedFieldAccessPtrImpl(output, ptrReg,
         structType, fieldName, structNames, structLayouts, structFieldNames)
-    var resultReg = emitFieldAccessLoadImpl(output, regBox, effectiveFieldType,
+    var resultReg = emitFieldAccessLoadImpl(output, effectiveFieldType,
         fieldPtrReg)
     if bitfieldCount > 0 {
         let bitfieldWidth = findFeatureBitfieldWidthImpl(structType + "." +
             fieldName)
         if bitfieldWidth > 0 and bitfieldWidth < 64 {
-            resultReg = emitBitfieldMaskLoadImpl(output, regBox, resultReg,
+            resultReg = emitBitfieldMaskLoadImpl(output, resultReg,
                 bitfieldWidth)
         }
     }
     // Native-pointer expressions keep ptr values; typed *T addresses and class
     // handles retain their i64 expression ABI, independently of field storage.
     if pointerStorageToWord {
-        let word = getNextRegFn(regBox)
+        let word = getNextRegFn(codegenRegBox())
         output.append("  " + word + " = ptrtoint ptr " + resultReg + " to i64\n")
         return word
     }
     if pointerValue and effectiveFieldType == "i64" {
-        let pointer = getNextRegFn(regBox)
+        let pointer = getNextRegFn(codegenRegBox())
         output.append("  " + pointer + " = inttoptr i64 " + resultReg + " to ptr\n")
         return pointer
     }
     return resultReg
 }
 
-fun emitSeenArrayLengthLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSeenArrayLengthLoadImpl(output: StringBuilder,
     arrayReg: String, loadSuffix: String) r: String {
 
-    let lenPtrReg = emitFieldAccessPtrImpl(output, regBox, arrayReg,
+    let lenPtrReg = emitFieldAccessPtrImpl(output, arrayReg,
         "%SeenArray", 0)
-    let lenReg = getNextRegFn(regBox)
+    let lenReg = getNextRegFn(codegenRegBox())
     output.append("  " + lenReg + " = load i64, ptr " + lenPtrReg +
         loadSuffix + "\n")
     return lenReg
 }
 
-fun emitProgramItemsArrayAccessImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitProgramItemsArrayAccessImpl(output: StringBuilder,
     ptrReg: String, structType: String, structNames: Array<String>,
     structLayouts: Array<String>, structFieldNames: Array<String>) r: String {
 
-    let programFieldPtrReg = emitResolvedFieldAccessPtrImpl(output, regBox,
+    let programFieldPtrReg = emitResolvedFieldAccessPtrImpl(output,
         ptrReg, structType, "program", structNames, structLayouts,
         structFieldNames)
-    let programValueReg = emitFieldAccessLoadImpl(output, regBox, "i64",
+    let programValueReg = emitFieldAccessLoadImpl(output, "i64",
         programFieldPtrReg)
-    let programPtrReg = getNextRegFn(regBox)
+    let programPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + programPtrReg + " = inttoptr i64 " +
         programValueReg + " to ptr\n")
-    let itemsFieldPtrReg = emitResolvedFieldAccessPtrImpl(output, regBox,
+    let itemsFieldPtrReg = emitResolvedFieldAccessPtrImpl(output,
         programPtrReg, "ProgramNode", "items", structNames, structLayouts,
         structFieldNames)
-    return emitFieldAccessLoadImpl(output, regBox, "ptr", itemsFieldPtrReg)
+    return emitFieldAccessLoadImpl(output, "ptr", itemsFieldPtrReg)
 }
 
-fun tryEmitSpecialFieldAccessChainImpl(output: StringBuilder, regBox: Array<Int>,
+fun tryEmitSpecialFieldAccessChainImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>) r: String {
 
     if fieldName == "program.items" {
-        return emitProgramItemsArrayAccessImpl(output, regBox, ptrReg,
+        return emitProgramItemsArrayAccessImpl(output, ptrReg,
             structType, structNames, structLayouts, structFieldNames)
     }
     if fieldName == "program.items.length" {
-        let itemsReg = emitProgramItemsArrayAccessImpl(output, regBox, ptrReg,
+        let itemsReg = emitProgramItemsArrayAccessImpl(output, ptrReg,
             structType, structNames, structLayouts, structFieldNames)
-        return emitSeenArrayLengthLoadImpl(output, regBox, itemsReg, "")
+        return emitSeenArrayLengthLoadImpl(output, itemsReg, "")
     }
     return ""
 }
 
-fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSimpleFieldAccessLoadImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String, fieldSeenType: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, reprCClassNames: String,
@@ -216,11 +217,11 @@ fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
         let fieldIdx = getFieldInfoReg(structType, fieldName, structNames,
             structFieldNames)
         if fieldIdx >= 0 {
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = extractvalue %" + structType +
                 " " + ptrReg + ", " + fieldIdx.toString() + "\n")
             if fieldSeenType.startsWith("*") {
-                let handleReg = getNextRegFn(regBox)
+                let handleReg = getNextRegFn(codegenRegBox())
                 output.append("  " + handleReg + " = ptrtoint ptr " +
                     resultReg + " to i64 ; repr(C) pointer field\n")
                 return handleReg
@@ -229,18 +230,18 @@ fun emitSimpleFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
         }
     }
     if unionTypes != "" and unionTypes.contains(structType + "|") {
-        return emitFieldAccessLoadImpl(output, regBox, llvmFieldType, ptrReg)
+        return emitFieldAccessLoadImpl(output, llvmFieldType, ptrReg)
     }
     // Field reads keep the LLVM type of their declared Seen type, exactly
     // like locals and casts (UInt16 -> i16, Float32 -> float). Consumers
     // widen from mapType(Seen type); never pre-widen here.
-    return emitResolvedFieldAccessLoadImpl(output, regBox, ptrReg, structType,
+    return emitResolvedFieldAccessLoadImpl(output, ptrReg, structType,
         fieldName, llvmFieldType, structNames, structLayouts,
         structFieldNames, bitfieldCount, bitfieldKeys, bitfieldWidths,
         isNativePointerFieldTypeImpl(fieldSeenType))
 }
 
-fun emitDirectFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitDirectFieldAccessLoadImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String, llvmFieldType: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, reprCClassNames: String,
@@ -251,11 +252,11 @@ fun emitDirectFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
         let fieldIdx = getFieldInfoReg(structType, fieldName, structNames,
             structFieldNames)
         if fieldIdx >= 0 {
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = extractvalue %" + structType +
                 " " + ptrReg + ", " + fieldIdx.toString() + "\n")
             if llvmFieldType == "ptr" and not pointerValue {
-                let handleReg = getNextRegFn(regBox)
+                let handleReg = getNextRegFn(codegenRegBox())
                 output.append("  " + handleReg + " = ptrtoint ptr " +
                     resultReg + " to i64 ; repr(C) pointer field\n")
                 return handleReg
@@ -264,14 +265,14 @@ fun emitDirectFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
         }
     }
     if unionTypes != "" and unionTypes.contains(structType + "|") {
-        return emitFieldAccessLoadImpl(output, regBox, llvmFieldType, ptrReg)
+        return emitFieldAccessLoadImpl(output, llvmFieldType, ptrReg)
     }
-    return emitResolvedFieldAccessLoadImpl(output, regBox, ptrReg, structType,
+    return emitResolvedFieldAccessLoadImpl(output, ptrReg, structType,
         fieldName, llvmFieldType, structNames, structLayouts,
         structFieldNames, bitfieldCount, bitfieldKeys, bitfieldWidths, pointerValue)
 }
 
-fun emitSimpleFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSimpleFieldAccessPtrImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, reprCClassNames: String,
@@ -281,19 +282,19 @@ fun emitSimpleFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
         return ptrReg
     }
     if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
-        let tempPtrReg = getNextRegFn(regBox)
+        let tempPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + tempPtrReg + " = alloca %" + structType + "\n")
         output.append("  store %" + structType + " " + ptrReg + ", ptr " +
             tempPtrReg + "\n")
-        return emitResolvedFieldAccessPtrImpl(output, regBox, tempPtrReg,
+        return emitResolvedFieldAccessPtrImpl(output, tempPtrReg,
             structType, fieldName, structNames, structLayouts,
             structFieldNames)
     }
-    return emitResolvedFieldAccessPtrImpl(output, regBox, ptrReg, structType,
+    return emitResolvedFieldAccessPtrImpl(output, ptrReg, structType,
         fieldName, structNames, structLayouts, structFieldNames)
 }
 
-fun emitDirectFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitDirectFieldAccessPtrImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, unionTypes: String) r: String {
@@ -301,7 +302,7 @@ fun emitDirectFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
     if unionTypes != "" and unionTypes.contains(structType + "|") {
         return ptrReg
     }
-    return emitResolvedFieldAccessPtrImpl(output, regBox, ptrReg, structType,
+    return emitResolvedFieldAccessPtrImpl(output, ptrReg, structType,
         fieldName, structNames, structLayouts, structFieldNames)
 }
 
@@ -309,7 +310,7 @@ fun isHeapFieldReceiverImpl(fieldType: String, structNames: Array<String>) r: Bo
     return isClassTypeReg(fieldType, structNames) or isClassHandleLikeTypeImpl(fieldType, structNames) == 1
 }
 
-fun emitChainedFieldReceiverPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitChainedFieldReceiverPtrImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String, fieldSeenType: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, reprCClassNames: String,
@@ -323,22 +324,22 @@ fun emitChainedFieldReceiverPtrImpl(output: StringBuilder, regBox: Array<Int>,
         if not isClassTypeReg(fieldSeenType, structNames) {
             fieldLlvmType = "i64"
         }
-        let fieldValueReg = emitDirectFieldAccessLoadImpl(output, regBox,
+        let fieldValueReg = emitDirectFieldAccessLoadImpl(output,
             ptrReg, structType, fieldName, fieldLlvmType, structNames,
             structLayouts, structFieldNames, reprCClassNames, unionTypes,
             bitfieldCount, bitfieldKeys, bitfieldWidths, false)
         emitNullHandleCheckImpl(output, fieldValueReg, 1)
-        let fieldPtrReg = getNextRegFn(regBox)
+        let fieldPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + fieldPtrReg + " = inttoptr i64 " + fieldValueReg +
             " to ptr\n")
         return fieldPtrReg
     }
-    return emitSimpleFieldAccessPtrImpl(output, regBox, ptrReg, structType,
+    return emitSimpleFieldAccessPtrImpl(output, ptrReg, structType,
         fieldName, structNames, structLayouts, structFieldNames,
         reprCClassNames, unionTypes)
 }
 
-fun emitChainedFieldAccessTailImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitChainedFieldAccessTailImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, structFieldTypes: Array<String>,
@@ -347,7 +348,7 @@ fun emitChainedFieldAccessTailImpl(output: StringBuilder, regBox: Array<Int>,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     if fieldName.contains(".") {
-        return tryEmitChainedFieldAccessImpl(output, regBox, ptrReg,
+        return tryEmitChainedFieldAccessImpl(output, ptrReg,
             structType, fieldName, structNames, structLayouts,
             structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
@@ -355,7 +356,7 @@ fun emitChainedFieldAccessTailImpl(output: StringBuilder, regBox: Array<Int>,
     }
     let fieldSeenType = getSeenFieldTypeOrSlotDefaultImpl(structType, fieldName, structNames,
         structFieldNames, structFieldTypes)
-    return emitSimpleFieldAccessLoadImpl(output, regBox, ptrReg, structType,
+    return emitSimpleFieldAccessLoadImpl(output, ptrReg, structType,
         fieldName, fieldSeenType, structNames, structLayouts,
         structFieldNames, reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
@@ -376,7 +377,7 @@ fun isScalarFieldChainTerminalTypeImpl(typeName: String) r: Bool {
     return false
 }
 
-fun tryEmitChainedFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
+fun tryEmitChainedFieldAccessImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, structFieldTypes: Array<String>,
@@ -384,7 +385,7 @@ fun tryEmitChainedFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    let specialChainResult = tryEmitSpecialFieldAccessChainImpl(output, regBox,
+    let specialChainResult = tryEmitSpecialFieldAccessChainImpl(output,
         ptrReg, structType, fieldName, structNames, structLayouts,
         structFieldNames)
     if specialChainResult != "" {
@@ -413,19 +414,19 @@ fun tryEmitChainedFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
 
-    let firstPtrReg = emitChainedFieldReceiverPtrImpl(output, regBox, ptrReg,
+    let firstPtrReg = emitChainedFieldReceiverPtrImpl(output, ptrReg,
         structType, firstField, firstType, structNames, structLayouts,
         structFieldNames, reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
         bitfieldKeys, bitfieldWidths)
-    return emitChainedFieldAccessTailImpl(output, regBox, firstPtrReg,
+    return emitChainedFieldAccessTailImpl(output, firstPtrReg,
         firstType, restFields, structNames, structLayouts, structFieldNames,
         structFieldTypes, reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
         bitfieldKeys, bitfieldWidths)
 }
 
-fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
+fun generateFieldAccessImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String, llvmFieldType: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, structFieldTypes: Array<String>,
@@ -442,7 +443,7 @@ fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
         reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, baseType) {
         actualType = baseType
     }
-    let chainedResult = tryEmitChainedFieldAccessImpl(output, regBox, ptrReg,
+    let chainedResult = tryEmitChainedFieldAccessImpl(output, ptrReg,
         actualType, fieldName, structNames, structLayouts, structFieldNames,
         structFieldTypes, reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
@@ -459,7 +460,7 @@ fun generateFieldAccessImpl(output: StringBuilder, regBox: Array<Int>,
     if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, actualType) {
         if declaredFieldType.startsWith("*") { actualFieldType = "ptr" }
     }
-    return emitDirectFieldAccessLoadImpl(output, regBox, ptrReg, actualType,
+    return emitDirectFieldAccessLoadImpl(output, ptrReg, actualType,
         fieldName, actualFieldType, structNames, structLayouts,
         structFieldNames, reprCClassNames, unionTypes, bitfieldCount,
         bitfieldKeys, bitfieldWidths,
@@ -485,17 +486,17 @@ fun isNativePointerFieldTypeImpl(fieldType: String) r: Bool {
     return false
 }
 
-fun generateFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun generateFieldAccessPtrImpl(output: StringBuilder,
     ptrReg: String, structType: String, fieldName: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, unionTypes: String) r: String {
 
-    return emitDirectFieldAccessPtrImpl(output, regBox, ptrReg, structType,
+    return emitDirectFieldAccessPtrImpl(output, ptrReg, structType,
         fieldName, structNames, structLayouts, structFieldNames, unionTypes)
 }
 
 fun resolveMemberAccessFieldReceiverPtrImpl(output: StringBuilder,
-    regBox: Array<Int>, basePtrReg: String, baseType: String,
+    basePtrReg: String, baseType: String,
     fieldName: String, fieldType: String, structNames: Array<String>,
     structLayouts: Array<String>, structFieldNames: Array<String>,
     structFieldTypes: Array<String>, reprCClassNames: String,
@@ -517,29 +518,29 @@ fun resolveMemberAccessFieldReceiverPtrImpl(output: StringBuilder,
         if not isClassTypeReg(fieldType, structNames) {
             fieldLlvmType = "i64"
         }
-        let loadedVal = generateFieldAccessImpl(output, regBox, basePtrReg,
+        let loadedVal = generateFieldAccessImpl(output, basePtrReg,
             baseType, fieldName, fieldLlvmType, structNames, structLayouts,
             structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             bitfieldCount, bitfieldKeys, bitfieldWidths)
         emitNullHandleCheckImpl(output, loadedVal, 1)
-        let ptrConvReg = getNextRegFn(regBox)
+        let ptrConvReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrConvReg + " = inttoptr i64 " + loadedVal +
             " to ptr\n")
         return ptrConvReg
     }
     if fieldName.contains(".") {
-        return walkMemberAccessChainPointerImpl(output, regBox, basePtrReg,
+        return walkMemberAccessChainPointerImpl(output, basePtrReg,
             baseType, fieldName, structNames, structLayouts, structFieldNames,
             structFieldTypes, reprCClassNames, unionTypes, typeAliasNames,
             typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
             bitfieldKeys, bitfieldWidths)
     }
-    return generateFieldAccessPtrImpl(output, regBox, basePtrReg, baseType,
+    return generateFieldAccessPtrImpl(output, basePtrReg, baseType,
         fieldName, structNames, structLayouts, structFieldNames, unionTypes)
 }
 
-fun walkMemberAccessChainPointerImpl(output: StringBuilder, regBox: Array<Int>,
+fun walkMemberAccessChainPointerImpl(output: StringBuilder,
     startPtrReg: String, startType: String, path: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, structFieldTypes: Array<String>,
@@ -559,7 +560,7 @@ fun walkMemberAccessChainPointerImpl(output: StringBuilder, regBox: Array<Int>,
         let chainField = pathSegments[chainIdx]
         let chainFieldType = getSeenFieldTypeOrSlotDefaultImpl(chainType, chainField,
             structNames, structFieldNames, structFieldTypes)
-        chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output, regBox,
+        chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output,
             chainPtr, chainType, chainField, chainFieldType, structNames,
             structLayouts, structFieldNames, structFieldTypes,
             reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
@@ -574,7 +575,7 @@ fun walkMemberAccessChainPointerImpl(output: StringBuilder, regBox: Array<Int>,
 // An address-of expression needs the final field's storage slot, including
 // when that field currently holds a class/nullable handle. Only intermediate
 // fields are receiver values that must be loaded before following the path.
-fun walkMemberAccessChainFieldSlotImpl(output: StringBuilder, regBox: Array<Int>,
+fun walkMemberAccessChainFieldSlotImpl(output: StringBuilder,
     startPtrReg: String, startType: String, path: String,
     structNames: Array<String>, structLayouts: Array<String>,
     structFieldNames: Array<String>, structFieldTypes: Array<String>,
@@ -591,13 +592,13 @@ fun walkMemberAccessChainFieldSlotImpl(output: StringBuilder, regBox: Array<Int>
     while i < segments.length() {
         let field = segments[i]
         if i == segments.length() - 1 {
-            return generateFieldAccessPtrImpl(output, regBox, chainPtr,
+            return generateFieldAccessPtrImpl(output, chainPtr,
                 chainType, field, structNames, structLayouts, structFieldNames,
                 unionTypes)
         }
         let fieldType = getSeenFieldTypeOrSlotDefaultImpl(chainType, field,
             structNames, structFieldNames, structFieldTypes)
-        chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output, regBox,
+        chainPtr = resolveMemberAccessFieldReceiverPtrImpl(output,
             chainPtr, chainType, field, fieldType, structNames,
             structLayouts, structFieldNames, structFieldTypes,
             reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,

@@ -38,7 +38,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor, ownershipSou
 import parser.real_parser.{ParserExpressionNode, StatementNode, FunctionNode, BlockNode, closureHasBlock, parameterConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{parserClosureCaptureNames, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState, beginCodegenGlueRegisters, endCodegenGlueRegisters}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 extern "C" fun seen_string_release_owned(own value: String) r: Void
 import process.process.{processExit}
@@ -451,7 +451,7 @@ fun dropRegisterInlineOwnerMembersState(output: StringBuilder,
                 output.append("  " + fieldValue + " = load " + fields[i] + ", ptr " + fieldAddress + "\n")
                 if fieldType == "String" {
                     if fields[i] != "%SeenString" or
-                        not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), fieldValue) { return false }
+                        not dropStringRegisterTemp(output, fieldValue) { return false }
                 } else {
                     if dropUsesMemberwiseCopyState(fieldType) {
                         dropEnsureValueLifetimeState(fieldType)
@@ -481,7 +481,7 @@ fun dropRegisterInlineOwnerTempState(output: StringBuilder,
     dropEnsureGlueState(typeName)
     if dropInlineHasUserCleanupState(typeName, 0) {
         let spill = dropRequestTypedInlineTempSlot(mapTypeState(typeName))
-        return dropRegisterTypedInlineTemp(output, getFeatureRegBoxImpl(), typeName,
+        return dropRegisterTypedInlineTemp(output, typeName,
             mapTypeState(typeName), valueReg, spill, inlineAddress)
     }
     let mark = dropStringTempMark()
@@ -597,7 +597,7 @@ fun dropRegisterValueMemberTempsAtState(output: StringBuilder,
                 output.append("  " + fieldValue + " = load " + fields[i] +
                     ", ptr " + fieldAddress + "\n")
                 if isString {
-                    if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(),
+                    if not dropStringRegisterTemp(output,
                         fieldValue) { return false }
                 } else {
                     dropEnsureValueLifetimeState(fieldType)
@@ -756,7 +756,7 @@ fun dropCompleteConstructorReturnState(ctx: CodegenLoweringContext, output: Stri
 
 // Construction publishes immutable concrete authority before evaluating any
 // source field expression. Partial rollback remains allocation-only.
-fun dropInitializeInheritedObjectState(output: StringBuilder, regBox: Array<Int>,
+fun dropInitializeInheritedObjectState(output: StringBuilder,
     typeName: String, pointer: String) r: Void {
     if not moduleClassUsesInheritanceDescriptorImpl(typeName) { return }
     dropBindCurrentModuleState()
@@ -1163,15 +1163,15 @@ fun dropBeginInlinePlaceOverwriteState(output: StringBuilder, typeName: String,
     let key = dropSplitList(dropInlinePlaceKeyState(place, varNames), "\t")
     if key.length() == 2 {
         if dropScopedClassOwnerType(typeName) {
-            return dropBeginScopedClassPlaceOverwrite(output, getFeatureRegBoxImpl(),
+            return dropBeginScopedClassPlaceOverwrite(output,
                 typeName, address, key[0], key[1])
         }
-        return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
+        return dropBeginInlineOverwrite(output, typeName,
             address, key[0], key[1])
     }
     // Computed receivers and array elements have no scoped local flag row;
     // their actual address still has authoritative regional initialization.
-    return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName,
+    return dropBeginInlineOverwrite(output, typeName,
         address, address, "")
 }
 // Follow only the validated owned field path, using its tracked root slot.
@@ -1910,11 +1910,11 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
             physicalPayload = reference.canonical()
             reference.free()
         }
-        return emitSourceOptionBorrowedSnapshotImpl(output, getFeatureRegBoxImpl(),
+        return emitSourceOptionBorrowedSnapshotImpl(output,
             sourceReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
             isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload))
     }
-    return emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
+    return emitBorrowedNullableHeaderSnapshotCoreImpl(output,
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
 
@@ -1942,11 +1942,11 @@ fun dropSnapshotNullableHeaderFromState(output: StringBuilder,
         return dropSnapshotNullableHeaderState(output, descriptor, sourceReg)
     }
     if freshSourceOption {
-        return emitSourceOptionAdoptNativeHeaderImpl(output, getFeatureRegBoxImpl(), sourceReg)
+        return emitSourceOptionAdoptNativeHeaderImpl(output, sourceReg)
     }
     let payload = ownershipNullableHeaderPayload(descriptor)
     if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
-    return emitSourceOptionNativeSnapshotImpl(output, getFeatureRegBoxImpl(),
+    return emitSourceOptionNativeSnapshotImpl(output,
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
 
@@ -2676,7 +2676,7 @@ fun dropDeclareInlineOwnerPlacesState(output: StringBuilder,
             abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline entry validity slot")
         }
         // Parameter/receiver slots are emitted only once at function entry.
-        dropDeclarePlaceLiveFlag(output, getFeatureRegBoxImpl(), rootSlot, path,
+        dropDeclarePlaceLiveFlag(output, rootSlot, path,
             activeIndex, initialized)
     }
     let fields = dropInlinePlaceFieldTypes(typeName)
@@ -3138,7 +3138,7 @@ fun dropScopeExitState(output: StringBuilder, savedActiveVarCount: Int,
     // Without drop mode the table holds only legacy nullable headers.
     if not terminated {
         if dropGlueActive() { dropBindCurrentModuleState() }
-        emitDropOwnersFrom(output, getFeatureRegBoxImpl(),
+        emitDropOwnersFrom(output,
             savedActiveVarCount, "")
     }
     dropForgetOwnersFrom(savedActiveVarCount)
@@ -3151,19 +3151,19 @@ fun dropFunctionFallthroughState(output: StringBuilder, terminated: Bool)
 
     if terminated { return }
     if dropGlueActive() { dropBindCurrentModuleState() }
-    emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, "")
+    emitDropOwnersFrom(output, 0, "")
 }
 
 // return, "?" propagation and a returning when-arm leave every scope of the
 // function: drop every owner except the returned binding.
 fun dropReturnEdgeState(output: StringBuilder, skipVar: String) r: Void {
     if not dropGlueActive() {
-        emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, skipVar)
+        emitDropOwnersFrom(output, 0, skipVar)
         return
     }
     dropBindCurrentModuleState()
-    emitDropStringReleaseTempsFrom(output, getFeatureRegBoxImpl(), 0)
-    emitDropOwnersFrom(output, getFeatureRegBoxImpl(), 0, skipVar)
+    emitDropStringReleaseTempsFrom(output, 0)
+    emitDropOwnersFrom(output, 0, skipVar)
 }
 
 // break and continue leave the scopes of the innermost loop body.
@@ -3171,16 +3171,16 @@ fun dropLoopEdgeState(output: StringBuilder) r: Void {
     let base = dropInnermostLoopBase()
     if base < 0 { return }
     if not dropGlueActive() {
-        emitDropOwnersFrom(output, getFeatureRegBoxImpl(), base, "")
+        emitDropOwnersFrom(output, base, "")
         return
     }
     dropBindCurrentModuleState()
     let stringBase = dropStringInnermostLoopTempBase()
     if stringBase >= 0 {
-        emitDropStringReleaseTempsFrom(output, getFeatureRegBoxImpl(),
+        emitDropStringReleaseTempsFrom(output,
             stringBase)
     }
-    emitDropOwnersFrom(output, getFeatureRegBoxImpl(), base, "")
+    emitDropOwnersFrom(output, base, "")
 }
 
 // True when storing this value into an owning place replaces the old value:
@@ -3209,21 +3209,21 @@ fun dropOwnsScopedClassInlineState(typeName: String) r: Bool {
 }
 fun dropBeginScopedClassLocalOverwriteState(output: StringBuilder,
     slot: String, typeName: String) r: String {
-    let snapshot = dropBeginScopedClassOverwrite(output, getFeatureRegBoxImpl(), typeName, slot)
+    let snapshot = dropBeginScopedClassOverwrite(output, typeName, slot)
     if snapshot != "" { return snapshot }
     // A ref slot has no local owner row, but refers to an initialized whole
     // caller value. The reference check rejects passing a partially dead owner.
-    return emitDropLoadSlot(output, getFeatureRegBoxImpl(), dropTypeKind(typeName), slot, typeName)
+    return emitDropLoadSlot(output, dropTypeKind(typeName), slot, typeName)
 }
 fun dropFinishScopedClassLocalOverwriteState(output: StringBuilder,
     slot: String, typeName: String, old: String) r: Void {
     dropSetPlaceLive(output, slot, "", true)
     if old == "" { return }
     if old.startsWith("@inline-overwrite\t") {
-        dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, old)
+        dropFinishInlineOverwrite(output, typeName, old)
         return
     }
-    let current = emitDropLoadSlot(output, getFeatureRegBoxImpl(), dropTypeKind(typeName), slot, typeName)
+    let current = emitDropLoadSlot(output, dropTypeKind(typeName), slot, typeName)
     emitDropIfReplacedState(output, typeName, dropSlotLlvmType(dropTypeKind(typeName), typeName), old, current)
 }
 
@@ -3239,7 +3239,7 @@ fun dropOwnsInlineUserCleanupState(typeName: String) r: Bool {
 }
 fun dropBeginInlineLocalOverwriteState(output: StringBuilder,
     slot: String, typeName: String) r: String {
-    return dropBeginInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, slot, slot, "")
+    return dropBeginInlineOverwrite(output, typeName, slot, slot, "")
 }
 fun dropReviveInlineLocalState(output: StringBuilder,
     slot: String, typeName: String) r: Void {
@@ -3249,7 +3249,7 @@ fun dropReviveInlineLocalState(output: StringBuilder,
 }
 fun dropFinishInlineOverwriteState(output: StringBuilder,
     typeName: String, token: String) r: Void {
-    dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), typeName, token)
+    dropFinishInlineOverwrite(output, typeName, token)
 }
 
 // D1(b): an owning local is about to be overwritten. Returns the register
@@ -3271,7 +3271,7 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
         dropBindCurrentModuleState()
         let refKind = dropTypeKind(refType)
         if refKind == 0 { return "" }
-        return emitDropLoadSlot(output, getFeatureRegBoxImpl(), refKind, slotReg, refType)
+        return emitDropLoadSlot(output, refKind, slotReg, refType)
     }
     let sourceEntry = dropOwnerEntryOfExprState(valueExpr, varNames)
     let copiesValue = dropUsesMemberwiseCopyState(dropOwnerType(entry))
@@ -3289,9 +3289,9 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
                 dropTransparentVariableNameState(valueExpr))
             if dropFindOwner(dropTransparentVariableNameState(valueExpr), sourceIndex) == entry { return "" }
         }
-        return dropBeginScopedClassOverwrite(output, getFeatureRegBoxImpl(), dropOwnerType(entry), slotReg)
+        return dropBeginScopedClassOverwrite(output, dropOwnerType(entry), slotReg)
     }
-    return emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind, slotReg, dropOwnerType(entry))
+    return emitDropLoadSlot(output, kind, slotReg, dropOwnerType(entry))
 }
 
 fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
@@ -3305,7 +3305,7 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
         dropBindCurrentModuleState()
         let refKind = dropTypeKind(refType)
         if refKind == 0 { return }
-        let replaced = emitDropLoadSlot(output, getFeatureRegBoxImpl(), refKind, slotReg, refType)
+        let replaced = emitDropLoadSlot(output, refKind, slotReg, refType)
         emitDropIfReplacedState(output, refType, dropSlotLlvmType(refKind, refType),
             oldValueReg, replaced)
         return
@@ -3315,12 +3315,12 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
     if kind == 0 { return }
     if oldValueReg.startsWith("@inline-overwrite\t") {
         dropSetPlaceLive(output, slotReg, "", true)
-        dropFinishInlineOverwrite(output, getFeatureRegBoxImpl(), dropOwnerType(entry), oldValueReg)
+        dropFinishInlineOverwrite(output, dropOwnerType(entry), oldValueReg)
         return
     }
     if not oldValueReg.startsWith("%") { return }
     // Drop the old value only when the slot now holds another handle.
-    let newValueReg = emitDropLoadSlot(output, getFeatureRegBoxImpl(), kind,
+    let newValueReg = emitDropLoadSlot(output, kind,
         slotReg, dropOwnerType(entry))
     emitDropIfReplacedState(output, dropOwnerType(entry),
         dropSlotLlvmType(kind, dropOwnerType(entry)), oldValueReg, newValueReg)
@@ -3395,7 +3395,7 @@ fun dropFinishPlaceOverwriteState(ctx: CodegenLoweringContext,
     cseClear()
     let newValueReg = lowerExpression(ctx, placeExpr)
     if not newValueReg.startsWith("%") {
-        emitDropValue(output, getFeatureRegBoxImpl(), placeType, oldValueReg)
+        emitDropValue(output, placeType, oldValueReg)
         return
     }
     let slotType = dropSlotLlvmType(kind, placeType)
@@ -3421,7 +3421,7 @@ fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
         // The incoming Value has already retained or claimed its members.
         // Releasing the old counts is required even for self-assignment;
         // LLVM also has no aggregate icmp operation.
-        emitDropValue(output, getFeatureRegBoxImpl(), typeName, oldReg)
+        emitDropValue(output, typeName, oldReg)
         return
     }
     let sameReg = getNextRegFn(getFeatureRegBoxImpl())
@@ -3432,7 +3432,7 @@ fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
     output.append("  br i1 " + sameReg + ", label %" + doneLabel +
         ", label %" + dropLabel + "\n")
     output.append(dropLabel + ":\n")
-    emitDropValue(output, getFeatureRegBoxImpl(), typeName, oldReg)
+    emitDropValue(output, typeName, oldReg)
     output.append("  br label %" + doneLabel + "\n")
     output.append(doneLabel + ":\n")
     cseClear()
@@ -3758,7 +3758,7 @@ fun dropFlushCallTempsState(output: StringBuilder, tempMark: Int,
     }
     dropEnsureGlueListState(dropTempTypesSince(tempMark))
     dropBindCurrentModuleState()
-    emitDropTempsSince(output, getFeatureRegBoxImpl(), tempMark)
+    emitDropTempsSince(output, tempMark)
 }
 
 // A method call returned. Built-in container methods that store their
@@ -4013,7 +4013,7 @@ fun dropExplicitArrayFieldFreeReceiverState(ctx: CodegenLoweringContext,
     // Descriptor-only generic release has no concrete element. It must not
     // manufacture a typed alignment from an unresolved/empty payload name.
     if element != "" and isDataTypeState(element) {
-        let alignment = emitLlvmTypeAlignmentImpl(output, getFeatureRegBoxImpl(), mapTypeState(element))
+        let alignment = emitLlvmTypeAlignmentImpl(output, mapTypeState(element))
         output.append("  call void @seen_arr_free_typed(ptr " + array + ", i64 " + alignment + ")\n")
     } else {
         output.append("  call void @seen_arr_free(ptr " + array + ")\n")
@@ -4081,11 +4081,11 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
         if entry >= 0 {
             if not canonicalDrop and dropTypeHasUserFree(dropOwnerType(entry)) { return 2 }
             if dropExternalDestructorReceiver(dropOwnerReg(entry)) {
-                dropExternalDestructorFieldsNow(output, getFeatureRegBoxImpl())
+                dropExternalDestructorFieldsNow(output)
                 return 1
             }
             dropEnsureGlueState(dropOwnerType(entry))
-            emitDropSlotWithRegBox(output, getFeatureRegBoxImpl(),
+            emitDropSlotWithRegBox(output,
                 dropOwnerType(entry), dropOwnerReg(entry))
             return 1
         }
@@ -4102,7 +4102,7 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
         let fieldValueReg = lowerExpression(ctx, receiverExpr)
         dropEnsureGlueState(receiverType)
         if fieldValueReg.startsWith("%") {
-            emitDropValue(output, getFeatureRegBoxImpl(), receiverType,
+            emitDropValue(output, receiverType,
                 fieldValueReg)
         }
         dropDetachOwnerFieldState(ctx, output, receiverExpr, varNames, canonicalDrop)
@@ -4126,14 +4126,14 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
                 aggregate = getNextRegFn(getFeatureRegBoxImpl())
                 output.append("  " + aggregate + " = load " + llvmType + ", ptr " + value + "\n")
                 dropValueAliasGroupTemp(value, aggregate, receiverType)
-                releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), value,
+                releaseTypedLiteralStorageImpl(output, value,
                     getDataTypeSizeState(receiverType), llvmType)
             }
             dropClaimInlineOwnerTempState(output, receiverType, aggregate)
-            emitDropValue(output, getFeatureRegBoxImpl(), receiverType, aggregate)
+            emitDropValue(output, receiverType, aggregate)
         } else {
             let claimed = dropClaimOwnedHandleTemp(output, value, receiverType)
-            emitDropValue(output, getFeatureRegBoxImpl(), receiverType, value)
+            emitDropValue(output, receiverType, value)
         }
         return 1
     }
@@ -4189,16 +4189,16 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
             let llvmType = mapTypeState(valueType)
             output.append("  " + aggregate + " = load " + llvmType + ", ptr " + valueReg + "\n")
             dropValueAliasGroupTemp(valueReg, aggregate, valueType)
-            releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
+            releaseTypedLiteralStorageImpl(output, valueReg,
                 getDataTypeSizeState(valueType), llvmType)
         }
         dropClaimInlineOwnerTempState(output, valueType, aggregate)
         dropEnsureGlueState(valueType)
-        emitDropValue(output, getFeatureRegBoxImpl(), valueType, aggregate)
+        emitDropValue(output, valueType, aggregate)
         return
     }
     dropEnsureGlueState(valueType)
-    emitDropValue(output, getFeatureRegBoxImpl(), valueType, valueReg)
+    emitDropValue(output, valueType, valueReg)
 }
 
 fun emitOwnedCResourceCleanupState(output: StringBuilder,
@@ -4282,10 +4282,10 @@ fun emitAutoFreeLocalsState(output: StringBuilder, varNames: Array<String>,
                         let pointer = getNextRegFn(getFeatureRegBoxImpl())
                         output.append("  " + handle + " = load i64, ptr " + varRegs[vidx] + "\n")
                         output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
-                        emitTypedInlineStorageFreeImpl(output, getFeatureRegBoxImpl(),
+                        emitTypedInlineStorageFreeImpl(output,
                             getGlobalStructLayoutsImpl()[storageIndex], pointer, sSize)
                     } else {
-                        emitPoolFreeValueSlotCoreImpl(output, getFeatureRegBoxImpl(),
+                        emitPoolFreeValueSlotCoreImpl(output,
                             varRegs[vidx], sSize)
                     }
                 }
@@ -4401,11 +4401,11 @@ fun dropAsyncPromiseCleanupSymbolState(typeName: String) r: String {
     if dropGlueWasEmitted(name) { return "@\"" + name + "\"" }
     dropGlueMarkEmitted(name)
     let definition = StringBuilder.new()
-    let registers = Array<Int>()
-    registers.push(1)
+    let functionRegisters = beginCodegenGlueRegisters(1)
     definition.append("define linkonce_odr void @\"" + name + "\"(i64 %word) nounwind {\nentry:\n")
     definition.append("  %slot = inttoptr i64 %word to ptr\n")
-    emitDropSlotWithRegBox(definition, registers, typeName, "%slot")
+    emitDropSlotWithRegBox(definition, typeName, "%slot")
+    endCodegenGlueRegisters(functionRegisters)
     definition.append("  ret void\n}\n\n")
     appendFeatureGeneratedDefinitionImpl(definition.toString())
     dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
@@ -4580,7 +4580,7 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     }
     // A borrowed String result was acquired by dropStringAcquireBorrowedResultState.
     if kind == "Call" and dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) { return }
-    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+    dropStringRegisterTemp(output, valueReg)
 }
 
 // A call declaring a borrowed result hands out a String that its argument
@@ -4598,7 +4598,7 @@ fun dropStringAcquireBorrowedResultState(ctx: CodegenLoweringContext,
     let owned = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + owned + " = call %SeenString @__seen_str_take(%SeenString " +
         valueReg + ") ; acquire borrowed String result\n")
-    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), owned)
+    dropStringRegisterTemp(output, owned)
     return owned
 }
 
@@ -4675,7 +4675,7 @@ fun dropStringNoteFreshPieceState(output: StringBuilder, valueReg: String)
     r: Void {
 
     if not dropStringSlotsReady() { return }
-    dropStringRegisterTemp(output, getFeatureRegBoxImpl(), valueReg)
+    dropStringRegisterTemp(output, valueReg)
 }
 
 // A consumer keeps this String value (binding, field, return, owning
@@ -4811,7 +4811,7 @@ fun dropStringNoteCallArgumentState(output: StringBuilder, funcName: String,
         if not dropStringSlotsReady() { return }
         dropStringEnsureHelpersState()
         emitDropStringRetain(output, argReg)
-        if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(),
+        if not dropStringRegisterTemp(output,
             argReg) {
             // No slot: undo the copy rather than leak it.
             emitDropStringRelease(output, argReg)
@@ -4865,7 +4865,7 @@ fun dropStringStatementEndState(output: StringBuilder, mark: Int,
     terminated: Bool) r: Void {
 
     if not dropGlueActive() { return }
-    emitDropStringFlushTemps(output, getFeatureRegBoxImpl(), mark,
+    emitDropStringFlushTemps(output, mark,
         terminated)
 }
 
@@ -4926,7 +4926,7 @@ fun tryLowerCloneOfState(ctx: CodegenLoweringContext, output: StringBuilder,
             }
             let array = lowerExpression(ctx, receiverExpr)
             dropEnsureValueFieldsState(elementType, true)
-            let alignment = emitLlvmTypeAlignmentImpl(output, getFeatureRegBoxImpl(), mapTypeState(elementType))
+            let alignment = emitLlvmTypeAlignmentImpl(output, mapTypeState(elementType))
             let cloned = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + cloned + " = call ptr @seen_arr_clone_typed(ptr " + array +
                 ", i64 " + alignment + ", ptr " + dropValueFieldsSymbol(elementType, true) + ")\n")

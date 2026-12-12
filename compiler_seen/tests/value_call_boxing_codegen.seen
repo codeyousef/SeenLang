@@ -1,6 +1,6 @@
 import codegen.ir_class_gen_support.{isRuntimeBackedVecMethodImpl}
 import codegen.ir_decl_scan.{shouldSkipVecMethodDeclImpl}
-import codegen.ir_codegen_state.{setOwningExpressionRequest, takeOwningExpressionRequest}
+import codegen.ir_codegen_state.{setOwningExpressionRequest, takeOwningExpressionRequest, beginCodegenGlueRegisters}
 import str.string.{StringBuilder}
 import typechecker.safety_mode.{setDropModeEnabled}
 import codegen.ir_drop_glue.{dropTypeKind, dropOptionPayloadType, dropCanonicalType, dropResetValueLayouts, dropActiveImmutableValueClass,
@@ -114,12 +114,13 @@ fun main() r: Int {
     requireCallBoxing(prepareValueReferenceCoreImpl(unchanged, "Packet",
         "%literal", true, false) == "%literal", "inactive borrowed sink changed representation")
     requireCallBoxing(unchanged.toString() == "", "inactive Value sinks emitted cleanup")
+    beginCodegenGlueRegisters(1)
     let registers = Array<Int>()
     registers.push(1)
     let prepared = StringBuilder.new()
     let arguments = Array<String>()
     let types = Array<String>()
-    appendPreparedCallArgImpl(prepared, registers, "consume", "%value",
+    appendPreparedCallArgImpl(prepared, "consume", "%value",
         "Packet", "%Packet", "ValueMaterialized", true, 24, 0,
         arguments, types, "", false, false, Array<String>(), Array<Int>())
     requireCallBoxing(arguments[0] == "%value" and types[0] == "%Packet",
@@ -137,19 +138,19 @@ fun main() r: Int {
         not nativeCollectionStoresArgumentImpl("Vec<Packet>", "append", 0),
         "only implemented native storing methods may transfer argument counts")
     let boxed = StringBuilder.new()
-    let option = emitOptionAggregateConstructorImpl(boxed, registers,
+    let option = emitOptionAggregateConstructorImpl(boxed,
         "%value", "%Packet", 24, false)
     requireCallBoxing(option.startsWith("%"), "aggregate Option constructor has no result")
     requireCallBoxing(boxed.toString().contains("@seen_pool_alloc(i64 24)"),
         "Option payload needs independent pool storage")
     requireCallBoxing(boxed.toString().contains("store %Packet %value, ptr"),
         "Option payload must store the whole aggregate")
-    let payload = emitOptionAggregateUnwrapImpl(boxed, registers, "%option", "%Packet")
+    let payload = emitOptionAggregateUnwrapImpl(boxed, "%option", "%Packet")
     requireCallBoxing(payload.startsWith("%") and
         boxed.toString().contains("load %Packet, ptr"),
         "aggregate Option unwrap read only its first word")
     let released = StringBuilder.new()
-    emitOptionAggregateDropImpl(released, registers, "%optionWord", 24, "Packet", "%Packet")
+    emitOptionAggregateDropImpl(released, "%optionWord", 24, "Packet", "%Packet")
     // The boxed payload is typed inline storage: it is released through the
     // typed allocator with the payload layout, after the presence test.
     requireCallBoxing(released.toString().contains("load i1, ptr") and
@@ -226,13 +227,13 @@ fun main() r: Int {
     requireCallBoxing(dropRegisterCleanupTemp(storage, "%partial", "rollback.storage"),
         "partial allocation must enter the return-edge ledger")
     let failedConstruction = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(failedConstruction, registers, beforeStorage)
+    emitDropStringReleaseTempsFrom(failedConstruction, beforeStorage)
     requireCallBoxing(failedConstruction.toString().contains("rollback.storage\"(i64"),
         "later field early exit must run allocation-only rollback")
     requireCallBoxing(dropClaimCleanupTemp(storage, "%partial", "rollback.storage"),
         "emitting an error edge must preserve metadata for the success continuation")
     let completedConstruction = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(completedConstruction, registers, beforeStorage)
+    emitDropStringReleaseTempsFrom(completedConstruction, beforeStorage)
     requireCallBoxing(not completedConstruction.toString().contains("rollback.storage"),
         "completed construction must not release its transferred allocation")
     let beforePending = dropStringTempMark()
@@ -243,7 +244,7 @@ fun main() r: Int {
         "two acquired argument counts sharing one SSA source need distinct ledger entries")
     commitOwnedValueArgumentCoreImpl(pending, canonical, firstPending)
     let earlyExit = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(earlyExit, registers, beforePending)
+    emitDropStringReleaseTempsFrom(earlyExit, beforePending)
     requireCallBoxing(earlyExit.toString().contains("Child.__value_release"),
         "later argument early exit must release the still-pending owning count")
     let beforeCommitted = dropStringTempMark()
@@ -251,7 +252,7 @@ fun main() r: Int {
     let callArgument = parkOwnedValueArgumentCoreImpl(committed, canonical, "%borrowed")
     commitOwnedValueArgumentCoreImpl(committed, canonical, callArgument)
     let afterCall = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(afterCall, registers, beforeCommitted)
+    emitDropStringReleaseTempsFrom(afterCall, beforeCommitted)
     requireCallBoxing(not afterCall.toString().contains("Child.__value_release"),
         "committed owning argument must not also be released by the caller")
     dropPushCallPreparationState()
@@ -267,12 +268,12 @@ fun main() r: Int {
     let ordinaryArgument = StringBuilder.new()
     let pendingArray = parkOrdinaryCallArgumentCoreImpl(ordinaryArgument, "Array<String>", "%ownedArray")
     let ordinaryEarly = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(ordinaryEarly, registers, beforeOrdinary)
+    emitDropStringReleaseTempsFrom(ordinaryEarly, beforeOrdinary)
     requireCallBoxing(ordinaryEarly.toString().contains("Array<String>.__drop"),
         "ordinary owner was not protected against later argument early exit")
     commitOrdinaryCallArgumentCoreImpl(ordinaryArgument, "Array<String>", pendingArray)
     let ordinaryAfter = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(ordinaryAfter, registers, beforeOrdinary)
+    emitDropStringReleaseTempsFrom(ordinaryAfter, beforeOrdinary)
     requireCallBoxing(not ordinaryAfter.toString().contains("Array<String>.__drop"),
         "transferred ordinary owner was also cleaned by its caller")
     let beforeString = dropStringTempMark()
@@ -283,7 +284,7 @@ fun main() r: Int {
         "two owning String copies require independent pending counts")
     commitStringCallArgumentCoreImpl(stringArgument, firstString)
     let stringEarly = StringBuilder.new()
-    emitDropStringReleaseTempsFrom(stringEarly, registers, beforeString)
+    emitDropStringReleaseTempsFrom(stringEarly, beforeString)
     requireCallBoxing(stringEarly.toString().contains("@__seen_str_release"),
         "untransferred owning String count was not cleaned on argument early exit")
     commitStringCallArgumentCoreImpl(stringArgument, secondString)
@@ -340,7 +341,7 @@ fun main() r: Int {
         "coroutine region routing must belong to its frame across suspension and destruction")
     let yieldIR = StringBuilder.new()
     let yieldCount = Array<Int>(); yieldCount.push(0)
-    emitAsyncYieldCallImpl(yieldIR, registers, yieldCount, "cancel", "%frame")
+    emitAsyncYieldCallImpl(yieldIR, yieldCount, "cancel", "%frame")
     let yieldText = yieldIR.toString()
     requireCallBoxing(yieldText.contains("@llvm.coro.save(ptr %frame)") and
         yieldText.contains("@llvm.coro.end(ptr %frame") and

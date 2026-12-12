@@ -37,7 +37,7 @@ fun prepareValueReferenceCoreImpl(output: StringBuilder, typeName: String,
         }
     }
     if literalAddress and isInlineDataStructState(typeName) {
-        releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
+        releaseTypedLiteralStorageImpl(output, valueReg,
             getDataTypeSizeState(typeName), mapTypeState(typeName))
     }
     return storedReg
@@ -165,7 +165,7 @@ fun parkStringCallArgumentCoreImpl(output: StringBuilder, valueReg: String) r: S
     let parked = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
         ", %SeenString zeroinitializer\n")
-    if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), parked) {
+    if not dropStringRegisterTemp(output, parked) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot park pending String argument")
     }
     return parked
@@ -240,14 +240,14 @@ fun optionStoreValueIsNullCoreImpl(valueReg: String, valueKind: String)
     return valueKind != "Literal"
 }
 
-fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
     targetSeenType: String, sourceSeenType: String, valueReg: String, valueKind: String,
     structNames: Array<String>) r: String {
 
     if isTopLevelNullableTypeImpl(targetSeenType) and isLinkTypeName(targetSeenType) {
         if dropSourceOptionIdentity(sourceSeenType) != "" and
             not optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
-            return emitSourceOptionAdoptNativeHeaderImpl(output, regBox, valueReg)
+            return emitSourceOptionAdoptNativeHeaderImpl(output, valueReg)
         }
         return valueReg
     }
@@ -258,7 +258,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         dropSourceOptionIdentity(sourceSeenType) == "" {
         if optionStoreValueIsNullCoreImpl(valueReg, valueKind) { return "0" }
         if mapTypeState(sourceSeenType) == "ptr" {
-            let word = getNextRegFn(regBox)
+            let word = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + word + " = ptrtoint ptr " + valueReg + " to i64\n")
             return word
         }
@@ -280,7 +280,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if targetSourceOption != "" {
         let innerNullable = normalizeDeclaredTypePartsImpl(innerType, true)
-        let inner = coerceOptionStoreValueCoreImpl(output, regBox,
+        let inner = coerceOptionStoreValueCoreImpl(output,
             innerNullable, sourceSeenType, valueReg, valueKind, structNames)
         var present = "true"
         if optionStoreValueIsNullCoreImpl(valueReg, valueKind) {
@@ -288,11 +288,11 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
         } else if inner == valueReg and isTopLevelNullableTypeImpl(sourceSeenType) {
             // An existing T? box becomes the inner word as is: the header is
             // present exactly when that box holds a value.
-            present = getNextRegFn(regBox)
+            present = getNextRegFn(getFeatureRegBoxImpl())
             output.append("  " + present + " = call i1 @__seen_opt_has(i64 " +
                 valueReg + ")\n")
         }
-        return emitSourceOptionHeaderImpl(output, regBox, inner, present)
+        return emitSourceOptionHeaderImpl(output, inner, present)
     }
     // FEL-3121: one representation rule for `T?`, whatever type inference
     // gave the literal. A null literal stored into a raw `T?` slot is the
@@ -305,7 +305,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if dropSourceOptionIdentity(sourceSeenType) != "" and
         dropSourceOptionIdentity(innerType) == "" {
-        return emitSourceOptionAdoptNativeHeaderImpl(output, regBox, valueReg)
+        return emitSourceOptionAdoptNativeHeaderImpl(output, valueReg)
     }
     if optionStoreSourceAlreadyWrappedCoreImpl(targetSeenType, sourceSeenType) {
         return valueReg
@@ -317,13 +317,13 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
     let stored = prepareOwnedValueStoreCoreImpl(output, innerType, valueReg,
         valueKind == "StructLiteral")
     if isDataTypeState(innerType) {
-        return emitOptionAggregateConstructorImpl(output, regBox, stored,
+        return emitOptionAggregateConstructorImpl(output, stored,
             mapTypeState(innerType), getDataTypeSizeState(innerType),
             valueKind == "StructLiteral" and not activeValue and
                 not dropOwnsInlineDataState(innerType))
     }
     let isClassArg = optionStoreInnerIsClassCoreImpl(innerType, structNames)
-    return emitTypedSomeConstructorState(output, regBox, stored, innerType,
+    return emitTypedSomeConstructorState(output, stored, innerType,
         isClassArg)
 }
 
@@ -336,7 +336,7 @@ fun prepareBorrowedNullablePayloadCoreImpl(output: StringBuilder,
         let value = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + value + " = load " + mapTypeState(typeName) +
             ", ptr " + valueReg + "\n")
-        releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), valueReg,
+        releaseTypedLiteralStorageImpl(output, valueReg,
             getDataTypeSizeState(typeName), mapTypeState(typeName))
         return value
     }
@@ -345,7 +345,7 @@ fun prepareBorrowedNullablePayloadCoreImpl(output: StringBuilder,
 
 fun coerceBorrowedNullablePayloadCoreImpl(output: StringBuilder,
     typeName: String, valueReg: String) r: String {
-    return emitOptionBorrowedPayloadHeaderImpl(output, getFeatureRegBoxImpl(),
+    return emitOptionBorrowedPayloadHeaderImpl(output,
         valueReg, typeName, mapTypeState(typeName), getDataTypeSizeState(typeName),
         isDataTypeState(typeName), false)
 }
@@ -360,7 +360,7 @@ fun coerceBorrowedNullableTargetCoreImpl(output: StringBuilder,
         let physicalPayload = reference.canonical()
         reference.free()
         if not isLinkTypeName(physicalPayload) {
-            inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output, getFeatureRegBoxImpl(),
+            inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output,
                 valueReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
                 isDataTypeState(physicalPayload))
         }
@@ -368,7 +368,7 @@ fun coerceBorrowedNullableTargetCoreImpl(output: StringBuilder,
         inner = coerceBorrowedNullablePayloadCoreImpl(output, payloadType, valueReg)
     }
     if sourceOption {
-        return emitSourceOptionHeaderImpl(output, getFeatureRegBoxImpl(), inner, "true")
+        return emitSourceOptionHeaderImpl(output, inner, "true")
     }
     return inner
 }
@@ -421,17 +421,17 @@ fun mapAssignmentSourceValueTypeCoreImpl(sourceSeenType: String,
     return ""
 }
 
-fun coerceAssignmentStoreValueCoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun coerceAssignmentStoreValueCoreImpl(output: StringBuilder,
     targetLlvmType: String, sourceSeenType: String, valueReg: String,
     structNames: Array<String>) r: String {
 
     let sourceLlvmType = mapAssignmentSourceValueTypeCoreImpl(sourceSeenType, structNames)
-    return coerceValueForLlvmTargetImpl(output, regBox, targetLlvmType,
+    return coerceValueForLlvmTargetImpl(output, targetLlvmType,
         sourceSeenType, sourceLlvmType, valueReg)
 }
 
 fun coerceMethodCallHandleAssignmentCoreImpl(output: StringBuilder,
-    regBox: Array<Int>, targetLlvmType: String, valueSeenType: String,
+    targetLlvmType: String, valueSeenType: String,
     valueReg: String, valueKind: String, alreadyCoercedValueReg: String,
     structNames: Array<String>) r: String {
 
@@ -451,7 +451,7 @@ fun coerceMethodCallHandleAssignmentCoreImpl(output: StringBuilder,
         return alreadyCoercedValueReg
     }
 
-    let coercedReg = getNextRegFn(regBox)
+    let coercedReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + coercedReg + " = inttoptr i64 " + valueReg +
         " to ptr\n")
     return coercedReg

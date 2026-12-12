@@ -9,7 +9,7 @@ import codegen.ir_module_function_identity.{moduleReceiverHasDeclaredMethodImpl}
 import codegen.ir_bounds_proof_state.{boundsSnapshotNamed, boundsSnapshotLen, boundsSnapshotData}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalCurrentClassNameImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_array_mutator_emit.{resolveArrayFreeReceiverTypeStateImpl, shouldResolveArrayFreeMutatorPointerStateImpl, emitPreparedArrayFreeMutatorMethodStateImpl, emitPreparedArrayPushMutatorMethodStateImpl, emitPreparedArrayPopMutatorMethodStateImpl, emitPreparedArraySwapMutatorMethodStateImpl, emitPreparedArrayRelocationMutatorMethodStateImpl, tryResolveArrayMutatorPointerFromLiteralState}
@@ -42,10 +42,10 @@ fun tryGenerateArrayFreeMutatorMethodCallState(output: StringBuilder,
         freeReceiverType, freePtrReg, receiverName, getGlobalStructNamesImpl()) {
 
         freePtrReg = tryResolveArrayMutatorPointerFromLiteralState(output,
-            getFeatureRegBoxImpl(), varNames, varRegs, varTypes, receiverName)
+            varNames, varRegs, varTypes, receiverName)
     }
     return emitPreparedArrayFreeMutatorMethodStateImpl(output,
-        getFeatureRegBoxImpl(), freeReceiverType, receiverName,
+        freeReceiverType, receiverName,
         exprVariableName, freePtrReg, varNames, varRegs, activeCount,
         getGlobalStructNamesImpl(), getGlobalStructSizesImpl())
 }
@@ -57,9 +57,9 @@ fun generateArrayPushMutatorMethodCallState(output: StringBuilder,
     varRegs: Array<String>, varTypes: Array<String>) r: String {
 
     let arrayPtrReg = tryResolveArrayMutatorPointerFromLiteralState(output,
-        getFeatureRegBoxImpl(), varNames, varRegs, varTypes, receiverName)
+        varNames, varRegs, varTypes, receiverName)
     return emitPreparedArrayPushMutatorMethodStateImpl(output,
-        getFeatureRegBoxImpl(), blockLabelBox, arrayPtrReg, receiverReg,
+        blockLabelBox, arrayPtrReg, receiverReg,
         receiverIsArray, argReg, argType, argIsStructLiteral, receiverType,
         getGlobalStructNamesImpl())
 }
@@ -70,9 +70,9 @@ fun generateArrayPopMutatorMethodCallState(output: StringBuilder,
     varTypes: Array<String>) r: String {
 
     let arrayPtrReg = tryResolveArrayMutatorPointerFromLiteralState(output,
-        getFeatureRegBoxImpl(), varNames, varRegs, varTypes, receiverName)
+        varNames, varRegs, varTypes, receiverName)
     return emitPreparedArrayPopMutatorMethodStateImpl(output,
-        getFeatureRegBoxImpl(), arrayPtrReg, receiverReg, receiverType)
+        arrayPtrReg, receiverReg, receiverType)
 }
 
 fun generateArraySwapMutatorMethodCallState(output: StringBuilder,
@@ -81,7 +81,7 @@ fun generateArraySwapMutatorMethodCallState(output: StringBuilder,
     varTypes: Array<String>, receiverType: String) r: String {
 
     let arrayPtrReg = tryResolveArrayMutatorPointerFromLiteralState(output,
-        getFeatureRegBoxImpl(), varNames, varRegs, varTypes, receiverName)
+        varNames, varRegs, varTypes, receiverName)
     var snapshotLen: String = ""
     var snapshotData: String = ""
     let snapshot = boundsSnapshotNamed(receiverName)
@@ -90,7 +90,7 @@ fun generateArraySwapMutatorMethodCallState(output: StringBuilder,
         snapshotData = boundsSnapshotData(snapshot)
     }
     return emitPreparedArraySwapMutatorMethodStateImpl(output,
-        getFeatureRegBoxImpl(), arrayPtrReg, receiverReg, idxAReg, idxBReg,
+        arrayPtrReg, receiverReg, idxAReg, idxBReg,
         receiverType, snapshotLen, snapshotData)
 }
 
@@ -127,7 +127,7 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
         if elementType != "" and optionStoreInnerTypeCoreImpl(elementType) != "" and
             argType != elementType {
             let boxedReg = coerceOptionStoreValueCoreImpl(output,
-                getFeatureRegBoxImpl(), elementType, argType, argReg,
+                elementType, argType, argReg,
                 argExpr.kind, getGlobalStructNamesImpl())
             if boxedReg != argReg {
                 argReg = boxedReg
@@ -175,10 +175,10 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
             valueIsLiteral = expr.arguments[1].kind == "StructLiteral"
         }
         let arrayPtr = tryResolveArrayMutatorPointerFromLiteralState(output,
-            getFeatureRegBoxImpl(), varNames, varRegs, varTypes,
+            varNames, varRegs, varTypes,
             expr.literalValue)
         return emitPreparedArrayRelocationMutatorMethodStateImpl(output,
-            getFeatureRegBoxImpl(), arrayPtr, receiverReg, receiverType,
+            arrayPtr, receiverReg, receiverType,
             methodName, index, value, valueType, valueIsLiteral)
     }
 

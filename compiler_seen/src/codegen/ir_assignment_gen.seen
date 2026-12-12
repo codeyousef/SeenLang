@@ -20,6 +20,7 @@ import codegen.ir_assignment_coerce.{coerceAssignmentStoreValueCoreImpl, coerceM
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{getFieldInfoReg}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun getPipeValueAtIndexImpl(values: String, wantedIdx: Int) r: String {
     var currentIdx = 0
@@ -108,7 +109,7 @@ fun emitUnionFieldStoreImpl(output: StringBuilder, llvmFieldType: String,
     output.append("  store " + llvmFieldType + " " + storeValueReg + ", ptr " + receiverPtrReg + " ; union field store\n")
 }
 
-fun tryEmitBitfieldAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun tryEmitBitfieldAssignmentStoreImpl(output: StringBuilder,
     fieldPtrReg: String, valueReg: String, bitfieldWidth: Int) r: Int {
 
     if bitfieldWidth <= 0 or bitfieldWidth >= 64 {
@@ -123,31 +124,31 @@ fun tryEmitBitfieldAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int>
     }
     mask = mask - 1
 
-    let oldValueReg = getNextRegFn(regBox)
+    let oldValueReg = getNextRegFn(codegenRegBox())
     output.append("  " + oldValueReg + " = load i64, ptr " + fieldPtrReg + "\n")
     let invMask = -1 - mask
-    let clearedReg = getNextRegFn(regBox)
+    let clearedReg = getNextRegFn(codegenRegBox())
     output.append("  " + clearedReg + " = and i64 " + oldValueReg + ", " + invMask.toString() + "\n")
-    let maskedNewValueReg = getNextRegFn(regBox)
+    let maskedNewValueReg = getNextRegFn(codegenRegBox())
     output.append("  " + maskedNewValueReg + " = and i64 " + valueReg + ", " + mask.toString() + "\n")
-    let mergedReg = getNextRegFn(regBox)
+    let mergedReg = getNextRegFn(codegenRegBox())
     output.append("  " + mergedReg + " = or i64 " + clearedReg + ", " + maskedNewValueReg + " ; bitfield write(" + bitfieldWidth.toString() + ")\n")
     output.append("  store i64 " + mergedReg + ", ptr " + fieldPtrReg + "\n")
     return 1
 }
 
 fun coerceMethodCallHandleAssignmentImpl(output: StringBuilder,
-    regBox: Array<Int>, targetLlvmType: String, valueSeenType: String,
+    targetLlvmType: String, valueSeenType: String,
     valueReg: String, valueKind: String, alreadyCoercedValueReg: String,
     structNames: Array<String>) r: String {
 
-    return coerceMethodCallHandleAssignmentCoreImpl(output, regBox,
+    return coerceMethodCallHandleAssignmentCoreImpl(output,
         targetLlvmType, valueSeenType, valueReg, valueKind,
         alreadyCoercedValueReg, structNames)
 }
 
 fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverPtrReg: String, receiverType: String,
+    receiverPtrReg: String, receiverType: String,
     fieldName: String, valueReg: String, valueKind: String,
     valueSeenType: String, allowBitfield: Int,
     structNames: Array<String>, structLayouts: Array<String>,
@@ -170,20 +171,20 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
     }
 
     if unionTypes != "" and unionTypes.contains(receiverType + "|") {
-        var unionValueReg = coerceOptionStoreValueCoreImpl(output, regBox,
+        var unionValueReg = coerceOptionStoreValueCoreImpl(output,
             fieldTypes[1], valueSeenType, valueReg, valueKind, structNames)
         var unionValueSeenType = valueSeenType
         if unionValueReg != valueReg {
             unionValueSeenType = fieldTypes[1]
         }
-        unionValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        unionValueReg = coerceAssignmentStoreValueCoreImpl(output,
             fieldTypes[0], unionValueSeenType, unionValueReg, structNames)
         emitUnionFieldStoreImpl(output, fieldTypes[0], unionValueReg,
             receiverPtrReg)
         return 1
     }
 
-    let fieldPtrReg = emitResolvedFieldAccessPtrImpl(output, regBox,
+    let fieldPtrReg = emitResolvedFieldAccessPtrImpl(output,
         receiverPtrReg, receiverType, fieldName, structNames, structLayouts,
         structFieldNames)
 
@@ -192,8 +193,8 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
             fieldName)
         if bitfieldWidth > 0 {
             let bitfieldValueReg = coerceAssignmentStoreValueCoreImpl(output,
-                regBox, "i64", valueSeenType, valueReg, structNames)
-            if tryEmitBitfieldAssignmentStoreImpl(output, regBox, fieldPtrReg,
+                "i64", valueSeenType, valueReg, structNames)
+            if tryEmitBitfieldAssignmentStoreImpl(output, fieldPtrReg,
                 bitfieldValueReg, bitfieldWidth) == 1 {
                 return 1
             }
@@ -214,25 +215,25 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
 
         isDataField = 1
     }
-    var coercedValueReg = coerceOptionStoreValueCoreImpl(output, regBox,
+    var coercedValueReg = coerceOptionStoreValueCoreImpl(output,
         fieldTypes[1], valueSeenType, valueReg, valueKind, structNames)
     var coercedValueSeenType = valueSeenType
     if coercedValueReg != valueReg {
         coercedValueSeenType = fieldTypes[1]
         valueIsStructLit = 0
     }
-    coercedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+    coercedValueReg = coerceAssignmentStoreValueCoreImpl(output,
         fieldTypes[0], coercedValueSeenType, coercedValueReg, structNames)
-    coercedValueReg = coerceMethodCallHandleAssignmentImpl(output, regBox,
+    coercedValueReg = coerceMethodCallHandleAssignmentImpl(output,
         fieldTypes[0], coercedValueSeenType, coercedValueReg, valueKind,
         coercedValueReg, structNames)
-    emitFieldStoreImpl(output, regBox, coercedValueReg, fieldTypes[0],
+    emitFieldStoreImpl(output, coercedValueReg, fieldTypes[0],
         fieldPtrReg, valueIsStructLit, isDataField)
     return 1
 }
 
 fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverReg: String, receiverType: String,
+    receiverReg: String, receiverType: String,
     fieldName: String, valueReg: String, valueKind: String,
     valueSeenType: String,
     structNames: Array<String>, structLayouts: Array<String>,
@@ -255,10 +256,10 @@ fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
     if isDataTypeImpl(receiverType) == 1 {
         isDataReceiver = 1
     }
-    let receiverPtrReg = prepareExpressionMemberReceiverImpl(output, regBox,
+    let receiverPtrReg = prepareExpressionMemberReceiverImpl(output,
         receiverReg, receiverType, reprCClassNames, isClassReceiver,
         isDataReceiver)
-    return emitResolvedMemberAssignmentStoreImpl(output, regBox,
+    return emitResolvedMemberAssignmentStoreImpl(output,
         receiverPtrReg, receiverType, fieldName, valueReg, valueKind,
         valueSeenType, 0,
         structNames, structLayouts, structFieldNames, structFieldTypes,
@@ -268,7 +269,7 @@ fun emitValueReceiverMemberAssignmentImpl(output: StringBuilder,
 }
 
 fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverName: String, fieldName: String,
+    receiverName: String, fieldName: String,
     valueReg: String, valueKind: String, valueSeenType: String,
     varNames: Array<String>,
     activeVarCount: Int, varRegs: Array<String>, varTypes: Array<String>,
@@ -296,9 +297,9 @@ fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
     if isDataTypeImpl(varType) == 1 {
         isDataReceiver = 1
     }
-    let receiverPtrReg = prepareVariableMemberReceiverImpl(output, regBox,
+    let receiverPtrReg = prepareVariableMemberReceiverImpl(output,
         varReg, varType, "", isClassReceiver, isDataReceiver)
-    return emitResolvedMemberAssignmentStoreImpl(output, regBox,
+    return emitResolvedMemberAssignmentStoreImpl(output,
         receiverPtrReg, varType, fieldName, valueReg, valueKind,
         valueSeenType, 1,
         structNames, structLayouts, structFieldNames, structFieldTypes,
@@ -308,7 +309,7 @@ fun emitVariableReceiverMemberAssignmentImpl(output: StringBuilder,
 }
 
 fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverName: String, fieldName: String,
+    receiverName: String, fieldName: String,
     valueReg: String, valueKind: String, valueSeenType: String,
     varNames: Array<String>,
     activeVarCount: Int, varRegs: Array<String>, varTypes: Array<String>,
@@ -335,28 +336,28 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
         return 0
     }
 
-    let thisPtrReg = getNextRegFn(regBox)
+    let thisPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + thisPtrReg + " = load ptr, ptr " + thisReg + "\n")
 
     let firstFieldType = firstFieldTypes[1]
     var nestedPtrReg = ""
     if isClassTypeImpl(firstFieldType, structNames) == 1 or
         isClassHandleLikeTypeImpl(firstFieldType, structNames) == 1 {
-        let firstFieldValReg = emitResolvedFieldAccessLoadImpl(output, regBox,
+        let firstFieldValReg = emitResolvedFieldAccessLoadImpl(output,
             thisPtrReg, thisType, receiverName, firstFieldTypes[0],
             structNames, structLayouts, structFieldNames, 0, "", "", false)
         emitNullHandleCheckImpl(output, firstFieldValReg, 1)
-        let ptrConvReg = getNextRegFn(regBox)
+        let ptrConvReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrConvReg + " = inttoptr i64 " +
             firstFieldValReg + " to ptr\n")
         nestedPtrReg = ptrConvReg
     } else {
-        nestedPtrReg = emitResolvedFieldAccessPtrImpl(output, regBox,
+        nestedPtrReg = emitResolvedFieldAccessPtrImpl(output,
             thisPtrReg, thisType, receiverName, structNames, structLayouts,
             structFieldNames)
     }
 
-    return emitResolvedMemberAssignmentStoreImpl(output, regBox,
+    return emitResolvedMemberAssignmentStoreImpl(output,
         nestedPtrReg, firstFieldType, fieldName, valueReg, valueKind,
         valueSeenType, 0,
         structNames, structLayouts, structFieldNames, structFieldTypes,
@@ -366,18 +367,18 @@ fun emitImplicitThisMemberAssignmentImpl(output: StringBuilder,
 }
 
 fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayReg: String, indexReg: String, valueReg: String,
+    arrayReg: String, indexReg: String, valueReg: String,
     elementType: String, valueSeenType: String, structNames: Array<String>)
     r: Int {
 
     if elementType == "Int" or elementType == "Char" {
-        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             "i64", valueSeenType, valueReg, structNames)
-        let dataPtrPtrReg = getNextRegFn(regBox)
+        let dataPtrPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
-        let dataPtrReg = getNextRegFn(regBox)
+        let dataPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
-        let elemPtrReg = getNextRegFn(regBox)
+        let elemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw i64, ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
         output.append("  store i64 " + storedValueReg + ", ptr " + elemPtrReg + ", align 8, !tbaa !105\n")
         return 1
@@ -385,16 +386,16 @@ fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
     if boundsSiteChecksEnabled() and (elementType == "Bool" or isFixedWidthScalarTypeImpl(elementType) or
         isDeclaredClassElementImpl(elementType, structNames)) {
         // Checked builds guard every store first, so the element is written inline.
-        let dataPtrPtrReg = getNextRegFn(regBox)
+        let dataPtrPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
-        let dataPtrReg = getNextRegFn(regBox)
+        let dataPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
-        return emitPrimitiveIndexStoreAtDataImpl(output, regBox, dataPtrReg, indexReg,
+        return emitPrimitiveIndexStoreAtDataImpl(output, dataPtrReg, indexReg,
             valueReg, elementType, valueSeenType, structNames)
     }
     if elementType == "Bool" {
         let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
-            regBox, "i64", valueSeenType, valueReg, structNames)
+            "i64", valueSeenType, valueReg, structNames)
         output.append("  call void @seen_arr_set_i64(ptr " + arrayReg +
             ", i64 " + indexReg + ", i64 " + storedValueReg + ")\n")
         return 1
@@ -405,13 +406,13 @@ fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
         return 1
     }
     if elementType == "Float" {
-        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             "double", valueSeenType, valueReg, structNames)
-        let dataPtrPtrReg = getNextRegFn(regBox)
+        let dataPtrPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
-        let dataPtrReg = getNextRegFn(regBox)
+        let dataPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
-        let elemPtrReg = getNextRegFn(regBox)
+        let elemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw double, ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
         let storedDoubleValue = normalizeDoubleLiteralForLlvmImpl(storedValueReg)
         output.append("  store double " + storedDoubleValue + ", ptr " + elemPtrReg + ", align 8, !tbaa !106\n")
@@ -431,21 +432,21 @@ fun isDeclaredClassElementImpl(elementType: String, structNames: Array<String>) 
 
 // Int/Char/Float element store through a data pointer already in a register
 // (loop snapshot). Returns 0 for other element types.
-fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder,
     dataPtrReg: String, indexReg: String, valueReg: String, elementType: String,
     valueSeenType: String, structNames: Array<String>) r: Int {
     if elementType == "Int" or elementType == "Char" {
-        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             "i64", valueSeenType, valueReg, structNames)
-        let elemPtrReg = getNextRegFn(regBox)
+        let elemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw i64, ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
         output.append("  store i64 " + storedValueReg + ", ptr " + elemPtrReg + ", align 8, !tbaa !105\n")
         return 1
     }
     if elementType == "Float" {
-        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             "double", valueSeenType, valueReg, structNames)
-        let elemPtrReg = getNextRegFn(regBox)
+        let elemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw double, ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
         let storedDoubleValue = normalizeDoubleLiteralForLlvmImpl(storedValueReg)
         output.append("  store double " + storedDoubleValue + ", ptr " + elemPtrReg + ", align 8, !tbaa !106\n")
@@ -463,9 +464,9 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder, regBox: Array<Int>,
     if elementLlvm == "i8" { align = "1" }
     if elementLlvm == "i16" { align = "2" }
     if elementLlvm == "i32" or elementLlvm == "float" { align = "4" }
-    let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+    let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
         elementLlvm, valueSeenType, valueReg, structNames)
-    let elemPtrReg = getNextRegFn(regBox)
+    let elemPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
     var storedText: String = storedValueReg
     if elementLlvm == "float" or elementLlvm == "double" { storedText = normalizeDoubleLiteralForLlvmImpl(storedValueReg) }
@@ -473,12 +474,12 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder, regBox: Array<Int>,
     return 1
 }
 
-fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder,
     arrayReg: String, indexReg: String, valueReg: String, elementType: String,
     llvmElementType: String, valueIsStructLiteral: Int, valueSeenType: String,
     structNames: Array<String>) r: Void {
 
-    let stackMarkerReg = getNextRegFn(regBox)
+    let stackMarkerReg = getNextRegFn(codegenRegBox())
     output.append("  " + stackMarkerReg +
         " = call ptr @llvm.stacksave()\n")
     var valuePtrReg = ""
@@ -495,9 +496,9 @@ fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int
     } else {
         // Coercion emits registers. Reserve the alloca only afterwards so
         // numbered LLVM values remain in their definition order.
-        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output, regBox,
+        let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
             storageType, valueSeenType, valueReg, structNames)
-        let tmpReg = getNextRegFn(regBox)
+        let tmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + tmpReg + " = alloca " + storageType + "\n")
         output.append("  store " + storageType + " " + storedValueReg + ", ptr " + tmpReg + "\n")
         valuePtrReg = tmpReg
@@ -508,17 +509,17 @@ fun emitGenericIndexAssignmentStoreImpl(output: StringBuilder, regBox: Array<Int
 }
 
 fun emitPreparedIndexAssignmentStoreImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayReg: String, indexReg: String,
+    arrayReg: String, indexReg: String,
     valueReg: String, elementType: String, llvmElementType: String,
     valueIsStructLiteral: Int, valueSeenType: String,
     structNames: Array<String>) r: Void {
 
     emitNullPointerCheckImpl(output, arrayReg, 3)
-    if emitPrimitiveIndexAssignmentStoreImpl(output, regBox, arrayReg,
+    if emitPrimitiveIndexAssignmentStoreImpl(output, arrayReg,
         indexReg, valueReg, elementType, valueSeenType, structNames) == 1 {
         return
     }
-    emitGenericIndexAssignmentStoreImpl(output, regBox, arrayReg, indexReg,
+    emitGenericIndexAssignmentStoreImpl(output, arrayReg, indexReg,
         valueReg, elementType, llvmElementType, valueIsStructLiteral,
         valueSeenType, structNames)
 }
@@ -533,14 +534,14 @@ valueIsStructLiteral: 1 if the value expression was a StructLiteral (may need pt
 seenFieldType: Seen type name (used with isDataType check in caller)
 isDataField: 1 if the field's Seen type is a data type (needs load from ptr for struct literals)
 ///
-fun emitFieldStoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitFieldStoreImpl(output: StringBuilder,
     valueReg: String, llvmFieldType: String, fieldPtrReg: String,
     valueIsStructLiteral: Int, isDataField: Int) r: Void {
     var actualValueReg = valueReg
 
     // For inline data types from struct literals, valueReg is a ptr - need to load
     if isDataField == 1 and valueIsStructLiteral == 1 {
-        let loadedVal = getNextRegFn(regBox)
+        let loadedVal = getNextRegFn(codegenRegBox())
         output.append("  " + loadedVal + " = load " + llvmFieldType +
             ", ptr " + valueReg +
             " ; inline aggregate literal field assignment\n")
@@ -567,7 +568,7 @@ fun emitFieldStoreImpl(output: StringBuilder, regBox: Array<Int>,
                 isIntLit = 1
             }
             if isIntLit == 1 {
-                let convReg = getNextRegFn(regBox)
+                let convReg = getNextRegFn(codegenRegBox())
                 output.append("  " + convReg + " = inttoptr i64 " + actualValueReg + " to ptr\n")
                 actualValueReg = convReg
             }

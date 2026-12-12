@@ -27,10 +27,11 @@ import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{findStructReg}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters, codegenRegBox}
 
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
 
-fun emitArrayFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArrayFreeMutationImpl(output: StringBuilder,
     arrayPtrReg: String) r: String {
 
     if arrayPtrReg == "" {
@@ -46,7 +47,7 @@ fun emitArrayFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun tryResolveArrayMutatorPointerFromLiteralState(output: StringBuilder,
-    regBox: Array<Int>, varNames: Array<String>, varRegs: Array<String>,
+    varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, varName: String) r: String {
 
     if varName == "" {
@@ -90,7 +91,7 @@ fun tryResolveArrayMutatorPointerFromLiteralState(output: StringBuilder,
     let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
     let varIdx = findActiveVariableIndexImpl(varNames, activeCount, varName)
     if shouldLoadLocalArrayMutatorPointerImpl(varIdx) {
-        return emitLocalVariableLoadImpl(output, regBox, "ptr", varRegs[varIdx])
+        return emitLocalVariableLoadImpl(output, "ptr", varRegs[varIdx])
     }
 
     let implicitThisArrayPtr = tryGenerateImplicitThisFieldVariableState(
@@ -99,12 +100,12 @@ fun tryResolveArrayMutatorPointerFromLiteralState(output: StringBuilder,
         return implicitThisArrayPtr
     }
 
-    let loadReg = getNextRegFn(regBox)
+    let loadReg = getNextRegFn(codegenRegBox())
     output.append("  " + loadReg + " = load ptr, ptr @" + varName + "\n")
     return loadReg
 }
 
-fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArrayPushMutationImpl(output: StringBuilder,
     blockLabelBox: Array<Int>, arrayPtrReg: String, argReg: String,
     pushElemType: String, receiverType: String, argIsStructLiteral: Bool,
     structNames: Array<String>) r: String {
@@ -135,11 +136,11 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if pushElemType == "Int" or pushElemType == "Char" or
         receiverType == "Array<Int>" {
-        let lenPtrReg = getNextRegFn(regBox)
-        let lenReg = getNextRegFn(regBox)
-        let capPtrReg = getNextRegFn(regBox)
-        let capReg = getNextRegFn(regBox)
-        let needsGrowReg = getNextRegFn(regBox)
+        let lenPtrReg = getNextRegFn(codegenRegBox())
+        let lenReg = getNextRegFn(codegenRegBox())
+        let capPtrReg = getNextRegFn(codegenRegBox())
+        let capReg = getNextRegFn(codegenRegBox())
+        let needsGrowReg = getNextRegFn(codegenRegBox())
         let slowLabel = getNextBlockFn(blockLabelBox)
         let fastLabel = getNextBlockFn(blockLabelBox)
         let doneLabel = getNextBlockFn(blockLabelBox)
@@ -160,36 +161,36 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
             ", label %" + fastLabel + ", !prof !197\n")
 
         output.append(slowLabel + ":\n")
-        let newCapReg = getNextRegFn(regBox)
+        let newCapReg = getNextRegFn(codegenRegBox())
         output.append("  " + newCapReg + " = shl i64 " + capReg + ", 1\n")
         output.append("  store i64 " + newCapReg + ", ptr " + capPtrReg +
             ", !tbaa !108\n")
-        let newByteSizeReg = getNextRegFn(regBox)
+        let newByteSizeReg = getNextRegFn(codegenRegBox())
         output.append("  " + newByteSizeReg + " = shl i64 " + newCapReg +
             ", 3\n")
-        let oldByteSizeReg = getNextRegFn(regBox)
+        let oldByteSizeReg = getNextRegFn(codegenRegBox())
         output.append("  " + oldByteSizeReg + " = shl i64 " + capReg +
             ", 3\n")
-        let slowDataPtrPtrReg = getNextRegFn(regBox)
+        let slowDataPtrPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + slowDataPtrPtrReg +
             " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
             ", i32 0, i32 3\n")
-        let slowOldDataReg = getNextRegFn(regBox)
+        let slowOldDataReg = getNextRegFn(codegenRegBox())
         output.append("  " + slowOldDataReg + " = load ptr, ptr " +
             slowDataPtrPtrReg + ", !tbaa !104\n")
-        let slowNewDataReg = getNextRegFn(regBox)
+        let slowNewDataReg = getNextRegFn(codegenRegBox())
         output.append("  " + slowNewDataReg +
             " = call ptr @seen_checked_realloc(ptr " + slowOldDataReg +
             ", i64 " + oldByteSizeReg + ", i64 " + newByteSizeReg + ")\n")
         output.append("  store ptr " + slowNewDataReg + ", ptr " +
             slowDataPtrPtrReg + ", !tbaa !104\n")
-        let slowElemPtrReg = getNextRegFn(regBox)
+        let slowElemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + slowElemPtrReg +
             " = getelementptr inbounds i64, ptr " + slowNewDataReg +
             ", i64 " + lenReg + "\n")
         output.append("  store i64 " + argReg + ", ptr " + slowElemPtrReg +
             ", !tbaa !105\n")
-        let slowNewLenReg = getNextRegFn(regBox)
+        let slowNewLenReg = getNextRegFn(codegenRegBox())
         output.append("  " + slowNewLenReg + " = add nsw i64 " + lenReg +
             ", 1\n")
         output.append("  store i64 " + slowNewLenReg + ", ptr " + lenPtrReg +
@@ -197,10 +198,10 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  br label %" + doneLabel + "\n")
 
         output.append(fastLabel + ":\n")
-        let dataPtrPtrReg = getNextRegFn(regBox)
-        let dataPtrReg = getNextRegFn(regBox)
-        let elemPtrReg = getNextRegFn(regBox)
-        let newLenReg = getNextRegFn(regBox)
+        let dataPtrPtrReg = getNextRegFn(codegenRegBox())
+        let dataPtrReg = getNextRegFn(codegenRegBox())
+        let elemPtrReg = getNextRegFn(codegenRegBox())
+        let newLenReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrPtrReg +
             " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
             ", i32 0, i32 3\n")
@@ -220,7 +221,7 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
     if pushElemType == "Float" or receiverType == "Array<Float>" {
-        let castReg = getNextRegFn(regBox)
+        let castReg = getNextRegFn(codegenRegBox())
         let doubleArgReg = normalizeDoubleLiteralForLlvmImpl(argReg)
         output.append("  " + castReg + " = bitcast double " + doubleArgReg +
             " to i64\n")
@@ -229,14 +230,14 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
     if pushElemType == "Bool" or receiverType == "Array<Bool>" {
-        emitArrayBooleanPushImpl(output, regBox, arrayPtrReg, argReg)
+        emitArrayBooleanPushImpl(output, arrayPtrReg, argReg)
         return "0"
     }
     if pushElemType != "String" and pushElemType != "Int" and
         pushElemType != "Float" and receiverType != "Array<Int>" and
         receiverType != "Array<Float>" {
         if isDataTypeState(pushElemType) {
-            let stackMarkerReg = getNextRegFn(regBox)
+            let stackMarkerReg = getNextRegFn(codegenRegBox())
             output.append("  " + stackMarkerReg +
                 " = call ptr @llvm.stacksave()\n")
             var ptrArgReg = argReg
@@ -246,17 +247,17 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                 // i64 handle word.
                 var wordReg = argReg
                 if argReg.startsWith("@") {
-                    wordReg = getNextRegFn(regBox)
+                    wordReg = getNextRegFn(codegenRegBox())
                     output.append("  " + wordReg + " = ptrtoint ptr " + argReg + " to i64\n")
                 }
-                let tmpReg = getNextRegFn(regBox)
+                let tmpReg = getNextRegFn(codegenRegBox())
                 output.append("  " + tmpReg + " = alloca i64\n")
                 output.append("  store i64 " + wordReg + ", ptr " + tmpReg +
                     "\n")
                 ptrArgReg = tmpReg
             }
             if not argIsStructLiteral {
-                let tmpReg = getNextRegFn(regBox)
+                let tmpReg = getNextRegFn(codegenRegBox())
                 let elementLlvmType = mapTypeState(pushElemType)
                 output.append("  " + tmpReg + " = alloca " + elementLlvmType +
                     "\n")
@@ -265,12 +266,12 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                 ptrArgReg = tmpReg
             }
             // SSA numbering: the call result follows its alignment operands.
-            let alignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(pushElemType))
-            let resultReg = getNextRegFn(regBox)
+            let alignment = emitLlvmTypeAlignmentImpl(output, mapTypeState(pushElemType))
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = call i64 @seen_arr_push_typed(ptr " +
                 arrayPtrReg + ", ptr " + ptrArgReg + ", i64 " + alignment + ")\n")
             if argIsStructLiteral {
-                releaseTypedLiteralStorageImpl(output, regBox, argReg,
+                releaseTypedLiteralStorageImpl(output, argReg,
                     getDataTypeSizeState(pushElemType), mapTypeState(pushElemType))
             }
             output.append("  call void @llvm.stackrestore(ptr " +
@@ -279,15 +280,15 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
         }
         if isFixedWidthScalarTypeImpl(pushElemType) {
             let llvmElemType = getFixedWidthScalarLlvmTypeImpl(pushElemType)
-            let stackMarkerReg = getNextRegFn(regBox)
+            let stackMarkerReg = getNextRegFn(codegenRegBox())
             output.append("  " + stackMarkerReg +
                 " = call ptr @llvm.stacksave()\n")
-            let tmpReg = getNextRegFn(regBox)
+            let tmpReg = getNextRegFn(codegenRegBox())
             output.append("  " + tmpReg + " = alloca " + llvmElemType +
                 "\n")
             output.append("  store " + llvmElemType + " " + argReg +
                 ", ptr " + tmpReg + "\n")
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg +
                 " = call i64 @Array_push(ptr " + arrayPtrReg + ", ptr " +
                 tmpReg + ")\n")
@@ -304,7 +305,7 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
                     arrayPtrReg + ", ptr null)\n")
                 return "0"
             }
-            let ptrReg = getNextRegFn(regBox)
+            let ptrReg = getNextRegFn(codegenRegBox())
             output.append("  " + ptrReg + " = inttoptr i64 " + argReg +
                 " to ptr\n")
             output.append("  call void @seen_arr_push_ptr(ptr " + arrayPtrReg +
@@ -317,19 +318,19 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
             valueArgReg = "0"
         }
         if valueArgReg.startsWith("@") {
-            let ptrWordReg = getNextRegFn(regBox)
+            let ptrWordReg = getNextRegFn(codegenRegBox())
             output.append("  " + ptrWordReg + " = ptrtoint ptr " +
                 valueArgReg + " to i64\n")
             valueArgReg = ptrWordReg
         }
-        let stackMarkerReg = getNextRegFn(regBox)
+        let stackMarkerReg = getNextRegFn(codegenRegBox())
         output.append("  " + stackMarkerReg +
             " = call ptr @llvm.stacksave()\n")
-        let tmpReg = getNextRegFn(regBox)
+        let tmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + tmpReg + " = alloca i64\n")
         output.append("  store i64 " + valueArgReg + ", ptr " + tmpReg +
             "\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @Array_push(ptr " +
             arrayPtrReg + ", ptr " + tmpReg + ")\n")
         output.append("  call void @llvm.stackrestore(ptr " +
@@ -340,17 +341,17 @@ fun emitArrayPushMutationImpl(output: StringBuilder, regBox: Array<Int>,
     return ""
 }
 
-fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArrayPopMutationImpl(output: StringBuilder,
     arrayPtrReg: String, elemType: String) r: String {
 
     if arrayPtrReg == "" {
         return ""
     }
     if isDataTypeState(elemType) or isFixedWidthScalarTypeImpl(elemType) {
-        return emitArrayTypedPopImpl(output, regBox, arrayPtrReg,
+        return emitArrayTypedPopImpl(output, arrayPtrReg,
             mapTypeState(elemType))
     }
-    let popResultReg = getNextRegFn(regBox)
+    let popResultReg = getNextRegFn(codegenRegBox())
     if elemType == "Float" {
         output.append("  " + popResultReg +
             " = call double @seen_arr_pop_f64(ptr " + arrayPtrReg + ")\n")
@@ -366,7 +367,7 @@ fun emitArrayPopMutationImpl(output: StringBuilder, regBox: Array<Int>,
         + arrayPtrReg + ")\n")
     // The runtime returns an erased word, including nested array pointers.
     // Restore the expression representation before a store or return uses it.
-    return reifyErasedWordImpl(output, regBox, mapTypeState(elemType),
+    return reifyErasedWordImpl(output, mapTypeState(elemType),
         popResultReg)
 }
 
@@ -392,7 +393,7 @@ fun arraySwapElementLlvmTypeImpl(receiverType: String) r: String {
     return mapTypeState(element)
 }
 
-fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArraySwapMutationImpl(output: StringBuilder,
     arrayPtrReg: String, idxAReg: String, idxBReg: String,
     receiverType: String, snapshotLen: String, snapshotData: String) r: String {
 
@@ -405,31 +406,31 @@ fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
     var dataPReg: String = snapshotData
     if boundsSiteChecksEnabled() and snapshotLen != "" {
         // Loop snapshot: the array cannot be resized inside this loop.
-        emitBoundsSiteFailBranch(output, regBox, idxAReg, snapshotLen)
-        emitBoundsSiteFailBranch(output, regBox, idxBReg, snapshotLen)
+        emitBoundsSiteFailBranch(output, idxAReg, snapshotLen)
+        emitBoundsSiteFailBranch(output, idxBReg, snapshotLen)
     } else if boundsSiteChecksEnabled() {
-        emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxAReg)
-        emitBoundsSiteArrayGuard(output, regBox, arrayPtrReg, idxBReg)
+        emitBoundsSiteArrayGuard(output, arrayPtrReg, idxAReg)
+        emitBoundsSiteArrayGuard(output, arrayPtrReg, idxBReg)
     }
     if dataPReg == "" {
-        let dataPPReg = getNextRegFn(regBox)
+        let dataPPReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPPReg +
             " = getelementptr inbounds %SeenArray, ptr " + arrayPtrReg +
             ", i32 0, i32 3\n")
-        dataPReg = getNextRegFn(regBox)
+        dataPReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPReg + " = load ptr, ptr " + dataPPReg +
             ", !tbaa !104\n")
     }
-    let elemAPtrReg = getNextRegFn(regBox)
+    let elemAPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elemAPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxAReg + "\n")
-    let elemBPtrReg = getNextRegFn(regBox)
+    let elemBPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elemBPtrReg + " = getelementptr inbounds " + elementLlvm + ", ptr "
         + dataPReg + ", i64 " + idxBReg + "\n")
-    let valAReg = getNextRegFn(regBox)
+    let valAReg = getNextRegFn(codegenRegBox())
     output.append("  " + valAReg + " = load " + elementLlvm + ", ptr " + elemAPtrReg +
         tbaa + "\n")
-    let valBReg = getNextRegFn(regBox)
+    let valBReg = getNextRegFn(codegenRegBox())
     output.append("  " + valBReg + " = load " + elementLlvm + ", ptr " + elemBPtrReg +
         tbaa + "\n")
     output.append("  store " + elementLlvm + " " + valBReg + ", ptr " + elemAPtrReg +
@@ -439,12 +440,12 @@ fun emitArraySwapMutationImpl(output: StringBuilder, regBox: Array<Int>,
     return "0"
 }
 
-fun emitPoolFreeFromValueSlotImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitPoolFreeFromValueSlotImpl(output: StringBuilder,
     valueSlotReg: String, classSize: Int) r: Void {
-    emitPoolFreeValueSlotCoreImpl(output, regBox, valueSlotReg, classSize)
+    emitPoolFreeValueSlotCoreImpl(output, valueSlotReg, classSize)
 }
 
-fun emitClassFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitClassFreeMutationImpl(output: StringBuilder,
     valueSlotReg: String, classSize: Int) r: String {
 
     // Class constructors allocate through seen_pool_alloc for small objects
@@ -454,12 +455,12 @@ fun emitClassFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
     // larger objects.  Calling libc free directly for the latter physically
     // released the allocation but permanently left classSize bytes charged.
     if classSize > 0 {
-        emitPoolFreeFromValueSlotImpl(output, regBox, valueSlotReg, classSize)
+        emitPoolFreeFromValueSlotImpl(output, valueSlotReg, classSize)
     }
     if classSize == 0 {
-        let valReg = getNextRegFn(regBox)
+        let valReg = getNextRegFn(codegenRegBox())
         output.append("  " + valReg + " = load i64, ptr " + valueSlotReg + "\n")
-        let ptrReg = getNextRegFn(regBox)
+        let ptrReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReg + " = inttoptr i64 " + valReg + " to ptr\n")
         output.append("  call void @seen_checked_free(ptr " + ptrReg +
             ", i64 0)\n")
@@ -468,11 +469,11 @@ fun emitClassFreeMutationImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun emitIndexedClassFreeMutationImpl(output: StringBuilder,
-    regBox: Array<Int>, valueReg: String, classSize: Int) r: String {
+    valueReg: String, classSize: Int) r: String {
 
     // Index access yields the class handle itself, not a local variable slot.
     // Dispatching to Class_free otherwise declares a nonexistent method.
-    let ptrReg = getNextRegFn(regBox)
+    let ptrReg = getNextRegFn(codegenRegBox())
     output.append("  " + ptrReg + " = inttoptr i64 " + valueReg +
         " to ptr\n")
     output.append("  call void @seen_pool_free(ptr " + ptrReg + ", i64 " +
@@ -481,40 +482,40 @@ fun emitIndexedClassFreeMutationImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayFreeMutatorImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtrReg: String) r: String {
+    arrayPtrReg: String) r: String {
 
-    return emitArrayFreeMutationImpl(output, regBox, arrayPtrReg)
+    return emitArrayFreeMutationImpl(output, arrayPtrReg)
 }
 
 fun emitPreparedArrayPushMutatorImpl(output: StringBuilder,
-    regBox: Array<Int>, blockLabelBox: Array<Int>, arrayPtrReg: String,
+    blockLabelBox: Array<Int>, arrayPtrReg: String,
     argReg: String, pushElemType: String, receiverType: String,
     argIsStructLiteral: Bool, structNames: Array<String>) r: String {
 
-    return emitArrayPushMutationImpl(output, regBox, blockLabelBox,
+    return emitArrayPushMutationImpl(output, blockLabelBox,
         arrayPtrReg, argReg, pushElemType, receiverType, argIsStructLiteral,
         structNames)
 }
 
 fun emitPreparedArrayPopMutatorImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtrReg: String, elemType: String) r: String {
+    arrayPtrReg: String, elemType: String) r: String {
 
-    return emitArrayPopMutationImpl(output, regBox, arrayPtrReg, elemType)
+    return emitArrayPopMutationImpl(output, arrayPtrReg, elemType)
 }
 
 fun emitPreparedArraySwapMutatorImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtrReg: String, idxAReg: String,
+    arrayPtrReg: String, idxAReg: String,
     idxBReg: String, receiverType: String, snapshotLen: String,
     snapshotData: String) r: String {
 
-    return emitArraySwapMutationImpl(output, regBox, arrayPtrReg, idxAReg,
+    return emitArraySwapMutationImpl(output, arrayPtrReg, idxAReg,
         idxBReg, receiverType, snapshotLen, snapshotData)
 }
 
 fun emitPreparedClassFreeMutatorImpl(output: StringBuilder,
-    regBox: Array<Int>, valueSlotReg: String, classSize: Int) r: String {
+    valueSlotReg: String, classSize: Int) r: String {
 
-    return emitClassFreeMutationImpl(output, regBox, valueSlotReg, classSize)
+    return emitClassFreeMutationImpl(output, valueSlotReg, classSize)
 }
 
 fun resolveArrayFreeReceiverTypeStateImpl(receiverType: String,
@@ -553,18 +554,18 @@ fun shouldResolveArrayFreeMutatorPointerStateImpl(freeReceiverType: String,
 // 24-byte Option allocation. Payload owners keep the existing manual-cleanup
 // contract until their graph has automatic drop enabled.
 fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
-    regBox: Array<Int>, word: String, payloadType: String) r: Void {
-    let suffix = regBox[0].toString()
+    word: String, payloadType: String) r: Void {
+    let suffix = codegenRegBox()[0].toString()
     let release = "source.option.storage.release." + suffix
     let done = "source.option.storage.done." + suffix
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + done + ", label %" + release + "\n" + release + ":\n")
-    let outer = getNextRegFn(regBox)
+    let outer = getNextRegFn(codegenRegBox())
     output.append("  " + outer + " = inttoptr i64 " + word + " to ptr\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
-    let inner = getNextRegFn(regBox)
+    let inner = getNextRegFn(codegenRegBox())
     output.append("  " + inner + " = load i64, ptr " + slot + "\n")
     output.append("  store i64 0, ptr " + slot + "\n  store i1 false, ptr " + outer + "\n")
     var physicalPayload = payloadType
@@ -581,13 +582,13 @@ fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
     payloadShape.free()
     if not directWord {
         if isDataTypeState(physicalPayload) {
-            emitOptionAggregateDropImpl(output, regBox, inner,
+            emitOptionAggregateDropImpl(output, inner,
                 getDataTypeSizeState(physicalPayload), physicalPayload,
                 mapTypeState(physicalPayload))
         }
-        emitIndexedClassFreeMutationImpl(output, regBox, inner, 24)
+        emitIndexedClassFreeMutationImpl(output, inner, 24)
     }
-    emitTypedInlineStorageFreeImpl(output, regBox, "{ i1, i64 }", outer, 16)
+    emitTypedInlineStorageFreeImpl(output, "{ i1, i64 }", outer, 16)
     output.append("  br label %" + done + "\n" + done + ":\n")
 }
 
@@ -595,35 +596,34 @@ fun emitManualSourceOptionStorageFreeBodyImpl(output: StringBuilder,
 // the actual outer allocation's region. The callback is deliberately the
 // non-deferring body: region finalizers invoke it while that region is live.
 fun emitManualSourceOptionStorageFreeImpl(output: StringBuilder,
-    regBox: Array<Int>, word: String, payloadType: String) r: Void {
+    word: String, payloadType: String) r: Void {
     let callback = "__seen_source_option_storage_" +
         getFeatureGeneratedDefinitionsLengthImpl().toString()
     let definition = StringBuilder.new()
-    let callbackRegs = Array<Int>()
-    callbackRegs.push(0)
+    let functionRegisters = beginCodegenGlueRegisters(0)
     definition.append("define internal void @" + callback + "(i64 %owner) {\nentry:\n")
-    emitManualSourceOptionStorageFreeBodyImpl(definition, callbackRegs,
+    emitManualSourceOptionStorageFreeBodyImpl(definition,
         "%owner", payloadType)
+    endCodegenGlueRegisters(functionRegisters)
     definition.append("  ret void\n}\n")
     appendFeatureGeneratedDefinitionImpl(definition.toString())
-    callbackRegs.free()
     unsafe { seen_sb_free_owned(definition) }
 
-    emitDeferredNullableStorageFreeImpl(output, regBox, word, callback)
+    emitDeferredNullableStorageFreeImpl(output, word, callback)
 }
 
 fun emitDeferredNullableStorageFreeImpl(output: StringBuilder,
-    regBox: Array<Int>, word: String, callback: String) r: Void {
-    let suffix = regBox[0].toString()
+    word: String, callback: String) r: Void {
+    let suffix = codegenRegBox()[0].toString()
     let check = "source.option.defer.check." + suffix
     let release = "source.option.defer.release." + suffix
     let done = "source.option.defer.done." + suffix
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + done + ", label %" + check + "\n" + check + ":\n")
-    let outer = getNextRegFn(regBox)
+    let outer = getNextRegFn(codegenRegBox())
     output.append("  " + outer + " = inttoptr i64 " + word + " to ptr\n")
-    let deferred = getNextRegFn(regBox)
+    let deferred = getNextRegFn(codegenRegBox())
     output.append("  " + deferred + " = call i1 @seen_region_defer_drop(ptr " +
         outer + ", ptr @" + callback + ")\n")
     output.append("  br i1 " + deferred + ", label %" + done + ", label %" + release + "\n" + release + ":\n")
@@ -635,29 +635,28 @@ fun emitDeferredNullableStorageFreeImpl(output: StringBuilder,
 // owners remain governed by their existing manual lifetime. Strict graphs
 // intercept owners earlier and use their owned or header-view drop descriptor.
 fun emitManualRawNullableStorageFreeImpl(output: StringBuilder,
-    regBox: Array<Int>, word: String, payloadType: String) r: Void {
+    word: String, payloadType: String) r: Void {
     let callback = "__seen_raw_nullable_storage_" +
         getFeatureGeneratedDefinitionsLengthImpl().toString()
     let definition = StringBuilder.new()
-    let callbackRegs = Array<Int>()
-    callbackRegs.push(0)
+    let functionRegisters = beginCodegenGlueRegisters(0)
     definition.append("define internal void @" + callback + "(i64 %owner) {\nentry:\n")
     // Inline Data has a private aligned box. This releases that box only;
     // String counts and heap child owners are never read or consumed here.
     if isDataTypeState(payloadType) {
-        emitOptionAggregateDropImpl(definition, callbackRegs, "%owner",
+        emitOptionAggregateDropImpl(definition, "%owner",
             getDataTypeSizeState(payloadType), payloadType, mapTypeState(payloadType))
     }
-    emitIndexedClassFreeMutationImpl(definition, callbackRegs, "%owner", 24)
+    emitIndexedClassFreeMutationImpl(definition, "%owner", 24)
+    endCodegenGlueRegisters(functionRegisters)
     definition.append("  ret void\n}\n")
     appendFeatureGeneratedDefinitionImpl(definition.toString())
-    callbackRegs.free()
     unsafe { seen_sb_free_owned(definition) }
-    emitDeferredNullableStorageFreeImpl(output, regBox, word, callback)
+    emitDeferredNullableStorageFreeImpl(output, word, callback)
 }
 
 fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
-    regBox: Array<Int>, freeReceiverType: String, literalValue: String,
+    freeReceiverType: String, literalValue: String,
     variableName: String, freePtrReg: String, varNames: Array<String>,
     varRegs: Array<String>, activeVarCount: Int, structNames: Array<String>,
     structSizes: Array<Int>) r: String {
@@ -669,10 +668,10 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg
         if index >= 0 {
-            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+            word = emitLocalVariableLoadImpl(output, "i64", varRegs[index])
         }
         if word != "" {
-            let pointer = getNextRegFn(regBox)
+            let pointer = getNextRegFn(codegenRegBox())
             output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
             output.append("  call void @seen_sb_free(ptr " + pointer + ")\n")
             return "0"
@@ -688,10 +687,10 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg
         if index >= 0 {
-            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+            word = emitLocalVariableLoadImpl(output, "i64", varRegs[index])
         }
         if word != "" {
-            emitManualSourceOptionStorageFreeImpl(output, regBox, word, sourcePayload)
+            emitManualSourceOptionStorageFreeImpl(output, word, sourcePayload)
             return "0"
         }
         return ""
@@ -709,10 +708,10 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg
         if index >= 0 {
-            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+            word = emitLocalVariableLoadImpl(output, "i64", varRegs[index])
         }
         if word != "" {
-            emitManualRawNullableStorageFreeImpl(output, regBox, word, optionPayload)
+            emitManualRawNullableStorageFreeImpl(output, word, optionPayload)
             return "0"
         }
         return ""
@@ -726,13 +725,13 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         let index = findActiveVariableIndexImpl(varNames, activeVarCount, name)
         var word = freePtrReg
         if index >= 0 {
-            word = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[index])
+            word = emitLocalVariableLoadImpl(output, "i64", varRegs[index])
         }
         if word != "" {
-            emitOptionAggregateDropImpl(output, regBox, word,
+            emitOptionAggregateDropImpl(output, word,
                 getDataTypeSizeState(optionPayload), optionPayload,
                 mapTypeState(optionPayload))
-            return emitIndexedClassFreeMutationImpl(output, regBox, word, 24)
+            return emitIndexedClassFreeMutationImpl(output, word, 24)
         }
         return ""
     }
@@ -745,12 +744,12 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         if resolvedFreeEmitPlan.shouldEmitArrayFree {
             let freeElement = resolvePopElementTypeImpl(freeReceiverType)
             if isDataTypeState(freeElement) {
-                let alignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(freeElement))
+                let alignment = emitLlvmTypeAlignmentImpl(output, mapTypeState(freeElement))
                 output.append("  call void @seen_arr_free_typed(ptr " + freePtrReg +
                     ", i64 " + alignment + ")\n")
                 return "0"
             }
-            return emitPreparedArrayFreeMutatorImpl(output, regBox,
+            return emitPreparedArrayFreeMutatorImpl(output,
                 freePtrReg)
         }
     }
@@ -788,7 +787,7 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
         if sIdx >= 0 and dropClassStorageIndexOfBase(baseType) >= 0 {
             var handle = freePtrReg
             if freeVarIdx >= 0 {
-                handle = emitLocalVariableLoadImpl(output, regBox, "i64", varRegs[freeVarIdx])
+                handle = emitLocalVariableLoadImpl(output, "i64", varRegs[freeVarIdx])
             }
             // A class in an inheritance hierarchy may hold a subclass (an
             // upcast element): its descriptor's drop frees the dynamic
@@ -800,20 +799,20 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
                 return "0"
             }
             if handle != "" {
-                let pointer = getNextRegFn(regBox)
+                let pointer = getNextRegFn(codegenRegBox())
                 output.append("  " + pointer + " = inttoptr i64 " + handle + " to ptr\n")
                 var bytes = sSize
                 if bytes < 8 { bytes = 8 }
-                emitTypedInlineStorageFreeImpl(output, regBox, getGlobalStructLayoutsImpl()[sIdx], pointer, bytes)
+                emitTypedInlineStorageFreeImpl(output, getGlobalStructLayoutsImpl()[sIdx], pointer, bytes)
                 return "0"
             }
         }
         if freeVarIdx >= 0 {
-            return emitPreparedClassFreeMutatorImpl(output, regBox,
+            return emitPreparedClassFreeMutatorImpl(output,
                 varRegs[freeVarIdx], sSize)
         }
         if freePtrReg != "" and sSize > 0 {
-            return emitIndexedClassFreeMutationImpl(output, regBox,
+            return emitIndexedClassFreeMutationImpl(output,
                 freePtrReg, sSize)
         }
     }
@@ -821,7 +820,7 @@ fun emitPreparedArrayFreeMutatorMethodStateImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
-    regBox: Array<Int>, blockLabelBox: Array<Int>, arrayPtrReg: String,
+    blockLabelBox: Array<Int>, arrayPtrReg: String,
     receiverReg: String, receiverIsArray: Bool, argReg: String,
     argType: String, argIsStructLiteral: Bool, receiverType: String,
     structNames: Array<String>) r: String {
@@ -844,7 +843,7 @@ fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
                 stored, literalAddress)
             literalAddress = false
         }
-        return emitPreparedArrayPushMutatorImpl(output, regBox,
+        return emitPreparedArrayPushMutatorImpl(output,
             blockLabelBox, resolvedArrayPtrReg, stored, pushElemType,
             receiverType, literalAddress, structNames)
     }
@@ -852,7 +851,7 @@ fun emitPreparedArrayPushMutatorMethodStateImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayPopMutatorMethodStateImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtrReg: String, receiverReg: String,
+    arrayPtrReg: String, receiverReg: String,
     receiverType: String) r: String {
 
     var resolvedArrayPtrReg = arrayPtrReg
@@ -862,14 +861,14 @@ fun emitPreparedArrayPopMutatorMethodStateImpl(output: StringBuilder,
         resolvedArrayPtrReg = receiverReg
     }
     if popPointerPlan.shouldEmitWithPointer {
-        return emitPreparedArrayPopMutatorImpl(output, regBox,
+        return emitPreparedArrayPopMutatorImpl(output,
             resolvedArrayPtrReg, requireArrayMutatorElementTypeImpl(receiverType))
     }
     return ""
 }
 
 fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtrReg: String, receiverReg: String,
+    arrayPtrReg: String, receiverReg: String,
     idxAReg: String, idxBReg: String, receiverType: String,
     snapshotLen: String, snapshotData: String) r: String {
 
@@ -880,7 +879,7 @@ fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
         resolvedArrayPtrReg = receiverReg
     }
     if swapPointerPlan.shouldEmitWithPointer {
-        return emitPreparedArraySwapMutatorImpl(output, regBox,
+        return emitPreparedArraySwapMutatorImpl(output,
             resolvedArrayPtrReg, idxAReg, idxBReg, receiverType, snapshotLen,
             snapshotData)
     }
@@ -888,7 +887,7 @@ fun emitPreparedArraySwapMutatorMethodStateImpl(output: StringBuilder,
 }
 
 fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
-    regBox: Array<Int>, arrayPtr: String, receiverReg: String,
+    arrayPtr: String, receiverReg: String,
     receiverType: String, methodName: String, index: String, value: String,
     valueType: String, valueIsLiteral: Bool) r: String {
     var array = arrayPtr
@@ -899,10 +898,10 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
     var storageType = resultType
     if elementType == "Bool" { storageType = "i64" }
     if methodName == "remove" or methodName == "removeAt" {
-        let removed = emitArrayTypedRemoveImpl(output, regBox, array,
+        let removed = emitArrayTypedRemoveImpl(output, array,
             index, storageType)
         if elementType == "Bool" {
-            return reifyErasedWordImpl(output, regBox, resultType, removed)
+            return reifyErasedWordImpl(output, resultType, removed)
         }
         return removed
     }
@@ -924,7 +923,7 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         // Preserve the source access site before helper-backed element lookup;
         // the runtime's fallback guard knows only the container kind.
         if boundsSiteChecksEnabled() {
-            emitBoundsSiteArrayGuard(output, regBox, array, index)
+            emitBoundsSiteArrayGuard(output, array, index)
         }
         if elementType == "String" {
             output.append("  call void @seen_arr_set_str(ptr " + array +
@@ -933,19 +932,19 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         }
         var stored = incoming
         if incomingIsLiteral and isDataTypeState(valueType) {
-            stored = loadOwnedLiteralValueImpl(output, regBox,
+            stored = loadOwnedLiteralValueImpl(output,
                 mapTypeState(valueType), incoming, getDataTypeSizeState(valueType))
         }
-        stored = coerceValueForLlvmTargetImpl(output, regBox,
+        stored = coerceValueForLlvmTargetImpl(output,
             storageType, valueType, mapTypeState(valueType), stored)
-        let destination = getNextRegFn(regBox)
+        let destination = getNextRegFn(codegenRegBox())
         output.append("  " + destination + " = call ptr @seen_arr_get_element_ptr(ptr " +
             array + ", i64 " + index + ")\n")
         if dropUsesMemberwiseCopyState(elementType) {
             var oldValue = destination
             var inlineAddress = true
             if not isDataTypeState(elementType) {
-                oldValue = getNextRegFn(regBox)
+                oldValue = getNextRegFn(codegenRegBox())
                 output.append("  " + oldValue + " = load i64, ptr " + destination + "\n")
                 inlineAddress = false
             }
@@ -956,7 +955,7 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         } else {
             if dropTypeKind(elementType) != 0 {
                 dropEnsureGlueState(elementType)
-                let oldWord = getNextRegFn(regBox)
+                let oldWord = getNextRegFn(codegenRegBox())
                 if dropTypeKind(elementType) == 9 {
                     // Inline cleanup receives the aggregate's address, including
                     // all-zero Data whose user destructor still has effects.
@@ -978,12 +977,12 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
     } else {
         var storedValue = incoming
         if incomingIsLiteral and isDataTypeState(valueType) {
-            storedValue = loadOwnedLiteralValueImpl(output, regBox,
+            storedValue = loadOwnedLiteralValueImpl(output,
                 mapTypeState(valueType), incoming, getDataTypeSizeState(valueType))
         }
-        let coerced = coerceValueForLlvmTargetImpl(output, regBox,
+        let coerced = coerceValueForLlvmTargetImpl(output,
             storageType, valueType, mapTypeState(valueType), storedValue)
-        emitArrayTypedInsertImpl(output, regBox, array, index,
+        emitArrayTypedInsertImpl(output, array, index,
             storageType, coerced)
     }
     return "0"

@@ -18,6 +18,7 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_value_coercion.{emitLlvmTypeAlignmentImpl, emitLlvmAllocationSizeImpl}
 import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTableLinkableAt}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 var g_linkLoweringActive: Int = 0
 var g_linkInferredSynced: Int = 0
@@ -402,11 +403,11 @@ fun emitLinkRuntimeDecls(output: StringBuilder) r: Void {
 
 // Link targets use the target LLVM layout, including nested data and SIMD
 // fields. The runtime chooses a compatible stride without per-object tags.
-fun emitLinkableAllocation(output: StringBuilder, regBox: Array<Int>,
+fun emitLinkableAllocation(output: StringBuilder,
     structSize: Int, layout: String) r: String {
-    let size = emitLlvmAllocationSizeImpl(output, regBox, layout, 8)
-    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, layout)
-    let allocReg = getNextRegFn(regBox)
+    let size = emitLlvmAllocationSizeImpl(output, layout, 8)
+    let alignment = emitLlvmTypeAlignmentImpl(output, layout)
+    let allocReg = getNextRegFn(codegenRegBox())
     output.append("  " + allocReg +
         " = call ptr @seen_link_alloc_aligned(i64 " + size +
         ", i64 " + alignment + ")\n")
