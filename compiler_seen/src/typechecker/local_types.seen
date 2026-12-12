@@ -29,6 +29,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
     StatementNode, genericParameterCount, genericParameterNameAt, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
 import parser.real_parser.{cloneParserExpression}
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -3543,7 +3544,13 @@ fun localWalkClosure(resolver: LocalTypeResolver, registry: SemanticDeclarationR
     }
     resolver.env.beginScope()
     if closureHasBlock(closure) {
-        localWalkBlockStatements(resolver, registry, getClosureBlock(closure), returnType)
+        // The walk may rewrite imported receiver calls in the body: it takes
+        // the body out of the parser registry and restores it, so no borrow
+        // of the registry is held while nested bodies are looked up.
+        let closureBlockId = parserClosureBlockId(closure)
+        let closureBlock = takeParserClosureBlockAt(closureBlockId)
+        localWalkBlockStatements(resolver, registry, closureBlock, returnType)
+        restoreParserClosureBlockAt(closureBlockId, closureBlock)
     }
     if closure.operands.length() > 0 {
         var expectedReturn = returnType
@@ -4580,7 +4587,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
             if kind == "ArrayBuilder" and expression.variableName != "" {
                 resolver.env.define(expression.variableName, "Int")
             }
-            localWalkBlockStatements(resolver, registry, getUiSlotBlock(expression, i), "")
+            // Rewritten in place, as a closure body above.
+            let slotBlock = takeUiSlotBlock(expression, i)
+            localWalkBlockStatements(resolver, registry, slotBlock, "")
+            restoreUiSlotBlock(expression, i, slotBlock)
             resolver.env.endScope()
             i = i + 1
         }
