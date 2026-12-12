@@ -13118,7 +13118,24 @@ fun inferExpressionTypeNameInModules(modulePath: String, moduleProgram: ProgramN
                 referencedFunc.returnType.typeName) {
                 return ""
             }
-            return referencedFunc.returnType.typeName
+            let declaredReturn = referencedFunc.returnType.typeName
+            // An imported result spelled with the declaring module's alias
+            // (`r: Label` for `type Label = String`) names nothing at the call
+            // site: resolve it where it is declared, as argument checking does.
+            if findProgramFunction(moduleProgram, expr.callee).name == "" {
+                let declaringPath = findImportedFunctionModulePath(modulePath,
+                    moduleProgram, modulePaths, frontends, expr.callee)
+                if declaringPath != "" {
+                    let resolvedReturn = resolveCheckedCallAliasInModule(
+                        declaringPath, modulePaths, frontends, declaredReturn)
+                    if resolvedReturn !=
+                        normalizeCheckedCallTypeName(declaredReturn) {
+
+                        return resolvedReturn
+                    }
+                }
+            }
+            return declaredReturn
         }
         return ""
     }
@@ -14424,7 +14441,15 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         let rightType = inferExpressionTypeNameInModules(modulePath,
             moduleProgram, validationPaths, validationFrontends,
             expr.operands[1], boundNames, boundTypes, ownerClassName)
-        if shouldDiagnoseStringEqualityTypeMismatch(leftType, rightType) {
+        // A transparent alias (`type Label = String`) is its target type;
+        // `distinct` types stay separate (checkedCallClassAliasTarget).
+        let leftResolved = resolveCheckedCallAliasAtCallSite(modulePath,
+            moduleProgram, validationPaths, validationFrontends, leftType)
+        let rightResolved = resolveCheckedCallAliasAtCallSite(modulePath,
+            moduleProgram, validationPaths, validationFrontends, rightType)
+        if shouldDiagnoseStringEqualityTypeMismatch(leftResolved,
+            rightResolved) {
+
             addStringEqualityTypeMismatchDiagnostic(result, modulePath,
                 funcLine, leftType, rightType, expr.operator)
         }
