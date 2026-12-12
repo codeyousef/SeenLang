@@ -1,0 +1,63 @@
+// OUTPUT: items=6 count=6 first=1 last=6 scratch=0
+// Bare calls (no `this.`) to methods whose receiver is borrow or ref leave
+// `this` usable afterwards: only an own receiver moves it. The builder
+// hands its scratch node out through replace(), the way the parser commits
+// `lastStatement`, so no method moves a field out of `this` and every bare
+// call below, recursive ones included, keeps the receiver.
+class Item {
+    var n: Int
+}
+
+class Block {
+    var items: Array<Item>
+}
+
+class Builder {
+    var scratch: Item
+    var block: Block
+    var count: Int
+
+    // borrow receiver: reads only.
+    fun scratchValue() r: Int {
+        return this.scratch.n
+    }
+
+    // ref receiver: writes fields in place.
+    fun fill(value: Int) r: Void {
+        this.scratch.n = value
+        this.count = this.count + 1
+    }
+
+    // ref receiver: gives the scratch node away and leaves a fresh one.
+    fun commit() r: Void {
+        this.block.items.push(replace(this.scratch, Item{n: 0}))
+    }
+
+    fun buildOne(value: Int) r: Void {
+        fill(value)
+        if scratchValue() == value {
+            commit()
+        }
+        this.count = this.count + 0
+    }
+
+    // Recursive bare calls: the receiver stays usable after each one.
+    fun buildFrom(value: Int, last: Int) r: Void {
+        if value > last { return }
+        buildOne(value)
+        buildFrom(value + 1, last)
+        this.count = this.count + 0
+    }
+}
+
+fun main() r: Int {
+    let builder = Builder{scratch: Item{n: 0}, block: Block{items: Array<Item>()}, count: 0}
+    var round = 0
+    while round < 2 {
+        builder.buildFrom(round * 3 + 1, round * 3 + 3)
+        round = round + 1
+    }
+    let items = builder.block.items
+    println("items={items.length()} count={builder.count} first={items[0].n} last={items[items.length() - 1].n} scratch={builder.scratch.n}")
+    return 0
+}
