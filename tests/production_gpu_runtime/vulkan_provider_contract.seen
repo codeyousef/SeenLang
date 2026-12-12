@@ -2,8 +2,8 @@ import compute.vulkan_provider.{GpuVulkanProvider, openVulkanDevice}
 import compute.device.{GpuDevice}
 import compute.device_info.{GpuDeviceKind}
 import compute.limits.{GpuLimits}
-import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed, leased}
+import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected, gpuFixtureRefused}
+import provider_fixture_support.{completed, released, leased}
 import compute.context_lease.{GpuContextLease}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_memory_reserved_bytes() r: Int64
@@ -11,8 +11,8 @@ extern "C" fun seen_memory_limit_bytes() r: Int64
 extern "C" fun seen_memory_set_limit_bytes(bytes: Int64) r: Void
 extern "C" fun seen_sync_live_atomics() r: UInt64
 
-fun main() r: Int { unsafe {
-    let memory = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun providerContractRun() r: Void { unsafe {
+    let atomics = seen_sync_live_atomics()
     let context = operation(); let limits = GpuLimits.bounded(4, 2, 16, 4096 as UInt64)
     context.cancellation = true
     let cancelled = GpuVulkanProvider.discover(context, limits, true)
@@ -53,16 +53,16 @@ fun main() r: Int { unsafe {
     gpuFixtureRejected(provider.destroyContext(0 as UInt64), "gpu.invalid")
     let opened = openVulkanDevice(provider, 0, context)
     if opened.isErr() { abort("explicit Vulkan reference device failed to open") }
-    let device = opened.intoOk()
+    var device = opened.intoOk()
     let firstResult = device.createContext(context)
     if firstResult.isErr() { abort("Vulkan logical device creation failed") }
-    let first = firstResult.intoOk()
+    var first = firstResult.intoOk()
     let resource = leased(GpuContextLease.acquire(first, context))
     let borrowedNative = resource.native()
     if borrowedNative.isErr() or borrowedNative.unwrap() != device.core.slots[first.slot].native {
         abort("Vulkan resource lease borrowed a different logical device")
     }
-    borrowedNative.releaseContainer(); gpuFixtureRejected(first.release(), "gpu.busy")
+    borrowedNative.releaseContainer(); let refusedFirst = first.release().intoErr(); gpuFixtureRefused(refusedFirst.error, "gpu.busy"); first = refusedFirst.owner
     let generation = first.generation
     let secondResult = device.createContext(context)
     if secondResult.isErr() { abort("second bounded Vulkan logical device failed") }
@@ -70,15 +70,15 @@ fun main() r: Int { unsafe {
     let saturated = device.createContext(context)
     if saturated.isOkay() { abort("Vulkan context ceiling did not reject") }
     saturated.intoErr().release()
-    gpuFixtureRejected(device.release(), "gpu.busy")
-    completed(resource.release(), true)
-    completed(first.close(), true); completed(first.close(), false); completed(second.release(), true)
+    let refusedDevice = device.release().intoErr(); gpuFixtureRefused(refusedDevice.error, "gpu.busy"); device = refusedDevice.owner
+    released(resource.release(), true)
+    completed(first.close(), true); completed(first.close(), false); released(second.release(), true)
     let reusedResult = device.createContext(context)
     if reusedResult.isErr() { abort("Vulkan context slot could not be reused") }
     let reused = reusedResult.intoOk()
     if reused.generation == generation { abort("Vulkan native handle reuse lost its generation") }
-    completed(first.close(), false); completed(reused.release(), true); completed(device.release(), true)
-    completed(first.release(), true)
+    completed(first.close(), false); released(reused.release(), true); released(device.release(), true)
+    released(first.release(), true)
     if snapshot.kind != GpuDeviceKind.Software or snapshot.name.length() == 0 or snapshot.identity.uuid.length() != 32 {
         abort("Vulkan metadata snapshot did not outlive its native instance")
     }
@@ -91,6 +91,12 @@ fun main() r: Int { unsafe {
     if stale.isOkay() { abort("old Vulkan discovery report crossed provider authority") }
     stale.intoErr().release()
     limits.release(); releaseOperation(context)
+} }
+/// The contract runs in providerContractRun so every local it creates has
+/// dropped before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let memory = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    providerContractRun()
     if seen_sync_live_atomics() != atomics or seen_memory_used_bytes() != memory {
         abort("Vulkan reference device/context lifecycle leaked ownership")
     }

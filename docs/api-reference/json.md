@@ -78,6 +78,22 @@ child. Free the wrapper after inspecting it. The child remains owned by its
 root and must not be destroyed separately. `set` and `push` move a detached
 child into a container exactly once. Reusing an attached child or inserting a
 container into itself is rejected as a no-op; the container remains unchanged.
+`get` and `getAt` are shared borrows, so the child cannot be changed through
+them. To change a nested node in place, use the exclusive accessors
+`getMut(key)` and `getAtMut(index)`: each returns `ref JsonValue`, a child the
+caller may `set` or `push` into while it still belongs to the tree. They
+return the child itself rather than a nullable, and stop the program like an
+out-of-range index when the member is missing or the receiver has the wrong
+kind; test with `hasKey` or `length` first when absence is possible.
+
+```seen
+let root = takeJsonParseResultValue(result); destroyJsonParseResult(result, false)
+root.getMut("entry").set("name", JsonValue_string("b"))
+let first = root.getMut("items").getAtMut(0)
+first.set("done", JsonValue_bool(true))
+JsonValue_destroy(root)
+```
+
 `getArray` and `keys` retain their shipped backing-handle behavior: treat the
 returned array as borrowed and read-only, and do not free it. Structural
 changes go through `push` and `set`.

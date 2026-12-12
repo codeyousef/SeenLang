@@ -9,7 +9,7 @@ import compute.limits.{GpuLimits}
 import compute.error.{GpuError}
 import core.result.{Result}
 import core.operation_context.{OperationContext}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import device_fixture_support.{operation, releaseOperation}
 import env.env.{args, releaseArgs, set}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -94,19 +94,19 @@ fun main() r: Int { unsafe {
             if output[i] != (expected as UInt8) { abort("cross-device byte oracle or canary differs") }; i = i + 1
         }; round = round + 1
     }
-    completed(destinationMap.release(), true)
+    released(destinationMap.release(), true)
     let readOnly = hostTransferTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(destination, 0 as UInt64, 131113 as UInt64, false, op))
     hostTransferReject(gpuVkHostTransfer(readOnly, 0 as UInt64, sourceMap, 0 as UInt64, 8 as UInt64, op), "gpu.invalid")
     completed(sourceMap.close(), true)
     hostTransferReject(gpuVkHostTransfer(readOnly, 0 as UInt64, sourceMap, 0 as UInt64, 8 as UInt64, op), "gpu.invalid")
-    completed(sourceMap.release(), true); completed(source.release(), true); completed(sourceAllocator.release(), true)
-    completed(sourceContext.release(), true); completed(sourceDevice.release(), true)
+    released(sourceMap.release(), true); released(source.release(), true); released(sourceAllocator.release(), true)
+    released(sourceContext.release(), true); released(sourceDevice.release(), true)
     // Shutting down the source must not invalidate the independent destination.
     if not readOnly.valid() { abort("source shutdown invalidated another native device") }
     let retained = readOnly.address as *const UInt8; i = 0
     while i < 131113 { var expected = 173; if i >= 13 and i < 131090 { expected = ((i - 13 + 7) * 29 + 193 + 16 * 17) % 256 }; if retained[i] != (expected as UInt8) { abort("source shutdown corrupted destination") }; i = i + 1 }
-    completed(readOnly.release(), true); completed(destination.release(), true); completed(destinationAllocator.release(), true)
-    completed(destinationContext.release(), true); completed(destinationDevice.release(), true)
+    released(readOnly.release(), true); released(destination.release(), true); released(destinationAllocator.release(), true)
+    released(destinationContext.release(), true); released(destinationDevice.release(), true)
     limits.free(); releaseOperation(op); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("host transfer owner inventory did not drain") }
     println("PASS: explicit host transport across two logical native devices, byte canaries, rejection, cancellation and isolated shutdown; no physical multi-GPU certification")

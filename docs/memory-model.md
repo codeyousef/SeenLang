@@ -435,6 +435,27 @@ owned type already moves, so it adds nothing.
 The standard library exposes `OwnedResourceToken` and `acquireOwnedResource`
 for bounded, generation-checked resource identities; `release` is idempotent.
 
+A cleanup that can fail must not lose its owner. A standard-library
+`release()` that frees the object on success returns
+`Result<Bool, Refused<T, E>>` (`core.ownership`): when it fails, for example
+because the resource is still busy, the error hands the object back intact in
+`owner`, beside `error`. Operations that take an owner and can reject it, such
+as `AsyncFdStream.take`, report rejection the same way.
+
+```seen
+var device = GpuDevice.open(provider, report, limits).intoOk()
+let busy = device.release()
+if busy.isErr() {
+    let refused = busy.intoErr()
+    println(refused.error.code)        // "gpu.busy"
+    device = refused.owner             // the device is usable again
+}
+```
+
+Generic owners (`GpuBuffer<T>`, `WorkerCompletionQueue<T>`) cannot return
+`Refused` yet; call `close()` before `release()` when they must survive a busy
+result.
+
 ## Allocation failure
 
 Allocation failure is part of memory safety. A program can set or inherit a

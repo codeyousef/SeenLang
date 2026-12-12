@@ -16,7 +16,7 @@ import core.operation_context.{OperationContext}
 import core.result.{Result}
 import compute.error.{GpuError}
 import device_fixture_support.{operation, releaseOperation}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs, set}
 import io.file.{readText, size}
 import json.builder.{seen_string_release_owned}
@@ -136,7 +136,7 @@ fun main() r: Int { unsafe {
             pipelineCacheRejection(seeded.cacheRejections, "gpu.vulkan.pipeline.open", "gpu.out_of_memory")
             if seeded.cacheRejections[0].causes[0].operation != "gpu.vulkan.pipeline.cache" or seeded.cacheRejections[0].causes[0].nativeCode.isNone() { abort("driver cache refusal lost its native status") }
             if seeded.cacheSeedBytes != (0 as UInt64) or seeded.cache == (0 as UInt64) { abort("refused cache data was retried or no empty cache was rebuilt") }
-            completed(seeded.release(), true)
+            released(seeded.release(), true)
         } else if cacheFault {
             let before = seen_memory_used_bytes()
             if not set("SEEN_VULKAN_FIXTURE_FAULT", mode) { abort("cannot enable cache fault") }
@@ -149,13 +149,13 @@ fun main() r: Int { unsafe {
             let scale = pipelineFaultTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 4 as UInt64, 4 as UInt64, 256 as UInt64, op))
             let fault = pipelineFaultTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 1 as UInt64, 4 as UInt64, 256 as UInt64, op))
             // Warm the real coherent mapping metadata before measuring an operation.
-            let warm = pipelineFaultTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op)); completed(warm.release(), true)
+            let warm = pipelineFaultTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op)); released(warm.release(), true)
             let before = seen_memory_used_bytes(); let borrowers = pipeline.borrowers
             if dispatchOperation != "" {
                 if not set("SEEN_VULKAN_FIXTURE_FAULT", mode) { abort("cannot enable prepared-constructor fault") }
                 pipelineFaultRejected<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op), mode, dispatchOperation)
             } else {
-                let prepared = pipelineFaultTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op)); completed(prepared.release(), true)
+                let prepared = pipelineFaultTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, regions(input, output, scale, fault, op), op)); released(prepared.release(), true)
                 // Either a complete header-led capture, or (Mesa lavapipe 26.2.5,
                 // which writes a 20-byte header) a rejection; never empty bytes alone.
                 let cache = pipelineFaultCacheTake(pipeline.cacheBytes())
@@ -166,12 +166,12 @@ fun main() r: Int { unsafe {
             if pipeline.borrowers != borrowers { abort("prepared constructor retained its pipeline borrower") }
             bufferUnborrowed(input); bufferUnborrowed(output); bufferUnborrowed(scale); bufferUnborrowed(fault)
             restored(before)
-            completed(input.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true)
+            released(input.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true)
         }
-        completed(pipeline.release(), true)
+        released(pipeline.release(), true)
     }
     if not set("SEEN_VULKAN_FIXTURE_FAULT", "") { abort("cannot clear native fault after operation") }
-    completed(stream.release(), true); completed(allocator.release(), true); completed(context.release(), true); completed(device.release(), true)
+    released(stream.release(), true); released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op)
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline fault fixture retained Seen or atomic ownership") }

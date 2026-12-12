@@ -1,0 +1,31 @@
+// EXPECT-OUTPUT: json child edited in place
+// JsonValue.getMut/getAtMut give exclusive access to a child of a parsed
+// tree, so one nested field can be changed in place. The edits are visible
+// through the parent, and the accessors allocate nothing that outlives them.
+import json.value.{JsonValue, JsonValue_string, JsonValue_number, JsonValue_destroy}
+import json.parser.{parseJson, takeJsonParseResultValue, destroyJsonParseResult}
+
+@safe
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun edit(text: String) r: Void {
+    let tree = parseJson(text)
+    let root = takeJsonParseResultValue(tree); destroyJsonParseResult(tree, false)
+    root.getMut("entry").set("name", JsonValue_string("b"))
+    let item = root.getMut("list").getAtMut(1)
+    item.set("n", JsonValue_number(7))
+    if root.get("entry").unwrap().get("name").unwrap().getString() != "b" { abort("object member edit lost") }
+    if root.get("list").unwrap().getAt(1).unwrap().get("n").unwrap().getInt() != 7 { abort("array element edit lost") }
+    if root.get("list").unwrap().getAt(0).unwrap().get("n").unwrap().getInt() != 1 { abort("neighbour changed") }
+    JsonValue_destroy(root)
+}
+
+fun main() r: Int {
+    let text = "{\"entry\": {\"name\": \"a\"}, \"list\": [{\"n\": 1}, {\"n\": 2}]}"
+    edit(text)
+    let before = seen_memory_used_bytes()
+    edit(text)
+    if seen_memory_used_bytes() != before { abort("exclusive child access retained memory") }
+    println("json child edited in place")
+    return 0
+}

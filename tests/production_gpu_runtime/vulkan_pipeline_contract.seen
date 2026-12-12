@@ -17,7 +17,7 @@ import core.operation_context.{OperationContext}
 import core.result.{Result}
 import compute.error.{GpuError}
 import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs, set}
 import io.file.{readText, size, exists, deleteFile}
 import fs.types.{Path, OpenOptions, DirectIoPolicy, FsError}
@@ -131,7 +131,7 @@ fun main() r: Int { unsafe {
         // Parsing and official conformance validation succeed for Vulkan1.3,
         // but this provider explicitly requests an unextended Vulkan1.2 API.
         pipelineRejected<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, artifact, empty, op), "gpu.unsupported_capability"); empty.free()
-        completed(stream.release(), true); completed(allocator.release(), true); completed(context.release(), true); completed(device.release(), true)
+        released(stream.release(), true); released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
         physical.release(); limits.release(); releaseOperation(op)
         seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
         if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("unsupported SPIR-V version retained native owners") }
@@ -148,7 +148,7 @@ fun main() r: Int { unsafe {
     let fault = pipelineTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 1 as UInt64, 4 as UInt64, 256 as UInt64, op))
     let foreignBuffer = pipelineTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(otherAllocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
     pipelineRejected<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, pipelineRegions(foreignBuffer, output, scale, fault, op), op), "gpu.invalid")
-    completed(foreignBuffer.release(), true); completed(otherAllocator.release(), true); completed(otherContext.release(), true)
+    released(foreignBuffer.release(), true); released(otherAllocator.release(), true); released(otherContext.release(), true)
     let wrongAccess = Array<GpuBufferRegion>()
     wrongAccess.push(pipelineTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
     wrongAccess.push(pipelineTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, false, op)))
@@ -164,7 +164,7 @@ fun main() r: Int { unsafe {
     let stale = pipelineTake<GpuBufferRegion>(input.region(0 as UInt64, 4 as UInt64, false, op)); completed(stale.close(), true)
     let staleRegions = Array<GpuBufferRegion>(); staleRegions.push(stale)
     pipelineRejected<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, staleRegions, op), "gpu.invalid")
-    completed(stale.release(), true); staleRegions.free()
+    released(stale.release(), true); staleRegions.free()
     let cancelledRegions = pipelineRegions(input, output, scale, fault, op)
     op.cancellation = true
     pipelineRejected<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, cancelledRegions, op), "gpu.cancelled")
@@ -175,7 +175,7 @@ fun main() r: Int { unsafe {
     op.monotonicDeadline = 9223372036854775807 as Int64
     let inputMap = pipelineMap(input, true, op); let scaleMap = pipelineMap(scale, true, op)
     i = 0; while i < 37 { pipelinePut(inputMap, i, ((4294967200 as UInt64) + (i * 3) as UInt64) as UInt32); i = i + 1 }
-    pipelinePut(scaleMap, 0, 7 as UInt32); completed(inputMap.release(), true); completed(scaleMap.release(), true)
+    pipelinePut(scaleMap, 0, 7 as UInt32); released(inputMap.release(), true); released(scaleMap.release(), true)
     let dispatch = pipelineTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(pipeline, pipelineRegions(input, output, scale, fault, op), op))
     let invalid = dispatch.submit(0 as UInt64, 1 as UInt64, 1 as UInt64, op)
     if invalid.isOkay() { abort("zero group geometry admitted") }; invalid.intoErr().release()
@@ -188,14 +188,14 @@ fun main() r: Int { unsafe {
     gpuFixtureRejected(dispatch.close(), "gpu.busy"); gpuFixtureRejected(pipeline.close(), "gpu.busy"); gpuFixtureRejected(output.close(), "gpu.busy"); gpuFixtureRejected(stream.close(), "gpu.busy")
     pipelineDrain(dispatch)
     let again = pipelineTake<UInt64>(dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op))
-    if again <= sequence { abort("prepared command was not reused on native timeline") }; pipelineDrain(dispatch); completed(dispatch.release(), true)
+    if again <= sequence { abort("prepared command was not reused on native timeline") }; pipelineDrain(dispatch); released(dispatch.release(), true)
     let outputMap = pipelineMap(output, false, op); let faultMap = pipelineMap(fault, false, op)
     i = 0; while i < 37 { let value = ((4294967200 as UInt64) + ((i * 3) as UInt64)) & (4294967295 as UInt64)
         let expected = (value * (7 as UInt64) + (i as UInt64)) & (4294967295 as UInt64)
         if pipelineWord(outputMap, i) != expected as UInt32 { abort("actual Vulkan dispatch disagrees with scalar wrap-u32 oracle") }; i = i + 1
     }
     if pipelineWord(faultMap, 0) != (0 as UInt32) { abort("guarded modern kernel published a checked fault") }
-    completed(outputMap.release(), true); completed(faultMap.release(), true)
+    released(outputMap.release(), true); released(faultMap.release(), true)
     let cachePathResult = Path.fromString(arguments[3]); if cachePathResult.isErr() { abort("cache path invalid") }; let cachePath = cachePathResult.unwrap(); cachePathResult.releaseContainer()
     // Mesa lavapipe 26.2.5 writes a truncated 20-byte header (see
     // GpuVulkanPipeline.cacheBytes): Ok(false), nothing written, a diagnostic.
@@ -240,7 +240,7 @@ fun main() r: Int { unsafe {
     seen_string_release_owned(pendingText)
     let identity = seen_string_clone_owned(pipeline.cacheIdentity)
     let foreignHeader = Array<Int>(); i = 0; while i < pipeline.cacheHeader.length() { foreignHeader.push(pipeline.cacheHeader[i]); i = i + 1 }
-    completed(pipeline.release(), true)
+    released(pipeline.release(), true)
     op.cancellation = true
     pipelineCacheLoadRejected(gpuVkLoadPipelineCache(cachePath, identity, op), "gpu.cancelled")
     op.cancellation = false; op.monotonicDeadline = -1 as Int64
@@ -250,17 +250,17 @@ fun main() r: Int { unsafe {
     let cachedArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let cached = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, cachedArtifact, envelope, op))
     if cached.cacheRejections.length() != 0 or cached.cacheSeedBytes < (32 as UInt64) { abort("valid persisted cache was not handed to the driver") }
-    completed(cached.release(), true)
+    released(cached.release(), true)
     // Stale: the envelope names another artifact entry.
     let foreignEntryArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "increment"))
     let foreignEntry = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, foreignEntryArtifact, envelope, op))
-    pipelineOpenedWithoutCache(foreignEntry); completed(foreignEntry.release(), true)
+    pipelineOpenedWithoutCache(foreignEntry); released(foreignEntry.release(), true)
     // Corrupt: one flipped payload bit fails the integrity digest.
     envelope[envelope.length() - 1] = envelope[envelope.length() - 1] ^ 1; let corrupt = gpuVkCacheDecode(identity, envelope)
     if corrupt.isOkay() { abort("corrupt persistent cache accepted") }; corrupt.intoErr().release()
     let corruptArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "foundation"))
     let corruptOpened = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, corruptArtifact, envelope, op))
-    pipelineOpenedWithoutCache(corruptOpened); completed(corruptOpened.release(), true); envelope.free()
+    pipelineOpenedWithoutCache(corruptOpened); released(corruptOpened.release(), true); envelope.free()
     // Foreign: a correctly sealed envelope whose native header names another
     // device UUID passes the envelope checks and fails the header check.
     foreignHeader[31] = foreignHeader[31] ^ 1
@@ -269,17 +269,17 @@ fun main() r: Int { unsafe {
     let foreignDevice = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, foreignArtifact, foreignEnvelope, op))
     pipelineOpenedWithoutCache(foreignDevice)
     if foreignDevice.cacheRejections[0].causes[0].message != "pipeline cache device, vendor or UUID mismatch" { abort("foreign device cache rejected for the wrong reason") }
-    completed(foreignDevice.release(), true); foreignEnvelope.free(); seen_string_release_owned(identity)
+    released(foreignDevice.release(), true); foreignEnvelope.free(); seen_string_release_owned(identity)
     let incrementArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "increment")); let fresh = Array<Int>()
     let increment = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, incrementArtifact, fresh, op)); fresh.free()
     let incrementRegions = Array<GpuBufferRegion>(); incrementRegions.push(pipelineTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, true, op))); incrementRegions.push(pipelineTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op)))
     let incrementDispatch = pipelineTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(increment, incrementRegions, op))
     let event = pipelineTake(stream.event(again, op)); let incrementSequence = pipelineTake<UInt64>(incrementDispatch.submitAfter(10 as UInt64, 1 as UInt64, 1 as UInt64, event, op))
-    if incrementSequence <= again { abort("selected entry dispatch failed timeline ordering") }; pipelineDrain(incrementDispatch); completed(event.release(), true); completed(incrementDispatch.release(), true); completed(increment.close(), true)
+    if incrementSequence <= again { abort("selected entry dispatch failed timeline ordering") }; pipelineDrain(incrementDispatch); released(event.release(), true); released(incrementDispatch.release(), true); completed(increment.close(), true)
     let finalMap = pipelineMap(output, false, op); i = 0
     while i < 37 { let value = ((4294967200 as UInt64) + ((i * 3) as UInt64)) & (4294967295 as UInt64); let expected = (value * (7 as UInt64) + (i as UInt64) + (1 as UInt64)) & (4294967295 as UInt64)
         if pipelineWord(finalMap, i) != expected as UInt32 { abort("multi-entry reflected read-write binding disagrees with scalar oracle") }; i = i + 1
-    }; completed(finalMap.release(), true)
+    }; released(finalMap.release(), true)
     let sharedArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "sharedProbe")); let sharedCache = Array<Int>()
     let sharedPipeline = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, sharedArtifact, sharedCache, op)); sharedCache.free()
     let sharedRegions = Array<GpuBufferRegion>()
@@ -288,13 +288,13 @@ fun main() r: Int { unsafe {
     let sharedDispatch = pipelineTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(sharedPipeline, sharedRegions, op))
     let sharedSequence = pipelineTake<UInt64>(sharedDispatch.submit(10 as UInt64, 1 as UInt64, 1 as UInt64, op))
     if sharedSequence <= incrementSequence { abort("shared entry did not advance native timeline") }
-    pipelineDrain(sharedDispatch); completed(sharedDispatch.release(), true); completed(sharedPipeline.release(), true)
+    pipelineDrain(sharedDispatch); released(sharedDispatch.release(), true); released(sharedPipeline.release(), true)
     let sharedMap = pipelineMap(output, false, op); i = 0
     while i < 37 {
         let lane = i % 4; let expected = lane + 1 + ((lane + 1) % 4 + 1)
         if pipelineWord(sharedMap, i) != expected as UInt32 { abort("actual Workgroup storage or barrier disagrees with scalar oracle") }; i = i + 1
     }
-    completed(sharedMap.release(), true)
+    released(sharedMap.release(), true)
     let faultArtifact = pipelineTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, "checkedFault")); let faultCache = Array<Int>()
     let faultPipeline = pipelineTake<GpuVulkanPipeline>(GpuVulkanPipeline.open(allocator, stream, physical, faultArtifact, faultCache, op)); faultCache.free()
     let checkedDispatch = pipelineTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(faultPipeline, pipelineRegions(input, output, scale, fault, op), op))
@@ -329,12 +329,12 @@ fun main() r: Int { unsafe {
     if not set("SEEN_VULKAN_FIXTURE_FAULT", "none") { abort("could not restore native fixture mode") }
     pipelineFaultRejected<Bool>(checkedDispatch.poll(), faultSequence)
     pipelineFaultRejected<UInt64>(checkedDispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op), faultSequence)
-    completed(checkedDispatch.release(), true); completed(faultPipeline.release(), true)
-    completed(stream.release(), true)
+    released(checkedDispatch.release(), true); released(faultPipeline.release(), true)
+    released(stream.release(), true)
     pipelineRejected<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op), "gpu.device_lost")
-    completed(increment.release(), true)
-    completed(input.release(), true); completed(output.release(), true); completed(scale.release(), true); completed(fault.release(), true); completed(allocator.release(), true)
-    completed(context.release(), true); completed(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
+    released(increment.release(), true)
+    released(input.release(), true); released(output.release(), true); released(scale.release(), true); released(fault.release(), true); released(allocator.release(), true)
+    released(context.release(), true); released(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
     cachePath.raw.free(); cachePath.free()
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline dispatch cache lifecycle retained owned Seen resources") }

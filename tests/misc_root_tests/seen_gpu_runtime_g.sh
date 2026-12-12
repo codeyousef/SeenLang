@@ -49,7 +49,8 @@ for profile in fast release undefined address; do
     run_recovery "$profile" g-descriptor-set-oom -1000069000
     run_recovery "$profile" g-object-limit -10
     run_recovery "$profile" g-staging-second-memory -2
-    compile_vulkan_fixture "$profile" fallback-native "$ROOT_DIR/tests/production_gpu_runtime/vulkan_fallback_contract.seen"
+    # Migrated to the full rules: a refused release hands its owner back.
+    (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" fallback-native "$ROOT_DIR/tests/production_gpu_runtime/vulkan_fallback_contract.seen")
     for mode in oom-disabled oom-enabled lost-disabled lost-enabled lost-cpu-error oom-deadline; do
         fault=copy-submit-oom
         case "$mode" in lost-*) fault=copy-submit-lost ;; esac

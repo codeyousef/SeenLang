@@ -13,6 +13,10 @@ memory-safety work is complete.
 
 ### Added
 
+- `JsonValue.getMut(key)` and `JsonValue.getAtMut(index)` give exclusive
+  (`ref`) access to a child of a JSON tree, so a nested node of a parsed
+  document can be changed in place. `get` and `getAt` stay shared borrows. A
+  missing member stops the program like an out-of-range index.
 - `intoRawOwner(x)` gives up an owner and returns its address without dropping
   it; `adoptRawOwner<T>(address)`, allowed only inside `unsafe`, turns that
   address back into an owner. This is the audited round trip for handing an
@@ -739,6 +743,31 @@ memory-safety work is complete.
 
 ### Changed
 
+- A fallible `release()` hands its owner back when it fails. The GPU
+  owners (`GpuDevice`, `GpuContext`, `GpuContextLease`, `GpuAllocator`,
+  `GpuRangeSet`, `GpuBufferRegion`, staging rings and slices, Vulkan streams,
+  events, timestamp pools, graphs, pipelines, dispatches, mappings and copy
+  queues, CUDA staging and peer links, fallback attempts and statistics) and
+  the I/O owners (`AsyncTcpSocket`, `AsyncFdStream`, `CompletedFileIo`,
+  `AsyncFileCompletionQueue`, `IoQueue`, `IoRequest`, `IoCompletion`,
+  `IoRejectedSubmission`, the io_uring, IOCP and macOS open-failure owners)
+  return `Result<Bool, Refused<Self, E>>`: on failure such as `gpu.busy` the
+  error carries the object in `owner`, so the caller retries or inspects it
+  (`device = refused.owner`). Before, a failed release consumed the owner and
+  dropped it. Generic owners (`GpuBuffer<T>`, `WorkerCompletionQueue<T>`) keep
+  the old signature until the compiler specializes partially open generic
+  aggregates; close them before releasing when they must survive a busy
+  result. Ten GPU contracts that check a busy release now run under the full
+  rules.
+- `AsyncByteSpan.take` and `AsyncFdStream.take` return the rejected owner:
+  their error type is `core.ownership.Refused<OwnedBuffer<UInt8>, AsyncError>`
+  and `Refused<OwnedHandle, AsyncError>`, carrying the error and the caller's
+  buffer or still-open descriptor. Before, a rejection consumed the owner, so
+  the caller could neither retry nor close a rejected descriptor.
+- `Mutex.lock`, `RwLock.read` and `RwLock.write` borrow the lock and the
+  `LockOrderTracker` instead of moving them into the guard. The guard reaches
+  both through a `Link`, so the caller can lock again after releasing it.
+  `Mutex`, `RwLock` and `LockOrderTracker` are `@linkable`.
 - `GpuVulkanCommandGraph.prepare` always takes ownership of its region and
   node arrays and returns them inside the error on a preflight rejection.
   Passing the same owner twice is now a compile-time error. sync.atomic, async.completion_io,

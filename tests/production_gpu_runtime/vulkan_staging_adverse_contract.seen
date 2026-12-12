@@ -6,7 +6,7 @@ import core.result.{Result}
 import inference.span.{Span, MutableSpan}
 import memory.aligned_buffer.{OwnedBuffer}
 import vulkan_mapping_fixture_support.{mappingWorld}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_sync_live_atomics() r: UInt64
 
@@ -81,10 +81,10 @@ fun main() r: Int { unsafe {
     completed(ticket.close(), true); completed(ticket.close(), false)
     stagingReject(ticket.write(half, 0 as UInt64, op), "gpu.invalid")
     stagingReject(gpuVkStagingDownload(ticket, device, 0 as UInt64, op), "gpu.invalid")
-    completed(ticket.release(), true)
+    released(ticket.release(), true)
     completed(ring.close(), true)
     stagingRejectReserve(ring.reserve(1 as UInt64, op), "gpu.invalid")
-    completed(ring.release(), true); completed(device.release(), true)
+    released(ring.release(), true); released(device.release(), true)
     host.close(); host.free(); world.release()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("adverse staging retained ownership") }
     println("PASS: owned staging geometry span cancellation deadline closed-state and cold cleanup")

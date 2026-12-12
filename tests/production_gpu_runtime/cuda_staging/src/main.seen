@@ -14,6 +14,10 @@ extern "C" fun seen_memory_reserved_bytes() r: Int64
 // Keep assertions/poll drivers separate so ThinLTO optimizes production paths
 // without repeatedly expanding the diagnostic machinery into the seeded loop.
 @noinline
+fun doneReleased<E>(result: Result<Bool, E>, expected: Bool) r: Void {
+    if result.isErr() { abort("native release failed") }
+    if result.intoOk() != expected { abort("release result changed") }
+}
 fun done(value: Result<Bool, GpuError>, expected: Bool) r: Void {
     if value.isErr() { let error = value.unwrapErr(); println(error.operation); println(error.code); println(error.message); abort("CUDA staging operation failed") }
     if value.unwrap() != expected { abort("CUDA staging progress changed") }
@@ -100,7 +104,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
         done(gpuCudaStagingDownload(download, copied, 0 as UInt64, op), true)
         rejected(copied.close(), "gpu.busy")
         op.cancellation = true; ready(download)
-        done(upload.release(), true); op.cancellation = false
+        doneReleased(upload.release(), true); op.cancellation = false
         done(download.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), true)
         op.cancellation = true
         rejected(download.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), "gpu.cancelled")
@@ -114,8 +118,8 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
         if replacement.valid() or replacement.reserved() or replacement.retired() { abort("closed CUDA ticket remained valid") }
         rejected(replacement.poll(), "gpu.invalid")
         rejected(replacement.write(Span<UInt8>{data: host.data as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), "gpu.invalid")
-        done(replacement.release(), true)
-        done(copied.release(), true); done(download.release(), true)
+        doneReleased(replacement.release(), true)
+        doneReleased(copied.release(), true); doneReleased(download.release(), true)
         cycle = cycle + 1
     }
     host.close(); host.free()
@@ -130,7 +134,7 @@ fun crossRing(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let other = prepared.intoOk(); done(other.open(0 as Int32, op), true)
     let target = ticket(other.reserve(1 as UInt64, op))
     rejected(gpuCudaStagingCopy(target, source, 0 as UInt64, op), "gpu.invalid")
-    done(target.release(), true); done(other.release(), true); done(source.release(), true)
+    doneReleased(target.release(), true); doneReleased(other.release(), true); doneReleased(source.release(), true)
 }
 @noinline
 fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
@@ -179,9 +183,9 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
     // The completed consumer is still retained and cannot be overwritten.
     rejectReservation(ring.reserve(1 as UInt64, op), "gpu.limit")
     if cycle % 2 == 0 {
-        done(upload.release(), true); done(copied.release(), true); done(download.release(), true)
+        doneReleased(upload.release(), true); doneReleased(copied.release(), true); doneReleased(download.release(), true)
     } else {
-        done(download.release(), true); done(copied.release(), true); done(upload.release(), true)
+        doneReleased(download.release(), true); doneReleased(copied.release(), true); doneReleased(upload.release(), true)
     }
     if ring.core.metadata.core.borrowers != 0 or ring.core.metadata.core.inFlight != 0 or
         ring.core.metadata.core.occupiedBytes != (0 as UInt64) { abort("seeded CUDA metadata did not return to baseline") }
@@ -227,7 +231,7 @@ fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles
         if width < 1 or width > 64 { abort("CUDA lifecycle corpus width escaped its bound") }
         sampleSeed = (sampleSeed * 48271) % 2147483647; reuse = reuse + 1
     }
-    done(child.release(), true)
+    doneReleased(child.release(), true)
 }
 fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let sentinel = ticket(parent.reserve(1 as UInt64, op))
@@ -263,7 +267,7 @@ fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Vo
     byte = 0 as UInt8
     done(result.read(MutableSpan<UInt8>{data: &byte, length: 1 as UInt64}, 0 as UInt64, op), true)
     if byte != (227 as UInt8) { abort("CUDA lifecycle child teardown corrupted its parent owner") }
-    done(result.release(), true); done(sentinel.release(), true)
+    doneReleased(result.release(), true); doneReleased(sentinel.release(), true)
     println("CUDA_STAGING_LIFECYCLE min_cycles=10000 max_cycles=1000000 min_ms=60000 reuses=4 live=stable reserve=stable parent=227")
 } }
 fun batchReuse(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
@@ -291,12 +295,12 @@ fun batchReuse(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     rejected(first.poll(), "gpu.invalid"); done(first.close(), false)
     rejected(gpuCudaStagingDownload(reused, first, 0 as UInt64, op), "gpu.invalid")
     done(gpuCudaStagingDownload(reused, second, 0 as UInt64, op), true)
-    done(first.release(), true) // Must not close the replacement's backing.
+    doneReleased(first.release(), true) // Must not close the replacement's backing.
     rejected(second.close(), "gpu.busy"); ready(reused)
     byte = 0 as UInt8
     unsafe { done(reused.read(MutableSpan<UInt8>{data: &byte, length: 1 as UInt64}, 0 as UInt64, op), true) }
     if byte != (128 as UInt8) { abort("CUDA recycled slot or stale ticket corrupted byte output") }
-    done(reused.release(), true); done(second.release(), true); done(third.release(), true)
+    doneReleased(reused.release(), true); doneReleased(second.release(), true); doneReleased(third.release(), true)
 }
 @noinline
 fun drainFailed(borrow value: GpuCudaStagingTicket, maxPolls: Int) r: Void {
@@ -329,14 +333,14 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
         let target = ticket(ring.reserve(29 as UInt64, op))
         done(gpuCudaStagingDownload(target, source, 0 as UInt64, op), true); ready(target)
         done(target.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), true)
-        done(target.release(), true); done(source.release(), true); host.close(); host.free(); return
+        doneReleased(target.release(), true); doneReleased(source.release(), true); host.close(); host.free(); return
     } else if mode == "copy-second-error" {
         done(gpuCudaStagingUpload(source, op), true); ready(source)
         let target = ticket(ring.reserve(29 as UInt64, op))
         rejected(gpuCudaStagingCopy(target, source, 0 as UInt64, op), "gpu.unavailable")
         rejected(source.close(), "gpu.busy"); rejected(target.close(), "gpu.busy")
         op.cancellation = true; drainFailed(target, 1000000); op.cancellation = false
-        done(target.release(), true)
+        doneReleased(target.release(), true)
     } else {
         if mode == "query-error" or mode == "query-permanent" { done(gpuCudaStagingUpload(source, op), true) }
         else { rejected(gpuCudaStagingUpload(source, op), "gpu.unavailable") }
@@ -350,7 +354,7 @@ fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: St
     if admission.isOkay() { abort("poisoned CUDA staging continued admission") }
     let error = admission.intoErr()
     if error.code != "gpu.unavailable" { abort("CUDA staging poison diagnostic changed") }; error.release()
-    done(source.release(), true); host.close(); host.free()
+    doneReleased(source.release(), true); host.close(); host.free()
 }
 fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
@@ -391,7 +395,7 @@ fun main() r: Int { unsafe {
     done(ring.close(), true); done(ring.close(), false)
     rejected(ring.open(0 as Int32, op), "gpu.invalid")
     rejectReservation(ring.reserve(1 as UInt64, op), "gpu.invalid")
-    done(ring.release(), true)
+    doneReleased(ring.release(), true)
     op.traceId.free(); op.limits.free(); op.free(); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline { abort("CUDA pinned staging retained live allocation") }
     println("PASS: CUDA pinned staging H2D D2D D2H bounded tickets retained borrowers consumer acknowledgement and cold cleanup")

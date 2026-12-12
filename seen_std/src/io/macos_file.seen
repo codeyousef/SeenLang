@@ -1,4 +1,5 @@
 /// Explicit fresh-file cache policy; F_NOCACHE never changes a borrowed File.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import async.structured.{AsyncError}
 import reactor.reactor.{OwnedHandle}
@@ -27,14 +28,14 @@ class MacOpenFailure {
     var nativeResult: Int64
     fun takeDescriptor() r: OwnedHandle { return take(this.descriptor).intoSome() }
     fun takeError() r: AsyncError { return take(this.error).intoSome() }
-    fun release() r: Result<Bool, AsyncError> {
+    fun release() r: Result<Bool, Refused<MacOpenFailure, AsyncError>> {
         if this.descriptor != null {
             let closed = this.descriptor.close()
-            if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)) }
+            if closed.isErr() { closed.intoErr().free(); return Err(Refused<MacOpenFailure, AsyncError>{owner: this, error: ioQueueFailure(3 as Int32, "io.macos.open.cleanup", 0 as UInt64)}) }
             closed.releaseContainer(); take(this.descriptor).intoSome().free()
         }
         if this.error != null { take(this.error).intoSome().free() }
-        this.free(); return Ok<Bool, AsyncError>(true)
+        this.free(); return Ok(true)
     }
 }
 fun macosOpenRejected(descriptor: OwnedHandle, result: Int64, operation: String) r: Result<OwnedHandle, MacOpenFailure> {

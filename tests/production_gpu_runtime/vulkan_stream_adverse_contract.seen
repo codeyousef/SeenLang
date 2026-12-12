@@ -4,7 +4,7 @@ import compute.error.{GpuError}
 import core.result.{Result}
 import vulkan_mapping_fixture_support.{mappingWorld}
 import device_fixture_support.{gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_sync_live_atomics() r: UInt64
 extern "C" fun seen_time_monotonic_nanos() r: Int64
@@ -92,18 +92,18 @@ fun main() r: Int { unsafe {
     let foreign = mappingWorld(GpuMemoryKind.HostCoherent)
     let other = stream(GpuVulkanStream.open(foreign.allocator, 1, foreign.operation))
     rejected(other.wait(dependency, foreign.operation), "gpu.invalid")
-    completed(other.release(), true); foreign.release()
+    released(other.release(), true); foreign.release()
     op.cancellation = true
     gpuFixtureRejected(a.core.retain(op), "gpu.cancelled")
     rejected(b.wait(dependency, op), "gpu.cancelled")
     rejectedEvent(a.event(first, op), "gpu.cancelled"); op.cancellation = false
     completed(dependency.close(), true); completed(dependency.close(), false)
     gpuFixtureRejected(dependency.poll(), "gpu.invalid"); rejected(b.wait(dependency, op), "gpu.invalid")
-    completed(dependency.release(), true)
+    released(dependency.release(), true)
     completed(a.close(), true)
     rejected(a.signal(op), "gpu.invalid"); rejectedEvent(a.event(first, op), "gpu.invalid")
     gpuFixtureRejected(a.poll(first), "gpu.invalid"); gpuFixtureRejected(a.core.retain(op), "gpu.invalid")
-    completed(a.release(), true); completed(b.release(), true); world.release()
+    released(a.release(), true); released(b.release(), true); world.release()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("adverse stream paths retained ownership") }
     println("PASS: GPU-006D native stream rejects invalid stale foreign exhausted cancelled and closed admission with exact cleanup")
     return 0

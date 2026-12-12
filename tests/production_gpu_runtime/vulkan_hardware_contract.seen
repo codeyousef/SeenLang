@@ -5,8 +5,8 @@ import compute.memory_kind.{GpuMemoryKind}
 import compute.device_info.{GpuDeviceKind}
 import compute.limits.{GpuLimits}
 import compute.error.{GpuError}
-import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected, gpuFixtureRefused}
+import provider_fixture_support.{completed, released}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_sync_live_atomics() r: UInt64
 
@@ -44,7 +44,7 @@ fun main() r: Int { unsafe {
     while cycle < 32 {
         let pooled = GpuAllocator.create(context, GpuMemoryKind.DeviceLocal, 1024 as UInt64, 2, op)
         if pooled.isErr() { hardwareFailure(pooled.unwrapErr()) }
-        let allocator = pooled.intoOk()
+        var allocator = pooled.intoOk()
         let a = GpuBuffer<UInt32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         let b = GpuBuffer<Float32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
         if a.isErr() { hardwareFailure(a.unwrapErr()) }
@@ -60,16 +60,16 @@ fun main() r: Int { unsafe {
             abort("Vulkan hardware accounting or pooling differs")
         }
         stats.release()
-        gpuFixtureRejected(allocator.release(), "gpu.busy")
+        let refusedAllocator = allocator.release().intoErr(); gpuFixtureRefused(refusedAllocator.error, "gpu.busy"); allocator = refusedAllocator.owner
         gpuFixtureRejected(context.close(), "gpu.busy")
-        completed(first.release(), true); completed(second.release(), true)
-        completed(allocator.trim(), true); completed(allocator.release(), true)
+        released(first.release(), true); released(second.release(), true)
+        completed(allocator.trim(), true); released(allocator.release(), true)
         if device.core.resourceCommittedBytes != (0 as UInt64) or device.core.resourceBorrowers != 0 {
             abort("Vulkan hardware retained commitment or resource leases")
         }
         cycle = cycle + 1
     }
-    completed(context.release(), true); completed(device.release(), true)
+    released(context.release(), true); released(device.release(), true)
     limits.release(); releaseOperation(op)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics {
         abort("Vulkan hardware lifecycle retained ownership")

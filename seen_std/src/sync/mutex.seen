@@ -35,6 +35,9 @@ extern "C" fun seen_sync_rwlock_destroy(handle: *UInt64) r: Int32
 @safe
 extern "C" fun seen_sync_live_rwlocks() r: UInt64
 
+/// Guards reach their lock through a link, so locking borrows the mutex
+/// and the tracker: both stay with the caller for the next acquisition.
+@linkable
 @move
 class Mutex<T: Share> {
     var handle: UInt64
@@ -112,8 +115,8 @@ class Mutex<T: Share> {
                 "mutex is closed or poisoned; explicit recovery required",
                 false, 0 as UInt64))
         }
-        return Ok<MutexGuard<T>, SyncError>(MutexGuard<T>{owner: this,
-            tracker: tracker, active: true})
+        return Ok<MutexGuard<T>, SyncError>(MutexGuard<T>{owner: link(this),
+            tracker: link(tracker), active: true})
     }
 
     fun recover(context: OperationContext, tracker: LockOrderTracker)
@@ -162,8 +165,8 @@ class Mutex<T: Share> {
 
 @move
 class MutexGuard<T: Share> {
-    var owner: Mutex<T>
-    var tracker: LockOrderTracker
+    var owner: Link<Mutex<T>>
+    var tracker: Link<LockOrderTracker>
     var active: Bool
 
     fun get() r: Result<T, SyncError> where T: Copy {
@@ -211,6 +214,7 @@ class MutexGuard<T: Share> {
     }
 }
 
+@linkable
 @move
 class RwLock<T: Share> {
     var handle: UInt64
@@ -289,7 +293,7 @@ class RwLock<T: Share> {
                 "rwlock is closed or poisoned", false, 0 as UInt64))
         }
         return Ok<RwLockReadGuard<T>, SyncError>(RwLockReadGuard<T>{
-            owner: this, tracker: tracker, active: true})
+            owner: link(this), tracker: link(tracker), active: true})
     }
 
     fun write(context: OperationContext, tracker: LockOrderTracker)
@@ -323,7 +327,7 @@ class RwLock<T: Share> {
                 "rwlock is closed or poisoned", false, 0 as UInt64))
         }
         return Ok<RwLockWriteGuard<T>, SyncError>(RwLockWriteGuard<T>{
-            owner: this, tracker: tracker, active: true})
+            owner: link(this), tracker: link(tracker), active: true})
     }
 
     fun recover(context: OperationContext, tracker: LockOrderTracker)
@@ -372,8 +376,8 @@ class RwLock<T: Share> {
 
 @move
 class RwLockReadGuard<T: Share> {
-    var owner: RwLock<T>
-    var tracker: LockOrderTracker
+    var owner: Link<RwLock<T>>
+    var tracker: Link<LockOrderTracker>
     var active: Bool
 
     fun get() r: Result<T, SyncError> where T: Copy {
@@ -403,8 +407,8 @@ class RwLockReadGuard<T: Share> {
 
 @move
 class RwLockWriteGuard<T: Share> {
-    var owner: RwLock<T>
-    var tracker: LockOrderTracker
+    var owner: Link<RwLock<T>>
+    var tracker: Link<LockOrderTracker>
     var active: Bool
 
     fun get() r: Result<T, SyncError> where T: Copy {

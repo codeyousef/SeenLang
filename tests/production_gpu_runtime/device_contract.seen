@@ -1,5 +1,5 @@
-import provider_fixture_support.{newProviderCounts, provider, opened, created, rejectedContext, completed}
-import device_fixture_support.{report, operation, releaseOperation, gpuFixtureRejected}
+import provider_fixture_support.{newProviderCounts, provider, opened, created, rejectedContext, completed, released}
+import device_fixture_support.{report, operation, releaseOperation, gpuFixtureRejected, gpuFixtureRefused}
 import compute.device.{GpuDevice, GPU_CONTEXT_MAX_GENERATION}
 import compute.limits.{GpuLimits}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -7,11 +7,11 @@ extern "C" fun seen_memory_reserved_bytes() r: Int64
 extern "C" fun seen_memory_limit_bytes() r: Int64
 extern "C" fun seen_memory_set_limit_bytes(bytes: Int64) r: Void
 
-fun main() r: Int { unsafe {
-    let memory = seen_memory_used_bytes(); let context = operation()
+fun deviceContractRun() r: Void { unsafe {
+    let context = operation()
     let counts = newProviderCounts()
     let limits = GpuLimits.bounded(2, 2, 16, 4096 as UInt64)
-    let device = opened(GpuDevice.open(provider(counts, context), report(), limits))
+    var device = opened(GpuDevice.open(provider(counts, context), report(), limits))
     context.cancellation = true
     rejectedContext(device.createContext(context), "gpu.cancelled")
     context.cancellation = false
@@ -20,7 +20,7 @@ fun main() r: Int { unsafe {
     rejectedContext(device.createContext(context), "gpu.limit")
     if counts.creates != 2 or counts.live != 2 { abort("context quota checked after native creation") }
     gpuFixtureRejected(device.close(), "gpu.busy")
-    gpuFixtureRejected(device.release(), "gpu.busy")
+    let refusedDevice = device.release().intoErr(); gpuFixtureRefused(refusedDevice.error, "gpu.busy"); device = refusedDevice.owner
     // A stale generation cannot destroy the current borrower.
     first.generation = first.generation + (1 as UInt64)
     gpuFixtureRejected(first.close(), "gpu.invalid")
@@ -35,12 +35,12 @@ fun main() r: Int { unsafe {
     completed(first.close(), true); completed(first.close(), false)
     let replacement = created(device.createContext(context))
     if replacement.slot != oldSlot or replacement.generation == oldGeneration { abort("reused context slot lost generation") }
-    completed(second.release(), true); completed(replacement.release(), true)
+    released(second.release(), true); released(replacement.release(), true)
     completed(device.close(), true); completed(device.close(), false)
     rejectedContext(device.createContext(context), "gpu.invalid")
-    completed(device.release(), true)
+    released(device.release(), true)
     // An already-closed context must not dereference its destroyed owner.
-    completed(first.close(), false); completed(first.release(), true)
+    completed(first.close(), false); released(first.release(), true)
     if counts.releases != 1 or counts.live != 0 or counts.destroys != 3 { abort("device cleanup count mismatch") }
 
     let late = opened(GpuDevice.open(provider(counts, context), report(), limits))
@@ -53,13 +53,13 @@ fun main() r: Int { unsafe {
     error.release()
     if late.core.borrowers != 0 or counts.live != 1 { abort("late cleanup failure detached native resource") }
     gpuFixtureRejected(late.close(), "gpu.unavailable")
-    completed(late.close(), true); completed(late.release(), true)
+    completed(late.close(), true); released(late.release(), true)
     context.monotonicDeadline = 9223372036854775807 as Int64
 
     let quick = opened(GpuDevice.open(provider(counts, context), report(), limits))
     rejectedContext(quick.createContext(context), "gpu.timeout")
     if counts.live != 0 { abort("successful late cleanup retained native ownership") }
-    completed(quick.release(), true)
+    released(quick.release(), true)
     context.monotonicDeadline = 9223372036854775807 as Int64
 
     counts.late = false
@@ -79,13 +79,13 @@ fun main() r: Int { unsafe {
     counts.alias = adverse.core.slots[unique.slot].native
     rejectedContext(adverse.createContext(context), "gpu.invalid")
     if counts.live != 1 { abort("aliased identity gained another native owner") }
-    completed(unique.release(), true)
+    released(unique.release(), true)
     counts.alias = 0 as UInt64
     // Exhausted generations retire a slot rather than wrapping to an old ID.
     adverse.core.slots[0].generation = GPU_CONTEXT_MAX_GENERATION
     let retired = created(adverse.createContext(context))
     if retired.slot == 0 { abort("exhausted context generation was reused") }
-    completed(retired.release(), true); completed(adverse.release(), true)
+    released(retired.release(), true); released(adverse.release(), true)
     // Every failed device constructor consumes both its provider and report.
     limits.maxContexts = 0
     let invalidLimits = GpuDevice.open(provider(counts, context), report(), limits)
@@ -102,6 +102,12 @@ fun main() r: Int { unsafe {
     limits.release(); releaseOperation(context)
     if counts.live != 0 or counts.releases != 7 { abort("provider ownership did not drain") }
     counts.free()
+} }
+/// The contract runs in deviceContractRun so every local it creates has dropped before
+/// main compares the allocator counter with its baseline.
+fun main() r: Int { unsafe {
+    let memory = seen_memory_used_bytes()
+    deviceContractRun()
     if seen_memory_used_bytes() != memory { abort("device/context ownership leaked allocations") }
     println("PASS: GPU-006A typed device context generations quotas late cleanup and owned provider drain")
     return 0

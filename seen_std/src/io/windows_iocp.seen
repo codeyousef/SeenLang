@@ -1,4 +1,5 @@
 /// Serialized Windows completion coordinator. No worker or blocking fallback.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Option, None}
 import async.structured.{AsyncError, AsyncOperationContext}
@@ -183,12 +184,12 @@ class WindowsIocpQueue {
         if closed.isErr() { closed.intoErr().free(); return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.close.port", 0 as UInt64)) }
         closed.releaseContainer(); this.records.close(); this.closed = true; return Ok<Bool, AsyncError>(true)
     }
-    fun release() r: Result<Bool, AsyncError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
+    fun release() r: Result<Bool, Refused<WindowsIocpQueue, AsyncError>> {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<WindowsIocpQueue, AsyncError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
         let released = this.core.release(); released.releaseContainer()
         let pending = replace(this.pendingCancellation, None<IoRegistration>())
         if pending.isSome() { pending.intoSome().free() } else { pending.free() }
         this.pendingCancellation.free()
-        this.records.free(); this.port.free(); this.free(); return Ok<Bool, AsyncError>(true)
+        this.records.free(); this.port.free(); this.free(); return Ok(true)
     }
 }

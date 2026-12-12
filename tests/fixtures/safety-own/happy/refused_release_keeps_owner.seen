@@ -1,0 +1,29 @@
+// OUTPUT: busy release kept the owner; retry released it
+// A release that can fail hands its owner back in core.ownership.Refused, so
+// the caller keeps using the object after a busy result and retries later.
+// Without the hand-back, the failed call would consume (and drop) the owner.
+import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
+
+class Resource {
+    var borrowers: Int
+    fun release() r: Result<Bool, Refused<Resource, String>> {
+        if this.borrowers != 0 { return Err(Refused<Resource, String>{owner: this, error: "busy"}) }
+        this.free()
+        return Ok(true)
+    }
+}
+
+fun main() r: Int {
+    var resource = Resource{borrowers: 1}
+    let busy = resource.release()
+    if busy.isOkay() { return 1 }
+    let refused = busy.intoErr()
+    if refused.error != "busy" { return 2 }
+    resource = refused.owner
+    resource.borrowers = 0
+    let done = resource.release()
+    if not done.isOkay() { return 3 }
+    println("busy release kept the owner; retry released it")
+    return 0
+}

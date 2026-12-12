@@ -1,5 +1,6 @@
 /// Coordinator-owned bounded state machine. Platform adapters own syscalls;
 /// submission, acknowledgement and cancellation are explicit transitions.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.option.{Option, Some, None}
 import io.completion_diagnostics.{IoQueueDiagnostics}
@@ -236,12 +237,12 @@ class IoQueue {
         if this.active != 0 { return Err<Bool, AsyncError>(ioQueueFailure(2 as Int32, "io.queue.close", 0 as UInt64)) }
         this.closed = true; return Ok<Bool, AsyncError>(true)
     }
-    fun release() r: Result<Bool, AsyncError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
+    fun release() r: Result<Bool, Refused<IoQueue, AsyncError>> {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<IoQueue, AsyncError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
         while this.entries.length() > 0 { let entry = this.entries.pop(); entry.free() }
         this.entries.free(); this.generations.free(); this.states.free(); this.cancellation.free()
         this.cancellationNotified.free(); this.freeSlots.free(); this.terminalSlots.free(); this.diagnostics.free(); this.free()
-        return Ok<Bool, AsyncError>(true)
+        return Ok(true)
     }
 }
 

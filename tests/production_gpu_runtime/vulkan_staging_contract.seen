@@ -9,6 +9,10 @@ import core.result.{Result}
 import compute.error.{GpuError}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
+fun stagingReleased<E>(result: Result<Bool, E>, expected: Bool) r: Void {
+    if result.isErr() { abort("native release failed") }
+    if result.intoOk() != expected { abort("release result changed") }
+}
 fun stagingCompleted(result: Result<Bool, GpuError>, expected: Bool) r: Void {
     if result.isErr() {
         let error = result.unwrapErr(); println(error.operation); println(error.code); println(error.message)
@@ -67,7 +71,7 @@ fun main() r: Int { unsafe {
         stagingCompleted(gpuVkStagingDownload(download, device, 3 as UInt64, op), true)
         waitReady(download)
         op.cancellation = true
-        stagingCompleted(upload.release(), true)
+        stagingReleased(upload.release(), true)
         op.cancellation = false
         stagingCompleted(download.read(target, 0 as UInt64, op), true)
         i = 0 as UInt64
@@ -81,11 +85,11 @@ fun main() r: Int { unsafe {
         let next = replacement.unwrap(); replacement.releaseContainer()
         stagingCompleted(next.write(source, 0 as UInt64, op), true)
         stagingCompleted(download.read(target, 0 as UInt64, op), true)
-        stagingCompleted(next.release(), true); stagingCompleted(download.release(), true)
+        stagingReleased(next.release(), true); stagingReleased(download.release(), true)
         cycle = cycle + 1
     }
     stagingCompleted(ring.close(), true); stagingCompleted(ring.close(), false)
-    stagingCompleted(ring.release(), true); stagingCompleted(device.release(), true)
+    stagingReleased(ring.release(), true); stagingReleased(device.release(), true)
     host.close(); host.free(); world.release()
     if seen_memory_used_bytes() != baseline { abort("owned staging lifecycle leaked live allocation") }
     println("PASS: GPU-006C owned staging bulk bytes bounded reuse native completion consumer acknowledgement and cold cleanup")

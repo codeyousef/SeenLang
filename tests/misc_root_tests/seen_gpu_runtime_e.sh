@@ -76,7 +76,8 @@ for profile in fast release undefined address; do
     compile_fixture "$profile" cache-adverse "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_adverse_contract.seen"
     run_fixture "$profile" cache-adverse "$TMP_DIR/cache-codec-$profile" contract
     for mode in "${cache_read_modes[@]}"; do run_cache_read "$profile" cache-adverse "$mode"; done
-    compile_fixture "$profile" artifact-adverse "$ROOT_DIR/tests/production_gpu_runtime/vulkan_artifact_adverse_contract.seen"
+    # Migrated: edits parsed reflection through JsonValue.getMut/getAtMut.
+    (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_fixture "$profile" artifact-adverse "$ROOT_DIR/tests/production_gpu_runtime/vulkan_artifact_adverse_contract.seen")
     run_fixture "$profile" artifact-adverse "$TMP_DIR/vulkan1.2.spv" "$TMP_DIR/vulkan1.2.json"
     compile_fixture "$profile" pipeline-import "$ROOT_DIR/tests/production_gpu_runtime/vulkan_pipeline_import_contract.seen"
     run_fixture "$profile" pipeline-import
@@ -111,7 +112,7 @@ compile_fixture fast cache-budget-coverage "$ROOT_DIR/tests/production_gpu_runti
 mkfifo -- "$TMP_DIR/cache-fifo-coverage"
 LLVM_PROFILE_FILE="$TMP_DIR/cache-budget.profraw" run_fixture fast cache-budget-coverage \
     "$TMP_DIR/cache-budget-coverage.data" "$TMP_DIR/cache-fifo-coverage"
-compile_fixture fast artifact-adverse-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_artifact_adverse_contract.seen"
+(unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_fixture fast artifact-adverse-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_artifact_adverse_contract.seen")
 LLVM_PROFILE_FILE="$TMP_DIR/artifact-adverse.profraw" run_fixture fast artifact-adverse-coverage "$TMP_DIR/vulkan1.2.spv" "$TMP_DIR/vulkan1.2.json"
 compile_fixture fast cache-adverse-coverage "$ROOT_DIR/tests/production_gpu_runtime/vulkan_cache_adverse_contract.seen"
 LLVM_PROFILE_FILE="$TMP_DIR/cache-codec.profraw" run_fixture fast cache-adverse-coverage "$TMP_DIR/cache-codec-coverage" contract

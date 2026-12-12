@@ -126,7 +126,10 @@ registered waiters, then releases both condition variables and the mutex.
 Locks own the protected `Share` value. A positive rank is required and a
 `LockOrderTracker` accompanies acquisition. The returned guard is move-only;
 all access and mutation occur through that guard, and `release()` unlocks and
-removes the rank from the tracker.
+removes the rank from the tracker. Locking borrows the lock and the tracker:
+the guard reaches both through a `Link`, so the caller keeps them and can lock
+again after the release. Locks and trackers are therefore `@linkable` and stay
+on the thread that owns them.
 
 ```seen
 let tracker = LockOrderTracker.create(16, 64, true).unwrap()
@@ -134,6 +137,8 @@ let cell = Mutex<Int>.create(0, 10).unwrap()
 let guard = cell.lock(context, tracker).unwrap()
 guard.set(1)?
 guard.release()?
+let again = cell.lock(context, tracker).unwrap()   // cell and tracker stay usable
+again.release()?
 cell.close()?
 ```
 

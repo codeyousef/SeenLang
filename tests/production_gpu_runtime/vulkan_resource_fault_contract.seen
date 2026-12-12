@@ -4,7 +4,7 @@ import compute.buffer.{GpuBuffer}
 import compute.memory_kind.{GpuMemoryKind}
 import compute.limits.{GpuLimits}
 import device_fixture_support.{operation, releaseOperation}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_sync_live_atomics() r: UInt64
@@ -38,7 +38,7 @@ fun main() r: Int { unsafe {
             if allocated.isOkay() { abort("injected Vulkan native buffer fault was ignored") }
             let error = allocated.unwrapErr(); allocated.releaseContainer()
             if error.code != arguments[2] or error.retryable { abort("Vulkan native resource diagnostic changed") }
-            error.release(); completed(allocator.release(), true)
+            error.release(); released(allocator.release(), true)
         }
         pooled.releaseContainer()
         if device.core.resourceCommittedBytes != (0 as UInt64) or device.core.resourceBorrowers != 0 {
@@ -47,14 +47,14 @@ fun main() r: Int { unsafe {
         // Native bind loss invalidates admission for this actual context, not
         // its ownership identity. A repeated loss case requires a fresh device.
         if arguments[1] == "bind-status" and index < 15 {
-            completed(context.release(), true)
+            released(context.release(), true)
             let fresh = device.createContext(op)
             if fresh.isErr() { abort("fresh context after native loss was rejected") }
             context = fresh.unwrap(); fresh.releaseContainer()
         }
         index = index + 1
     }
-    completed(context.release(), true); completed(device.release(), true)
+    released(context.release(), true); released(device.release(), true)
     limits.release(); releaseOperation(op); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("Vulkan resource fault leaked Seen-owned resources") }
     println("PASS: GPU-006B Vulkan native allocation and binding faults release every construction prefix")

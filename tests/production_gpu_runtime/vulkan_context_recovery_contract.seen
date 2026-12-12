@@ -26,7 +26,7 @@ import core.operation_context.{OperationContext}
 import core.result.{Result}
 import core.option.{Some}
 import device_fixture_support.{operation, releaseOperation, gpuFixtureRejected}
-import provider_fixture_support.{completed}
+import provider_fixture_support.{completed, released}
 import env.env.{args, releaseArgs, set}
 import io.file.{readText, size}
 import json.builder.{seen_string_release_owned}
@@ -82,7 +82,7 @@ class GRecoveryWork {
         let a = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(input, 0 as UInt64, 148 as UInt64, true, op))
         let b = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(scale, 0 as UInt64, 16 as UInt64, true, op)); var i = 0
         while i < 37 { recoveryPut(a, i, (i + 1) as UInt32); i = i + 1 }; recoveryPut(b, 0, 7 as UInt32)
-        completed(a.release(), true); completed(b.release(), true)
+        released(a.release(), true); released(b.release(), true)
         let regions = Array<GpuBufferRegion>()
         regions.push(recoveryTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
         regions.push(recoveryTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, true, op)))
@@ -105,11 +105,11 @@ class GRecoveryWork {
         completed(this.dispatch.close(), true)
         let output = recoveryTake<GpuVulkanMappedRegion>(gpuVkMapBuffer(this.output, 0 as UInt64, 148 as UInt64, false, op)); var i = 0
         while i < 37 { if recoveryWord(output, i) != ((i + 1) * 7 + i) as UInt32 { abort("healthy native pipeline differs from independent CPU oracle") }; i = i + 1 }
-        completed(output.release(), true)
+        released(output.release(), true)
     }
     fun release() r: Void {
-        completed(this.dispatch.release(), true); completed(this.pipeline.release(), true); completed(this.stream.release(), true)
-        completed(this.input.release(), true); completed(this.output.release(), true); completed(this.scale.release(), true); completed(this.fault.release(), true); this.free()
+        released(this.dispatch.release(), true); released(this.pipeline.release(), true); released(this.stream.release(), true)
+        released(this.input.release(), true); released(this.output.release(), true); released(this.scale.release(), true); released(this.fault.release(), true); this.free()
     }
 }
 
@@ -197,14 +197,14 @@ fun recoveryShared(borrow device: GpuDevice, borrow context: GpuContext, borrow 
     if not d or graph.pending or clock.pending or graphWork.stream.core.inFlight != 0 or graph.sample.ready { abort("lost timed graph did not retire its native command and timestamp owners") }
     if work.stream.core.lastCompleted >= sequence or copy.lastCompleted >= copySequence { abort("lost retirement validated lastCompleted as successful data") }
     healthy.run(op)
-    completed(held.close(), true); completed(held.close(), false); completed(held.release(), true)
-    completed(copy.close(), true); completed(copy.close(), false); completed(copy.release(), true)
-    completed(sibling.close(), true); completed(sibling.close(), false); completed(sibling.release(), true)
-    completed(graph.release(), true); completed(clock.release(), true); graphWork.release()
-    completed(bridgeLostMap.release(), true); completed(bridgeHealthyMap.release(), true)
-    completed(bridgeLost.release(), true); completed(bridgeHealthy.release(), true)
-    work.release(); checked.release(); completed(source.release(), true); completed(destination.release(), true); completed(trigger.release(), true)
-    healthy.release(); completed(healthyAllocator.release(), true); completed(independent.release(), true)
+    completed(held.close(), true); completed(held.close(), false); released(held.release(), true)
+    completed(copy.close(), true); completed(copy.close(), false); released(copy.release(), true)
+    completed(sibling.close(), true); completed(sibling.close(), false); released(sibling.release(), true)
+    released(graph.release(), true); released(clock.release(), true); graphWork.release()
+    released(bridgeLostMap.release(), true); released(bridgeHealthyMap.release(), true)
+    released(bridgeLost.release(), true); released(bridgeHealthy.release(), true)
+    work.release(); checked.release(); released(source.release(), true); released(destination.release(), true); released(trigger.release(), true)
+    healthy.release(); released(healthyAllocator.release(), true); released(independent.release(), true)
 }
 
 /// Recovery modes use exact native status expectations supplied by the G runner:
@@ -245,7 +245,7 @@ fun main() r: Int { unsafe {
         recoveryReject<GpuVulkanStagingRing>(GpuVulkanStagingRing.open(context, 4096 as UInt64, 4096 as UInt64, 3, op), "gpu.out_of_memory", expectedNative as Int64, 0 as UInt64)
         recoveryFault("")
         if seen_memory_used_bytes() != before or device.core.resourceBorrowers != borrowers or device.core.resourceCommittedBytes != (0 as UInt64) { abort("partial staging constructor did not own and drain its buffer/queue prefix") }
-        let retried = recoveryTake<GpuVulkanStagingRing>(GpuVulkanStagingRing.open(context, 4096 as UInt64, 4096 as UInt64, 3, op)); completed(retried.release(), true)
+        let retried = recoveryTake<GpuVulkanStagingRing>(GpuVulkanStagingRing.open(context, 4096 as UInt64, 4096 as UInt64, 3, op)); released(retried.release(), true)
         let work = GRecoveryWork.open(allocator, physical, binary, reflection, "foundation", op); work.run(op); work.release()
     } else {
         let work = GRecoveryWork.open(allocator, physical, binary, reflection, "foundation", op)
@@ -256,32 +256,32 @@ fun main() r: Int { unsafe {
             recoveryReject<GpuBuffer<UInt8>>(GpuBuffer<UInt8>.allocate(fresh, 32 as UInt64, 1 as UInt64, 256 as UInt64, op), code, expectedNative as Int64, 0 as UInt64)
             recoveryFault("")
             if not fresh.core.lease.ready() or fresh.core.liveBlocks != 0 or fresh.core.liveBuffers != 0 or seen_memory_used_bytes() != before { abort("recoverable memory OOM poisoned context or retained construction prefix") }
-            let retried = recoveryTake<GpuBuffer<UInt8>>(GpuBuffer<UInt8>.allocate(fresh, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)); completed(retried.release(), true); completed(fresh.release(), true)
+            let retried = recoveryTake<GpuBuffer<UInt8>>(GpuBuffer<UInt8>.allocate(fresh, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)); released(retried.release(), true); released(fresh.release(), true)
         } else if mode == "g-pipeline-partial-oom" {
             let before = seen_memory_used_bytes(); let borrowers = work.stream.core.borrowers
             recoveryFault(mode)
             recoveryReject<GpuVulkanPipeline>(recoveryPipeline(allocator, work.stream, physical, binary, reflection, "foundation", op), code, expectedNative as Int64, 0 as UInt64)
             recoveryFault("")
             if not allocator.core.lease.ready() or work.stream.core.borrowers != borrowers or seen_memory_used_bytes() != before { abort("partial native pipeline OOM lost a prefix owner") }
-            let retried = recoveryTake<GpuVulkanPipeline>(recoveryPipeline(allocator, work.stream, physical, binary, reflection, "foundation", op)); completed(retried.release(), true)
+            let retried = recoveryTake<GpuVulkanPipeline>(recoveryPipeline(allocator, work.stream, physical, binary, reflection, "foundation", op)); released(retried.release(), true)
         } else {
             completed(work.dispatch.close(), true); let before = seen_memory_used_bytes(); let borrowers = work.pipeline.borrowers
             recoveryFault(mode)
             recoveryReject<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, work.regions(op), op), code, expectedNative as Int64, 0 as UInt64)
             recoveryFault("")
             if not allocator.core.lease.ready() or work.pipeline.borrowers != borrowers or seen_memory_used_bytes() != before { abort("descriptor OOM/object limit poisoned context or retained constructor prefix") }
-            completed(work.dispatch.release(), true); work.dispatch = recoveryTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, work.regions(op), op))
+            released(work.dispatch.release(), true); work.dispatch = recoveryTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, work.regions(op), op))
         }
         work.run(op); work.release()
     }
-    completed(allocator.release(), true)
+    released(allocator.release(), true)
     if device.core.resourceBorrowers != 0 or device.core.resourceCommittedBytes != (0 as UInt64) { abort("native recovery retained resource leases or commitment") }
-    completed(context.close(), true); completed(context.close(), false); completed(context.release(), true)
+    completed(context.close(), true); completed(context.close(), false); released(context.release(), true)
     // Fresh slot reuse resets operational loss, but never resurrects old leases.
     let fresh = recoveryTake<GpuContext>(device.createContext(op)); let freshAllocator = recoveryTake<GpuAllocator>(GpuAllocator.create(fresh, GpuMemoryKind.HostCoherent, 4096 as UInt64, 4, op))
     let signal = recoveryTake<GpuVulkanStream>(GpuVulkanStream.open(freshAllocator, 2, op)); let sequence = recoveryTake<UInt64>(signal.signal(op)); var fuel = 0; var done = false
     while fuel < 1000000 and not done { done = recoveryTake<Bool>(signal.poll(sequence)); fuel = fuel + 1 }; if not done { abort("fresh context identity inherited stale loss") }
-    completed(signal.release(), true); completed(freshAllocator.release(), true); completed(fresh.release(), true); completed(device.release(), true)
+    released(signal.release(), true); released(freshAllocator.release(), true); released(fresh.release(), true); released(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op); seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native recovery retained Seen allocation or atomic owners") }
     println("PASS: native context-scoped loss isolation retirement explicit OOM retry and prefix cleanup")

@@ -44,7 +44,9 @@ deadline, context bounds and metadata allocation budget before calling the
 provider, and observes the context again after native creation. Each returned
 `GpuContext` is move-only and borrows its device core through a bounded,
 generation-checked slot. A device with outstanding context borrowers returns
-`gpu.busy` from `close` or `release` and remains owned by its caller.
+`gpu.busy` from `close` or `release` and remains owned by its caller: a
+refused `release()` returns `Refused<GpuDevice, GpuError>`, whose `owner` field
+hands the device back (`device = refused.owner`) for a later retry.
 
 Context destruction failure preserves the native handle and its borrower. A
 late creation result is destroyed before returning cancellation or timeout. If

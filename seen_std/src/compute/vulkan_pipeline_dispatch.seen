@@ -1,5 +1,6 @@
 /// Preparation owns descriptor/command objects and all supplied byte regions.
 /// Submission only re-records an idle command and enters the bounded stream.
+import core.ownership.{Refused}
 import core.result.{Result, Ok, Err}
 import core.operation_context.{OperationContext}
 import compute.error.{GpuError, gpuFailure}
@@ -235,8 +236,8 @@ class GpuVulkanDispatch {
         while this.sets.length() > 0 { this.sets.pop() }
         if this.retained { this.pipeline.borrowers = this.pipeline.borrowers - 1; this.retained = false }; this.closed = true; return Ok<Bool, GpuError>(true)
     } }
-    fun release() r: Result<Bool, GpuError> {
-        let closed = this.close(); if closed.isErr() { return closed }; closed.releaseContainer()
-        this.regions.free(); this.sets.free(); this.free(); return Ok<Bool, GpuError>(true)
+    fun release() r: Result<Bool, Refused<GpuVulkanDispatch, GpuError>> {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<GpuVulkanDispatch, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
+        this.regions.free(); this.sets.free(); this.free(); return Ok(true)
     }
 }

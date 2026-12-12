@@ -43,7 +43,8 @@ for profile in fast release undefined address; do
     compile_vulkan_fixture "$profile" host-transfer "$ROOT_DIR/tests/production_gpu_runtime/vulkan_host_transfer_contract.seen"
     seen_run_vulkan_reference "$profile" host-transfer software-reference --faults
     cp -- "$TMP_DIR/00-active.log" "$TMP_DIR/host-transfer-$profile-native.log"
-    compile_vulkan_fixture "$profile" timestamps "$ROOT_DIR/tests/production_gpu_runtime/vulkan_timestamps_contract.seen"
+    # Migrated to the full rules: a refused release hands its owner back.
+    (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" timestamps "$ROOT_DIR/tests/production_gpu_runtime/vulkan_timestamps_contract.seen")
     seen_run_vulkan_reference "$profile" timestamps software-reference --faults
     cp -- "$TMP_DIR/00-active.log" "$TMP_DIR/timestamps-$profile-native.log"
     # Exact-drain graph contract: compiled with automatic drops on (FEL-3125).
