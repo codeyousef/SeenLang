@@ -3,7 +3,7 @@ import parser.real_parser.{parserGlobalType, parserGlobalLiteral, seenGlobalIsTh
 import codegen.ir_module_emit.{mapGlobalVarLlvmTypeImpl, computeGlobalVarInitializerImpl}
 import typechecker.lexical_semantic.{checkLexicalSemanticModule, resolveSemanticType, LexicalSemanticResult}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
-import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
+import codegen.ir_module_function_identity.{installModuleFreeFunctionBindingsImpl, resetModuleFunctionBindingRegistryImpl, moduleFunctionBindingRegistryImpl, resetModuleFunctionIdentitiesImpl, moduleNativeStringBuilderTypeImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl}
 import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 import codegen.ir_field_registry.{resolveStructFieldLlvmTypeImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
@@ -11,7 +11,7 @@ import codegen.ir_method_finalize.{resolveMethodCallInstanceTypeNameImpl}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, AnnotationNode, ItemNode, ParamNode, ProgramNode, parserClosureBlockId, parserClosureBlockAt}
 import bootstrap.frontend.{run_frontend_declarations, run_frontend, FrontendResult}
-import codegen.ir_generic_aggregate.{storeGenericAggregateReparseResultImpl, resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, markGenericHierarchyClassBodyImpl, bindGenericAggregateClassUseImpl, g_genericAggregateRegistry, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate.{storeGenericAggregateReparseResultImpl, resetGenericAggregateSpecializationImpl, newGenericAggregateDemandImpl, genericAggregateDemandAtImpl, genericAggregateDemandsImpl, registerGenericAggregateDeclarationImpl, genericAggregateClassParameterNameImpl, recordGenericFunctionItemDemandImpl, genericAggregateRegistryImpl, setGenericAggregateTrustedStdlibRootImpl, rewriteGenericAggregateSpellingImpl, genericAggregateTypedResultNameImpl, genericAggregateLoweredResultTypeImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateTypedResultSourceImpl, genericAggregateTypedResultArgumentImpl, discoverTypedResultPropagationImpl, genericAggregateIsTrustedResultImpl, configureGenericAggregateReparseImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl, genericAggregateResolveTypeImpl, substituteGenericAggregateSpellingImpl, genericHierarchyBodyRequiredImpl, genericHierarchyClassBodyRequiredImpl, markGenericHierarchyClassBodyImpl, bindGenericAggregateClassUseImpl, genericFunctionItemDemandsImpl, collectGenericFunctionItemsImpl}
 import typechecker.local_types.{localGenericForeignHandleAbi, resolveLocalTypes, rewriteLocalFunctionItems, LocalTypeEnv, localFieldType, localThisType, localStripNullable}
 import codegen.ir_generic_aggregate_layout.{snapshotGenericAggregateLayoutImpl, materializeGenericAggregateLayoutImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl}
@@ -741,13 +741,13 @@ fun hostedAggregateConsumerBindings() r: Bool {
     if not library.success or not consumer.success { return false }
     registerGenericAggregateDeclarationImpl(library.program, "library", "hosted-library.seen")
     registerGenericAggregateDeclarationImpl(consumer.program, "consumer", "hosted-consumer.seen")
-    g_genericAggregateRegistry.registerAggregateModule("library", "standard-domain")
-    g_genericAggregateRegistry.registerAggregateModule("consumer", "compiler-domain")
+    genericAggregateRegistryImpl().registerAggregateModule("library", "standard-domain")
+    genericAggregateRegistryImpl().registerAggregateModule("consumer", "compiler-domain")
     markGenericHierarchyClassBodyImpl("library::Box")
-    let before = g_genericAggregateRegistry.importOwners.length()
+    let before = genericAggregateRegistryImpl().importOwners.length()
     rewriteGenericAggregateSpellingImpl("Box<Box<Payload>>", "consumer", true)
     if genericAggregateDemandsImpl().length() != 2 or
-        g_genericAggregateRegistry.importOwners.length() != before + 2 { return false }
+        genericAggregateRegistryImpl().importOwners.length() != before + 2 { return false }
     var i = 0
     while i < genericAggregateDemandsImpl().length() {
         let fresh = run_frontend(source, "hosted-library.seen", "en")
@@ -761,17 +761,17 @@ fun hostedAggregateConsumerBindings() r: Bool {
     i = 0
     while i < genericAggregateDemandsImpl().length() {
         let name = genericAggregateDemandAtImpl(i).name
-        let declared = g_genericAggregateRegistry.lookupIndex("consumer", name)
-        if declared < 0 or g_genericAggregateRegistry.canonicalNames[declared] != "library::" + name or
-            g_genericAggregateRegistry.lookupIndex("unrelated", name) >= 0 { return false }
+        let declared = genericAggregateRegistryImpl().lookupIndex("consumer", name)
+        if declared < 0 or genericAggregateRegistryImpl().canonicalNames[declared] != "library::" + name or
+            genericAggregateRegistryImpl().lookupIndex("unrelated", name) >= 0 { return false }
         if not bindGenericAggregateClassUseImpl(i, "consumer") { return false }
         i = i + 1
     }
     visitGenericAggregateProgramImpl(consumer.program, "consumer", false)
     visitGenericAggregateProgramImpl(consumer.program, "consumer", false)
-    if g_genericAggregateRegistry.importOwners.length() != before + 2 { return false }
+    if genericAggregateRegistryImpl().importOwners.length() != before + 2 { return false }
     let checked = checkLexicalSemanticModule(consumer.program, "consumer",
-        "hosted-consumer.seen", g_genericAggregateRegistry)
+        "hosted-consumer.seen", genericAggregateRegistryImpl())
     if not checked.success { return false }
     // A real foreign declaration using the selected physical spelling cannot
     // redirect the compiler's declaration edge or be overwritten silently.
@@ -780,15 +780,15 @@ fun hostedAggregateConsumerBindings() r: Bool {
         "hosted-foreign.seen", "en")
     if not foreign.success { return false }
     registerGenericAggregateDeclarationImpl(foreign.program, "foreign", "hosted-foreign.seen")
-    g_genericAggregateRegistry.registerImport("collision", collisionName, "foreign", collisionName)
-    let afterCollision = g_genericAggregateRegistry.importOwners.length()
+    genericAggregateRegistryImpl().registerImport("collision", collisionName, "foreign", collisionName)
+    let afterCollision = genericAggregateRegistryImpl().importOwners.length()
     if bindGenericAggregateClassUseImpl(0, "collision") or
         bindGenericAggregateClassUseImpl(-1, "consumer") or
-        g_genericAggregateRegistry.importOwners.length() != afterCollision { return false }
+        genericAggregateRegistryImpl().importOwners.length() != afterCollision { return false }
     let arbitrary = "__seen_module_not_a_prepared_demand_"
     if rewriteGenericAggregateSpellingImpl(arbitrary, "consumer", false) != arbitrary or
-        g_genericAggregateRegistry.lookupIndex("consumer", arbitrary) >= 0 or
-        g_genericAggregateRegistry.importOwners.length() != afterCollision { return false }
+        genericAggregateRegistryImpl().lookupIndex("consumer", arbitrary) >= 0 or
+        genericAggregateRegistryImpl().importOwners.length() != afterCollision { return false }
     let unknownRegistry = SemanticDeclarationRegistry.new()
     let unknown = LexicalSemanticResult.new()
     let genericNames = Array<String>()
@@ -1048,7 +1048,8 @@ fun typedOwnerCleanupDemand() r: Bool {
 // must still retain their exact C ABI, while a nominal shadow uses its row.
 fun nativeBuilderFieldIdentity() r: Bool {
     let previousRoot = moduleNativeStdlibRootImpl()
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     prepareModuleFunctionIdentityImpl("builder_fields", "builder-fields.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     let names = ["JsonParser"]

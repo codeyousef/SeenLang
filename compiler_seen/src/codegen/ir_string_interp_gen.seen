@@ -6,6 +6,7 @@ Extracted from llvm_ir_gen.seen to keep string-interpolation codegen thin.
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
+import codegen.ir_method_gen.{emitToStringMethodImpl}
 
 fun normalizeSeenStringValueRegImpl(valueReg: String) r: String {
     if valueReg == "0" {
@@ -45,6 +46,15 @@ fun convertInterpolatedValueToStringImpl(output: StringBuilder,
             doubleExprReg +
             ")\n")
         return strExprReg
+    }
+    // Sized integers and floats format exactly as their toString() does:
+    // narrow integers widen at their LLVM width with their signedness, and
+    // unsigned values use the unsigned formatter.
+    if exprType == "Int8" or exprType == "Int16" or exprType == "Int32" or
+        exprType == "Int64" or exprType == "UInt" or exprType == "UInt8" or
+        exprType == "UInt16" or exprType == "UInt32" or exprType == "UInt64" or
+        exprType == "Float32" or exprType == "Float64" {
+        return emitToStringMethodImpl(output, regBox, exprReg, exprType, 0)
     }
     if exprType == "Bool" {
         let strExprReg = getNextRegFn(regBox)

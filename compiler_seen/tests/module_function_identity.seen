@@ -23,6 +23,7 @@ import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNorma
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
+    resetModuleFunctionBindingRegistryImpl, moduleFunctionBindingRegistryImpl,
     moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl, moduleMethodReceiverAliasImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
@@ -81,7 +82,8 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
 }
 
 fun structuralAliasDefinitionScope() r: Void {
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     requireModuleIdentity(registry.registerDeclaration("provider", "Payload", "Class", "provider::Payload", "provider.seen", 1, 1))
     requireModuleIdentity(registry.registerDeclaration("caller", "Payload", "Class", "caller::Payload", "caller.seen", 1, 1))
     requireModuleIdentity(registry.registerDeclaration("provider", "Callback", "TypeAlias", "() -> Payload?", "provider.seen", 1, 1))
@@ -131,7 +133,8 @@ fun structuralAliasDefinitionScope() r: Void {
 }
 
 fun sourceOptionIdentity() r: Void {
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let root = moduleNativeStdlibRootImpl()
     setModuleNativeStdlibRootImpl("/fixture-std")
     requireModuleIdentity(registry.registerDeclaration("seen_std.src.core.option", "Option",
@@ -219,7 +222,8 @@ fun sourceOptionIdentity() r: Void {
 }
 
 fun nativeArrayIdentity() r: Void {
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     prepareModuleFunctionIdentityImpl("native_arrays", "native-arrays.seen")
     installModuleFreeFunctionBindingsImpl(registry)
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "Int")
@@ -235,7 +239,7 @@ fun nativeArrayIdentity() r: Void {
     requireModuleIdentity(row != "" and
         nestedText.contains("call ptr @seen_arr_get_ptr_ptr(ptr %batch, i64 %index)") and
         not nestedText.contains("load i64"))
-    nestedText.free(); nestedLoad.free(); nestedRegs.free()
+    nestedLoad.free(); nestedRegs.free()
     requireModuleIdentity(moduleNativeArrayDescriptorImpl("Array<T>") and
         moduleNativeArrayDescriptorImpl("Array<generic:fn::T>") and
         not moduleNativeArrayDescriptorImpl("Array<Int>?") and
@@ -269,7 +273,8 @@ fun nativeArrayIdentity() r: Void {
 }
 
 fun nominalBuiltinCleanupIdentities() r: Void {
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let names = ["Array", "Option", "Optional", "Map", "HashMap", "Vec", "BTreeMap", "LinkedList", "Link", "Pool"]
     var i = 0
     while i < names.length() {
@@ -344,7 +349,8 @@ fun canonicalPhysicalClassRows() r: Void {
     let source = "class Shard { var tensorNames: Array<String>; var paths: Array<String>; fun count() r: Int { return 3 }; static fun create() r: Int { return 7 }; fun drop() {} }"
     let parsed = run_frontend_declarations(source, "physical-class.seen", "en")
     requireModuleIdentity(parsed.success)
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
         "first", "physical-class.seen", registry)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
@@ -461,7 +467,8 @@ fun canonicalPhysicalClassRows() r: Void {
 fun checkedFunctionValueSignatures() r: Void {
     let parsed = run_frontend_declarations("class Payload {} fun item(text: String, callback: (Int, String) -> Payload?) r: String { return text } fun explicit(ref text: String) r: Int { return 1 }", "function-value-signatures.seen", "en")
     requireModuleIdentity(parsed.success)
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
         "signatures", "function-value-signatures.seen", registry)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
@@ -493,7 +500,8 @@ fun checkedFunctionValueSignatures() r: Void {
 fun functionItemOwnershipAdapters() r: Void {
     let parsed = run_frontend_declarations("class Payload {} data struct Packet(text: String, tag: Int) fun consume(text: String) r: Int { return 1 } fun read(text: String) r: Int { return 1 } fun echo(text: String) r: String { return text } fun readPayload(value: Payload) r: Int { return 1 } fun readPacket(value: Packet) r: Int { return 1 } fun project(ref value: Payload) r: Payload { return value } fun projectPacket(ref value: Packet) r: Packet { return value }", "function-counts.seen", "en")
     requireModuleIdentity(parsed.success)
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
         "provider", "function-counts.seen", registry)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
@@ -589,7 +597,8 @@ fun main() r: Int {
     let parser = newRealParserCompat(lexer.tokenize())
     let program = parser.parse()
     requireModuleIdentity(program.items.length() == 4)
-    let registry = SemanticDeclarationRegistry.new()
+    resetModuleFunctionBindingRegistryImpl()
+    let registry = moduleFunctionBindingRegistryImpl()
     let firstIdentity = "hosted/origin-a/owner/package/1.0.0/archive/src/value.seen"
     let secondIdentity = "hosted/origin-b/owner/package/1.0.0/archive/src/value.seen"
     let firstOwner = semanticNormalizeModuleIdentity(firstIdentity)
