@@ -33,7 +33,7 @@ fun peerReady(borrow ticket: GpuCudaStagingTicket) r: Void {
     while fuel < 1000000 { let ready = peerTake<Bool>(ticket.poll()); if ready { return }; fuel = fuel + 1 }
     abort("CUDA native ticket did not retire within bounded observations")
 }
-fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, link: Option<GpuCudaPeerLink>, op: OperationContext, fault: Bool) r: Void {
+fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, ref link: Option<GpuCudaPeerLink>, op: OperationContext, fault: Bool) r: Void {
     let source = peerTake<GpuCudaStagingRing>(GpuCudaStagingRing.prepare(64 as UInt64, 2, 4096 as UInt64))
     let destination = peerTake<GpuCudaStagingRing>(GpuCudaStagingRing.prepare(64 as UInt64, 2, 4096 as UInt64))
     peerDone(source.open(sourceDevice, op), true); peerDone(destination.open(destinationDevice, op), true)
@@ -44,12 +44,10 @@ fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, link: Option<GpuCuda
     while cycle < 40 {
         let upload = peerTake<GpuCudaStagingTicket>(source.reserve(64 as UInt64, op))
         let received = peerTake<GpuCudaStagingTicket>(destination.reserve(29 as UInt64, op))
-        var i = 0; while i < 64 { host.data[i] = ((i * 7 + 193 + cycle * 11) % 256) as UInt8; i = i + 1 }
+        var i = 0; while i < 64 { unsafe { host.data[i] = ((i * 7 + 193 + cycle * 11) % 256) as UInt8 }; i = i + 1 }
         peerDone(upload.write(Span<UInt8>{data: host.data as *const UInt8, length: 64 as UInt64}, 0 as UInt64, op), true)
         peerDone(gpuCudaStagingUpload(upload, op), true); peerReady(upload)
-        var access: Option<GpuCudaPeerLink> = None<GpuCudaPeerLink>()
-        if link.isSome() { access.free(); access = Some<GpuCudaPeerLink>(link.unwrap()) }
-        let transfer = peerTake<GpuCudaDeviceTransfer>(GpuCudaDeviceTransfer.prepare(received, upload, 11 as UInt64, access, op))
+        let transfer = peerTake<GpuCudaDeviceTransfer>(GpuCudaDeviceTransfer.prepare(received, upload, 11 as UInt64, link, op))
         peerReject<Bool>(upload.close(), "gpu.busy"); peerReject<Bool>(received.close(), "gpu.busy")
         if link.isSome() { peerReject<Bool>(link.unwrap().close(), "gpu.busy") }
         op.cancellation = true; peerReject<Bool>(transfer.start(op), "gpu.cancelled"); op.cancellation = false
@@ -75,17 +73,17 @@ fun peerCopy(sourceDevice: Int32, destinationDevice: Int32, link: Option<GpuCuda
         peerReject<Bool>(upload.close(), "gpu.busy"); peerReject<Bool>(received.close(), "gpu.busy")
         peerDone(transfer.close(), true); peerDone(transfer.close(), false); peerReleased(transfer.release(), true)
         // A destination failure must leave source bytes and its own stream usable.
-        var download: GpuCudaStagingTicket = received
-        if fault { download = peerTake<GpuCudaStagingTicket>(source.reserve(29 as UInt64, op)); peerDone(gpuCudaStagingDownload(download, upload, 11 as UInt64, op), true) }
-        else { download = peerTake<GpuCudaStagingTicket>(destination.reserve(29 as UInt64, op)); peerDone(gpuCudaStagingDownload(download, received, 0 as UInt64, op), true) }
+        let download = if fault { peerTake<GpuCudaStagingTicket>(source.reserve(29 as UInt64, op)) } else { peerTake<GpuCudaStagingTicket>(destination.reserve(29 as UInt64, op)) }
+        if fault { peerDone(gpuCudaStagingDownload(download, upload, 11 as UInt64, op), true) }
+        else { peerDone(gpuCudaStagingDownload(download, received, 0 as UInt64, op), true) }
         peerReady(download)
-        i = 64; while i < 128 { host.data[i] = 173 as UInt8; i = i + 1 }
+        i = 64; while i < 128 { unsafe { host.data[i] = 173 as UInt8 }; i = i + 1 }
         peerDone(download.read(MutableSpan<UInt8>{data: ((host.data as UInt64) + (67 as UInt64)) as *UInt8, length: 29 as UInt64}, 0 as UInt64, op), true)
-        i = 64; while i < 128 { var expected = 173; if i >= 67 and i < 96 { expected = ((i - 67 + 11) * 7 + 193 + cycle * 11) % 256 }; if host.data[i] != (expected as UInt8) { abort("CUDA device transport byte oracle or canary differs") }; i = i + 1 }
+        i = 64; while i < 128 { var expected = 173; if i >= 67 and i < 96 { expected = ((i - 67 + 11) * 7 + 193 + cycle * 11) % 256 }; unsafe { if host.data[i] != (expected as UInt8) { abort("CUDA device transport byte oracle or canary differs") } }; i = i + 1 }
         peerReleased(download.release(), true); peerReleased(received.release(), true); peerReleased(upload.release(), true)
         if fault { break }; cycle = cycle + 1
     }
-    host.close(); host.free(); peerReleased(source.release(), true); peerReleased(destination.release(), true); link.free()
+    host.close(); host.free(); peerReleased(source.release(), true); peerReleased(destination.release(), true)
 }
 fun peerInvalidActivation(count: Int32, op: OperationContext) r: Void {
     // Synthetic NEGATIVE owner metadata bypasses capability admission solely to
@@ -143,12 +141,14 @@ fun main() r: Int { unsafe {
     peerReject<GpuCudaPeerLink>(GpuCudaPeerLink.prepare(local), "gpu.unsupported_capability"); local.free()
     peerReject<GpuCudaPeerCapability>(GpuCudaPeerCapability.query(0 as Int32, count, op), "gpu.invalid")
     if activationFault { peerInvalidActivation(count, op) }
-    else { peerCopy(0 as Int32, 0 as Int32, None<GpuCudaPeerLink>(), op, fault) }
+    else { let sameDevice = None<GpuCudaPeerLink>(); peerCopy(0 as Int32, 0 as Int32, sameDevice, op, fault); sameDevice.free() }
     if not fault and not activationFault and count > (1 as Int32) {
         let capability = peerTake<GpuCudaPeerCapability>(GpuCudaPeerCapability.query(0 as Int32, 1 as Int32, op))
         if capability.canAccessPeer {
             let peer = peerTake<GpuCudaPeerLink>(GpuCudaPeerLink.prepare(capability)); peerDone(peer.open(op), true)
-            peerCopy(0 as Int32, 1 as Int32, Some<GpuCudaPeerLink>(peer), op, false); peerReleased(peer.release(), true)
+            // The route owns the peer for the copy; the peer comes back out for release.
+            let route = Some<GpuCudaPeerLink>(peer); peerCopy(0 as Int32, 1 as Int32, route, op, false)
+            let routed = route.intoSome(); peerReleased(routed.release(), true)
             println("CLASSIFICATION: distinct-device native CUDA peer transfer executed")
         } else { println("CLASSIFICATION: SDK reports distinct-device peer access unsupported; no peer copy or fallback scheduled") }
         capability.free()

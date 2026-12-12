@@ -25,32 +25,31 @@ class GpuCudaDeviceTransfer {
     var failedStatus: Int32
     var failedNative: Int32
     var sequence: UInt64
-    /// The Option container transfers on every return; its peer payload stays
-    /// owned by the caller and is reached through a link. Tickets are reached
+    /// The route Option is borrowed: the caller keeps owning it and its peer,
+    /// which this transfer reaches through a link. Tickets are reached
     /// through links too and cannot close while this owner lives; a ticket or
     /// peer released early stops the program with `link.stale` on next use.
     static fun prepare(borrow destination: GpuCudaStagingTicket, borrow source: GpuCudaStagingTicket,
-        sourceOffset: UInt64, route: Option<GpuCudaPeerLink>, operation: OperationContext) r: Result<GpuCudaDeviceTransfer, GpuError> {
+        sourceOffset: UInt64, borrow route: Option<GpuCudaPeerLink>, operation: OperationContext) r: Result<GpuCudaDeviceTransfer, GpuError> {
         if not source.retired() or not destination.reserved() or source.core == destination.core or
             source.core.poisoned or destination.core.poisoned or not source.core.slots[source.buffer].deviceReady or
             sourceOffset > source.bytes or destination.bytes > source.bytes - sourceOffset or destination.bytes > (16777216 as UInt64) {
-            route.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "transfer requires completed valid source, distinct reserved ring and bounded initialized source extent"))
+            return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "transfer requires completed valid source, distinct reserved ring and bounded initialized source extent"))
         }
         if source.core.slots[source.buffer].readers >= 256 or destination.core.slots[destination.buffer].readers != 0 or not allocationBudgetAvailable(8192) {
-            route.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.limit", "gpu.cuda.transfer.prepare", "transfer borrower or metadata ceiling reached"))
+            return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.limit", "gpu.cuda.transfer.prepare", "transfer borrower or metadata ceiling reached"))
         }
         let fromDevice = source.core.slots[source.buffer].device.device
         let toDevice = destination.core.slots[destination.buffer].device.device
         var peer: Link<GpuCudaPeerLink>? = null
         if fromDevice != toDevice {
-            if not route.isSome() { route.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.cuda.transfer.prepare", "distinct devices require explicit enabled native peer access; no host fallback")) }
+            if not route.isSome() { return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.cuda.transfer.prepare", "distinct devices require explicit enabled native peer access; no host fallback")) }
             let candidate = route.unwrap()
             if candidate.closed or not candidate.enabled or candidate.sourceDevice != fromDevice or candidate.destinationDevice != toDevice or candidate.borrowers >= 256 {
-                route.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "peer link is closed, foreign, inactive or saturated"))
+                return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "peer link is closed, foreign, inactive or saturated"))
             }
             peer = link(candidate)
-        } else if route.isSome() { route.free(); return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "same-device copies must not claim a peer route")) }
-        route.free()
+        } else if route.isSome() { return Err<GpuCudaDeviceTransfer, GpuError>(gpuFailure("gpu.invalid", "gpu.cuda.transfer.prepare", "same-device copies must not claim a peer route")) }
         let checked = gpuCheckOperation(operation, "gpu.cuda.transfer.prepare")
         if checked.isErr() { let error = checked.intoErr(); return Err<GpuCudaDeviceTransfer, GpuError>(error) }; checked.releaseContainer()
         source.core.slots[source.buffer].readers = source.core.slots[source.buffer].readers + 1

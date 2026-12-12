@@ -834,8 +834,8 @@ start revalidates confirmed activation and device ordinals before native copy.
 
 `compute.cuda_device_transfer.GpuCudaDeviceTransfer.prepare(destinationTicket,
 sourceTicket, sourceOffset, linkOption, operation)` borrows a completed valid
-source and reserved destination from distinct staging rings. The `Option`
-container transfers on every return; its link payload remains borrowed.
+source and reserved destination from distinct staging rings. It borrows the
+`Option` too: the caller keeps owning the container and its link payload.
 Same-device transfers require `None<GpuCudaPeerLink>()`; distinct-device
 transfers require `Some(enabledLink)` with matching ordinals. There is no
 automatic host route. Byte geometry is checked and transfers are capped at
