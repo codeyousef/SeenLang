@@ -39,4 +39,13 @@ for profile in ('fast', 'release', 'undefined', 'address'):
         assert re.search(r'call[^\n]*@' + method + r'\(ptr[^,]*, %' + spelled + r' ', definitions), method
 print('PASS: concrete aggregate method call/definition IR contracts')
 PY
+# Zero aggregates from __default<T>() and the trusted-source ownership of the
+# intrinsic during generic aggregate specialization (compiler unit test).
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/generic_aggregate_defaults.seen" \
+    "$TMP_DIR/generic-aggregate-defaults" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \
+    >"$TMP_DIR/generic-aggregate-defaults.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$TMP_DIR/generic-aggregate-defaults" \
+    >"$TMP_DIR/generic-aggregate-defaults.run.log" 2>&1
+grep -Fxq 'PASS: aggregate default constants and intrinsic source ownership' \
+    "$TMP_DIR/generic-aggregate-defaults.run.log"
 echo 'PASS: generic and plain repr(C) value storage and method ABI'

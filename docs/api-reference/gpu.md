@@ -614,7 +614,7 @@ consumer input without acquiring conflicting second leases.
 | API | Ownership and behavior |
 | --- | --- |
 | `GpuVulkanGraphNode.create(pipeline, regionIndices, dependencies, x, y, z, operation)` | Consume both index arrays on every return; retain the borrowed pipeline until node release |
-| `GpuVulkanCommandGraph.prepare(stream, regions, nodes, timing, operation)` | Validate bounded owner collections before transfer; then consume region/node owners and the `Option<GpuVulkanTimestampPool>` container on success or failure; retain, but do not consume, a `Some` pool payload |
+| `GpuVulkanCommandGraph.prepare(stream, regions, nodes, timing, operation)` | Validate bounded owner collections before transfer; a stale region releases every region and hands the nodes back; then consume region/node owners and the `Option<GpuVulkanTimestampPool>` container on success or failure; retain, but do not consume, a `Some` pool payload |
 | `graph.submit(operation)` | Admit one persistent recorded batch through the native timeline; return its sequence, or preserve uncertain admission in error `progress` |
 | `graph.poll()` | Nonblocking native retirement and optional profiling observation; checked faults retain original bits and sequence even after later device loss |
 | `graph.close()` / `release()` | Reject unretired native work; unavailable profiling data alone prevents neither releasing nor resubmitting an already-retired graph |
@@ -624,10 +624,13 @@ and 4,096 edges. Stable topological ordering uses the earliest original ready
 node. Cycles, duplicate edges, invalid indices, foreign contexts, incompatible
 geometry/layout/access and unordered overlapping access with a writer are
 rejected before submission. Within-node writable aliases have no ABI guarantee
-and are rejected. Oversized, stale or duplicate owner collections are rejected
-**without transfer**; callers still own their arrays, elements and timing
-container. After preflight, valid transferred owners are cleaned up on every
-constructor failure.
+and are rejected. Oversized collections, duplicate owners and stale nodes are
+rejected **without transfer**; callers still own their arrays, elements and
+timing container. A stale region can only be released, so, as with
+`GpuVulkanDispatch.prepare` and `gpuVkMapRegion`, prepare releases every region
+and rejects the graph, handing the untouched node array back in the rejection
+(`nodesReturned()`). After preflight, valid transferred owners are cleaned up
+on every constructor failure.
 
 Descriptor/command resources persist for the graph lifetime. The entire batch,
 including barriers, is recorded once with reusable command-buffer flags; reuse

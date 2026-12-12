@@ -298,7 +298,7 @@ import codegen.ir_autofree_state.{emitAutoFreeLocalsState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getMethodReturnTypeState}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
-import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl, storeGenericAggregateReparseResultImpl}
+import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl, storeGenericAggregateReparseResultImpl, genericAggregateReparseNameImpl}
 import codegen.ir_generic_aggregate.{prepareGenericMethodReceiverClassImpl}
 import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateRewriteCountImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, takeGenericFunctionItemDemandImpl, restoreGenericFunctionItemDemandImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
 import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, normalizeImportedReceiverCallsInRegistryImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
@@ -8649,6 +8649,21 @@ fun genericAggregateDiscoveryModules(inputFile: String,
 // Indirect class results are not typed by the pinned bootstrap. Keep this
 // adapter on the exact driver parser, including language and alias handling.
 fun parseGenericAggregateBodyInto(path: String, language: String) r: Void {
+    // A body proof needs one free function: answer with its template copy
+    // (see genericTemplateFunctionItem), not a whole-module reparse per use.
+    let name = genericAggregateReparseNameImpl()
+    if name != "" and name.indexOf(".", 0) < 0 {
+        let status = [0]
+        let item = genericTemplateFunctionItem(path, name,
+            lexicalSemanticModuleIdentity(path), path, language, status)
+        // A parse error was printed already; a missing function is reported
+        // by the caller, as for a module without it.
+        let answer = mainCompilerFrontendResult()
+        answer.success = status[0] != 1
+        if status[0] == 0 { answer.program.items.push(item) }
+        storeGenericAggregateReparseResultImpl(answer)
+        return
+    }
     let frontend = parseModule(path, language)
     if frontend.success {
         normalizeImportedReceiverCallsInRegistryImpl(frontend.program, lexicalSemanticModuleIdentity(path), path)
@@ -8708,42 +8723,24 @@ fun prepareGenericAggregateDemands(inputFile: String,
                 println("Error: [E_GENERIC_AGGREGATE] callback specialization requires source: " + callbackDeclaration)
                 return false
             }
-            let source = parseModule(callbackFile, language)
-            if not source.success { printFrontendDiagnostics(source); return false }
-            normalizeImportedReceiverCallsInRegistryImpl(source.program, callbackOwner, callbackFile)
-            var foundCallback = false
-            var c = 0
-            let callbackDot = callbackDeclaration.indexOf(".", 0)
-            while c < source.program.items.length() {
-                let item = source.program.items[c]
-                if callbackDot > 0 and item.itemType == "Class" and
-                    item.classNode.name == callbackDeclaration.substring(0, callbackDot) {
-                    // A generic method copy is built from its declaring class.
-                    source.program.items.swap(c, source.program.items.length() - 1)
-                    let ownedClass = source.program.items.pop()
-                    let callbackMethod = callbackDeclaration.substring(callbackDot + 1,
-                        callbackDeclaration.length())
-                    let takenDemand = takeGenericFunctionItemDemandImpl(callbackIndex)
-                    instantiateGenericMethodItemImpl(ownedClass, takenDemand, callbackMethod)
-                    restoreGenericFunctionItemDemandImpl(callbackIndex, takenDemand)
-                    foundCallback = true
-                    break
-                }
-                if item.itemType == "Function" and item.function.name == callbackDeclaration {
-                    source.program.items.swap(c, source.program.items.length() - 1)
-                    let ownedItem = source.program.items.pop()
-                    let takenDemand = takeGenericFunctionItemDemandImpl(callbackIndex)
-                    instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
-                    restoreGenericFunctionItemDemandImpl(callbackIndex, takenDemand)
-                    foundCallback = true
-                    break
-                }
-                c = c + 1
-            }
-            if not foundCallback {
+            let status = [0]
+            let ownedItem = genericTemplateFunctionItem(callbackFile, callbackDeclaration,
+                callbackOwner, callbackFile, language, status)
+            if status[0] == 1 { return false }
+            if status[0] != 0 {
                 println("Error: [E_GENERIC_AGGREGATE] callback source definition unavailable: " + callbackDeclaration)
                 return false
             }
+            // A generic method copy is built from its declaring class.
+            let callbackDot = callbackDeclaration.indexOf(".", 0)
+            let takenDemand = takeGenericFunctionItemDemandImpl(callbackIndex)
+            if callbackDot > 0 {
+                instantiateGenericMethodItemImpl(ownedItem, takenDemand,
+                    callbackDeclaration.substring(callbackDot + 1, callbackDeclaration.length()))
+            } else {
+                instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
+            }
+            restoreGenericFunctionItemDemandImpl(callbackIndex, takenDemand)
             callbackIndex = callbackIndex + 1
             continue
         }
@@ -8962,10 +8959,17 @@ fun prepareGenericAggregateClasses(inputFile: String,
 // AST (every node field is copied), exactly what a fresh parse yields.
 var g_genericTemplateClassKeys: Array<String> = Array<String>()
 var g_genericTemplateClassItems: Array<ItemNode> = Array<ItemNode>()
+// Generic free functions (Ok, Err, Some, a fixture's must<T, E>) are
+// materialized the same way, once per function demand and phase; their
+// templates are cached under the same rules.
+var g_genericTemplateFunctionKeys: Array<String> = Array<String>()
+var g_genericTemplateFunctionItems: Array<ItemNode> = Array<ItemNode>()
 
 fun resetGenericTemplateClassCache() r: Void {
     g_genericTemplateClassKeys = Array<String>()
     g_genericTemplateClassItems = Array<ItemNode>()
+    g_genericTemplateFunctionKeys = Array<String>()
+    g_genericTemplateFunctionItems = Array<ItemNode>()
 }
 
 fun genericTemplateExpressionCopyable(expression: ParserExpressionNode, depth: Int) r: Bool {
@@ -9068,6 +9072,66 @@ fun genericTemplateClassItem(file: String, declaration: String, moduleName: Stri
     return ItemNode.new()
 }
 
+fun copyGenericTemplateFunctionItem(item: ItemNode) r: ItemNode {
+    let copy = ItemNode.new()
+    copy.itemType = item.itemType
+    copy.name = item.name
+    copy.visibility = item.visibility
+    copy.line = item.line
+    copy.column = item.column
+    copy.globalIsPublic = item.globalIsPublic
+    copy.function = cloneParserFunction(item.function)
+    return copy
+}
+
+// The source item for one generic function-item demand: the Function item
+// named `declaration`, or for a "Class.method" demand the declaring class
+// (shared with the class templates). A copy of the cached template, or the
+// item of a fresh parse (cached when copyable). status[0] as for
+// genericTemplateClassItem.
+fun genericTemplateFunctionItem(file: String, declaration: String, moduleName: String,
+    normalizePath: String, language: String, status: Array<Int>) r: ItemNode {
+    let dot = declaration.indexOf(".", 0)
+    if dot > 0 {
+        return genericTemplateClassItem(file, declaration.substring(0, dot),
+            moduleName, normalizePath, language, status)
+    }
+    let key = file + "\t" + declaration + "\t" + moduleName + "\t" + normalizePath +
+        "\t" + language
+    var k = 0
+    while k < g_genericTemplateFunctionKeys.length() {
+        if g_genericTemplateFunctionKeys[k] == key {
+            status[0] = 0
+            return copyGenericTemplateFunctionItem(g_genericTemplateFunctionItems[k])
+        }
+        k = k + 1
+    }
+    let source = parseModule(file, language)
+    if not source.success {
+        printFrontendDiagnostics(source)
+        status[0] = 1
+        return ItemNode.new()
+    }
+    normalizeImportedReceiverCallsInRegistryImpl(source.program, moduleName, normalizePath)
+    var c = 0
+    while c < source.program.items.length() {
+        if source.program.items[c].itemType == "Function" and
+            source.program.items[c].function.name == declaration {
+            source.program.items.swap(c, source.program.items.length() - 1)
+            let ownedItem = source.program.items.pop()
+            if genericTemplateBlockCopyable(ownedItem.function.body, 0) {
+                g_genericTemplateFunctionKeys.push(key)
+                g_genericTemplateFunctionItems.push(copyGenericTemplateFunctionItem(ownedItem))
+            }
+            status[0] = 0
+            return ownedItem
+        }
+        c = c + 1
+    }
+    status[0] = 2
+    return ItemNode.new()
+}
+
 // Each declaration/emission Program consumes a concrete class AST. Reacquire
 // one only after that owner was consumed; demand metadata never aliases its
 // node.
@@ -9106,41 +9170,23 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
             let demandFile = genericFunctionItemDemandAtImpl(i).file
             let demandDeclaration = genericFunctionItemDemandAtImpl(i).declaration
             let demandKey = genericFunctionItemDemandAtImpl(i).key
-            let source = parseModule(demandFile, language)
-            if not source.success { printFrontendDiagnostics(source); return false }
-            normalizeImportedReceiverCallsInRegistryImpl(source.program, moduleName, "")
-            var found = false
-            var c = 0
-            let demandDot = demandDeclaration.indexOf(".", 0)
-            while c < source.program.items.length() {
-                let item = source.program.items[c]
-                if demandDot > 0 and item.itemType == "Class" and
-                    item.classNode.name == demandDeclaration.substring(0, demandDot) {
-                    source.program.items.swap(c, source.program.items.length() - 1)
-                    let ownedClass = source.program.items.pop()
-                    let demandMethod = demandDeclaration.substring(demandDot + 1,
-                        demandDeclaration.length())
-                    let takenDemand = takeGenericFunctionItemDemandImpl(i)
-                    instantiateGenericMethodItemImpl(ownedClass, takenDemand, demandMethod)
-                    restoreGenericFunctionItemDemandImpl(i, takenDemand)
-                    found = true
-                    break
-                }
-                if item.itemType == "Function" and item.function.name == demandDeclaration {
-                    source.program.items.swap(c, source.program.items.length() - 1)
-                    let ownedItem = source.program.items.pop()
-                    let takenDemand = takeGenericFunctionItemDemandImpl(i)
-                    instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
-                    restoreGenericFunctionItemDemandImpl(i, takenDemand)
-                    found = true
-                    break
-                }
-                c = c + 1
-            }
-            if not found {
+            let status = [0]
+            let ownedItem = genericTemplateFunctionItem(demandFile, demandDeclaration,
+                moduleName, "", language, status)
+            if status[0] == 1 { return false }
+            if status[0] != 0 {
                 println("Error: [E_GENERIC_AGGREGATE] callback template unavailable: " + demandKey)
                 return false
             }
+            let demandDot = demandDeclaration.indexOf(".", 0)
+            let takenDemand = takeGenericFunctionItemDemandImpl(i)
+            if demandDot > 0 {
+                instantiateGenericMethodItemImpl(ownedItem, takenDemand,
+                    demandDeclaration.substring(demandDot + 1, demandDeclaration.length()))
+            } else {
+                instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
+            }
+            restoreGenericFunctionItemDemandImpl(i, takenDemand)
         }
         i = i + 1
     }
@@ -16803,8 +16849,11 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         removePathIfExists(compileTempDir + "/convention-summaries")
         return 1
     }
+    // parses= counts whole-module parses so far; a regression test checks it
+    // does not grow with the number of generic demands.
     buildTraceFinish("generic aggregate preparation", genericAggregateStart,
-        "ok", "modules=" + modulePaths.length().toString())
+        "ok", "modules=" + modulePaths.length().toString() + " parses=" +
+        g_parseModuleCalls.toString())
 
     // Optimization pipeline status
     if g_generatedTestMainMode == 0 {

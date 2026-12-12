@@ -219,12 +219,17 @@ fun graphContractRun() r: Void { unsafe {
         graphFBuildRejected(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeDependency, null, op), "gpu.invalid")
         let negativeBinding = graphFNodes(producer, consumer, 0, op); negativeBinding[0].regions[0] = -1
         graphFBuildRejected(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), negativeBinding, null, op), "gpu.invalid")
-        // A stale region is rejected before transfer: both arrays come back
-        // intact, and the returned nodes still build a valid graph.
+        // A stale region can only be released: prepare releases it with the
+        // other regions, as dispatch and mapping do, and hands back the
+        // untouched nodes, which still build a valid graph.
         let stale = graphFTake<GpuBufferRegion>(input.region(0 as UInt64, 4 as UInt64, false, op)); completed(stale.close(), true)
-        let staleRegions = Array<GpuBufferRegion>(); staleRegions.push(stale)
-        let staleReturned = graphFPreflightRejected(GpuVulkanCommandGraph.prepare(stream, staleRegions, graphFNodes(producer, consumer, 0, op), null, op), "gpu.invalid")
-        graphFDropRegions(staleReturned.takeRegions())
+        let staleRegions = graphFRegions(input, intermediate, output, scale, fault, true, op); staleRegions.push(stale)
+        let staleResult = GpuVulkanCommandGraph.prepare(stream, staleRegions, graphFNodes(producer, consumer, 0, op), null, op)
+        if staleResult.isOkay() { abort("stale graph region was admitted") }
+        let staleReturned = staleResult.intoErr()
+        if staleReturned.ownersReturned() or not staleReturned.nodesReturned() { abort("stale graph region rejection kept regions or lost nodes") }
+        let staleError = staleReturned.takeError()
+        if staleError.code != "gpu.invalid" or staleError.progress != (0 as UInt64) { println(staleError.code); abort("stale graph region diagnostic differs") }; staleError.release()
         let reused = graphFBuilt(GpuVulkanCommandGraph.prepare(stream, graphFRegions(input, intermediate, output, scale, fault, true, op), staleReturned.takeNodes(), null, op))
         staleReturned.releaseEmpty(); released(reused.release(), true)
         // A closed node is stale too; the returned regions build a valid graph.

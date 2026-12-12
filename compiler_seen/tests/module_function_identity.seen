@@ -19,11 +19,12 @@ import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_field_layout.{resolveFieldAccessLayoutImpl}
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat, ProgramNode, ParserExpressionNode}
-import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity}
+import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, registerModuleFreeFunctionDeclarationImpl,
     installModuleFreeFunctionBindingsImpl, resolveModuleFreeFunctionSymbolImpl,
     resetModuleFunctionBindingRegistryImpl, moduleFunctionBindingRegistryImpl,
+    takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl,
     moduleOwnedGeneratedFunctionSymbolImpl, registerModulePhysicalClassIdentityImpl, modulePhysicalClassRowImpl, modulePhysicalInstanceMethodSymbolImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, setModuleNativeStdlibRootImpl, moduleNativeStdlibRootImpl, moduleMethodReceiverAliasImpl}
 import codegen.ir_method_receiver.{getDeclaredFunctionNameImpl}
 
@@ -67,15 +68,17 @@ fun requireModuleIdentity(value: Bool) r: Void {
     if not value { abort("module-owned native function identity failed") }
 }
 
+// The registry is reached through its accessor at each use: the identity
+// calls between uses read the same global.
 fun registerIdentityFixture(program: ProgramNode, owner: String,
-    identity: String, registry: SemanticDeclarationRegistry) r: Void {
+    identity: String) r: Void {
 
     prepareModuleFunctionIdentityImpl(owner, identity)
     var i = 0
     while i < program.items.length() {
         let fn = program.items[i].function
         registerModuleFreeFunctionDeclarationImpl(fn)
-        requireModuleIdentity(registry.registerDeclaration(owner, fn.name,
+        requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration(owner, fn.name,
             "Function", owner + "::" + fn.name + "#fn", "fixture.seen", 1, 1))
         i = i + 1
     }
@@ -83,42 +86,41 @@ fun registerIdentityFixture(program: ProgramNode, owner: String,
 
 fun structuralAliasDefinitionScope() r: Void {
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
-    requireModuleIdentity(registry.registerDeclaration("provider", "Payload", "Class", "provider::Payload", "provider.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("caller", "Payload", "Class", "caller::Payload", "caller.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("provider", "Callback", "TypeAlias", "() -> Payload?", "provider.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("provider", "PointerCallback", "TypeAlias", "(*Payload?) -> Array<Payload?>", "provider.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("provider", "ContainerCallback", "TypeAlias", "() -> Array<Payload?>", "provider.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "Payload", "Class", "provider::Payload", "provider.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("caller", "Payload", "Class", "caller::Payload", "caller.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "Callback", "TypeAlias", "() -> Payload?", "provider.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "PointerCallback", "TypeAlias", "(*Payload?) -> Array<Payload?>", "provider.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "ContainerCallback", "TypeAlias", "() -> Array<Payload?>", "provider.seen", 1, 1))
     var deepTarget: String = "Payload"
     var depth = 0
     while depth < 66 {
         deepTarget = "() -> " + deepTarget
         depth = depth + 1
     }
-    requireModuleIdentity(registry.registerDeclaration("provider", "DeepCallback", "TypeAlias", deepTarget, "provider.seen", 1, 1))
-    registry.registerImport("caller", "DeepCallback", "provider", "DeepCallback")
-    registry.registerImport("caller", "Callback", "provider", "Callback")
-    registry.registerImport("caller", "PointerCallback", "provider", "PointerCallback")
-    registry.registerImport("caller", "ContainerCallback", "provider", "ContainerCallback")
-    requireModuleIdentity(registry.registerDeclaration("provider_a", "Payload", "Class", "provider_a::Payload", "a.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("provider_b", "Payload", "Class", "provider_b::Payload", "b.seen", 1, 1))
-    registry.registerImport("ambiguous_provider", "Payload", "provider_a", "Payload")
-    registry.registerImport("ambiguous_provider", "Payload", "provider_b", "Payload")
-    requireModuleIdentity(registry.registerDeclaration("ambiguous_provider", "AmbiguousCallback", "TypeAlias", "() -> Payload", "ambiguous.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("missing_provider", "UnknownCallback", "TypeAlias", "() -> Payload", "missing.seen", 1, 1))
-    registry.registerImport("caller", "AmbiguousCallback", "ambiguous_provider", "AmbiguousCallback")
-    registry.registerImport("caller", "UnknownCallback", "missing_provider", "UnknownCallback")
-    requireModuleIdentity(registry.registerDeclaration("function_provider", "Payload", "Function", "Int", "function.seen", 1, 1))
-    requireModuleIdentity(registry.registerDeclaration("function_provider", "NonTypeCallback", "TypeAlias", "() -> Payload", "function.seen", 2, 1))
-    registry.registerImport("caller", "NonTypeCallback", "function_provider", "NonTypeCallback")
-    requireModuleIdentity(registry.registerDeclaration("provider", "GenericOwner", "Class", "provider::GenericOwner", "provider.seen", 1, 1))
-    registry.registerGenericParameter("provider::GenericOwner", "T", "bound:Copy")
-    requireModuleIdentity(registry.registerDeclaration("provider", "OpenCallback", "TypeAlias", "() -> generic:bound:Copy:provider::GenericOwner::T", "provider.seen", 1, 1))
-    registry.registerImport("caller", "OpenCallback", "provider", "OpenCallback")
-    requireModuleIdentity(registry.registerDeclaration("provider", "ForgedOpenCallback", "TypeAlias", "() -> generic:provider::UnknownOwner::T", "provider.seen", 1, 1))
-    registry.registerImport("caller", "ForgedOpenCallback", "provider", "ForgedOpenCallback")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "DeepCallback", "TypeAlias", deepTarget, "provider.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "DeepCallback", "provider", "DeepCallback")
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "Callback", "provider", "Callback")
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "PointerCallback", "provider", "PointerCallback")
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "ContainerCallback", "provider", "ContainerCallback")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider_a", "Payload", "Class", "provider_a::Payload", "a.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider_b", "Payload", "Class", "provider_b::Payload", "b.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("ambiguous_provider", "Payload", "provider_a", "Payload")
+    moduleFunctionBindingRegistryImpl().registerImport("ambiguous_provider", "Payload", "provider_b", "Payload")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("ambiguous_provider", "AmbiguousCallback", "TypeAlias", "() -> Payload", "ambiguous.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("missing_provider", "UnknownCallback", "TypeAlias", "() -> Payload", "missing.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "AmbiguousCallback", "ambiguous_provider", "AmbiguousCallback")
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "UnknownCallback", "missing_provider", "UnknownCallback")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("function_provider", "Payload", "Function", "Int", "function.seen", 1, 1))
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("function_provider", "NonTypeCallback", "TypeAlias", "() -> Payload", "function.seen", 2, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "NonTypeCallback", "function_provider", "NonTypeCallback")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "GenericOwner", "Class", "provider::GenericOwner", "provider.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerGenericParameter("provider::GenericOwner", "T", "bound:Copy")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "OpenCallback", "TypeAlias", "() -> generic:bound:Copy:provider::GenericOwner::T", "provider.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "OpenCallback", "provider", "OpenCallback")
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("provider", "ForgedOpenCallback", "TypeAlias", "() -> generic:provider::UnknownOwner::T", "provider.seen", 1, 1))
+    moduleFunctionBindingRegistryImpl().registerImport("caller", "ForgedOpenCallback", "provider", "ForgedOpenCallback")
     prepareModuleFunctionIdentityImpl("caller", "caller.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(moduleMethodReceiverAliasImpl("DeepCallback") == "")
     requireModuleIdentity(moduleMethodReceiverAliasImpl("AmbiguousCallback") == "" and
         moduleMethodReceiverAliasImpl("UnknownCallback") == "" and
@@ -134,15 +136,14 @@ fun structuralAliasDefinitionScope() r: Void {
 
 fun sourceOptionIdentity() r: Void {
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
     let root = moduleNativeStdlibRootImpl()
     setModuleNativeStdlibRootImpl("/fixture-std")
-    requireModuleIdentity(registry.registerDeclaration("seen_std.src.core.option", "Option",
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("seen_std.src.core.option", "Option",
         "Class", "seen_std.src.core.option::Option", "/fixture-std/core/option.seen", 1, 1))
-    registry.registerGenericParameter("seen_std.src.core.option::Option", "T", "")
-    registry.registerImport("consumer", "Option", "seen_std.src.core.option", "Option")
+    moduleFunctionBindingRegistryImpl().registerGenericParameter("seen_std.src.core.option::Option", "T", "")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "Option", "seen_std.src.core.option", "Option")
     prepareModuleFunctionIdentityImpl("consumer", "source-option.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(moduleSourceOptionIdentityImpl("Option<Int>") == "seen_std.src.core.option::Option<Int>" and
         moduleSourceOptionPayloadImpl("Option<Int>") == "Int" and
         moduleSourceOptionIdentityImpl("Int?") == "" and
@@ -154,7 +155,7 @@ fun sourceOptionIdentity() r: Void {
     let optionLayouts = ["{ i1, i64 }"]
     let optionFields = ["Bool|T?"]
     let optionSizes = [16]
-    dropBindGenericParameters(optionNames, ["T"])
+    dropBindGenericParameters(copyIdentityStrings(optionNames), ["T"])
     bindDropRegistryTables(optionNames, optionLayouts, optionFields, optionSizes,
         [""], [""], "")
     requireModuleIdentity(dropTypeKind("Option<Int>") == 3 and
@@ -211,15 +212,16 @@ fun sourceOptionIdentity() r: Void {
         sourceViewGlue.contains("@seen_inline_storage_free(ptr %p, i64 16, i64 8)") and
         sourceViewGlue.contains("@seen_pool_free") and
         not sourceViewGlue.contains("@__seen_str_release"))
-    requireModuleIdentity(registry.registerDeclaration("consumer", "ClosedOption", "Class",
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("consumer", "ClosedOption", "Class",
         "consumer::ClosedOption", "/fixture-std/core/option.seen", 1, 1))
-    registry.setConcreteTypeSourceIdentity("consumer::ClosedOption", "seen_std.src.core.option::Option<Int>")
+    moduleFunctionBindingRegistryImpl().setConcreteTypeSourceIdentity("consumer::ClosedOption", "seen_std.src.core.option::Option<Int>")
     requireModuleIdentity(moduleSourceOptionPayloadImpl("ClosedOption") == "Int")
-    requireModuleIdentity(registry.registerDeclaration("shadow", "Option", "Class",
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("shadow", "Option", "Class",
         "shadow::Option", "shadow.seen", 1, 1))
     requireModuleIdentity(moduleSourceOptionIdentityImpl("shadow::Option<Int>") == "")
-    let index = registry.findCanonical("seen_std.src.core.option::Option")
-    registry.files[index] = "/other/core/option.seen"
+    let edited = takeModuleFunctionBindingRegistryImpl()
+    edited.files[edited.findCanonical("seen_std.src.core.option::Option")] = "/other/core/option.seen"
+    restoreModuleFunctionBindingRegistryImpl(edited)
     requireModuleIdentity(moduleSourceOptionIdentityImpl("Option<Int>") == "" and
         moduleSourceOptionIdentityImpl("ClosedOption") == "")
     setModuleNativeStdlibRootImpl(root)
@@ -228,9 +230,8 @@ fun sourceOptionIdentity() r: Void {
 
 fun nativeArrayIdentity() r: Void {
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
     prepareModuleFunctionIdentityImpl("native_arrays", "native-arrays.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "Int")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Unknown>") == "")
     requireModuleIdentity(moduleNativeArrayDescriptorImpl("Array<Int>") and
@@ -249,29 +250,31 @@ fun nativeArrayIdentity() r: Void {
         moduleNativeArrayDescriptorImpl("Array<generic:fn::T>") and
         not moduleNativeArrayDescriptorImpl("Array<Int>?") and
         not moduleNativeArrayDescriptorImpl("Array"))
-    requireModuleIdentity(registry.registerDeclaration("native_arrays", "Storage",
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("native_arrays", "Storage",
         "Alias", "native_arrays::Storage", "native-arrays.seen", 1, 1))
-    registry.registerGenericParameter("native_arrays::Storage", "T", "")
-    registry.declarationDetails[registry.findCanonical("native_arrays::Storage")] = "Array<T>"
+    moduleFunctionBindingRegistryImpl().registerGenericParameter("native_arrays::Storage", "T", "")
+    let edited = takeModuleFunctionBindingRegistryImpl()
+    edited.declarationDetails[edited.findCanonical("native_arrays::Storage")] = "Array<T>"
+    restoreModuleFunctionBindingRegistryImpl(edited)
     requireModuleIdentity(moduleNativeArrayDescriptorImpl("Storage<T>") and
         not moduleNativeArrayDescriptorImpl("Storage<T>?") and
         not moduleNativeArrayDescriptorImpl("Storage<Int, Int>") and
         moduleNativeArrayElementImpl("Storage<T>") == "")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>?") == "")
-    requireModuleIdentity(registry.registerDeclaration("shadow_arrays", "Array",
+    requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("shadow_arrays", "Array",
         "Class", "shadow_arrays::Array", "shadow-array.seen", 1, 1))
     prepareModuleFunctionIdentityImpl("shadow_arrays", "shadow-array.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     registerModulePhysicalClassIdentityImpl("shadow_arrays::Array", "Array")
     requireModuleIdentity(moduleNativeArrayElementImpl("Array<Int>") == "" and
         moduleNativeArrayElementImpl("shadow_arrays::Array<Int>") == "")
     requireModuleIdentity(not moduleNativeArrayDescriptorImpl("Array<T>") and
         not moduleNativeArrayDescriptorImpl("shadow_arrays::Array<Int>"))
-    registry.registerImport("shadow_arrays", "Storage", "native_arrays", "Storage")
+    moduleFunctionBindingRegistryImpl().registerImport("shadow_arrays", "Storage", "native_arrays", "Storage")
     requireModuleIdentity(moduleNativeArrayDescriptorImpl("Storage<T>"))
-    registry.registerImport("import_arrays", "ImportedArray", "shadow_arrays", "Array")
+    moduleFunctionBindingRegistryImpl().registerImport("import_arrays", "ImportedArray", "shadow_arrays", "Array")
     prepareModuleFunctionIdentityImpl("import_arrays", "import-array.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(moduleNativeArrayElementImpl("ImportedArray<Int>") == "" and
         not moduleNativeArrayDescriptorImpl("ImportedArray<T>"))
     resetModuleFunctionIdentitiesImpl()
@@ -279,16 +282,15 @@ fun nativeArrayIdentity() r: Void {
 
 fun nominalBuiltinCleanupIdentities() r: Void {
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
     let names = ["Array", "Option", "Optional", "Map", "HashMap", "Vec", "BTreeMap", "LinkedList", "Link", "Pool"]
     var i = 0
     while i < names.length() {
-        requireModuleIdentity(registry.registerDeclaration("nominal", names[i],
+        requireModuleIdentity(moduleFunctionBindingRegistryImpl().registerDeclaration("nominal", names[i],
             "Class", "nominal::" + names[i], "nominal.seen", 1, 1))
         i = i + 1
     }
     prepareModuleFunctionIdentityImpl("consumer", "nominal-consumer.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     let layouts = Array<String>()
     let fields = Array<String>()
     let sizes = Array<Int>()
@@ -307,7 +309,7 @@ fun nominalBuiltinCleanupIdentities() r: Void {
         i = i + 1
     }
     setDropModeEnabled(true)
-    dropBindGenericParameters(names, parameters)
+    dropBindGenericParameters(copyIdentityStrings(names), parameters)
     // The registry takes its own copy of the names; the checks below read them.
     let registryNames = Array<String>()
     i = 0
@@ -337,8 +339,8 @@ fun nominalBuiltinCleanupIdentities() r: Void {
     requireModuleIdentity(dropTypeKind("Array<Int>") == 2 and
         dropTypeKind("Option<Int>") == 4 and
         dropTypeKind("Map<Int,Int>") == 5)
-    registry.registerGenericParameter("nominal::Option", "T", "")
-    registry.registerImport("consumer", "Option", "nominal", "Option")
+    moduleFunctionBindingRegistryImpl().registerGenericParameter("nominal::Option", "T", "")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "Option", "nominal", "Option")
     requireModuleIdentity(dropCanonicalType("Option<Int>") == "nominal::Option<Int>" and
         dropTypeKind("Option<Int>") == 3 and dropOptionPayloadType("Option<Int>") == "" and
         dropCanonicalType("Option<T>") == "nominal::Option<T>" and
@@ -358,13 +360,16 @@ fun canonicalPhysicalClassRows() r: Void {
     let parsed = run_frontend_declarations(source, "physical-class.seen", "en")
     requireModuleIdentity(parsed.success)
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
+    // Declaration collection is handed the registry and never reads the
+    // global, so the registry leaves the global for it.
+    let taken = takeModuleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
-        "first", "physical-class.seen", registry)
+        "first", "physical-class.seen", taken)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
     let second = run_frontend_declarations(source, "second-class.seen", "en")
     let secondDeclarations = collectLexicalSemanticModule(second.program,
-        "second", "second-class.seen", registry)
+        "second", "second-class.seen", taken)
+    restoreModuleFunctionBindingRegistryImpl(taken)
     requireModuleIdentity(secondDeclarations.diagnostics.length() == 0)
     let names = Array<String>()
     let layouts = Array<String>()
@@ -381,7 +386,7 @@ fun canonicalPhysicalClassRows() r: Void {
     preRegisterClassTypesImpl(parsed.program, names, layouts, fields, types,
         llvmTypes, sizes, methods, returns)
     prepareModuleFunctionIdentityImpl("consumer", "project/consumer.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(names.length() == 1)
     layouts[0] = "{ ptr, ptr }"
     fields[0] = "tensorNames,paths"
@@ -406,7 +411,7 @@ fun canonicalPhysicalClassRows() r: Void {
     // owner's cached row after a complete compilation-registry reset.
     resetModuleFunctionIdentitiesImpl()
     prepareModuleFunctionIdentityImpl("second", "project/second.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     preRegisterClassTypesImpl(second.program, names, layouts, fields, types,
         llvmTypes, sizes, methods, returns)
     requireModuleIdentity(findStructReg("second::Shard", names) == 0 and
@@ -421,7 +426,7 @@ fun canonicalPhysicalClassRows() r: Void {
     // physical spelling, without recovering either from the other's leaf.
     resetModuleFunctionIdentitiesImpl()
     prepareModuleFunctionIdentityImpl("root", "project/root.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     registerModulePhysicalClassIdentityImpl("first::Shard", "ImportedShard")
     requireModuleIdentity(findStructReg("first::Shard", ["ImportedShard"]) == 0 and
         findStructReg("second::Shard", ["ImportedShard"]) < 0)
@@ -478,12 +483,13 @@ fun checkedFunctionValueSignatures() r: Void {
     let parsed = run_frontend_declarations("class Payload {} fun item(text: String, callback: (Int, String) -> Payload?) r: String { return text } fun explicit(ref text: String) r: Int { return 1 }", "function-value-signatures.seen", "en")
     requireModuleIdentity(parsed.success)
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
+    let taken = takeModuleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
-        "signatures", "function-value-signatures.seen", registry)
+        "signatures", "function-value-signatures.seen", taken)
+    restoreModuleFunctionBindingRegistryImpl(taken)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
     prepareModuleFunctionIdentityImpl("signatures", "function-value-signatures.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     conventionTableClear()
     conventionTableSet("signatures::item", 0, "own", "actual inferred count consumer")
     conventionTableSet("signatures::item", -2, "borrow", "actual returned parameter")
@@ -511,18 +517,19 @@ fun functionItemOwnershipAdapters() r: Void {
     let parsed = run_frontend_declarations("class Payload {} data struct Packet(text: String, tag: Int) fun consume(text: String) r: Int { return 1 } fun read(text: String) r: Int { return 1 } fun echo(text: String) r: String { return text } fun readPayload(value: Payload) r: Int { return 1 } fun readPacket(value: Packet) r: Int { return 1 } fun project(ref value: Payload) r: Payload { return value } fun projectPacket(ref value: Packet) r: Packet { return value }", "function-counts.seen", "en")
     requireModuleIdentity(parsed.success)
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
+    let taken = takeModuleFunctionBindingRegistryImpl()
     let declarations = collectLexicalSemanticModule(parsed.program,
-        "provider", "function-counts.seen", registry)
+        "provider", "function-counts.seen", taken)
+    restoreModuleFunctionBindingRegistryImpl(taken)
     requireModuleIdentity(declarations.diagnostics.length() == 0)
-    registry.registerImport("consumer", "Payload", "provider", "Payload")
-    registry.registerImport("consumer", "readPayload", "provider", "readPayload")
-    registry.registerImport("consumer", "Packet", "provider", "Packet")
-    registry.registerImport("consumer", "readPacket", "provider", "readPacket")
-    registry.registerImport("consumer", "project", "provider", "project")
-    registry.registerImport("consumer", "projectPacket", "provider", "projectPacket")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "Payload", "provider", "Payload")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "readPayload", "provider", "readPayload")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "Packet", "provider", "Packet")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "readPacket", "provider", "readPacket")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "project", "provider", "project")
+    moduleFunctionBindingRegistryImpl().registerImport("consumer", "projectPacket", "provider", "projectPacket")
     prepareModuleFunctionIdentityImpl("consumer", "function-counts.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     conventionTableClear()
     conventionTableSet("provider::consume", 0, "own", "count consumer")
     conventionTableSet("provider::read", 0, "borrow", "reader")
@@ -608,32 +615,31 @@ fun main() r: Int {
     let program = parser.parse()
     requireModuleIdentity(program.items.length() == 4)
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
     let firstIdentity = "hosted/origin-a/owner/package/1.0.0/archive/src/value.seen"
     let secondIdentity = "hosted/origin-b/owner/package/1.0.0/archive/src/value.seen"
     let firstOwner = semanticNormalizeModuleIdentity(firstIdentity)
     let secondOwner = semanticNormalizeModuleIdentity(secondIdentity)
     let structs = Array<String>()
     resetModuleFunctionIdentitiesImpl()
-    registerIdentityFixture(program, firstOwner, firstIdentity, registry)
+    registerIdentityFixture(program, firstOwner, firstIdentity)
     let firstAnswer = getDeclaredFunctionNameImpl(program.items[0].function, structs)
     let firstHidden = getDeclaredFunctionNameImpl(program.items[1].function, structs)
     let firstClosure = moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0")
     requireModuleIdentity(firstAnswer != "answer" and firstHidden != "hidden")
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[2].function, structs) == "exported")
     requireModuleIdentity(getDeclaredFunctionNameImpl(program.items[3].function, structs) == "foreign")
-    registerIdentityFixture(program, secondOwner, secondIdentity, registry)
+    registerIdentityFixture(program, secondOwner, secondIdentity)
     let secondAnswer = getDeclaredFunctionNameImpl(program.items[0].function, structs)
     let secondHidden = getDeclaredFunctionNameImpl(program.items[1].function, structs)
     requireModuleIdentity(firstAnswer != secondAnswer and firstHidden != secondHidden)
     requireModuleIdentity(firstClosure != moduleOwnedGeneratedFunctionSymbolImpl("__seen_closure_0"))
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("answer") == secondAnswer)
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("hidden") == secondHidden)
-    registry.registerImport("root", "firstAnswer", firstOwner, "answer")
-    registry.registerImport("root", "second", secondOwner, "*")
+    moduleFunctionBindingRegistryImpl().registerImport("root", "firstAnswer", firstOwner, "answer")
+    moduleFunctionBindingRegistryImpl().registerImport("root", "second", secondOwner, "*")
     prepareModuleFunctionIdentityImpl("root", "project/main.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("firstAnswer") == firstAnswer)
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("second.answer") == secondAnswer)
     requireModuleIdentity(resolveModuleFreeFunctionSymbolImpl("hidden") == "hidden")

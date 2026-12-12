@@ -1,6 +1,7 @@
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{ProgramNode, newRealParserCompat}
-import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, setGenericAggregateTrustedStdlibRootImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl, genericAggregateTrustedDefaultDeclarationImpl, genericAggregateMetaBuiltinAllowedImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl}
+import bootstrap.frontend.{FrontendResult, run_frontend}
+import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl, storeGenericAggregateReparseResultImpl, resetGenericAggregateSpecializationImpl, setGenericAggregateTrustedStdlibRootImpl, registerGenericAggregateDeclarationImpl, genericAggregateRegistryImpl, genericAggregateTrustedDefaultDeclarationImpl, genericAggregateMetaBuiltinAllowedImpl, recordGenericAggregateFunctionBodyImpl, recordGenericAggregateFunctionUseImpl}
 import codegen.ir_module_function_identity.{resetModuleFunctionIdentitiesImpl, prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl}
 import codegen.ir_generic_aggregate_function_body.{validateGenericAggregateFunctionUsesImpl, validateGenericAggregateInferredCallImpl}
 import typechecker.type_ref.{parseTypeRef}
@@ -15,6 +16,41 @@ fun requireAggregateDefault(value: Bool) r: Void {
     if not value { abort("generic aggregate default ownership failed") }
 }
 
+fun lifetimeSource() r: String {
+    return "fun owned<T>(move values: Vec<T>) r: Void {} " +
+        "fun borrowed<T>(borrow values: Vec<T>) r: Void {}"
+}
+
+fun descriptorsSource() r: String {
+    return "fun forward<T>(values: Array<T>) r: Array<T> { return values } " +
+        "fun count<T>(values: Array<T>) r: Int { return values.length() } " +
+        "fun copyFirst<T>(values: Array<T>) r: Array<T> { let out = Array<T>(); out.push(values.get(0)); return out }"
+}
+
+// Body proofs reparse a demanded body through the driver's parser callback;
+// this test's source modules live in memory.
+fun inMemoryReparse(file: String, language: String) r: Void {
+    if file == "/user/lifetime.seen" {
+        storeGenericAggregateReparseResultImpl(run_frontend(lifetimeSource(), file, language))
+    } else if file == "/user/descriptors.seen" {
+        storeGenericAggregateReparseResultImpl(run_frontend(descriptorsSource(), file, language))
+    } else {
+        storeGenericAggregateReparseResultImpl(FrontendResult.new())
+    }
+}
+
+// The parser adds the implicit import a Result spelling needs; only the
+// declared functions are counted.
+fun aggregateDefaultFunctionCount(program: ProgramNode) r: Int {
+    var count = 0
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
 fun aggregateDefaultDeclarations(source: String) r: ProgramNode {
     let lexer = newSeenLexerCompat(source, 1, "en")
     let parser = newRealParserCompat(lexer.tokenize())
@@ -24,19 +60,25 @@ fun aggregateDefaultDeclarations(source: String) r: ProgramNode {
 fun main() r: Int {
     let emptyText = __default<String>()
     requireAggregateDefault(emptyText.length() == 0)
-    let emptyArray = __default<Array<Int>>()
-    requireAggregateDefault(emptyArray.length() == 0)
-    emptyArray.free()
+    // A zero value of a type that is not Copy is a value nobody constructed,
+    // so these checks of the intrinsic's zero aggregates are unsafe.
+    unsafe {
+        let emptyArray = __default<Array<Int>>()
+        requireAggregateDefault(emptyArray.length() == 0)
+        emptyArray.free()
+    }
     let emptyPointer = __default<Ptr>()
     requireAggregateDefault((emptyPointer as Int) == 0)
     let opaquePointer = 37 as Ptr
     requireAggregateDefault((opaquePointer as Int) == 37)
     requireAggregateDefault((opaquePointer as UInt64) == (37 as UInt64))
-    let emptyAggregate = __default<AggregateDefaultValue>()
-    requireAggregateDefault(emptyAggregate.number == 0)
-    requireAggregateDefault((emptyAggregate.pointer as Int) == 0)
-    let pointerFromField = emptyAggregate.pointer
-    requireAggregateDefault((pointerFromField as Int) == 0)
+    unsafe {
+        let emptyAggregate = __default<AggregateDefaultValue>()
+        requireAggregateDefault(emptyAggregate.number == 0)
+        requireAggregateDefault((emptyAggregate.pointer as Int) == 0)
+        let pointerFromField = emptyAggregate.pointer
+        requireAggregateDefault((pointerFromField as Int) == 0)
+    }
     let populatedAggregate = AggregateDefaultValue{number: 19, pointer: opaquePointer}
     requireAggregateDefault(populatedAggregate.number == 19)
     requireAggregateDefault((populatedAggregate.pointer as Int) == 37)
@@ -118,7 +160,7 @@ fun main() r: Int {
     let resultConstructors = aggregateDefaultDeclarations(
         "fun Ok<T, E>(value: T) r: Result<T, E> {{ let values = Array<T>(); values.push(value); return Result<T, E>{{isOk: true, okStorage: values, errStorage: Array<E>()}} }} " +
         "fun Err<T, E>(value: E) r: Result<T, E> {{ let values = Array<E>(); values.push(value); return Result<T, E>{{isOk: false, okStorage: Array<T>(), errStorage: values}} }}")
-    requireAggregateDefault(resultConstructors.items.length() == 2)
+    requireAggregateDefault(aggregateDefaultFunctionCount(resultConstructors) == 2)
     let livePayload = ["String"]
     var provenance = 0
     while provenance < 3 {
@@ -131,13 +173,19 @@ fun main() r: Int {
         registerGenericAggregateDeclarationImpl(resultConstructors, ownerModule, ownerFile)
         var constructor = 0
         while constructor < resultConstructors.items.length() {
+            if resultConstructors.items[constructor].itemType != "Function" {
+                constructor = constructor + 1
+                continue
+            }
             let declaration = resultConstructors.items[constructor].function
             recordGenericAggregateFunctionBodyImpl(declaration, ownerModule)
-            let registry = genericAggregateRegistryImpl()
-            let declarationIndex = registry.lookupIndex(ownerModule, declaration.name)
+            // The validator reads the registry global itself: copy the
+            // canonical name out of it before the call.
+            let declarationIndex = genericAggregateRegistryImpl().lookupIndex(ownerModule, declaration.name)
             requireAggregateDefault(declarationIndex >= 0)
+            let canonical = genericAggregateRegistryImpl().canonicalNames[declarationIndex]
             let permitted = validateGenericAggregateInferredCallImpl(
-                registry.canonicalNames[declarationIndex], ownerModule, livePayload)
+                canonical, ownerModule, livePayload)
             requireAggregateDefault(permitted == (provenance == 0))
             constructor = constructor + 1
         }
@@ -148,11 +196,10 @@ fun main() r: Int {
     // Move-owned cleanup is implicit: no explicit .free() AST call exists for
     // the body proof to inspect. A borrowed opaque Vec handle can pass through;
     // moving it cannot select an erased destructor for Vec<String>.
-    let lifetime = aggregateDefaultDeclarations(
-        "fun owned<T>(move values: Vec<T>) r: Void {} " +
-        "fun borrowed<T>(borrow values: Vec<T>) r: Void {}")
+    let lifetime = aggregateDefaultDeclarations(lifetimeSource())
     requireAggregateDefault(lifetime.items.length() == 2)
     resetGenericAggregateSpecializationImpl()
+    configureGenericAggregateReparseImpl(inMemoryReparse, "en")
     registerGenericAggregateDeclarationImpl(lifetime, "lifetime", "/user/lifetime.seen")
     recordGenericAggregateFunctionBodyImpl(lifetime.items[0].function, "lifetime")
     recordGenericAggregateFunctionBodyImpl(lifetime.items[1].function, "lifetime")
@@ -163,12 +210,10 @@ fun main() r: Int {
         parseTypeRef("owned<String>"), "lifetime") >= 0)
     requireAggregateDefault(not validateGenericAggregateFunctionUsesImpl())
 
-    let descriptors = aggregateDefaultDeclarations(
-        "fun forward<T>(values: Array<T>) r: Array<T> { return values } " +
-        "fun count<T>(values: Array<T>) r: Int { return values.length() } " +
-        "fun copyFirst<T>(values: Array<T>) r: Array<T> { let out = Array<T>(); out.push(values.get(0)); return out }")
+    let descriptors = aggregateDefaultDeclarations(descriptorsSource())
     requireAggregateDefault(descriptors.items.length() == 3)
     resetGenericAggregateSpecializationImpl()
+    configureGenericAggregateReparseImpl(inMemoryReparse, "en")
     registerGenericAggregateDeclarationImpl(descriptors, "descriptors", "/user/descriptors.seen")
     var descriptor = 0
     while descriptor < descriptors.items.length() {
@@ -176,17 +221,19 @@ fun main() r: Int {
         descriptor = descriptor + 1
     }
     let argumentTypes = ["Array<String>"]
-    let descriptorRegistry = genericAggregateRegistryImpl()
-    let forwardIndex = descriptorRegistry.lookupIndex("descriptors", "forward")
-    let countIndex = descriptorRegistry.lookupIndex("descriptors", "count")
-    let copyIndex = descriptorRegistry.lookupIndex("descriptors", "copyFirst")
+    let forwardIndex = genericAggregateRegistryImpl().lookupIndex("descriptors", "forward")
+    let countIndex = genericAggregateRegistryImpl().lookupIndex("descriptors", "count")
+    let copyIndex = genericAggregateRegistryImpl().lookupIndex("descriptors", "copyFirst")
     requireAggregateDefault(forwardIndex >= 0 and countIndex >= 0 and copyIndex >= 0)
+    let forwardName = genericAggregateRegistryImpl().canonicalNames[forwardIndex]
+    let countName = genericAggregateRegistryImpl().canonicalNames[countIndex]
+    let copyName = genericAggregateRegistryImpl().canonicalNames[copyIndex]
     requireAggregateDefault(validateGenericAggregateInferredCallImpl(
-        descriptorRegistry.canonicalNames[forwardIndex], "descriptors", argumentTypes))
+        forwardName, "descriptors", argumentTypes))
     requireAggregateDefault(validateGenericAggregateInferredCallImpl(
-        descriptorRegistry.canonicalNames[countIndex], "descriptors", argumentTypes))
+        countName, "descriptors", argumentTypes))
     requireAggregateDefault(not validateGenericAggregateInferredCallImpl(
-        descriptorRegistry.canonicalNames[copyIndex], "descriptors", argumentTypes))
+        copyName, "descriptors", argumentTypes))
     argumentTypes.free()
     println("PASS: aggregate default constants and intrinsic source ownership")
     return 0

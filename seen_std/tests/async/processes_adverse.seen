@@ -1,11 +1,14 @@
-import stress_fixture_support.{must, context, errorHasProgress}
-import async.structured.{AsyncError, seen_time_monotonic_nanos}
-import async.executor_core.{ExecutorLimits, executorReleaseContext}
-import async.pools.{TypedWorkerPool}
+import stress_fixture_support.{must, context, errorHasProgress, rejectedSpawn}
+import async.structured.{AsyncError, AsyncOperationContext, seen_time_monotonic_nanos}
+import async.executor_core.{ExecutorLimits, SpawnFailure, executorReleaseContext}
+import async.pools.{TypedWorkerPool, PoolJoinHandle}
 import async.pool_placement.{PoolPlacement}
-import async.processes.{ProcessSpawnJob, AsyncProcessSpawner, AsyncProcess, AsyncProcessExit}
+import async.processes.{ProcessSpawnJob, AsyncProcessSpawner, AsyncProcess, AsyncProcessExit, spawnAsyncProcess}
 import core.result.{Result}
 import async.io_lease.{AsyncIoLeaseCounter}
+import memory.aligned_buffer.{OwnedBuffer}
+import reactor.reactor.{seen_reactor_native_handle_close}
+extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: String
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_async_process_live_children() r: UInt64
 extern "C" fun seen_executor_live_threads() r: UInt64
@@ -16,6 +19,15 @@ extern "C" fun seen_sync_live_conditions() r: UInt64
 fun expectError<T>(value: Result<T, AsyncError>, code: String) r: Void {
     if not errorHasProgress<T>(value, code, 0 as UInt64) { abort("process error code/progress mismatch") }
 }
+fun expectOperation<T>(value: Result<T, AsyncError>, code: String, operation: String) r: Void {
+    if value.isOkay() { value.releaseContainer(); abort("expected process failure") }
+    let error = value.intoErr()
+    if error.code != code or error.operation != operation {
+        println("FAIL: " + error.operation + " reported " + error.code)
+        abort("process failure lost its code or failing operation")
+    }
+    error.free()
+}
 fun waitExit(process: AsyncProcess) r: AsyncProcessExit { unsafe {
     let end = seen_time_monotonic_nanos() + (5000000000 as Int64)
     while seen_time_monotonic_nanos() < end {
@@ -25,6 +37,120 @@ fun waitExit(process: AsyncProcess) r: AsyncProcessExit { unsafe {
     }
     abort("owned child did not exit before fixture deadline")
 } }
+// argv and envp are packed into one bounded NUL-terminated block each. The
+// views below borrow the caller's bytes and are dropped before it frees them.
+fun checkPackedVectorLimits(quota: AsyncIoLeaseCounter, storage: OwnedBuffer<UInt8>) r: Void { unsafe {
+    let none = Array<String>()
+    // An argument with an interior NUL would be truncated by exec: refused,
+    // reporting the argv slot (the program is slot 0).
+    storage.data[1] = 0 as UInt8
+    let nul = Array<String>(); nul.push(seen_string_view_bytes(storage.data as *const UInt8, 3 as Int64))
+    if not errorHasProgress(ProcessSpawnJob.create("/bin/true", nul, none,
+        1 as UInt64, must(quota.acquire(0 as UInt64))), "async.invalid", 1 as UInt64) {
+        abort("NUL process argument escaped argv packing")
+    }
+    storage.data[1] = 65 as UInt8
+    let oversized = Array<String>()
+    oversized.push(seen_string_view_bytes(storage.data as *const UInt8, 65535 as Int64))
+    if not errorHasProgress(ProcessSpawnJob.create("/bin/true", oversized, none,
+        1 as UInt64, must(quota.acquire(0 as UInt64))), "async.limit", 1 as UInt64) {
+        abort("oversized argv block was admitted")
+    }
+    // Each entry is individually valid; together they exceed the envp block.
+    // The already packed argv must be released with the refused job.
+    storage.data[1] = 61 as UInt8
+    let environment = Array<String>()
+    environment.push(seen_string_view_bytes(storage.data as *const UInt8, 40000 as Int64))
+    environment.push(seen_string_view_bytes(storage.data as *const UInt8, 40000 as Int64))
+    if not errorHasProgress(ProcessSpawnJob.create("/bin/true", none, environment,
+        1 as UInt64, must(quota.acquire(0 as UInt64))), "async.limit", 1 as UInt64) {
+        abort("oversized envp block was admitted")
+    }
+    storage.data[1] = 65 as UInt8
+    if quota.idleStatus() != (0 as Int32) { abort("refused process job kept its quota lease") }
+} }
+
+fun joinProcess(handle: Result<PoolJoinHandle<ProcessSpawnJob>, SpawnFailure<ProcessSpawnJob>>,
+    ctx: AsyncOperationContext) r: AsyncProcess {
+    let joined = must(handle)
+    let job = must(joined.join(ctx)); let process = must(job.takeProcess())
+    job.release(); must(joined.release()); joined.free()
+    return process
+}
+
+// The free submission helper and a spawner share admission: the helper
+// refuses a non-blocking pool, both return the job when the pool stops
+// admitting work, and a released spawner refuses further submissions.
+fun submissionAndEndpointFailures(ctx: AsyncOperationContext) r: Void { unsafe {
+    let cfg = ExecutorLimits{workers: 1, tasks: 4, queued: 4, helpDepth: 2, stackBytes: 1048576 as UInt64}
+    let placement = PoolPlacement.inherited()
+    let pool = must(TypedWorkerPool<ProcessSpawnJob>.create("blocking", cfg, placement))
+    let cpu = must(TypedWorkerPool<ProcessSpawnJob>.create("cpu", cfg, placement))
+    cfg.free(); placement.release()
+    let quota = must(AsyncIoLeaseCounter.create(2))
+    let none = Array<String>()
+    let refused = rejectedSpawn(spawnAsyncProcess(cpu, must(ProcessSpawnJob.create("/bin/true",
+        none, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), "async.invalid", 0 as UInt64)
+    refused.release(); must(cpu.release()); cpu.free()
+
+    // A child's exit status is reported through its pid even after its
+    // pidfd is closed; cancellation needs the pidfd and is refused.
+    let script = ["-c", "exit 7"]
+    let exiting = joinProcess(spawnAsyncProcess(pool, must(ProcessSpawnJob.create("/bin/sh",
+        script, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), ctx)
+    script.free()
+    must(exiting.closeNotification())
+    expectOperation(exiting.cancel(), "async.invalid", "process.cancel")
+    let status = waitExit(exiting)
+    if status.code != 7 or status.signal != 0 { abort("child exit code was not reported") }
+    status.free()
+    must(exiting.release())
+    expectOperation(exiting.pollExit(), "async.invalid", "process.wait")
+    exiting.free()
+    // Explicit notification closure reports a pidfd consumed behind its back
+    // once, and a retry finds nothing left to close.
+    let notified = joinProcess(spawnAsyncProcess(pool, must(ProcessSpawnJob.create("/bin/true",
+        none, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), ctx)
+    if seen_reactor_native_handle_close(notified.descriptor.unwrap().native) != (0 as Int32) { abort("pidfd fault injection failed") }
+    expectOperation(notified.closeNotification(), "async.unavailable", "process.close.pidfd")
+    must(notified.closeNotification())
+    let notifiedExit = waitExit(notified); notifiedExit.free()
+    must(notified.release()); notified.free()
+
+    // A descriptor closed behind the owner's back fails that endpoint's
+    // close, names it, and is retired without retrying the reused number;
+    // each retry advances to the next endpoint until release completes.
+    let child = joinProcess(spawnAsyncProcess(pool, must(ProcessSpawnJob.create("/bin/true",
+        none, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), ctx)
+    let exited = waitExit(child)
+    if exited.code != 0 { abort("child exit code changed") }
+    exited.free()
+    if seen_reactor_native_handle_close(child.input.unwrap().native) != (0 as Int32) { abort("stdin fault injection failed") }
+    expectOperation(child.release(), "async.unavailable", "process.close.stdin")
+    if seen_reactor_native_handle_close(child.output.unwrap().native) != (0 as Int32) { abort("stdout fault injection failed") }
+    expectOperation(child.release(), "async.unavailable", "process.close.stdout")
+    if seen_reactor_native_handle_close(child.error.unwrap().native) != (0 as Int32) { abort("stderr fault injection failed") }
+    expectOperation(child.release(), "async.unavailable", "process.close.stderr")
+    if seen_reactor_native_handle_close(child.descriptor.unwrap().native) != (0 as Int32) { abort("pidfd fault injection failed") }
+    expectOperation(child.release(), "async.unavailable", "process.close.pidfd")
+    must(child.release()); child.free()
+
+    let spawner = must(AsyncProcessSpawner.create(pool, 1, 1 as UInt64))
+    must(pool.shutdown(false))
+    expectOperation(spawner.spawn("/bin/true", none, none, ctx), "async.invalid", "executor.spawn")
+    let late = rejectedSpawn(spawnAsyncProcess(pool, must(ProcessSpawnJob.create("/bin/true",
+        none, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), "async.invalid", 0 as UInt64)
+    late.release()
+    // The refused spawn returned the spawner's quota lease, so it releases.
+    must(spawner.release())
+    expectOperation(spawner.spawn("/bin/true", none, none, ctx), "async.invalid", "process.spawn")
+    let orphan = rejectedSpawn(spawner.submitObserved(must(ProcessSpawnJob.create("/bin/true",
+        none, none, 1 as UInt64, must(quota.acquire(0 as UInt64)))), ctx), "async.invalid", 0 as UInt64)
+    orphan.release(); spawner.free(); none.free()
+    if quota.release() != (0 as Int32) { abort("process quota kept a refused job's lease") }
+    must(pool.close()); must(pool.release()); pool.free()
+} }
+
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let children = seen_async_process_live_children()
     let threads = seen_executor_live_threads(); let atomics = seen_sync_live_atomics()
@@ -45,6 +171,15 @@ fun main() r: Int { unsafe {
         }
         round = round + 1
     }
+    // A lease already closed holds no quota, so it cannot admit a job.
+    let stale = must(jobQuota.acquire(0 as UInt64)); stale.close()
+    expectOperation(ProcessSpawnJob.create("/bin/true", noArguments, noArguments, 1 as UInt64, stale),
+        "async.invalid", "process.quota")
+    let bytes = must(OwnedBuffer<UInt8>.allocate(65536 as UInt64, 1 as UInt64, 16 as UInt64))
+    var at = 0
+    while at < 65536 { bytes.data[at] = 65 as UInt8; at = at + 1 }
+    checkPackedVectorLimits(jobQuota, bytes)
+    bytes.close(); bytes.free()
     noArguments.free()
     if jobQuota.release() != (0 as Int32) { abort("process job quota did not close") }
     let cfg = ExecutorLimits{workers: 1, tasks: 4, queued: 4, helpDepth: 2, stackBytes: 1048576 as UInt64}
@@ -99,12 +234,14 @@ fun main() r: Int { unsafe {
     let owner = must(unclaimed.join(ctx)); owner.release(); must(unclaimed.release()); unclaimed.free()
     sleep.free(); clean.free(); must(spawner.release()); must(spawner.release()); spawner.free(); must(pool.close())
     expectError(AsyncProcessSpawner.create(pool, 1, 1 as UInt64), "async.invalid")
-    must(pool.release()); must(pool.release()); pool.free(); executorReleaseContext(ctx); executorReleaseContext(cancelled)
+    must(pool.release()); must(pool.release()); pool.free()
+    submissionAndEndpointFailures(ctx)
+    executorReleaseContext(ctx); executorReleaseContext(cancelled)
     if seen_memory_used_bytes() != memory or seen_async_process_live_children() != children or
         seen_executor_live_threads() != threads or seen_sync_live_atomics() != atomics or
         seen_sync_live_mutexes() != mutexes or seen_sync_live_conditions() != conditions {
         abort("process adverse paths leaked children or resources")
     }
-    println("PASS: process admission, stream ownership, kill/reap and unclaimed cleanup")
+    println("PASS: process admission, stream ownership, kill/reap, exit codes, endpoint faults and unclaimed cleanup")
     return 0
 } }
