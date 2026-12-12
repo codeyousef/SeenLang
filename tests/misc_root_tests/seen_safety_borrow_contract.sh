@@ -5,9 +5,7 @@
 # conflicting uses and suggests a fix; every fixture under happy/ must be
 # accepted, and the runnable ones must print their expected line.
 #
-# Every verdict comes from the real CLI (`seen check`, `seen compile`), run
-# with the rules on: the temporary internal switch that test runners set for
-# old-style suites (SEEN_INTERNAL_UNMIGRATED_TESTS) is forced off here, so
+# Every verdict comes from the real CLI (`seen check`, `seen compile`), so
 # the fixtures see exactly what a user's program sees.
 set -euo pipefail
 
@@ -110,8 +108,6 @@ run_compiler() {
 }
 
 cd "$ROOT_DIR"
-# User code gets every memory-safety rule: no unmigrated-test switch here.
-export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 
 strip_colour() {
     sed 's/\x1b\[[0-9;]*m//g' "$1"

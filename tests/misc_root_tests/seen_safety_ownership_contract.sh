@@ -6,9 +6,7 @@
 #   1. Directly, through compiler_seen/tests/safety_ownership_driver.seen,
 #      which calls resolveLocalTypes and checkOwnershipModule on each fixture.
 #      This half does not depend on the temporary unmigrated-module list.
-#   2. End to end, through `seen check` and `seen compile` with all rules
-#      (SEEN_INTERNAL_UNMIGRATED_TESTS=0; the capped runner defaults to 1
-#      for this repository's old-style tests).
+#   2. End to end, through `seen check` and `seen compile` with all rules.
 #
 # Fixture headers:
 #   // EXPECT: <code>            the diagnostic code that must be reported
