@@ -1805,6 +1805,10 @@ fun localCallablePayloadType(env: LocalTypeEnv, registry: SemanticDeclarationReg
         return declared
     }
 
+    // The receiver's class arguments, which also type a closure argument's
+    // parameters (`box.map { it * 2 }` on a Box<Int> binds T to Int).
+    let receiverNames = Array<String>()
+    let receiverValues = Array<TypeRef>()
     if classOwner != "" and receiverIdentity != "" {
         let receiverRef = parseTypeRef(localMethodReceiverIdentity(env, registry, receiverIdentity),
             0, 0, "")
@@ -1813,6 +1817,12 @@ fun localCallablePayloadType(env: LocalTypeEnv, registry: SemanticDeclarationReg
             if classNames.length() == receiverRef.arguments.length() {
                 result = typeRefSubstitute(result, classNames,
                     receiverRef.arguments)
+                var c = 0
+                while c < classNames.length() {
+                    receiverNames.push(classNames[c])
+                    receiverValues.push(receiverRef.arguments[c])
+                    c = c + 1
+                }
             }
         }
     }
@@ -1895,7 +1905,16 @@ fun localCallablePayloadType(env: LocalTypeEnv, registry: SemanticDeclarationReg
                 }
                 argumentIndex = argumentIndex + 1
             }
-            // A closure literal then binds what only its value determines.
+            // A closure literal then binds what only its value determines;
+            // its parameters also take the receiver's class arguments.
+            var r = 0
+            while r < receiverNames.length() {
+                if localGenericNameNotInClass(receiverNames[r], foundNames) {
+                    foundNames.push(receiverNames[r])
+                    foundValues.push(receiverValues[r])
+                }
+                r = r + 1
+            }
             argumentIndex = 0
             while argumentIndex < expression.arguments.length() {
                 let parameterRef = parseTypeRef(
