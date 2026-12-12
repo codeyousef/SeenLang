@@ -2,7 +2,7 @@ import bootstrap.frontend.{run_frontend_declarations}
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat, getParserRecoveryErrorCount, parserCallHasTrailingLambda}
 import bootstrap.frontend.{frontendNormalizeNamedArguments}
-import typechecker.determinism.{DeterminismEffectGraph}
+import typechecker.determinism.{DeterminismEffectGraph, determinismCopyInts, determinismCopyStrings}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode}
 import parser.real_parser.{ParamNode, TypeNode, AnnotationNode, ImportSymbolNode}
 import parser.real_parser.{StatementNode, ParserExpressionNode}
@@ -134,9 +134,9 @@ fun semanticOwnedProgram(decoratorName: String) r: ProgramNode {
     let resource = semanticClassProgram("OwnedHandle", "handle", "Int", "")
     resource.items[0].classNode.decorators.push(
         AnnotationNode.new(decoratorName))
-    program.items.push(resource.items[0])
+    program.items.push(resource.items.remove(0))
     let entry = semanticFunctionProgram("exercise", "OwnedHandle", "Int")
-    program.items.push(entry.items[0])
+    program.items.push(entry.items.remove(0))
     semanticDeclareConsumingCallee(program, "OwnedHandle")
     return program
 }
@@ -145,7 +145,7 @@ fun semanticOwnedProgram(decoratorName: String) r: ProgramNode {
 // that uses semanticConsumeStatement declares the actual consuming parameter.
 fun semanticDeclareConsumingCallee(program: ProgramNode, typeName: String) r: Void {
     let consumer = semanticFunctionProgram("consumeOwned", "own:" + typeName, "Void")
-    program.items.push(consumer.items[0])
+    program.items.push(consumer.items.remove(0))
 }
 
 fun semanticConsumeStatement(name: String) r: StatementNode {
@@ -299,14 +299,14 @@ fun testMoveOnlyOwnedBindings() r: Void {
     genericParameter.arguments.push("")
     genericOwner.items[0].classNode.decorators.push(genericParameter)
     genericOwner.items[0].classNode.decorators.push(AnnotationNode.new("move"))
-    genericProgram.items.push(genericOwner.items[0])
+    genericProgram.items.push(genericOwner.items.remove(0))
     let genericFunction = semanticFunctionProgram("consumeGeneric",
         "GenericOwner<Int>", "Int")
     genericFunction.items[0].function.body.statements.push(
         semanticConsumeStatement("value"))
     genericFunction.items[0].function.body.statements.push(
         semanticOwnedMemberReturn("value", "payload"))
-    genericProgram.items.push(genericFunction.items[0])
+    genericProgram.items.push(genericFunction.items.remove(0))
     semanticDeclareConsumingCallee(genericProgram, "GenericOwner<Int>")
     let genericChecked = runLexicalSemanticPass(genericProgram,
         "generic_owner", "generic-owner.seen", genericRegistry)
@@ -329,7 +329,7 @@ fun testCrossModulePass() r: Void {
     let betaProgram = semanticClassProgram("Box", "item", "User", "")
     betaProgram.items.push(semanticImport("alpha", "User", ""))
     let identityItem = semanticFunctionProgram("identity", "User", "User")
-    betaProgram.items.push(identityItem.items[0])
+    betaProgram.items.push(identityItem.items.remove(0))
     let beta = runLexicalSemanticPass(betaProgram,
         "beta", "beta.seen", registry)
     semanticExpect(beta.success, "beta resolves alpha.User before lowering")
@@ -414,7 +414,7 @@ fun testGenericDefinitionsRemainSymbolic() r: Void {
     functionParameter.arguments.push("U")
     functionParameter.arguments.push("comptime")
     identity.items[0].function.decorators.push(functionParameter)
-    box.items.push(identity.items[0])
+    box.items.push(identity.items.remove(0))
 
     let collected = collectLexicalSemanticModule(box, "generics",
         "generics.seen", registry)
@@ -684,12 +684,21 @@ fun testParsedGlobalImportVisibility(full: Bool) r: Void {
     collectLexicalSemanticModule(second, "other", "other.seen", registry)
     collectLexicalSemanticModule(consumer, "consumer", "consumer.seen", registry)
     collectLexicalSemanticModule(ambiguous, "both", "both.seen", registry)
-    let graph = DeterminismEffectGraph.withWholeModuleImports(registry.wholeModuleImportRows,
-        registry.publicDeclarations)
-    graph.setResolvedRegistry(registry.modules, registry.names, registry.canonicalNames,
-        registry.kinds, registry.typeIdentities, registry.importOwners, registry.importAliases,
-        registry.importTargetModules, registry.importTargetNames, registry.aggregateModules,
-        registry.aggregateDomains)
+    // The graph keeps its own copies of the rows; the registry stays whole.
+    let graph = DeterminismEffectGraph.withWholeModuleImports(
+        determinismCopyInts(registry.wholeModuleImportRows),
+        determinismCopyInts(registry.publicDeclarations))
+    graph.setResolvedRegistry(determinismCopyStrings(registry.modules),
+        determinismCopyStrings(registry.names),
+        determinismCopyStrings(registry.canonicalNames),
+        determinismCopyStrings(registry.kinds),
+        determinismCopyStrings(registry.typeIdentities),
+        determinismCopyStrings(registry.importOwners),
+        determinismCopyStrings(registry.importAliases),
+        determinismCopyStrings(registry.importTargetModules),
+        determinismCopyStrings(registry.importTargetNames),
+        determinismCopyStrings(registry.aggregateModules),
+        determinismCopyStrings(registry.aggregateDomains))
     for name in ["exported", "writable", "Capitalized", "readValue", "internalValue", "hidden", "concealed"] {
         let known = registry.findCanonical("provider::" + name)
         semanticExpect(known >= 0, "provider declares " + name)
@@ -1090,7 +1099,7 @@ fun testInheritedImplicitFieldBindings() r: Void {
     let registry = SemanticDeclarationRegistry.new()
     let program = ProgramNode.new()
     let base = semanticClassProgram("Base", "inherited", "Int", "")
-    program.items.push(base.items[0])
+    program.items.push(base.items.remove(0))
     let child = semanticClassProgram("Child", "own", "Int", "")
     child.items[0].classNode.parentName = "Base"
     let inheritedRead = FunctionNode.new()
@@ -1101,7 +1110,7 @@ fun testInheritedImplicitFieldBindings() r: Void {
     inheritedReturn.returnValue = semanticVariable("inherited")
     inheritedRead.body.statements.push(inheritedReturn)
     child.items[0].classNode.methods.push(inheritedRead)
-    program.items.push(child.items[0])
+    program.items.push(child.items.remove(0))
 
     let checked = runLexicalSemanticPass(program, "inheritance",
         "inheritance.seen", registry)
@@ -1259,27 +1268,27 @@ fun testLifecyclePropertyFoundation() r: Void {
     let equality = AnnotationNode.new("derive")
     equality.arguments.push("Eq")
     leaf.items[0].classNode.decorators.push(equality)
-    program.items.push(leaf.items[0])
+    program.items.push(leaf.items.remove(0))
 
     let resource = semanticClassProgram("Resource", "handle", "Int", "")
     resource.items[0].classNode.decorators.push(
         AnnotationNode.new("c_resource"))
-    program.items.push(resource.items[0])
+    program.items.push(resource.items.remove(0))
     let holder = semanticClassProgram("Holder", "resource", "Resource", "")
-    program.items.push(holder.items[0])
+    program.items.push(holder.items.remove(0))
     let resourceChild = semanticClassProgram("ResourceChild", "tag", "Int", "")
     resourceChild.items[0].classNode.parentName = "Resource"
-    program.items.push(resourceChild.items[0])
+    program.items.push(resourceChild.items.remove(0))
     // Hierarchy roots cannot be Copy (a74fa5d0a), so SendChild inherits from a
     // dedicated @send base class while Leaf stays a standalone @trivially_copyable
     // leaf.
     let sendBase = semanticClassProgram("SendBase", "value", "Int", "")
     sendBase.items[0].classNode.decorators.push(AnnotationNode.new("send"))
-    program.items.push(sendBase.items[0])
+    program.items.push(sendBase.items.remove(0))
     let sendChild = semanticClassProgram("SendChild", "tag", "Int", "")
     sendChild.items[0].classNode.parentName = "SendBase"
     sendChild.items[0].classNode.decorators.push(AnnotationNode.new("send"))
-    program.items.push(sendChild.items[0])
+    program.items.push(sendChild.items.remove(0))
 
     let checked = runLexicalSemanticPass(program, "lifecycle",
         "lifecycle.seen", registry)
@@ -1340,10 +1349,10 @@ fun testCanonicalFoundationResolution() r: Void {
     let spoof = ProgramNode.new()
     let applicationArc = semanticClassProgram("Arc", "values",
         "Array<Int>", "")
-    spoof.items.push(applicationArc.items[0])
+    spoof.items.push(applicationArc.items.remove(0))
     let spoofHolder = semanticClassProgram("SpoofHolder", "owner", "Arc", "")
     spoofHolder.items[0].classNode.decorators.push(AnnotationNode.new("share"))
-    spoof.items.push(spoofHolder.items[0])
+    spoof.items.push(spoofHolder.items.remove(0))
     let spoofChecked = runLexicalSemanticPass(spoof, "application",
         "application.seen", spoofRegistry)
     semanticExpect(not spoofChecked.success and
@@ -1358,10 +1367,10 @@ fun testLifecyclePropertyFailures() r: Void {
     let fieldRegistry = SemanticDeclarationRegistry.new()
     let fieldProgram = ProgramNode.new()
     let plain = semanticClassProgram("Plain", "value", "Int", "")
-    fieldProgram.items.push(plain.items[0])
+    fieldProgram.items.push(plain.items.remove(0))
     let carrier = semanticClassProgram("Carrier", "plain", "Plain", "")
     carrier.items[0].classNode.decorators.push(AnnotationNode.new("send"))
-    fieldProgram.items.push(carrier.items[0])
+    fieldProgram.items.push(carrier.items.remove(0))
     let fieldChecked = runLexicalSemanticPass(fieldProgram, "properties",
         "properties.seen", fieldRegistry)
     semanticExpect(not fieldChecked.success and
@@ -1480,10 +1489,10 @@ fun testLifecyclePropertyCyclesAndIndirection() r: Void {
     let cycle = ProgramNode.new()
     let left = semanticClassProgram("Left", "right", "Right", "")
     left.items[0].classNode.decorators.push(AnnotationNode.new("send"))
-    cycle.items.push(left.items[0])
+    cycle.items.push(left.items.remove(0))
     let right = semanticClassProgram("Right", "left", "Left", "")
     right.items[0].classNode.decorators.push(AnnotationNode.new("send"))
-    cycle.items.push(right.items[0])
+    cycle.items.push(right.items.remove(0))
     let cycleChecked = runLexicalSemanticPass(cycle, "cycle", "cycle.seen",
         cycleRegistry)
     semanticExpect(not cycleChecked.success and
@@ -1557,7 +1566,7 @@ fun testRetainedSendShareGenericBounds() r: Void {
     let program = ProgramNode.new()
     let shared = semanticClassProgram("SharedValue", "value", "Int", "")
     shared.items[0].classNode.decorators.push(AnnotationNode.new("share"))
-    program.items.push(shared.items[0])
+    program.items.push(shared.items.remove(0))
 
     let holder = semanticClassProgram("Holder", "value", "T", "")
     let parameter = AnnotationNode.new("generic_parameter")
@@ -1565,10 +1574,10 @@ fun testRetainedSendShareGenericBounds() r: Void {
     parameter.arguments.push("bound:Share")
     holder.items[0].classNode.decorators.push(parameter)
     holder.items[0].classNode.decorators.push(AnnotationNode.new("share"))
-    program.items.push(holder.items[0])
+    program.items.push(holder.items.remove(0))
     let accepted = semanticFunctionProgram("accept",
         "Holder<SharedValue>", "Int")
-    program.items.push(accepted.items[0])
+    program.items.push(accepted.items.remove(0))
 
     let checked = runLexicalSemanticPass(program, "bounds",
         "bounds.seen", registry)
@@ -1578,12 +1587,22 @@ fun testRetainedSendShareGenericBounds() r: Void {
         registry.hasLifecycleProperty("bounds::Holder", "Share"),
         "retained Share bound proves the generic field and valid argument")
 
+    // The rejected program declares the same two classes, built afresh: a
+    // program owns its items.
     let rejectedRegistry = SemanticDeclarationRegistry.new()
     let rejected = ProgramNode.new()
-    rejected.items.push(shared.items[0])
-    rejected.items.push(holder.items[0])
+    let rejectedShared = semanticClassProgram("SharedValue", "value", "Int", "")
+    rejectedShared.items[0].classNode.decorators.push(AnnotationNode.new("share"))
+    rejected.items.push(rejectedShared.items.remove(0))
+    let rejectedHolder = semanticClassProgram("Holder", "value", "T", "")
+    let rejectedParameter = AnnotationNode.new("generic_parameter")
+    rejectedParameter.arguments.push("T")
+    rejectedParameter.arguments.push("bound:Share")
+    rejectedHolder.items[0].classNode.decorators.push(rejectedParameter)
+    rejectedHolder.items[0].classNode.decorators.push(AnnotationNode.new("share"))
+    rejected.items.push(rejectedHolder.items.remove(0))
     let bad = semanticFunctionProgram("reject", "Holder<Array<Int>>", "Int")
-    rejected.items.push(bad.items[0])
+    rejected.items.push(bad.items.remove(0))
     let badChecked = runLexicalSemanticPass(rejected, "bad_bounds",
         "bad-bounds.seen", rejectedRegistry)
     semanticExpect(not badChecked.success and
@@ -1610,16 +1629,18 @@ fun semanticFactoryProgram(receiver: String, nested: Bool,
     let call = ParserExpressionNode.new(); call.kind = "MethodCall"
     call.literalValue = receiver; call.callee = "create"
     let statement = StatementNode.new(); statement.kind = "Let"
-    statement.variableName = "created"; statement.initializer = call
+    statement.variableName = "created"
     if nested {
         let wrapper = ParserExpressionNode.new(); wrapper.kind = "Call"
         wrapper.callee = "inspect"; wrapper.arguments.push(call)
         statement.initializer = wrapper
         let inspector = semanticFunctionProgram("inspect", "Factory<Int>", "Int")
-        program.items.push(inspector.items[0])
+        program.items.push(inspector.items.remove(0))
+    } else {
+        statement.initializer = call
     }
     function.body.statements.push(statement)
-    program.items.push(consumer.items[0]); return program
+    program.items.push(consumer.items.remove(0)); return program
 }
 
 fun testStaticFactoryGenericBounds() r: Void {
@@ -1704,7 +1725,7 @@ fun testAmbientParallelCaptures() r: Void {
         "Int")
     immutableFunction.items[0].function.body.statements.push(
         semanticParallelForReading("sharedOffset"))
-    immutable.items.push(immutableFunction.items[0])
+    immutable.items.push(immutableFunction.items.remove(0))
     semanticExpect(runLexicalSemanticPass(immutable, "immutable_global",
         "immutable-global.seen", immutableRegistry).success,
         "immutable Share global is accepted in parallel_for")
@@ -1716,7 +1737,7 @@ fun testAmbientParallelCaptures() r: Void {
         "Int")
     mutableFunction.items[0].function.body.statements.push(
         semanticParallelForReading("sharedOffset"))
-    mutableProgram.items.push(mutableFunction.items[0])
+    mutableProgram.items.push(mutableFunction.items.remove(0))
     let mutableChecked = runLexicalSemanticPass(mutableProgram,
         "mutable_global", "mutable-global.seen", mutableRegistry)
     semanticExpect(not mutableChecked.success and
@@ -1733,7 +1754,7 @@ fun testAmbientParallelCaptures() r: Void {
     shadowFunction.items[0].function.params[0].name = "sharedOffset"
     shadowFunction.items[0].function.body.statements.push(
         semanticParallelForReading("sharedOffset"))
-    shadowProgram.items.push(shadowFunction.items[0])
+    shadowProgram.items.push(shadowFunction.items.remove(0))
     semanticExpect(runLexicalSemanticPass(shadowProgram, "shadow_global",
         "shadow-global.seen", shadowRegistry).success,
         "immutable local snapshot shadows a mutable global capture")
@@ -1745,7 +1766,7 @@ fun testAmbientParallelCaptures() r: Void {
     let arrayFunction = semanticFunctionProgram("readArray", "Int", "Int")
     arrayFunction.items[0].function.body.statements.push(
         semanticParallelForReading("sharedValues"))
-    arrayProgram.items.push(arrayFunction.items[0])
+    arrayProgram.items.push(arrayFunction.items.remove(0))
     let arrayChecked = runLexicalSemanticPass(arrayProgram, "array_global",
         "array-global.seen", arrayRegistry)
     semanticExpect(not arrayChecked.success and
@@ -1896,7 +1917,7 @@ fun testDeclaredOptionLiteralNullIdentity() r: Void {
     // spelling; late call reads must still produce the declared wrapper.
     let lateRegistry = SemanticDeclarationRegistry.new()
     let early = semanticFunctionProgram("snapshot", "Int", "Option<Int>")
-    early.items.push(program.items[0])
+    early.items.push(program.items.remove(0))
     let late = collectLexicalSemanticModule(early, "late", "late.seen", lateRegistry)
     let call = ParserExpressionNode.new()
     call.kind = "Call"
