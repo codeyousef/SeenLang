@@ -207,13 +207,16 @@ class LinuxUringQueue {
     fun cancel(token: UInt64) r: Result<Bool, AsyncError> { return this.core.cancel(token) }
     fun publishCancellation() r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.uring.cancel", 0 as UInt64)) }
+        // Assigning the field drops its previous Option whole: the header,
+        // its payload box and the registration. A storage-only free() of the
+        // field left the payload box behind on every cancellation.
         if this.pendingCancellation.isNone() {
-            this.pendingCancellation.free(); this.pendingCancellation = this.core.nextCancellation()
+            this.pendingCancellation = this.core.nextCancellation()
         }
         if this.pendingCancellation.isNone() { return Ok<Bool, AsyncError>(false) }
-        let registration = this.pendingCancellation.unwrap(); let slot = this.core.slot(registration.token)
+        let token = this.pendingCancellation.unwrap().token; let slot = this.core.slot(token)
         if slot < 0 or this.core.states[slot] != 2 {
-            registration.free(); this.pendingCancellation.free(); this.pendingCancellation = None<IoRegistration>()
+            this.pendingCancellation = None<IoRegistration>()
             return Ok<Bool, AsyncError>(false)
         }
         if not this.submissionSpace() or this.cancellationOutstanding >= this.core.capacity {
@@ -221,9 +224,9 @@ class LinuxUringQueue {
         }
         let tail = seen_uring_load_acquire(this.sqField(1)) as UInt64
         let index = tail & (this.layout.unwrap().sqEntries - (1 as UInt64))
-        uringEncodeCancellation(completionByteAddress(this.sqes, index * (64 as UInt64)), registration.token)
+        uringEncodeCancellation(completionByteAddress(this.sqes, index * (64 as UInt64)), token)
         this.cancellationOutstanding = this.cancellationOutstanding + 1; this.publish(tail)
-        registration.free(); this.pendingCancellation.free(); this.pendingCancellation = None<IoRegistration>()
+        this.pendingCancellation = None<IoRegistration>()
         return Ok<Bool, AsyncError>(true)
     } }
     fun flush() r: Result<UInt64, AsyncError> {

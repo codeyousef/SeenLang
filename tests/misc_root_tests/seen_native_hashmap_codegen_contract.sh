@@ -44,6 +44,9 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: HashMap class value removal ownership' "$TMP_DIR/remove-class-$profile.log"
     compile_case "$profile" nullable-compare "$ROOT/tests/fixtures/native-hashmap-ownership/nullable_value_compare.seen"
     grep -Fxq 'PASS: nullable Int compares its payload' "$TMP_DIR/nullable-compare-$profile.log"
+    compile_case "$profile" default-temporary "$ROOT/tests/fixtures/native-hashmap-ownership/get_or_default_temporary.seen"
+    grep -Fxq 'PASS: getOrDefault temporary defaults drop exactly once' "$TMP_DIR/default-temporary-$profile.log"
+    grep -Fq "getOrDefault default owned until the binding's scope ends" "$TMP_DIR/default-temporary-$profile-ir"/seen_module_*.ll
 done
 compile_case fast split "$ROOT/tests/fixtures/native-hashmap-ownership/split/main.seen"
 grep -Fxq 'PASS: split-module native map reserve' "$TMP_DIR/split-fast.log"

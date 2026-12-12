@@ -1,0 +1,105 @@
+// A String local passed to an owning parameter at its last use moves its
+// count (docs/memory-model.md: a string is copied only when it is used
+// again), so the callee's release restores the allocator baseline at once.
+// A use inside a loop of a local declared outside it, a later read, a use
+// in one branch only and a closure capture all keep the local's own copy.
+extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun seen_string_release_owned(own value: String) r: Void
+
+fun usedBytes() r: Int64 {
+    var value: Int64 = 0
+    unsafe { value = seen_memory_used_bytes() }
+    return value
+}
+
+fun release(own text: String) r: Void {
+    unsafe { seen_string_release_owned(text) }
+}
+
+fun check(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+// Last use: the count moves, nothing is retained until the scope ends.
+fun movedAtLastUse(seed: Int) r: Void {
+    let before = usedBytes()
+    let text = "moved-" + seed.toString() + "-0123456789abcdef"
+    release(text)
+    check(usedBytes() == before, "a last-use String argument kept a count")
+}
+
+// Read again after the call: the callee receives a copy.
+fun readAfterCall(seed: Int) r: Void {
+    let text = "kept-" + seed.toString() + "-0123456789abcdef"
+    release(text)
+    check(text == "kept-" + seed.toString() + "-0123456789abcdef",
+        "a String read after the call lost its count")
+}
+
+// A loop-carried local is read by the next iteration.
+fun loopCarried(seed: Int) r: Void {
+    let text = "loop-" + seed.toString() + "-0123456789abcdef"
+    var i = 0
+    while i < 3 {
+        release(text)
+        i = i + 1
+    }
+    check(text.length() == ("loop-" + seed.toString()).length() + 17,
+        "a loop-carried String was moved by its first iteration")
+}
+
+// A local bound in each iteration is moved by that iteration.
+fun perIteration(seed: Int) r: Void {
+    let before = usedBytes()
+    var i = 0
+    while i < 3 {
+        let text = "each-" + (seed + i).toString() + "-0123456789abcdef"
+        release(text)
+        check(usedBytes() == before, "a per-iteration String kept a count")
+        i = i + 1
+    }
+}
+
+// Moved on one branch, read on the other.
+fun branches(seed: Int, take: Bool) r: Int {
+    let text = "branch-" + seed.toString() + "-0123456789abcdef"
+    var length = 0
+    if take {
+        release(text)
+    } else {
+        length = text.length()
+    }
+    return length
+}
+
+// A closure that captured the local still reads it after the call.
+fun captured(seed: Int) r: Void {
+    let text = "captured-" + seed.toString() + "-0123456789abcdef"
+    let measure = || text.length()
+    release(text)
+    check(measure() == ("captured-" + seed.toString()).length() + 17,
+        "a captured String was moved out from under its closure")
+}
+
+fun round(seed: Int) r: Void {
+    movedAtLastUse(seed)
+    readAfterCall(seed)
+    loopCarried(seed)
+    perIteration(seed)
+    check(branches(seed, true) == 0, "moving branch")
+    check(branches(seed, false) > 0, "reading branch")
+    captured(seed)
+}
+
+fun main() r: Int {
+    round(0)
+    let baseline = usedBytes()
+    var seed = 1
+    while seed < 50 {
+        round(seed)
+        seed = seed + 1
+    }
+    check(usedBytes() == baseline, "last-use String moves changed the allocator baseline")
+    println("PASS: last-use String arguments move their count; later, loop and captured uses copy")
+    return 0
+}

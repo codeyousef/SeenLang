@@ -1,0 +1,78 @@
+// getOrDefault borrows its default and may return it. A default built in
+// the call is owned by a hidden slot of `let x = map.getOrDefault(k, T{..})`
+// until x's scope ends, and by the statement in an `if` condition or an
+// expression statement; either way it is dropped exactly once and never
+// while the result can still be read.
+extern "C" fun seen_memory_used_bytes() r: Int
+fun nativeMemoryUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+var drops: Int = 0
+class Entry {
+    let id: Int
+    let label: String
+    fun drop() r: Void { drops = drops + 1 }
+}
+fun expectDrops(expected: Int, what: String) r: Void {
+    if drops != expected {
+        println("FAIL: " + what + " drops=" + drops.toString() +
+            " expected=" + expected.toString())
+        abort("getOrDefault default drop count")
+    }
+}
+// The binding may be the default: it stays alive until the scope ends.
+fun bound(map: HashMap<Int,Entry>, key: Int, expected: Int) r: Void {
+    let start = drops
+    let entry = map.getOrDefault(key, Entry{id: -1, label: "default-" + key.toString()})
+    let padding = Entry{id: 0, label: "padding"}
+    padding.free()
+    expectDrops(start + 1, "default dropped before its binding's scope ended")
+    if entry.id != expected { abort("bound getOrDefault result") }
+    if expected == -1 and entry.label != "default-" + key.toString() {
+        abort("bound default payload")
+    }
+}
+// A per-iteration binding drops its default every iteration.
+fun loop(map: HashMap<Int,Entry>) r: Void {
+    let start = drops
+    var i = 0
+    while i < 4 {
+        let entry = map.getOrDefault(i, Entry{id: -2, label: "loop"})
+        if i == 1 and entry.id != 10 { abort("loop found") }
+        if i != 1 and entry.id != -2 { abort("loop missing") }
+        i = i + 1
+    }
+    expectDrops(start + 4, "per-iteration defaults")
+}
+// Read within the statement: the default is the statement's temporary.
+fun inline(map: HashMap<Int,Entry>, key: Int, expected: Int) r: Void {
+    let start = drops
+    if map.getOrDefault(key, Entry{id: -7, label: "inline"}).id != expected {
+        abort("inline getOrDefault result")
+    }
+    expectDrops(start + 1, "if-condition default")
+    map.getOrDefault(key, Entry{id: -8, label: "discarded"})
+    expectDrops(start + 2, "discarded default")
+}
+fun scenario(map: HashMap<Int,Entry>) r: Void {
+    let start = drops
+    bound(map, 1, 10)
+    bound(map, 2, -1)
+    expectDrops(start + 4, "bound defaults and their padding")
+    loop(map)
+    inline(map, 1, 10)
+    inline(map, 2, -7)
+    expectDrops(start + 12, "every default exactly once")
+}
+fun main() r: Int {
+    let map = HashMap<Int,Entry>(16)
+    map.insert(1, Entry{id: 10, label: "ten"})
+    scenario(map)
+    let baseline = nativeMemoryUsed()
+    var round = 0
+    while round < 50 {
+        scenario(map)
+        round = round + 1
+    }
+    if nativeMemoryUsed() != baseline { abort("getOrDefault default allocation imbalance") }
+    println("PASS: getOrDefault temporary defaults drop exactly once")
+    return 0
+}

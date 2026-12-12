@@ -411,6 +411,10 @@ class ParserExpressionNode {
     var arguments: Array<ParserExpressionNode>
     // `unsafe { e }` in expression position: e with unsafe permission.
     var unsafeContext: Bool
+    // Set by local type resolution on a call argument naming a local that
+    // no later statement reads (localMarkLastUseArguments): an owning
+    // parameter receives the local's own String count instead of a copy.
+    var lastUse: Bool
     ///
     Index access: obj[index] - object is variableName, index in operands[0]
     Member access: obj.field - object is variableName, member is callee
@@ -426,7 +430,8 @@ class ParserExpressionNode {
             variableName: "",
             callee: "",
             arguments: Array<ParserExpressionNode>(),
-            unsafeContext: false
+            unsafeContext: false,
+            lastUse: false
         }
     }
 }
@@ -1135,6 +1140,7 @@ fun cloneParserExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
     copy.variableName = expr.variableName
     copy.callee = expr.callee
     copy.unsafeContext = expr.unsafeContext
+    copy.lastUse = expr.lastUse
     var i = 0
     while i < expr.operands.length() {
         copy.operands.push(cloneParserExpression(expr.operands[i]))
@@ -1225,6 +1231,184 @@ fun cloneParserClass(cls: ClassNode) r: ClassNode {
     copy.isNondeterministic = cls.isNondeterministic
     copy.parentName = cls.parentName
     return copy
+}
+
+// ========== Trait default methods ==========
+// Every `impl Trait for Target` block of the program being parsed, as
+// parallel (trait, target) entries; a block without methods still adopts the
+// trait's defaults. A parse consumes the entries it recorded.
+var g_parserImplBlockTraits: Array<String> = Array<String>()
+var g_parserImplBlockTargets: Array<String> = Array<String>()
+
+fun recordParserImplBlock(traitName: String, targetName: String) r: Void {
+    if traitName == "" or targetName == "" { return }
+    g_parserImplBlockTraits.push(traitName)
+    g_parserImplBlockTargets.push(targetName)
+}
+
+fun parserImplBlockMark() r: Int {
+    return g_parserImplBlockTraits.length()
+}
+
+// A trait method with a body is a default. Each `impl Trait for Target` of
+// the same program that does not write the method gets its own instance of
+// the body: a copy keyed and decorated exactly like a written implementation
+// method (Target__Trait__name, `this: Target`). The declaration registry,
+// direct calls, bound generic calls and Target's vtable then see an ordinary
+// implementation whose `this` is the implementor, so the default reaches the
+// implementor's own methods. The trait keeps its declaration (and its body,
+// which the checkers validate against the trait); code generation emits only
+// the per-implementor instances.
+fun instantiateParserTraitDefaultMethods(program: ProgramNode, mark: Int)
+    r: Void {
+    let added = Array<ItemNode>()
+    var block = mark
+    while block < g_parserImplBlockTraits.length() {
+        let traitName = g_parserImplBlockTraits[block]
+        let targetName = g_parserImplBlockTargets[block]
+        var repeated = false
+        var earlier = mark
+        while earlier < block {
+            if g_parserImplBlockTraits[earlier] == traitName and
+                g_parserImplBlockTargets[earlier] == targetName {
+                repeated = true
+            }
+            earlier = earlier + 1
+        }
+        let traitIndex = parserLocalTraitItemIndex(program, traitName)
+        if not repeated and traitIndex >= 0 {
+            let methods = program.items[traitIndex].classNode.methods
+            var m = 0
+            while m < methods.length() {
+                let method = methods[m]
+                if method.body.statements.length() > 0 and not method.isStatic and
+                    not parserTargetWritesMethod(program, added, targetName,
+                        traitName, method.name) {
+                    added.push(instantiateParserTraitDefaultMethod(method,
+                        traitName, targetName))
+                }
+                m = m + 1
+            }
+        }
+        block = block + 1
+    }
+    while g_parserImplBlockTraits.length() > mark {
+        g_parserImplBlockTraits.pop()
+        g_parserImplBlockTargets.pop()
+    }
+    while added.length() > 0 {
+        program.items.push(added.remove(0))
+    }
+    added.free()
+}
+
+// Index of the non-generic trait `name` declared by this program, or -1.
+// A trait of another module keeps its declaration-only contract.
+fun parserLocalTraitItemIndex(program: ProgramNode, name: String) r: Int {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.name == name and
+            item.classNode.hasDecorator("trait") {
+            if item.classNode.hasDecorator("generic_parameter") { return -1 }
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// The implementor already provides `method` for this trait: written in the
+// impl block (Target__Trait__method), as an inherent or extension method
+// (Target_method), or in the class body.
+fun parserTargetWritesMethod(program: ProgramNode, added: Array<ItemNode>,
+    targetName: String, traitName: String, method: String) r: Bool {
+    let keyed = targetName + "__" + traitName + "__" + method
+    let inherent = targetName + "_" + method
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" and
+            (item.function.name == keyed or item.function.name == inherent) {
+            return true
+        }
+        if item.itemType == "Class" and item.classNode.name == targetName and
+            not item.classNode.hasDecorator("trait") {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                if item.classNode.methods[m].name == method { return true }
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    var a = 0
+    while a < added.length() {
+        if added[a].function.name == keyed { return true }
+        a = a + 1
+    }
+    return false
+}
+
+// The receiver spelling of a default copied into `targetName`: the trait's
+// own type becomes the implementor, keeping a written convention prefix.
+fun parserRetargetReceiverSpelling(spelling: String, traitName: String,
+    targetName: String) r: String {
+    if spelling == traitName { return targetName }
+    if spelling.endsWith(":" + traitName) {
+        return spelling.substring(0, spelling.length() - traitName.length()) +
+            targetName
+    }
+    return spelling
+}
+
+fun instantiateParserTraitDefaultMethod(method: FunctionNode,
+    traitName: String, targetName: String) r: ItemNode {
+    let copy = cloneParserFunction(method)
+    let hasReceiver = copy.params.length() > 0 and
+        (copy.params[0].name == "this" or copy.params[0].name == "self")
+    if hasReceiver {
+        let written = copy.params[0].paramType
+        copy.params[0].paramType = TypeNode{ typeName:
+            parserRetargetReceiverSpelling(written.typeName, traitName,
+                targetName), isNullable: written.isNullable }
+    } else {
+        // An implicit receiver (`fun m()` or `fun m(own this)`) becomes the
+        // typed receiver an impl method declares, as keyLastImplMethod does.
+        let convention = conventionDecoratorValue(copy.decorators,
+            "receiver_convention")
+        var receiverType = targetName
+        if convention != "" { receiverType = convention + ":" + targetName }
+        let receiver = ParamNode.new()
+        receiver.name = "this"
+        receiver.paramType = TypeNode{ typeName: receiverType, isNullable: false }
+        receiver.line = copy.line
+        receiver.column = copy.column
+        copy.params.insert(0, receiver)
+    }
+    let targetDecorator = AnnotationNode.new("impl_target")
+    targetDecorator.addArgument(targetName)
+    copy.decorators.push(targetDecorator)
+    let traitDecorator = AnnotationNode.new("impl_trait")
+    traitDecorator.addArgument(traitName)
+    copy.decorators.push(traitDecorator)
+    let marker = AnnotationNode.new("impl_method")
+    marker.addArgument(method.name)
+    copy.decorators.push(marker)
+    let keyed = targetName + "__" + traitName + "__" + method.name
+    copy.name = keyed
+    let item = ItemNode.new()
+    item.itemType = "Function"
+    item.name = keyed
+    item.visibility = "private"
+    if method.name.length() > 0 and method.name.byteAt(0) >= 65 and
+        method.name.byteAt(0) <= 90 {
+        item.visibility = "public"
+    }
+    item.line = method.line
+    item.column = method.column
+    item.function = copy
+    return item
 }
 
 data ImportPathInfo { text: String; segments: Array<String> }
@@ -1357,7 +1541,8 @@ fun parserLiteralExpression(value: String, typeName: String) r: ParserExpression
         variableName: "",
         callee: "",
         arguments: Array<ParserExpressionNode>(),
-        unsafeContext: false
+        unsafeContext: false,
+        lastUse: false
     }
 }
 
@@ -2225,6 +2410,7 @@ class RealParser {
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
+        let implBlockMark = parserImplBlockMark()
 
         while not isAtEnd() {
             // Use peekTokenTypeStr to avoid creating Token copy that corrupts memory
@@ -2537,6 +2723,7 @@ class RealParser {
                     implTargetName = implTraitName
                     implTraitName = ""
                 }
+                recordParserImplBlock(implTraitName, implTargetName)
                 // Skip generic constraints like <T: Ord>
                 if checkToken(SeenTokenType.LessThan) {
                     var implGenDepth = 1
@@ -2654,6 +2841,7 @@ class RealParser {
         refineTopLevelGlobalTypes()
         injectPreludeImports()
         // trace.toString())
+        instantiateParserTraitDefaultMethods(this.currentProgram, implBlockMark)
         resolveImplicitReceiverTypeParameters()
         return this.currentProgram
     }
@@ -2771,6 +2959,7 @@ class RealParser {
         this.currentProgram = ProgramNode.new()
         this.pendingDecorators = Array<AnnotationNode>()
         this.pendingSealedModifier = 0
+        let implBlockMark = parserImplBlockMark()
 
         while not isAtEnd() {
             if matchTokenStr(SeenTokenType.AtSymbol) {
@@ -2958,6 +3147,7 @@ class RealParser {
             advance()
         }
 
+        instantiateParserTraitDefaultMethods(this.currentProgram, implBlockMark)
         resolveImplicitReceiverTypeParameters()
         injectPreludeImports()
         return this.currentProgram
@@ -4152,6 +4342,7 @@ class RealParser {
             implTargetName = implTraitName
             implTraitName = ""
         }
+        recordParserImplBlock(implTraitName, implTargetName)
         skipGenericParametersIfPresent()
 
         if matchTokenStr(SeenTokenType.LeftBrace) {

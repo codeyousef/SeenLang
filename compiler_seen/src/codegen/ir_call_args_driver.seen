@@ -18,7 +18,7 @@ import codegen.ir_decl_registry.{hasConventionMarkImpl}
 import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOptionIdentity, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropBindCurrentModuleState, dropFunctionValueTypeState, dropScalarWrapperResultState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -274,6 +274,13 @@ fun callDeclaredResultSpellingState(funcName: String) r: String {
 }
 
 fun dynArgumentBoxReleaseName() r: String { return "__seen_dyn_argument_box_release" }
+
+// A scalar (or scalar-only wrapper) result holds no reference, and a String
+// result holds only text: neither can keep a borrowed argument's {data,
+// vtable} box alive, so the box is the call statement's temporary.
+fun dynBoxCannotOutliveResultState(resultType: String) r: Bool {
+    return resultType == "String" or dropScalarWrapperResultState(resultType)
+}
 
 fun parkDynArgumentBoxState(output: StringBuilder, boxedReg: String) r: Void {
     dropBindCurrentModuleState()
@@ -557,7 +564,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             } else if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then
                 // repark that same count until every later argument succeeds.
-                argReg = dropStringTakeValueState(output, argExpr, argReg)
+                // A local at its last use hands over its own count instead.
+                if not dropStringTransferLastUseState(output, argExpr, varNames) {
+                    argReg = dropStringTakeValueState(output, argExpr, argReg)
+                }
                 argReg = parkStringCallArgumentCoreImpl(output, argReg)
                 pendingOrdinaryArguments = pendingOrdinaryArguments + "String\t" + argReg + "\n"
                 ordinaryPrepared = true
@@ -649,8 +659,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             not dropCalleeIsConstructorState(funcName) and
             // Any other result may hold the box itself (`borrow dyn T`) or
             // an owner built around it.
-            (dropScalarWrapperResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
-                dropScalarWrapperResultState(callDeclaredResultSpellingState(funcName))) {
+            (dynBoxCannotOutliveResultState(getFunctionReturnTypeWithGlobalStateImpl(funcName)) or
+                dynBoxCannotOutliveResultState(callDeclaredResultSpellingState(funcName))) {
             // The {data, vtable} box built for a borrowed `dyn Trait`
             // parameter is this call's temporary: release only the box at
             // the statement's end; the caller still owns the object.

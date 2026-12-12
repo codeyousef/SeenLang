@@ -158,6 +158,25 @@ grep -Fq "$MEMORY_PASS" "$asan_log" ||
 compile_program map "$ROOT_DIR/tests/fixtures/string-value/map_values.seen" fast
 run_program map fast "PASS: map values are copies and overwrites release the old value"
 
+# A String local passed to an owning parameter at its last use moves its
+# count; loop-carried, later, one-branch and captured uses copy.
+LAST_USE_TEST="$ROOT_DIR/tests/fixtures/string-value/last_use_owning_argument.seen"
+LAST_USE_PASS="PASS: last-use String arguments move their count; later, loop and captured uses copy"
+compile_program last-use "$LAST_USE_TEST" fast
+run_program last-use fast "$LAST_USE_PASS"
+grep -Fq 'last use: the owning parameter takes this count' \
+    "$WORK_DIR"/ir-last-use-fast/*.ll || fail "no last-use String count transfer in the IR"
+last_use_asan_log="$WORK_DIR/last-use-asan.log"
+run_compiler compile "$LAST_USE_TEST" "$WORK_DIR/last-use-asan" --fast \
+    --sanitize=address "${COMMON_FLAGS[@]}" >"$last_use_asan_log" 2>&1 ||
+    fail "the last-use test does not compile under AddressSanitizer"
+timeout --foreground --kill-after=5s 300s bash "$ASAN_RUNNER" \
+    --target-root "$WORK_DIR" --compile-log "$last_use_asan_log" -- \
+    "$WORK_DIR/last-use-asan" >>"$last_use_asan_log" 2>&1 ||
+    fail "the last-use test failed under AddressSanitizer (see $last_use_asan_log)"
+grep -Fq "$LAST_USE_PASS" "$last_use_asan_log" ||
+    fail "no last-use PASS line under AddressSanitizer"
+
 # StringBuilder.view(): prints, passes and copies the builder's text.
 compile_program view "$ROOT_DIR/tests/fixtures/string-value/builder_view.seen" fast
 run_program view fast "PASS: StringBuilder.view() prints and copies the builder's text"

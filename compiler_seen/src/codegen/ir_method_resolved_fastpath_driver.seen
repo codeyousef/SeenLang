@@ -6,7 +6,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_call_plan.{planResolvedReceiverFastPathImpl, shouldReadOptionDefaultFastPathArgImpl, shouldReadSmallVecFastPathArgImpl, shouldReadReceiverFastPathArgImpl}
 import codegen.ir_method_fastpath_emit.{emitResolvedReceiverFastPathActionImpl}
-import codegen.ir_autofree_state.{dropArrayTailState}
+import codegen.ir_autofree_state.{dropArrayTailState, dropOwnNativeMapDefaultState}
 import codegen.ir_collection_dispatch.{nativeCollectionStoresArgumentImpl}
 import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
@@ -16,7 +16,7 @@ import codegen.ir_method_receiver_predicates.{isOptionReceiverTypeImpl, isSmallV
 fun tryGenerateResolvedReceiverFastPathMethodCallState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     expr: ParserExpressionNode, methodName: String, receiverReg: String,
-    receiverType: String) r: String {
+    receiverType: String, defaultOwnerPolicy: Int = 0) r: String {
 
     let fastPathPlan = planResolvedReceiverFastPathImpl(receiverReg,
         isOptionReceiverTypeImpl(receiverType),
@@ -106,6 +106,13 @@ fun tryGenerateResolvedReceiverFastPathMethodCallState(
         fastPathPlan.action, methodName, receiverReg, receiverType,
         optDefaultRegS, svArgReg, collArg0s, collArg1s, arrArg0, arrArg1,
         arrArg0Type, arrArg1Type, collArg0Llvm, collArg1Llvm)
+    if result != "" and fastPathPlan.action == 3 and methodName == "getOrDefault" and
+        expr.arguments.length() == 2 {
+        // The result may be the default itself: own a fresh default until
+        // the statement or the let's binding ends (never at the call).
+        dropOwnNativeMapDefaultState(output, defaultOwnerPolicy,
+            defaultOwnerPolicy != 0, collArg1s, collArg1Type)
+    }
     if result != "" and fastPathPlan.action == 3 {
         // The runtime call consumed these counts. An unsupported fast path
         // leaves them parked for statement cleanup while normal lowering runs.
