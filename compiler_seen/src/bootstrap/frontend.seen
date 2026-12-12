@@ -1971,14 +1971,11 @@ fun programNameBinding(program: ProgramNode, name: String,
     return binding
 }
 
-// The default instances are program.items[first .. first + count).
-fun defaultInstancesReferenceName(program: ProgramNode, first: Int,
-    count: Int, name: String) r: Bool {
-    var i = first
-    while i < first + count and i < program.items.length() {
-        if deadFunctionReferencesName(program.items[i].function, name) {
-            return true
-        }
+fun defaultInstancesReferenceName(instances: Array<FunctionNode>,
+    name: String) r: Bool {
+    var i = 0
+    while i < instances.length() {
+        if deadFunctionReferencesName(instances[i], name) { return true }
         i = i + 1
     }
     return false
@@ -2000,10 +1997,9 @@ fun traitDefaultScopeError(frontend: FrontendResult, path: String,
 // `importPath`, or the module itself when `symbolName` is empty) that the
 // default instances use, unless the program already binds it the same way.
 fun importTraitDefaultName(frontend: FrontendResult, path: String,
-    traitName: String, first: Int, count: Int, name: String,
+    traitName: String, instances: Array<FunctionNode>, name: String,
     importPath: Array<String>, symbolName: String) r: Void {
-    if name == "" or
-        not defaultInstancesReferenceName(frontend.program, first, count, name) {
+    if name == "" or not defaultInstancesReferenceName(instances, name) {
         return
     }
     let binding = programNameBinding(frontend.program, name, importPath,
@@ -2049,10 +2045,9 @@ something else is E_TRAIT_DEFAULT_SCOPE.
 fun frontendAdoptTraitDefaults(frontend: FrontendResult, path: String,
     traitProgram: ProgramNode, traitClass: ClassNode, importPath: Array<String>,
     traitName: String, targetName: String) r: Void {
-    let count = instantiateImportedTraitDefaultMethods(frontend.program,
+    let instances = instantiateImportedTraitDefaultMethods(frontend.program,
         traitClass, traitName, targetName)
-    if count == 0 { return }
-    let first = frontend.program.items.length() - count
+    if instances.length() == 0 { return }
     let source = traitProgram
     var i = 0
     while i < source.items.length() {
@@ -2063,14 +2058,14 @@ fun frontendAdoptTraitDefaults(frontend: FrontendResult, path: String,
                 while s < item.importSymbols.length() {
                     let symbol = item.importSymbols[s]
                     importTraitDefaultName(frontend, path, traitName,
-                        first, count, importSymbolVisibleName(symbol),
+                        instances, importSymbolVisibleName(symbol),
                         item.importPath, symbol.name)
                     s = s + 1
                 }
                 if item.importSymbols.length() == 0 and
                     item.importPath.length() > 0 {
                     importTraitDefaultName(frontend, path, traitName,
-                        first, count, item.importPath[item.importPath.length() - 1],
+                        instances, item.importPath[item.importPath.length() - 1],
                         item.importPath, "")
                 }
             }
@@ -2080,8 +2075,8 @@ fun frontendAdoptTraitDefaults(frontend: FrontendResult, path: String,
             if item.itemType == "Function" { name = item.function.name }
             // The trait itself is bound by the impl block's own import.
             if name != traitClass.name or traitName != traitClass.name {
-                importTraitDefaultName(frontend, path, traitName, first,
-                    count, name, importPath, name)
+                importTraitDefaultName(frontend, path, traitName, instances,
+                    name, importPath, name)
             }
         }
         i = i + 1
