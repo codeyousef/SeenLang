@@ -739,6 +739,10 @@ memory-safety work is complete.
 
 ### Changed
 
+- `Mutex.lock`, `RwLock.read` and `RwLock.write` borrow the lock and the
+  `LockOrderTracker` instead of moving them into the guard. The guard reaches
+  both through a `Link`, so the caller can lock again after releasing it.
+  `Mutex`, `RwLock` and `LockOrderTracker` are `@linkable`.
 - `GpuVulkanCommandGraph.prepare` always takes ownership of its region and
   node arrays and returns them inside the error on a preflight rejection.
   Passing the same owner twice is now a compile-time error. sync.atomic, async.completion_io,
