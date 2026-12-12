@@ -670,11 +670,11 @@ yet. It is not a user feature: it is not documented for users, not in
 
 - The list is a table inside the compiler (`typechecker/safety_mode.seen`)
   naming the `compiler_seen` and `seen_std` modules not yet migrated.
-- One internal switch, the environment variable
-  `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, treats every module of a compilation as
-  unmigrated. Only this repository's test runners set it, centrally, for the
-  suites written in the old style.
-- A module on the list (or any module under the switch) keeps today's
+- During the migration one internal test switch also treated every module
+  of a compilation as unmigrated, for this repository's old-style test
+  suites. It is deleted (FEL-3128): every test now compiles with all rules
+  and automatic drop.
+- A module on the list keeps today's
   behaviour exactly: none of the new checks, today's parameter-convention
   rule. Every other module gets all rules.
 - Checks never change generated code, so migrating a module cannot break the
