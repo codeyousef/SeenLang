@@ -70,13 +70,15 @@ so the self-build is unaffected.
 One rule is already live for callers that are not on the list: an
 unannotated parameter is `borrow`, for every callee, migrated or not
 (coordinator decision). `own` and `move` consume everywhere.
-`effectiveParameterConvention(declared)` returns that answer. The
-pre-existing `@move` tracking and the matching source-slot handling in
-codegen use `callerViewParameterConvention(declared, callerUnmigrated)`
-instead, which keeps
-the older consume-by-default reading only when the *caller* is on the list or
-the switch is set, so unmigrated modules and old-style tests behave exactly as
-before. New checkers must use `effectiveParameterConvention`.
+`effectiveParameterConvention(declared)` returns that answer. Codegen's
+argument preparation uses `callerViewParameterConvention(declared,
+callerUnmigrated)`, which keeps the older consume-by-default reading only
+when the *caller* is on the list or the switch is set. The `@move`
+use-after-move check and codegen's `@move` source-slot clearing do not: they
+follow the effective convention (written, else inferred, else `borrow`) for
+every caller, so a `@move` value passed to an inferred `borrow` or `ref`
+parameter stays with the caller. New checkers must use
+`effectiveParameterConvention`.
 
 ### Known interim soundness gap
 
@@ -209,7 +211,7 @@ value, 2 plain name, 3 projection, 4 `if`/`when`.
 | `bindingKindMerge(left: Int, right: Int) r: Int` | combine `if`/`when` arms |
 | `bindingKindForParameter(convention: String) r: Int` | owner for `own`/`move`, borrow for `borrow`/`ref` |
 | `effectiveParameterConvention(declared: String) r: String` | `""` is `borrow` for every callee |
-| `callerViewParameterConvention(declared: String, callerUnmigrated: Bool) r: String` | only for the older `@move` path and codegen: the declared word for a caller on the unmigrated list, else the effective convention |
+| `callerViewParameterConvention(declared: String, callerUnmigrated: Bool) r: String` | only for codegen argument preparation (not `@move` source clearing): the declared word for a caller on the unmigrated list, else the effective convention |
 | `callerViewConventionFor(canonical: String, index: Int, declared: String, callerUnmigrated: Bool) r: String` | as above through the convention accessor (written, else inferred, else borrow) |
 | `conventionTransfersOwnership(convention: String) r: Bool` | argument is moved into the callee |
 | `ownershipTypeIsCopy(registry: SemanticDeclarationRegistry, ownerCanonical: String, typeIdentity: String) r: Int` | 1 Copy, 0 owned, -1 unresolved; `ownerCanonical` is the function or class whose generic parameters are in scope, or `""` |

@@ -34,7 +34,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, low
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, modulePhysicalClassNameForIdentityImpl}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.ownership_rules.{callerViewParameterConvention,
-    conventionTransfersOwnership}
+    conventionTransfersOwnership, effectiveParameterConvention}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, shouldNullifyMovedArgumentSourceImpl, resolveMovedArgumentSourceNameImpl, shouldRecordMovedArgumentSourceImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import typechecker.ownership_rules.{disjointnessCheckNeeded}
@@ -523,6 +523,18 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             not conventionTransfersOwnership(
             callerViewParameterConvention(declaredConvention,
                 callerUnmigrated))
+        // A @move or @c_resource source slot is given up only when the
+        // parameter's effective convention is own: the written word, else
+        // the inferred one (carried by the "!" mark), else borrow. This is
+        // the ownership checker's rule (semanticCallArgumentTransfersOwnership)
+        // and the drop glue's, for every caller, migrated or not; for a
+        // checked caller it equals `not argumentBorrows`. The written-word
+        // view above would clear an unmigrated caller's value passed to an
+        // inferred borrow or ref parameter, which the caller may still use.
+        let argumentMovesSource = dropCalleeOwnsArgumentState(funcName, argIdx) or
+            funcName == "Ok" or funcName == "Err" or
+            conventionTransfersOwnership(
+                effectiveParameterConvention(declaredConvention))
         let activeValue = dropUsesMemberwiseCopyState(argType)
         var preparedKind = argExpr.kind
         if activeValue {
@@ -650,7 +662,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             dropNoteCallArgumentState(ctx, output, funcName, argIdx, argExpr,
                 argReg, argType, varNames, varTypes)
         }
-        if not argumentBorrows and not activeValue and not ordinaryPrepared and shouldNullifyMovedArgumentSourceImpl(
+        if argumentMovesSource and not activeValue and not ordinaryPrepared and shouldNullifyMovedArgumentSourceImpl(
             nullifyMovedSources, getFeatureMoveOnlyClassesImpl(), argType) {
 
             let moveVarName = resolveMovedArgumentSourceNameImpl(
