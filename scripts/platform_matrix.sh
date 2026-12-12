@@ -179,7 +179,7 @@ run_linux() {
         runtime_status="failure"
         runtime_message="failed to run linux-riscv64 QEMU user-mode smoke"
       fi
-    elif ! run_with_timeout_capture /tmp/linux_ecs_run.log "$STAGE3_BIN" run "$ROOT_DIR/examples/seen-ecs-min/main.seen"; then
+    elif ! run_with_timeout_capture /tmp/linux_ecs_run.log "$STAGE3_BIN" run "$ROOT_DIR/examples/seen-ecs-min/src/main.seen"; then
       runtime_status="failure"
       runtime_message="failed to run seen-ecs-min"
     fi
