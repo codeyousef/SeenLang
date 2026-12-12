@@ -39,5 +39,11 @@ for profile in fast release undefined address; do
         'PASS: dyn boxes own their objects; borrowed dyn arguments are views'; do
         rg -Fxq "$line" "$TMP_DIR/dyn-ownership-$profile.log"
     done
+    # A `borrow dyn` result handing back a borrowed argument keeps that
+    # argument's box alive past the call (free, method, static and imported
+    # callees) and never drops the caller's object.
+    compile_case "$profile" dyn-borrowed-result "$ROOT_DIR/tests/codegen/dyn_borrowed_result/main.seen"
+    rg -Fxq 'borrowed results 444 drops 5' "$TMP_DIR/dyn-borrowed-result-$profile.log"
+    rg -Fxq 'PASS: borrowed dyn results outlive their call and never own the object' "$TMP_DIR/dyn-borrowed-result-$profile.log"
 done
-echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults and dyn ownership in fast release UBSan and ASan'
+echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults, dyn ownership and borrowed dyn results in fast release UBSan and ASan'
