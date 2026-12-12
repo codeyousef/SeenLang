@@ -1,0 +1,92 @@
+// Trait default methods are instantiated for every implementing type: the
+// default body runs with `this` as the implementor, reaches the implementor's
+// own methods, fills its vtable slot, and is found by direct and bound calls.
+// An implementation that writes the method keeps its own body.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+trait Shape {
+    fun area(this: Shape) r: Int
+    fun name(this: Shape) r: String
+    // Calls another trait method and its own parameters; the locals reuse
+    // the names of the caller's locals.
+    fun scaled(this: Shape, factor: Int, offset: Int) r: Int {
+        let total = this.area() * factor + offset
+        return total
+    }
+    fun describe(this: Shape, prefix: String) r: String {
+        let label = prefix + this.name() + "=" + this.scaled(2, 1).toString()
+        return label
+    }
+}
+
+// A trait made only of defaults is adopted by an impl block without methods.
+trait Tagged {
+    fun tag(this: Tagged, suffix: String) r: String { return "tag-" + suffix }
+}
+
+class Square { var side: Int }
+class Rect { var width: Int; var height: Int }
+
+// Square inherits both defaults.
+impl Shape for Square {
+    fun area(this: Square) r: Int { return this.side * this.side }
+    fun name(this: Square) r: String { return "square" }
+}
+
+// Rect overrides `scaled` and inherits `describe`, whose call to `scaled`
+// reaches the override.
+impl Shape for Rect {
+    fun area(this: Rect) r: Int { return this.width * this.height }
+    fun name(this: Rect) r: String { return "rect" }
+    fun scaled(this: Rect, factor: Int, offset: Int) r: Int {
+        return this.area() * factor * 10 + offset
+    }
+}
+
+impl Tagged for Square {}
+
+fun viaDyn(shape: dyn Shape, factor: Int) r: Int { return shape.scaled(factor, 3) }
+fun describeDyn(shape: dyn Shape) r: String { return shape.describe("dyn:") }
+fun viaBound<T: Shape>(shape: T, factor: Int) r: Int { return shape.scaled(factor, 5) }
+fun describeBound<T: Shape>(shape: T) r: String { return shape.describe("bound:") }
+
+fun check(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun exercise() r: Void {
+    let square = Square{side: 3}
+    let rect = Rect{width: 2, height: 4}
+    // Caller locals named like the default's parameters and locals.
+    let factor = 100
+    let offset = 200
+    let total = 300
+    let label = "caller"
+    check(square.scaled(2, 1) == 19, "direct default call")
+    check(rect.scaled(2, 1) == 161, "direct override call")
+    check(square.describe("d:") == "d:square=19", "direct default calling default")
+    check(rect.describe("d:") == "d:rect=161", "inherited default reaching override")
+    check(viaDyn(square, 3) == 30, "dyn default slot")
+    check(viaDyn(rect, 3) == 243, "dyn override slot")
+    check(describeDyn(square) == "dyn:square=19", "dyn String default")
+    check(describeDyn(rect) == "dyn:rect=161", "dyn String default over override")
+    check(viaBound<Square>(square, 4) == 41, "bound default call")
+    check(viaBound<Rect>(rect, 4) == 325, "bound override call")
+    check(describeBound<Square>(square) == "bound:square=19", "bound String default")
+    check(square.tag("s") == "tag-s", "empty impl block adopts defaults")
+    check(factor == 100 and offset == 200 and total == 300 and label == "caller",
+        "default parameters overwrote caller locals")
+}
+
+fun main() r: Int { unsafe {
+    exercise()
+    let baseline = seen_memory_used_bytes()
+    var round = 0
+    while round < 200 {
+        exercise()
+        round = round + 1
+    }
+    check(seen_memory_used_bytes() == baseline, "trait default calls leaked")
+    println("PASS: trait default methods in direct dyn and bound calls")
+    return 0
+} }

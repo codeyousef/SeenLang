@@ -18,5 +18,9 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" lifecycle "$ROOT_DIR/tests/codegen/test_dyn_trait_void.seen"
     rg -Fq 'PASS: dynamic Void dispatch preserves arguments nonvoid returns and exactly-once cleanup' "$TMP_DIR/lifecycle-$profile.log"
+    # Trait default methods: per-implementor instances reached by direct,
+    # dyn and bound calls, overrides kept, allocator baseline restored.
+    compile_case "$profile" trait-defaults "$ROOT_DIR/tests/codegen/test_trait_default_methods.seen"
+    rg -Fxq 'PASS: trait default methods in direct dyn and bound calls' "$TMP_DIR/trait-defaults-$profile.log"
 done
-echo 'PASS: dynamic Void calls and mixed return types in fast release UBSan and ASan'
+echo 'PASS: dynamic Void calls, mixed return types and trait defaults in fast release UBSan and ASan'

@@ -10,67 +10,13 @@ import codegen.ir_class_gen_support.{prepareGeneratedClassDecoratorSnapshotImpl}
 import codegen.ir_class_type_alias_state.{emitTraitVtableTypeState, tryHandleTypeAliasClassState}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
-import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{registerClassTraitImplsWithGlobalStateImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_decl_features.{generateHotReloadMethodsImpl}
-import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
 import codegen.ir_decl_registry.{registerFunctionStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
-import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_return_type_driver.{resolveMethodReturnTypeState}
-import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.type_registry_core.{registerStructMethodReg}
-
-fun emitTraitDefaultMethodState(ctx: CodegenLoweringContext,
-    output: StringBuilder, className: String, traitMethod: FunctionNode,
-    traitRetTypeName: String, varNames: Array<String>,
-    varRegs: Array<String>, varTypes: Array<String>) r: Void {
-
-    let defaultFuncName = className + "_" + traitMethod.name + "_default"
-    output.append("; trait default method: " + defaultFuncName + "\n")
-    let savedNestedState = beginLoweringNestedScratch(ctx, traitRetTypeName)
-    cseClear()
-    var defaultParamStr: String = ""
-    var paramIdx = 0
-    while paramIdx < traitMethod.params.length() {
-        if paramIdx > 0 {
-            defaultParamStr = defaultParamStr + ", "
-        }
-        let defaultParam = traitMethod.params[paramIdx]
-        let defaultParamSeenType =
-            normalizeDeclaredTypeNodeImpl(defaultParam.paramType)
-        let defaultParamType = mapTypeState(defaultParamSeenType)
-        let defaultParamReg = "%" + quoteIdentIfNeededImpl(defaultParam.name)
-        defaultParamStr = defaultParamStr + defaultParamType + " " +
-            defaultParamReg
-        let boundedCount = getBoundedActiveVarCountWithGlobalStateImpl(varNames)
-        setActiveVarCountWithGlobalStateImpl(storeActiveVariableBindingImpl(
-            varNames, varRegs, varTypes, boundedCount,
-            defaultParam.name, defaultParamReg, defaultParamSeenType))
-        paramIdx = paramIdx + 1
-    }
-    let defaultRetType = mapTypeState(traitRetTypeName)
-    getSharedCodegenState().output.append("define " + defaultRetType + " @" +
-        quoteIdentIfNeededImpl(defaultFuncName) + "(" + defaultParamStr +
-        ") {\n")
-    getSharedCodegenState().output.append("entry:\n")
-    lowerBlock(ctx, traitMethod.body)
-    if not isLoweringBlockTerminated(ctx) {
-        if defaultRetType == "void" {
-            getSharedCodegenState().output.append("  ret void\n")
-        } else {
-            getSharedCodegenState().output.append("  ret " + defaultRetType +
-                " zeroinitializer\n")
-        }
-    }
-    getSharedCodegenState().output.append("}\n\n")
-    unsafe { restoreLoweringNestedScratch(ctx, savedNestedState) }
-    registerFunctionStateImpl(defaultFuncName, traitRetTypeName,
-        getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl())
-}
 
 fun tryGenerateTraitClassState(ctx: CodegenLoweringContext,
     output: StringBuilder, classNode: ClassNode, varNames: Array<String>,
@@ -81,8 +27,10 @@ fun tryGenerateTraitClassState(ctx: CodegenLoweringContext,
         return false
     }
     let className = classNode.name
-    output.append("; trait " + className +
-        " (method signatures + default impls)\n")
+    // A default body is instantiated per implementor by the parser
+    // (instantiateParserTraitDefaultMethods): each copy is an ordinary
+    // implementation method of that type, so none is emitted here.
+    output.append("; trait " + className + " (method signatures)\n")
     var traitMethodIdx = 0
     while traitMethodIdx < classNode.methods.length() {
         let traitMethod = classNode.methods[traitMethodIdx]
@@ -96,10 +44,6 @@ fun tryGenerateTraitClassState(ctx: CodegenLoweringContext,
             getGlobalStructMethodNamesImpl(),
             getGlobalStructMethodRetTypesImpl(), getGlobalFuncNamesImpl(),
             getGlobalFuncRetTypesImpl())
-        if traitMethod.body.statements.length() > 0 {
-            emitTraitDefaultMethodState(ctx, output, className,
-                traitMethod, traitRetTypeName, varNames, varRegs, varTypes)
-        }
         traitMethodIdx = traitMethodIdx + 1
     }
     emitTraitVtableTypeState(output, classNode)
