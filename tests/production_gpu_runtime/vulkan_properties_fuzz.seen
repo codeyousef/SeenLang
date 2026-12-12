@@ -47,17 +47,17 @@ fun main() r: Int { unsafe {
         let result = value.decode(0, 1 as UInt64, 7 as UInt32, limits)
         if expected == "" {
             if result.isErr() { abort("Vulkan fuzz rejected valid generated SDK metadata") }
-            let report = result.unwrap()
+            let report = result.intoOk()
             if mode == 0 and report.capabilities.totalBytes != (1024 as UInt64) { abort("Vulkan local heap accounting changed") }
             if mode == 9 and report.identity.uuid != "808182838485868788898a8b8c8d8e8f" { abort("Vulkan unsigned UUID encoding changed") }
             report.release()
         } else {
             if result.isOkay() { abort("Vulkan fuzz accepted malformed SDK metadata") }
-            let error = result.unwrapErr()
+            let error = result.intoErr()
             if error.code != expected or error.retryable { abort("Vulkan fuzz diagnostic changed") }
             error.release()
         }
-        result.releaseContainer(); value.release(); limits.release(); cases = cases + 1
+        value.release(); limits.release(); cases = cases + 1
         if seen_memory_used_bytes() != baseline { abort("Vulkan metadata fuzz leaked an owning result") }
     }
     if seen_memory_used_bytes() != baseline { abort("Vulkan fuzz cleanup leaked") }

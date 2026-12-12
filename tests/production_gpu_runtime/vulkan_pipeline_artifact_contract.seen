@@ -11,7 +11,7 @@ extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: Stri
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun artifactReject(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
-    if result.isOkay() { result.unwrap().release(); abort("malformed physical ABI was accepted") }
+    if result.isOkay() { result.intoOk().release(); abort("malformed physical ABI was accepted") }
     let error = result.intoErr(); if error.code != "gpu.unsupported_abi" { abort("physical ABI diagnostic changed") }; error.release()
 }
 fun artifactMutate(text: String, index: Int, value: Int) r: String { unsafe {
@@ -88,7 +88,7 @@ fun artifactShared(text: String, length: Int, stride: Int, listed: Bool) r: Stri
     let output = artifactBinary(words); words.free(); decoration.free(); declarations.free(); store.free(); return output
 }
 fun artifactConsume(result: Result<GpuVulkanArtifact, GpuError>) r: Void {
-    if result.isOkay() { result.unwrap().release() } else { let error = result.unwrapErr(); if error.code != "gpu.unsupported_abi" and error.code != "gpu.limit" and error.code != "gpu.out_of_memory" { abort("fuzz diagnostic escaped contract") }; error.release() }; result.releaseContainer()
+    if result.isOkay() { result.intoOk().release() } else { let error = result.intoErr(); if error.code != "gpu.unsupported_abi" and error.code != "gpu.limit" and error.code != "gpu.out_of_memory" { abort("fuzz diagnostic escaped contract") }; error.release() }
 }
 fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let arguments = args()
@@ -99,7 +99,7 @@ fun main() r: Int { unsafe {
     if first.isErr() { println(first.unwrapErr().code); println(first.unwrapErr().operation); println(first.unwrapErr().message); abort("actual emitted foundation ABI was rejected") }
     if second.isErr() { println(second.unwrapErr().code); println(second.unwrapErr().operation); println(second.unwrapErr().message); abort("actual emitted increment ABI was rejected") }
     if first.unwrap().bindings.length() != 4 or second.unwrap().bindings.length() != 2 { abort("entry-specific reflected descriptor count changed") }
-    first.unwrap().release(); second.unwrap().release(); first.releaseContainer(); second.releaseContainer()
+    first.intoOk().release(); second.intoOk().release()
     let emittedShared = GpuVulkanArtifact.parse(binary, reflection, "sharedProbe")
     if emittedShared.isErr() { println(emittedShared.unwrapErr().code); println(emittedShared.unwrapErr().message); abort("actual emitted Workgroup storage was rejected") }
     if emittedShared.unwrap().sharedBytes != 16 or emittedShared.unwrap().x != 4 { abort("actual shared entry physical storage disagrees with reflection") }

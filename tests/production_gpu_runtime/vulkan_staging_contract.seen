@@ -27,7 +27,7 @@ fun waitReady(borrow ticket: GpuVulkanStagingTicket) r: Void {
     while polls < 100000 {
         let result = ticket.poll()
         if result.isErr() { abort("staging completion failed") }
-        let ready = result.unwrap(); result.releaseContainer()
+        let ready = result.intoOk()
         if ready { return }
         polls = polls + 1
     }
@@ -38,13 +38,13 @@ fun main() r: Int { unsafe {
     let world = mappingWorld(GpuMemoryKind.DeviceLocal); let op = world.operation
     let opened = GpuVulkanStagingRing.open(world.context, 1024 as UInt64, 64 as UInt64, 2, op)
     if opened.isErr() { abort("owned Vulkan staging ring unavailable") }
-    let ring = opened.unwrap(); opened.releaseContainer()
+    let ring = opened.intoOk()
     let allocated = GpuBuffer<UInt8>.allocate(world.allocator, 128 as UInt64, 1 as UInt64, 256 as UInt64, op)
     if allocated.isErr() { abort("staging device destination unavailable") }
-    let device = allocated.unwrap(); allocated.releaseContainer()
+    let device = allocated.intoOk()
     let hostResult = OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 64 as UInt64)
     if hostResult.isErr() { abort("staging host bytes unavailable") }
-    let host = hostResult.unwrap(); hostResult.releaseContainer(); var i = 0 as UInt64
+    let host = hostResult.intoOk(); var i = 0 as UInt64
     while i < (64 as UInt64) { host.data[i] = ((255 as UInt64) - i) as UInt8; i = i + (1 as UInt64) }
     let source = Span<UInt8>{data: host.data as *const UInt8, length: 29 as UInt64}
     let target = MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}
@@ -55,10 +55,10 @@ fun main() r: Int { unsafe {
     while cycle < 50 {
         let a = ring.reserve(29 as UInt64, op); let b = ring.reserve(29 as UInt64, op)
         if a.isErr() or b.isErr() { abort("staging capacity rejected valid tickets") }
-        let upload = a.unwrap(); a.releaseContainer(); let download = b.unwrap(); b.releaseContainer()
+        let upload = a.intoOk(); let download = b.intoOk()
         let saturated = ring.reserve(1 as UInt64, op)
         if saturated.isOkay() { abort("staging grew beyond its ticket bound") }
-        let full = saturated.unwrapErr(); saturated.releaseContainer(); full.release()
+        let full = saturated.intoErr(); full.release()
         gpuFixtureRejected(ring.close(), "gpu.busy")
         gpuFixtureRejected(gpuVkStagingUpload(upload, device, 3 as UInt64, op), "gpu.invalid")
         if not upload.valid() or not upload.reserved() or upload.bytes != (29 as UInt64) or upload.initialized != (0 as UInt64) {
@@ -82,7 +82,7 @@ fun main() r: Int { unsafe {
         // Completion must not free unread bytes while another ticket reuses its neighbour.
         let replacement = ring.reserve(29 as UInt64, op)
         if replacement.isErr() { abort("acknowledged staging slot was not reusable") }
-        let next = replacement.unwrap(); replacement.releaseContainer()
+        let next = replacement.intoOk()
         stagingCompleted(next.write(source, 0 as UInt64, op), true)
         stagingCompleted(download.read(target, 0 as UInt64, op), true)
         stagingReleased(next.release(), true); stagingReleased(download.release(), true)

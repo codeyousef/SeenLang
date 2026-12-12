@@ -15,11 +15,11 @@ fun main() r: Int { unsafe {
     let op = operation(); let limits = GpuLimits.bounded(4, 2, 64, 1048576 as UInt64)
     let discovered = GpuVulkanProvider.discover(op, limits, true)
     if discovered.isErr() { abort("Vulkan resource fault failed before reference discovery") }
-    let provider = discovered.unwrap(); discovered.releaseContainer(); let opened = openVulkanDevice(provider, 0, op)
+    let provider = discovered.intoOk(); let opened = openVulkanDevice(provider, 0, op)
     if opened.isErr() { abort("Vulkan resource fault failed before reference selection") }
-    let device = opened.unwrap(); opened.releaseContainer(); let created = device.createContext(op)
+    let device = opened.intoOk(); let created = device.createContext(op)
     if created.isErr() { abort("Vulkan resource fault failed before native context creation") }
-    var context = created.unwrap(); created.releaseContainer()
+    var context = created.intoOk()
     var index = 0
     while index < 16 {
         var kind = GpuMemoryKind.DeviceLocal; var blockBytes = 1024 as UInt64
@@ -28,19 +28,18 @@ fun main() r: Int { unsafe {
         let pooled = GpuAllocator.create(context, kind, blockBytes, 2, op)
         if arguments[1] == "binding-alignment-zero" {
             if pooled.isOkay() { abort("invalid native binding alignment admitted") }
-            let error = pooled.unwrapErr()
+            let error = pooled.intoErr()
             if error.code != arguments[2] or error.retryable { abort("Vulkan binding alignment diagnostic changed") }
             error.release()
         } else {
             if pooled.isErr() { abort("Vulkan resource fault failed before native buffer construction") }
-            let allocator = pooled.unwrap()
+            let allocator = pooled.intoOk()
             let allocated = GpuBuffer<UInt32>.allocate(allocator, 8 as UInt64, 4 as UInt64, 256 as UInt64, op)
             if allocated.isOkay() { abort("injected Vulkan native buffer fault was ignored") }
-            let error = allocated.unwrapErr(); allocated.releaseContainer()
+            let error = allocated.intoErr()
             if error.code != arguments[2] or error.retryable { abort("Vulkan native resource diagnostic changed") }
             error.release(); released(allocator.release(), true)
         }
-        pooled.releaseContainer()
         if device.core.resourceCommittedBytes != (0 as UInt64) or device.core.resourceBorrowers != 0 {
             abort("Vulkan native resource rejection retained commitment or context leases")
         }
@@ -50,7 +49,7 @@ fun main() r: Int { unsafe {
             released(context.release(), true)
             let fresh = device.createContext(op)
             if fresh.isErr() { abort("fresh context after native loss was rejected") }
-            context = fresh.unwrap(); fresh.releaseContainer()
+            context = fresh.intoOk()
         }
         index = index + 1
     }

@@ -13,11 +13,11 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun mapped(result: Result<GpuVulkanMappedRegion, GpuError>) r: GpuVulkanMappedRegion {
     if result.isErr() { abort("expected Vulkan mapping was rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun rejected(result: Result<GpuVulkanMappedRegion, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("injected Vulkan mapping fault was ignored") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code { println(error.code); abort("Vulkan mapping fault diagnostic changed") }
     error.release()
 }
@@ -29,11 +29,11 @@ fun main() r: Int { unsafe {
     let world = mappingWorld(kind); let allocator = world.allocator; let op = world.operation
     let created = GpuBuffer<UInt8>.allocate(allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)
     if created.isErr() { abort("mapping fault failed before allocation") }
-    let buffer = created.unwrap(); created.releaseContainer()
+    let buffer = created.intoOk()
     if arguments[1] == "map-flush-once" or arguments[1] == "map-noncoherent" {
         let other = GpuBuffer<UInt8>.allocate(allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)
         if other.isErr() { abort("noncoherent peer buffer unavailable") }
-        let second = other.unwrap(); other.releaseContainer()
+        let second = other.intoOk()
         let pending = region(second.region(0 as UInt64, 1 as UInt64, false, op))
         rejected(gpuVkMapBuffer(buffer, 0 as UInt64, 32 as UInt64, true, op), "gpu.busy")
         released(pending.release(), true)
