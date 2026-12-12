@@ -9870,10 +9870,6 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // worker count bounded, and process exit releases the module AST.
     let isolateLargeGraphChecks = modulePaths.length() > 48 and
         processForkAvailable()
-    // Development only (FEL-3128), removed with the migration override:
-    // report every failing module in one check instead of stopping at the
-    // first. The release gate rejects any SEEN_INTERNAL_MIGRATION_CHECK name.
-    let keepGoing = getOrDefault("SEEN_INTERNAL_MIGRATION_CHECK_KEEP_GOING", "") == "1"
     var failedModules = 0
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
@@ -9916,7 +9912,7 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             if semanticWorkerStatus != 0 {
                 println("    Error: semantic worker failed for: " +
                     modulePath)
-                if not keepGoing { return 1 }
+                // Report every failing module, then fail once.
                 failedModules = failedModules + 1
             }
         } else {
@@ -9932,7 +9928,6 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             if not semanticChecked.success {
                 println("  Semantic validation failed for: " + modulePath)
                 printLexicalSemanticDiagnostics(semanticChecked)
-                if not keepGoing { return 1 }
                 failedModules = failedModules + 1
             }
         }

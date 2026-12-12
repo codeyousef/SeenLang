@@ -45,10 +45,10 @@ fun safetyUnmigratedTestSwitchOn() r: Bool {
     return g_safetySwitchState == 1
 }
 
+// The unmigrated-module list is empty (FEL-3128): every compiler and
+// standard-library module passes every rule.
 fun safetyEnsureUnmigratedList() r: Void {
-    if g_safetyUnmigratedLoaded == 1 { return }
     g_safetyUnmigratedLoaded = 1
-    safetyAppendUnmigratedModules(g_safetyUnmigratedNames)
 }
 
 // Number of modules still on the unmigrated list.
@@ -57,53 +57,10 @@ fun safetyUnmigratedModuleCount() r: Int {
     return g_safetyUnmigratedNames.length()
 }
 
-// BEGIN INTERNAL MIGRATION CHECK OVERRIDE
-// Development only (FEL-3128). SEEN_INTERNAL_MIGRATION_CHECK holds a
-// comma-separated list of module identity prefixes. A listed module whose
-// identity starts with one of them is checked with all rules although its
-// line is still on the unmigrated list, so a migration can be iterated on
-// without rebuilding the compiler for every list edit. It can only add
-// checks, never remove one. Not a user feature: the release gate
-// (tests/misc_root_tests/seen_safety_migration_release_gate.sh) fails while
-// this block or its variable exists.
-var g_safetyCheckPrefixes: Array<String> = Array<String>()
-var g_safetyCheckPrefixesLoaded: Int = 0
-
-fun safetyMigrationCheckForced(moduleName: String) r: Bool {
-    if g_safetyCheckPrefixesLoaded == 0 {
-        g_safetyCheckPrefixesLoaded = 1
-        let spec = getOrDefault("SEEN_INTERNAL_MIGRATION_CHECK", "")
-        var segmentStart = 0
-        var i = 0
-        while i <= spec.length() {
-            var atBreak = false
-            if i == spec.length() {
-                atBreak = true
-            } else {
-                if spec.byteAt(i) == 44 { atBreak = true }
-            }
-            if atBreak {
-                if i > segmentStart {
-                    g_safetyCheckPrefixes.push(spec.substring(segmentStart, i))
-                }
-                segmentStart = i + 1
-            }
-            i = i + 1
-        }
-    }
-    var p = 0
-    while p < g_safetyCheckPrefixes.length() {
-        if moduleName.startsWith(g_safetyCheckPrefixes[p]) { return true }
-        p = p + 1
-    }
-    return false
-}
-// END INTERNAL MIGRATION CHECK OVERRIDE
 
 // True when the identity names a module on the unmigrated list.
 fun safetyUnmigratedListContains(moduleName: String) r: Bool {
     if moduleName == "" { return false }
-    if safetyMigrationCheckForced(moduleName) { return false }
     safetyEnsureUnmigratedList()
     var i = 0
     while i < g_safetyUnmigratedNames.length() {
@@ -237,184 +194,3 @@ fun safetyCacheSignature() r: String {
     return signature
 }
 
-// BEGIN UNMIGRATED MODULE LIST
-// One line per compiler or standard-library module that is not migrated to
-// the memory-safety rules yet. Delete a module's line when it is migrated.
-// A new compiler or standard-library module written in the old style needs a
-// line here. The 0.23.0 release gate fails while any line remains.
-fun safetyAppendUnmigratedCompiler0(unmigrated: Array<String>) r: Void {
-    unmigrated.push("seen_compiler.src.bootstrap.allocation_owner")
-    unmigrated.push("seen_compiler.src.bootstrap.frontend")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_atomics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_builtins")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_context")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_emitter")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_layout")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_matrix_memory")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_memory")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_scalar_plan")
-    unmigrated.push("seen_compiler.src.codegen.gpu.amdgpu_subgroup_reduce")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_atomics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_context")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_emitter")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_intrinsics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_math")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_memory")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_regions")
-    unmigrated.push("seen_compiler.src.codegen.gpu.metal_scalar_plan")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_atomics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_context")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_cooperative")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_emitter")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_layout")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_memory")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_scalar_plan")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_subgroup")
-    unmigrated.push("seen_compiler.src.codegen.gpu.ptx_text")
-    unmigrated.push("seen_compiler.src.codegen.gpu.scalar_mxfp4")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_atomics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_casts")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_cooperative")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_emitter")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_function")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_intrinsics")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_math")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_memory")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_regions")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_scalar_plan")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_shared")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_subgroup")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_values")
-    unmigrated.push("seen_compiler.src.codegen.gpu.spirv_words")
-    unmigrated.push("seen_compiler.src.codegen.gpu_artifact")
-    unmigrated.push("seen_compiler.src.codegen.gpu_artifact_manifest")
-    unmigrated.push("seen_compiler.src.codegen.gpu_bytes")
-    unmigrated.push("seen_compiler.src.codegen.gpu_extract")
-    unmigrated.push("seen_compiler.src.codegen.gpu_float_literals")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_call_graph")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_clone")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_convergence")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_definitions")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_model")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_structure")
-    unmigrated.push("seen_compiler.src.codegen.gpu_ir_verify")
-    unmigrated.push("seen_compiler.src.codegen.gpu_lower_context")
-    unmigrated.push("seen_compiler.src.codegen.gpu_lower_program")
-    unmigrated.push("seen_compiler.src.codegen.gpu_lower_values")
-    unmigrated.push("seen_compiler.src.codegen.gpu_manifest")
-    unmigrated.push("seen_compiler.src.codegen.gpu_options")
-    unmigrated.push("seen_compiler.src.codegen.gpu_reflection")
-    unmigrated.push("seen_compiler.src.codegen.gpu_specialization")
-    unmigrated.push("seen_compiler.src.codegen.gpu_target_model")
-}
-
-fun safetyAppendUnmigratedCompiler1(unmigrated: Array<String>) r: Void {
-    unmigrated.push("seen_compiler.src.codegen.ir_assignment_coerce")
-    unmigrated.push("seen_compiler.src.codegen.ir_assignment_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_assignment_receiver_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_autofree_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_binary_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_binary_operand_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_binary_short_circuit_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_bounds_proof")
-    unmigrated.push("seen_compiler.src.codegen.ir_bounds_proof_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_call_args_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_call_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_call_low_level_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_call_regular_emit")
-    unmigrated.push("seen_compiler.src.codegen.ir_class_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_class_method_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_closure_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_feature_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_global_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_metrics_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_module_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_target_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_codegen_type_state")
-    unmigrated.push("seen_compiler.src.codegen.ir_conditional_expr_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_constructor_call_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_decl_late_declares")
-    unmigrated.push("seen_compiler.src.codegen.ir_decl_registration_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_declarations")
-    unmigrated.push("seen_compiler.src.codegen.ir_drop_glue")
-    unmigrated.push("seen_compiler.src.codegen.ir_expr_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_expr_type_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_forin_iterator_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_forin_statement_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_function_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_function_scratch_bridge")
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate")
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_function_abi")
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_function_body")
-}
-
-fun safetyAppendUnmigratedCompiler2(unmigrated: Array<String>) r: Void {
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_aggregate_visit")
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_call_type")
-    unmigrated.push("seen_compiler.src.codegen.ir_generic_type_specialize")
-    unmigrated.push("seen_compiler.src.codegen.ir_if_statement_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_let_statement_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_link_gen")
-    unmigrated.push("seen_compiler.src.codegen.ir_loop_statement_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_lowering_context_bridge")
-    unmigrated.push("seen_compiler.src.codegen.ir_method_call_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_module_function_identity")
-    unmigrated.push("seen_compiler.src.codegen.ir_return_statement_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_stmt_driver")
-    unmigrated.push("seen_compiler.src.codegen.ir_stmt_scope")
-    unmigrated.push("seen_compiler.src.codegen.ir_type_dispatch")
-    unmigrated.push("seen_compiler.src.codegen.ir_when_expression_driver")
-    unmigrated.push("seen_compiler.src.codegen.llvm_ir_gen")
-    unmigrated.push("seen_compiler.src.codegen.source_coverage_emit")
-}
-
-fun safetyAppendUnmigratedCompiler3(unmigrated: Array<String>) r: Void {
-    unmigrated.push("seen_compiler.src.lsp.jsonrpc")
-    unmigrated.push("seen_compiler.src.lsp.server")
-    unmigrated.push("seen_compiler.src.lsp.types")
-    unmigrated.push("seen_compiler.src.macro.ast_node")
-    unmigrated.push("seen_compiler.src.macro.expander")
-    unmigrated.push("seen_compiler.src.macro.interpreter")
-    unmigrated.push("seen_compiler.src.macro.registry")
-    unmigrated.push("seen_compiler.src.main_compiler")
-    unmigrated.push("seen_compiler.src.parser.real_parser")
-    unmigrated.push("seen_compiler.src.tools.c_import_ast")
-    unmigrated.push("seen_compiler.src.tools.c_import_layout")
-    unmigrated.push("seen_compiler.src.tools.gpu_command")
-    unmigrated.push("seen_compiler.src.tools.gpu_emit_command")
-    unmigrated.push("seen_compiler.src.typechecker.borrow_checker")
-    unmigrated.push("seen_compiler.src.typechecker.convention_inference")
-    unmigrated.push("seen_compiler.src.typechecker.determinism")
-    unmigrated.push("seen_compiler.src.typechecker.gpu_module_frontend")
-    unmigrated.push("seen_compiler.src.typechecker.gpu_scope")
-    unmigrated.push("seen_compiler.src.typechecker.interfaces")
-    unmigrated.push("seen_compiler.src.typechecker.lexical_semantic")
-    unmigrated.push("seen_compiler.src.typechecker.liveness")
-    unmigrated.push("seen_compiler.src.typechecker.local_types")
-    unmigrated.push("seen_compiler.src.typechecker.ownership_checker")
-    unmigrated.push("seen_compiler.src.typechecker.ownership_rules")
-    unmigrated.push("seen_compiler.src.typechecker.region_checker")
-    unmigrated.push("seen_compiler.src.typechecker.semantic_registry")
-    unmigrated.push("seen_compiler.src.typechecker.unsafe_checker")
-}
-
-fun safetyAppendUnmigratedRestored(unmigrated: Array<String>) r: Void {
-}
-
-fun safetyAppendUnmigratedStd0(unmigrated: Array<String>) r: Void {
-}
-
-fun safetyAppendUnmigratedStd1(unmigrated: Array<String>) r: Void {
-}
-
-// END UNMIGRATED MODULE LIST
-
-fun safetyAppendUnmigratedModules(unmigrated: Array<String>) r: Void {
-    safetyAppendUnmigratedCompiler0(unmigrated)
-    safetyAppendUnmigratedCompiler1(unmigrated)
-    safetyAppendUnmigratedCompiler2(unmigrated)
-    safetyAppendUnmigratedCompiler3(unmigrated)
-    safetyAppendUnmigratedRestored(unmigrated)
-    safetyAppendUnmigratedStd0(unmigrated)
-    safetyAppendUnmigratedStd1(unmigrated)
-}
