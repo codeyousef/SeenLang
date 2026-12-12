@@ -8318,14 +8318,38 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
         bcUseName(bc, name, false)
         return
     }
+    let defaultOwner = bcMapDefaultOwnerOf(bc, binding)
+    // Only `x = map.getOrDefault(k, T{..})` hands its default to x's hidden
+    // owner; any other getOrDefault default in the value (nested in a call,
+    // or in that default) is dropped when the statement ends (codegen
+    // dropBeginDefaultOwnerPolicyState), so x must not be pointed at it.
+    let ownedDefault = defaultOwner >= 0 and
+        bcMapDefaultIsTemporary(bc, registry, program, value) and
+        not bcHasMapDefaultTemporary(bc, registry, program, value.arguments[1])
+    if not ownedDefault and bcHasMapDefaultTemporary(bc, registry, program, value) {
+        let message = "borrow " + bcQuote(name) + " cannot be pointed at " +
+            bcQuote(bcText(bc, value, 0)) + ": it may be the default of a getOrDefault " +
+            "call, which is dropped when the statement ends" +
+            bcNote(bcBindingDescription(bc, binding)) +
+            bcNote("assignment, " + bcPosition(bc.currentLine,
+                bc.currentColumn) + ": only `" + name + " = map.getOrDefault(" +
+                "key, default)` itself keeps its default alive for " +
+                bcQuote(name)) +
+            bcHelp("bind the result with `let` in the scope that reads it " +
+                "(a let keeps its getOrDefault defaults until its scope " +
+                "ends), or assign the getOrDefault call directly")
+        bcReportHere(bc, "E_BORROW_ESCAPES", message)
+        bcEval(bc, registry, localTypes, program, rootBody, value, 0)
+        bcUseName(bc, name, false)
+        return
+    }
     bcEval(bc, registry, localTypes, program, rootBody, value, 1)
     let paths = Array<String>()
     let exclusives = Array<Int>()
     bcCollectHolds(bc, registry, program, value, false, paths, exclusives)
     bcMarkSupersededLoans(bc, binding)
     let firstNewLoan = bc.lPaths.length()
-    let defaultOwner = bcMapDefaultOwnerOf(bc, binding)
-    if defaultOwner >= 0 and bcMapDefaultIsTemporary(bc, registry, program, value) {
+    if ownedDefault {
         // `x = map.getOrDefault(k, T{..})`: x's hidden owner drops the
         // default it held and owns the new one (ownershipAssignsMapDefaultLater),
         // so no other live borrow of the old default may remain.

@@ -1,0 +1,25 @@
+// EXPECT: E_BORROW_ESCAPES
+// Only `e = map.getOrDefault(k, T{..})` itself keeps its default alive for
+// e. A default reached through another call is dropped when the statement
+// ends, so e must not be pointed at it.
+class Entry {
+    let id: Int
+    let label: String
+    fun drop() r: Void { println("drop " + this.label) }
+}
+
+fun same(e: Entry) r: borrow Entry { return e }
+
+fun pick(map: HashMap<Int,Entry>, key: Int) r: Int {
+    var e = map.getOrDefault(0, Entry{id: -1, label: "first"})
+    if key > 0 {
+        e = same(map.getOrDefault(key, Entry{id: -2, label: "second"}))
+    }
+    return e.id
+}
+
+fun main() r: Int {
+    let map = HashMap<Int,Entry>(4)
+    println(pick(map, 3).toString())
+    return 0
+}
