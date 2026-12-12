@@ -39,6 +39,7 @@ import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ow
 //
 // Binding kinds: 1 owner, 2 shared borrow, 3 exclusive borrow, 4 Copy value.
 
+import parser.real_parser.{takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode}
 import env.env.{has}
 import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
@@ -5049,13 +5050,18 @@ fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, l
         parameter = parameter + 1
     }
     if closureHasBlock(closure) {
-        let closureBlock = parserClosureBlockAt(bc.deferClosureBlock)
+        // The walk owns the body: it is taken out of the parser's closure registry
+        // and put back afterwards, so no borrow of the registry is held across
+        // calls that read other bodies (a body cannot contain its own closure).
+        let closureBlockId = bc.deferClosureBlock
+        let closureBlock = takeParserClosureBlockAt(closureBlockId)
         var statement = 0
         while statement < closureBlock.statements.length() and not bc.flowDead {
             bc.curIndex = statement; bc.statementPath.push(statement)
             bcStatement(bc, registry, localTypes, program, closureBlock, closureBlock.statements[statement])
             bc.statementPath.pop(); statement = statement + 1
         }
+        restoreParserClosureBlockAt(closureBlockId, closureBlock)
     }
     if not bc.flowDead {
         let tail = bc.liveness.statementLines.length() - 1

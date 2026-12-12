@@ -2,6 +2,7 @@ import typechecker.ownership_rules.{conventionResultOnlyReceiver}
 import env.env.{has}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.borrow_checker.{bcDeclaredExpressionIdentity, bcCopiesScalarNullableReturn}
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames}
 import typechecker.liveness.{computeClosureLiveness}
 // convention_inference.seen - inferred parameter, receiver and result
@@ -728,12 +729,17 @@ fun cwInlineClosure(w: ConventionWalk, registry: SemanticDeclarationRegistry, lo
     }
     cwBeginScope(w)
     if closureHasBlock(closure) {
-        let block = getClosureBlock(closure)
+        // The walk owns the body: it is taken out of the parser's closure registry
+        // and put back afterwards, so no borrow of the registry is held across
+        // calls that read other bodies (a body cannot contain its own closure).
+        let blockId = parserClosureBlockId(closure)
+        let block = takeParserClosureBlockAt(blockId)
         var statement = 0
         while statement < block.statements.length() {
             cwStatement(w, registry, localTypes, program, block.statements[statement])
             statement = statement + 1
         }
+        restoreParserClosureBlockAt(blockId, block)
     }
     w.bc.ordinal = w.bc.liveness.statementLines.length() - 1
     w.bc.currentOrdinal = w.bc.ordinal

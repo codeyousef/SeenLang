@@ -1,3 +1,4 @@
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import typechecker.ownership_rules.{conventionForParameter, conventionForReceiver}
@@ -1616,12 +1617,17 @@ fun regionCheckClosure(ctx: RegionCheckContext, registry: SemanticDeclarationReg
         index = index + 1
     }
     if closureHasBlock(expression) {
-        let block = getClosureBlock(expression)
+        // The walk owns the body: it is taken out of the parser's closure registry
+        // and put back afterwards, so no borrow of the registry is held across
+        // calls that read other bodies (a body cannot contain its own closure).
+        let blockId = parserClosureBlockId(expression)
+        let block = takeParserClosureBlockAt(blockId)
         index = 0
         while index < block.statements.length() {
             regionCheckStatement(ctx, registry, program, block.statements[index])
             index = index + 1
         }
+        restoreParserClosureBlockAt(blockId, block)
     }
     if expression.operands.length() > 0 {
         regionCheckExpression(ctx, registry, program, expression.operands[0], depth + 1)

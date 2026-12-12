@@ -1,5 +1,6 @@
 import typechecker.ownership_rules.{nullableGuardMayChange, nullableGuardInterrupted, nullableGuardNames, nullableGuardPath, nullableGuardNullLiteral, nullableGuardCallables, nullableGuardCallCaptures}
 import parser.real_parser.{parserClosureCaptureNames, parserCaptureBlock}
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{parserGlobalType, parserGlobalLiteral}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import json.builder.{releaseJsonText}
@@ -3917,9 +3918,14 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
         if closureHasBlock(expression) {
             // The value is owned by operands[0], outside the block's empty
             // trailing statement. Check it while the block locals are live.
-            semanticCheckClosureBlock(result, registry, getClosureBlock(expression),
+            // The check owns the body: it is taken out of the parser's
+            // closure registry for the walk and restored afterwards.
+            let closureBlockId = parserClosureBlockId(expression)
+            let closureBody = takeParserClosureBlockAt(closureBlockId)
+            semanticCheckClosureBlock(result, registry, closureBody,
                 expression, bindings, moduleName, file, ownerType,
                 genericOwner, genericNames)
+            restoreParserClosureBlockAt(closureBlockId, closureBody)
             bindings.endScope()
             g_semNarrowed = enclosingNarrowed
             return

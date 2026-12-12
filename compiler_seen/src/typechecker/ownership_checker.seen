@@ -2,6 +2,7 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef}
 import typechecker.local_types.{localTypeIsRawNullable}
+import parser.real_parser.{takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureBlockId, parserClosureBlockAt}
 import parser.real_parser.{parserClosureCaptureNames}
 import typechecker.semantic_registry.{semanticClassHasInheritance}
@@ -2123,8 +2124,8 @@ fun ownMethodCall(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTy
         if call.arguments.length() == 2 and builtinMapMethodTakesDefault(
             localTypeBaseName(receiverIdentity), methodName, 1) {
             // The key is read; the default moves into the map call.
-            ownRead(c, call.arguments[0])
-            ownConsume(c, call.arguments[1], "passed to '" + methodName +
+            ownRead(c, rootFunction, localTypes, registry, call.arguments[0])
+            ownConsume(c, rootFunction, localTypes, registry, call.arguments[1], "passed to '" + methodName +
                 "', which takes ownership of its default")
             return
         }
@@ -2405,7 +2406,11 @@ fun ownClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeT
         }
         ownBeginScope(c)
         if closureHasBlock(closure) {
-            let block = getClosureBlock(closure)
+            // The walk owns the body: it is taken out of the parser's closure registry
+            // and put back afterwards, so no borrow of the registry is held across
+            // calls that read other bodies (a body cannot contain its own closure).
+            let blockId = parserClosureBlockId(closure)
+            let block = takeParserClosureBlockAt(blockId)
             var statement = 0
             while statement < block.statements.length() {
                 c.statementPath.push(statement)
@@ -2413,6 +2418,7 @@ fun ownClosure(c: OwnChecker, rootFunction: FunctionNode, localTypes: LocalTypeT
                 c.statementPath.pop()
                 statement = statement + 1
             }
+            restoreParserClosureBlockAt(blockId, block)
         }
         if closure.operands.length() > 0 {
             if c.returnsBorrow != 0 { ownRead(c, rootFunction, localTypes, registry, closure.operands[0]) }
