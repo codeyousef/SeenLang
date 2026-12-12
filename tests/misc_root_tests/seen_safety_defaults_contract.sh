@@ -49,22 +49,16 @@ fail() {
     exit 1
 }
 
-# Every fixture follows the 0.23 rules except the null_* trap programs: they
-# dereference null through a non-nullable type, which the rules reject before
-# the run-time trap can be reached, so they still compile under the
-# repository's temporary unmigrated-test switch (FEL-3125).
-migration_switch() {
-    case "$1" in
-        null_*) echo 1 ;;
-        *) echo 0 ;;
-    esac
-}
+# Every fixture compiles with all 0.23 rules on. Null through a non-nullable
+# type is rejected at compile time (null_field, null_method, null_index,
+# null_chain); the run-time null trap stays reachable only through unsafe code
+# that turns a null raw pointer into an object handle (null_unsafe_*).
 
 # compile <name> <output-tag> [compiler flags...]
 compile() {
     local name=$1 tag=$2
     shift 2
-    if ! SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+    if ! SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$tag" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} "$@" >"$WORK_DIR/$tag.compile.log" 2>&1; then
@@ -107,7 +101,7 @@ expect_trap() {
 # expect_rejected <name> <diagnostic code>: the compiler refuses the program.
 expect_rejected() {
     local name=$1 code=$2
-    if SEEN_INTERNAL_UNMIGRATED_TESTS=$(migration_switch "$name") \
+    if SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
         timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" compile "$FIXTURES/$name.seen" \
         "$WORK_DIR/$name" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$WORK_DIR/$name.compile.log" 2>&1; then
@@ -119,46 +113,69 @@ expect_rejected() {
     [ ! -e "$WORK_DIR/$name" ] || fail "$name: rejected program left a binary"
 }
 
-# --- Null dereference traps by default -----------------------------------
-compile null_field null_field
+# expect_rejected_at <name> <code> <line:column>...: rejected with exactly one
+# <code> diagnostic per listed source position, and no other error.
+expect_rejected_at() {
+    local name=$1 code=$2 position count
+    shift 2
+    expect_rejected "$name" "$code"
+    count=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK_DIR/$name.compile.log" | grep -c '^error\[' || true)
+    [ "$count" -eq "$#" ] ||
+        { tail -n 40 "$WORK_DIR/$name.compile.log" >&2
+          fail "$name: expected $# error(s), got $count"; }
+    for position in "$@"; do
+        grep -Fq -- "fel-3121/$name.seen:$position" "$WORK_DIR/$name.compile.log" ||
+            { tail -n 40 "$WORK_DIR/$name.compile.log" >&2
+              fail "$name: no $code at $position"; }
+    done
+}
+
+# --- Null through a non-nullable type is a compile-time error -------------
+expect_rejected_at null_field E_NULL_NOT_ALLOWED 9:5
+expect_rejected_at null_method E_NULL_NOT_ALLOWED 16:5
+expect_rejected_at null_index E_NULL_NOT_ALLOWED 9:5 21:5
+expect_rejected_at null_chain E_NULL_NOT_ALLOWED 8:5
+
+# --- Null handles made in unsafe code trap at run time --------------------
+compile null_unsafe_field null_field
 run null_field
 expect_out null_field "present balance: 40"
 expect_out null_field "before null field access"
 refuse_out null_field "after null field access"
 expect_trap null_field \
-    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_unsafe_field.seen:29"
 
-compile null_method null_method
+compile null_unsafe_method null_method
 run null_method
 expect_out null_method "live bump: 11"
 expect_out null_method "before null method call"
 refuse_out null_method "after null method call"
 expect_trap null_method \
-    "PANIC: null dereference: method call on a null object at seenlang/tests/fixtures/fel-3121/null_method.seen:32"
+    "PANIC: null dereference: method call on a null object at seenlang/tests/fixtures/fel-3121/null_unsafe_method.seen:36"
 
-compile null_index null_index
+compile null_unsafe_index null_index
 run null_index
-expect_out null_index "head value: 3"
 expect_out null_index "real element: 11"
 expect_out null_index "before null indexing"
 refuse_out null_index "after null indexing"
 expect_trap null_index \
-    "PANIC: null dereference: indexing on a null object at seenlang/tests/fixtures/fel-3121/null_index.seen:31"
+    "PANIC: null dereference: indexing on a null object at seenlang/tests/fixtures/fel-3121/null_unsafe_index.seen:23"
 
-compile null_chain null_chain
+compile null_unsafe_chain null_chain
 run null_chain
 expect_out null_chain "second: 2"
+expect_out null_chain "before null chain"
 refuse_out null_chain "after null chain"
 expect_trap null_chain \
-    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_chain.seen:12"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_unsafe_chain.seen:20"
 
 # --- The release pipeline traps too ---------------------------------------
-compile null_field null_field_release --release
+compile null_unsafe_field null_field_release --release
 run null_field_release
 expect_out null_field_release "present balance: 40"
 refuse_out null_field_release "after null field access"
 expect_trap null_field_release \
-    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_field.seen:24"
+    "PANIC: null dereference: field access on a null object at seenlang/tests/fixtures/fel-3121/null_unsafe_field.seen:29"
 
 # --- Integer overflow wraps deterministically at -O3 ----------------------
 compile overflow_wrap overflow_wrap
