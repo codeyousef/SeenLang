@@ -366,7 +366,13 @@ static inline void pool_list_remove(PoolSlab *slab) {
 
 /* AddressSanitizer cannot see slots recycled inside a slab. In ASan builds a
  * released slot is poisoned (all but its free-list link) and unpoisoned when
- * handed out again, so use-after-free of pool memory is reported. */
+ * handed out again, so use-after-free of pool memory is reported.
+ * LeakSanitizer scans only its own heap chunks, stacks, globals and TLS, not
+ * the anonymous mappings slabs come from: a heap buffer owned by a live pool
+ * object (an Array field of a class held by a global) would be reported as a
+ * leak. Every slab is therefore a root region while it is mapped, and a
+ * released slot is cleared (past its link) before it is poisoned, so only
+ * live slots keep heap buffers reachable. */
 #if defined(__SANITIZE_ADDRESS__)
 #define SEEN_POOL_ASAN 1
 #elif defined(__has_feature)
@@ -376,8 +382,16 @@ static inline void pool_list_remove(PoolSlab *slab) {
 #endif
 #ifdef SEEN_POOL_ASAN
 #include <sanitizer/asan_interface.h>
+#include <sanitizer/lsan_interface.h>
 #define SEEN_POOL_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION((p), (n))
-#define SEEN_POOL_POISON_RELEASED(p, n) ASAN_POISON_MEMORY_REGION((p), (n))
+#define SEEN_POOL_POISON_RELEASED(p, n) do { \
+        memset((char *)(p) + sizeof(void *), 0, (size_t)(n) - sizeof(void *)); \
+        ASAN_POISON_MEMORY_REGION((p), (n)); \
+    } while (0)
+#define SEEN_POOL_LSAN_ROOT(slab) \
+    __lsan_register_root_region((slab), POOL_SLAB_SIZE)
+#define SEEN_POOL_LSAN_UNROOT(slab) \
+    __lsan_unregister_root_region((slab), POOL_SLAB_SIZE)
 /* The free-list link lives in the released slot; only the allocator reads it. */
 static inline void *seen_pool_read_link(void *slot) {
     ASAN_UNPOISON_MEMORY_REGION(slot, sizeof(void *));
@@ -388,6 +402,8 @@ static inline void *seen_pool_read_link(void *slot) {
 #else
 #define SEEN_POOL_UNPOISON(p, n) ((void)0)
 #define SEEN_POOL_POISON_RELEASED(p, n) ((void)0)
+#define SEEN_POOL_LSAN_ROOT(slab) ((void)0)
+#define SEEN_POOL_LSAN_UNROOT(slab) ((void)0)
 #define seen_pool_read_link(slot) (*(void **)(slot))
 #endif
 
@@ -395,6 +411,7 @@ static void pool_slab_release(PoolSlab *slab) {
     size_t capacity = slab->capacity;
     SEEN_POOL_UNPOISON(slab, capacity);
     (void)pool_slab_register(slab, NULL);
+    SEEN_POOL_LSAN_UNROOT(slab);
     pool_os_unmap(slab);
     pool_committed_bytes -= (int64_t)capacity;
     seen_memory_release_bytes((int64_t)capacity);
@@ -419,6 +436,7 @@ static PoolSlab *pool_slab_acquire(unsigned cls) {
             seen_memory_release_bytes((int64_t)capacity);
             return NULL;
         }
+        SEEN_POOL_LSAN_ROOT(slab);
         pool_committed_bytes += (int64_t)capacity;
         slab->capacity = (uint32_t)capacity;
     }
