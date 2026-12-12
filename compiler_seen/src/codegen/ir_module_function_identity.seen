@@ -1600,6 +1600,33 @@ fun moduleFunctionValueSignatureImpl(name: String) r: String {
     return complete
 }
 
+// Word written on parameter `index` of function item `name`, "" when none.
+// The definition's parameter storage follows the written word only
+// (parameterConvention): an inferred `ref` keeps the handle ABI.
+fun moduleFunctionValueParameterWrittenImpl(name: String, index: Int) r: String {
+    let declaration = moduleFunctionValueDeclarationImpl(name)
+    if declaration < 0 { return "" }
+    let registry = g_moduleFunctionBindingRegistry
+    let canonical = registry.canonicalNames[declaration]
+    let parameters = registry.callableParameterTypeList(declaration)
+    if parameters == "" or parameters.length() > 4096 { return "" }
+    let entries = parameters.split(";")
+    if index < 0 or index >= entries.length() { entries.free(); return "" }
+    let parameter = parseTypeRef(entries[index], 0, 0, "")
+    var written = parameter.ownership
+    parameter.free()
+    entries.free()
+    var wordIndex = 0
+    while wordIndex < registry.parameterOwners.length() {
+        if registry.parameterOwners[wordIndex] == canonical and
+            registry.parameterIndices[wordIndex] == index {
+            written = registry.parameterOwnerships[wordIndex]
+        }
+        wordIndex = wordIndex + 1
+    }
+    return written
+}
+
 // True when parameter `index` of function item `name` has no known
 // convention: nothing is written, nothing was inferred, and its module is on
 // the temporary unmigrated list (inference never runs there, for example in
