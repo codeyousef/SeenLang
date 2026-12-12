@@ -112,8 +112,10 @@ fun peerInvalidActivation(count: Int32, op: OperationContext) r: Void {
     if peer.enabled or not peer.closed { abort("705 cleanup retained peer admission") }
     peerReleased(peer.release(), true)
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+/// Returns 0 after a capability fault, 1 after the activation fault and 2
+/// after the reference or copy fault run.
+fun peerContractRun() r: Int { unsafe {
+    let arguments = args()
     if arguments.length() < 2 or arguments.length() > 3 { abort("CUDA peer fixture requires a mode and optional expected capability error") }
     let fault = arguments[1] == "copy-second-error"; let capabilityFault = arguments.length() == 3
     let activationFault = arguments[1] == "peer-enable-invalid"
@@ -131,8 +133,6 @@ fun main() r: Int { unsafe {
         if arguments[1] == "peer-query-error" { if error.nativeCode.isNone() or error.nativeCode.unwrap() != (999 as Int64) { abort("CUDA capability error lost original native status") } }
         if arguments[1] == "peer-query-oom" { if error.nativeCode.isNone() or error.nativeCode.unwrap() != (2 as Int64) { abort("CUDA capability OOM lost original native status") } }
         error.release(); op.traceId.free(); op.limits.free(); op.free(); releaseArgs(arguments)
-        if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("capability rejection retained Seen owners") }
-        println("PASS: actual SDK capability adverse reply rejected with typed error and exact owner drain")
         return 0
     }
     let local = peerTake<GpuCudaPeerCapability>(GpuCudaPeerCapability.query(0 as Int32, 0 as Int32, op))
@@ -154,8 +154,21 @@ fun main() r: Int { unsafe {
         capability.free()
     } else if not fault and not activationFault { println("CLASSIFICATION: one physical CUDA device; distinct-device peer-positive path not executed") }
     op.traceId.free(); op.limits.free(); op.free(); releaseArgs(arguments)
+    if activationFault { return 1 }
+    return 2
+} }
+/// The contract runs in peerContractRun so every local it creates has
+/// dropped before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    let path = peerContractRun()
+    if path == 0 {
+        if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("capability rejection retained Seen owners") }
+        println("PASS: actual SDK capability adverse reply rejected with typed error and exact owner drain")
+        return 0
+    }
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("CUDA peer transport retained Seen owners") }
-    if activationFault { println("PASS: actual SDK invalid-ordinal enable remains inadmissible; cleanup 705 is injected, not physical peer evidence") }
+    if path == 1 { println("PASS: actual SDK invalid-ordinal enable remains inadmissible; cleanup 705 is injected, not physical peer evidence") }
     else { println("PASS: actual CUDA cross-ring byte transfer, capability classification, cancellation, retained owners and failure isolation") }
     return 0
 } }

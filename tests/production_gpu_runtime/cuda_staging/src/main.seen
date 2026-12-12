@@ -358,8 +358,8 @@ fun failureCycle(ref ring: GpuCudaStagingRing, op: OperationContext, mode: Strin
     if error.code != "gpu.unavailable" { abort("CUDA staging poison diagnostic changed") }; error.release()
     doneReleased(source.release(), true); host.close(); host.free()
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+fun stagingContractRun() r: Void { unsafe {
+    let arguments = args()
     classification()
     if arguments.length() != 2 { abort("CUDA staging requires explicit test mode") }
     let mode = arguments[1]
@@ -399,6 +399,12 @@ fun main() r: Int { unsafe {
     rejectReservation(ring.reserve(1 as UInt64, op), "gpu.invalid")
     doneReleased(ring.release(), true)
     op.traceId.free(); op.limits.free(); op.free(); releaseArgs(arguments)
+} }
+/// The contract runs in stagingContractRun so every local it creates has
+/// dropped before main compares the allocator counter.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    stagingContractRun()
     if seen_memory_used_bytes() != baseline { abort("CUDA pinned staging retained live allocation") }
     println("PASS: CUDA pinned staging H2D D2D D2H bounded tickets retained borrowers consumer acknowledgement and cold cleanup")
     return 0
