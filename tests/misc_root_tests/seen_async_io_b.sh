@@ -30,6 +30,6 @@ for profile in fast release undefined address; do
         rg -Fq '"classification":"verified"' "$TMP_DIR/native-$profile.log"
     fi
 done
-SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_layout_fuzz.seen"
+compile_case fast fuzz "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/uring_layout_fuzz.seen"
 rg -Fq 'PASS: IO-002B layout fuzz full-table seed=1102 bounded maps and allocation baseline' "$TMP_DIR/fuzz-fast.log"
 echo 'PASS: io_uring contracts; native platform classification retained in fixture evidence'
