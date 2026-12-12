@@ -49,6 +49,7 @@ import env.env.{args, getOrDefault, set, removeEnv, has}
 import codegen.llvm_ir_gen.{LLVMIRGenerator, newLLVMIRGenerator, overrideTargetTriple}
 import parser.real_parser.{ProgramNode, ItemNode, ImportSymbolNode, ClassNode, FunctionNode, ParamNode, TypeNode, AnnotationNode, StatementNode, ParserExpressionNode, BlockNode, EnumNode, getUiSlotCount, getUiSlotBlock}
 import parser.real_parser.{closureHasBlock, getClosureBlock, cloneParserClass}
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import lexer.language_pack.{resolveLanguagesRoot, isLanguagePackCode, __CurrentExecutablePath}
 ///
 Frozen bootstrap compilers only discover imports directly reachable from this
@@ -1680,14 +1681,21 @@ fun normalizeExpressionModuleAliases(expr: ParserExpressionNode,
         argIdx = argIdx + 1
     }
 
+    // The walk rewrites each registered body in place: it takes the body
+    // out of the parser registry and restores it, so no borrow of the
+    // registry is held across the walk's lookups of other bodies.
     var slotIdx = 0
     while slotIdx < getUiSlotCount(expr) {
-        normalizeBlockModuleAliases(getUiSlotBlock(expr, slotIdx), aliases,
-            shadows)
+        let slotBlock = takeUiSlotBlock(expr, slotIdx)
+        normalizeBlockModuleAliases(slotBlock, aliases, shadows)
+        restoreUiSlotBlock(expr, slotIdx, slotBlock)
         slotIdx = slotIdx + 1
     }
     if closureHasBlock(expr) {
-        normalizeBlockModuleAliases(getClosureBlock(expr), aliases, shadows)
+        let closureBlockId = parserClosureBlockId(expr)
+        let closureBlock = takeParserClosureBlockAt(closureBlockId)
+        normalizeBlockModuleAliases(closureBlock, aliases, shadows)
+        restoreParserClosureBlockAt(closureBlockId, closureBlock)
     }
     while shadows.length() > scopeStart { shadows.pop() }
 

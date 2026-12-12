@@ -10,7 +10,7 @@ import lexer.lexer.{SeenLexer, newSeenLexerCompat}
 import lexer.interfaces.{Token}
 import lexer.token_type.{SeenTokenType}
 import parser.real_parser.{setParserPreludeForFile}
-import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, getUiSlotCount, getUiSlotName, getUiSlotBlock}
+import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, getUiSlotCount, getUiSlotName, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.interfaces.{TypeChecker, newTypeCheckerCompat}
 import typechecker.interfaces.{TypeError}
 import macro.expander.{MacroExpander, newMacroExpanderCompat}
@@ -804,9 +804,14 @@ fun facadeNormalizeExpression(expr: ParserExpressionNode,
         facadeNormalizeExpression(expr.operands[oi], functions)
         oi = oi + 1
     }
+    // Normalizing rewrites the slot body in place: take it out of the
+    // parser registry for the walk and restore it, so no borrow of the
+    // registry is held while nested slots are looked up.
     var si = 0
     while si < getUiSlotCount(expr) {
-        facadeNormalizeBlock(getUiSlotBlock(expr, si), functions)
+        let slotBlock = takeUiSlotBlock(expr, si)
+        facadeNormalizeBlock(slotBlock, functions)
+        restoreUiSlotBlock(expr, si, slotBlock)
         si = si + 1
     }
 
