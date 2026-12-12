@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames, structFieldTypes, structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl, registerModulePhysicalClassIdentityImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceParentImpl, moduleClassUsesInheritanceDescriptorImpl}
 import str.string.{StringBuilder}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClassHasInheritance}
@@ -6,6 +7,32 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindHierarchyDescriptors,
     dropBindClassDestructorFrames, dropHierarchyType, dropHierarchyDescriptorName,
     dropClassDestructorPrivateSymbol, dropGlueSyncModule, dropGlueDefinitionsFor,
     dropHierarchyStorageDefinitionsFor}
+
+// The drop glue reads the class tables of the codegen registry
+// (ir_codegen_state owns them); dropBindRegistry only binds it to them.
+fun bindDropRegistryTables(move names: Array<String>, move layouts: Array<String>,
+    move fieldTypes: Array<String>, move sizes: Array<Int>,
+    move methodNames: Array<String>, move methodReturns: Array<String>,
+    excludedTypes: String) r: Void {
+    // Rows stay rectangular: field names and LLVM field types are unused here.
+    let fieldNames = Array<String>()
+    let llvmFieldTypes = Array<String>()
+    var row = 0
+    while row < names.length() {
+        fieldNames.push("")
+        llvmFieldTypes.push("")
+        row = row + 1
+    }
+    structFieldNames = fieldNames
+    structLlvmFieldTypes = llvmFieldTypes
+    structNames = names
+    structLayouts = layouts
+    structFieldTypes = fieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodReturns
+    dropBindRegistry(excludedTypes)
+}
 fun requireLayout(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -28,7 +55,7 @@ fun main() r: Int {
     let sizes = [16, 40, 16, 24]
     let methods = ["drop", "", "", ""]
     let returns = ["Void", "", "", ""]
-    dropBindRegistry(names, layouts, fields, sizes, methods, returns, "")
+    bindDropRegistryTables(names, layouts, fields, sizes, methods, returns, "")
     dropBindHierarchyDescriptors("Root|Child|Plain|PlainChild", "unit::Root|unit::Child|unit::Plain|unit::PlainChild",
         "unit::Root__drop_body|unit::Root__drop_body||")
     dropBindClassDestructorFrames("Root|Child")

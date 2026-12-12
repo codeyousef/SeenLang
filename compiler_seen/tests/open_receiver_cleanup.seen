@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames, structFieldTypes, structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes}
 import codegen.ir_codegen_bootstrap_state.{initBootstrapFragileGlobalArrays}
 import codegen.ir_struct_layout_state.{registerStructLayoutState}
 import bootstrap.frontend.{run_frontend}
@@ -8,6 +9,32 @@ import codegen.ir_generic_aggregate_visit.{genericReceiverCleanupNeedsConcreteIm
 import codegen.ir_drop_glue.{dropBindRegistry, dropBindGenericParameters, dropOpenGenericReceiverStorage, dropTypeKind, dropGlueDefinitionsFor}
 import typechecker.ownership_rules.{conventionTableSet, conventionTableClear}
 import typechecker.safety_mode.{setDropModeEnabled}
+
+// The drop glue reads the class tables of the codegen registry
+// (ir_codegen_state owns them); dropBindRegistry only binds it to them.
+fun bindDropRegistryTables(move names: Array<String>, move layouts: Array<String>,
+    move fieldTypes: Array<String>, move sizes: Array<Int>,
+    move methodNames: Array<String>, move methodReturns: Array<String>,
+    excludedTypes: String) r: Void {
+    // Rows stay rectangular: field names and LLVM field types are unused here.
+    let fieldNames = Array<String>()
+    let llvmFieldTypes = Array<String>()
+    var row = 0
+    while row < names.length() {
+        fieldNames.push("")
+        llvmFieldTypes.push("")
+        row = row + 1
+    }
+    structFieldNames = fieldNames
+    structLlvmFieldTypes = llvmFieldTypes
+    structNames = names
+    structLayouts = layouts
+    structFieldTypes = fieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodReturns
+    dropBindRegistry(excludedTypes)
+}
 fun requireReceiverProof(ok: Bool) r: Void {
     if not ok { abort("erased generic receiver cleanup proof changed") }
 }
@@ -94,12 +121,12 @@ fun main() r: Int {
     requireReceiverProof(not genericReceiverCleanupNeedsConcreteImpl(
         providerParsed.program.items[0].classNode, "seen_std.src.async.jobs", providerParameters))
     setDropModeEnabled(true)
-    dropBindRegistry(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "")
+    bindDropRegistryTables(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "")
     dropBindGenericParameters(["Bucket"], ["T"])
     requireReceiverProof(dropOpenGenericReceiverStorage("Bucket"))
     requireReceiverProof(dropTypeKind("Bucket") == 0 and dropGlueDefinitionsFor("Bucket") == "")
     requireReceiverProof(not dropOpenGenericReceiverStorage("ptr") and not dropOpenGenericReceiverStorage("Unknown"))
-    dropBindRegistry(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "Bucket")
+    bindDropRegistryTables(["Bucket"], ["{ ptr }"], ["Array<T>"], [8], [""], [""], "Bucket")
     requireReceiverProof(not dropOpenGenericReceiverStorage("Bucket"))
     println("PASS: open generic receiver ownership requires complete terminal consumption")
     return 0
