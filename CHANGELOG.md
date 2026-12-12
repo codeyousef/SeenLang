@@ -971,6 +971,12 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A `var` borrow pointed at a place owned by an inner block (`e = local[0]`,
+  `b = other.item`, `text = sb.view()`, an `if let` binding's field, a
+  `getOrDefault` default) and used after that block, a `break` or the next
+  loop iteration dropped the owner is rejected with E_BORROW_ESCAPES (Rust's
+  E0597). It had been accepted and read freed memory. Pointing the borrow
+  elsewhere before its next use is still accepted.
 - `if let child = owner.get(k) { child.set(...) }` is rejected with
   E_BORROW_IMMUTABLE: a nullable lookup lends its payload shared, and the
   `if let` binding of it had been inferred exclusive when the body wrote

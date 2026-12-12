@@ -215,6 +215,13 @@ identify, such as a borrowed parameter, the receiver or a tracked global.
 Storing a borrow can produce `E_BORROW_ESCAPES`. Returning a borrow of
 a local owner produces `E_BORROW_RETURN_ROOT`.
 
+A `var` borrow may be pointed at another place, also at a place owned by an
+inner block. It must not be used after that block drops the owner
+(`E_BORROW_ESCAPES`). Pointing it elsewhere again before the next use is
+accepted.
+[Rejected](../tests/fixtures/safety-borrow/invalid/outlived_owner_element.seen) ·
+[Accepted](../tests/fixtures/safety-borrow/happy/repointed_borrow_outlives_inner_owner.seen)
+
 While a borrow is live (until its last use), the rules are shared XOR
 exclusive:
 

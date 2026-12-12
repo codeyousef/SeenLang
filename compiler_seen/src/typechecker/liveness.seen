@@ -62,6 +62,22 @@ class FunctionLiveness {
     // Stacks of sets, flattened: each entry is `width` cells.
     var breakTargets: Array<Int>
     var continueTargets: Array<Int>
+    // Strict pass, computed on demand (livenessEnsureStrict) for the borrow
+    // check's scope-end escape rule: there a whole-variable assignment
+    // `x = value` that does not read x ends the old value's liveness, so a
+    // binding re-pointed before its next use is not live. Indexed by
+    // ordinal: the tracked binding such a statement assigns, or -1.
+    var assignedBinding: Array<Int>
+    var strictMode: Bool
+    var strictReady: Bool
+    // Offsets into strictSets: the strict set live after the block whose
+    // first statement has this ordinal, and the strict set live after the
+    // head of a `break`/`continue` (its jump target); -1 where none.
+    var strictBlockIndex: Array<Int>
+    var strictExitIndex: Array<Int>
+    // ... and the strict set live after a whole `if let` statement.
+    var strictStatementIndex: Array<Int>
+    var strictSets: Array<Int>
 
     static fun new() r: FunctionLiveness {
         return FunctionLiveness{
@@ -92,7 +108,14 @@ class FunctionLiveness {
             hasDeferredBodies: false,
             ambient: Array<Int>(),
             breakTargets: Array<Int>(),
-            continueTargets: Array<Int>()
+            continueTargets: Array<Int>(),
+            assignedBinding: Array<Int>(),
+            strictMode: false,
+            strictReady: false,
+            strictBlockIndex: Array<Int>(),
+            strictExitIndex: Array<Int>(),
+            strictStatementIndex: Array<Int>(),
+            strictSets: Array<Int>()
         }
     }
 
@@ -143,6 +166,70 @@ class FunctionLiveness {
         if slot >= this.liveMatrix.length() { return true }
         return this.liveMatrix[slot] != 0
     }
+
+    // Strict liveness (see assignedBinding) once the block whose first
+    // statement has ordinal `first` falls through. Fails closed.
+    fun strictLiveAfterBlock(first: Int, id: Int) r: Bool {
+        return livenessStrictSetHas(this, this.strictBlockIndex, first, id)
+    }
+
+    // Strict liveness at the target of the `break`/`continue` at ordinal.
+    fun strictLiveAfterExit(ordinal: Int, id: Int) r: Bool {
+        return livenessStrictSetHas(this, this.strictExitIndex, ordinal, id)
+    }
+
+    // Strict liveness once the `if let` statement at ordinal has run.
+    fun strictLiveAfterStatement(ordinal: Int, id: Int) r: Bool {
+        return livenessStrictSetHas(this, this.strictStatementIndex, ordinal, id)
+    }
+}
+
+fun livenessStrictSetHas(live: FunctionLiveness, index: Array<Int>,
+    ordinal: Int, id: Int) r: Bool {
+
+    if not live.strictReady or id < 0 or id >= live.width { return true }
+    if ordinal <= 0 or ordinal >= index.length() { return true }
+    let offset = index[ordinal]
+    if offset < 0 or offset + id >= live.strictSets.length() { return true }
+    return live.strictSets[offset + id] != 0
+}
+
+fun livenessStoreStrictSet(live: FunctionLiveness, index: Array<Int>,
+    ordinal: Int, values: Array<Int>) r: Void {
+
+    if ordinal <= 0 or ordinal >= index.length() { return }
+    var offset = index[ordinal]
+    if offset < 0 {
+        offset = live.strictSets.length()
+        index[ordinal] = offset
+        var cell = 0
+        while cell < live.width { live.strictSets.push(0); cell = cell + 1 }
+    }
+    var i = 0
+    while i < live.width and i < values.length() {
+        live.strictSets[offset + i] = values[i]
+        i = i + 1
+    }
+}
+
+// Run the strict pass over the function body the liveness was computed
+// from. The ordinary matrix is left unchanged.
+fun livenessEnsureStrict(live: FunctionLiveness, body: BlockNode) r: Void {
+    if live.strictReady { return }
+    live.strictReady = true
+    if live.width == 0 { return }
+    var ordinal = 0
+    while ordinal < live.statementLines.length() {
+        live.strictBlockIndex.push(-1)
+        live.strictExitIndex.push(-1)
+        live.strictStatementIndex.push(-1)
+        ordinal = ordinal + 1
+    }
+    live.strictMode = true
+    let exitSet = livenessCopySet(live.ambient)
+    let lastOrdinal = live.statementLines.length() - 1
+    let _ = livenessBlock(live, body, 1, lastOrdinal, exitSet)
+    live.strictMode = false
 }
 
 // True when a `let`/`var` initialiser can make the binding hold a loan.
@@ -329,8 +416,13 @@ fun livenessCollectStatement(live: FunctionLiveness,
     live.subtreeEnds.push(ordinal)
     live.headUseStarts.push(live.headUses.length())
     live.headUseCounts.push(0)
+    live.assignedBinding.push(-1)
 
     let kind = statement.kind
+    if kind == "Expression" and statement.expression.kind == "Assignment" {
+        live.assignedBinding[ordinal] = livenessLookup(live,
+            statement.expression.variableName)
+    }
     let isDefer = kind == "Defer" or kind == "Errdefer"
     if isDefer { live.deferDepth = live.deferDepth + 1; live.hasDeferredBodies = true }
     livenessCollectExpression(live, statement.initializer, ordinal)
@@ -441,6 +533,7 @@ fun livenessAddHeadUses(live: FunctionLiveness, target: Array<Int>,
 fun livenessStoreAfterHead(live: FunctionLiveness, ordinal: Int,
     afterHead: Array<Int>) r: Void {
 
+    if live.strictMode { return }
     let base = ordinal * live.width
     var i = 0
     while i < live.width {
@@ -472,6 +565,7 @@ fun livenessBlock(live: FunctionLiveness, block: BlockNode, first: Int,
             ordinals[index], current)
         index = index - 1
     }
+    if live.strictMode { livenessStoreStrictSet(live, live.strictBlockIndex, first, liveOut) }
     return current
 }
 
@@ -505,6 +599,7 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
             target = livenessTopSet(live, live.continueTargets)
         }
         livenessStoreAfterHead(live, ordinal, target)
+        if live.strictMode { livenessStoreStrictSet(live, live.strictExitIndex, ordinal, target) }
         return target
     }
     if kind == "While" {
@@ -564,6 +659,9 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
         return tryIn
     }
     if kind == "If" or kind == "IfLet" {
+        if live.strictMode and kind == "IfLet" {
+            livenessStoreStrictSet(live, live.strictStatementIndex, ordinal, liveOut)
+        }
         let thenIn = livenessBlock(live, statement.thenBranch, thenFirst,
             thenLast, liveOut)
         let elseIn = livenessBlock(live, statement.elseBranch, elseFirst,
@@ -607,6 +705,13 @@ fun livenessStatement(live: FunctionLiveness, statement: StatementNode,
     let simpleIn = livenessCopySet(liveOut)
     if declared >= 0 { simpleIn[declared] = 0 }
     livenessAddHeadUses(live, simpleIn, ordinal)
+    if live.strictMode {
+        // `x = value` where only the target names x: the old value is dead.
+        let assigned = live.assignedBinding[ordinal]
+        if assigned >= 0 and live.headUseCount(ordinal, assigned) <= 1 {
+            simpleIn[assigned] = 0
+        }
+    }
     return simpleIn
 }
 
@@ -644,6 +749,7 @@ fun computeFunctionLivenessCore(function: FunctionNode,
     live.subtreeEnds.push(0)
     live.headUseStarts.push(0)
     live.headUseCounts.push(0)
+    live.assignedBinding.push(-1)
     if parameters {
         if hasReceiver { livenessDeclare(live, "this", true, 0) }
         var parameter = 0
@@ -687,6 +793,7 @@ fun computeClosureLiveness(closure: ParserExpressionNode,
     live.declaredBinding.push(-1); live.thenEnds.push(0)
     live.elseEnds.push(0); live.subtreeEnds.push(0)
     live.headUseStarts.push(0); live.headUseCounts.push(0)
+    live.assignedBinding.push(-1)
     var capture = 0
     while capture < captures.length() {
         if livenessLookup(live, captures[capture]) < 0 {
@@ -719,6 +826,7 @@ fun computeClosureLiveness(closure: ParserExpressionNode,
     live.declaredBinding.push(-1); live.thenEnds.push(tail)
     live.elseEnds.push(tail); live.subtreeEnds.push(tail)
     live.headUseStarts.push(live.headUses.length()); live.headUseCounts.push(0)
+    live.assignedBinding.push(-1)
     if closure.operands.length() > 0 {
         livenessCollectExpression(live, closure.operands[0], tail)
     }
@@ -771,5 +879,10 @@ fun releaseFunctionLiveness(live: FunctionLiveness) r: Void {
     live.ambient.free()
     live.breakTargets.free()
     live.continueTargets.free()
+    live.assignedBinding.free()
+    live.strictBlockIndex.free()
+    live.strictExitIndex.free()
+    live.strictStatementIndex.free()
+    live.strictSets.free()
     live.free()
 }

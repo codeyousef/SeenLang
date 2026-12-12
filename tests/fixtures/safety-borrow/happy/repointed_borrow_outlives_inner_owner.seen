@@ -1,0 +1,116 @@
+// EXPECT-OUTPUT: total=27
+// Rule B6: a `var` borrow may point into an owner of an inner block as long
+// as it is not used after that owner is dropped: it is re-pointed first,
+// not used again, or only used inside the owner's block.
+class Cell {
+    var label: String
+}
+fun makeCells(t: String) r: Array<Cell> {
+    let a = Array<Cell>()
+    a.push(Cell{label: t})
+    a.push(Cell{label: t + "2"})
+    return a
+}
+// Re-pointed before the next use: the inner owner is never read after it dies.
+fun reassignedAfter(cells: Array<Cell>, c: Bool) r: Int {
+    var e = cells[0]
+    if c {
+        let local = makeCells("inner")
+        e = local[0]
+        println(e.label)
+    }
+    e = cells[1]
+    println(e.label)
+    return e.label.length()
+}
+// Re-pointed inside the same block after its use.
+fun reassignedInside(cells: Array<Cell>, c: Bool) r: Int {
+    var e = cells[0]
+    if c {
+        let local = makeCells("inner")
+        e = local[0]
+        println(e.label)
+        e = cells[1]
+    }
+    println(e.label)
+    return e.label.length()
+}
+// Not used after the block.
+fun unusedAfter(cells: Array<Cell>, c: Bool) r: Int {
+    var e = cells[0]
+    println(e.label)
+    if c {
+        let local = makeCells("inner")
+        e = local[0]
+        println(e.label)
+    }
+    return 1
+}
+// Owner outlives the use: the use is inside the owner's block.
+fun nested(cells: Array<Cell>, c: Bool) r: Int {
+    var e = cells[0]
+    if c {
+        let local = makeCells("inner")
+        if cells.length() > 0 {
+            e = local[1]
+        }
+        println(e.label)
+        e = cells[0]
+    }
+    println(e.label)
+    return e.label.length()
+}
+// Loop: re-pointed at the top of every iteration before use.
+fun loopReset(cells: Array<Cell>) r: Int {
+    var e = cells[0]
+    var i = 0
+    while i < 3 {
+        e = cells[1]
+        println(e.label)
+        let local = makeCells("loop")
+        e = local[0]
+        println(e.label)
+        i = i + 1
+    }
+    return i
+}
+// A later binding reuses the inner owner's name.
+fun reuseName(cells: Array<Cell>, c: Bool) r: Int {
+    var e = cells[0]
+    if c {
+        let local = makeCells("inner")
+        e = local[0]
+        println(e.label)
+    }
+    let local = makeCells("outer")
+    e = local[1]
+    println(e.label)
+    return e.label.length()
+}
+// Break after re-pointing at an outer owner.
+fun breakOk(cells: Array<Cell>) r: Int {
+    var e = cells[0]
+    var i = 0
+    while i < 3 {
+        let local = makeCells("loop")
+        e = local[0]
+        println(e.label)
+        e = cells[1]
+        if i == 1 { break }
+        i = i + 1
+    }
+    println(e.label)
+    return 0
+}
+fun main() r: Int {
+    let cells = makeCells("outer")
+    var total = reassignedAfter(cells, true)
+    total = total + reassignedInside(cells, true)
+    total = total + unusedAfter(cells, true)
+    total = total + nested(cells, true)
+    total = total + loopReset(cells)
+    total = total + reuseName(cells, true)
+    total = total + breakOk(cells)
+    println("total={total}")
+    return 0
+}

@@ -56,7 +56,7 @@ import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.gpu_types.{gpuParseType, gpuTypeStorage}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
-import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
+import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness, livenessEnsureStrict}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
 import typechecker.ownership_rules.{conventionForParameter}
@@ -333,6 +333,17 @@ class BorrowCheck {
     var caughtFlows: Array<BorrowFlowState>
     // Parameters of the current function whose `borrow` was written.
     var writtenBorrows: Array<String>
+    // Rule B6 (owners outlive their borrows). The first ordinal of the
+    // block being walked (0 outside one), the binding count when each
+    // enclosing loop was entered, the loans of a `var` borrow that a later
+    // re-pointing in the same block superseded (holder, path, block), and
+    // the loans already reported.
+    var blockFirstOrdinal: Int
+    var loopBindingMarks: Array<Int>
+    var supersededHolders: Array<Int>
+    var supersededPaths: Array<String>
+    var supersededBlocks: Array<Int>
+    var outlivedReported: Array<String>
 
     static fun new(moduleName: String, file: String) r: BorrowCheck {
 
@@ -428,7 +439,13 @@ class BorrowCheck {
             catchDeferMarks: Array<Int>(),
             catchBindingLimits: Array<Int>(),
             caughtFlows: Array<BorrowFlowState>(),
-            writtenBorrows: Array<String>()
+            writtenBorrows: Array<String>(),
+            blockFirstOrdinal: 0,
+            loopBindingMarks: Array<Int>(),
+            supersededHolders: Array<Int>(),
+            supersededPaths: Array<String>(),
+            supersededBlocks: Array<Int>(),
+            outlivedReported: Array<String>()
         }
     }
 }
@@ -8305,6 +8322,8 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
     let paths = Array<String>()
     let exclusives = Array<Int>()
     bcCollectHolds(bc, registry, program, value, false, paths, exclusives)
+    bcMarkSupersededLoans(bc, binding)
+    let firstNewLoan = bc.lPaths.length()
     let defaultOwner = bcMapDefaultOwnerOf(bc, binding)
     if defaultOwner >= 0 and bcMapDefaultIsTemporary(bc, registry, program, value) {
         // `x = map.getOrDefault(k, T{..})`: x's hidden owner drops the
@@ -8324,6 +8343,7 @@ fun bcRepointBorrow(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
         }
         i = i + 1
     }
+    bcUnmarkSupersededLoans(bc, binding, firstNewLoan)
     bcUseName(bc, name, false)
 }
 
@@ -10002,6 +10022,9 @@ var g_bcTakeRestorePlace: String = ""
 
 fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, block: BlockNode) r: Void {
     let savedIndex = bc.curIndex
+    let savedBlockFirst = bc.blockFirstOrdinal
+    let blockFirst = bc.ordinal + 1
+    bc.blockFirstOrdinal = blockFirst
     bcBeginScope(bc)
     let deferMark = bc.deferOrdinals.length()
     var i = 0
@@ -10030,8 +10053,258 @@ fun bcBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: 
         bcReplayDefers(bc, registry, localTypes, program, rootBody, deferMark, deferCount, false, false)
     }
     bcDiscardDefers(bc, deferMark)
+    if block.statements.length() > 0 and bc.scopeStarts.length() > 0 and
+        bcOutlivedCheckable(bc) {
+        let dying = bc.scopeStarts[bc.scopeStarts.length() - 1]
+        if not bc.flowDead {
+            bcCheckOwnersOutlived(bc, rootBody, dying, 0, blockFirst)
+        }
+        bcForgetOutlivedLoans(bc, dying, blockFirst)
+    }
     bcEndScope(bc)
+    bc.blockFirstOrdinal = savedBlockFirst
     bc.curIndex = savedIndex
+}
+
+// ---------------------------------------------------------------------------
+// Rule B6: an owner outlives every borrow of it. A `var` borrow declared
+// outside a block may be pointed into an owner declared inside it
+// (`e = local[0]`); when the block ends, or a `break`/`continue` leaves it,
+// that owner is dropped. A borrow still holding such a loan must not be
+// used afterwards. Liveness here is the strict kind (liveness.seen): a
+// whole re-pointing of the borrow before its next use ends the old loan.
+// ---------------------------------------------------------------------------
+
+// True when the analysis state lets rule B6 run: the function's own CFG
+// (not a closure body or a replayed defer).
+fun bcOutlivedCheckable(bc: BorrowCheck) r: Bool {
+    return bc.closureDepth == 0 and bc.deferReplayDepth == 0 and
+        bc.blockFirstOrdinal > 0
+}
+
+// The binding a loan's place is rooted in when that binding is at index
+// `dying` or above and owns its value (an owner dropped with the scope);
+// -1 otherwise.
+fun bcDyingOwnerOf(bc: BorrowCheck, loan: Int, dying: Int) r: Int {
+    if bc.lKind[loan] != 0 { return -1 }
+    let holder = bc.lHolder[loan]
+    if holder < 0 or holder >= dying { return -1 }
+    let path = bc.lPaths[loan]
+    if path.startsWith("@") { return -1 }
+    let root = bcLookupToken(bc, bcRootOf(path))
+    if root < dying or root >= bc.bKinds.length() { return -1 }
+    if bc.bKinds[root] != 1 { return -1 }
+    let flags = bc.bFlags[root]
+    if bcFlagSet(flags, bcFlagRegion()) or bcFlagSet(flags, bcFlagParameter()) or
+        bcFlagSet(flags, bcFlagLoopVariable()) {
+        return -1
+    }
+    return root
+}
+
+// A mark lives only while its block is being walked, and every later point
+// of that block (nested blocks included) follows the re-pointing that made
+// it, so any mark that still exists applies.
+fun bcLoanSuperseded(bc: BorrowCheck, loan: Int) r: Bool {
+    var i = 0
+    while i < bc.supersededHolders.length() {
+        if bc.supersededHolders[i] == bc.lHolder[loan] and
+            bc.supersededPaths[i] == bc.lPaths[loan] {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Report each loan whose owner (binding index `dying` or above) is dropped
+// here while its holder, declared further out, is still used. `where` says
+// what drops the owner: 0 the end of the block whose first statement is
+// `ordinal`, 1 the `break`/`continue` at `ordinal`, 2 the end of the
+// `if let` statement at `ordinal` (its binding).
+fun bcCheckOwnersOutlived(bc: BorrowCheck, rootBody: BlockNode, dying: Int,
+    where: Int, ordinal: Int) r: Void {
+
+    if not bcOutlivedCheckable(bc) { return }
+    var strictReady = false
+    var i = bc.closureLoanFloor
+    while i < bc.lPaths.length() {
+        let root = bcDyingOwnerOf(bc, i, dying)
+        var candidate = root >= 0
+        if candidate and bcLoanSuperseded(bc, i) { candidate = false }
+        if candidate {
+            let holder = bc.lHolder[i]
+            let id = bc.bLive[holder]
+            var live = id < 0 or bc.desync
+            if not live {
+                if not strictReady {
+                    livenessEnsureStrict(bc.liveness, rootBody)
+                    strictReady = true
+                }
+                if where == 1 {
+                    live = bc.liveness.strictLiveAfterExit(ordinal, id)
+                } else if where == 2 {
+                    live = bc.liveness.strictLiveAfterStatement(ordinal, id)
+                } else {
+                    live = bc.liveness.strictLiveAfterBlock(ordinal, id)
+                }
+            }
+            let key = bc.lLines[i].toString() + ":" + bc.lColumns[i].toString() +
+                ":" + bc.bTokens[holder] + ":" + bc.lPaths[i]
+            var reported = false
+            var r = 0
+            while r < bc.outlivedReported.length() and not reported {
+                if bc.outlivedReported[r] == key { reported = true }
+                r = r + 1
+            }
+            if live and not reported {
+                bc.outlivedReported.push(key)
+                bcReportOwnerOutlived(bc, i, holder, root, where)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun bcReportOwnerOutlived(bc: BorrowCheck, loan: Int, holder: Int,
+    root: Int, where: Int) r: Void {
+
+    let holderName = bc.bNames[holder]
+    let ownerName = bc.bNames[root]
+    // Hidden owners (bcBindInner) are named after the binding they serve.
+    var owner = bcQuote(ownerName)
+    var declared = owner
+    if ownerName.startsWith("default_of_") {
+        declared = bcQuote(ownerName.substring(11, ownerName.length()))
+        owner = "the getOrDefault default of " + declared
+    } else if ownerName.startsWith("fallback_of_") {
+        declared = bcQuote(ownerName.substring(12, ownerName.length()))
+        owner = "the fallback of " + declared
+    }
+    var dropped = "the end of its block, after line " +
+        bc.currentLine.toString()
+    if where == 1 {
+        dropped = "the jump out of its loop, " +
+            bcPosition(bc.currentLine, bc.currentColumn)
+    } else if where == 2 {
+        dropped = "the end of its `if let`, after line " +
+            bc.currentLine.toString()
+    }
+    let message = "borrow " + bcQuote(holderName) + " outlives " +
+        owner + ", which it borrows: " + owner +
+        " is dropped at " + dropped + ", while " + bcQuote(holderName) +
+        " is still used" +
+        bcNote(bcQuote(holderName) + " is declared at " +
+            bcPosition(bc.bLines[holder], bc.bColumns[holder]) +
+            ", outside the block of " + owner) +
+        bcNote(owner + " is declared at " +
+            bcPosition(bc.bLines[root], bc.bColumns[root]) + ": " +
+            bc.bWhat[root]) +
+        bcNote("borrowed, " + bcPosition(bc.lLines[loan], bc.lColumns[loan]) +
+            ": " + bc.lWhat[loan]) +
+        bcHelp("declare " + declared + " outside the block, store " +
+            "an owned copy with `.clone()`, or point " + bcQuote(holderName) +
+            " elsewhere before its next use")
+    bcReport(bc, "E_BORROW_ESCAPES", message, bc.lLines[loan], bc.lColumns[loan])
+}
+
+// At a block end, after rule B6: loans of outer holders on owners declared
+// in the block name bindings that no longer exist. Forget them (a later
+// binding may reuse the name) and the block's superseded marks.
+fun bcForgetOutlivedLoans(bc: BorrowCheck, dying: Int, blockFirst: Int) r: Void {
+    var start = bc.closureLoanFloor
+    var write = start
+    var read = start
+    let count = bc.lPaths.length()
+    while read < count {
+        var forget = false
+        if bc.lKind[read] == 0 and bc.lHolder[read] >= 0 and
+            bc.lHolder[read] < dying {
+            let path = bc.lPaths[read]
+            forget = not path.startsWith("@") and
+                bcLookupToken(bc, bcRootOf(path)) >= dying
+        }
+        if not forget {
+            if write != read {
+                bc.lPaths[write] = bc.lPaths[read]
+                bc.lExclusive[write] = bc.lExclusive[read]
+                bc.lHolder[write] = bc.lHolder[read]
+                bc.lKind[write] = bc.lKind[read]
+                bc.lCall[write] = bc.lCall[read]
+                bc.lLines[write] = bc.lLines[read]
+                bc.lColumns[write] = bc.lColumns[read]
+                bc.lWhat[write] = bc.lWhat[read]
+            }
+            write = write + 1
+        }
+        read = read + 1
+    }
+    bcTruncateLoans(bc, write)
+    var keep = 0
+    var mark = 0
+    while mark < bc.supersededBlocks.length() {
+        if bc.supersededBlocks[mark] != blockFirst {
+            bc.supersededHolders[keep] = bc.supersededHolders[mark]
+            bc.supersededPaths[keep] = bc.supersededPaths[mark]
+            bc.supersededBlocks[keep] = bc.supersededBlocks[mark]
+            keep = keep + 1
+        }
+        mark = mark + 1
+    }
+    while bc.supersededBlocks.length() > keep {
+        bc.supersededHolders.pop()
+        bc.supersededPaths.pop()
+        bc.supersededBlocks.pop()
+    }
+}
+
+// `x = place` re-points the `var` borrow `binding` in the current block:
+// its loans on owners declared in this same block no longer describe x
+// once the statement has run (rule B6 at this block's end).
+fun bcMarkSupersededLoans(bc: BorrowCheck, binding: Int) r: Void {
+    if not bcOutlivedCheckable(bc) or bc.scopeStarts.length() == 0 { return }
+    let blockStart = bc.scopeStarts[bc.scopeStarts.length() - 1]
+    var i = bc.closureLoanFloor
+    while i < bc.lPaths.length() {
+        if bc.lKind[i] == 0 and bc.lHolder[i] == binding {
+            let path = bc.lPaths[i]
+            if not path.startsWith("@") and
+                bcLookupToken(bc, bcRootOf(path)) >= blockStart {
+                bc.supersededHolders.push(binding)
+                bc.supersededPaths.push(path)
+                bc.supersededBlocks.push(bc.blockFirstOrdinal)
+            }
+        }
+        i = i + 1
+    }
+}
+
+// The loans binding holds from index `first` on are current again.
+fun bcUnmarkSupersededLoans(bc: BorrowCheck, binding: Int, first: Int) r: Void {
+    var i = first
+    while i < bc.lPaths.length() {
+        if bc.lKind[i] == 0 and bc.lHolder[i] == binding {
+            var keep = 0
+            var mark = 0
+            while mark < bc.supersededHolders.length() {
+                let same = bc.supersededHolders[mark] == binding and
+                    bc.supersededPaths[mark] == bc.lPaths[i]
+                if not same {
+                    bc.supersededHolders[keep] = bc.supersededHolders[mark]
+                    bc.supersededPaths[keep] = bc.supersededPaths[mark]
+                    bc.supersededBlocks[keep] = bc.supersededBlocks[mark]
+                    keep = keep + 1
+                }
+                mark = mark + 1
+            }
+            while bc.supersededHolders.length() > keep {
+                bc.supersededHolders.pop()
+                bc.supersededPaths.pop()
+                bc.supersededBlocks.pop()
+            }
+        }
+        i = i + 1
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -10343,6 +10616,7 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
     if ownershipStatementSuspends(statement) { bcCheckSuspendCaptures(bc, registry) }
     let kind = statement.kind
     let loanMark = bc.lPaths.length()
+    let bindingMark = bc.bNames.length()
     var enteredRegion = false
     var loopLoans = false
     if kind == "Defer" or kind == "Errdefer" {
@@ -10385,6 +10659,10 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
             firstDefer = bc.catchDeferMarks[bc.catchDeferMarks.length() - 1]
         } else if kind != "Throw" and bc.loopDeferMarks.length() > 0 {
             firstDefer = bc.loopDeferMarks[bc.loopDeferMarks.length() - 1]
+        }
+        if (kind == "Break" or kind == "Continue") and bc.loopBindingMarks.length() > 0 {
+            bcCheckOwnersOutlived(bc, rootBody,
+                bc.loopBindingMarks[bc.loopBindingMarks.length() - 1], 1, ordinal)
         }
         var lastDefer = bc.deferOrdinals.length()
         if kind == "Throw" and not caughtThrow and bc.deferReplayDepth > 0 {
@@ -10434,6 +10712,7 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
     if loop {
         bc.loopDeferMarks.push(bc.deferOrdinals.length())
         bc.loopOrdinals.push(ordinal)
+        bc.loopBindingMarks.push(bindingMark)
     }
     if choice and not bc.flowDead {
         let entry = bcCaptureFlow(bc)
@@ -10505,7 +10784,12 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bcBlock(bc, registry, localTypes, program, rootBody, statement.loopBody)
         bc.statementPath.pop()
     }
-    if loop { bc.loopDeferMarks.pop(); bc.loopOrdinals.pop() }
+    if loop { bc.loopDeferMarks.pop(); bc.loopOrdinals.pop(); bc.loopBindingMarks.pop() }
+    if kind == "IfLet" and not bc.flowDead and bcOutlivedCheckable(bc) {
+        // The `if let` binding is dropped when the statement ends.
+        bcCheckOwnersOutlived(bc, rootBody, bindingMark, 2, ordinal)
+        bcForgetOutlivedLoans(bc, bindingMark, -1)
+    }
     bcEndScope(bc)
     if enteredRegion { bc.regionDepth = bc.regionDepth - 1 }
     if loopLoans { bcRemoveLoans(bc, loanMark, 1, 0) }
@@ -10689,6 +10973,12 @@ fun bcCheckFunction(bc: BorrowCheck, registry: SemanticDeclarationRegistry, loca
     bcTruncateHolds(bc, 0)
     bcFlushPending(bc, 0)
     while bc.scopeStarts.length() > 0 { bcEndScope(bc) }
+    bc.blockFirstOrdinal = 0
+    while bc.loopBindingMarks.length() > 0 { bc.loopBindingMarks.pop() }
+    while bc.supersededHolders.length() > 0 {
+        bc.supersededHolders.pop(); bc.supersededPaths.pop(); bc.supersededBlocks.pop()
+    }
+    while bc.outlivedReported.length() > 0 { bc.outlivedReported.pop() }
 
     while bc.writtenBorrows.length() > 0 { bc.writtenBorrows.pop() }
     var written = 0
