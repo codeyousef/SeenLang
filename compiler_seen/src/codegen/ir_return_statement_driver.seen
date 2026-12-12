@@ -21,10 +21,10 @@ import codegen.ir_stmt_gen.{normalizeIfConditionTypeImpl, emitRegionFramesExitAl
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_stmt_return.{emitErrdeferValueSetupImpl}
 import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitReturnRegionAndProfileCleanupImpl, emitDefaultEmptyReturnStatementImpl, emitCharLiteralReturnImpl, shouldSeedReturnPendingArrayLiteralTypeImpl, shouldMarkReturnTailCallImpl, resolveCharLiteralReturnValueImpl, emitFinalReturnStatementValueImpl, normalizeReturnStatementValueRegImpl}
-import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
+import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
-import codegen.ir_autofree_state.{emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropKindOfTypeState, dropCompleteConstructorReturnState}
+import codegen.ir_autofree_state.{dropStringBoxedReturnPayloadState, emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropKindOfTypeState, dropCompleteConstructorReturnState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType}
 import codegen.ir_variable_gen.{getExprVariableNameImpl, findActiveVariableIndexImpl}
@@ -472,6 +472,14 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     }
     if llvmType == "i64" and
         not returnValueIsExplicitOptionConstructorImpl(returnValue) {
+        // `return this.keys[i]` from `r: String?`: the box the caller owns
+        // and drops needs its own count of the payload (a frozen return
+        // already took it above).
+        if precomputedReg == "" and returnExprType == "String" and
+            optionStoreInnerTypeCoreImpl(currentReturnType) == "String" {
+            returnValueReg = dropStringBoxedReturnPayloadState(output,
+                returnValue, returnValueReg, varNames)
+        }
         let optionReturnReg = coerceOptionStoreValueCoreImpl(output,
             getFeatureRegBoxImpl(), currentReturnType, returnExprType,
             returnValueReg, returnKind, getGlobalStructNamesImpl())

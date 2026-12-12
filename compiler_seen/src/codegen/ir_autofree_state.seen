@@ -4809,6 +4809,23 @@ fun dropStringReturnValueState(output: StringBuilder,
     return dropStringTakeValueState(output, returnExpr, returnReg)
 }
 
+// A String returned into a `String?` result is boxed for the caller, which
+// owns the box and drops its payload: the box needs its own count. A field or
+// element read is copied (retained); a fresh temporary is transferred; a
+// returned owner local moves (its scope-exit drop is skipped).
+fun dropStringBoxedReturnPayloadState(output: StringBuilder,
+    returnExpr: ParserExpressionNode, returnReg: String,
+    varNames: Array<String>) r: String {
+
+    if not dropGlueActive() or dropCurrentResultBorrowed() { return returnReg }
+    let name = dropExprVariableName(returnExpr)
+    if name != "" {
+        let idx = findActiveVariableIndexWithGlobalStateImpl(varNames, name)
+        if dropFindOwner(name, idx) >= 0 { return returnReg }
+    }
+    return dropStringTakeValueState(output, returnExpr, returnReg)
+}
+
 fun dropStringStatementMarkState() r: Int {
     return dropStringTempMark()
 }
