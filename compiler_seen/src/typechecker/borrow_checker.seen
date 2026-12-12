@@ -2736,9 +2736,53 @@ fun bcDeclaredMethodResultIdentity(bc: BorrowCheck, registry: SemanticDeclaratio
     return ""
 }
 
-fun bcResolveMethod(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, receiverType: String, method: String,
+// A receiver typed by a (non-distinct) type alias has its target's
+// methods: `type FrozenScore = Reading<Score>` gives `Reading<Score>`.
+// Generic alias arguments resolve at the use, the target's names in the
+// alias's module. Anything not an alias is returned unchanged.
+fun bcExpandTypeAlias(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String,
+    moduleName: String, depth: Int) r: String {
+    if depth >= 16 or typeName == "" or typeName.length() > 4096 { return typeName }
+    let reference = parseTypeRef(typeName, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.ownership != "" { return typeName }
+    var declaration = registry.findCanonical(reference.base)
+    if declaration < 0 { declaration = registry.lookupIndex(moduleName, reference.base) }
+    if declaration < 0 { return typeName }
+    let owner = registry.canonicalNames[declaration]
+    let kind = registry.kinds[declaration]
+    if kind != "Alias" and kind != "TypeAlias" { return typeName }
+    var targetSpelling = registry.decoratorFirstArgument(owner, "type_alias")
+    if targetSpelling == "" { targetSpelling = registry.declarationDetails[declaration] }
+    if targetSpelling == "" or registry.decoratorFirstArgument(owner, "distinct") != "" { return typeName }
+    let names = Array<String>()
+    defer { names.free() }
+    var generic = 0
+    while generic < registry.genericOwners.length() {
+        if registry.genericOwners[generic] == owner { names.push(registry.genericNames[generic]) }
+        generic = generic + 1
+    }
+    if names.length() != reference.arguments.length() { return typeName }
+    var argument = 0
+    while argument < reference.arguments.length() {
+        if not bcResolveDeclaredIdentity(bc, registry, reference.arguments[argument], moduleName, 0) { return typeName }
+        argument = argument + 1
+    }
+    let target = parseTypeRef(targetSpelling, 0, 0, "")
+    defer { target.free() }
+    if not target.valid or target.kind != "named" { return typeName }
+    let substituted = typeRefSubstitute(target, names, reference.arguments)
+    defer { substituted.free() }
+    let aliasModule = registry.modules[declaration]
+    if not bcResolveDeclaredIdentity(bc, registry, substituted, aliasModule, 0) { return typeName }
+    if reference.nullable { substituted.nullable = true }
+    return bcExpandTypeAlias(bc, registry, substituted.canonicalIdentity(), aliasModule, depth + 1)
+}
+
+fun bcResolveMethod(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, receiverTypeSpelled: String, method: String,
     argumentCount: Int, display: String) r: BorrowCallee {
 
+    let receiverType = bcExpandTypeAlias(bc, registry, receiverTypeSpelled, bc.moduleName, 0)
     let resolved = bcResolveMethodPlain(bc, registry, program, receiverType, method,
         argumentCount, display)
     if resolved.known == 1 and resolved.canonical != "" {
