@@ -19,6 +19,7 @@ import typechecker.ownership_rules.{disjointCopyExpression}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
+import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 
 fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
@@ -31,7 +32,11 @@ fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
         if stopOnSentinel and sideExpr.kind == "Sentinel" {
             return sideIdx + 1
         }
-        lowerExpression(ctx, sideExpr)
+        if isAssignmentArmExpressionImpl(sideExpr) {
+            lowerAssignmentArmStatementState(ctx, expr.arguments, sideIdx)
+        } else {
+            lowerExpression(ctx, sideExpr)
+        }
         sideIdx = sideIdx + 1
     }
     return sideIdx

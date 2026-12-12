@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl}
 import parser.real_parser.{parameterConvention}
 import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesImpl}
 // Bootstrap-sensitive generator globals.
@@ -21,6 +21,7 @@ import codegen.ir_decl_items.{DeclarationItemContext, mapDeclaredTypeImpl}
 import codegen.ir_decl_pass_driver.{beginDeclarationRegistrationPassImpl}
 import codegen.ir_function_gen.{resolveImplementationFunctionNameImpl, hasFunctionDecoratorGenImpl, prepareExternFunctionGenerationImpl}
 import codegen.ir_trait_registry.{registerClassTraitImplsImpl}
+import codegen.ir_call_args.{emitDynTraitBoxImpl, trimGenericTypeNameImpl}
 import codegen.ir_codegen_feature_state.{appendDynTraitNameWithFeatureStateImpl}
 import codegen.ir_function_snapshots.{FunctionGenerationIdentitySnapshot}
 import codegen.ir_function_usage.{hasGeneratedFunctionNameImpl, shouldSkipRuntimeBuiltinStubImpl}
@@ -45,7 +46,7 @@ import codegen.ir_stmt_decl.{LetStatementPlan, appendCollectedDeclarationImpl, p
 import codegen.ir_optimization.{getNextRegFn, narrowSlotNameImpl, narrowReceiverNameImpl, narrowSimpleNameImpl}
 import codegen.ir_function_body.{FunctionBodyLoopVariableStorage, resolveFunctionBodyForInLoopVariableStorageImpl, resolveFunctionBodyForInIndexAllocaImpl}
 import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg}
-import codegen.ir_infer_type.{inferMethodCallBoolSuffixImpl}
+import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg, isClassTypeReg}
 
 var classMethodBaseNames: Array<String> = Array<String>()
 
@@ -474,6 +475,39 @@ fun registerBoxedTraitImplWithGlobalStateImpl(className: String, traitName: Stri
         abort("Error: [E_DYN_IMPLEMENTATION] boxed trait has no complete declared implementation: " + className + " as " + traitName)
     }
     appendDynTraitNameWithFeatureStateImpl(traitName)
+}
+
+// The trait object type a value stored into targetType becomes: "dyn T" for
+// a `dyn T` or `dyn T?` place (aliases resolved), else "".
+fun dynBoxTargetTypeImpl(targetType: String) r: String {
+    var target = targetType.trim()
+    if target.endsWith("?") { target = target.substring(0, target.length() - 1).trim() }
+    let targetAlias = moduleMethodReceiverAliasImpl(target)
+    if targetAlias != "" { target = targetAlias.trim() }
+    if not target.startsWith("dyn ") or target.endsWith("?") { return "" }
+    return target
+}
+
+// A concrete class value stored where ownership is taken by a `dyn Trait`
+// place (a field, an array element, a local; `dyn T?` too): the owner moves
+// into a new {data, vtable} box, which then owns the object. The result has
+// type dynBoxTargetTypeImpl(targetType); any other value is returned as is.
+fun boxOwnedValueAsDynState(output: StringBuilder, targetType: String,
+    valueType: String, valueReg: String) r: String {
+    let target = dynBoxTargetTypeImpl(targetType)
+    if target == "" { return valueReg }
+    if valueReg == "0" or valueReg == "null" or valueType == "" { return valueReg }
+    var value = valueType.trim()
+    let valueAlias = moduleMethodReceiverAliasImpl(value)
+    if valueAlias != "" { value = valueAlias.trim() }
+    if value.startsWith("dyn ") or value.endsWith("?") { return valueReg }
+    let concrete = trimGenericTypeNameImpl(value)
+    if not isClassTypeReg(concrete, getGlobalStructNamesImpl()) { return valueReg }
+    let traitName = target.substring(4, target.length()).trim()
+    let concreteName = modulePhysicalClassNameForIdentityImpl(concrete,
+        getGlobalStructNamesImpl())
+    registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
+    return emitDynTraitBoxImpl(output, valueReg, concreteName, traitName)
 }
 
 fun prepareFunctionGenerationIdentityWithGlobalStateImpl(fn: FunctionNode,

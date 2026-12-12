@@ -1,0 +1,79 @@
+///
+`when` arms and if-expression side effects written as assignments
+(`2 -> x = 5`) are statements: each store happens exactly when its arm is
+taken, with the old value released like any other assignment.
+///
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+enum Shade { Light, Dark }
+
+class Counter { var hits: Int }
+
+fun pickInt(v: Int) r: Int {
+    var x = 1
+    when v {
+        2 -> x = 5
+        3 -> x += 10
+        else -> x = 0
+    }
+    return x
+}
+
+fun pickLabel(shade: Shade) r: String {
+    var label = "unset-" + (40 + 2).toString()
+    match shade {
+        is Light -> label = "light-" + (1 + 1).toString()
+        is Dark -> label = "dark-" + (3 + 4).toString()
+    }
+    return label
+}
+
+fun bumpFields(v: Int, counter: Counter, slots: Array<Int>) r: Void {
+    when v {
+        1 -> counter.hits = counter.hits + 1
+        2 -> slots[1] = 70 + v
+        else -> counter.hits += 100
+    }
+}
+
+fun sideEffect(flag: Bool) r: Int {
+    var seen = 0
+    let value = if flag { seen = 7; 1 } else { seen = 9; 2 }
+    return seen * 10 + value
+}
+
+fun round() r: Void {
+    let a = pickLabel(Shade.Light)
+    let b = pickLabel(Shade.Dark)
+    if a != "light-2" or b != "dark-7" { abort("string arm store lost") }
+}
+
+fun main() r: Int {
+    println("pickInt(2) = {pickInt(2)}")
+    println("pickInt(3) = {pickInt(3)}")
+    println("pickInt(9) = {pickInt(9)}")
+    println("pickLabel(Light) = {pickLabel(Shade.Light)}")
+    println("pickLabel(Dark) = {pickLabel(Shade.Dark)}")
+    let counter = Counter{hits: 0}
+    var slots: Array<Int> = [0, 0, 0]
+    bumpFields(1, counter, slots)
+    bumpFields(2, counter, slots)
+    bumpFields(5, counter, slots)
+    println("fields = {counter.hits} {slots[1]}")
+    println("sideEffect(true) = {sideEffect(true)}")
+    println("sideEffect(false) = {sideEffect(false)}")
+    if pickInt(2) != 5 or pickInt(3) != 11 or pickInt(9) != 0 { abort("int arm store lost") }
+    if counter.hits != 101 or slots[1] != 72 { abort("place arm store lost") }
+    if sideEffect(true) != 71 or sideEffect(false) != 92 { abort("if side-effect store lost") }
+    round()
+    let baseline = unsafe { seen_memory_used_bytes() }
+    var i = 0
+    while i < 100 {
+        round()
+        i = i + 1
+    }
+    let leaked = unsafe { seen_memory_used_bytes() } - baseline
+    if leaked != (0 as Int64) { abort("assignment arms leaked their replaced values") }
+    println("PASS: when assignment arms")
+    return 0
+}

@@ -4,7 +4,6 @@ import compute.backend.{GpuBackend}
 import compute.memory_kind.{GpuMemoryKind}
 import compute.error.{GpuError}
 import core.result.{Result}
-import memory.allocation.{releaseTraitDispatchBox}
 
 @move
 class GpuNativeBlock {
@@ -29,7 +28,8 @@ trait GpuResourceProvider {
         kind: GpuMemoryKind) r: Result<GpuNativeBlock, GpuError>
     /// Success consumes native handles; failure retains both unchanged.
     fun destroyBlock(this: GpuResourceProvider, borrow block: GpuNativeBlock) r: Result<Bool, GpuError>
-    fun release(this: GpuResourceProvider) r: Void
+    /// Consumes the provider object.
+    fun release(own this) r: Void
 }
 
 @move
@@ -41,7 +41,9 @@ class GpuResourceProviderHandle {
     static fun create(provider: dyn GpuResourceProvider) r: GpuResourceProviderHandle {
         return GpuResourceProviderHandle{value: provider, nativeQueue: 0 as UInt64, queueFamily: 0 as UInt32}
     }
-    fun release() r: Void { unsafe {
-        this.value.release(); releaseTraitDispatchBox(this.value as UInt64); this.free()
-    } }
+    // The dyn field owns its box: release() consumes the object and the box
+    // is freed with it, before the handle itself.
+    fun release() r: Void {
+        this.value.release(); this.free()
+    }
 }

@@ -337,8 +337,20 @@ fun emitCrossModuleFunctionDeclaresIndexedImpl(output: StringBuilder,
     }
 }
 
+// The object-drop glue for a class in "|Class=@symbol|..." (built by
+// dropDynVtableDropSymbolsState), or "" when the class owns nothing.
+fun dynVtableDropSymbolImpl(dropSymbols: String, className: String) r: String {
+    let key = "|" + className + "="
+    let start = dropSymbols.indexOf(key, 0)
+    if start < 0 { return "" }
+    let valueStart = start + key.length()
+    let end = dropSymbols.indexOf("|", valueStart)
+    if end < 0 { return "" }
+    return dropSymbols.substring(valueStart, end)
+}
+
 fun emitTraitVtableConstantsImpl(output: StringBuilder, traitImplRegistry: String,
-    traitImplCount: Int, dynTraitNames: String) r: Void {
+    traitImplCount: Int, dynTraitNames: String, dropSymbols: String) r: Void {
 
     if traitImplCount <= 0 or dynTraitNames == "" {
         return
@@ -346,6 +358,7 @@ fun emitTraitVtableConstantsImpl(output: StringBuilder, traitImplRegistry: Strin
 
     var searchPos = 0
     var emittedPairs = ""
+    var noDropEmitted = false
     while searchPos < traitImplRegistry.length() {
         var nextPipe = traitImplRegistry.indexOf("|", searchPos)
         if nextPipe < 0 {
@@ -388,10 +401,20 @@ fun emitTraitVtableConstantsImpl(output: StringBuilder, traitImplRegistry: Strin
                         scanPos = innerNextPipe + 1
                     }
                     if methodCount > 0 {
+                        // Slot 0 drops the object a `dyn` box owns (the
+                        // box glue calls it); the methods follow from slot 1.
+                        var dropSymbol = dynVtableDropSymbolImpl(dropSymbols, className)
+                        if dropSymbol == "" {
+                            dropSymbol = "@__seen_dyn_drop_none"
+                            if not noDropEmitted {
+                                output.append("define linkonce_odr void @__seen_dyn_drop_none(i64 %h) nounwind {\nentry:\n  ret void\n}\n")
+                                noDropEmitted = true
+                            }
+                        }
                         // A box retains its own module's immutable table. Local
                         // linkage avoids duplicate definitions across workers;
                         // the pointer-array layout needs no imported type alias.
-                        output.append("@" + pairName + "_vtable = internal constant [" + methodCount.toString() + " x ptr] [ " + methods + " ]\n")
+                        output.append("@" + pairName + "_vtable = internal constant [" + (methodCount + 1).toString() + " x ptr] [ ptr " + dropSymbol + ", " + methods + " ]\n")
                     }
                 }
             }

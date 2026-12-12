@@ -1,0 +1,84 @@
+// If expressions whose branches hold statements: the statement parser lowers
+// them to an if statement storing each branch value (a let/var initializer,
+// a returned value, an assigned value); plain expression branches keep the
+// inline IfExpression form.
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat, BlockNode, StatementNode}
+
+fun expectIf(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun bodyOf(source: String) r: BlockNode {
+    let lexer = newSeenLexerCompat(source, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    return replace(program.items[0].function.body, BlockNode.new())
+}
+
+fun lastValueName(block: BlockNode) r: String {
+    let last = block.statements[block.statements.length() - 1]
+    if last.kind != "Expression" or last.expression.kind != "Assignment" { return "" }
+    return last.expression.variableName
+}
+
+fun reportsParseError(source: String) r: Bool {
+    let body = bodyOf(source)
+    var i = 0
+    while i < body.statements.length() {
+        let st = body.statements[i]
+        if st.kind == "Expression" and st.expression.callee == "__seen_parse_error" { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun main() r: Int {
+    // Untyped let: a typed-by-stores temporary, the if statement, the binding.
+    let untyped = bodyOf("fun f(a: Int) r: Int {\n let v = if a > 0 {\n let t = a * 2\n t + 1\n } else {\n a - 1\n }\n return v\n}")
+    expectIf(untyped.statements.length() == 4, "untyped let lowers to temp, if, let, return")
+    let temp = untyped.statements[0]
+    expectIf(temp.kind == "Let" and temp.variableName.startsWith("__seen_ifv_") and
+        temp.initializer.kind == "None" and
+        (temp.variableType.typeName == "" or temp.variableType.typeName == "Unknown"), "temporary declaration")
+    let lowered = untyped.statements[1]
+    expectIf(lowered.kind == "If" and lowered.thenBranch.statements.length() == 2,
+        "then branch keeps its let and stores its value")
+    expectIf(lastValueName(lowered.thenBranch) == temp.variableName, "then value stored into the temporary")
+    expectIf(lastValueName(lowered.elseBranch) == temp.variableName, "else value stored into the temporary")
+    let binding = untyped.statements[2]
+    expectIf(binding.kind == "Let" and binding.variableName == "v" and
+        binding.initializer.kind == "VarExpr" and binding.initializer.variableName == temp.variableName,
+        "the binding moves the temporary")
+
+    // Typed var: the declaration keeps its type; branches assign it.
+    let typed = bodyOf("fun f(a: Int) r: Int {\n var v: Int = if a > 0 {\n println(\"p\")\n 1\n } else if a < 0 {\n var k = 2\n k\n } else {\n return 9\n }\n return v\n}")
+    expectIf(typed.statements.length() == 3, "typed var lowers to declaration, if, return")
+    expectIf(typed.statements[0].kind == "Var" and typed.statements[0].initializer.kind == "None" and
+        typed.statements[0].variableType.typeName == "Int", "typed declaration without initializer")
+    let chain = typed.statements[1]
+    expectIf(lastValueName(chain.thenBranch) == "v", "then branch assigns v")
+    let elseIf = chain.elseBranch.statements[0]
+    expectIf(elseIf.kind == "If" and lastValueName(elseIf.thenBranch) == "v", "else-if branch assigns v")
+    expectIf(elseIf.elseBranch.statements[0].kind == "Return", "a returning branch stays a return")
+
+    // Returned value: each branch returns; nested if statement as a value.
+    let returned = bodyOf("fun f(a: Int) r: Int {\n return if a > 0 {\n let t = a\n if t > 5 { t } else { 5 }\n } else {\n let u = 0\n u\n }\n}")
+    expectIf(returned.statements.length() == 1 and returned.statements[0].kind == "If", "return lowers to an if")
+    let nestedIf = returned.statements[0].thenBranch.statements[1]
+    expectIf(nestedIf.kind == "If" and nestedIf.thenBranch.statements[0].kind == "Return" and
+        nestedIf.elseBranch.statements[0].kind == "Return", "nested if branches return")
+    expectIf(returned.statements[0].elseBranch.statements[1].kind == "Return", "else returns")
+
+    // Plain expression branches keep the inline form (usable anywhere).
+    let inline = bodyOf("fun f(a: Int) r: Int {\n let x = g(if a > 0 {\n h()\n 1\n } else {\n 2\n })\n return 0\n}")
+    expectIf(inline.statements.length() == 2, "inline if stays inside its statement")
+
+    // A branch without a value, or a missing else, is reported.
+    expectIf(reportsParseError("fun f(a: Int) r: Int {\n let v = if a > 0 {\n let t = 1\n } else {\n 2\n }\n return v\n}"),
+        "a branch ending in a declaration is reported")
+    expectIf(reportsParseError("fun f(a: Int) r: Int {\n let v = if a > 0 {\n 1\n }\n return v\n}"),
+        "an if expression value without else is reported")
+    println("PASS: if expressions with statement branches lower to if statements")
+    return 0
+}

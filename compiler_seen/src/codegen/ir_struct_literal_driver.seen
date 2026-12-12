@@ -28,6 +28,7 @@ import codegen.ir_struct_gen.{emitStructFieldStoresImpl, resolveStructLiteralFie
 import codegen.ir_type_info.{g_resolvedFieldIndex, g_resolvedFieldTypeCode, decodeFieldTypeCode}
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
+import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.type_registry_core.{findStructReg}
@@ -611,10 +612,23 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 // with assignments, arguments and returns: a T is boxed and
                 // null becomes a None box.
                 var boxedIntoOption = false
+                // A concrete class stored into a `dyn Trait` (or `dyn T?`)
+                // field moves into a {data, vtable} box; the field owns the
+                // box and the object. A `dyn T?` field then boxes that value.
+                var sourceReg = rawFieldReg
+                var sourceType = fieldValueSeenType
+                let dynBoxedReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+                    fieldSeenType, fieldValueSeenType, rawFieldReg)
+                if dynBoxedReg != rawFieldReg {
+                    fieldReg = dynBoxedReg
+                    sourceReg = dynBoxedReg
+                    sourceType = dynBoxTargetTypeImpl(fieldSeenType)
+                    fieldOwnedType = sourceType
+                }
                 // A field whose payload is a generic parameter (item: T?)
                 // is boxed with the value's own type as the payload.
                 let boxFieldSeenType = optionFieldBoxTypeState(fieldSeenType,
-                    fieldValueSeenType)
+                    sourceType)
                 // A `Link<T>?` field adopts a Source Option (`Some(link(x))`)
                 // as its native header; links are Copy, so ownership stays.
                 let linkFromSourceOption = isTopLevelNullableTypeImpl(fieldSeenType) and
@@ -629,20 +643,20 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                         boxedIntoOption = true
                     }
                 } else if narrowPayloadTypeImpl(fieldSeenType) != "" and
-                    (rawFieldReg == "0" or rawFieldReg == "null" or
-                    (narrowPayloadTypeImpl(fieldValueSeenType) == "" and
-                    not fieldValueSeenType.startsWith("Option"))) {
+                    (sourceReg == "0" or sourceReg == "null" or
+                    (narrowPayloadTypeImpl(sourceType) == "" and
+                    not sourceType.startsWith("Option"))) {
                     // The box keeps the String: take a count for it, as the
                     // assignment and argument boxing paths do (E6).
-                    var boxSource = rawFieldReg
-                    if dropGlueActive() and fieldValueSeenType == "String" and
-                        rawFieldReg != "0" and rawFieldReg != "null" {
-                        boxSource = dropStringTakeValueState(getSharedCodegenState().output, fieldValueExpr, rawFieldReg)
+                    var boxSource = sourceReg
+                    if dropGlueActive() and sourceType == "String" and
+                        sourceReg != "0" and sourceReg != "null" {
+                        boxSource = dropStringTakeValueState(getSharedCodegenState().output, fieldValueExpr, sourceReg)
                     }
                     let boxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                         boxFieldSeenType,
-                        fieldValueSeenType, boxSource, fieldValueExpr.kind)
-                    if boxedReg != rawFieldReg {
+                        sourceType, boxSource, fieldValueExpr.kind)
+                    if boxedReg != sourceReg {
                         fieldReg = boxedReg
                         boxedIntoOption = true
                         fieldOwnedType = boxFieldSeenType

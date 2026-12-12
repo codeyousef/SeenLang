@@ -5,7 +5,6 @@ import compute.backend.{GpuBackend}
 import compute.error.{GpuError}
 import compute.resource_provider.{GpuResourceProviderHandle}
 import core.result.{Result}
-import memory.allocation.{releaseTraitDispatchBox}
 
 trait GpuDeviceProvider {
     fun backend(this: GpuDeviceProvider) r: GpuBackend
@@ -13,9 +12,12 @@ trait GpuDeviceProvider {
     fun createContext(this: GpuDeviceProvider, ordinal: Int) r: Result<UInt64, GpuError>
     fun destroyContext(this: GpuDeviceProvider, native: UInt64) r: Result<Bool, GpuError>
     fun resources(this: GpuDeviceProvider, native: UInt64, ordinal: Int) r: Result<GpuResourceProviderHandle, GpuError>
-    fun release(this: GpuDeviceProvider) r: Void
+    /// Consumes the provider: the backend instance and the object itself.
+    fun release(own this) r: Void
 }
 
-fun gpuReleaseProvider(provider: dyn GpuDeviceProvider) r: Void { unsafe {
-    provider.release(); releaseTraitDispatchBox(provider as UInt64)
-} }
+// The trait object owns its {data, vtable} box: release() consumes the
+// object and the box is freed with it.
+fun gpuReleaseProvider(own provider: dyn GpuDeviceProvider) r: Void {
+    provider.release()
+}

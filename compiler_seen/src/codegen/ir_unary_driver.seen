@@ -10,7 +10,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
-import codegen.ir_unary_expr.{planOverloadedUnaryState, negatedComparisonPredicateImpl, shouldEmitNegatedComparisonForTypesImpl, emitOverloadedUnaryCallImpl, emitUnaryNegationImpl, emitNegatedComparisonImpl, emitUnaryLogicalNotImpl, emitUnaryAddressOfClassValueImpl, emitUnaryAddressOfVariablePtrImpl, emitUnaryDereferenceImpl, isUnaryBitwiseNotOperatorImpl, emitUnaryBitwiseNotImpl}
+import codegen.ir_unary_expr.{planOverloadedUnaryState, negatedComparisonPredicateImpl, shouldEmitNegatedComparisonForTypesImpl, emitOverloadedUnaryCallImpl, emitUnaryNegationImpl, emitNegatedComparisonImpl, emitUnaryLogicalNotImpl, emitUnaryAddressOfVariablePtrImpl, emitUnaryDereferenceImpl, isUnaryBitwiseNotOperatorImpl, emitUnaryBitwiseNotImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_field_layout.{walkMemberAccessChainFieldSlotImpl}
 import codegen.ir_path_expr.{splitFirstPathDotImpl}
@@ -150,7 +150,6 @@ fun emitUnaryAddressOfState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, insideUnsafe: Int) r: String {
 
     let addrOperand = expr.operands[0]
-    let addrType = inferLoweredExpressionType(ctx, addrOperand)
     let memberFieldReg = tryEmitUnaryAddressOfMemberFieldState(getSharedCodegenState().output,
         addrOperand, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
     if memberFieldReg != "" {
@@ -163,11 +162,10 @@ fun emitUnaryAddressOfState(ctx: CodegenLoweringContext,
             getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames),
             addrVarName)
         if addrIdx >= 0 {
+            // `&local` is the address of the local's slot for every type, a
+            // class handle included, so `*(&c)` is `c`. The object's own
+            // address is the explicit cast `c as *T`.
             let addrVarReg = getSharedCodegenState().varRegs[addrIdx]
-            if isClassTypeState(addrType) {
-                return emitUnaryAddressOfClassValueImpl(getSharedCodegenState().output,
-                    getFeatureRegBoxImpl(), addrVarReg)
-            }
             return emitUnaryAddressOfVariablePtrImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), addrVarReg)
         }

@@ -1123,6 +1123,7 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_tee_stub_c
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_artifact_symbols.sh"
 run_fixture generic-method-extension-shadow "$REPO_ROOT/tests/compiler_regressions/generic_method_extension_shadow.seen"
 run_fixture type-ref "$REPO_ROOT/compiler_seen/tests/type_ref.seen"
+run_fixture parser-if-block-expression "$REPO_ROOT/compiler_seen/tests/parser_if_block_expression.seen"
 run_fixture type-ref-fuzz "$REPO_ROOT/compiler_seen/tests/qualified_identity_fuzz.seen"
 run_fixture compatibility-manifest \
     "$REPO_ROOT/compiler_seen/tests/compatibility_manifest.seen"

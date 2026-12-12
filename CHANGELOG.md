@@ -776,6 +776,12 @@ memory-safety work is complete.
 
 ### Changed
 
+- `&local` is the address of the local's slot for every type, a class local
+  included, so `*(&c)` is `c`. A class local had yielded its handle, so
+  `*(&c)` loaded the object's first word. The object's own address is the
+  explicit cast `c as *T` (or `c as Int`); `@repr(C)` data locals are stored
+  in their slot, so `&info` still passes the struct to C.
+
 - A fallible `release()` hands its owner back when it fails. The GPU
   owners (`GpuDevice`, `GpuContext`, `GpuContextLease`, `GpuAllocator`,
   `GpuRangeSet`, `GpuBufferRegion`, staging rings and slices, Vulkan streams,
@@ -970,6 +976,16 @@ memory-safety work is complete.
   until their separate verification is completed.
 
 ### Fixed
+
+- A `when` arm or an if-expression side effect written as an assignment
+  (`when v { 2 -> x = 5 else -> x = 0 }`, `x += 1`, `obj.f = v`, `a[i] = v`)
+  stored nothing: it was lowered as a value. It is now lowered as an
+  assignment statement, with the old value released.
+
+- Pointing a `var` borrow binding (`var active = items` for a borrowed
+  `items`) at an owner's field (`active = frame.items`) moved the field out:
+  the owner then read an empty field and the array was never freed. The
+  borrow is now re-pointed and the field stays with its owner.
 
 - A `var` borrow pointed at a place owned by an inner block (`e = local[0]`,
   `b = other.item`, `text = sb.view()`, an `if let` binding's field, a
