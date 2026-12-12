@@ -86,7 +86,7 @@ fun main() r: Int { unsafe {
             let result = owner.reserve(bytes as UInt64, alignment as UInt64)
             if result.isOkay() != expected { abort("GPU range admission disagreed with independent byte bitmap") }
             if expected {
-                let value = result.unwrap()
+                let value = result.intoOk()
                 if value.offset % (alignment as UInt64) != (0 as UInt64) or value.bytes != (bytes as UInt64) or
                     value.offset > (256 as UInt64) - value.bytes { abort("GPU reservation escaped alignment or byte bounds") }
                 index = 0
@@ -95,8 +95,7 @@ fun main() r: Int { unsafe {
                     bitmap[(value.offset as Int) + index] = true; index = index + 1
                 }
                 slot.offset = value.offset; slot.bytes = value.bytes; value.free()
-            } else { let error = result.unwrapErr(); if error.code != "gpu.limit" { abort("GPU saturation diagnostic changed") }; error.release() }
-            result.releaseContainer()
+            } else { let error = result.intoErr(); if error.code != "gpu.limit" { abort("GPU saturation diagnostic changed") }; error.release() }
         }
         var free = 0; index = 0
         while index < bitmap.length() { if not bitmap[index] { free = free + 1 }; index = index + 1 }

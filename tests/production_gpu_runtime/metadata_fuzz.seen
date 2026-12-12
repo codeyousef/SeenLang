@@ -39,13 +39,14 @@ fun main() r: Int { unsafe {
         let parsed = gpuBackendFromName(value)
         if expected < 0 {
             if parsed.isOkay() { abort("GPU backend accepted arbitrary driver bytes") }
-            let error = parsed.unwrapErr()
+            let error = parsed.intoErr()
             if error.code != "gpu.invalid" or error.retryable { abort("GPU malformed backend diagnostic changed") }
             error.release()
         } else {
             if parsed.isErr() or parsed.unwrap() != backends[expected] { abort("GPU backend diverged from fixed identity corpus") }
+            parsed.releaseContainer()
         }
-        parsed.releaseContainer(); cases = cases + 1
+        cases = cases + 1
         if seen_memory_used_bytes() != baseline { abort("GPU metadata fuzz leaked an owned result") }
     }
     names.free(); backends.free(); storage.close(); storage.free()
