@@ -6181,7 +6181,37 @@ fun bcCallFootprintKeys(bc: BorrowCheck, registry: SemanticDeclarationRegistry, 
         name == "toString" or name == "new" {
         return ""
     }
+    if bcCallOnRuntimeValueType(bc, registry, program, call) { return "" }
     return "*"
+}
+
+// True for a method of a value of a non-generic built-in type (a scalar,
+// Char, String or StringBuilder), or a static method of one of those types
+// (`String.fromCharCode`, `Int.max`): the runtime provides it, so it runs
+// no user code, touches no global and owns no value with a user destructor.
+// Pointers, Any and generic built-ins (whose elements may have destructors)
+// are not included; a receiver of unknown type stays opaque.
+fun bcCallOnRuntimeValueType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "MethodCall" { return false }
+    var receiverType = ""
+    if call.literalValue != "" {
+        if bcNameIsType(bc, registry, call.literalValue) {
+            receiverType = call.literalValue
+        } else {
+            receiverType = bcNameType(bc, registry, call.literalValue)
+        }
+    } else if call.operands.length() > 0 {
+        receiverType = bcTypeOf(bc, registry, program, call.operands[0])
+    }
+    let core = bcTypeCore(receiverType)
+    if core == "" or core.contains("<") { return false }
+    if core == "Any" or core == "Never" or core == "ptr" or core == "Ptr" {
+        return false
+    }
+    // A declaration of this module or an import shadowing the name.
+    if registry.lookupIndex(bc.moduleName, core) >= 0 { return false }
+    return semanticIsBuiltinType(core)
 }
 
 fun bcMethodKeys(bc: BorrowCheck, program: ProgramNode, method: String) r: String {
@@ -6607,7 +6637,7 @@ fun bcFootprintDeferredEffects(acc: Array<String>, canonical: String,
 // reads it is a read, so a caller passing a global to a borrowing method or
 // imported function does not count as writing that global. Built-in,
 // constructor and unresolved calls stay conservative writes.
-fun bcFootprintArgumentWrites(bc: BorrowCheck, program: ProgramNode, call: ParserExpressionNode,
+fun bcFootprintArgumentWrites(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, call: ParserExpressionNode,
     callee: BorrowCallee, argument: Int, acc: Array<String>, inputs: String) r: Bool {
     if call.kind == "Call" {
         let index = bcFindFunction(bc, call.callee)
@@ -6624,6 +6654,11 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, program: ProgramNode, call: Parse
             }
             return true
         }
+    }
+    // A runtime method of a built-in value type copies or reads its
+    // scalar and String arguments; it never keeps or modifies them.
+    if callee.known != 1 and bcCallOnRuntimeValueType(bc, registry, program, call) {
+        return false
     }
     if callee.known == 1 and callee.canonical != "" and
         argument < callee.declaredParameters.length() {
@@ -6761,7 +6796,7 @@ fun bcScanFootprintExpression(bc: BorrowCheck, registry: SemanticDeclarationRegi
     while i < expression.arguments.length() {
         var argumentWrites = true
         if kind == "Call" or kind == "MethodCall" {
-            argumentWrites = bcFootprintArgumentWrites(bc, program, expression,
+            argumentWrites = bcFootprintArgumentWrites(bc, registry, program, expression,
                 callee, i, acc, values[childSlot])
         }
         bcScanFootprintExpression(bc, registry, program, expression.arguments[i], insideClass,
