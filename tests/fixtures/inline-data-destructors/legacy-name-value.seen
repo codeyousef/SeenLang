@@ -1,0 +1,74 @@
+// A `data struct` named like one of the bootstrap tables' legacy inline data
+// classes (TypeNode) is an ordinary Value. Call sites pass it by value, so
+// free functions, methods and constructors must receive it by value too (the
+// free-function definition used to take the legacy by-address ABI and read
+// the passed value as a pointer), and its String member is released exactly
+// once on every overwrite and drop: the allocator returns to its baseline.
+// (Data struct fields are immutable; a change builds a new value.)
+extern "C" fun seen_memory_used_bytes() r: Int
+
+data struct TypeNode(typeName: String, isNullable: Bool)
+
+class NodeHolder {
+    var node: TypeNode
+    var nodes: Array<TypeNode>
+    static fun create(node: TypeNode) r: NodeHolder {
+        return NodeHolder{node: node, nodes: Array<TypeNode>()}
+    }
+    fun describe() r: String {
+        return describeNode(this.node)
+    }
+    fun replace(node: TypeNode) r: Void {
+        this.node = node
+    }
+}
+
+fun describeNode(node: TypeNode) r: String {
+    if node.isNullable { return node.typeName + "?" }
+    return node.typeName
+}
+
+fun makeNode(i: Int) r: TypeNode {
+    return TypeNode(typeName: "Node" + i.toString() + "-long-enough-for-the-heap", isNullable: i % 2 == 0)
+}
+
+fun legacyNameBytes() r: Int {
+    var bytes = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+
+fun legacyNameRound(i: Int) r: Int {
+    var local = makeNode(i)
+    local = makeNode(i + 1)
+    local = TypeNode(typeName: "Renamed" + i.toString() + "-long-enough-for-the-heap", isNullable: false)
+    let holder = NodeHolder.create(makeNode(i + 2))
+    holder.replace(makeNode(i + 3))
+    holder.node = TypeNode(typeName: holder.node.typeName, isNullable: true)
+    let copy = holder.node
+    holder.nodes.push(makeNode(i + 4))
+    holder.nodes.push(local)
+    let described = describeNode(copy)
+    let element = describeNode(holder.nodes[1])
+    if not described.endsWith("?") or not element.startsWith("Renamed") or
+        holder.describe() != described {
+        abort("a TypeNode value lost its contents across a by-value parameter")
+    }
+    return described.length() + element.length()
+}
+
+fun main() r: Int {
+    var total = legacyNameRound(0)
+    let baseline = legacyNameBytes()
+    var i = 0
+    while i < 200 {
+        total = total + legacyNameRound(i)
+        i = i + 1
+    }
+    if total <= 0 { abort("no rounds ran") }
+    if legacyNameBytes() != baseline {
+        abort("a TypeNode value leaked or released its String twice")
+    }
+    println("PASS: a data struct named TypeNode keeps the Value ABI and exact counts")
+    return 0
+}

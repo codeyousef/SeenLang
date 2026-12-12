@@ -3,12 +3,12 @@
 import codegen.ir_drop_glue.{dropSplitList, dropCanonicalType}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isDataTypeImpl,
-    isClassHandleLikeTypeImpl, normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl}
+    isClassHandleLikeTypeImpl, normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl,
+    valueTypeDeclarationIndexImpl, isDeclaredDataStructImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructFieldTypesImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl}
 import codegen.type_registry_core.{isClassTypeReg, getDataTypeSizeReg, findStructReg}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl, modulePhysicalClassCanonicalImpl}
 
 fun mapTypeState(seenType: String) r: String {
     if isTopLevelNullableTypeImpl(seenType) { return "i64" }
@@ -153,49 +153,11 @@ fun normalizeSeenTypeNameState(seenType: String) r: String {
 // Lowering uses the semantic proof, including imported declaration identity;
 // class spelling or field-count guesses cannot turn an owner into a value.
 fun valueTypeDeclarationIndexState(typeName: String) r: Int {
-    // The owner and physical-row queries read the registry themselves: each
-    // lookup reaches it afresh instead of holding one borrow across them.
-    var index = genericAggregateRegistryImpl().findCanonical(typeName)
-    if index < 0 {
-        let canonical = moduleSourceDeclarationOwnerImpl(typeName)
-        if canonical != "" {
-            index = genericAggregateRegistryImpl().findCanonical(canonical)
-        }
-    }
-    if index < 0 {
-        index = genericAggregateRegistryImpl().lookupIndex(
-            g_moduleFunctionOwner, typeName)
-    }
-    if index < 0 {
-        // A generic instance hosted by another module stores a foreign type
-        // under its unique physical row name.
-        let declared = modulePhysicalClassCanonicalImpl(typeName)
-        if declared != "" {
-            index = genericAggregateRegistryImpl().findCanonical(declared)
-        }
-    }
-    let open = typeName.indexOf("<")
-    if index < 0 and open > 0 and typeName.endsWith(">") {
-        // A closed spelling of a generic declaration that kept its erased row
-        // (GenericEmpty<Int>) is that declaration.
-        // The recursive query reads the registry itself; look it up again
-        // afterwards instead of holding the first borrow across the call.
-        let base = valueTypeDeclarationIndexState(typeName.substring(0, open))
-        let baseRegistry = genericAggregateRegistryImpl()
-        if base >= 0 and baseRegistry.kinds[base] == "Struct" and
-            baseRegistry.hasDecorator(baseRegistry.canonicalNames[base], "data") {
-            index = base
-        }
-    }
-    return index
+    return valueTypeDeclarationIndexImpl(typeName)
 }
 
 fun isInlineDataStructState(typeName: String) r: Bool {
-    let index = valueTypeDeclarationIndexState(typeName)
-    if index < 0 { return false }
-    let registry = genericAggregateRegistryImpl()
-    return registry.kinds[index] == "Struct" and
-        registry.hasDecorator(registry.canonicalNames[index], "data")
+    return isDeclaredDataStructImpl(typeName)
 }
 
 fun isImmutableValueTypeState(typeName: String) r: Bool {

@@ -1,0 +1,64 @@
+// The bootstrap tables pass their legacy inline `data` classes (TypeNode,
+// ImportPathInfo, CommandResult, RemovalResult) by address. A declared
+// `data struct` that shares one of those names is an ordinary Value: its
+// call sites pass it by value, so its definition and its cross-module
+// declaration must take it by value too, and it gets Value drop glue.
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
+import codegen.ir_type_mapping.{isDataTypeImpl}
+import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl, mapFunctionParameterStorageTypeImpl}
+import codegen.ir_decl_scan.{buildDeclareParamsImpl}
+
+fun legacyAbiExpect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+// Codegen lists every data struct with the repr(C) aggregates (it is laid
+// out natively), so the probe passes that list the way codegen builds it.
+fun parameterType(seenType: String) r: String {
+    return mapFunctionParameterTypeImpl(seenType, Array<String>(), "", "", 0, "", "TypeNode|")
+}
+
+fun declaredParameters(seenType: String) r: String {
+    let seenTypes = Array<String>()
+    seenTypes.push(seenType)
+    let llvmTypes = Array<String>()
+    llvmTypes.push(mapFunctionParameterStorageTypeImpl(seenType, Array<String>(), "", "", 0, "", "TypeNode|"))
+    return buildDeclareParamsImpl(seenTypes, llvmTypes, false)
+}
+
+fun main() r: Int {
+    let source = "data struct TypeNode(var typeName: String, var isNullable: Bool)\n" +
+        "data ImportPathInfo { text: String; segments: Array<String> }\n" +
+        "fun describe(node: TypeNode, path: ImportPathInfo) r: String { return node.typeName + path.text }\n"
+    let lexer = newSeenLexerCompat(source, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    resetGenericAggregateSpecializationImpl()
+    registerGenericAggregateDeclarationImpl(program, "legacy_abi", "legacy_abi.seen")
+    prepareModuleFunctionIdentityImpl("legacy_abi", "")
+
+    legacyAbiExpect(isDataTypeImpl("TypeNode") == 0,
+        "a declared data struct named TypeNode must not take the legacy row")
+    legacyAbiExpect(isDataTypeImpl("ImportPathInfo") == 1,
+        "the legacy data class ImportPathInfo keeps its by-address row")
+    legacyAbiExpect(isDataTypeImpl("ImportPathInfo?") == 0,
+        "a nullable legacy row is a handle, not an inline aggregate")
+    legacyAbiExpect(isDataTypeImpl("ModuleMetadata") == 0,
+        "an undeclared bootstrap-era name is not a legacy row")
+
+    let valueParameter = parameterType("TypeNode")
+    legacyAbiExpect(valueParameter == "%TypeNode",
+        "a data struct parameter must be received by value, as call sites pass it: " + valueParameter)
+    legacyAbiExpect(parameterType("ImportPathInfo") == "ptr noalias nonnull",
+        "a legacy data class parameter is still received by address")
+    let valueDeclaration = declaredParameters("TypeNode")
+    legacyAbiExpect(valueDeclaration == valueParameter,
+        "a cross-module declaration must match the by-value definition: " + valueDeclaration)
+    legacyAbiExpect(declaredParameters("ImportPathInfo") == "ptr",
+        "a cross-module declaration of a legacy row still takes its address")
+    println("PASS: legacy data rows and same-named data structs keep one parameter ABI")
+    return 0
+}

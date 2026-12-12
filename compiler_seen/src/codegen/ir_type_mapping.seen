@@ -8,6 +8,8 @@ Extracted from ir_type_info.seen
 
 import parser.real_parser.{TypeNode}
 import codegen.ir_type_info.{findStructIdx}
+import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl, modulePhysicalClassCanonicalImpl}
 import codegen.ir_string_collect.{trimSpacesImpl, getBaseTypeNameImpl, parseSeenStaticArrayLengthImpl, parseSeenStaticArrayElementTypeImpl, isSeenStaticArrayTypeImpl}
 
 // Only the outer structural type controls nullable storage. A callback's
@@ -115,20 +117,68 @@ isDataType — check if a Seen type is a data type (inline struct)
 ============================================================
 ///
 
+// The legacy rows are the bootstrap tables' inline `data` classes: they are
+// laid out and passed by address as inline aggregates by name. A declared
+// `data struct` that happens to share one of these names is an ordinary
+// inline Value: it takes the Value ABI (by value, at the definition and at
+// every call site) and Value drop glue like any other data struct.
 fun isDataTypeImpl(seenType: String) r: Int {
     if isTopLevelNullableTypeImpl(seenType) { return 0 }
     let baseType = getBaseTypeNameImpl(seenType)
-    if baseType == "TypeNode" { return 1 }
-    if baseType == "ImportPathInfo" { return 1 }
-    if baseType == "CommandResult" { return 1 }
-    if baseType == "RemovalResult" { return 1 }
-    if baseType == "CompilerInfo" { return 1 }
-    if baseType == "VerificationResult" { return 1 }
-    if baseType == "StageArtifact" { return 1 }
-    if baseType == "BinaryComparison" { return 1 }
-    if baseType == "FunctionSummary" { return 1 }
-    if baseType == "ModuleMetadata" { return 1 }
-    return 0
+    if baseType != "TypeNode" and baseType != "ImportPathInfo" and
+        baseType != "CommandResult" and baseType != "RemovalResult" {
+        return 0
+    }
+    if isDeclaredDataStructImpl(baseType) { return 0 }
+    return 1
+}
+
+// Lowering uses the semantic proof, including imported declaration identity;
+// class spelling or field-count guesses cannot turn an owner into a value.
+fun valueTypeDeclarationIndexImpl(typeName: String) r: Int {
+    // The owner and physical-row queries read the registry themselves: each
+    // lookup reaches it afresh instead of holding one borrow across them.
+    var index = genericAggregateRegistryImpl().findCanonical(typeName)
+    if index < 0 {
+        let canonical = moduleSourceDeclarationOwnerImpl(typeName)
+        if canonical != "" {
+            index = genericAggregateRegistryImpl().findCanonical(canonical)
+        }
+    }
+    if index < 0 {
+        index = genericAggregateRegistryImpl().lookupIndex(
+            g_moduleFunctionOwner, typeName)
+    }
+    if index < 0 {
+        // A generic instance hosted by another module stores a foreign type
+        // under its unique physical row name.
+        let declared = modulePhysicalClassCanonicalImpl(typeName)
+        if declared != "" {
+            index = genericAggregateRegistryImpl().findCanonical(declared)
+        }
+    }
+    let open = typeName.indexOf("<")
+    if index < 0 and open > 0 and typeName.endsWith(">") {
+        // A closed spelling of a generic declaration that kept its erased row
+        // (GenericEmpty<Int>) is that declaration.
+        // The recursive query reads the registry itself; look it up again
+        // afterwards instead of holding the first borrow across the call.
+        let base = valueTypeDeclarationIndexImpl(typeName.substring(0, open))
+        let baseRegistry = genericAggregateRegistryImpl()
+        if base >= 0 and baseRegistry.kinds[base] == "Struct" and
+            baseRegistry.hasDecorator(baseRegistry.canonicalNames[base], "data") {
+            index = base
+        }
+    }
+    return index
+}
+
+fun isDeclaredDataStructImpl(typeName: String) r: Bool {
+    let index = valueTypeDeclarationIndexImpl(typeName)
+    if index < 0 { return false }
+    let registry = genericAggregateRegistryImpl()
+    return registry.kinds[index] == "Struct" and
+        registry.hasDecorator(registry.canonicalNames[index], "data")
 }
 ///
 ============================================================

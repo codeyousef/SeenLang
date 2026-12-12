@@ -21,6 +21,10 @@ export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMD
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
 grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
+# A data struct that shares a legacy bootstrap row's name keeps one by-value
+# parameter ABI at definitions, declarations and call sites.
+compile_case fast legacy-data-abi "$ROOT/compiler_seen/tests/legacy_data_value_abi.seen"
+grep -Fxq 'PASS: legacy data rows and same-named data structs keep one parameter ABI' "$TMP_DIR/legacy-data-abi-fast.log"
 # The compiler parser's legacy inline TypeNode (nested-field overwrite with a
 # call result, owning arguments) under every safety rule.
 compile_case fast parser-import "$ROOT/tests/fixtures/inline-data-destructors/parser-import.seen"
@@ -54,7 +58,7 @@ done
 for profile in fast release undefined address; do
     compile_case "$profile" copy-ref "$ROOT/tests/fixtures/copy-ref/main.seen"
     grep -Fxq 'PASS: explicit Copy ref preserves caller slots concrete widths and exact counts' "$TMP_DIR/copy-ref-$profile.log"
-    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics region-drop legacy-type-node; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics region-drop legacy-type-node legacy-name-value; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
             lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
@@ -67,6 +71,7 @@ for profile in fast release undefined address; do
             copy-intrinsics) expected='PASS: Copy parameter intrinsics preserve caller values and exact counts' ;;
             region-drop) expected='PASS: region Data destructors run once at exit in reverse order' ;;
             legacy-type-node) expected='PASS: legacy inline TypeNode overwrites and arguments keep exact counts' ;;
+            legacy-name-value) expected='PASS: a data struct named TypeNode keeps the Value ABI and exact counts' ;;
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
     done
