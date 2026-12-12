@@ -1,6 +1,7 @@
 // ir_call_implicit_this_driver.seen - implicit this call lowering.
 
 import parser.real_parser.{ParserExpressionNode}
+import codegen.ir_autofree_state.{dropAfterImplicitThisCallState}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_fixups.{resolveRealParserMisplacedMethodReturnTypeImpl}
 import codegen.ir_call_implicit_this_emit.{emitPreparedMisplacedParserImplicitThisCallImpl, emitPreparedStringBuilderImplicitThisCallImpl, emitPreparedNormalImplicitThisCallImpl}
@@ -37,10 +38,12 @@ fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
             expr.arguments, false, false, false, "")
         let mpTailCall = implicitThisTailCallFlagImpl(
             takeTailCallPositionImpl(getSharedCodegenState().functionOptions))
-        return emitPreparedMisplacedParserImplicitThisCallImpl(getSharedCodegenState().output,
+        let misplacedResult = emitPreparedMisplacedParserImplicitThisCallImpl(getSharedCodegenState().output,
             quoteIdentIfNeededImpl(methodFuncName),
             misplacedRetType, thisReg, getDefaultFillArgRegsImpl(),
             getDefaultFillArgTypeStrsImpl(), mpTailCall)
+        dropAfterImplicitThisCallState(ctx, thisType, funcName)
+        return misplacedResult
     }
 
     let methodRetType = getMethodReturnTypeState(thisType, funcName)
@@ -73,8 +76,10 @@ fun tryGenerateImplicitThisCallState(ctx: CodegenLoweringContext,
 
     let selfTailCall = implicitThisTailCallFlagImpl(
         takeTailCallPositionImpl(getSharedCodegenState().functionOptions))
-    return emitPreparedNormalImplicitThisCallImpl(getSharedCodegenState().output,
+    let normalResult = emitPreparedNormalImplicitThisCallImpl(getSharedCodegenState().output,
         quoteIdentIfNeededImpl(methodFuncName),
         mapTypeState(methodRetType), thisReg, argRegs, argTypeStrs,
         selfTailCall)
+    dropAfterImplicitThisCallState(ctx, thisType, funcName)
+    return normalResult
 }
