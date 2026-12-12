@@ -31,6 +31,53 @@ fun emitBoxedOptionNullComparisonImpl(output: StringBuilder,
     return resultReg
 }
 
+// `Int?` compared with an `Int` compares the boxed payload: a null handle or
+// an empty box is never equal to a value (never the handle's address).
+fun boxedOptionIntPayloadImpl(seenType: String) r: Bool {
+    var payload = ""
+    if seenType.startsWith("Link<") { return false }
+    if seenType.endsWith("?") { payload = seenType.substring(0, seenType.length() - 1) }
+    else if seenType.startsWith("Option<") and seenType.endsWith(">") {
+        payload = seenType.substring(7, seenType.length() - 1)
+    } else if seenType.startsWith("Optional<") and seenType.endsWith(">") {
+        payload = seenType.substring(9, seenType.length() - 1)
+    }
+    return wordIntegerSeenTypeImpl(payload)
+}
+
+fun wordIntegerSeenTypeImpl(seenType: String) r: Bool {
+    return seenType == "Int" or seenType == "Int64" or seenType == "UInt" or
+        seenType == "UInt64"
+}
+
+// "" unless one side is a boxed `Int?` and the other a plain word integer
+// (not the null literal, which lowers to "0" without being a Literal).
+fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
+    regBox: Array<Int>, operator: String, leftReg: String, rightReg: String,
+    leftType: String, rightType: String, leftExprKind: String,
+    rightExprKind: String) r: String {
+
+    var optionReg = ""
+    var valueReg = ""
+    if boxedOptionIntPayloadImpl(leftType) and wordIntegerSeenTypeImpl(rightType) and
+        (rightReg != "0" or rightExprKind == "Literal") {
+        optionReg = leftReg
+        valueReg = rightReg
+    } else if boxedOptionIntPayloadImpl(rightType) and wordIntegerSeenTypeImpl(leftType) and
+        (leftReg != "0" or leftExprKind == "Literal") {
+        optionReg = rightReg
+        valueReg = leftReg
+    }
+    if optionReg == "" { return "" }
+    let equalReg = getNextRegFn(regBox)
+    output.append("  " + equalReg + " = call i1 @__seen_opt_eq_i64(i64 " +
+        optionReg + ", i64 " + valueReg + ")\n")
+    if operator == "==" { return equalReg }
+    let resultReg = getNextRegFn(regBox)
+    output.append("  " + resultReg + " = xor i1 " + equalReg + ", true\n")
+    return resultReg
+}
+
 fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
     operator: String, resultReg: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String,
@@ -52,6 +99,13 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                 rightReg + "\n")
             return resultReg
         }
+    }
+
+    if operator == "==" or operator == "!=" {
+        let optionValue = emitBoxedOptionValueComparisonImpl(output, regBox,
+            operator, leftReg, rightReg, leftType, rightType, leftExprKind,
+            rightExprKind)
+        if optionValue != "" { return optionValue }
     }
 
     if operator == "==" {

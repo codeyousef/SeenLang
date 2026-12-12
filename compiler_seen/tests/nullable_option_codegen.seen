@@ -5,7 +5,8 @@ import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
 import codegen.ir_infer_type.{inferGeneratedCallTypeImpl}
 import codegen.ir_lsp_field_types.{getKnownLspSeenFieldTypeTableImpl}
 import codegen.ir_decl_runtime_lsp_json.{emitLspJsonRuntimeDecls}
-import codegen.ir_type_ops_comparison.{emitBoxedOptionNullComparisonImpl}
+import codegen.ir_type_ops_comparison.{emitBoxedOptionNullComparisonImpl, emitComparisonBinaryOpImpl}
+import codegen.ir_unary_expr.{shouldEmitNegatedComparisonForTypesImpl}
 
 fun nullableCodegenExpect(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
@@ -86,6 +87,33 @@ fun main() r: Int {
         "boxed Option comparison must not dereference a possibly zero handle")
     nullableCodegenExpect(comparisonIr.contains("xor i1"),
         "Option == null must invert the active tag")
+
+    // `Int?` == `Int` compares the payload through the null-safe helper,
+    // never the handle word (HashMap.get(k) == 1 was always false).
+    let valueCompare = StringBuilder.new()
+    let valueReg = emitComparisonBinaryOpImpl(valueCompare, registers, "==",
+        "%r", "%found", "1", "Int?", "Int", "Call", "", "Literal", "1", "i64")
+    let valueIr = valueCompare.toString()
+    nullableCodegenExpect(valueIr.contains("call i1 @__seen_opt_eq_i64(i64 %found, i64 1)"),
+        "Int? == Int must compare the boxed payload")
+    nullableCodegenExpect(not valueIr.contains("icmp eq i64 %found"),
+        "Int? == Int must not compare the handle word")
+    nullableCodegenExpect(valueReg != "%r", "payload comparison returns its own register")
+    let reversed = StringBuilder.new()
+    emitComparisonBinaryOpImpl(reversed, registers, "!=", "%r", "0", "%found",
+        "Int", "Option<Int>", "Literal", "0", "Call", "", "i64")
+    let reversedIr = reversed.toString()
+    nullableCodegenExpect(reversedIr.contains("call i1 @__seen_opt_eq_i64(i64 %found, i64 0)") and
+        reversedIr.contains("xor i1"), "0 != Option<Int> compares the payload and negates")
+    let nullCompare = StringBuilder.new()
+    emitComparisonBinaryOpImpl(nullCompare, registers, "==", "%r", "%found", "0",
+        "Int?", "Int", "Call", "", "Variable", "", "i64")
+    nullableCodegenExpect(nullCompare.toString().contains("call i1 @__seen_opt_has(i64 %found)"),
+        "Int? == null keeps the null-safe tag query")
+    nullableCodegenExpect(not shouldEmitNegatedComparisonForTypesImpl("Int?", "Int"),
+        "not (Int? == Int) must not take the raw-word negated comparison")
+    nullableCodegenExpect(shouldEmitNegatedComparisonForTypesImpl("Int", "Int"),
+        "not (Int == Int) keeps the negated comparison")
 
     return 0
 }

@@ -42,6 +42,8 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: native and nominal Result ownership' "$TMP_DIR/result-shadow-$profile.log"
     compile_case "$profile" remove-class "$ROOT/tests/fixtures/native-hashmap-ownership/remove_class_values.seen"
     grep -Fxq 'PASS: HashMap class value removal ownership' "$TMP_DIR/remove-class-$profile.log"
+    compile_case "$profile" nullable-compare "$ROOT/tests/fixtures/native-hashmap-ownership/nullable_value_compare.seen"
+    grep -Fxq 'PASS: nullable Int compares its payload' "$TMP_DIR/nullable-compare-$profile.log"
 done
 compile_case fast split "$ROOT/tests/fixtures/native-hashmap-ownership/split/main.seen"
 grep -Fxq 'PASS: split-module native map reserve' "$TMP_DIR/split-fast.log"
