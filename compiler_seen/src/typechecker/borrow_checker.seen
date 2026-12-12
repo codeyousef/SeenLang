@@ -2261,9 +2261,10 @@ fun bcAccess(bc: BorrowCheck, place: String, mode: Int, action: String,
     let binding = bcPlaceBinding(bc, place)
     if mode >= 2 and binding >= 0 and place != bc.bTokens[binding] and
         bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader()) {
-        bcReportHere(bc, "E_BORROW_IMMUTABLE", bcPayloadViewWriteMessage(bc, binding,
+        let viewMessage = bcPayloadViewWriteMessage(bc, binding,
             "a nullable payload view cannot " + bcAccessVerb(mode, action) + " " +
-                bcQuote(bcDisplay(place)) + " in its borrowed payload", useText))
+                bcQuote(bcDisplay(place)) + " in its borrowed payload", useText)
+        bcReportHere(bc, "E_BORROW_IMMUTABLE", viewMessage)
         return
     }
     if mode == 2 and binding >= 0 and bc.bKinds[binding] == 2 {
@@ -3684,8 +3685,11 @@ fun bcCollectHolds(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
             let convention = callee.conventionAt(i)
             // A scalar passed to a `borrow` parameter is a copy: the result
             // cannot borrow from it, so it is no root of the result.
-            let scalarCopy = convention == "borrow" and
-                bcScalarCopyType(bc, registry, bcTypeOf(bc, registry, program, expression.arguments[i]))
+            var scalarCopy = false
+            if convention == "borrow" {
+                let argumentType = bcTypeOf(bc, registry, program, expression.arguments[i])
+                scalarCopy = bcScalarCopyType(bc, registry, argumentType)
+            }
             if (convention == "borrow" or convention == "ref") and not scalarCopy and
                 not localImplicitNullableConstruction(callee.parameterTypeAt(i),
                     bcTypeOf(bc, registry, program, expression.arguments[i])) {
@@ -7771,9 +7775,10 @@ fun bcEvalCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localType
                     bcHelp("read the payload through the view, or build the Option from an owned value (for example with `.clone()`)")
                 bcReportHere(bc, "E_BORROW_ESCAPES", message)
             } else {
-                bcReportHere(bc, "E_BORROW_IMMUTABLE", bcPayloadViewWriteMessage(bc, receiverBinding,
+                let viewMessage = bcPayloadViewWriteMessage(bc, receiverBinding,
                     "a nullable payload view cannot call " + bcQuote(expression.callee) +
-                        ", which modifies its borrowed payload", text))
+                        ", which modifies its borrowed payload", text)
+                bcReportHere(bc, "E_BORROW_IMMUTABLE", viewMessage)
             }
         }
         if receiverPlace == "" and expression.kind == "MethodCall" and
