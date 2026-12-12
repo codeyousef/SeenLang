@@ -443,4 +443,13 @@ run_location=$(grep -m1 -- '--> .*parity_dep.seen:' "$RUN_LOG" | sed 's/.*parity
 [ "$check_location" = "$run_location" ]
 echo 'PASS: CORE-004D_mode_parity'
 
+# Graph type-metadata limits and alias/Array receiver provenance (compiler
+# unit test of DeterminismEffectGraph).
+run_compiler compile "$ROOT_DIR/compiler_seen/tests/determinism_type_metadata.seen" \
+    "$WORK_DIR/determinism-type-metadata" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
+    --jobs 1 --opt-jobs 1 >"$WORK_DIR/determinism-type-metadata.compile.log" 2>&1
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/determinism-type-metadata" \
+    >"$WORK_DIR/determinism-type-metadata.run.log" 2>&1
+grep -Fxq 'PASS: deterministic type metadata rejects limits without losing provenance safety' \
+    "$WORK_DIR/determinism-type-metadata.run.log"
 echo 'PASS: CORE-004D resolved determinism graph contracts'

@@ -1,5 +1,17 @@
 import typechecker.determinism.{DeterminismEffectGraph, determinismGraphMaxEdges}
 
+// The graph keeps the rows it is handed; the checks below read the caller's
+// own rows, so each call gets its own copy.
+fun metadataRow(values: Array<String>) r: Array<String> {
+    let copy = Array<String>()
+    var i = 0
+    while i < values.length() {
+        copy.push(values[i])
+        i = i + 1
+    }
+    return copy
+}
+
 fun checkAliasReceiverProvenance() r: Void {
     let graph = DeterminismEffectGraph.new()
     let modules = ["types", "types", "app", "app", "types", "types", "types", "types"]
@@ -10,9 +22,10 @@ fun checkAliasReceiverProvenance() r: Void {
         "TypeAlias", "TypeAlias", "TypeAlias", "TypeAlias"]
     let targets = ["String", "types::Text", "app::String", "app::String",
         "types::CycleB", "types::CycleA", "", "Array<String>"]
-    let empty = Array<String>()
-    graph.setResolvedRegistry(modules, names, canonical, kinds, canonical,
-        empty, empty, empty, empty, empty, empty)
+    graph.setResolvedRegistry(metadataRow(modules), metadataRow(names),
+        metadataRow(canonical), metadataRow(kinds), metadataRow(canonical),
+        Array<String>(), Array<String>(), Array<String>(), Array<String>(),
+        Array<String>(), Array<String>())
     // Forked lexical validators leave the parent registry aliases at their
     // original identities. The effect graph collects targets from each AST.
     var i = 0
@@ -60,9 +73,10 @@ fun checkBuiltinArrayReadProvenance() r: Void {
     let canonical = ["shadow::Array", "shadow::Alias", "plain::Distinct"]
     let kinds = ["Class", "TypeAlias", "TypeAlias"]
     let targets = ["", "shadow::Array", "Array<String>"]
-    let empty = Array<String>()
-    graph.setResolvedRegistry(modules, names, canonical, kinds, targets,
-        empty, empty, empty, empty, empty, empty)
+    graph.setResolvedRegistry(metadataRow(modules), metadataRow(names),
+        metadataRow(canonical), metadataRow(kinds), metadataRow(targets),
+        Array<String>(), Array<String>(), Array<String>(), Array<String>(),
+        Array<String>(), Array<String>())
     // A distinct type is represented as a nominal graph declaration even when
     // its parser metadata carries an underlying builtin type.
     graph.addDeclaration(canonical[1], modules[1], names[1], names[1],
@@ -93,17 +107,18 @@ fun main() r: Int {
     let names = ["Vec"]
     let canonical = ["seen_std.src.collections.vec::Vec"]
     let kinds = ["Class"]
-    let empty = Array<String>()
-    graph.setResolvedRegistry(modules, names, canonical, kinds, empty,
-        empty, empty, empty, empty, empty, empty)
+    graph.setResolvedRegistry(modules, names, metadataRow(canonical), kinds,
+        Array<String>(), Array<String>(), Array<String>(), Array<String>(),
+        Array<String>(), Array<String>(), Array<String>())
     let owners = Array<String>()
     var index = 0
     while index <= determinismGraphMaxEdges() {
         owners.push("owner")
         index = index + 1
     }
-    if graph.setResolvedTypeMetadata(owners, empty, empty, empty,
-        empty, empty, empty, "/trusted/stdlib") {
+    if graph.setResolvedTypeMetadata(owners, Array<String>(), Array<String>(),
+        Array<String>(), Array<String>(), Array<String>(), Array<String>(),
+        "/trusted/stdlib") {
         abort("oversized type metadata was admitted")
     }
     if not graph.result.hasErrors() or graph.result.errors[0].getCode() != "core.004d.limit" {
@@ -116,7 +131,6 @@ fun main() r: Int {
     if not graph.validate().hasErrors() {
         abort("graph validation lost metadata rejection")
     }
-    owners.free()
     checkAliasReceiverProvenance()
     checkBuiltinArrayReadProvenance()
     println("PASS: deterministic type metadata rejects limits without losing provenance safety")
