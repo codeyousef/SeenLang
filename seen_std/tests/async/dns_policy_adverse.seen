@@ -4,7 +4,7 @@ import async.structured.{AsyncError}
 import async.executor_core.{executorReleaseContext}
 import async.dns.{AsyncDnsResolver, seen_async_datagram_open, seen_async_datagram_receive}
 import async.sockets.{SocketAddress, seen_async_socket_bound_port, seen_async_socket_connect, seen_async_socket_write}
-import reactor.reactor.{OwnedHandle}
+import reactor.reactor.{OwnedHandle, seen_reactor_native_handle_close}
 import memory.aligned_buffer.{OwnedBuffer}
 import core.result.{Result}
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -12,6 +12,15 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun expectError<T>(value: Result<T, AsyncError>, code: String) r: Void {
     if not errorHasProgress<T>(value, code, 0 as UInt64) { abort("DNS policy error mismatch") }
+}
+fun expectOperation<T>(value: Result<T, AsyncError>, code: String, operation: String) r: Void {
+    if value.isOkay() { value.releaseContainer(); abort("expected DNS failure") }
+    let error = value.intoErr()
+    if error.code != code or error.operation != operation {
+        println("FAIL: " + error.operation + " reported " + error.code)
+        abort("DNS failure lost its code or failing operation")
+    }
+    error.free()
 }
 fun receive(handle: Int64, buffer: OwnedBuffer<UInt8>) r: UInt64 { unsafe {
     var attempt = 0
@@ -96,11 +105,37 @@ fun main() r: Int { unsafe {
     expectError(expiredQuery.step(), "async.timeout"); must(expiredQuery.release())
     let closed = must(resolver.start("example.test", 1, ctx)); must(closed.close())
     expectError(closed.step(), "async.invalid"); expectError(closed.notificationLease(), "async.invalid")
-    must(closed.release()); resolver.release(); must(server.close()); server.free(); address.release()
+    must(closed.release())
+    // A socket closed behind the query's back: the send fails and ends the
+    // query, close names the failure once and retires the descriptor
+    // without retrying its reused number, and release then succeeds.
+    let lost = must(resolver.start("example.test", 1, ctx))
+    if seen_reactor_native_handle_close(lost.descriptor.native) != (0 as Int32) { abort("DNS fault injection failed") }
+    expectOperation(lost.step(), "async.invalid", "dns.send")
+    if not lost.finished or lost.sent { abort("failed DNS send retained live state") }
+    expectOperation(lost.close(), "async.unavailable", "dns.close")
+    if not lost.closed { abort("consumed DNS descriptor was kept for retry") }
+    must(lost.close()); must(lost.release())
+    // Release still ends a query whose close fails, and reports it.
+    let orphan = must(resolver.start("example.test", 1, ctx))
+    if seen_reactor_native_handle_close(orphan.descriptor.native) != (0 as Int32) { abort("DNS fault injection failed") }
+    expectOperation(orphan.release(), "async.unavailable", "dns.close")
+    // Closing an idle resolver stops new queries.
+    must(resolver.close())
+    expectOperation(resolver.start("example.test", 1, ctx), "async.invalid", "io.lease")
+    resolver.release()
+    // Without SO_BROADCAST a UDP socket may not connect to the limited
+    // broadcast address: query construction fails and rolls back its owners.
+    let broadcastBytes = [255, 255, 255, 255]
+    let broadcast = must(SocketAddress.fromBytes(broadcastBytes, 53)); broadcastBytes.free()
+    let unroutable = must(AsyncDnsResolver.create(broadcast, 1, 4, 512)); broadcast.release()
+    expectOperation(unroutable.start("example.test", 1, ctx), "async.unavailable", "dns.socket")
+    must(unroutable.close()); unroutable.release()
+    must(server.close()); server.free(); address.release()
     executorReleaseContext(ctx); executorReleaseContext(cancelled); executorReleaseContext(expired)
     if seen_memory_used_bytes() != memory or seen_sync_live_atomics() != atomics {
         abort("DNS policy paths leaked allocations or leases")
     }
-    println("PASS: DNS loopback UDP, snapshots, quotas, cancellation and cleanup")
+    println("PASS: DNS loopback UDP, snapshots, quotas, cancellation, socket faults and cleanup")
     return 0
 } }
