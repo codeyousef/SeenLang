@@ -72,6 +72,43 @@ static SeenString seen_string(char *value) {
     return result;
 }
 
+/* Releases what __ExecuteCommand hands its caller: the owned output and the
+ * budgeted result block. */
+static void release_command(CommandResult *result) {
+    if (!result) return;
+    if (result->output.len > 0) seen_string_release_owned(result->output);
+    seen_memory_release_bytes((int64_t)sizeof(CommandResult));
+    free(result);
+}
+
+/* Native frames and package requests must give back every budgeted byte
+ * they take: repeating them leaves the memory counter where it started. */
+static int check_native_frames_return_budget(char *canonical_frame,
+    char *malformed_frame, SeenString request_frame,
+    SeenString sibling_frame) {
+    int64_t baseline = 0;
+    for (int round = 0; round < 6; round++) {
+        if (round == 2) baseline = seen_memory_used_bytes();
+        CommandResult *canonical = __ExecuteCommand(
+            seen_string(canonical_frame));
+        if (!canonical || !canonical->success) return 16;
+        release_command(canonical);
+        CommandResult *malformed = __ExecuteCommand(
+            seen_string(malformed_frame));
+        if (!malformed || malformed->success) return 17;
+        release_command(malformed);
+        if (__ExecuteProgram(request_frame) != 23) return 18;
+        if (__ExecuteProgram(sibling_frame) != 127) return 19;
+    }
+    int64_t after = seen_memory_used_bytes();
+    if (after != baseline) {
+        fprintf(stderr, "native frames left %lld budgeted bytes\n",
+            (long long)(after - baseline));
+        return 20;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 5) return 2;
     SeenString executable = __CurrentExecutablePath();
@@ -111,7 +148,6 @@ int main(int argc, char **argv) {
     canonical_frame[canonical_cursor] = '\0';
     CommandResult *canonical_result = __ExecuteCommand(
         seen_string(canonical_frame));
-    free(canonical_frame);
     if (!canonical_result || !canonical_result->success ||
         canonical_result->output.len != (int64_t)strlen(argv[3]) ||
         memcmp(canonical_result->output.data, argv[3], strlen(argv[3])) != 0) {
@@ -126,7 +162,6 @@ int main(int argc, char **argv) {
         canonical_prefix, argv[4]);
     CommandResult *malicious_result = __ExecuteCommand(
         seen_string(malicious_frame));
-    free(malicious_frame);
     if (!malicious_result || malicious_result->success) {
         fputs("malformed canonical-path frame unexpectedly succeeded\n", stderr);
         return 15;
@@ -155,12 +190,20 @@ int main(int argc, char **argv) {
     fclose(request);
     SeenString framed_request = {(int64_t)frame_length, frame};
     int64_t status = __ExecuteProgram(framed_request);
-    free(frame);
     if (status != 23) {
         fprintf(stderr, "helper exit status: %lld\n", (long long)status);
         return 4;
     }
-    return 0;
+    /* No explicit helper and no SEEN_PACKAGE_CLIENT: the helper is looked up
+     * beside this executable, where none exists. */
+    static char sibling_text[] = "SEEN_EXACT_REQUEST_V1\n0\nSEENPKG1\n";
+    SeenString sibling_request = seen_string(sibling_text);
+    int budget_status = check_native_frames_return_budget(canonical_frame,
+        malicious_frame, framed_request, sibling_request);
+    free(canonical_frame);
+    free(malicious_frame);
+    free(frame);
+    return budget_status;
 }
 C_EOF
 
@@ -176,7 +219,7 @@ mkdir "$TMP_DIR/unsafe-tmp" "$TMP_DIR/real-project"
 chmod 0777 "$TMP_DIR/unsafe-tmp"
 mv "$TMP_DIR/request.seenpkg" "$TMP_DIR/real-project/request.seenpkg"
 ln -s "$TMP_DIR/real-project" "$TMP_DIR/link-project"
-TMPDIR="$TMP_DIR/unsafe-tmp" \
+env -u SEEN_PACKAGE_CLIENT TMPDIR="$TMP_DIR/unsafe-tmp" \
     SEEN_BRIDGE_UNSAFE_TMPDIR="$TMP_DIR/unsafe-tmp" \
     "$TMP_DIR/bridge_test" "$TMP_DIR/helper" \
     "$TMP_DIR/link-project/request.seenpkg" \

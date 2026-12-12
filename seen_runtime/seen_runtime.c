@@ -2458,11 +2458,20 @@ static wchar_t* seen_win32_utf8_to_wide(const char* text, size_t length,
     }
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text,
             (int)length, wide, needed) != needed) {
-        free(wide);
+        seen_runtime_free_budgeted(wide,
+            ((int64_t)needed + 1) * (int64_t)sizeof(wchar_t));
         return NULL;
     }
     wide[needed] = L'\0';
     return wide;
+}
+
+/* Releases a seen_win32_utf8_to_wide result and its budget charge. The input
+ * had no NUL byte, so the terminator is the only wide NUL in the buffer. */
+static void seen_win32_wide_free(wchar_t* wide) {
+    if (!wide) return;
+    seen_runtime_free_budgeted(wide,
+        ((int64_t)wcslen(wide) + 1) * (int64_t)sizeof(wchar_t));
 }
 
 static int64_t seen_execute_program_request_wide(const wchar_t* path,
@@ -2487,14 +2496,14 @@ bool seen_replace_file(SeenString source, SeenString destination) {
     wchar_t* wide_destination = seen_win32_utf8_to_wide(destination.data,
         (size_t)destination.len, "seen_replace_file destination");
     if (!wide_source || !wide_destination) {
-        free(wide_source);
-        free(wide_destination);
+        seen_win32_wide_free(wide_source);
+        seen_win32_wide_free(wide_destination);
         return false;
     }
     BOOL replaced = MoveFileExW(wide_source, wide_destination,
         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    free(wide_source);
-    free(wide_destination);
+    seen_win32_wide_free(wide_source);
+    seen_win32_wide_free(wide_destination);
     return replaced != 0;
 #else
     char* csource = seen_runtime_cstring(source, "seen_replace_file source");
@@ -2564,14 +2573,14 @@ int64_t __ExecuteProgramRequest(SeenString path, SeenString request_path) {
     wchar_t* wide_request = seen_win32_utf8_to_wide(request_path.data,
         (size_t)request_path.len, "__ExecuteProgramRequest request path");
     if (!wide_path || !wide_request) {
-        free(wide_path);
-        free(wide_request);
+        seen_win32_wide_free(wide_path);
+        seen_win32_wide_free(wide_request);
         return 127;
     }
     int64_t status = seen_execute_program_request_wide(wide_path,
         wide_request);
-    free(wide_path);
-    free(wide_request);
+    seen_win32_wide_free(wide_path);
+    seen_win32_wide_free(wide_request);
     return status;
 #else
     char* cpath = seen_runtime_cstring(path, "__ExecuteProgramRequest path");
@@ -2806,6 +2815,8 @@ typedef struct {
     SECURITY_DESCRIPTOR descriptor;
     PACL acl;
     TOKEN_USER* token_user;
+    DWORD acl_bytes;
+    DWORD token_user_bytes;
     HANDLE token;
 } SeenWin32PrivateSecurity;
 
@@ -2813,8 +2824,9 @@ static void seen_win32_private_security_release(
     SeenWin32PrivateSecurity* security) {
     if (!security) return;
     if (security->token) CloseHandle(security->token);
-    free(security->token_user);
-    free(security->acl);
+    seen_runtime_free_budgeted(security->token_user,
+        (int64_t)security->token_user_bytes);
+    seen_runtime_free_budgeted(security->acl, (int64_t)security->acl_bytes);
     memset(security, 0, sizeof(*security));
 }
 
@@ -2836,6 +2848,7 @@ static bool seen_win32_private_security_init(
     if (!security->token_user) {
         seen_oom_abort("Seen package request token", token_bytes);
     }
+    security->token_user_bytes = token_bytes;
     if (!GetTokenInformation(security->token, TokenUser,
             security->token_user, token_bytes, &token_bytes) ||
         !IsValidSid(security->token_user->User.Sid)) {
@@ -2849,6 +2862,7 @@ static bool seen_win32_private_security_init(
     if (!security->acl) {
         seen_oom_abort("Seen package request ACL", acl_bytes);
     }
+    security->acl_bytes = acl_bytes;
     if (!InitializeAcl(security->acl, acl_bytes, ACL_REVISION) ||
         !AddAccessAllowedAceEx(security->acl, ACL_REVISION,
             OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, GENERIC_ALL,
@@ -3605,8 +3619,14 @@ static char* seen_package_helper_path(const char* explicit_path,
         (int64_t)(directory_length + helper_length + 1));
     memcpy(result, executable.data, directory_length);
     memcpy(result + directory_length, helper_name, helper_length + 1);
-    free(executable.data);
+    seen_string_release_owned(executable);
     return result;
+}
+
+/* Every seen_package_helper_path result is NUL-free before its terminator. */
+static void seen_package_helper_path_free(char* helper_path) {
+    if (!helper_path) return;
+    seen_runtime_free_budgeted(helper_path, (int64_t)strlen(helper_path) + 1);
 }
 
 static int64_t seen_execute_exact_request_frame(SeenString frame,
@@ -3658,7 +3678,7 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
             sizeof(request_directory) / sizeof(request_directory[0]),
             request_path, sizeof(request_path) / sizeof(request_path[0]),
             &request_directory_handle, &request_handle)) {
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
     wchar_t* wide_helper_path = seen_win32_utf8_to_wide(helper_path,
@@ -3668,7 +3688,7 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
         DeleteFileW(request_path);
         CloseHandle(request_directory_handle);
         RemoveDirectoryW(request_directory);
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 127;
     }
 #else
@@ -3677,25 +3697,25 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
         temp_directory = "/tmp";
     }
     if (!seen_posix_temp_directory_is_safe(temp_directory)) {
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
     size_t temp_length = strlen(temp_directory);
     static const char suffix[] = "/seen-pkg-request.XXXXXX";
     if (temp_length > 4096 - sizeof(suffix)) {
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
-    char* request_path = (char*)seen_try_malloc(
-        (int64_t)(temp_length + sizeof(suffix)));
+    const int64_t request_path_bytes = (int64_t)(temp_length + sizeof(suffix));
+    char* request_path = (char*)seen_try_malloc(request_path_bytes);
     if (!request_path) seen_oom_abort("seen package request path",
         (int64_t)(temp_length + sizeof(suffix)));
     memcpy(request_path, temp_directory, temp_length);
     memcpy(request_path + temp_length, suffix, sizeof(suffix));
     int request_fd = mkstemp(request_path);
     if (request_fd < 0) {
-        free(request_path);
-        free(helper_path);
+        seen_runtime_free_budgeted(request_path, request_path_bytes);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
     // Remove the directory entry before writing any request bytes. The helper
@@ -3717,12 +3737,12 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
     }
     if (!write_ok) {
         if (!request_unlinked) unlink(request_path);
-        free(request_path);
+        seen_runtime_free_budgeted(request_path, request_path_bytes);
         close(request_fd);
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
-    free(request_path);
+    seen_runtime_free_budgeted(request_path, request_path_bytes);
     char request_fd_path[64];
 #ifdef __APPLE__
     int request_fd_path_length = snprintf(request_fd_path,
@@ -3734,7 +3754,7 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
     if (request_fd_path_length <= 0 ||
         (size_t)request_fd_path_length >= sizeof(request_fd_path)) {
         close(request_fd);
-        free(helper_path);
+        seen_package_helper_path_free(helper_path);
         return 126;
     }
 #endif
@@ -3742,7 +3762,7 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
 #ifdef _WIN32
     int64_t status = seen_execute_program_request_wide(wide_helper_path,
         request_path);
-    free(wide_helper_path);
+    seen_win32_wide_free(wide_helper_path);
 #else
     SeenString helper = {(int64_t)strlen(helper_path), helper_path};
     SeenString request = {(int64_t)request_fd_path_length, request_fd_path};
@@ -3756,7 +3776,7 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
 #else
     close(request_fd);
 #endif
-    free(helper_path);
+    seen_package_helper_path_free(helper_path);
     return status;
 }
 
@@ -3777,7 +3797,7 @@ static SeenString seen_win32_final_path(const char* raw_path,
     HANDLE handle = CreateFileW(wide_path, 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    free(wide_path);
+    seen_win32_wide_free(wide_path);
     if (handle == INVALID_HANDLE_VALUE) return empty;
 
     DWORD needed = GetFinalPathNameByHandleW(handle, NULL, 0,
@@ -3786,8 +3806,9 @@ static SeenString seen_win32_final_path(const char* raw_path,
         CloseHandle(handle);
         return empty;
     }
-    wchar_t* final_path = (wchar_t*)seen_try_malloc(
-        ((int64_t)needed + 1) * (int64_t)sizeof(wchar_t));
+    const int64_t final_path_bytes =
+        ((int64_t)needed + 1) * (int64_t)sizeof(wchar_t);
+    wchar_t* final_path = (wchar_t*)seen_try_malloc(final_path_bytes);
     if (!final_path) {
         CloseHandle(handle);
         seen_oom_abort("Seen canonical Windows path",
@@ -3797,20 +3818,22 @@ static SeenString seen_win32_final_path(const char* raw_path,
         needed + 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     CloseHandle(handle);
     if (final_length == 0 || final_length > needed) {
-        free(final_path);
+        seen_runtime_free_budgeted(final_path, final_path_bytes);
         return empty;
     }
 
     const wchar_t* normalized = final_path;
     size_t normalized_length = (size_t)final_length;
     wchar_t* unc_path = NULL;
+    int64_t unc_path_bytes = 0;
     if (normalized_length >= 8 &&
         wmemcmp(normalized, L"\\\\?\\UNC\\", 8) == 0) {
         normalized_length = 2 + normalized_length - 8;
-        unc_path = (wchar_t*)seen_try_malloc(
-            ((int64_t)normalized_length + 1) * (int64_t)sizeof(wchar_t));
+        unc_path_bytes =
+            ((int64_t)normalized_length + 1) * (int64_t)sizeof(wchar_t);
+        unc_path = (wchar_t*)seen_try_malloc(unc_path_bytes);
         if (!unc_path) {
-            free(final_path);
+            seen_runtime_free_budgeted(final_path, final_path_bytes);
             seen_oom_abort("Seen canonical UNC path",
                 ((int64_t)normalized_length + 1) *
                     (int64_t)sizeof(wchar_t));
@@ -3830,30 +3853,30 @@ static SeenString seen_win32_final_path(const char* raw_path,
     int utf8_length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
         normalized, (int)normalized_length, NULL, 0, NULL, NULL);
     if (utf8_length <= 0) {
-        free(unc_path);
-        free(final_path);
+        seen_runtime_free_budgeted(unc_path, unc_path_bytes);
+        seen_runtime_free_budgeted(final_path, final_path_bytes);
         return empty;
     }
     char* utf8 = (char*)seen_try_malloc((int64_t)utf8_length + 1);
     if (!utf8) {
-        free(unc_path);
-        free(final_path);
+        seen_runtime_free_budgeted(unc_path, unc_path_bytes);
+        seen_runtime_free_budgeted(final_path, final_path_bytes);
         seen_oom_abort("Seen canonical UTF-8 path", utf8_length + 1);
     }
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized,
             (int)normalized_length, utf8, utf8_length, NULL, NULL) !=
         utf8_length) {
-        free(utf8);
-        free(unc_path);
-        free(final_path);
+        seen_runtime_free_budgeted(utf8, (int64_t)utf8_length + 1);
+        seen_runtime_free_budgeted(unc_path, unc_path_bytes);
+        seen_runtime_free_budgeted(final_path, final_path_bytes);
         return empty;
     }
     utf8[utf8_length] = '\0';
-    free(unc_path);
-    free(final_path);
+    seen_runtime_free_budgeted(unc_path, unc_path_bytes);
+    seen_runtime_free_budgeted(final_path, final_path_bytes);
     SeenString result = seen_runtime_copy_string_slice(utf8,
         (int64_t)utf8_length, "Seen canonical UTF-8 path");
-    free(utf8);
+    seen_runtime_free_budgeted(utf8, (int64_t)utf8_length + 1);
     return result;
 }
 #endif
@@ -3893,7 +3916,7 @@ static bool seen_execute_native_command_frame(SeenString command,
         int low = seen_hex_nibble((unsigned char)command.data[
             prefix_length + index * 2 + 1]);
         if (high < 0 || low < 0 || (high == 0 && low == 0)) {
-            free(raw_path);
+            seen_runtime_free_budgeted(raw_path, (int64_t)path_length + 1);
             return true;
         }
         raw_path[index] = (char)((high << 4) | low);
@@ -3909,7 +3932,7 @@ static bool seen_execute_native_command_frame(SeenString command,
         free(canonical_path);
     }
 #endif
-    free(raw_path);
+    seen_runtime_free_budgeted(raw_path, (int64_t)path_length + 1);
     result->success = result->output.len > 0;
     return true;
 }
@@ -8149,7 +8172,11 @@ SeenString __ReadStdinLine(void) {
     size_t len = 0;
     while (1) {
         if (!fgets(buffer + len, (int)(capacity - len), stdin)) {
-            if (len == 0) { free(buffer); SeenString empty = { 0, "" }; return empty; }
+            if (len == 0) {
+                seen_runtime_free_budgeted(buffer, (int64_t)capacity);
+                SeenString empty = { 0, "" };
+                return empty;
+            }
             break;
         }
         len = strlen(buffer);
@@ -8169,7 +8196,7 @@ SeenString __ReadStdinLine(void) {
     }
     SeenString result = seen_runtime_copy_string_slice(buffer, (int64_t)len,
         "__ReadStdinLine");
-    free(buffer);
+    seen_runtime_free_budgeted(buffer, (int64_t)capacity);
     return result;
 #else
     char* buffer = NULL;
