@@ -1148,6 +1148,11 @@ outside an unsafe context: dereference (`*p`), address-of (`&x`), indexing and
 arithmetic on `*T` bindings, the `ptr_*` intrinsics, `transmute`, raw memory
 intrinsics, calls to `extern` functions and calls to an `unsafe fun`.
 
+`&x` is the address of the local `x`'s slot for every type. For a class local
+the slot holds the handle, so `*(&c)` is `c`; the object's own address is the
+cast `c as *T`. A `@repr(C)` data local is stored in its slot, so `&info`
+passes the struct itself to C.
+
 ```seen
 extern "C" fun getpid() r: Int32
 

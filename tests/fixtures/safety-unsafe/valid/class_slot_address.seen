@@ -1,0 +1,32 @@
+// `&local` is the address of the local's slot for every type. For a class
+// local the slot holds the handle, so `*(&c)` is `c`; the object's own
+// address is the explicit cast `c as Int` / `c as *T`.
+class SlotCell { var a: Int; var b: Int }
+fun parameterSlot(cell: SlotCell) r: Int {
+    unsafe {
+        let slot = &cell
+        return (*slot).b
+    }
+}
+fun main() r: Int {
+    let cell = SlotCell{a: 11, b: 22}
+    var throughSlot = 0
+    var sameHandle = false
+    var slotIsNotObject = false
+    var slotWordIsHandle = false
+    unsafe {
+        let slot = &cell
+        throughSlot = (*slot).a
+        sameHandle = ((*slot) as Int) == (cell as Int)
+        slotIsNotObject = (slot as Int) != (cell as Int)
+        slotWordIsHandle = *((&cell) as *Int) == (cell as Int)
+    }
+    if throughSlot != 11 { abort("*(&c) did not read the object through its handle") }
+    if not sameHandle or not slotWordIsHandle { abort("the slot of a class local does not hold its handle") }
+    if not slotIsNotObject { abort("&c named the object instead of the local's slot") }
+    if parameterSlot(cell) != 22 { abort("&parameter did not name the parameter's slot") }
+    if cell.a != 11 or cell.b != 22 { abort("reading through the slot changed the object") }
+    println("class slot address: OK")
+    return 0
+}
+main()

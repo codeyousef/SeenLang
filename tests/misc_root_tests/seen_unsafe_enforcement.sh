@@ -146,6 +146,7 @@ fi
 ACCEPTED=(
     "raw_pointer_class_cast:raw pointer class cast: OK"
     "class_address_cast:class address cast: OK"
+    "class_slot_address:class slot address: OK"
     "null_pointer_cast:null pointer cast: OK"
     "inside_unsafe:unsafe block: OK"
     "unsafe_fun:unsafe fun: OK"
