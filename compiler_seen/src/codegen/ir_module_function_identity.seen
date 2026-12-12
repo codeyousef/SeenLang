@@ -55,6 +55,38 @@ fun moduleFunctionBindingRegistryImpl() r: SemanticDeclarationRegistry {
     return g_moduleFunctionBindingRegistry
 }
 
+// A call that is handed the registry as its own parameter, and may run code
+// the checker cannot see into, takes the registry out of this global for the
+// call and restores it afterwards: the parameter is then its only owner, and
+// nothing can reach it through the global meanwhile. Only calls that never
+// read this global themselves may take it (typechecker passes, registry
+// lookups). The global holds an empty stand-in in the meantime; stand-ins are
+// kept for reuse, so a take allocates nothing after the first.
+var g_moduleFunctionBindingRegistryStandIns: Array<SemanticDeclarationRegistry> =
+    Array<SemanticDeclarationRegistry>()
+
+fun takeModuleFunctionBindingRegistryImpl() r: SemanticDeclarationRegistry {
+    if g_moduleFunctionBindingRegistryStandIns.length() == 0 {
+        g_moduleFunctionBindingRegistryStandIns.push(SemanticDeclarationRegistry.new())
+    }
+    return replace(g_moduleFunctionBindingRegistry,
+        g_moduleFunctionBindingRegistryStandIns.pop())
+}
+
+fun restoreModuleFunctionBindingRegistryImpl(registry: SemanticDeclarationRegistry) r: Void {
+    g_moduleFunctionBindingRegistryStandIns.push(
+        replace(g_moduleFunctionBindingRegistry, registry))
+}
+
+// Registry lookup by a module's visible name, with the registry taken out of
+// the global for the lookup (see takeModuleFunctionBindingRegistryImpl).
+fun moduleFunctionLookupCallableIndexImpl(moduleName: String, callee: String) r: Int {
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    let index = registry.lookupCallableIndex(moduleName, callee)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+    return index
+}
+
 fun resetModuleFunctionIdentitiesImpl() r: Void {
     resetModulePhysicalClassIdentitiesImpl()
     while g_moduleFunctionCanonicalNames.length() > 0 {
@@ -296,7 +328,7 @@ fun moduleWrittenParameterConventionImpl(callee: String, slot: Int) r: String {
         i = i + 1
     }
     var index = g_moduleFunctionBindingRegistry.findCanonical(canonical)
-    if index < 0 { index = moduleFunctionBindingRegistryImpl().lookupCallableIndex(g_moduleFunctionOwner, callee) }
+    if index < 0 { index = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, callee) }
     if index < 0 { return "" }
     canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
     let declaredSlot = slot + g_moduleFunctionBindingRegistry.callableReceiverOffset(index)
@@ -389,8 +421,7 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
 // The visible free function of this name is not an ownership operation and
 // cannot take a call of this arity, so it does not capture the call.
 fun moduleSourceFunctionArityMismatchImpl(name: String, argumentCount: Int) r: Bool {
-    let index = moduleFunctionBindingRegistryImpl().lookupCallableIndex(
-        g_moduleFunctionOwner, name)
+    let index = moduleFunctionLookupCallableIndexImpl(g_moduleFunctionOwner, name)
     if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" { return false }
     if ownershipDeclarationOperation(g_moduleFunctionBindingRegistry,
         g_moduleFunctionBindingRegistry.canonicalNames[index]) != "" { return false }
@@ -1219,8 +1250,9 @@ fun moduleMethodReceiverAliasAtImpl(spelling: String, moduleName: String,
         let substituted = typeRefSubstitute(target, names, actuals)
         substituted.nullable = substituted.nullable or reference.nullable
         if reference.ownership != "" { substituted.ownership = reference.ownership }
+        let aliasModule = moduleFunctionBindingRegistryImpl().modules[index]
         return moduleMethodReceiverAliasAtImpl(substituted.canonicalIdentity(),
-            moduleFunctionBindingRegistryImpl().modules[index], depth + 1, true)
+            aliasModule, depth + 1, true)
     }
     if aliasTarget and (kind == "Class" or kind == "Struct" or kind == "Enum" or
         kind == "Union" or kind == "Trait") {
@@ -1340,8 +1372,9 @@ fun moduleNativeArrayDescriptorAtImpl(spelling: String, moduleName: String,
             if not target.valid { return false }
             let substituted = typeRefSubstitute(target, names, reference.arguments)
             defer { substituted.free() }
+            let aliasModule = moduleFunctionBindingRegistryImpl().modules[index]
             return moduleNativeArrayDescriptorAtImpl(substituted.canonicalIdentity(),
-                moduleFunctionBindingRegistryImpl().modules[index], depth + 1)
+                aliasModule, depth + 1)
         }
     }
     // Exact declaration/ambiguity checks above excluded every nominal or

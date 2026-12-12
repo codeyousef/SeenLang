@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
@@ -2962,9 +2962,17 @@ fun dropOpenReceiverConsumesState(expr: ParserExpressionNode,
 }
 fun dropOpenReceiverStopsState(expr: ParserExpressionNode, shadowed: String) r: Bool {
     if expr.kind != "Call" or shadowed.contains("|" + expr.callee + "|") { return false }
-    let declaration = genericAggregateRegistryImpl().lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
-    if declaration >= 0 { return functionNeverReturns(genericAggregateRegistryImpl(), genericAggregateRegistryImpl().canonicalNames[declaration]) }
-    return unresolvedBuiltinNeverReturns(genericAggregateRegistryImpl(), g_moduleFunctionOwner, expr.callee)
+    // The registry leaves its global for the lookups (they read only it).
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    let declaration = registry.lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
+    var stops = false
+    if declaration >= 0 {
+        stops = functionNeverReturns(registry, registry.canonicalNames[declaration])
+    } else {
+        stops = unresolvedBuiltinNeverReturns(registry, g_moduleFunctionOwner, expr.callee)
+    }
+    restoreModuleFunctionBindingRegistryImpl(registry)
+    return stops
 }
 fun dropOpenReceiverBlockState(block: BlockNode, receiverType: String,
     initial: Int, depth: Int, shadowed: String, headerFree: Bool) r: Int {

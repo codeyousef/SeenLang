@@ -1,11 +1,11 @@
 import trace.{traceGen}
 import typechecker.ownership_rules.{ownershipOperationDecorator}
-import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, resetModuleFunctionBindingRegistryImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, resetModuleFunctionBindingRegistryImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl, moduleFunctionLookupCallableIndexImpl}
 /// Concrete aggregate arguments cannot use the word-erased class ABI. This
 /// lowering-only pass gives such source classes ordinary concrete identities;
 /// constructors, fields, methods and cleanup then use the existing class path.
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, getUiSlotBlock}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi}
@@ -475,8 +475,9 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
                 let source = g_moduleFunctionBindingRegistry.concreteTypeSourceIdentity(
                     g_moduleFunctionBindingRegistry.canonicalNames[index])
                 if source != "" {
+                    let sourceModule = genericAggregateRegistryImpl().modules[index]
                     let closedFamily = genericAggregateNativeCollectionBaseAtImpl(source,
-                        genericAggregateRegistryImpl().modules[index], depth + 1)
+                        sourceModule, depth + 1)
                     if closedFamily == "Vec" or closedFamily == "BTreeMap" { return closedFamily }
                 }
             }
@@ -820,8 +821,8 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
         // Actual open arguments keep their generic identity across that hop.
         let previousOpenParameters = replace(g_genericAggregateOpenParameters,
             Array<String>())
-        genericAggregateResolveTypeImpl(resolved,
-            genericAggregateRegistryImpl().modules[index], depth + 1)
+        let aliasModule = genericAggregateRegistryImpl().modules[index]
+        genericAggregateResolveTypeImpl(resolved, aliasModule, depth + 1)
         let aliasScope = replace(g_genericAggregateOpenParameters,
             previousOpenParameters)
         aliasScope.free()
@@ -867,10 +868,9 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
     let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
     if g_moduleFunctionBindingRegistry.hasDecorator(owner, "type_alias") {
         let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
-        genericAggregateResolveTypeImpl(target,
-            genericAggregateRegistryImpl().modules[index], depth + 1)
-        return genericAggregateValueTypeImpl(target,
-            genericAggregateRegistryImpl().modules[index], depth + 1)
+        let aliasModule = genericAggregateRegistryImpl().modules[index]
+        genericAggregateResolveTypeImpl(target, aliasModule, depth + 1)
+        return genericAggregateValueTypeImpl(target, aliasModule, depth + 1)
     }
     return g_moduleFunctionBindingRegistry.hasDecorator(owner, "data") or
         g_moduleFunctionBindingRegistry.hasDecorator(owner, "struct") or
@@ -1815,6 +1815,32 @@ fun genericFunctionItemDemandAtImpl(index: Int) r: GenericFunctionItemDemand {
     return g_genericFunctionItemDemands[index]
 }
 
+// Instantiating a demand grows the table and looks demands up by key, so
+// the demand being instantiated is taken out of its row for the call and
+// restored after it. The row keeps a stand-in with the same key and
+// spellings: a nested reference to the same copy still finds its row (no
+// duplicate demand) and reads its concrete name and owner.
+fun takeGenericFunctionItemDemandImpl(index: Int) r: GenericFunctionItemDemand {
+    let standIn = GenericFunctionItemDemand{
+        key: g_genericFunctionItemDemands[index].key,
+        name: g_genericFunctionItemDemands[index].name,
+        owner: g_genericFunctionItemDemands[index].owner,
+        file: g_genericFunctionItemDemands[index].file,
+        declaration: g_genericFunctionItemDemands[index].declaration,
+        arguments: Array<TypeRef>(), ownedItems: Array<ItemNode>(),
+        instantiated: g_genericFunctionItemDemands[index].instantiated,
+        itemReady: g_genericFunctionItemDemands[index].itemReady}
+    return replace(g_genericFunctionItemDemands[index], standIn)
+}
+
+fun restoreGenericFunctionItemDemandImpl(index: Int,
+    demand: GenericFunctionItemDemand) r: Void {
+    if g_genericFunctionItemDemands[index].key != demand.key {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] concrete callback demand moved while instantiated: " + demand.key)
+    }
+    g_genericFunctionItemDemands[index] = demand
+}
+
 // Discovery instantiates each copy (function, method or concrete class)
 // with the source spellings of closed generic classes (`Bag<Int>`), which
 // resolve to the generic template. Once every demand is known, drop those
@@ -2180,7 +2206,7 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
         var name = expression.variableName
         if expression.kind == "Call" { name = expression.callee }
         if name == "" { name = expression.literalValue }
-        let index = genericAggregateRegistryImpl().lookupCallableIndex(moduleName, name)
+        let index = moduleFunctionLookupCallableIndexImpl(moduleName, name)
         if index >= 0 and genericAggregateRegistryImpl().genericParameterCountForOwner(genericAggregateRegistryImpl().canonicalNames[index]) > 0 {
             return true
         }
@@ -2197,7 +2223,12 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        if genericFunctionItemBlockMayExistImpl(getUiSlotBlock(expression, i), moduleName, budget, includeCalls, depth + 1) { return true }
+        // The scan reaches other registered bodies: the slot body leaves the
+        // registry for it and is restored before any return.
+        let slotBlock = takeUiSlotBlock(expression, i)
+        let found = genericFunctionItemBlockMayExistImpl(slotBlock, moduleName, budget, includeCalls, depth + 1)
+        restoreUiSlotBlock(expression, i, slotBlock)
+        if found { return true }
         i = i + 1
     }
     return false
@@ -2361,7 +2392,11 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         if discover { phase = "discovery" }
         g_genericAggregateVisitContext = moduleName + " local types during " + phase
     }
-    let table = resolveLocalTypes(program, moduleName, "", genericAggregateRegistryImpl(), discover)
+    // The typechecker pass reads only the registry it is handed: the registry
+    // leaves its global for the pass (takeModuleFunctionBindingRegistryImpl).
+    let localRegistry = takeModuleFunctionBindingRegistryImpl()
+    let table = resolveLocalTypes(program, moduleName, "", localRegistry, discover)
+    restoreModuleFunctionBindingRegistryImpl(localRegistry)
     if table.diagnostics.length() > 0 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] callback source types in " +
             moduleName + ":" + table.diagnostics[0].location.line.toString() + ":" +
@@ -2372,7 +2407,8 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         let option = genericAggregateRegistryImpl().findCanonical("seen_std.src.core.option::Option")
         if genericAggregateTrustedOptionDeclarationImpl(option) {
             g_genericBoundMethodBodies = true
-            markGenericHierarchyClassBodyImpl(genericAggregateRegistryImpl().canonicalNames[option])
+            let optionCanonical = genericAggregateRegistryImpl().canonicalNames[option]
+            markGenericHierarchyClassBodyImpl(optionCanonical)
         }
         var obligation = 0
         while obligation < table.constraintSummary.length() {
@@ -2481,8 +2517,10 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
     }
     if not discover and hasRewrite {
         noteGenericAggregateRewriteImpl()
-        let rewritten = rewriteLocalFunctionItems(program, moduleName, genericAggregateRegistryImpl(),
+        let rewriteRegistry = takeModuleFunctionBindingRegistryImpl()
+        let rewritten = rewriteLocalFunctionItems(program, moduleName, rewriteRegistry,
             symbols, sources)
+        restoreModuleFunctionBindingRegistryImpl(rewriteRegistry)
         if rewritten.diagnostics.length() > 0 {
             rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] function item replay: " +
                 rewritten.diagnostics[0].message)
