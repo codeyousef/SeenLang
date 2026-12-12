@@ -634,6 +634,39 @@ fun parseImportVisibilityProgram(text: String, full: Bool) r: ProgramNode {
     return program
 }
 
+// The comptime evaluator provides the `target` intrinsic inside `comptime if`
+// and `comptime assert` conditions (tests/codegen/test_comptime_target_predicates.seen);
+// outside them `target` is an ordinary unknown name.
+fun testComptimeTargetIntrinsicBinding() r: Void {
+    let accepted = parseImportVisibilityProgram(
+        "fun main() r: Int {\n" +
+        "    comptime assert(target.pointerSize == 8)\n" +
+        "    comptime if (target.pointerSize == 8) {\n" +
+        "        comptime if (target.isLinux) { return 1 }\n" +
+        "    } else {\n" +
+        "        return 2\n" +
+        "    }\n" +
+        "    return 0\n" +
+        "}\n", true)
+    let acceptedChecked = runLexicalSemanticPass(accepted, "comptime_target",
+        "comptime_target.seen", SemanticDeclarationRegistry.new())
+    semanticExpect(acceptedChecked.success,
+        "comptime conditions resolve the target intrinsic")
+
+    let rejected = parseImportVisibilityProgram(
+        "fun main() r: Int {\n" +
+        "    comptime if (true) {\n" +
+        "        return target.pointerSize\n" +
+        "    }\n" +
+        "    return 0\n" +
+        "}\n", true)
+    let rejectedChecked = runLexicalSemanticPass(rejected, "runtime_target",
+        "runtime_target.seen", SemanticDeclarationRegistry.new())
+    semanticExpect(not rejectedChecked.success and
+        rejectedChecked.diagnostics[0].code == "E_BINDING_UNKNOWN",
+        "target outside a comptime condition is still an unknown binding")
+}
+
 fun testParsedGlobalImportVisibility(full: Bool) r: Void {
     let text = "pub let exported: Int = 7\nfun hidden() r: Int { return 0 }\n" +
         "pub var writable: Int = 3\nclass concealed {}\n" +
@@ -2031,6 +2064,7 @@ fun main() r: Int {
     testWholeModuleImportVisibility()
     testParsedGlobalImportVisibility(false)
     testParsedGlobalImportVisibility(true)
+    testComptimeTargetIntrinsicBinding()
     testImportQualifiedIdentities()
     testEncodedDeclarationKinds()
     testPackageAwareModuleIdentities()
