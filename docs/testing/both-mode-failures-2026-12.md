@@ -67,8 +67,9 @@ run by `seen_async_streams_process_dns_contract.sh`),
   input of `conciseness.py`, like the corpus `legacy.seen` files).
 - Test fixes: FEL-68 static-new regression (013bd7c2c),
   `explicit_option_store_reuse` (52efd36a0).
-- Open: the two CORE-004D `typed_receivers` negatives (stale expectation
-  after FEL-3164; needs an owner decision, see the table).
+- Fixed (fix/soundness): the two CORE-004D `typed_receivers` negatives now
+  call a real `Array<String>.contains`, so `--deterministic` still reports
+  core.004d.unresolved-call (see the table).
 
 ## Compiler and stdlib bugs found
 
@@ -76,8 +77,8 @@ Repros are in `.seen/agent-tools/bugs/`:
 
 | Repro | Finding |
 |---|---|
-| `comptime_target_binding_unknown.seen` | lexical_semantic reports E_BINDING_UNKNOWN for the comptime `target` intrinsic in check and compile; breaks `tests/codegen/test_comptime_target_predicates.seen` (native_target_smoke.sh, test_riscv64_qemu.sh). |
-| `borrow_result_of_callee_temporary_header.seen` | memory safety: check accepts `fun f(...) r: borrow T? { return x.lookup() }`; the nullable header is released on return, the caller reads None and ASan reports use-after-poison. |
+| `comptime_target_binding_unknown.seen` | lexical_semantic reports E_BINDING_UNKNOWN for the comptime `target` intrinsic in check and compile; breaks `tests/codegen/test_comptime_target_predicates.seen` (native_target_smoke.sh, test_riscv64_qemu.sh). FIXED (fix/soundness): comptime if/assert conditions resolve `target`; needs a rebuild. |
+| `borrow_result_of_callee_temporary_header.seen` | memory safety: check accepts `fun f(...) r: borrow T? { return x.lookup() }`; the nullable header is released on return, the caller reads None and ASan reports use-after-poison. FIXED (fix/soundness): E_BORROW_RETURN_ROOT for a header the callee owns; needs a rebuild. |
 | `gpu_emit_call_graph_null_deref.seen` | regression in seen-int2 (wip86 is fine): `seen gpu emit` on any kernel panics with a null dereference at `compiler_seen/src/codegen/gpu_ir_call_graph.seen:62`; blocks every script that emits kernels. |
 | `convention_inference_probe_perf.md` | the probe takes 470 s on wip86 (the inventory's INFRA row was its 300 s cap); the second convention solve takes 137 s although 480/523 modules are unchanged. On seen-int2 it stops at `compiler_seen/src/codegen/ir_struct_layout_state.seen:46` (E_BORROW_CONFLICT on `ir_codegen_state::structNames`), which also blocks `compiler_seen/tests/foreign_scalar_abi.seen`. |
 | `mig-baseline/repros/string_own_extern_last_use_retained.seen` (existing) | still present in seen-int2: a String passed at its last use to an `own` extern is not moved; it keeps `tests/production_gpu_runtime/vulkan_pipeline_contract.seen` (as migrated on mig/tests-gpu-pending) above its allocation baseline. |
@@ -441,8 +442,8 @@ Repros are in `.seen/agent-tools/bugs/`:
 | `compiler_seen/tests/future_type_identity.seen` | C-pass | - | passes check with the current builder (fixed since the scan) |
 | `tests/codegen/test_string_interpolation_edges.seen` | C-pass | - | passes check with the current builder (fixed since the scan) |
 | `tests/codegen/test_fel68_static_new_handle_regression.seen` | D-test | E_BINDING_UNKNOWN E_OWNERSHIP_TYPE_UNRESOLVED | FIXED (013bd7c2c): seen_fix_regressions.sh compiles it expecting success, but it called .new() on an undeclared class (E_BINDING_UNKNOWN in every mode). The class now lives in an imported module; check is clean and both IR assertions hold. |
-| `tests/fixtures/core-004d/CORE-004D_typed_receivers/split_unresolved.seen` | D-test | E_OWNERSHIP_TYPE_UNRESOLVED E_UNKNOWN_METHOD | OPEN: same as unresolved.seen (E_UNKNOWN_METHOD + E_OWNERSHIP_TYPE_UNRESOLVED instead of core.004d.unresolved-call). |
-| `tests/fixtures/core-004d/CORE-004D_typed_receivers/unresolved.seen` | D-test | E_UNKNOWN_METHOD | OPEN: seen_core_004d_determinism_graph.sh expects error[core.004d.unresolved-call] (+ declaration/effect-path notes) under --deterministic; since FEL-3164 (cab0f61d5) check stops earlier with E_UNKNOWN_METHOD, so the script fails. Needs an owner decision: a source that type-checks but that the determinism graph cannot resolve (e.g. an ambiguous import, registryIndex -2), or an updated expectation. |
+| `tests/fixtures/core-004d/CORE-004D_typed_receivers/split_unresolved.seen` | D-test | E_OWNERSHIP_TYPE_UNRESOLVED E_UNKNOWN_METHOD | FIXED (fix/soundness): rewritten to call the real Array<String>.contains; checked with seen-int2, reports core.004d.unresolved-call with declaration/effect-path/help notes. |
+| `tests/fixtures/core-004d/CORE-004D_typed_receivers/unresolved.seen` | D-test | E_UNKNOWN_METHOD | FIXED (fix/soundness): rewritten to call the real Array<String>.contains; checked with seen-int2, reports core.004d.unresolved-call with declaration/effect-path/help notes. |
 | `tests/fixtures/safety-infer/invalid/explicit_option_store_reuse.seen` | D-test | E009 | FIXED (52efd36a0): own-driver fixture; full check stopped at `Int(code.value)` (E009) before the intended E_OWNERSHIP_USE_AFTER_MOVE. Now `as Int`; check reports exactly the EXPECT code. |
-| `tests/codegen/test_comptime_target_predicates.seen` | D-compiler | E_BINDING_UNKNOWN | lexical_semantic reports E_BINDING_UNKNOWN for the comptime `target` intrinsic (check and compile); repro bugs/comptime_target_binding_unknown.seen; breaks native_target_smoke.sh (macOS/iOS) and test_riscv64_qemu.sh |
+| `tests/codegen/test_comptime_target_predicates.seen` | D-compiler | E_BINDING_UNKNOWN | lexical_semantic reports E_BINDING_UNKNOWN for the comptime `target` intrinsic (check and compile); repro bugs/comptime_target_binding_unknown.seen; breaks native_target_smoke.sh (macOS/iOS) and test_riscv64_qemu.sh FIXED (fix/soundness), needs a rebuild. |
 | `compiler_seen/tests/foreign_scalar_abi.seen` | D-blocked | - | compiler_seen test: fails on compiler modules still being migrated (E_BORROW_CONFLICT on ir_codegen_state globals); owned by the compiler migration tracks |
