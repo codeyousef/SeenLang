@@ -5889,6 +5889,15 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver, registry: Seman
         if not localLastUseConsumes(line, column, name, method) { return }
         receiver = env.types[index]
     }
+    // Lowering replays this walk after generic aggregates are materialized:
+    // a concrete Result<Int, String> is then spelled by its physical class.
+    // Decide from the source identity that class was made from, as the
+    // checkers did on the source spelling.
+    let concrete = env.findCanonical(registry, receiver)
+    if concrete >= 0 {
+        let source = registry.concreteTypeSourceIdentity(registry.canonicalNames[concrete])
+        if source != "" { receiver = source }
+    }
     let consuming = localConsumingExtractionName(receiver, method)
     if consuming == "" { return }
     resolver.table.rewroteConsumingExtraction = true

@@ -1,0 +1,45 @@
+// OUTPUT: generic result temporaries freed 4 4 4
+// `cell.get().unwrap()` on the Result of a generic class's method is a
+// temporary the statement owns: it is consumed (intoOk) and freed, as for a
+// non-generic function, even though lowering spells the concrete
+// Result<Int, String> by its materialized class.
+import core.result.{Result, Ok}
+
+@safe
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Cell<T> {
+    var value: T
+    fun get() r: Result<T, String> where T: Copy { return Ok<T, String>(this.value) }
+}
+
+fun plainGet(cell: Cell<Int>) r: Result<Int, String> { return Ok<Int, String>(cell.value) }
+
+fun read(kind: Int) r: Int {
+    let cell = Cell<Int>{value: 4}
+    if kind == 0 { return cell.get().unwrap() }
+    if kind == 1 { return plainGet(cell).unwrap() }
+    let bound = cell.get()
+    return bound.unwrap()
+}
+
+fun retained(kind: Int) r: Int64 {
+    let _ = read(kind)
+    let before = seen_memory_used_bytes()
+    var i = 0
+    while i < 100 {
+        let _ = read(kind)
+        i = i + 1
+    }
+    return seen_memory_used_bytes() - before
+}
+
+fun main() r: Int {
+    var kind = 0
+    while kind < 3 {
+        if retained(kind) != (0 as Int64) { abort("a generic Result temporary was not freed") }
+        kind = kind + 1
+    }
+    println("generic result temporaries freed {read(0)} {read(1)} {read(2)}")
+    return 0
+}
