@@ -789,7 +789,7 @@ class SpawnFailure<T> {
 }
 
 /// The task wrapper owns one nullable slot, never a raw dispatch pointer.
-/// The legacy witness is checked and released during binding only. Actual
+/// The legacy witness is only checked during binding. Actual
 /// run/release calls use the closed T method authority; safe source literals
 /// and field replacement cannot manufacture an arbitrary vtable address.
 @send
@@ -804,16 +804,17 @@ class ExecutorOwnedJob<T: Send + ExecutorJob> {
         return ExecutorOwnedJob<T>{value: Some<T>(value)}
     }
 
-    // dispatch is a borrowed view: the object stays with value. Its box is
-    // the call's temporary, which the caller does not release when the
-    // result could hold a reference (a Result), so it is released here, box
-    // only; the object behind it is never dropped.
+    // dispatch is a borrowed view: the object stays with value, and its
+    // {data, vtable} box is the caller's: a box built for the argument is
+    // the call statement's temporary, released by the caller once the
+    // statement ends, and a forwarded `borrow dyn` parameter (register) is
+    // its own caller's. The result never holds dispatch, so releasing the
+    // box here as well freed it twice: the pool handed the slot to the next
+    // allocation (a rejection's error header) and the caller's release then
+    // freed that live header.
     static fun bind(value: T, borrow dispatch: dyn ExecutorJob) r: Result<ExecutorOwnedJob<T>, SpawnFailure<T>> {
         var matched = false
-        unsafe {
-            matched = executorWitnessMatches(value as UInt64, dispatch as UInt64)
-            releaseTraitDispatchBox(dispatch as UInt64)
-        }
+        unsafe { matched = executorWitnessMatches(value as UInt64, dispatch as UInt64) }
         if not matched {
             return Err<ExecutorOwnedJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
                 error: Some<AsyncError>(executorFailure(1 as Int32, "executor.job.alias", 0 as UInt64)), task: Some<T>(value)})

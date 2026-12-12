@@ -94,7 +94,7 @@ pub fun acceptsDyn(value: dyn ScalarTrait) r: Int {
 }
 SEEN
 cat >"$TMP_DIR/main.seen" <<'SEEN'
-import math_utils.{relu, acceptsBase, ScalarBase}
+import math_utils.{relu, acceptsBase, ScalarBase, aliasLabel}
 
 class ScalarChild extends ScalarBase {
 }
@@ -123,6 +123,11 @@ fun main() r: Int {
     let promoted = relu(4)
     if promoted < 3.9 or promoted > 4.1 { return 3 }
     if acceptsBase(ScalarChild{}) != 7 { return 4 }
+    // A borrowed String-alias parameter returned as an owned result is a
+    // copy: the caller's text and the result stay independent and live.
+    let label = "imported label"
+    let copied = aliasLabel(label)
+    if copied != label or label.length() != 14 { return 5 }
     return 0
 }
 SEEN
