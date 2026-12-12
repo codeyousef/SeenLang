@@ -65,12 +65,12 @@ fun ready(borrow value: GpuCudaStagingTicket) r: Void {
     while fuel < 1000000 {
         let observed = value.poll()
         if observed.isErr() { abort("CUDA staging native completion failed") }
-        let completed = observed.unwrap(); observed.releaseContainer()
+        let completed = observed.intoOk()
         if completed { return }; fuel = fuel + 1
     }
     abort("CUDA staging finite completion fuel exhausted")
 }
-fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
+fun happy(ref ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let storage = OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA staging CPU span unavailable") }
     let host = storage.intoOk()
@@ -87,7 +87,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
         rejected(upload.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), "gpu.invalid")
         rejected(gpuCudaStagingUpload(upload, op), "gpu.invalid")
         var index = 0
-        while index < 29 { host.data[index] = (255 - index - cycle) as UInt8; index = index + 1 }
+        while index < 29 { unsafe { host.data[index] = (255 - index - cycle) as UInt8 }; index = index + 1 }
         rejected(upload.write(Span<UInt8>{data: null as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), "gpu.invalid")
         rejected(upload.write(Span<UInt8>{data: (18446744073709551614 as UInt64) as *const UInt8, length: 4 as UInt64}, 0 as UInt64, op), "gpu.invalid")
         rejected(upload.write(Span<UInt8>{data: host.data as *const UInt8, length: 0 as UInt64}, 0 as UInt64, op), "gpu.invalid")
@@ -110,7 +110,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
         rejected(download.read(MutableSpan<UInt8>{data: host.data, length: 29 as UInt64}, 0 as UInt64, op), "gpu.cancelled")
         op.cancellation = false
         index = 0
-        while index < 29 { if host.data[index] != (255 - index - cycle) as UInt8 { abort("CUDA staging byte parity failed") }; index = index + 1 }
+        while index < 29 { unsafe { if host.data[index] != (255 - index - cycle) as UInt8 { abort("CUDA staging byte parity failed") } }; index = index + 1 }
         // A completed download remains occupied until explicit consumer close.
         let replacement = ticket(ring.reserve(29 as UInt64, op))
         rejected(gpuCudaStagingCopy(replacement, download, 0 as UInt64, op), "gpu.invalid")
@@ -124,7 +124,7 @@ fun happy(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     }
     host.close(); host.free()
 }
-fun crossRing(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
+fun crossRing(ref ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let source = ticket(ring.reserve(1 as UInt64, op))
     var byte = 213 as UInt8
     unsafe { done(source.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true) }
@@ -137,8 +137,8 @@ fun crossRing(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     doneReleased(target.release(), true); doneReleased(other.release(), true); doneReleased(source.release(), true)
 }
 @noinline
-fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
-    borrow host: OwnedBuffer<UInt8>, cycle: Int, seed: Int) r: Int {
+fun seededCycle(ref ring: GpuCudaStagingRing, op: OperationContext,
+    ref host: OwnedBuffer<UInt8>, cycle: Int, seed: Int) r: Int {
     let output = ((host.data as UInt64) + (64 as UInt64)) as *UInt8
     let bytes = (seed % 64) + 1
     let offset = (seed / 64) % bytes
@@ -146,8 +146,8 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
     let first = (seed / 4096) % bytes + 1
     var index = 0
     while index < 64 {
-        host.data[index] = ((cycle + index * 17) % 256) as UInt8
-        output[index] = 165 as UInt8; index = index + 1
+        unsafe { host.data[index] = ((cycle + index * 17) % 256) as UInt8; output[index] = 165 as UInt8 }
+        index = index + 1
     }
     let upload = ticket(ring.reserve(bytes as UInt64, op))
     let copied = ticket(ring.reserve(copiedBytes as UInt64, op))
@@ -175,9 +175,11 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
     done(download.read(MutableSpan<UInt8>{data: output, length: copiedBytes as UInt64}, 0 as UInt64, op), true)
     index = 0
     while index < 64 {
-        if index < copiedBytes {
-            if output[index] != ((cycle + (index + offset) * 17) % 256) as UInt8 { abort("seeded CUDA copy byte oracle disagreed") }
-        } else if output[index] != (165 as UInt8) { abort("seeded CUDA read overwrote its canary") }
+        unsafe {
+            if index < copiedBytes {
+                if output[index] != ((cycle + (index + offset) * 17) % 256) as UInt8 { abort("seeded CUDA copy byte oracle disagreed") }
+            } else if output[index] != (165 as UInt8) { abort("seeded CUDA read overwrote its canary") }
+        }
         index = index + 1
     }
     // The completed consumer is still retained and cannot be overwritten.
@@ -197,7 +199,7 @@ fun seededCycle(borrow ring: GpuCudaStagingRing, op: OperationContext,
     }
     return bytes
 }
-fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
+fun seededSoak(ref ring: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let storage = OwnedBuffer<UInt8>.allocate(128 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("CUDA soak host storage unavailable") }
     let host = storage.intoOk()
@@ -220,7 +222,7 @@ fun seededSoak(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void { 
     println("CUDA_STAGING_SOAK seed=17317 cycles=4096 copies=12288 live=stable")
 } }
 @noinline
-fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles: Int, seed: Int) r: Void {
+fun lifecycleCycle(op: OperationContext, ref host: OwnedBuffer<UInt8>, cycles: Int, seed: Int) r: Void {
     let prepared = GpuCudaStagingRing.prepare(64 as UInt64, 3, 512 as UInt64)
     if prepared.isErr() { abort("CUDA lifecycle metadata unavailable") }
     let child = prepared.intoOk()
@@ -233,7 +235,7 @@ fun lifecycleCycle(op: OperationContext, borrow host: OwnedBuffer<UInt8>, cycles
     }
     doneReleased(child.release(), true)
 }
-fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
+fun lifecycleSoak(ref parent: GpuCudaStagingRing, op: OperationContext) r: Void { unsafe {
     let sentinel = ticket(parent.reserve(1 as UInt64, op))
     var byte = 227 as UInt8
     done(sentinel.write(Span<UInt8>{data: (&byte) as *const UInt8, length: 1 as UInt64}, 0 as UInt64, op), true)
@@ -270,7 +272,7 @@ fun lifecycleSoak(borrow parent: GpuCudaStagingRing, op: OperationContext) r: Vo
     doneReleased(result.release(), true); doneReleased(sentinel.release(), true)
     println("CUDA_STAGING_LIFECYCLE min_cycles=10000 max_cycles=1000000 min_ms=60000 reuses=4 live=stable reserve=stable parent=227")
 } }
-fun batchReuse(borrow ring: GpuCudaStagingRing, op: OperationContext) r: Void {
+fun batchReuse(ref ring: GpuCudaStagingRing, op: OperationContext) r: Void {
     let first = ticket(ring.reserve(1 as UInt64, op))
     let second = ticket(ring.reserve(1 as UInt64, op))
     let third = ticket(ring.reserve(1 as UInt64, op))
@@ -315,12 +317,12 @@ fun drainFailed(borrow value: GpuCudaStagingTicket, maxPolls: Int) r: Void {
     }
     abort("failed CUDA staging work did not drain within finite fuel")
 }
-fun failureCycle(borrow ring: GpuCudaStagingRing, op: OperationContext, mode: String) r: Void {
+fun failureCycle(ref ring: GpuCudaStagingRing, op: OperationContext, mode: String) r: Void {
     let source = ticket(ring.reserve(29 as UInt64, op))
     let storage = OwnedBuffer<UInt8>.allocate(64 as UInt64, 1 as UInt64, 64 as UInt64)
     if storage.isErr() { abort("fault host storage unavailable") }
     let host = storage.intoOk(); var index = 0
-    while index < 29 { host.data[index] = index as UInt8; index = index + 1 }
+    while index < 29 { unsafe { host.data[index] = index as UInt8 }; index = index + 1 }
     done(source.write(Span<UInt8>{data: host.data as *const UInt8, length: 29 as UInt64}, 0 as UInt64, op), true)
     if mode == "late-timeout" {
         unsafe { op.monotonicDeadline = seen_time_monotonic_nanos() + (1000000000 as Int64) }
