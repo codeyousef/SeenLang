@@ -572,8 +572,6 @@ LOWERING_CONTEXT_CALLBACK_NAMES = {
     "resetLoweringSharedModuleScratch",
     "restoreLoweringNestedScratch",
     "setLowerCurrentClassParentName",
-    "syncLoweringState",
-    "writeBackLoweringState",
 }
 
 

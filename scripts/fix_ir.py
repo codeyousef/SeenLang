@@ -193,8 +193,6 @@ LOWERING_CONTEXT_CALLBACK_SIGNATURES = {
     'lowerEnumConstructor': ('%SeenString', ('i64', '%SeenString', 'i64')),
     'resetLoweringGenerator': ('void', ('i64',)),
     'resetLoweringSharedModuleScratch': ('void', ('i64',)),
-    'syncLoweringState': ('void', ('i64',)),
-    'writeBackLoweringState': ('void', ('i64',)),
     'lowerProgramClasses': ('void', ('i64', 'i64')),
     'lowerProgramTopLevelFunctions': ('void', ('i64', 'i64', 'i64', 'i1')),
     'lowerPlainLargeClass': ('void', ('i64', '%SeenString', '%SeenString', 'ptr')),
