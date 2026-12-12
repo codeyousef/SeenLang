@@ -28,9 +28,9 @@ fi
 compile_and_run() {
     local profile=$1
     shift
-    local binary="$WORK/bin/$closure-$profile"
-    local compile_log="$WORK/logs/$closure-$profile.compile.log"
-    local run_log="$WORK/logs/$closure-$profile.run.log"
+    local binary="$WORK/bin/sha256-file-$profile"
+    local compile_log="$WORK/logs/sha256-file-$profile.compile.log"
+    local run_log="$WORK/logs/sha256-file-$profile.run.log"
     local status=0
 
     timeout --foreground --kill-after=10s 900s \
