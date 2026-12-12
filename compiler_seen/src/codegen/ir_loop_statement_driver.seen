@@ -7,7 +7,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit}
+import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit, dropStringTempMark, emitDropStringFlushTemps}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl}
 import codegen.ir_codegen_global_state.{bindNarrowedNamesWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
@@ -577,10 +577,14 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     getSharedCodegenState().output.append("  br label %" + loopContext.condLabel + "\n")
     getSharedCodegenState().output.append(loopContext.condLabel + ":\n")
     cseClear()
+    let conditionTempMark = dropStringTempMark()
     var condReg = tryGenerateWhileComparisonConditionState(ctx, stmt.loopCondition)
     if condReg == "" {
         condReg = lowerExpressionInto(ctx, stmt.loopCondition)
     }
+    // The condition is a Bool: its temporaries (a getOrDefault default the
+    // condition read, strings) end with each evaluation, on both edges.
+    emitDropStringFlushTemps(getSharedCodegenState().output, conditionTempMark, false)
     coverSourceBranch(getSharedCodegenState().output, condReg)
     emitWhileConditionBranchState(getSharedCodegenState().output, condReg, breakFlagVar,
         loopContext.bodyLabel, loopContext.endLabel, getSharedCodegenState().varNames, getSharedCodegenState().varRegs)

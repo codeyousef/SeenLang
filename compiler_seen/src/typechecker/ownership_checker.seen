@@ -181,6 +181,12 @@ class OwnChecker {
     var currentWhy: String
     var whyKeys: Array<String>
     var whyTexts: Array<String>
+    // Fields freed in place through a receiver or path this function does
+    // not own (allowed inside `unsafe`): the field still holds the released
+    // storage, so a later write would drop it again (ownCheckFreedFieldWrite).
+    var freedPlaces: Array<String>
+    var freedPlaceDepths: Array<Int>
+    var freedPlaceLines: Array<Int>
 
     static fun new(env: LocalTypeEnv,
         regions: RegionBindingTable) r: OwnChecker {
@@ -230,7 +236,10 @@ class OwnChecker {
             expectedFunctionType: "",
             currentWhy: "",
             whyKeys: Array<String>(),
-            whyTexts: Array<String>()
+            whyTexts: Array<String>(),
+            freedPlaces: Array<String>(),
+            freedPlaceDepths: Array<Int>(),
+            freedPlaceLines: Array<Int>()
         }
     }
 }
@@ -535,6 +544,19 @@ fun ownBeginScope(c: OwnChecker) r: Void {
 }
 
 fun ownEndScope(c: OwnChecker) r: Void {
+    // A block that ended control flow takes its freed fields with it; the
+    // others now belong to the enclosing block.
+    var freed = c.freedPlaces.length() - 1
+    while freed >= 0 {
+        if c.freedPlaceDepths[freed] >= c.scopeDepth {
+            if c.dead != 0 {
+                ownForgetFreedPlace(c, freed)
+            } else {
+                c.freedPlaceDepths[freed] = c.scopeDepth - 1
+            }
+        }
+        freed = freed - 1
+    }
     c.scopeDepth = c.scopeDepth - 1
     c.env.endScope()
     let count = c.env.names.length()
@@ -1930,6 +1952,44 @@ fun ownFreeBinding(c: OwnChecker, name: String, index: Int) r: Void {
 }
 
 // `.free()` (or drop) on anything that is not a bound name.
+fun ownForgetFreedPlace(c: OwnChecker, entry: Int) r: Void {
+    var i = entry
+    while i + 1 < c.freedPlaces.length() {
+        c.freedPlaces[i] = c.freedPlaces[i + 1]
+        c.freedPlaceDepths[i] = c.freedPlaceDepths[i + 1]
+        c.freedPlaceLines[i] = c.freedPlaceLines[i + 1]
+        i = i + 1
+    }
+    c.freedPlaces.pop()
+    c.freedPlaceDepths.pop()
+    c.freedPlaceLines.pop()
+}
+
+// `p.f = v` after `p.f.free()` freed the field in place through a receiver
+// or path this function does not own: the field still holds the released
+// storage and the assignment drops the old value, so the storage is freed
+// twice (a pool reusing the slot hides it). Assigning the field alone
+// already drops the old value whole.
+fun ownCheckFreedFieldWrite(c: OwnChecker, target: ParserExpressionNode) r: Void {
+    if c.freedPlaces.length() == 0 { return }
+    let text = ownPlaceText(target)
+    var i = c.freedPlaces.length() - 1
+    while i >= 0 {
+        if c.freedPlaces[i] == text {
+            let freedLine = c.freedPlaceLines[i]
+            ownForgetFreedPlace(c, i)
+            ownReport(c, "E_OWNERSHIP_USE_AFTER_MOVE", "freed-field", text,
+                "'" + text + "' was freed in place at line " +
+                freedLine.toString() + " and still holds the released " +
+                "storage: this assignment drops it a second time. Assign " +
+                "the field without the free(); the assignment drops the " +
+                "old value whole")
+            return
+        }
+        i = i - 1
+    }
+}
+
 fun ownFreePlace(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, receiver: ParserExpressionNode) r: Void {
     // Freeing a field path whose parts were already freed releases the rest
     // of it once (`this.a.b.free(); this.a.free()`).
@@ -1972,7 +2032,19 @@ fun ownFreePlace(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
         return
     }
     if ownRootClass(c, registry, root) == 0 { return }
-    if c.unsafeDepth > 0 { return }
+    if c.unsafeDepth > 0 {
+        // Allowed in place; remember it for a later write of the field.
+        var freedFieldType = ""
+        if dropModeEnabled() and receiver.kind == "MemberAccess" {
+            freedFieldType = localTypeOfExpression(c.env, registry, receiver)
+        }
+        if freedFieldType != "" and ownCopyState(c, registry, freedFieldType) != 1 {
+            c.freedPlaces.push(ownPlaceText(receiver))
+            c.freedPlaceDepths.push(c.scopeDepth)
+            c.freedPlaceLines.push(c.line)
+        }
+        return
+    }
     let receiverType = localTypeOfExpression(c.env, registry, receiver)
     if ownCopyState(c, registry, receiverType) == 1 {
         return
@@ -2739,6 +2811,9 @@ fun ownReadValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
     if kind == "MemberAssignment" or kind == "IndexAssignment" {
         if expression.operands.length() < 2 { return }
         let target = expression.operands[0]
+        if kind == "MemberAssignment" and target.kind == "MemberAccess" {
+            ownCheckFreedFieldWrite(c, target)
+        }
         let targetPath = ownSourcePath(c, registry, target)
         if ownIsWriteBack(c, targetPath, expression.operands[1]) {
             // Writing a `var` borrow back to the place it borrows stores
@@ -3627,6 +3702,7 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
         c.continueSnapshots.pop()
     }
     while c.tryMoved.length() > 0 { c.tryMoved.pop() }
+    while c.freedPlaces.length() > 0 { ownForgetFreedPlace(c, c.freedPlaces.length() - 1) }
     while c.deferDepths.length() > 0 { ownPopDefer(c) }
     while c.statementPath.length() > 0 { c.statementPath.pop() }
     while c.loopScopeDepths.length() > 0 { c.loopScopeDepths.pop() }

@@ -7,7 +7,7 @@ import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
 import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
 import codegen.ir_autofree_state.{dropElvisFlaggedOwnerState, dropElvisOwnerSlotRegState, dropRequestElvisOwnerState, dropNoteElvisOwnerState}
-import codegen.ir_autofree_state.{dropLetInitializerIsMapDefaultState, dropDefaultOwnerSlotRegState, dropRequestLetDefaultOwnerState, dropNoteLetDefaultOwnerState}
+import codegen.ir_autofree_state.{dropDefaultOwnerSlotRegsState, dropDefaultAssignedSlotRegState, dropRequestLetDefaultOwnerState, dropNoteLetDefaultOwnerState, dropNoteLetAssignedDefaultOwnerState}
 import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState, dropLegacyNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
@@ -227,11 +227,18 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
         elvisOwnerSlot = dropElvisOwnerSlotRegState(letPlan.preIdx)
         if elvisOwnerSlot != "" { dropRequestElvisOwnerState() }
     }
-    var defaultOwnerSlot: String = ""
+    // Hidden owners of the fresh defaults of getOrDefault calls in the
+    // initializer, and of those assigned to the binding later.
+    var defaultOwnerSlots = Array<String>()
+    var defaultAssignedSlot: String = ""
     if nullableHeaderDescriptor == "" and elvisOwnerSlot == "" and
-        dropGlueActive() and dropLetInitializerIsMapDefaultState(stmt.initializer) {
-        defaultOwnerSlot = dropDefaultOwnerSlotRegState(letPlan.preIdx)
-        if defaultOwnerSlot != "" { dropRequestLetDefaultOwnerState() }
+        dropGlueActive() {
+        defaultOwnerSlots = dropDefaultOwnerSlotRegsState(letPlan.preIdx)
+        defaultAssignedSlot = dropDefaultAssignedSlotRegState(letPlan.preIdx)
+        if defaultOwnerSlots.length() > 0 {
+            dropRequestLetDefaultOwnerState(getSharedCodegenState().output,
+                defaultOwnerSlots)
+        }
     }
     emitLetStatementInitializerState(ctx, stmt, reg, varType,
         llvmType, deadStoreSkipVars, nullableHeaderDescriptor)
@@ -249,7 +256,10 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     if elvisOwnerSlot != "" {
         dropNoteElvisOwnerState(ctx, stmt, elvisOwnerSlot)
     }
-    if defaultOwnerSlot != "" {
-        dropNoteLetDefaultOwnerState(getSharedCodegenState().output, stmt, getSharedCodegenState().varNames, defaultOwnerSlot)
+    if defaultOwnerSlots.length() > 0 {
+        dropNoteLetDefaultOwnerState(stmt, getSharedCodegenState().varNames)
+    }
+    if defaultAssignedSlot != "" {
+        dropNoteLetAssignedDefaultOwnerState(stmt, varType, defaultAssignedSlot)
     }
 }

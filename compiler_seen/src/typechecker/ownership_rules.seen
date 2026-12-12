@@ -1876,6 +1876,71 @@ fun builtinMethodYieldsOwner(methodName: String) r: Bool {
         methodName == "removeUnchecked"
 }
 
+// `recv.getOrDefault(key, default)`, the shape whose default the call only
+// borrows and may return (the temporary-default ownership rules below).
+fun ownershipIsMapDefaultCall(expression: ParserExpressionNode) r: Bool {
+    return expression.kind == "MethodCall" and
+        expression.callee == "getOrDefault" and
+        expression.arguments.length() == 2
+}
+
+// Number of getOrDefault calls in an expression, outside closures: a let
+// reserves one hidden default owner for each (codegen), and the borrow
+// checker gives the binding a hidden owner root when any has a temporary
+// default.
+fun ownershipCountMapDefaultCalls(expression: ParserExpressionNode) r: Int {
+    if expression.kind == "None" or expression.kind == "Literal" or
+        expression.kind == "Closure" { return 0 }
+    var count = 0
+    if ownershipIsMapDefaultCall(expression) { count = 1 }
+    var i = 0
+    while i < expression.operands.length() {
+        count = count + ownershipCountMapDefaultCalls(expression.operands[i])
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        count = count + ownershipCountMapDefaultCalls(expression.arguments[i])
+        i = i + 1
+    }
+    return count
+}
+
+// `name = recv.getOrDefault(k, d)` as a statement of block (from start,
+// nested blocks included). The binding `name` declared just before start
+// then owns the defaults of those assignments in one hidden slot: each such
+// assignment drops the default the slot held, and the binding's scope end
+// drops the last one. Codegen reserves the slot and the borrow checker
+// treats each assignment as dropping the previous default, from this same
+// syntactic test, so the two always agree.
+fun ownershipAssignsMapDefaultLater(block: BlockNode, start: Int,
+    name: String) r: Bool {
+    if name == "" or name == "_" { return false }
+    var i = start
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        if ownershipStatementAssignsMapDefault(statement, name) { return true }
+        if ownershipAssignsMapDefaultLater(statement.thenBranch, 0, name) or
+            ownershipAssignsMapDefaultLater(statement.elseBranch, 0, name) or
+            ownershipAssignsMapDefaultLater(statement.loopBody, 0, name) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// The statement is exactly `name = recv.getOrDefault(k, d)`.
+fun ownershipStatementAssignsMapDefault(statement: StatementNode,
+    name: String) r: Bool {
+    let expression = statement.expression
+    return statement.kind == "Expression" and
+        expression.kind == "Assignment" and
+        expression.variableName == name and
+        expression.operands.length() > 0 and
+        ownershipIsMapDefaultCall(expression.operands[0])
+}
+
 // Native map removeOrDefault takes its default (argument 1) by move, as the
 // native contract says (nativeHashMapParameterContract): the runtime drops
 // it when the key is found and returns it as the owned result when it is
