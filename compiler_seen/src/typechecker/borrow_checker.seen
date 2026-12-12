@@ -54,6 +54,7 @@ import typechecker.semantic_registry.{semanticBuiltinLifecycleProperty}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
+import typechecker.gpu_types.{gpuParseType, gpuTypeStorage}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
@@ -1325,6 +1326,12 @@ fun bcElementType(typeName: String) r: String {
         return bcTypeArgument(typeName, 1)
     }
     if base == "String" { return "Char" }
+    // A GPU storage buffer (ReadBuffer, WriteBuffer, Buffer of a GPU value
+    // type, typechecker/gpu_types.seen) holds Copy elements.
+    if (base == "ReadBuffer" or base == "WriteBuffer" or base == "Buffer") and
+        gpuTypeStorage(gpuParseType(core)) {
+        return bcTypeArgument(typeName, 0)
+    }
     return ""
 }
 
