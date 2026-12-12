@@ -1,6 +1,8 @@
 // EXPECT: E_BORROW_IMMUTABLE
-// A nullable lookup lends its payload shared only: an `if let` binding of it
-// cannot be written through, even though the lookup only reads its receiver.
+// A nullable lookup that may return a borrowed argument instead of a place
+// of its receiver lends its payload shared only: taking the receiver
+// exclusively (E5) would not cover `spare`, so an `if let` binding of it
+// cannot be written through.
 class Slot {
     var count: Int
 }
@@ -8,16 +10,18 @@ class Slot {
 class Shelf {
     var slots: Array<Slot>
 
-    fun find(index: Int) r: Slot? {
+    fun pick(index: Int, fallback: Slot) r: Slot? {
         if index < this.slots.length() { return this.slots[index] }
-        return null
+        if index < 0 { return null }
+        return fallback
     }
 }
 
 fun main() r: Int {
     let shelf = Shelf{slots: Array<Slot>()}
     shelf.slots.push(Slot{count: 1})
-    if let slot = shelf.find(0) { slot.count = 5 }
-    println("count={shelf.slots[0].count}")
+    let spare = Slot{count: 2}
+    if let slot = shelf.pick(3, spare) { slot.count = 5 }
+    println("count={spare.count}")
     return 0
 }
