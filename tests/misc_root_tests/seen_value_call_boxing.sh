@@ -125,7 +125,9 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: nested generic wrappers and method results retain actual types' "$TMP_DIR/nested-generic-wrappers-$profile.log"
 done
 echo 'PASS: guarded Value call and box boundaries'
-compile_case fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
+# The inherited-layout proof also enables drop mode itself.
+compile_fixture fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
+(unset SEEN_INTERNAL_UNMIGRATED_TESTS; run_fixture fast inherited-layout)
 grep -Fxq 'PASS: inherited descriptors preserve canonical body and concrete cleanup authority' "$TMP_DIR/inherited-layout-fast.log"
 compile_case fast bound-method-identity "$ROOT/compiler_seen/tests/bound_method_identity.seen"
 grep -Fxq 'PASS: generic methods resolve exact definition-scoped trait bounds' "$TMP_DIR/bound-method-identity-fast.log"
