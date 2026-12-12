@@ -1,5 +1,6 @@
 /// Checked resource addressing. Invalid indices never form a data pointer;
 /// loads yield zero and stores skip the write while recording a bounded fault.
+import codegen.gpu_ir_model.{gpuEmitValid}
 import codegen.gpu.spirv_function.{GpuSpirvFunction}
 import codegen.gpu.spirv_layout.{GpuSpirvResource}
 import typechecker.gpu_types.{gpuTypeValue}
@@ -71,7 +72,7 @@ fun spirvCheckedLoad(function: GpuSpirvFunction, resourceIndex: Int, index: Int,
     if resourceIndex < 0 or resourceIndex >= function.resources.length() { function.context.error("E_GPU_SPIRV_LAYOUT", "SPIR-V load resource identity is unavailable"); return 0 }
     let valueCode = gpuTypeValue(function.resources[resourceIndex].typeCode)
     let checked = spirvCheckedIndexAt(function, resourceIndex, index, indexType)
-    if not function.context.validation.valid { checked.free(); return 0 }
+    if not gpuEmitValid() { checked.free(); return 0 }
     let yes = function.context.id(); let no = function.context.id(); let merge = function.context.id(); let result = function.context.id()
     let typeId = function.context.valueType(valueCode); function.emit(247, [merge, 0])
     function.conditional(checked.condition, yes, no); function.label(yes)
@@ -82,7 +83,7 @@ fun spirvCheckedLoad(function: GpuSpirvFunction, resourceIndex: Int, index: Int,
 fun spirvCheckedStore(function: GpuSpirvFunction, resourceIndex: Int, index: Int, indexType: Int, value: Int) r: Void {
     if resourceIndex < 0 or resourceIndex >= function.resources.length() { function.context.error("E_GPU_SPIRV_LAYOUT", "SPIR-V store resource identity is unavailable"); return }
     let checked = spirvCheckedIndexAt(function, resourceIndex, index, indexType)
-    if not function.context.validation.valid { checked.free(); return }
+    if not gpuEmitValid() { checked.free(); return }
     let yes = function.context.id(); let no = function.context.id(); let merge = function.context.id(); function.emit(247, [merge, 0])
     function.conditional(checked.condition, yes, no); function.label(yes)
     let pointer = spirvElementPointerAt(function, resourceIndex, checked.unsignedIndex); function.emit(62, [pointer, value]); function.branch(merge)

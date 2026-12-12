@@ -129,3 +129,20 @@ class GpuIrValidation {
         this.diagnostics.free(); this.free()
     }
 }
+
+// The diagnostic sink of the backend emission in progress. Its only owner is
+// this global: an emitter installs its validation before building text or
+// words and takes it back afterwards (installing hands back the sink it
+// replaces, so nested emissions restore it). Writers keep no handle to the
+// sink; they reject into it and stop early once it is invalid.
+var g_gpuEmitSink: GpuIrValidation = GpuIrValidation.create()
+fun gpuEmitInstall(own validation: GpuIrValidation) r: GpuIrValidation {
+    return replace(g_gpuEmitSink, validation)
+}
+fun gpuEmitRestore(own previous: GpuIrValidation) r: GpuIrValidation {
+    return replace(g_gpuEmitSink, previous)
+}
+fun gpuEmitValid() r: Bool { return g_gpuEmitSink.valid }
+fun gpuEmitReject(code: String, message: String, functionIndex: Int, blockIndex: Int, instructionIndex: Int) r: Void {
+    g_gpuEmitSink.reject(code, message, functionIndex, blockIndex, instructionIndex)
+}

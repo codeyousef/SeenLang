@@ -1,5 +1,6 @@
 /// Translate portable scalar word operations to SPIR-V. Conversion policy is
 /// owned by scalar plans; this adapter only maps target opcodes and identities.
+import codegen.gpu_ir_model.{gpuEmitValid}
 import codegen.gpu.scalar_plan.{GpuScalarPlan, GpuScalarValues}
 import codegen.gpu.scalar_ops.{SCALAR_BITCAST, SCALAR_FLOAT_TO_UINT, SCALAR_UINT_TO_FLOAT, SCALAR_ADD, SCALAR_SUBTRACT, SCALAR_MULTIPLY, SCALAR_FLOAT_MULTIPLY, SCALAR_SHIFT_RIGHT, SCALAR_SHIFT_LEFT, SCALAR_BIT_OR, SCALAR_BIT_XOR, SCALAR_BIT_AND, SCALAR_BOOL_OR, SCALAR_BOOL_AND, SCALAR_EQUAL, SCALAR_NOT_EQUAL, SCALAR_UNSIGNED_GREATER, SCALAR_UNSIGNED_GREATER_EQUAL, SCALAR_UNSIGNED_LESS, SCALAR_UNSIGNED_LESS_EQUAL, SCALAR_SIGNED_GREATER_EQUAL, SCALAR_SIGNED_LESS, SCALAR_SIGNED_LESS_EQUAL}
 import codegen.gpu.spirv_function.{GpuSpirvFunction}
@@ -21,7 +22,7 @@ fun emitSpirvScalarPlan(function: GpuSpirvFunction, plan: GpuScalarPlan) r: GpuS
         function.context.error("E_GPU_SPIRV_PRECISION", plan.message); plan.release(); return output
     }
     let values = Array<Int>.withLength(plan.codes.length() + 1); var index = 0
-    while index < plan.codes.length() and function.context.validation.valid {
+    while index < plan.codes.length() and gpuEmitValid() {
         let code = plan.codes[index]; let typeCode = plan.types[index]; let first = plan.first[index]; var value = 0
         if code == 0 { value = first }
         else if code == 1 { value = function.context.constant(typeCode, first) }
@@ -42,7 +43,7 @@ fun emitSpirvScalarPlan(function: GpuSpirvFunction, plan: GpuScalarPlan) r: GpuS
         }
         values[index + 1] = value; index = index + 1
     }
-    if function.context.validation.valid {
+    if gpuEmitValid() {
         output.value = values[plan.result]
         if plan.laneValid > 0 { output.laneValid = values[plan.laneValid] }
         if plan.scaleValid > 0 { output.scaleValid = values[plan.scaleValid] }

@@ -1,7 +1,7 @@
 /// Native KHR cooperative matrices. Packed input offsets/strides use UInt32
 /// words; accumulator stores use their 32-bit element units. Bounds predicates
 /// are subgroup-uniform and checked before forming any matrix data pointer.
-import codegen.gpu_ir_model.{GpuIrInstruction}
+import codegen.gpu_ir_model.{GpuIrInstruction, gpuEmitValid}
 import codegen.gpu_ir_ops.{GPU_IR_COOP_LOAD, GPU_IR_COOP_FILL, GPU_IR_COOP_MMA}
 import codegen.gpu.spirv_function.{GpuSpirvFunction}
 import codegen.gpu_emission_frame.{GpuEmissionFrame}
@@ -61,9 +61,9 @@ fun spirvCooperativeMemory(function: GpuSpirvFunction, frame: GpuEmissionFrame, 
     var rows = gpuMatrixRows(matrixType); var columns = gpuMatrixColumns(matrixType)
     if op.immediate == 2 { let saved = rows; rows = columns; columns = saved }
     let typeId = function.context.valueType(matrixType)
-    if not function.context.validation.valid { return 0 }
+    if not gpuEmitValid() { return 0 }
     let valid = spirvMatrixBounds(function, resourceIndex, offset, stride, rows, columns, gpuPrecisionBits(gpuMatrixFormat(matrixType)), not load)
-    if not function.context.validation.valid { return 0 }
+    if not gpuEmitValid() { return 0 }
     let yes = function.context.id(); let no = function.context.id(); let merge = function.context.id(); var loaded = 0
     function.emit(247, [merge, 0]); function.conditional(valid, yes, no); function.label(yes)
     let pointer = spirvCooperativeElementPointer(function, resourceIndex, offset)
@@ -79,7 +79,7 @@ fun spirvCooperative(function: GpuSpirvFunction, frame: GpuEmissionFrame, borrow
     if op.opcode == GPU_IR_COOP_LOAD or (op.opcode != GPU_IR_COOP_FILL and op.opcode != GPU_IR_COOP_MMA) {
         return spirvCooperativeMemory(function, frame, op)
     }
-    let typeId = context.valueType(op.typeCode); if not context.validation.valid { return 0 }; let result = context.id()
+    let typeId = context.valueType(op.typeCode); if not gpuEmitValid() { return 0 }; let result = context.id()
     if op.opcode == GPU_IR_COOP_FILL { function.emit(80, [typeId, result, frame.registers[op.operands[0]]]); return result }
     var signed = 0; var i = 0
     while i < 3 {

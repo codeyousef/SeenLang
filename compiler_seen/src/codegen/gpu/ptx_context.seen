@@ -1,7 +1,7 @@
 /// One PTX entry owns code, initializers, shared declarations and resources.
 /// Constants are initialized at entry, including constants first requested in
 /// a branch. Helpers inline with fresh frames and share only resource borrows.
-import codegen.gpu_ir_model.{GpuIrValidation}
+import codegen.gpu_ir_model.{gpuEmitValid, gpuEmitReject}
 import codegen.gpu.ptx_text.{GpuPtxText}
 class GpuPtxResource {
     var typeCode: Int
@@ -11,7 +11,6 @@ class GpuPtxResource {
     var shared: Bool
 }
 class GpuPtxFunction {
-    var validation: GpuIrValidation
     var target: String
     var body: GpuPtxText
     var initializers: GpuPtxText
@@ -32,10 +31,10 @@ class GpuPtxFunction {
     var blockIndex: Int
     var instructionIndex: Int
     fun error(code: String, message: String) r: Void {
-        this.validation.reject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex)
+        gpuEmitReject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex)
     }
     fun allocate(kind: Int, count: Int) r: Int {
-        if not this.validation.valid { return 0 }
+        if not gpuEmitValid() { return 0 }
         if kind < 0 or kind > 3 { this.error("E_GPU_PTX_LIMIT", "PTX identity kind is invalid"); return 0 }
         var next = this.nextRegister
         if kind == 1 { next = this.nextAddress }; if kind == 2 { next = this.nextPredicate }; if kind == 3 { next = this.nextLabel }
@@ -44,7 +43,7 @@ class GpuPtxFunction {
         if kind == 2 { this.nextPredicate = next + count }; if kind == 3 { this.nextLabel = next + count }; return next
     }
     fun word(value: Int) r: Int {
-        if not this.validation.valid { return 0 }
+        if not gpuEmitValid() { return 0 }
         let bits = value & 4294967295; var i = 0
         while i < this.words.length() { if this.words[i] == bits { return this.constants[i] }; i = i + 1 }
         if this.words.length() >= 16384 { this.error("E_GPU_PTX_LIMIT", "PTX constant ceiling exceeded"); return 0 }
@@ -53,7 +52,7 @@ class GpuPtxFunction {
         this.initializers.hexWord(bits); this.initializers.literal(";\n"); return identity
     }
     fun addResource(resource: GpuPtxResource) r: Int {
-        if not this.validation.valid { resource.free(); return -1 }
+        if not gpuEmitValid() { resource.free(); return -1 }
         if this.resources.length() >= 8192 { resource.free(); this.error("E_GPU_PTX_LIMIT", "PTX resource ceiling exceeded"); return -1 }
         let index = this.resources.length(); this.resources.push(resource); return index
     }
@@ -72,9 +71,9 @@ class GpuPtxFunction {
         this.resources.free(); this.words.free(); this.constants.free(); this.body.release(); this.initializers.release(); this.sharedDeclarations.release(); this.free()
     }
 }
-fun createGpuPtxFunction(validation: GpuIrValidation, x: Int, y: Int, z: Int) r: GpuPtxFunction {
-    return GpuPtxFunction{validation: validation, target: "sm_80", body: GpuPtxText.create(validation), initializers: GpuPtxText.create(validation),
-        sharedDeclarations: GpuPtxText.create(validation), resources: Array<GpuPtxResource>(), words: Array<Int>(), constants: Array<Int>(),
+fun createGpuPtxFunction(x: Int, y: Int, z: Int) r: GpuPtxFunction {
+    return GpuPtxFunction{target: "sm_80", body: GpuPtxText.create(), initializers: GpuPtxText.create(),
+        sharedDeclarations: GpuPtxText.create(), resources: Array<GpuPtxResource>(), words: Array<Int>(), constants: Array<Int>(),
         nextRegister: 1, nextAddress: 1, nextPredicate: 1, nextLabel: 1, faultAddress: 0, sharedBytes: 0,
         workgroupX: x, workgroupY: y, workgroupZ: z, functionIndex: -1, blockIndex: -1, instructionIndex: -1}
 }

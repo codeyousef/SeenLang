@@ -1,5 +1,6 @@
 /// PTX rendering of portable scalar plans. Registers contain raw 32-bit words;
 /// comparisons normalize predicates to Boolean words before a later select.
+import codegen.gpu_ir_model.{gpuEmitValid}
 import codegen.gpu.scalar_plan.{GpuScalarPlan, GpuScalarValues}
 import codegen.gpu.ptx_context.{GpuPtxFunction}
 import codegen.gpu.scalar_ops.{SCALAR_BITCAST, SCALAR_FLOAT_TO_UINT, SCALAR_UINT_TO_FLOAT,
@@ -38,7 +39,7 @@ fun emitPtxScalarPlan(function: GpuPtxFunction, plan: GpuScalarPlan) r: GpuScala
         function.error("E_GPU_PTX_PRECISION", plan.message); plan.release(); return output
     }
     let values = Array<Int>.withLength(plan.codes.length() + 1); var index = 0
-    while index < plan.codes.length() and function.validation.valid {
+    while index < plan.codes.length() and gpuEmitValid() {
         let code = plan.codes[index]; let first = plan.first[index]; var value = 0
         if code == 0 { value = first }
         else if code == 1 { value = function.word(first) }
@@ -72,7 +73,7 @@ fun emitPtxScalarPlan(function: GpuPtxFunction, plan: GpuScalarPlan) r: GpuScala
         } else { value = ptxScalarBinary(function, code - 200, values[first], values[plan.second[index]]) }
         values[index + 1] = value; index = index + 1
     }
-    if function.validation.valid {
+    if gpuEmitValid() {
         output.value = values[plan.result]
         if plan.laneValid > 0 { output.laneValid = values[plan.laneValid] }
         if plan.scaleValid > 0 { output.scaleValid = values[plan.scaleValid] }
