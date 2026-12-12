@@ -18,32 +18,16 @@
 //   first semantic check or codegen step, in the parent process, so forked
 //   workers inherit the same answers. A module the driver never classified
 //   is looked up in the list by its identity.
-//   The internal switch SEEN_INTERNAL_UNMIGRATED_TESTS=1 (set only by this
-//   repository's old-style test runners) makes every module unmigrated.
 //   Every other work item reads this state only through
 //   moduleOnUnmigratedList and dropModeEnabled.
-
-import env.env.{getOrDefault}
 
 var g_safetyUnmigratedNames: Array<String> = Array<String>()
 var g_safetyUnmigratedLoaded: Int = 0
 var g_safetyModuleNames: Array<String> = Array<String>()
 var g_safetyModuleUnmigrated: Array<Int> = Array<Int>()
 var g_safetyDropMode: Int = 0
-var g_safetySwitchState: Int = -1
 var g_safetyLastName: String = ""
 var g_safetyLastUnmigrated: Int = -1
-
-// True when the internal test switch treats every module as unmigrated.
-fun safetyUnmigratedTestSwitchOn() r: Bool {
-    if g_safetySwitchState < 0 {
-        g_safetySwitchState = 0
-        if getOrDefault("SEEN_INTERNAL_UNMIGRATED_TESTS", "") == "1" {
-            g_safetySwitchState = 1
-        }
-    }
-    return g_safetySwitchState == 1
-}
 
 // The unmigrated-module list is empty (FEL-3128): every compiler and
 // standard-library module passes every rule.
@@ -118,7 +102,6 @@ fun safetyListIdentityForPath(path: String) r: String {
 // unmigrated list. The identity decides for package views of the standard
 // library; the path decides for checkouts whose manifest name differs.
 fun classifyModuleUnmigrated(moduleName: String, path: String) r: Bool {
-    if safetyUnmigratedTestSwitchOn() { return true }
     if safetyUnmigratedListContains(moduleName) { return true }
     let pathIdentity = safetyListIdentityForPath(path)
     if pathIdentity != "" and pathIdentity != moduleName and
@@ -132,7 +115,6 @@ fun classifyModuleUnmigrated(moduleName: String, path: String) r: Bool {
 // True when a module is on the unmigrated list: none of the new checks run
 // for it. Every other module gets all rules.
 fun moduleOnUnmigratedList(moduleName: String) r: Bool {
-    if safetyUnmigratedTestSwitchOn() { return true }
     if g_safetyLastUnmigrated >= 0 and g_safetyLastName == moduleName {
         return g_safetyLastUnmigrated == 1
     }
@@ -176,7 +158,6 @@ fun setModuleUnmigrated(moduleName: String, unmigrated: Bool) r: Void {
 // modules is on the unmigrated list. When false, drop glue must compile to
 // nothing.
 fun dropModeEnabled() r: Bool {
-    if safetyUnmigratedTestSwitchOn() { return false }
     return g_safetyDropMode == 1
 }
 
@@ -190,7 +171,6 @@ fun setDropModeEnabled(enabled: Bool) r: Void {
 fun safetyCacheSignature() r: String {
     var signature = "safety-v1:drop=0"
     if dropModeEnabled() { signature = "safety-v1:drop=1" }
-    if safetyUnmigratedTestSwitchOn() { signature = signature + ":tests=1" }
     return signature
 }
 

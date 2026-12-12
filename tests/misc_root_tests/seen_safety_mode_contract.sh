@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# FEL-3125: one memory-safety rule set, the temporary internal migration
-# switch, and the shared ownership kernel (design sections 3.1, 3.9 and 8).
+# FEL-3125: one memory-safety rule set and the shared ownership kernel
+# (design sections 3.1, 3.9 and 8).
 set -euo pipefail
 
 ROOT_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
@@ -52,32 +52,26 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: safety mode contract: $*" >&2; exit 1; }
 
-# $1 is the internal switch value for this compiler invocation: new
-# memory-safety tests run with 0 (all rules); 1 selects the older rules.
 run_compiler() {
-    local unmigrated=$1
-    shift
-    SEEN_INTERNAL_UNMIGRATED_TESTS="$unmigrated" \
-        timeout --foreground --kill-after=10s 900s \
+    timeout --foreground --kill-after=10s 900s \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 compile_and_run() {
     local source=$1 name=$2 expected=$3
     local binary="$WORK_DIR/$name" log="$WORK_DIR/$name.log"
-    run_compiler 0 compile "$source" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
+    run_compiler compile "$source" "$binary" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         --jobs 1 --opt-jobs 1 >"$log" 2>&1 ||
         { tail -n 30 "$log" >&2; fail "$name did not compile"; }
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 \
-        timeout --foreground --kill-after=5s 120s "$binary" >>"$log" 2>&1 ||
+    timeout --foreground --kill-after=5s 120s "$binary" >>"$log" 2>&1 ||
         { tail -n 30 "$log" >&2; fail "$name failed at run time"; }
     grep -Fxq "$expected" "$log" || fail "$name did not print: $expected"
 }
 
 expect_rejected() {
-    local unmigrated=$1 source=$2 name=$3 code=$4
+    local source=$1 name=$2 code=$3
     local log="$WORK_DIR/$name.log"
-    if run_compiler "$unmigrated" check "$source" >"$log" 2>&1; then
+    if run_compiler check "$source" >"$log" 2>&1; then
         fail "$name was accepted"
     fi
     grep -Fq "$code" "$log" ||
@@ -98,11 +92,6 @@ compile_and_run "$ROOT_DIR/tests/memory/test_ownership_rules.seen" \
 # 2. The published module surface still links and answers.
 compile_and_run "$ROOT_DIR/compiler_seen/tests/safety_stub_interfaces.seen" \
     safety-interfaces 'safety module interfaces: ok'
-#    The same binary under the internal switch: every module is unmigrated.
-SEEN_INTERNAL_UNMIGRATED_TESTS=1 timeout --foreground --kill-after=5s 120s \
-    "$WORK_DIR/safety-interfaces" >"$WORK_DIR/safety-interfaces-switch.log" 2>&1 ||
-    { cat "$WORK_DIR/safety-interfaces-switch.log" >&2;
-      fail "module surface under the internal switch"; }
 fi
 
 # 3. Default rules: an unannotated parameter borrows.
@@ -111,28 +100,21 @@ compile_and_run "$FIXTURES/happy/default_borrow.seen" default-borrow \
 compile_and_run "$FIXTURES/happy/explicit_borrow.seen" explicit-borrow \
     "PASS: explicit borrow and ref keep the caller's value"
 
-# 4. The internal switch keeps the borrow default: both calls of the same
-#    source are accepted under it too.
-log="$WORK_DIR/default-borrow-unmigrated.log"
-run_compiler 1 check "$FIXTURES/happy/default_borrow.seen" >"$log" 2>&1 ||
-    { tail -n 30 "$log" >&2; fail "default-borrow-unmigrated was rejected"; }
-#    An unannotated parameter whose body consumes it still takes the value:
+# 4. An unannotated parameter whose body consumes it takes the value:
 #    using the argument again is rejected.
-expect_rejected 0 "$FIXTURES/invalid/inferred_consume.seen" \
+expect_rejected "$FIXTURES/invalid/inferred_consume.seen" \
     inferred-consume E_OWNERSHIP_USE_AFTER_MOVE
 
-# 5. own and move parameters take the value with and without the switch.
+# 5. own and move parameters take the value.
 for fixture in own_moves move_moves; do
-    for unmigrated in 0 1; do
-        expect_rejected "$unmigrated" "$FIXTURES/invalid/$fixture.seen" \
-            "$fixture-$unmigrated" E_OWNERSHIP_USE_AFTER_MOVE
-    done
+    expect_rejected "$FIXTURES/invalid/$fixture.seen" "$fixture" \
+        E_OWNERSHIP_USE_AFTER_MOVE
 done
 
 # 6. No user-facing safety knob exists.
 for removed in '--safety=legacy' '--safety=strict' '--safety=warn'; do
     log="$WORK_DIR/removed-flag.log"
-    if run_compiler 0 check "$FIXTURES/happy/explicit_borrow.seen" \
+    if run_compiler check "$FIXTURES/happy/explicit_borrow.seen" \
         "$removed" >"$log" 2>&1; then
         fail "$removed was accepted"
     fi
@@ -141,7 +123,7 @@ done
 # memory_guard banner goes to stderr and names this scope
 # ("seen-safety-mode"), so it must not be part of what is checked.
 help_log="$WORK_DIR/help.log"
-run_compiler 0 --help >"$help_log" 2>"$WORK_DIR/help.stderr.log" ||
+run_compiler --help >"$help_log" 2>"$WORK_DIR/help.stderr.log" ||
     fail "--help failed (see $WORK_DIR/help.stderr.log)"
 if grep -Eiq 'safety|UNMIGRATED' "$help_log"; then
     fail "--help mentions a safety knob or the internal switch"
