@@ -1674,6 +1674,200 @@ fun parserParseErrorStatement(code: String, message: String, line: Int,
     return errorStmt
 }
 
+// ---- If expressions whose branches hold statements ----
+// `let v = if c { let t = f()
+//                 t + 1 } else { 0 }` is lowered by the statement parser to
+// an if statement whose branches end by storing their value:
+//   let v: T                      (or `let __seen_ifv_N` + `let v = __seen_ifv_N`
+//   if c { let t = f()             when v has no written type; the local type
+//          v = t + 1 }             pass types the temporary from its stores)
+//   else { v = 0 }
+// A returned value becomes `return value` in each branch and an assigned one
+// `place = value`. Branch locals are scoped and dropped with their branch.
+
+fun parserIfValueAssignmentKind(kind: String) r: Bool {
+    return kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment"
+}
+
+// A branch the inline form can carry: expression items (no assignments,
+// they are statements) ending in a value or a return.
+fun parserIfBranchIsInlineValue(block: BlockNode) r: Bool {
+    let count = block.statements.length()
+    if count == 0 { return false }
+    var i = 0
+    while i < count {
+        let kind = block.statements[i].kind
+        if i == count - 1 and kind == "Return" { return true }
+        if kind != "Expression" { return false }
+        let expressionKind = block.statements[i].expression.kind
+        if expressionKind == "None" or expressionKind == "IfBlockExpression" or
+            parserIfValueAssignmentKind(expressionKind) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun parserIfStatementIsInlineValue(stmt: StatementNode) r: Bool {
+    if stmt.kind != "If" { return false }
+    if not parserIfBranchIsInlineValue(stmt.thenBranch) { return false }
+    let elseCount = stmt.elseBranch.statements.length()
+    if elseCount == 1 and stmt.elseBranch.statements[0].kind == "If" {
+        return parserIfStatementIsInlineValue(stmt.elseBranch.statements[0])
+    }
+    return parserIfBranchIsInlineValue(stmt.elseBranch)
+}
+
+// Moves a branch of plain expression items out as side effects plus value.
+fun parserIfBranchInlineValue(block: BlockNode,
+    sideEffects: Array<ParserExpressionNode>) r: ParserExpressionNode {
+    let reversed = Array<StatementNode>()
+    while block.statements.length() > 0 { reversed.push(block.statements.pop()) }
+    var value = ParserExpressionNode.new()
+    while reversed.length() > 0 {
+        let item = reversed.pop()
+        if reversed.length() > 0 {
+            sideEffects.push(replace(item.expression, ParserExpressionNode.new()))
+        } else if item.kind == "Return" {
+            value.kind = "ReturnExpr"
+            if item.returnValue.kind != "None" {
+                value.operands.push(replace(item.returnValue, ParserExpressionNode.new()))
+            }
+        } else {
+            value = replace(item.expression, ParserExpressionNode.new())
+        }
+    }
+    return value
+}
+
+fun parserIfStatementInlineValue(stmt: StatementNode) r: ParserExpressionNode {
+    let ifExpr = ParserExpressionNode.new()
+    ifExpr.kind = "IfExpression"
+    ifExpr.operands.push(replace(stmt.condition, ParserExpressionNode.new()))
+    let thenEffects = Array<ParserExpressionNode>()
+    let elseEffects = Array<ParserExpressionNode>()
+    ifExpr.operands.push(parserIfBranchInlineValue(stmt.thenBranch, thenEffects))
+    if stmt.elseBranch.statements.length() == 1 and
+        stmt.elseBranch.statements[0].kind == "If" {
+        var nested = stmt.elseBranch.statements.pop()
+        ifExpr.operands.push(parserIfStatementInlineValue(nested))
+    } else {
+        ifExpr.operands.push(parserIfBranchInlineValue(stmt.elseBranch, elseEffects))
+    }
+    parserDrainExpressionsInto(ifExpr.arguments, thenEffects)
+    let sentinel = ParserExpressionNode.new()
+    sentinel.kind = "Sentinel"
+    ifExpr.arguments.push(sentinel)
+    parserDrainExpressionsInto(ifExpr.arguments, elseEffects)
+    return ifExpr
+}
+
+// The statement that consumes one branch value. sinkKind: 1 assigns the
+// local `sinkName`, 2 returns, 3 stores into a copy of `target` (a member or
+// element place of kind `assignKind`), 4 discards (the value stays an
+// expression statement).
+fun parserIfSinkStatement(sinkKind: Int, sinkName: String,
+    target: ParserExpressionNode, assignKind: String,
+    value: ParserExpressionNode, line: Int, column: Int) r: StatementNode {
+    let stmt = StatementNode.new()
+    stmt.line = line
+    stmt.column = column
+    if sinkKind == 2 {
+        stmt.kind = "Return"
+        stmt.returnValue = value
+        return stmt
+    }
+    stmt.kind = "Expression"
+    if sinkKind == 4 {
+        stmt.expression = value
+        return stmt
+    }
+    let assign = ParserExpressionNode.new()
+    if sinkKind == 1 {
+        assign.kind = "Assignment"
+        assign.variableName = sinkName
+    } else {
+        assign.kind = assignKind
+        assign.operands.push(cloneParserExpression(target))
+    }
+    assign.operands.push(value)
+    stmt.expression = assign
+    return stmt
+}
+
+// Rewrites the value at the end of a branch into its sink. False when the
+// branch has no value (it ends in a declaration, a loop or an assignment),
+// unless the value is discarded. Branches that return, break, continue or
+// throw have no value to store.
+fun parserApplyIfSinkToBlock(block: BlockNode, sinkKind: Int, sinkName: String,
+    target: ParserExpressionNode, assignKind: String) r: Bool {
+    let count = block.statements.length()
+    if count == 0 { return sinkKind == 4 }
+    let lastKind = block.statements[count - 1].kind
+    if lastKind == "Return" or lastKind == "Break" or lastKind == "Continue" or
+        lastKind == "Throw" { return true }
+    if lastKind == "If" or lastKind == "IfLet" {
+        var inner = block.statements.pop()
+        let innerOk = parserApplyIfSinkToStatement(inner, sinkKind, sinkName,
+            target, assignKind)
+        block.statements.push(inner)
+        return innerOk
+    }
+    if lastKind != "Expression" { return sinkKind == 4 }
+    var last = block.statements.pop()
+    let valueKind = last.expression.kind
+    if valueKind == "IfBlockExpression" {
+        let nestedHolder = takeUiSlotBlock(last.expression, 0)
+        if nestedHolder.statements.length() != 1 {
+            block.statements.push(last)
+            return false
+        }
+        var nested = nestedHolder.statements.pop()
+        let nestedOk = parserApplyIfSinkToStatement(nested, sinkKind, sinkName,
+            target, assignKind)
+        block.statements.push(nested)
+        return nestedOk
+    }
+    if sinkKind == 4 or valueKind == "None" or parserIfValueAssignmentKind(valueKind) {
+        block.statements.push(last)
+        return sinkKind == 4
+    }
+    let value = replace(last.expression, ParserExpressionNode.new())
+    block.statements.push(parserIfSinkStatement(sinkKind, sinkName, target,
+        assignKind, value, last.line, last.column))
+    return true
+}
+
+fun parserApplyIfSinkToStatement(stmt: StatementNode, sinkKind: Int,
+    sinkName: String, target: ParserExpressionNode, assignKind: String) r: Bool {
+    let thenOk = parserApplyIfSinkToBlock(stmt.thenBranch, sinkKind, sinkName,
+        target, assignKind)
+    if stmt.elseBranch.statements.length() == 0 { return thenOk and sinkKind == 4 }
+    let elseOk = parserApplyIfSinkToBlock(stmt.elseBranch, sinkKind, sinkName,
+        target, assignKind)
+    return thenOk and elseOk
+}
+
+// Appends the if statement of `holder` (an IfBlockExpression) to `block`
+// with every branch value stored into the sink; false (with a parse error
+// statement) when a branch has no value.
+fun parserExpandIfBlockInto(block: BlockNode, holder: ParserExpressionNode,
+    sinkKind: Int, sinkName: String, target: ParserExpressionNode,
+    assignKind: String, line: Int, column: Int) r: Bool {
+    let holderBlock = takeUiSlotBlock(holder, 0)
+    if holderBlock.statements.length() != 1 { return false }
+    var ifStmt = holderBlock.statements.pop()
+    if not parserApplyIfSinkToStatement(ifStmt, sinkKind, sinkName, target,
+        assignKind) {
+        block.statements.push(parserParseErrorStatement("E_IF_EXPRESSION_VALUE",
+            "an if expression used as a value needs an else branch, and each branch must end with its value or leave (return, break, continue)",
+            line, column))
+        return false
+    }
+    block.statements.push(ifStmt)
+    return true
+}
+
 ///
 Lower `Array<T>(n) { i -> s1; ...; value }` into `block`:
     let __seen_array_count_K = n
@@ -7336,6 +7530,78 @@ class RealParser {
         return parseExpression()
     }
 
+    // `if c { a; b } else { d }` with expression items separated by
+    // semicolons: the last item of each branch is its value. The caller has
+    // consumed `if`; branches holding statements are parsed again by
+    // parseStatementIfExpression.
+    fun parseInlineIfExpression() r: ParserExpressionNode {
+        g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
+        let condition = parseExpression()
+        g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth - 1
+        consume(SeenTokenType.LeftBrace, "Expected '{' after if condition")
+        // Parse then-block: semicolon-separated exprs, last is the value
+        var thenExprs = Array<ParserExpressionNode>()
+        while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
+            let thenE = parseIfExpressionBranchItem()
+            thenExprs.push(thenE)
+            if not matchTokenStr(SeenTokenType.Semicolon) { break }
+        }
+        consume(SeenTokenType.RightBrace, "Expected '}' after then expression")
+        consume(SeenTokenType.KeywordElse, "Expected 'else' in if expression")
+        consume(SeenTokenType.LeftBrace, "Expected '{' after else")
+        var elseExprs = Array<ParserExpressionNode>()
+        while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
+            let elseE = parseIfExpressionBranchItem()
+            elseExprs.push(elseE)
+            if not matchTokenStr(SeenTokenType.Semicolon) { break }
+        }
+        consume(SeenTokenType.RightBrace, "Expected '}' after else expression")
+        let ifExpr = ParserExpressionNode.new()
+        ifExpr.kind = "IfExpression"
+        ifExpr.operands.push(condition)
+        // Last expr in each block is the value; prior exprs are side-effect-only
+        if thenExprs.length() > 0 {
+            ifExpr.operands.push(thenExprs.pop())
+        } else {
+            ifExpr.operands.push(ParserExpressionNode.new())
+        }
+        if elseExprs.length() > 0 {
+            ifExpr.operands.push(elseExprs.pop())
+        } else {
+            ifExpr.operands.push(ParserExpressionNode.new())
+        }
+        ///
+        Stash side-effect exprs in arguments[] for codegen
+        Format: [thenSideEffects..., sentinel, elseSideEffects...]
+        ///
+        parserDrainExpressionsInto(ifExpr.arguments, thenExprs)
+        // Sentinel: empty node to mark boundary between then/else side effects
+        let sentinel = ParserExpressionNode.new()
+        sentinel.kind = "Sentinel"
+        ifExpr.arguments.push(sentinel)
+        parserDrainExpressionsInto(ifExpr.arguments, elseExprs)
+        return ifExpr
+    }
+
+    // The if expression whose branches hold statements, parsed as an if
+    // statement (the caller has consumed `if`; else-if chains included).
+    // Branches of plain expressions become the inline form, usable anywhere;
+    // other branches stay an IfBlockExpression, which the statement parser
+    // lowers where it initialises a let/var, is returned or is assigned
+    // (expandStatementIfBlock).
+    fun parseStatementIfExpression() r: ParserExpressionNode {
+        var stmt = parseIfStatement()
+        if parserIfStatementIsInlineValue(stmt) {
+            return parserIfStatementInlineValue(stmt)
+        }
+        let node = ParserExpressionNode.new()
+        node.kind = "IfBlockExpression"
+        let holder = BlockNode.new()
+        holder.statements.push(stmt)
+        registerUiSlotBlock(node, "if", holder)
+        return node
+    }
+
     fun parseTypeNode() r: TypeNode {
         parseTypeNodeIntoScratch()
         return parsedScratchTypeNode()
@@ -9527,7 +9793,88 @@ class RealParser {
     assignment. Called after `this.lastStatement` is parsed and before it
     is pushed; returns true when it pushed the lowered statements itself.
     ///
+    // An if expression whose branches hold statements, as the initializer of
+    // a let/var, the returned value or the assigned value, becomes an if
+    // statement storing each branch value (parserExpandIfBlockInto). In any
+    // other position it stays an IfBlockExpression, which the lexical
+    // semantic pass reports.
+    fun expandStatementIfBlock() r: Bool {
+        let stmt = this.lastStatement
+        var slot = 0
+        if stmt.kind == "Let" or stmt.kind == "Var" {
+            if stmt.initializer.kind == "IfBlockExpression" { slot = 1 }
+        } else if stmt.kind == "Return" {
+            if stmt.returnValue.kind == "IfBlockExpression" { slot = 2 }
+        } else if stmt.kind == "Expression" {
+            let valueExpr = stmt.expression
+            if valueExpr.kind == "IfBlockExpression" {
+                slot = 5
+            } else if valueExpr.kind == "Assignment" and valueExpr.operands.length() == 1 {
+                if valueExpr.operands[0].kind == "IfBlockExpression" { slot = 3 }
+            } else if (valueExpr.kind == "MemberAssignment" or
+                valueExpr.kind == "IndexAssignment") and valueExpr.operands.length() == 2 {
+                if valueExpr.operands[1].kind == "IfBlockExpression" { slot = 4 }
+            }
+        }
+        if slot == 0 { return false }
+        let line = stmt.line
+        let column = stmt.column
+        let noTarget = ParserExpressionNode.new()
+        if slot == 1 {
+            let holder = replace(stmt.initializer, ParserExpressionNode.new())
+            let writtenType = stmt.variableType.typeName
+            if writtenType != "" and writtenType != "Unknown" {
+                // `let v: T = if ...`: the declaration keeps its type and each
+                // branch initialises it.
+                let declaredName = stmt.variableName
+                this.currentBlock.statements.push(this.lastStatement)
+                let _ = parserExpandIfBlockInto(this.currentBlock, holder, 1,
+                    declaredName, noTarget, "", line, column)
+                return true
+            }
+            g_arrayBuilderTempId = g_arrayBuilderTempId + 1
+            let tempName = "__seen_ifv_" + g_arrayBuilderTempId.toString()
+            let tempDecl = StatementNode.new()
+            tempDecl.kind = "Let"
+            tempDecl.variableName = tempName
+            tempDecl.line = line
+            tempDecl.column = column
+            this.currentBlock.statements.push(tempDecl)
+            let _ = parserExpandIfBlockInto(this.currentBlock, holder, 1,
+                tempName, noTarget, "", line, column)
+            stmt.initializer = makeVariable(tempName)
+            this.currentBlock.statements.push(this.lastStatement)
+            return true
+        }
+        if slot == 2 {
+            let holder = replace(stmt.returnValue, ParserExpressionNode.new())
+            let _ = parserExpandIfBlockInto(this.currentBlock, holder, 2, "",
+                noTarget, "", line, column)
+            return true
+        }
+        if slot == 5 {
+            let holder = replace(stmt.expression, ParserExpressionNode.new())
+            let _ = parserExpandIfBlockInto(this.currentBlock, holder, 4, "",
+                noTarget, "", line, column)
+            return true
+        }
+        if slot == 3 {
+            let assignedName = stmt.expression.variableName
+            let holder = replace(stmt.expression.operands[0], ParserExpressionNode.new())
+            let _ = parserExpandIfBlockInto(this.currentBlock, holder, 1,
+                assignedName, noTarget, "", line, column)
+            return true
+        }
+        let assignKind = stmt.expression.kind
+        let place = replace(stmt.expression.operands[0], ParserExpressionNode.new())
+        let holder = replace(stmt.expression.operands[1], ParserExpressionNode.new())
+        let _ = parserExpandIfBlockInto(this.currentBlock, holder, 3, "", place,
+            assignKind, line, column)
+        return true
+    }
+
     fun expandStatementArrayBuilder() r: Bool {
+        if expandStatementIfBlock() { return true }
         let stmt = this.lastStatement
         if stmt.kind == "Let" or stmt.kind == "Var" {
             if stmt.initializer.kind == "ArrayBuilder" {
@@ -9965,52 +10312,23 @@ class RealParser {
         }
         if checkToken(SeenTokenType.KeywordIf) {
             advance() // consume 'if'
-            g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
-            let condition = parseExpression()
-            g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth - 1
-            consume(SeenTokenType.LeftBrace, "Expected '{' after if condition")
-            // Parse then-block: semicolon-separated exprs, last is the value
-            var thenExprs = Array<ParserExpressionNode>()
-            while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                let thenE = parseIfExpressionBranchItem()
-                thenExprs.push(thenE)
-                if not matchTokenStr(SeenTokenType.Semicolon) { break }
+            // Branches of expression items keep the inline form; a branch
+            // that holds statements (`let`, a call on its own line, loops)
+            // makes the inline parse fail, and the if is parsed again as an
+            // if statement whose branches end in their values.
+            let afterIf = this.current
+            let priorErrors = getParserRecoveryErrorCount()
+            let priorItems = this.currentProgram.items.length()
+            let inlineIf = parseInlineIfExpression()
+            if getParserRecoveryErrorCount() == priorErrors {
+                return inlineIf
             }
-            consume(SeenTokenType.RightBrace, "Expected '}' after then expression")
-            consume(SeenTokenType.KeywordElse, "Expected 'else' in if expression")
-            consume(SeenTokenType.LeftBrace, "Expected '{' after else")
-            var elseExprs = Array<ParserExpressionNode>()
-            while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-                let elseE = parseIfExpressionBranchItem()
-                elseExprs.push(elseE)
-                if not matchTokenStr(SeenTokenType.Semicolon) { break }
+            this.current = afterIf
+            g_parserRecoveryErrorCount = priorErrors
+            while this.currentProgram.items.length() > priorItems {
+                let _ = this.currentProgram.items.pop()
             }
-            consume(SeenTokenType.RightBrace, "Expected '}' after else expression")
-            let ifExpr = ParserExpressionNode.new()
-            ifExpr.kind = "IfExpression"
-            ifExpr.operands.push(condition)
-            // Last expr in each block is the value; prior exprs are side-effect-only
-            if thenExprs.length() > 0 {
-                ifExpr.operands.push(thenExprs.pop())
-            } else {
-                ifExpr.operands.push(ParserExpressionNode.new())
-            }
-            if elseExprs.length() > 0 {
-                ifExpr.operands.push(elseExprs.pop())
-            } else {
-                ifExpr.operands.push(ParserExpressionNode.new())
-            }
-            ///
-            Stash side-effect exprs in arguments[] for codegen
-            Format: [thenSideEffects..., sentinel, elseSideEffects...]
-            ///
-            parserDrainExpressionsInto(ifExpr.arguments, thenExprs)
-            // Sentinel: empty node to mark boundary between then/else side effects
-            let sentinel = ParserExpressionNode.new()
-            sentinel.kind = "Sentinel"
-            ifExpr.arguments.push(sentinel)
-            parserDrainExpressionsInto(ifExpr.arguments, elseExprs)
-            return ifExpr
+            return parseStatementIfExpression()
         }
 
         // When expression: when (expr) { is Pattern -> expr ... }
