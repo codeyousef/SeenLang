@@ -41,7 +41,13 @@ class GpuVulkanDispatch {
     static fun prepare(borrow pipeline: GpuVulkanPipeline, regions: Array<GpuBufferRegion>, operation: OperationContext) r: Result<GpuVulkanDispatch, GpuError> {
         var i = 0
         while i < regions.length() {
-            if not regions[i].valid() { return Err<GpuVulkanDispatch, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "stale region ownership is not transferred")) }
+            if not regions[i].valid() {
+                // The regions are consumed on every path: release them all
+                // (a refused release drops with its result) before rejecting.
+                while regions.length() > 0 { let dropped = regions.pop().release() }
+                regions.free()
+                return Err<GpuVulkanDispatch, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.dispatch.prepare", "a stale region was released without dispatch"))
+            }
             i = i + 1
         }
         let owner = GpuVulkanDispatch{pipeline: link(pipeline), regions: regions, sets: Array<UInt64>(), descriptorPool: 0 as UInt64, commandPool: 0 as UInt64, command: 0 as UInt64, sequence: 0 as UInt64, pending: false, closed: false, retained: false, faultAddress: 0 as UInt64, faultIndex: -1, faultBits: 0 as UInt32}
