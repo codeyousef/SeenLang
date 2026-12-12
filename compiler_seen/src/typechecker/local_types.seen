@@ -3338,8 +3338,13 @@ fun localInferClosureParameter(env: LocalTypeEnv, registry: SemanticDeclarationR
     env.beginScope()
     var found = ""
     if closureHasBlock(closure) {
-        found = localInferParameterInBlock(env, registry, getClosureBlock(closure), name,
-            0)
+        // Nested bodies the inference reaches are looked up (and walked) in
+        // the parser registry: this body is taken out of it for the walk and
+        // restored, so no borrow of the registry is held across the walk.
+        let closureBlockId = parserClosureBlockId(closure)
+        let closureBlock = takeParserClosureBlockAt(closureBlockId)
+        found = localInferParameterInBlock(env, registry, closureBlock, name, 0)
+        restoreParserClosureBlockAt(closureBlockId, closureBlock)
     }
     if found == "" and closure.operands.length() > 0 {
         found = localInferParameterInExpression(env, registry, closure.operands[0],
@@ -4827,9 +4832,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
                     resolver.expectedType)
                 if expected == "" and kind == "Call" and g_localConsumingExtractions == 1 {
                     // A positional constructor argument stored in a Link field.
+                    let fieldType = localConstructorArgumentFieldType(resolver.env, registry,
+                        expression, i)
                     localInsertImplicitLink(resolver, registry, expression.arguments[i],
-                        localConstructorArgumentFieldType(resolver.env, registry, expression, i),
-                        line, column)
+                        fieldType, line, column)
                 }
             } else if not resolver.replaying and kind == "StructLiteral" and
                 expression.arguments[i].kind == "StructField" {
