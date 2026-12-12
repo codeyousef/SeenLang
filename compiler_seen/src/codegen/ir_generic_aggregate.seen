@@ -109,6 +109,11 @@ var g_genericHierarchyBodyWork: Int = 0
 var g_genericHierarchyBodySolving: Bool = false
 var g_genericBoundMethodBodies: Bool = false
 var g_genericBoundConventionsReady: Bool = false
+// Short names of the generic methods of plain classes (the ones copied per
+// type-argument set), for the module prefilter; rebuilt when the
+// registry's generic parameter rows change.
+var g_genericMethodNames: Array<String> = Array<String>()
+var g_genericMethodNamesSource: Int = -1
 
 fun setGenericAggregateTrustedStdlibRootImpl(root: String) r: Void {
     g_genericAggregateTrustedStdlibRoot = root
@@ -151,6 +156,8 @@ fun resetGenericAggregateSpecializationImpl() r: Void {
     g_genericHierarchyBodySolving = false
     g_genericBoundMethodBodies = false
     g_genericBoundConventionsReady = false
+    g_genericMethodNames = Array<String>()
+    g_genericMethodNamesSource = -1
     resetGenericFunctionItemsImpl()
 }
 
@@ -2019,6 +2026,13 @@ fun noteGenericReceiverCleanupOwnerImpl(owner: String) r: Void {
     markGenericHierarchyClassBodyImpl(owner)
 }
 
+// A generic callable whose signature carries an open function type: its
+// erased template has no callback ABI, so it is lowered per closed use only.
+fun noteGenericCallbackOwnerImpl(owner: String) r: Void {
+    g_genericBoundMethodBodies = true
+    markGenericHierarchyCallerImpl(owner)
+}
+
 fun markGenericHierarchyCallerImpl(owner: String) r: Void {
     let registry = genericAggregateRegistryImpl()
     let index = registry.findCanonical(owner)
@@ -2201,6 +2215,8 @@ fun genericFunctionItemExpressionMayExistImpl(expression: ParserExpressionNode,
     }
     if expression.kind == "TryPropagate" or
         (expression.kind == "MethodCall" and localNativeReturnMethod(expression.callee)) { return true }
+    // A generic method of a plain class may be copied per type-argument set.
+    if expression.kind == "MethodCall" and genericMethodNameMayExistImpl(expression.callee) { return true }
     if expression.kind == "VarExpr" or expression.kind == "Variable" or
         (includeCalls and expression.kind == "Call") {
         var name = expression.variableName
@@ -2253,6 +2269,37 @@ fun genericFunctionItemBlockMayExistImpl(block: BlockNode, moduleName: String,
     return false
 }
 
+fun genericMethodNameMayExistImpl(name: String) r: Bool {
+    let registry = genericAggregateRegistryImpl()
+    if g_genericMethodNamesSource != registry.genericOwners.length() {
+        let names = Array<String>()
+        var g = 0
+        while g < registry.genericOwners.length() {
+            let owner = registry.genericOwners[g]
+            let classOwner = genericMethodClassOwnerImpl(owner)
+            if classOwner != "" {
+                let short = owner.substring(classOwner.length() + 1, owner.length())
+                var known = false
+                var n = 0
+                while n < names.length() {
+                    if names[n] == short { known = true }
+                    n = n + 1
+                }
+                if not known and genericMethodSpecializableImpl(registry, owner) { names.push(short) }
+            }
+            g = g + 1
+        }
+        g_genericMethodNames = names
+        g_genericMethodNamesSource = registry.genericOwners.length()
+    }
+    var i = 0
+    while i < g_genericMethodNames.length() {
+        if g_genericMethodNames[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun genericFunctionItemsMayExistImpl(program: ProgramNode, moduleName: String) r: Bool {
     let budget = [0]
     var i = 0
@@ -2265,6 +2312,7 @@ fun genericFunctionItemsMayExistImpl(program: ProgramNode, moduleName: String) r
             if genericParameterCount(item.classNode.decorators) > 0 { return true }
             var m = 0
             while m < item.classNode.methods.length() {
+                if genericParameterCount(item.classNode.methods[m].decorators) > 0 { return true }
                 if genericFunctionItemBlockMayExistImpl(item.classNode.methods[m].body, moduleName, budget, true, 0) { return true }
                 m = m + 1
             }
