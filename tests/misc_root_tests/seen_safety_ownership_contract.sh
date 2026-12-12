@@ -215,7 +215,8 @@ done
 
 # Audit resolver fixes must also execute with their inferred ABI, rather
 # than passing only table assertions from the standalone type driver.
-for inferred_fixture in array_factory_inference nested_generic_returns     generic_callback_conventions generic_method_receiver_arguments consuming_wrapper_types; do
+for inferred_fixture in array_factory_inference nested_generic_returns     generic_callback_conventions generic_method_receiver_arguments consuming_wrapper_types \
+    builtin_intrinsic_results; do
     inferred_source="$TYPES/$inferred_fixture.seen"
     run_strict compile "$inferred_source" "$WORK_DIR/$inferred_fixture" \
         --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 \

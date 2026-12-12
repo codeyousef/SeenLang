@@ -191,6 +191,90 @@ fun semanticPointerLoadResult(name: String) r: String {
     return ""
 }
 
+// Result type of a runtime-provided free function that no source declares:
+// the math, time and print intrinsics (the `fun __name() {}` declarations
+// codegen skips, declared in ir_declarations) and the scalar helpers code
+// generation lowers inline. Code generation (inferCallTypeTableImpl) and
+// local type resolution both read this table. "" when the name is not one.
+fun semanticRuntimeIntrinsicResult(name: String) r: String {
+    if name.startsWith("__") {
+        if name == "__GetTime" or name == "__Sqrt" or name == "__Sin" or
+            name == "__Cos" or name == "__Exp" or name == "__Log" or
+            name == "__Log10" or name == "__Fabs" or name == "__Pow" or
+            name == "__Asin" or name == "__Acos" or name == "__Atan" or
+            name == "__Atan2" or name == "__Sinh" or name == "__Cosh" or
+            name == "__Tanh" or name == "__Tan" or
+            name == "__IntToFloat" { return "Float" }
+        if name == "__FloatToInt" { return "Int" }
+        if name == "__FloatToString" { return "String" }
+        if name == "__Print" or name == "__PrintInt" or
+            name == "__PrintFloat" or name == "__PrintRaw" or
+            name == "__FlushStdout" { return "Void" }
+        // The legacy 4/8-lane SIMD helpers pass vectors as opaque handles.
+        if name.startsWith("__simd_f4_") or name.startsWith("__simd_f8_") {
+            let operation = "|" + name.substring(10, name.length()) + "|"
+            if "|sum|dot|".contains(operation) { return "Float" }
+            if "|splat|load|add|sub|mul|div|min|max|".contains(operation) {
+                return "Int"
+            }
+            return ""
+        }
+        if name == "__simd_reduce_sum" or name == "__simd_dot_product" or
+            name == "__simd_reduce_min" or name == "__simd_reduce_max" {
+            return "Float"
+        }
+        if name == "__simd_prefix_sum" { return "Void" }
+        return ""
+    }
+    if name == "absFloat" { return "Float" }
+    if name == "absInt" or name == "minInt" or name == "maxInt" { return "Int" }
+    return ""
+}
+
+// Result type of a compiler builtin over raw memory, C strings or embedded
+// files (isKnownCompilerBuiltinCallName). Code generation lowers each call
+// itself (inferCallExprTypeImpl reads this table); local type resolution
+// reads it too. "" when the name is not one.
+fun semanticRawBuiltinResult(name: String) r: String {
+    // includeStr embeds a file as text; includeBytes yields its address.
+    if name == "includeStr" { return "String" }
+    if name == "includeBytes" { return "Int" }
+    // Raw memory and C strings travel as i64 addresses.
+    if name == "ptr_alloc_i32" or name == "ptr_alloc_i16" or
+        name == "ptr_alloc_i8" { return "Int" }
+    if name == "stackAlloc" or name == "constructAt" { return "Int" }
+    if name == "str_to_cstr" { return "Int" }
+    if name == "cstr_to_str" { return "String" }
+    return ""
+}
+
+// Result type of a static method a builtin type provides without a source
+// declaration (code generation lowers these inline). "" otherwise.
+fun semanticBuiltinStaticMethodResult(typeName: String, method: String) r: String {
+    if typeName == "String" and
+        (method == "fromCharCode" or method == "fromCString") { return "String" }
+    if typeName == "Int" and (method == "max" or method == "min") { return "Int" }
+    return ""
+}
+
+// Result spelling of a method code generation synthesizes for a decorated
+// class (ir_decl_features, ir_decl_feature_serialization: @derive,
+// @reflect). `selfType` is the class's own type, returned by the
+// constructing methods. "" when the method is not synthesized.
+fun semanticSynthesizedMethodResult(selfType: String, method: String) r: String {
+    if method == "debug" or method == "getTypeName" or method == "toJson" {
+        return "String"
+    }
+    if method == "eq" { return "Bool" }
+    if method == "hash" or method == "getFieldCount" or
+        method == "getFieldValue" { return "Int" }
+    if method == "setFieldValue" { return "Void" }
+    if method == "getFieldNames" { return "Array<String>" }
+    if method == "toBytes" { return "Array<u8>" }
+    if method == "fromBytes" or method == "fromJson" { return selfType }
+    return ""
+}
+
 // Intrinsic coroutine owners have a closed identity distinct from every
 // nominal source declaration named Future. Public Future<T> spellings are
 // resolved to this identity only when no declaration shadows the builtin.
@@ -1745,12 +1829,8 @@ class SemanticDeclarationRegistry {
             this.hasDecorator(owner, "hot_reload") or
             this.hasDecorator(owner, "hotreload")
         if not decorated { return method.startsWith("__seen_") }
-        return method == "debug" or method == "eq" or method == "hash" or
-            method == "toBytes" or method == "fromBytes" or
-            method == "getFieldCount" or method == "getFieldNames" or
-            method == "getFieldValue" or method == "setFieldValue" or
-            method == "getTypeName" or method == "toJson" or
-            method == "fromJson" or method.startsWith("__seen_")
+        return semanticSynthesizedMethodResult(owner, method) != "" or
+            method.startsWith("__seen_")
     }
 
     fun hasDeclaredField(ownerCanonical: String, fieldName: String) r: Bool {

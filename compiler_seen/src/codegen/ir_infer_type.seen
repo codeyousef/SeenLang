@@ -1,4 +1,4 @@
-import typechecker.semantic_registry.{semanticFutureType, semanticPointerLoadResult}
+import typechecker.semantic_registry.{semanticFutureType, semanticPointerLoadResult, semanticRawBuiltinResult}
 import simd.operation_types.{simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
 ///
 ir_infer_type.seen — Type inference helpers for inferExpressionType
@@ -564,17 +564,14 @@ fun inferCallExprTypeImpl(callee: String) r: String {
     if callee == "simd_gather_f32x4" { return "f32x4" }
     if callee == "simd_gather_f64x2" { return "f64x2" }
     if callee == "simd_gather_i32x4" { return "i32x4" }
-    // includeStr returns String, includeBytes returns Int (ptr)
-    if callee == "includeStr" { return "String" }
-    if callee == "includeBytes" { return "Int" }
     if callee.startsWith("ptr_deref") {
         let scalar = semanticPointerLoadResult(callee)
         if scalar != "" { return scalar }
     }
-    if callee == "ptr_alloc_i32" or callee == "ptr_alloc_i16" or callee == "ptr_alloc_i8" { return "Int" }
-    // C string conversion builtins
-    if callee == "str_to_cstr" { return "Int" }
-    if callee == "cstr_to_str" { return "String" }
+    // includeStr/includeBytes, raw memory and C string builtins: the table
+    // local type resolution shares.
+    let rawBuiltin = semanticRawBuiltinResult(callee)
+    if rawBuiltin != "" { return rawBuiltin }
     // Optional constructors
     if callee == "Some" or callee == "None" or callee.startsWith("Some<") or callee.startsWith("None<") {
         return "Option"
