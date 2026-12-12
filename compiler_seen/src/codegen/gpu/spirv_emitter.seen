@@ -2,58 +2,60 @@
 /// translation, not device compatibility or execution. The caller owns words
 /// or diagnostics; this module releases every partial construction internally.
 import core.result.{Result, Ok, Err}
-import codegen.gpu_ir_model.{GpuIrModule, GpuIrFunction, GpuIrValidation}
+import codegen.gpu_ir_model.{GpuIrModule, GpuIrFunction, GpuIrValidation, gpuEmitInstall, gpuEmitRestore, gpuEmitValid}
 import codegen.gpu_ir_verify.{verifyGpuIr}
 import codegen.gpu_options.{GpuOptions, validateGpuOptions}
 import codegen.gpu_reflection.{gpuReflectionSelection}
 import codegen.gpu_reflection_layout.{gpuEntryRequirements}
 import codegen.gpu.spirv_words.{spirvLiteralString, SPV_ENTRY_POINTS, SPV_EXECUTION_MODES, SPV_DECLARATIONS, SPV_FUNCTIONS}
 import codegen.gpu.spirv_types.{GpuSpirvContext, createGpuSpirvContext}
-import codegen.gpu.spirv_function.{createGpuSpirvFunction}
+import codegen.gpu.spirv_function.{createGpuSpirvFunction, finishGpuSpirvFunction}
 import codegen.gpu_emission_frame.{createGpuEmissionFrame}
 import codegen.gpu.spirv_layout.{spirvCreateResource, spirvCreateFaultResource}
 import codegen.gpu.spirv_regions.{spirvLowerRegion}
 import codegen.gpu.spirv_capabilities.{spirvCapabilitiesSupported}
 
-fun spirvEmitEntry(borrow module: GpuIrModule, context: GpuSpirvContext, index: Int) r: Void {
+// The entry's function owns the module context while it is built and
+// returns it when the entry finishes.
+fun spirvEmitEntry(borrow module: GpuIrModule, own context: GpuSpirvContext, index: Int) r: GpuSpirvContext {
     let source: GpuIrFunction = module.functions[index]
     let function = createGpuSpirvFunction(context, source.workgroupX, source.workgroupY, source.workgroupZ)
     let arguments = Array<Int>(); let resources = Array<Int>(); var i = 0
-    while i < source.parameterTypes.length() and context.validation.valid {
-        let resource = spirvCreateResource(context, source.parameterTypes[i], i, 0)
+    while i < source.parameterTypes.length() and gpuEmitValid() {
+        let resource = spirvCreateResource(function.context, source.parameterTypes[i], i, 0)
         resources.push(function.addResource(resource)); arguments.push(0); i = i + 1
     }
     let requirements = gpuEntryRequirements(module, index)
-    if requirements.faultBuffer and context.validation.valid {
-        let fault = spirvCreateFaultResource(context, source.parameterTypes.length())
+    if requirements.faultBuffer and gpuEmitValid() {
+        let fault = spirvCreateFaultResource(function.context, source.parameterTypes.length())
         let slot = function.addResource(fault)
-        if context.validation.valid { function.faultVariable = function.resources[slot].variable }
+        if gpuEmitValid() { function.faultVariable = function.resources[slot].variable }
     }
     requirements.free()
-    if context.validation.valid {
+    if gpuEmitValid() {
         let frame = createGpuEmissionFrame(module, index, arguments, resources)
         spirvLowerRegion(module, function, frame, 0, 0)
         if not function.terminated { function.emit(253, Array<Int>()) }; frame.release()
     }
     arguments.free(); resources.free()
-    if context.validation.valid {
+    if gpuEmitValid() {
         let entry = [5, function.identity]
         if not spirvLiteralString(entry, source.name) {
-            entry.free(); context.error("E_GPU_SPIRV_LIMIT", "SPIR-V entry name cannot be encoded")
+            entry.free(); function.context.error("E_GPU_SPIRV_LIMIT", "SPIR-V entry name cannot be encoded")
         } else {
             i = 0; while i < function.interfaceIds.length() { entry.push(function.interfaceIds[i]); i = i + 1 }
-            context.emit(SPV_ENTRY_POINTS, 15, entry)
-            context.emit(SPV_EXECUTION_MODES, 16, [function.identity, 17, source.workgroupX, source.workgroupY, source.workgroupZ])
-            context.emit(SPV_FUNCTIONS, 54, [context.voidType, function.identity, 0, context.functionType])
-            context.emit(SPV_FUNCTIONS, 248, [function.entryLabel])
-            if not context.words.append(SPV_FUNCTIONS, function.code.sections[SPV_DECLARATIONS]) or
-                not context.words.append(SPV_FUNCTIONS, function.code.sections[SPV_FUNCTIONS]) {
-                context.error("E_GPU_SPIRV_LIMIT", context.words.message)
+            function.context.emit(SPV_ENTRY_POINTS, 15, entry)
+            function.context.emit(SPV_EXECUTION_MODES, 16, [function.identity, 17, source.workgroupX, source.workgroupY, source.workgroupZ])
+            function.context.emit(SPV_FUNCTIONS, 54, [function.context.voidType, function.identity, 0, function.context.functionType])
+            function.context.emit(SPV_FUNCTIONS, 248, [function.entryLabel])
+            if not function.context.words.append(SPV_FUNCTIONS, function.code.sections[SPV_DECLARATIONS]) or
+                not function.context.words.append(SPV_FUNCTIONS, function.code.sections[SPV_FUNCTIONS]) {
+                function.context.error("E_GPU_SPIRV_LIMIT", function.context.words.message)
             }
-            context.emit(SPV_FUNCTIONS, 56, Array<Int>())
+            function.context.emit(SPV_FUNCTIONS, 56, Array<Int>())
         }
     }
-    function.release()
+    return finishGpuSpirvFunction(function)
 }
 fun emitGpuSpirv(borrow module: GpuIrModule, borrow options: GpuOptions) r: Result<Array<Int>, GpuIrValidation> {
     let validation = verifyGpuIr(module)
@@ -74,15 +76,17 @@ fun emitGpuSpirv(borrow module: GpuIrModule, borrow options: GpuOptions) r: Resu
         let error = selection.intoErr()
         validation.reject(error.code, error.message, -1, -1, -1); error.free(); return Err<Array<Int>, GpuIrValidation>(validation)
     }
-    let selected = selection.intoOk(); let context = createGpuSpirvContext(validation); var i = 0
-    while i < selected.length() and validation.valid { spirvEmitEntry(module, context, selected[i]); i = i + 1 }; selected.free()
-    if not validation.valid { context.release(); return Err<Array<Int>, GpuIrValidation>(validation) }
+    // The validation is the active sink while the context and entries are built.
+    let previous = gpuEmitInstall(validation); let selected = selection.intoOk(); var context = createGpuSpirvContext(); var i = 0
+    while i < selected.length() and gpuEmitValid() { context = spirvEmitEntry(module, context, selected[i]); i = i + 1 }; selected.free()
+    let emitted = gpuEmitRestore(previous)
+    if not emitted.valid { context.release(); return Err<Array<Int>, GpuIrValidation>(emitted) }
     var version = 66816; if options.target == "vulkan1.3" { version = 67072 }
     let finished = context.words.finish(version)
     if finished.isErr() {
         let error = finished.intoErr()
-        validation.reject(error.code, error.message, -1, -1, -1); error.free(); context.release(); return Err<Array<Int>, GpuIrValidation>(validation)
+        emitted.reject(error.code, error.message, -1, -1, -1); error.free(); context.release(); return Err<Array<Int>, GpuIrValidation>(emitted)
     }
-    let output = finished.intoOk(); context.release(); validation.release()
+    let output = finished.intoOk(); context.release(); emitted.release()
     return Ok<Array<Int>, GpuIrValidation>(output)
 }

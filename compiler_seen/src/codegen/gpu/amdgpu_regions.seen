@@ -1,6 +1,6 @@
 /// Structured regions use private slots for mutable values and fresh frames
 /// for inlined helpers. Every loop has an independent million-iteration budget.
-import codegen.gpu_ir_model.{GpuIrModule, GpuIrInstruction}
+import codegen.gpu_ir_model.{GpuIrModule, GpuIrInstruction, gpuEmitValid}
 import codegen.gpu_ir_ops.{GPU_IR_IF, GPU_IR_IF_VALUE, GPU_IR_WHILE, GPU_IR_FOR, GPU_IR_CALL, GPU_IR_CONDITION, GPU_IR_YIELD_VALUE, GPU_IR_BREAK, GPU_IR_CONTINUE, GPU_IR_RETURN}
 import codegen.gpu_emission_frame.{GpuEmissionFrame, createGpuEmissionFrame}
 import codegen.gpu.amdgpu_context.{GpuAmdFunction}
@@ -53,10 +53,10 @@ fun amdLowerCall(borrow module: GpuIrModule, function: GpuAmdFunction, frame: Gp
     if op.result > 0 { frame.registers[op.result] = child.returnSlot }; child.release()
 }
 fun amdLowerRegion(borrow module: GpuIrModule, function: GpuAmdFunction, frame: GpuEmissionFrame, blockIndex: Int, depth: Int) r: Void {
-    if not function.validation.valid { return }
+    if not gpuEmitValid() { return }
     if depth > 128 { function.error("E_GPU_AMDGPU_LIMIT", "AMDGPU expanded region depth ceiling exceeded"); return }
     let source = module.functions[frame.functionIndex]; let block = source.blocks[blockIndex]; var i = 0
-    while i < block.instructions.length() and function.validation.valid and frame.signal == 0 {
+    while i < block.instructions.length() and gpuEmitValid() and frame.signal == 0 {
         let op = block.instructions[i]; function.functionIndex = frame.functionIndex; function.blockIndex = blockIndex; function.instructionIndex = i
         if op.opcode == GPU_IR_IF or op.opcode == GPU_IR_IF_VALUE { amdLowerConditional(module, function, frame, op, depth) }
         else if op.opcode == GPU_IR_WHILE or op.opcode == GPU_IR_FOR { amdLowerLoop(module, function, frame, op, depth) }

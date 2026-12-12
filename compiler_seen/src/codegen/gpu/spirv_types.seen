@@ -2,7 +2,7 @@ import codegen.gpu_float_literals.{gpuFloatLiteralWord}
 /// Deterministic scalar/vector, pointer and constant declarations. Caches are
 /// bounded independently of instruction and identifier budgets.
 import codegen.gpu.spirv_words.{GpuSpirvWords, spirvLiteralString, SPV_CAPABILITIES, SPV_EXTENSIONS, SPV_MEMORY_MODEL, SPV_DECLARATIONS}
-import codegen.gpu_ir_model.{GpuIrValidation}
+import codegen.gpu_ir_model.{gpuEmitValid, gpuEmitReject}
 import codegen.gpu_ir_facts.{gpuIrValueTypeValid}
 import typechecker.gpu_types.{gpuTypeScalar, gpuTypeLanes}
 import codegen.gpu_matrix_types.{gpuMatrixTypeValid, gpuMatrixFormat, gpuMatrixRows, gpuMatrixColumns, gpuMatrixRole}
@@ -15,7 +15,6 @@ fun spirvValueTypeValid(code: Int) r: Bool {
 
 class GpuSpirvContext {
     var words: GpuSpirvWords
-    var validation: GpuIrValidation
     var capabilities: Array<Int>
     var specializationKeys: Array<Int>
     var specializationIds: Array<Int>
@@ -47,7 +46,7 @@ class GpuSpirvContext {
     var blockIndex: Int
     var instructionIndex: Int
     fun error(code: String, message: String) r: Void {
-        if this.validation.valid { this.validation.reject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex) }
+        if gpuEmitValid() { gpuEmitReject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex) }
     }
     fun id() r: Int {
         let identity = this.words.id()
@@ -100,7 +99,7 @@ class GpuSpirvContext {
         while i < this.matrixKeys.length() { if this.matrixKeys[i] == code { return this.matrixIds[i] }; i = i + 1 }
         if this.matrixKeys.length() >= 128 { this.error("E_GPU_SPIRV_LIMIT", "SPIR-V cooperative type ceiling exceeded"); return 0 }
         let component = this.matrixComponent(gpuMatrixFormat(code))
-        if not this.validation.valid { return 0 }
+        if not gpuEmitValid() { return 0 }
         if not this.matrixEnabled {
             this.matrixEnabled = true; this.capability(6022); let extension = Array<Int>()
             if not spirvLiteralString(extension, "SPV_KHR_cooperative_matrix") {
@@ -113,7 +112,7 @@ class GpuSpirvContext {
         this.matrixKeys.push(code); this.matrixIds.push(identity); this.matrixZeros.push(0); return identity
     }
     fun matrixZero(code: Int) r: Int {
-        let typeId = this.matrixType(code); if not this.validation.valid { return 0 }
+        let typeId = this.matrixType(code); if not gpuEmitValid() { return 0 }
         var i = 0
         while i < this.matrixKeys.length() {
             if this.matrixKeys[i] == code {
@@ -186,12 +185,12 @@ class GpuSpirvContext {
         this.storageBlocks.free(); this.uniformBlocks.free(); this.sharedArrayKeys.free(); this.sharedArrayIds.free(); this.free()
     }
 }
-fun createGpuSpirvContext(validation: GpuIrValidation) r: GpuSpirvContext {
+fun createGpuSpirvContext() r: GpuSpirvContext {
     let types = Array<Int>(); let zeros = Array<Int>(); let storageBlocks = Array<Int>(); let uniformBlocks = Array<Int>(); var i = 0
     let nativeTypes = Array<Int>(); let nativeZeros = Array<Int>()
     while i < 14 { nativeTypes.push(0); nativeZeros.push(0); i = i + 1 }; i = 0
     while i < 64 { types.push(0); zeros.push(0); storageBlocks.push(0); uniformBlocks.push(0); i = i + 1 }
-    let context = GpuSpirvContext{words: GpuSpirvWords.create(), validation: validation, capabilities: Array<Int>(),
+    let context = GpuSpirvContext{words: GpuSpirvWords.create(), capabilities: Array<Int>(),
         specializationKeys: Array<Int>(), specializationIds: Array<Int>(), valueTypes: types, zeroValues: zeros,
         matrixKeys: Array<Int>(), matrixIds: Array<Int>(), matrixZeros: Array<Int>(), nativeTypes: nativeTypes, nativeZeros: nativeZeros, matrixEnabled: false,
         pointerKeys: Array<Int>(), pointerIds: Array<Int>(), constantTypes: Array<Int>(), constantWords: Array<Int>(), constantIds: Array<Int>(),

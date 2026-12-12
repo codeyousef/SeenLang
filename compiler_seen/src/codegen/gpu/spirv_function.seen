@@ -1,5 +1,7 @@
 /// Per-entry function state. Source helpers inline into separate owned frames;
 /// physical function locals are collected before the entry block's body.
+/// The function owns the module context for the duration of its entry and
+/// hands it back to the emitter when it finishes.
 import codegen.gpu.spirv_words.{GpuSpirvWords, SPV_DECLARATIONS, SPV_FUNCTIONS, SPV_ANNOTATIONS}
 import codegen.gpu.spirv_types.{GpuSpirvContext}
 import codegen.gpu.spirv_layout.{GpuSpirvResource}
@@ -76,12 +78,15 @@ class GpuSpirvFunction {
         this.emit(247, [merge, 0]); this.conditional(condition, bad, merge)
         this.label(bad); this.faultKind(kind); this.branch(merge); this.label(merge)
     }
-    fun release() r: Void {
-        while this.resources.length() > 0 { let resource: GpuSpirvResource = this.resources.pop(); resource.free() }
-        this.resources.free(); this.interfaceIds.free(); this.builtinIds.free(); this.code.release(); this.free()
-    }
 }
-fun createGpuSpirvFunction(context: GpuSpirvContext, x: Int, y: Int, z: Int) r: GpuSpirvFunction {
+// Releases the entry's own state and returns the module context it held.
+fun finishGpuSpirvFunction(own function: GpuSpirvFunction) r: GpuSpirvContext {
+    var context = function.context
+    while function.resources.length() > 0 { let resource: GpuSpirvResource = function.resources.pop(); resource.free() }
+    function.resources.free(); function.interfaceIds.free(); function.builtinIds.free(); function.code.release(); function.free()
+    return context
+}
+fun createGpuSpirvFunction(own context: GpuSpirvContext, x: Int, y: Int, z: Int) r: GpuSpirvFunction {
     let builtins = Array<Int>(); var i = 0; while i < 10 { builtins.push(0); i = i + 1 }
     let identity = context.id(); let entryLabel = context.id()
     return GpuSpirvFunction{context: context, code: GpuSpirvWords.create(), identity: identity, entryLabel: entryLabel, currentLabel: entryLabel,

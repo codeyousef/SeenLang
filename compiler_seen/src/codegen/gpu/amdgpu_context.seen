@@ -1,7 +1,7 @@
 /// One AMDGPU entry owns its text, resource records and private word slots.
 /// LLVM promotes the private slots after structured lowering; only device
 /// address-space pointers enter the artifact. Validation and target are borrowed.
-import codegen.gpu_ir_model.{GpuIrValidation}
+import codegen.gpu_ir_model.{gpuEmitValid, gpuEmitReject}
 import codegen.gpu.text_buffer.{GpuTextBuffer}
 
 fun amdValue(text: GpuTextBuffer, id: Int) r: Void { text.literal("%v"); text.number(id) }
@@ -17,7 +17,6 @@ class GpuAmdResource {
     var shared: Bool
 }
 class GpuAmdFunction {
-    var validation: GpuIrValidation
     var target: String
     var body: GpuTextBuffer
     var initializers: GpuTextBuffer
@@ -41,7 +40,7 @@ class GpuAmdFunction {
     var faultBuffer: Bool
     var terminated: Bool
     fun error(code: String, message: String) r: Void {
-        this.validation.reject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex)
+        gpuEmitReject(code, message, this.functionIndex, this.blockIndex, this.instructionIndex)
     }
     fun value() r: Int {
         if this.nextValue >= 1048576 { this.error("E_GPU_AMDGPU_LIMIT", "AMDGPU SSA identity ceiling exceeded"); return 0 }
@@ -151,7 +150,7 @@ class GpuAmdFunction {
         this.defineLabel(bad); this.fault(kind); this.branch(merge); this.defineLabel(merge)
     }
     fun addResource(resource: GpuAmdResource) r: Int {
-        if not this.validation.valid { resource.free(); return -1 }
+        if not gpuEmitValid() { resource.free(); return -1 }
         if this.resources.length() >= 8192 { resource.free(); this.error("E_GPU_AMDGPU_LIMIT", "AMDGPU resource ceiling exceeded"); return -1 }
         let id = this.resources.length(); this.resources.push(resource); return id
     }
@@ -161,10 +160,10 @@ class GpuAmdFunction {
         this.body.release(); this.initializers.release(); this.allocations.release(); this.globals.release(); this.free()
     }
 }
-fun createGpuAmdFunction(validation: GpuIrValidation, target: String, index: Int, x: Int, y: Int, z: Int, fault: Bool) r: GpuAmdFunction {
-    return GpuAmdFunction{validation: validation, target: target,
-        body: GpuTextBuffer.create(validation, "E_GPU_AMDGPU_LIMIT"), initializers: GpuTextBuffer.create(validation, "E_GPU_AMDGPU_LIMIT"),
-        allocations: GpuTextBuffer.create(validation, "E_GPU_AMDGPU_LIMIT"), globals: GpuTextBuffer.create(validation, "E_GPU_AMDGPU_LIMIT"),
+fun createGpuAmdFunction(target: String, index: Int, x: Int, y: Int, z: Int, fault: Bool) r: GpuAmdFunction {
+    return GpuAmdFunction{target: target,
+        body: GpuTextBuffer.create("E_GPU_AMDGPU_LIMIT"), initializers: GpuTextBuffer.create("E_GPU_AMDGPU_LIMIT"),
+        allocations: GpuTextBuffer.create("E_GPU_AMDGPU_LIMIT"), globals: GpuTextBuffer.create("E_GPU_AMDGPU_LIMIT"),
         resources: Array<GpuAmdResource>(), words: Array<Int>(), constants: Array<Int>(), nextWord: 1, nextValue: 1, nextLabel: 1,
         sharedBytes: 0, workgroupX: x, workgroupY: y, workgroupZ: z, entryIndex: index, functionIndex: index, blockIndex: -1,
         instructionIndex: -1, implicitAddress: 0, faultBuffer: fault, terminated: false}

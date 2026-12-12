@@ -1,5 +1,6 @@
 /// AMDGPU rendering consumes the shared Seen packed-number plan. Native value
 /// identities stay in one entry; the plan and temporary index table are freed.
+import codegen.gpu_ir_model.{gpuEmitValid}
 import codegen.gpu.scalar_plan.{GpuScalarPlan, GpuScalarValues}
 import codegen.gpu.scalar_ops.{SCALAR_BITCAST, SCALAR_FLOAT_TO_UINT, SCALAR_UINT_TO_FLOAT,
     SCALAR_ADD, SCALAR_SUBTRACT, SCALAR_MULTIPLY, SCALAR_FLOAT_MULTIPLY,
@@ -59,7 +60,7 @@ fun emitAmdScalarPlan(function: GpuAmdFunction, plan: GpuScalarPlan) r: GpuScala
     let output = GpuScalarValues{value: 0, laneValid: 0, scaleValid: 0}
     if not plan.validate() { function.error("E_GPU_AMDGPU_PRECISION", plan.message); plan.release(); return output }
     let values = Array<Int>.withLength(plan.codes.length() + 1); var index = 0
-    while index < plan.codes.length() and function.validation.valid {
+    while index < plan.codes.length() and gpuEmitValid() {
         let code = plan.codes[index]; let first = plan.first[index]; var value = 0
         if code == 0 { value = first }
         else if code == 1 { value = function.word(first) }
@@ -77,7 +78,7 @@ fun emitAmdScalarPlan(function: GpuAmdFunction, plan: GpuScalarPlan) r: GpuScala
         else { value = amdScalarBinary(function, code - 200, values[first], values[plan.second[index]]) }
         values[index + 1] = value; index = index + 1
     }
-    if function.validation.valid {
+    if gpuEmitValid() {
         output.value = values[plan.result]
         if plan.laneValid > 0 { output.laneValid = values[plan.laneValid] }
         if plan.scaleValid > 0 { output.scaleValid = values[plan.scaleValid] }

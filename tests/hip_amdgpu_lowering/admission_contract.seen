@@ -1,7 +1,7 @@
 import codegen.gpu_source.{lowerGpuSource}
 import codegen.gpu_artifact.{buildGpuArtifact}
 import codegen.gpu_options.{GpuOptions, gpuSetOption}
-import codegen.gpu_ir_model.{GpuIrValidation}
+import codegen.gpu_ir_model.{gpuEmitInstall, gpuEmitRestore, GpuIrValidation}
 import codegen.gpu.amdgpu_context.{createGpuAmdFunction}
 import codegen.gpu.amdgpu_builtins.{amdImplicitWord}
 import tools.gpu_command.{gpuPrintValidation}
@@ -29,12 +29,13 @@ fun checkSource(source: String, expected: String, selection: String) r: Void { u
     }; options.release(); module.release()
 } }
 fun checkLimits(mode: Int) r: Void {
-    let validation = GpuIrValidation.create(); let function = createGpuAmdFunction(validation, "gfx90a", 0, 1, 1, 1, true)
+    let previous = gpuEmitInstall(GpuIrValidation.create()); let function = createGpuAmdFunction("gfx90a", 0, 1, 1, 1, true)
     if mode == 0 { require(function.allocate(65536) == 0) }
     if mode == 1 { function.nextValue = 1048576; require(function.value() == 0) }
     if mode == 2 { function.nextLabel = 1048576; require(function.label() == 0) }
     if mode == 3 { require(amdImplicitWord(function, 255, false) == 0) }
     if mode == 4 { require(amdImplicitWord(function, -1, true) == 0) }
+    let validation = gpuEmitRestore(previous)
     require(not validation.valid and validation.diagnostics.length() == 1)
     if mode < 3 { require(validation.diagnostics[0].code == "E_GPU_AMDGPU_LIMIT") }
     else { require(validation.diagnostics[0].code == "E_GPU_AMDGPU_LAYOUT") }

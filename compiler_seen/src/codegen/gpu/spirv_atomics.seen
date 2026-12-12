@@ -1,6 +1,6 @@
 /// Source atomics preserve scope and success/failure order. Invalid addresses
 /// execute no data atomic and join with zero after recording a checked fault.
-import codegen.gpu_ir_model.{GpuIrInstruction}
+import codegen.gpu_ir_model.{GpuIrInstruction, gpuEmitValid}
 import codegen.gpu_ir_ops.{GPU_IR_ATOMIC_LOAD, GPU_IR_ATOMIC_STORE, GPU_IR_ATOMIC_COMPARE, GPU_IR_BARRIER}
 import codegen.gpu.spirv_function.{GpuSpirvFunction}
 import codegen.gpu_emission_frame.{GpuEmissionFrame}
@@ -31,7 +31,7 @@ fun spirvAtomic(function: GpuSpirvFunction, frame: GpuEmissionFrame, borrow op: 
         function.context.error("E_GPU_SPIRV_MEMORY", "Vulkan atomic scope or ordering is unsupported; ordering cannot be weakened"); return 0
     }
     let index = op.operands[1]; let checked = spirvCheckedIndexAt(function, resourceIndex, frame.registers[index], frame.registerTypes[index])
-    if not function.context.validation.valid { checked.free(); return 0 }
+    if not gpuEmitValid() { checked.free(); return 0 }
     let yes = function.context.id(); let no = function.context.id(); let merge = function.context.id()
     function.emit(247, [merge, 0]); function.conditional(checked.condition, yes, no); function.label(yes)
     let pointer = spirvElementPointerAt(function, resourceIndex, checked.unsignedIndex); checked.free()

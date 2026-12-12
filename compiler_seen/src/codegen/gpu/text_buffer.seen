@@ -1,25 +1,25 @@
 // Consumes the complete mutable builder through the native class-handle ABI.
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
-/// Owned bounded text shared by offline GPU backends. Validation is borrowed;
-/// literal fragments are borrowed and owned fragments are consumed on admission
-/// or rejection. Finish returns an independent owned snapshot.
+/// Owned bounded text shared by offline GPU backends. Rejections go to the
+/// active emission sink (gpuEmitReject); literal fragments are borrowed and
+/// owned fragments are consumed on admission or rejection. Finish returns an
+/// independent owned snapshot.
 import str.string.{StringBuilder}
 import json.builder.{jsonAppendBorrowedPart, jsonAppendOwnedPart, jsonAppendInt, jsonAppendHexDigit, jsonFlattenOwned, jsonReleaseOwnedParts, releaseJsonText}
-import codegen.gpu_ir_model.{GpuIrValidation}
+import codegen.gpu_ir_model.{gpuEmitValid, gpuEmitReject}
 
 class GpuTextBuffer {
     var buffer: StringBuilder
     var ownership: Array<Bool>
-    var validation: GpuIrValidation
     var limitCode: String
-    static fun create(validation: GpuIrValidation, limitCode: String) r: GpuTextBuffer {
-        return GpuTextBuffer{buffer: StringBuilder.new(), ownership: Array<Bool>(), validation: validation, limitCode: limitCode}
+    static fun create(limitCode: String) r: GpuTextBuffer {
+        return GpuTextBuffer{buffer: StringBuilder.new(), ownership: Array<Bool>(), limitCode: limitCode}
     }
     fun reserve(bytes: Int, parts: Int) r: Bool {
-        if not this.validation.valid { return false }
+        if not gpuEmitValid() { return false }
         // The buffer is contiguous: only the byte ceiling applies; `parts` is validated for callers.
         if bytes < 0 or bytes > 33554432 - this.buffer.totalLength or parts < 0 or parts > 1048576 {
-            this.validation.reject(this.limitCode, "GPU text or fragment ceiling exceeded", -1, -1, -1); return false
+            gpuEmitReject(this.limitCode, "GPU text or fragment ceiling exceeded", -1, -1, -1); return false
         }; return true
     }
     fun literal(text: String) r: Void {
@@ -34,7 +34,7 @@ class GpuTextBuffer {
     }
     fun hex32(value: Int) r: Void {
         this.literal("0x"); var shift = 28
-        while shift >= 0 and this.validation.valid {
+        while shift >= 0 and gpuEmitValid() {
             if this.reserve(1, 1) { jsonAppendHexDigit(this.buffer, this.ownership, (value >> shift) & 15) }; shift = shift - 4
         }
     }
