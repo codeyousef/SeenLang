@@ -1,0 +1,46 @@
+// EXPECT-OUTPUT: inferred=7 forwarded=7
+// The accepted neighbours of invalid/return_header_*: an inferred `Item?`
+// result hands first()'s fresh header to its caller, and a written `borrow`
+// result may forward another written `borrow` result, whose header outlives
+// both calls.
+class Item {
+    var value: Int
+}
+
+class Box {
+    var items: Array<Item>
+
+    fun first() r: Item? {
+        if this.items.length() == 0 {
+            return null
+        }
+        return this.items[0]
+    }
+}
+
+fun inferredFirst(box: Box) r: Item? {
+    return box.first()
+}
+
+fun borrowFirst(box: Box) r: borrow Item? {
+    if box.items.length() == 0 {
+        return null
+    }
+    return box.items[0]
+}
+
+fun forwardFirst(box: Box) r: borrow Item? {
+    return borrowFirst(box)
+}
+
+fun main() r: Int {
+    let items = Array<Item>()
+    items.push(Item{ value: 7 })
+    let box = Box{ items: items }
+    let inferred = inferredFirst(box)
+    let forwarded = forwardFirst(box)
+    if inferred.isNone() or forwarded.isNone() { return 1 }
+    println("inferred=" + inferred.unwrap().value.toString() + " forwarded=" +
+        forwarded.unwrap().value.toString())
+    return 0
+}

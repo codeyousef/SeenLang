@@ -3137,6 +3137,11 @@ var g_semanticUnsafeDepth: Int = 0
 // `main` and before any thread exists, so reading another mutable global
 // there cannot race; every other unsafe operation is still checked.
 var g_semanticGlobalInitializer: Int = 0
+// Set while checking a `comptime if` or `comptime assert` condition. There the
+// compile-time evaluator (codegen/ir_comptime_eval.seen) provides the
+// `target` intrinsic (`target.pointerSize`, `target.isLinux`, ...), so the
+// chain root `target` names it unless a binding shadows it.
+var g_semanticComptimeConditionDepth: Int = 0
 
 fun semanticReportUnsafeOperation(result: LexicalSemanticResult,
     operation: String, file: String, line: Int, column: Int) r: Void {
@@ -3678,6 +3683,7 @@ fun semanticCheckChainRootKnown(result: LexicalSemanticResult, registry: Semanti
         semanticIsReservedValueLiteral(name) { return }
     if bindings.lookup(name) != "" { return }
     if registry.hasVisibleInstanceField(ownerType, name) { return }
+    if name == "target" and g_semanticComptimeConditionDepth > 0 { return }
     if semanticIsBuiltinType(name) or semanticBuiltinGenericArity(name) >= 0 {
         return
     }
@@ -4483,8 +4489,16 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
 
             let entersUnsafe = statement.kind == "Unsafe"
             if entersUnsafe { g_semanticUnsafeDepth = g_semanticUnsafeDepth + 1 }
+            let comptimeCondition = statement.kind == "ComptimeIf" or
+                statement.kind == "ComptimeAssert"
+            if comptimeCondition {
+                g_semanticComptimeConditionDepth = g_semanticComptimeConditionDepth + 1
+            }
             semanticCheckExpression(result, registry, statement.expression, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            if comptimeCondition {
+                g_semanticComptimeConditionDepth = g_semanticComptimeConditionDepth - 1
+            }
             semanticCheckExpression(result, registry, statement.condition, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             // `if let x = e { }` binds x in the then block only.
