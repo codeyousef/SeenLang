@@ -46,8 +46,7 @@ fun finish(ref queue: GpuVulkanCopyQueue, expectedLost: Bool) r: Void {
     }
     abort("copy fault poll fuel exhausted")
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun transferFaultRun() r: Void { unsafe {
     let arguments = args()
     if arguments.length() != 3 { abort("copy fault requires mode and diagnostic") }
     let mode = arguments[1]; let expected = arguments[2]
@@ -120,6 +119,12 @@ fun main() r: Int { unsafe {
     }
     released(source.release(), true); released(destination.release(), true)
     world.release(); releaseArgs(arguments)
+} }
+/// The contract runs in transferFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    transferFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native copy fault retained Seen ownership") }
     println("PASS: GPU-006C native copy faults preserve partial construction signals completion and cold cleanup")
     return 0

@@ -33,8 +33,7 @@ fun stagingFaultFinish(borrow ticket: GpuVulkanStagingTicket, lost: Bool) r: Voi
     }
     abort("staging fault completion fuel exhausted")
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun stagingFaultRun() r: Void { unsafe {
     let arguments = args()
     if arguments.length() != 3 { abort("staging fault requires mode and diagnostic") }
     let mode = arguments[1]; let code = arguments[2]
@@ -107,6 +106,12 @@ fun main() r: Int { unsafe {
         host.close(); host.free()
     }
     world.release(); releaseArgs(arguments)
+} }
+/// The contract runs in stagingFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    stagingFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("staging fault leaked owner or live bytes") }
     println("PASS: owned staging partial construction mapping submit completion retirement and cold cleanup")
     return 0
