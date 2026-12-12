@@ -936,6 +936,17 @@ memory-safety work is complete.
 
 ### Fixed
 
+- A call must pass the arguments its callee declares: `seen check` and
+  `compile` report `E_CALL_ARITY` when a parameter without a default is left
+  out, an extra argument is passed, or a named argument names no parameter.
+  Code generation had zero-filled missing arguments and dropped extra ones,
+  so `five(1, 2)` for a five-parameter function ran and printed 3. The rule
+  covers free, imported, extern and runtime-provided functions, static and
+  instance methods, extensions, trait and bound generic methods, and function
+  values; a trailing block is not an argument and is reported as such. Stale
+  compiler unit tests that still called `dropBindRegistry` with the old seven
+  arguments and `dropAppendObjectGlue` without its `firstField` now bind the
+  codegen registry tables and pass every argument.
 - `extends Base<T>` keeps its type arguments. The parser stopped after the
   parent's name, so the class body that followed was silently dropped, and
   inherited methods could not see the subclass's type argument.

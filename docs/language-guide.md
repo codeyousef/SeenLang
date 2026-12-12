@@ -139,6 +139,12 @@ fun add(a: Int, b: Int = 10) r: Int {
 let total = add(5)
 ```
 
+A call passes every parameter that has no default, positionally or by name
+(`add(b: 1, a: 2)`), and nothing more; otherwise it is `E_CALL_ARITY`, which
+names the missing parameters. The receiver of a method call is not an
+argument, and a block written after a call (`apply(3) { ... }`) is not passed
+as one: give a function value inside the parentheses (`apply(3, |v| v + 1)`).
+
 ## Facade Components
 
 Facade component functions use the contextual `component` form. Inside a

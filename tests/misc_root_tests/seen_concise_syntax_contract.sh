@@ -188,6 +188,8 @@ expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 
 expect_output immutable_field_controls en "fields 7 3 2"
 
+expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
+
 check_rejected() {
     local fixture=$1 code=$2
     set +e
@@ -240,6 +242,16 @@ check_rejected duplicate_named_argument E_DUPLICATE_ARGUMENT
 check_rejected default_reads_later_field E_DEFAULT_FIELD_ORDER
 check_rejected inherited_missing_field E_MISSING_FIELD
 check_rejected compound_in_lambda E_COMPOUND_TARGET
+# Calls must match their callee's parameters (E_CALL_ARITY); code generation
+# used to zero-fill missing arguments and drop extra ones.
+check_rejected call_too_few_arguments "E_CALL_ARITY]: 'five' takes 5 arguments but this call passes 2; missing 'c', 'd', 'e'"
+check_rejected call_too_many_arguments "E_CALL_ARITY]: 'pair' takes 1 to 2 arguments but this call passes 3"
+check_rejected call_unknown_named_argument "E_CALL_ARITY]: 'scaled' has no parameter named 'size'"
+check_rejected call_imported_arity "E_CALL_ARITY]: 'scaled' takes 1 to 2 arguments but this call passes 0; missing 'value'"
+check_rejected call_method_arity "E_CALL_ARITY]: 'Account.deposit' takes 2 arguments but this call passes 1; missing 'fee'"
+check_rejected call_static_arity "E_CALL_ARITY]: 'Account.new' takes 1 argument but this call passes 2"
+check_rejected call_function_value_arity "E_CALL_ARITY]: function value 'f' takes 2 arguments but this call passes 1"
+check_rejected call_trailing_block "a trailing block is not passed as an argument"
 
 # A default that names a later field is reported once.
 order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"
