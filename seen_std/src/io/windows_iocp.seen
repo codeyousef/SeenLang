@@ -160,11 +160,14 @@ class WindowsIocpQueue {
     fun cancel(token: UInt64) r: Result<Bool, AsyncError> { return this.core.cancel(token) }
     fun publishCancellation() r: Result<Bool, AsyncError> { unsafe {
         if not this.available() { return Err<Bool, AsyncError>(ioQueueFailure(3 as Int32, "io.iocp.cancel", 0 as UInt64)) }
+        // Assigning the field drops its previous Option whole: the header,
+        // its payload box and the registration. A storage-only free() of the
+        // field before the assignment freed it twice.
         if this.pendingCancellation.isNone() {
-            this.pendingCancellation.free(); this.pendingCancellation = this.core.nextCancellation()
+            this.pendingCancellation = this.core.nextCancellation()
         }
         if this.pendingCancellation.isNone() { return Ok<Bool, AsyncError>(false) }
-        let registration = this.pendingCancellation.unwrap(); let slot = this.core.slot(registration.token)
+        let token = this.pendingCancellation.unwrap().token; let slot = this.core.slot(token)
         if slot >= 0 and this.core.states[slot] == 2 {
             let descriptor = this.core.entries[slot].unwrap().resources.descriptor.native
             let status = seen_iocp_cancel(descriptor, this.record(slot)); this.lastCancellationResult = status
@@ -172,7 +175,7 @@ class WindowsIocpQueue {
                 return Err<Bool, AsyncError>(ioQueueFailure(iocpStatus(status), "io.iocp.cancel.native", 0 as UInt64))
             }
         }
-        registration.free(); this.pendingCancellation.free(); this.pendingCancellation = None<IoRegistration>()
+        this.pendingCancellation = None<IoRegistration>()
         return Ok<Bool, AsyncError>(true)
     } }
     fun poll() r: Option<IoCompletion> { return this.core.poll() }
