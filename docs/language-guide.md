@@ -189,6 +189,28 @@ module defaulted parameters before it take their defaults
 parameters written. Trailing lambdas work for free functions, methods,
 extensions, static factories and constructors (`Adder(3) { v -> v * 7 }`).
 
+Generic functions take them too. A function parameter over the type
+parameters is instantiated with them, so the lambda's parameters take the
+types the other arguments bind, and a lambda whose value is its whole body
+binds the type parameters only its result determines:
+
+```seen
+fun mapAll<T, R>(items: Array<T>, f: (T) -> R) r: Array<R> {
+    let out = Array<R>()
+    for item in items { out.push(f(item)) }
+    return out
+}
+
+let lengths = mapAll(["a", "bb"]) { s -> s.length() }   // Array<Int>
+let labels = mapAll<Int, String>([1, 2]) { n ->
+    let text = n.toString()
+    "n" + text
+}
+```
+
+A generic method of a generic class cannot take a function over its own type
+parameters yet; see [Known Limitations](known-limitations.md).
+
 The `{` after the head of `if`, `while`, `for`, `match` and similar
 statements opens the statement's body, so `if ready(x) { ... }` is not a
 call with a lambda. Inside parentheses a block after a call is a lambda

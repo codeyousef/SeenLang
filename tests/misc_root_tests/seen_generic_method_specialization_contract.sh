@@ -68,10 +68,19 @@ for entry in "${CASES[@]}"; do
     done
 done
 
-invalid="$FIXTURES/invalid/generic_class_method.seen"
-if bash "$ATTESTED_SEEN" "$COMPILER" check "$invalid" >"$WORK/invalid.log" 2>&1; then
-    fail "a generic method of a generic class was accepted"
-fi
-grep -Fq E_GENERIC_METHOD_SPECIALIZATION "$WORK/invalid.log" ||
-    { tail -n 40 "$WORK/invalid.log" >&2; fail "missing E_GENERIC_METHOD_SPECIALIZATION"; }
+# The second takes a function over its own type parameter: the checker
+# rejects it at its declaration, before code generation could meet an open
+# callback type.
+for invalid in "$FIXTURES/invalid/generic_class_method.seen" \
+    "$FIXTURES/invalid/generic_class_callback_method.seen"; do
+    name="$(basename "$invalid" .seen)"
+    if bash "$ATTESTED_SEEN" "$COMPILER" check "$invalid" >"$WORK/invalid-$name.log" 2>&1; then
+        fail "$name: a generic method of a generic class was accepted"
+    fi
+    grep -Fq E_GENERIC_METHOD_SPECIALIZATION "$WORK/invalid-$name.log" ||
+        { tail -n 40 "$WORK/invalid-$name.log" >&2; fail "$name: missing E_GENERIC_METHOD_SPECIALIZATION"; }
+done
+grep -Fq "generic_class_callback_method.seen:6:" "$WORK/invalid-generic_class_callback_method.log" ||
+    { tail -n 40 "$WORK/invalid-generic_class_callback_method.log" >&2
+        fail "generic_class_callback_method: diagnostic does not name the method"; }
 echo 'PASS: generic methods are specialized per class and type arguments; generic-class methods stay errors'

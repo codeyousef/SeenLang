@@ -1,0 +1,119 @@
+// EXPECT-OUTPUT: twice=6 shout=hi!! scaled=12 capture=21 ask=why??
+// EXPECT-OUTPUT: lengths=1,2,3 labels=n1|n2 sum=10 joined=abc
+// EXPECT-OUTPUT: forward=25 forwardText=x?? method=5,a! box=6 holder=8,b!
+// EXPECT-OUTPUT: PASS: generic functions take function values per instantiation
+// A generic function, method or class that takes or stores a function over
+// its type parameters is lowered per instantiation: `(T) -> T` becomes
+// `(Int) -> Int` in the copy for Int, with the same function-value ABI as a
+// non-generic parameter (function items, capture-free and capturing
+// closures, trailing lambdas). The templates are never lowered, and
+// `unused` below is never instantiated.
+
+fun applyTwice<T>(x: T, f: (T) -> T) r: T {
+    return f(f(x))
+}
+
+fun mapAll<T, R>(items: Array<T>, f: (T) -> R) r: Array<R> {
+    let out = Array<R>()
+    var i = 0
+    while i < items.length() {
+        out.push(f(items[i]))
+        i = i + 1
+    }
+    return out
+}
+
+fun fold<T, A>(items: Array<T>, initial: A, f: (A, T) -> A) r: A {
+    var acc = initial
+    var i = 0
+    while i < items.length() {
+        acc = f(acc, items[i])
+        i = i + 1
+    }
+    return acc
+}
+
+// Forwards its function parameter to another generic function: the copy
+// for Int calls applyTwice's copy for Int.
+fun twiceVia<T>(x: T, f: (T) -> T) r: T {
+    return applyTwice(x, f)
+}
+
+fun unused<T>(x: T, f: (T) -> Bool) r: Bool {
+    return f(x)
+}
+
+class Runner(var calls: Int) {
+    fun apply<T>(x: T, f: (T) -> T) r: T {
+        this.calls = this.calls + 1
+        return f(x)
+    }
+}
+
+class Box<T>(var value: T) {
+    fun update(f: (T) -> T) r: T {
+        this.value = f(this.value)
+        return this.value
+    }
+}
+
+class Holder<T>(var f: (T) -> T) {
+    fun run(x: T) r: T {
+        let g = this.f
+        return g(x)
+    }
+}
+
+fun inc(a: Int) r: Int { return a + 1 }
+fun shout(s: String) r: String { return s + "!" }
+fun len(s: String) r: Int { return s.length() }
+
+fun check(condition: Bool, label: String) r: Void {
+    if not condition { abort("generic callbacks: " + label) }
+}
+
+fun main() r: Int {
+    let twice = applyTwice(4, inc)
+    let loud = applyTwice("hi", shout)
+    let scaled = applyTwice(3) { v -> v * 2 }
+    let k = 10
+    let addK: (Int) -> Int = |v| v + k
+    let captured = applyTwice(1, addK)
+    let suffix = "?"
+    let ask = applyTwice("why") { s -> s + suffix }
+    check(twice == 6 and loud == "hi!!" and scaled == 12 and captured == 21 and ask == "why??",
+        "free generic function")
+    println("twice={twice} shout={loud} scaled={scaled} capture={captured} ask={ask}")
+
+    let words = ["a", "bb", "ccc"]
+    let lengths = mapAll(words, len)
+    let labels = mapAll([1, 2]) { n -> "n" + n.toString() }
+    let sum = fold([1, 2, 3, 4], 0) { acc, n -> acc + n }
+    let joined = fold(words, "") { acc, w -> acc + w.substring(0, 1) }
+    check(lengths.length() == 3 and lengths[2] == 3 and labels[1] == "n2" and sum == 10 and
+        joined == "abc", "collection helpers")
+    let l0 = lengths[0]
+    let l1 = lengths[1]
+    let l2 = lengths[2]
+    let firstLabel = labels[0]
+    let secondLabel = labels[1]
+    println("lengths={l0},{l1},{l2} labels={firstLabel}|{secondLabel} sum={sum} joined={joined}")
+
+    let forward = twiceVia(5, addK)
+    let forwardText = twiceVia("x") { s -> s + suffix }
+    let runner = Runner(0)
+    let viaMethod = runner.apply(4, inc)
+    let viaMethodText = runner.apply("a", shout)
+    check(forward == 25 and forwardText == "x??" and viaMethod == 5 and
+        viaMethodText == "a!" and runner.calls == 2, "nested calls and methods")
+    let box = Box<Int>(3)
+    let boxed = box.update { v -> v * 2 }
+    let holder = Holder<Int>(addK)
+    let words2 = Holder<String>(shout)
+    let held = holder.run(-2)
+    let heldText = words2.run("b")
+    check(boxed == 6 and box.value == 6 and held == 8 and heldText == "b!", "generic classes")
+    println("forward={forward} forwardText={forwardText} method={viaMethod},{viaMethodText} box={boxed} holder={held},{heldText}")
+    println("PASS: generic functions take function values per instantiation")
+    return 0
+}

@@ -28,8 +28,24 @@ memory-safety work is complete.
   `apply(3) { v -> v + 1 }` ran with a null function. A lambda passed to a
   generic function no longer binds its type arguments as `() -> Unknown`
   (`E_TYPE_BOUND`); its parameters take the types the other arguments bind.
-  Code generation still cannot lower a generic function that takes a function
-  parameter (`E_FUNCTION_VALUE_ABI`), with or without a trailing lambda.
+- Generic higher-order functions: a generic function, a generic method of a
+  plain class, or a generic class whose parameters, result or fields have a
+  function type over its type parameters (`fun mapAll<T, R>(items: Array<T>,
+  f: (T) -> R) r: Array<R>`, `class Box<T> { fun update(f: (T) -> T) }`) is
+  lowered once per instantiation, with `(T) -> R` becoming `(String) -> Int`
+  in the copy for those arguments. It takes function items, capture-free and
+  capturing closures and trailing lambdas with the same function-value ABI as
+  a non-generic function parameter, and forwarding the function to another
+  generic function instantiates that one too. The template is never lowered:
+  code generation had stopped with `E_FUNCTION_VALUE_ABI` on any such
+  function, even one never called. A lambda whose value is its whole body
+  binds the type arguments only its result determines, so
+  `mapAll(words) { w -> w.length() }` is an `Array<Int>`; a call whose type
+  arguments cannot be inferred is `E_GENERIC_AGGREGATE` ("cannot infer
+  concrete generic call") instead of a call of the template. A generic method
+  of a generic class whose signature has a function type over the method's
+  own type parameters is `E_GENERIC_METHOD_SPECIALIZATION`, as other
+  generic-class methods that need concrete bodies are.
 - `JsonValue.getMut(key)` and `JsonValue.getAtMut(index)` give exclusive
   (`ref`) access to a child of a JSON tree, so a nested node of a parsed
   document can be changed in place. `get` and `getAt` stay shared borrows. A

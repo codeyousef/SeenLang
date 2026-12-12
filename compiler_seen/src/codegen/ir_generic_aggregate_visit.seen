@@ -4,7 +4,7 @@ import typechecker.local_types.{normalizeImportedReceiverCalls}
 import codegen.ir_module_function_identity.{takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
-import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, setGenericAggregateOpenOwnerImpl}
+import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericCallbackOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, setGenericAggregateOpenOwnerImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticNativeMapAllocationPayload, SemanticDiagnostic, semanticCanonicalDeclaration, semanticClassHasInheritance}
@@ -569,21 +569,90 @@ fun discoverGenericHierarchyBodyImpl(function: FunctionNode,
             moduleName, parameters, 0) { required = true }
         i = i + 1
     }
-    if required {
+    let callback = genericSignatureOpenFunctionTypeImpl(function, parameters)
+    if required or callback {
         let owner = semanticCanonicalDeclaration(moduleName, function.name)
         if g_genericHierarchyLayoutHit { noteGenericHierarchyLayoutOwnerImpl(owner) }
-        markGenericHierarchyBodyImpl(owner)
+        if callback { noteGenericCallbackOwnerImpl(owner) } else { markGenericHierarchyBodyImpl(owner) }
     }
     parameters.free(); budget.free()
 }
 
-// A class-owned parameter is specialized by the existing whole-class clone.
+// A function value's call ABI is its concrete signature: a `(T) -> R`
+// parameter or result has none while T is open, so the erased template is
+// never lowered and every closed use gets its own copy with T substituted.
+fun genericSignatureOpenFunctionTypeImpl(function: FunctionNode,
+    parameters: Array<String>) r: Bool {
+    var i = 0
+    while i < function.params.length() {
+        if genericOpenFunctionTypeImpl(function.params[i].paramType.typeName,
+            parameters, 0) { return true }
+        i = i + 1
+    }
+    return genericOpenFunctionTypeImpl(function.returnType.typeName, parameters, 0)
+}
+
+// A generic method of a plain class is copied per receiver class and type
+// arguments (hosted/method) when its signature has an open function type.
+fun discoverGenericCallbackMethodsImpl(classNode: ClassNode, moduleName: String) r: Void {
+    var m = 0
+    while m < classNode.methods.length() {
+        let method = classNode.methods[m]
+        let count = genericParameterCount(method.decorators)
+        if count > 0 and not method.isExtern {
+            let parameters = Array<String>()
+            var p = 0
+            while p < count {
+                parameters.push(genericParameterNameAt(method.decorators, p))
+                p = p + 1
+            }
+            if genericSignatureOpenFunctionTypeImpl(method, parameters) {
+                noteGenericCallbackOwnerImpl(semanticCanonicalDeclaration(moduleName,
+                    classNode.name + "." + method.name))
+            }
+            parameters.free()
+        }
+        m = m + 1
+    }
+}
+
+fun genericOpenFunctionTypeImpl(spelling: String, parameters: Array<String>,
+    depth: Int) r: Bool {
+    if spelling == "" or spelling == "Unknown" { return false }
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body type nesting limit exceeded")
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    if not reference.valid { return false }
+    return genericOpenFunctionTypeRefImpl(reference, parameters, depth)
+}
+
+fun genericOpenFunctionTypeRefImpl(reference: TypeRef, parameters: Array<String>,
+    depth: Int) r: Bool {
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] hierarchy body type nesting limit exceeded")
+    }
+    if reference.kind == "function" and reference.isOpen(parameters) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if genericOpenFunctionTypeRefImpl(reference.arguments[i], parameters, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// A class-owned parameter is specialized by the existing whole-class clone,
+// also when a field or method signature has a function type over it: that
+// value's call ABI exists only per closed class.
 // Own method parameters remain open in that clone and are checked separately
 // by local_types rather than silently emitted with an erased hierarchy layout.
 fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
     moduleName: String) r: Void {
     let count = genericParameterCount(classNode.decorators)
-    if count == 0 { return }
+    if count == 0 {
+        discoverGenericCallbackMethodsImpl(classNode, moduleName)
+        return
+    }
     let parameters = Array<String>()
     var i = 0
     while i < count {
@@ -594,21 +663,25 @@ fun discoverGenericHierarchyClassBodyImpl(classNode: ClassNode,
     g_genericHierarchyLayoutHit = false
     var required = false
     i = 0
+    var callback = false
     while i < classNode.fields.length() {
         if genericHierarchyBodyTypeImpl(classNode.fields[i].paramType.typeName,
             moduleName, parameters, 0) { required = true }
+        if genericOpenFunctionTypeImpl(classNode.fields[i].paramType.typeName,
+            parameters, 0) { callback = true }
         i = i + 1
     }
     i = 0
     while i < classNode.methods.length() {
         if genericHierarchyBodyBlockImpl(classNode.methods[i].body, moduleName,
             parameters, budget, 0) { required = true }
+        if genericSignatureOpenFunctionTypeImpl(classNode.methods[i], parameters) { callback = true }
         i = i + 1
     }
-    if required {
+    if required or callback {
         let owner = semanticCanonicalDeclaration(moduleName, classNode.name)
         if g_genericHierarchyLayoutHit { noteGenericHierarchyLayoutOwnerImpl(owner) }
-        markGenericHierarchyClassBodyImpl(owner)
+        if callback { noteGenericCallbackOwnerImpl(owner) } else { markGenericHierarchyClassBodyImpl(owner) }
     } else if genericReceiverCleanupNeedsConcreteImpl(classNode, moduleName, parameters) {
         noteGenericReceiverCleanupOwnerImpl(semanticCanonicalDeclaration(moduleName, classNode.name))
     }
