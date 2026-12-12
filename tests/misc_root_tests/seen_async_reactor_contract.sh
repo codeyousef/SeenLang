@@ -38,11 +38,20 @@ compile_case() {
     local flags=(--fast)
     if [ "$profile" = release ]; then flags=(--release --lto=thin); fi
     local log="$TMP_DIR/$name-$profile.log"
+    local status=0
     bash "$ATTESTED_SEEN" "$COMPILER" compile \
         "$source" "$TMP_DIR/$name-$profile" \
         ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --frozen --target-cpu=x86-64 \
-        "${flags[@]}" "${REACTOR_COMPILE_FLAGS[@]}" >"$log" 2>&1
-    timeout --foreground --kill-after=5s 120s "$TMP_DIR/$name-$profile" "$@" >>"$log" 2>&1
+        "${flags[@]}" "${REACTOR_COMPILE_FLAGS[@]}" >"$log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "FAIL: reactor fixture $name ($profile) did not compile (exit $status); log: $log" >&2
+        return "$status"
+    fi
+    timeout --foreground --kill-after=5s 120s "$TMP_DIR/$name-$profile" "$@" >>"$log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "FAIL: reactor fixture $name ($profile) exited $status; log: $log" >&2
+        return "$status"
+    fi
 }
 
 for profile in fast release; do
@@ -62,7 +71,7 @@ for name in lifecycle adverse deadlines sockets io; do
     compile_case fast "coverage-$name" "$source" "$TMP_DIR/completion.bin"
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
-seen_verify_source_coverage "$TMP_DIR/reactor" \
+if ! seen_verify_source_coverage "$TMP_DIR/reactor" \
     --fixture "$TMP_DIR/coverage-lifecycle-fast" "$TMP_DIR/lifecycle.profraw" \
     --fixture "$TMP_DIR/coverage-adverse-fast" "$TMP_DIR/adverse.profraw" \
     --fixture "$TMP_DIR/coverage-deadlines-fast" "$TMP_DIR/deadlines.profraw" \
@@ -72,12 +81,18 @@ seen_verify_source_coverage "$TMP_DIR/reactor" \
     --source seen_std/src/async/deadline_heap.seen \
     --source seen_std/src/async/sockets.seen \
     --source seen_std/src/async/io_lease.seen \
-    --source seen_std/src/async/io_wakeup.seen
+    --source seen_std/src/async/io_wakeup.seen; then
+    echo "FAIL: reactor source coverage (event_loop, deadline_heap, sockets, io_lease, io_wakeup) did not pass" >&2
+    exit 1
+fi
 
 if bash "$ATTESTED_SEEN" "$COMPILER" check \
     "$ROOT_DIR/tests/fixtures/async/unsafe_io_job.seen" >"$TMP_DIR/unsafe.log" 2>&1; then
     echo "FAIL: reactor admitted a borrowed raw callback" >&2
     exit 1
 fi
-rg -Fq E_TYPE_BOUND "$TMP_DIR/unsafe.log"
+if ! rg -Fq E_TYPE_BOUND "$TMP_DIR/unsafe.log"; then
+    echo "FAIL: borrowed raw callback was rejected without E_TYPE_BOUND; log: $TMP_DIR/unsafe.log" >&2
+    exit 1
+fi
 echo "PASS: bounded reactor dispatch, timers and sockets in fast and release/ThinLTO"

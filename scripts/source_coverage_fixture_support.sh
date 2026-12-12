@@ -37,10 +37,24 @@ seen_verify_source_coverage() {
         esac
     done
     [ "${#profiles[@]}" -gt 0 ] && [ "${#sources[@]}" -gt 0 ] || return 2
+    local status=0
     seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
-        "${profiles[@]}" -o "$prefix.profdata" || return
+        "${profiles[@]}" -o "$prefix.profdata" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "FAIL: source coverage: llvm-profdata merge exited $status for $prefix" >&2
+        return "$status"
+    fi
     seen_source_coverage_tool llvm-cov export --num-threads=1 "${objects[@]}" \
-        -instr-profile "$prefix.profdata" >"$prefix-coverage.json" || return
+        -instr-profile "$prefix.profdata" >"$prefix-coverage.json" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "FAIL: source coverage: llvm-cov export exited $status for $prefix" >&2
+        return "$status"
+    fi
+    # The checker reports its own shortfall on stderr; stdout stays the summary.
     python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$prefix-coverage.json" \
-        "${sources[@]}" >"$prefix-coverage-summary.json"
+        "${sources[@]}" >"$prefix-coverage-summary.json" || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "FAIL: source coverage gate for $prefix (summary: $prefix-coverage-summary.json)" >&2
+    fi
+    return "$status"
 }
