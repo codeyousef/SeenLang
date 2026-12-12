@@ -35,7 +35,7 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun recoveryTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native recovery setup or healthy operation failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun recoveryGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r: GpuVulkanCommandGraph {
     if result.isErr() {
@@ -46,7 +46,7 @@ fun recoveryGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphReject
 }
 fun recoveryReject<T>(result: Result<T, GpuError>, code: String, native: Int64, progress: UInt64) r: Void {
     if result.isOkay() { abort("native recovery rejection became success") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code or error.progress != progress or error.nativeCode.isNone() { println(error.code); println(error.operation); abort("native recovery lost typed diagnostics or submitted progress") }
     if error.nativeCode.unwrap() != native { abort("native recovery changed the SDK status or checked-fault bits") }
     error.release()
@@ -59,9 +59,17 @@ fun recoveryWord(borrow mapping: GpuVulkanMappedRegion, index: Int) r: UInt32 {
 fun recoveryPut(borrow mapping: GpuVulkanMappedRegion, index: Int, word: UInt32) r: Void {
     var b = 0; while b < 4 { completed(mapping.writeByte((index * 4 + b) as UInt64, ((word >> ((b * 8) as UInt32)) & (255 as UInt32)) as UInt8), true); b = b + 1 }
 }
-fun recoveryPipeline(borrow allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, entry: String, op: OperationContext) r: Result<GpuVulkanPipeline, GpuError> {
+fun recoveryPipeline(ref allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, entry: String, op: OperationContext) r: Result<GpuVulkanPipeline, GpuError> {
     let artifact = recoveryTake<GpuVulkanArtifact>(GpuVulkanArtifact.parse(binary, reflection, entry)); let empty = Array<Int>()
     let result = GpuVulkanPipeline.open(allocator, stream, physical, artifact, empty, op); empty.free(); return result
+}
+
+fun recoveryRegions(borrow input: GpuBuffer<UInt32>, borrow output: GpuBuffer<UInt32>, borrow scale: GpuBuffer<UInt32>, borrow fault: GpuBuffer<UInt32>, op: OperationContext) r: Array<GpuBufferRegion> {
+    let values = Array<GpuBufferRegion>()
+    values.push(recoveryTake<GpuBufferRegion>(input.region(0 as UInt64, 148 as UInt64, false, op)))
+    values.push(recoveryTake<GpuBufferRegion>(output.region(0 as UInt64, 148 as UInt64, true, op)))
+    values.push(recoveryTake<GpuBufferRegion>(scale.region(0 as UInt64, 16 as UInt64, false, op)))
+    values.push(recoveryTake<GpuBufferRegion>(fault.region(0 as UInt64, 4 as UInt64, true, op))); return values
 }
 
 class GRecoveryWork {
@@ -72,7 +80,7 @@ class GRecoveryWork {
     var output: GpuBuffer<UInt32>
     var scale: GpuBuffer<UInt32>
     var fault: GpuBuffer<UInt32>
-    static fun open(borrow allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, entry: String, op: OperationContext) r: GRecoveryWork {
+    static fun open(ref allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, entry: String, op: OperationContext) r: GRecoveryWork {
         let stream = recoveryTake<GpuVulkanStream>(GpuVulkanStream.open(allocator, 4, op))
         let pipeline = recoveryTake<GpuVulkanPipeline>(recoveryPipeline(allocator, stream, physical, binary, reflection, entry, op))
         let input = recoveryTake<GpuBuffer<UInt32>>(GpuBuffer<UInt32>.allocate(allocator, 37 as UInt64, 4 as UInt64, 256 as UInt64, op))
@@ -92,11 +100,7 @@ class GRecoveryWork {
         return GRecoveryWork{stream: stream, pipeline: pipeline, dispatch: dispatch, input: input, output: output, scale: scale, fault: fault}
     }
     fun regions(op: OperationContext) r: Array<GpuBufferRegion> {
-        let values = Array<GpuBufferRegion>()
-        values.push(recoveryTake<GpuBufferRegion>(this.input.region(0 as UInt64, 148 as UInt64, false, op)))
-        values.push(recoveryTake<GpuBufferRegion>(this.output.region(0 as UInt64, 148 as UInt64, true, op)))
-        values.push(recoveryTake<GpuBufferRegion>(this.scale.region(0 as UInt64, 16 as UInt64, false, op)))
-        values.push(recoveryTake<GpuBufferRegion>(this.fault.region(0 as UInt64, 4 as UInt64, true, op))); return values
+        return recoveryRegions(this.input, this.output, this.scale, this.fault, op)
     }
     fun run(op: OperationContext) r: Void {
         let sequence = recoveryTake<UInt64>(this.dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op)); var fuel = 0; var done = false
@@ -115,16 +119,16 @@ class GRecoveryWork {
 
 fun recoveryLostDrain(result: Result<Bool, GpuError>, sequence: UInt64) r: Bool {
     if result.isErr() { recoveryReject<Bool>(result, "gpu.device_lost", -4 as Int64, sequence); return true }
-    let done = result.unwrap(); result.releaseContainer(); if done { abort("lost context validated successful native output") }; return false
+    let done = result.intoOk(); if done { abort("lost context validated successful native output") }; return false
 }
 
-fun recoveryShared(borrow device: GpuDevice, borrow context: GpuContext, borrow allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, op: OperationContext) r: Void {
+fun recoveryShared(ref device: GpuDevice, ref context: GpuContext, ref allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, binary: String, reflection: String, op: OperationContext) r: Void {
     let work = GRecoveryWork.open(allocator, physical, binary, reflection, "foundation", op)
     let checked = GRecoveryWork.open(allocator, physical, binary, reflection, "checkedFault", op)
     let checkedSequence = recoveryTake<UInt64>(checked.dispatch.submit(5 as UInt64, 1 as UInt64, 1 as UInt64, op)); var fuel = 0; var faulted = false
     while fuel < 1000000 and not faulted {
         let result = checked.dispatch.poll()
-        if result.isErr() { recoveryReject<Bool>(result, "gpu.kernel_fault", 1 as Int64, checkedSequence); faulted = true } else { if result.unwrap() { abort("unchecked bounds shader did not fault") }; result.releaseContainer() }; fuel = fuel + 1
+        if result.isErr() { recoveryReject<Bool>(result, "gpu.kernel_fault", 1 as Int64, checkedSequence); faulted = true } else { if result.intoOk() { abort("unchecked bounds shader did not fault") } }; fuel = fuel + 1
     }
     if not faulted { abort("checked native fault never retired") }
     let graphWork = GRecoveryWork.open(allocator, physical, binary, reflection, "foundation", op)
@@ -270,7 +274,10 @@ fun main() r: Int { unsafe {
             recoveryReject<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, work.regions(op), op), code, expectedNative as Int64, 0 as UInt64)
             recoveryFault("")
             if not allocator.core.lease.ready() or work.pipeline.borrowers != borrowers or seen_memory_used_bytes() != before { abort("descriptor OOM/object limit poisoned context or retained constructor prefix") }
-            released(work.dispatch.release(), true); work.dispatch = recoveryTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, work.regions(op), op))
+            // Only fields are read while the old dispatch is moved out: its region
+            // leases end before the replacement acquires new ones.
+            released(work.dispatch.release(), true)
+            work.dispatch = recoveryTake<GpuVulkanDispatch>(GpuVulkanDispatch.prepare(work.pipeline, recoveryRegions(work.input, work.output, work.scale, work.fault, op), op))
         }
         work.run(op); work.release()
     }
