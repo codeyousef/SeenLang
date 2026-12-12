@@ -1,0 +1,30 @@
+// EXPECT-OUTPUT: shared=12
+// Read/read is no conflict: a getter's global place passed as a shared
+// argument to a callee that only reads that global, also through a method
+// that borrows it, is accepted. Only a callee that may write the global
+// conflicts with a shared argument (conflict_global_getter_argument).
+class Item { var weight: Int }
+class Reg {
+    var items: Array<Item>
+}
+var g_reg: Reg = Reg{items: Array<Item>()}
+fun items() r: Array<Item> { return g_reg.items }
+class Counter {
+    var base: Int
+    fun count(values: Array<Item>) r: Int { return values.length() + this.base }
+}
+fun countViaMethod() r: Int {
+    let counter = Counter{base: 1}
+    return counter.count(items())
+}
+fun weigh(item: Item) r: Int { return item.weight + countViaMethod() }
+fun inspect(values: Array<Item>) r: Int {
+    return values.length() + countViaMethod()
+}
+fun main() r: Int {
+    g_reg.items.push(Item{weight: 7})
+    let count = inspect(items())
+    let weight = weigh(items()[0])
+    println("shared={count + weight}")
+    return 0
+}

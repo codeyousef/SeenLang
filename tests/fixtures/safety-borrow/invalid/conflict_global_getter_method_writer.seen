@@ -1,0 +1,27 @@
+// EXPECT: E_BORROW_CONFLICT
+// A callee that passes the global to a method which modifies its argument
+// writes that global: a shared getter place passed to it still conflicts,
+// although the read-only form of the same chain is accepted
+// (happy/global_getter_shared_read_read).
+class Item { var weight: Int }
+class Reg {
+    var items: Array<Item>
+}
+var g_reg: Reg = Reg{items: Array<Item>()}
+fun items() r: Array<Item> { return g_reg.items }
+class Filler {
+    var base: Int
+    fun fill(values: Array<Item>) r: Void { values.push(Item{weight: this.base}) }
+}
+fun growViaMethod() r: Void {
+    let filler = Filler{base: 1}
+    filler.fill(g_reg.items)
+}
+fun weigh(item: Item) r: Int {
+    growViaMethod()
+    return item.weight
+}
+fun main() r: Int {
+    g_reg.items.push(Item{weight: 7})
+    return weigh(items()[0])
+}

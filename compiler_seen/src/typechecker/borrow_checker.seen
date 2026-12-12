@@ -6600,22 +6600,40 @@ fun bcFootprintDeferredEffects(acc: Array<String>, canonical: String,
     }
 }
 
-// A local function's authoritative parameter convention decides whether a
-// global argument may be modified. Other calls remain conservative; their
-// opaque footprint already prevents proving shared access safe.
+// Whether passing argument `argument` may modify the place it names, from
+// the callee's parameter convention: a written word decides, and an
+// unwritten slot is emitted as a deferred 'a:' effect resolved after the
+// graph's parameter demand solve. A shared argument to a callee that only
+// reads it is a read, so a caller passing a global to a borrowing method or
+// imported function does not count as writing that global. Built-in,
+// constructor and unresolved calls stay conservative writes.
 fun bcFootprintArgumentWrites(bc: BorrowCheck, program: ProgramNode, call: ParserExpressionNode,
-    argument: Int) r: Bool {
+    callee: BorrowCallee, argument: Int, acc: Array<String>, inputs: String) r: Bool {
     if call.kind == "Call" {
         let index = bcFindFunction(bc, call.callee)
         if index >= 0 {
             let function = program.items[bc.functionItems[index]].function
             if argument < function.params.length() {
                 let written = parameterConvention(function.params[argument])
-                // An unwritten slot is emitted as a deferred 'a:' effect
-                // and resolved after the graph's parameter demand solve.
-                return written != "" and written != "borrow"
+                if written == "" {
+                    bcFootprintDeferredEffects(acc,
+                        bcLocalCanonical(bc, "", function.name), argument, inputs)
+                    return false
+                }
+                return written != "borrow"
             }
+            return true
         }
+    }
+    if callee.known == 1 and callee.canonical != "" and
+        argument < callee.declaredParameters.length() {
+        let written = callee.declaredAt(argument)
+        if written != "" { return written != "borrow" }
+        bcFootprintDeferredEffects(acc, callee.canonical,
+            argument + callee.slotOffset, inputs)
+        // A word already known here (a stricter rule for an unmigrated
+        // callee, or a demand raised earlier) only rises in the solve.
+        return callee.conventionAt(argument) != "borrow"
     }
     return true
 }
@@ -6741,19 +6759,11 @@ fun bcScanFootprintExpression(bc: BorrowCheck, registry: SemanticDeclarationRegi
     }
     i = 0
     while i < expression.arguments.length() {
-        if kind == "Call" {
-            let functionIndex = bcFindFunction(bc, expression.callee)
-            if functionIndex >= 0 {
-                let function = program.items[bc.functionItems[functionIndex]].function
-                if i < function.params.length() and
-                    parameterConvention(function.params[i]) == "" {
-                    let inputs = values[childSlot]
-                    bcFootprintDeferredEffects(acc,
-                        bcLocalCanonical(bc, "", function.name), i, inputs)
-                }
-            }
+        var argumentWrites = true
+        if kind == "Call" or kind == "MethodCall" {
+            argumentWrites = bcFootprintArgumentWrites(bc, program, expression,
+                callee, i, acc, values[childSlot])
         }
-        let argumentWrites = bcFootprintArgumentWrites(bc, program, expression, i)
         bcScanFootprintExpression(bc, registry, program, expression.arguments[i], insideClass,
             acc, names, roots, argumentWrites, generation,
             values, sizes, callees, calleeSlots, childSlot)
