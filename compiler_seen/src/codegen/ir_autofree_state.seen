@@ -6,7 +6,7 @@ import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl}
 import codegen.ir_drop_glue.{dropSourceOptionIdentity}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
-import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType}
+import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType, dropGlueSymbol}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.ownership_rules.{ownershipCountMapDefaultCalls, ownershipStatementAssignsMapDefault}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -791,6 +791,94 @@ fun dropRegionalUserDropCallbackState(typeName: String) r: String {
     }
     dropEnsureGlueState(typeName)
     return "@\"" + dropHierarchyConcreteName(typeName) + ".__region_drop\""
+}
+
+// Slot 0 of a `dyn` vtable: the glue that drops the implementing class's
+// object (defined in this module), or "" when the type owns nothing.
+fun dropDynVtableObjectGlueSymbolState(className: String) r: String {
+    if not dropGlueActive() { return "" }
+    dropBindCurrentModuleState()
+    let kind = dropTypeKind(className)
+    if kind != 1 and kind != 3 { return "" }
+    dropEnsureGlueState(className)
+    return dropGlueSymbol(className)
+}
+
+// Slot 0 of every vtable this module emits, as "|Class=@symbol|...": each
+// implementing class's object glue, defined in this module.
+fun dropDynVtableDropSymbolsState(traitImplRegistry: String) r: String {
+    var symbols = "|"
+    if traitImplRegistry == "" { return symbols }
+    var at = 0
+    while at < traitImplRegistry.length() {
+        var next = traitImplRegistry.indexOf("|", at)
+        if next < 0 { next = traitImplRegistry.length() }
+        let entry = traitImplRegistry.substring(at, next)
+        let first = entry.indexOf(":", 0)
+        if first > 0 {
+            let second = entry.indexOf(":", first + 1)
+            if second > first + 1 {
+                let className = entry.substring(first + 1, second)
+                if not symbols.contains("|" + className + "=") {
+                    symbols = symbols + className + "=" +
+                        dropDynVtableObjectGlueSymbolState(className) + "|"
+                }
+            }
+        }
+        at = next + 1
+    }
+    return symbols
+}
+
+// Releases only a {data, vtable} box, never the object behind it: a view
+// built for a borrowed `dyn` parameter, or an owning box whose object a
+// consuming method took. Returns the helper's name.
+fun dropEnsureDynBoxReleaseState() r: String {
+    dropBindCurrentModuleState()
+    let name = "__seen_dyn_argument_box_release"
+    if not dropGlueWasEmitted(name) {
+        let definition = StringBuilder.new()
+        definition.append("define linkonce_odr void @\"" + name + "\"(i64 %h) nounwind {\nentry:\n")
+        definition.append("  %null = icmp eq i64 %h, 0\n")
+        definition.append("  br i1 %null, label %done, label %live\nlive:\n")
+        definition.append("  %p = inttoptr i64 %h to ptr\n")
+        definition.append("  call void @seen_pool_free(ptr %p, i64 16)\n")
+        definition.append("  br label %done\ndone:\n  ret void\n}\n\n")
+        appendFeatureGeneratedDefinitionImpl(definition.toString())
+        dropGlueMarkEmitted(name)
+        dropGlueNoteDefinitionsLength(getFeatureGeneratedDefinitionsLengthImpl())
+    }
+    return name
+}
+
+// The trait of a `dyn` receiver type (aliases resolved), or "".
+fun dropDynReceiverTraitState(receiverType: String) r: String {
+    var spelling = receiverType.trim()
+    let aliased = moduleMethodReceiverAliasImpl(spelling)
+    if aliased != "" { spelling = aliased.trim() }
+    if not spelling.startsWith("dyn ") or spelling.endsWith("?") { return "" }
+    return spelling.substring(4, spelling.length()).trim()
+}
+
+// A trait method that consumes its receiver (`fun release(own this)`).
+fun dropDynMethodConsumesReceiverState(traitName: String, methodName: String) r: Bool {
+    if hasConventionMarkImpl("ownrecv!" + traitName + "_" + methodName) { return true }
+    let physical = dropPhysicalType(traitName)
+    return physical != traitName and
+        hasConventionMarkImpl("ownrecv!" + physical + "_" + methodName)
+}
+
+// `value.release()` through a `dyn` box whose method consumes `this`: the
+// method took the object, so the caller gives up the box value and frees
+// only the box (the box glue would drop the object a second time).
+fun dropAfterConsumingDynCallState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode) r: Void {
+    if not dropExprIsPurePlace(receiverExpr) { return }
+    let boxReg = lowerExpression(ctx, receiverExpr)
+    if not boxReg.startsWith("%") { return }
+    let release = dropEnsureDynBoxReleaseState()
+    getSharedCodegenState().output.append("  call void @\"" + release + "\"(i64 " + boxReg + ")\n")
+    dropMoveOutOfExprCtxState(ctx, receiverExpr)
 }
 
 // Make sure the module being lowered defines the glue of this type.
@@ -4089,6 +4177,11 @@ fun dropAfterMethodCallOnState(ctx: CodegenLoweringContext,
         } else {
             receiverType = inferLoweredExpressionType(ctx, receiverExpr)
         }
+    }
+    let dynTrait = dropDynReceiverTraitState(receiverType)
+    if dynTrait != "" and receiverExpr.kind != "None" and not terminated and
+        dropDynMethodConsumesReceiverState(dynTrait, methodName) {
+        dropAfterConsumingDynCallState(ctx, receiverExpr)
     }
     let storeBase = dropGenericBase(receiverType)
     if storeBase == "HashMap" or storeBase == "Map" or storeBase == "Vec" or

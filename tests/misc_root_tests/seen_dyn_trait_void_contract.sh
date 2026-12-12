@@ -27,5 +27,17 @@ for profile in fast release undefined address; do
     # from a third module by direct, dyn and bound calls.
     compile_case "$profile" trait-defaults-modules "$ROOT_DIR/tests/codegen/trait_default_modules/main.seen"
     rg -Fxq 'PASS: cross-module trait default methods in direct dyn and bound calls' "$TMP_DIR/trait-defaults-modules-$profile.log"
+    # dyn ownership: boxes own their objects (fields, own parameters,
+    # returns, array elements, dyn? fields, locals) and drop them through the
+    # vtable drop slot; borrowed dyn arguments are views; a consuming dyn call
+    # takes the object and frees the box. Exact drop counts, no leaked bytes.
+    compile_case "$profile" dyn-ownership "$ROOT_DIR/tests/codegen/test_dyn_ownership.seen"
+    for line in 'field result 41 drops 1 leaked 0' 'views result 21 drops 1 leaked 0' \
+        'own result 8 drops 2 leaked 0' 'literal result 2 drops 3 leaked 0' \
+        'array result 6 drops 3 leaked 0' 'return result 13 drops 2 leaked 0' \
+        'consume result 12 drops 0 leaked 0' \
+        'PASS: dyn boxes own their objects; borrowed dyn arguments are views'; do
+        rg -Fxq "$line" "$TMP_DIR/dyn-ownership-$profile.log"
+    done
 done
-echo 'PASS: dynamic Void calls, mixed return types and same- and cross-module trait defaults in fast release UBSan and ASan'
+echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults and dyn ownership in fast release UBSan and ASan'

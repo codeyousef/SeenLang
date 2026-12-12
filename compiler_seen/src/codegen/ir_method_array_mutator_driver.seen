@@ -14,6 +14,7 @@ import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateI
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_method_array_mutator_emit.{resolveArrayFreeReceiverTypeStateImpl, shouldResolveArrayFreeMutatorPointerStateImpl, emitPreparedArrayFreeMutatorMethodStateImpl, emitPreparedArrayPushMutatorMethodStateImpl, emitPreparedArrayPopMutatorMethodStateImpl, emitPreparedArraySwapMutatorMethodStateImpl, emitPreparedArrayRelocationMutatorMethodStateImpl, tryResolveArrayMutatorPointerFromLiteralState}
 import codegen.ir_method_call_plan.{planArrayMutatorMethodImpl}
+import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 
 fun tryGenerateArrayFreeMutatorMethodCallState(output: StringBuilder,
@@ -120,6 +121,18 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
             elementType = moduleOpenNullableArrayElementImpl(receiverType,
                 getGlobalCurrentClassNameImpl())
         }
+        // An Array<dyn Trait> (or Array<dyn T?>) element owns its box: a
+        // pushed concrete class moves into a new {data, vtable} box first.
+        var pushLiteral = argExpr.kind == "StructLiteral"
+        if elementType != "" and argType != elementType {
+            let dynBoxedReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+                elementType, argType, argReg)
+            if dynBoxedReg != argReg {
+                argReg = dynBoxedReg
+                argType = dynBoxTargetTypeImpl(elementType)
+                pushLiteral = false
+            }
+        }
         if elementType != "" and optionStoreInnerTypeCoreImpl(elementType) != "" and
             argType != elementType {
             let boxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
@@ -133,7 +146,7 @@ fun tryGenerateArrayMutatorMethodCallWithContextState(
         let pushResult = generateArrayPushMutatorMethodCallState(getSharedCodegenState().output,
             receiverReg, receiverType,
             expr.literalValue, receiverIsArray, argReg, argType,
-            argExpr.kind == "StructLiteral", getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
+            pushLiteral, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes)
         if pushResult != "" {
             return pushResult
         }
