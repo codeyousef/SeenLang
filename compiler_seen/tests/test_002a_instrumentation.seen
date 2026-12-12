@@ -1,5 +1,4 @@
-import core.error.{AsciiString, SeenError}
-import core.result.{Result}
+import core.error.{AsciiString}
 import memory.allocation.{memoryStats}
 import core.operation_context.{OperationLimits, OperationContext}
 import testing.instrumentation.{TestInstrumentationComponent,
@@ -14,90 +13,67 @@ fun test002aContext(cancelled: Bool, modules: Int) r: OperationContext {
         traceId: AsciiString{ value: "test-002a" }}
 }
 
-fun test002aComponents(hardware: Bool) r: Array<TestInstrumentationComponent> {
+// Five software-executed components; only the last one may claim hardware.
+fun test002aComponents(lastHardware: Bool) r: Array<TestInstrumentationComponent> {
     let values = Array<TestInstrumentationComponent>()
     let names = ["compiler-host", "gpu-emitters", "seen-modules",
         "native-runtime", "abi-shims"]
+    var index = 0
     for name in names {
         values.push(TestInstrumentationComponent{name: name, compiled: true,
-            softwareExecuted: true, hardwareExecuted: hardware})
+            softwareExecuted: true,
+            hardwareExecuted: lastHardware and index == names.length() - 1})
+        index = index + 1
     }
-    names.free()
     return values
 }
 
-fun test002aReleaseError(error: SeenError) r: Void {
-    error.code.free()
-    error.subsystem.free()
-    error.operation.free()
-    error.causes.free()
-    error.nativeCode.free()
-    error.free()
+// Validation takes the plan; each case builds its own.
+fun test002aPlan(profile: String, coverage: Bool, sanitizer: String,
+    lastHardware: Bool) r: TestInstrumentationPlan {
+    return TestInstrumentationPlan{profile: profile, coverage: coverage,
+        sanitizer: sanitizer, target: "linux-x86_64",
+        components: test002aComponents(lastHardware)}
 }
 
-fun test002aReleaseChecked(checked: Result<TestInstrumentationPlan, SeenError>) r: Void {
-    if checked.isErr() { test002aReleaseError(checked.unwrapErr()) }
-    // Successful payloads borrow the caller's plan.
-    checked.releaseContainer()
-}
-
-fun main() r: Int {
-    let initial = memoryStats()
+// Every case's plan, context and result are released by automatic drop when
+// this returns, before main measures memory.
+fun test002aRun() r: Int {
     var failures = 0
-    let context = test002aContext(false, 5)
-    let components = test002aComponents(false)
-    let plan = TestInstrumentationPlan{profile: "coverage", coverage: true,
-        sanitizer: "", target: "linux-x86_64", components: components}
-    let happy = validateTestInstrumentation(plan, context)
+    let happy = validateTestInstrumentation(
+        test002aPlan("coverage", true, "", false), test002aContext(false, 5))
     if happy.isErr() {
         println("FAIL: TEST-002A_happy")
         failures = failures + 1
     } else { println("PASS: TEST-002A_happy") }
-    test002aReleaseChecked(happy)
 
-
-    components[4].hardwareExecuted = true
-    let invalid = validateTestInstrumentation(plan, context)
+    let invalid = validateTestInstrumentation(
+        test002aPlan("coverage", true, "", true), test002aContext(false, 5))
     if not invalid.isErr() or invalid.unwrapErr().code.value != "test.002a.invalid" {
         println("FAIL: TEST-002A_invalid")
         failures = failures + 1
     } else { println("PASS: TEST-002A_invalid") }
-    test002aReleaseChecked(invalid)
-    components[4].hardwareExecuted = false
 
-    plan.profile = "sanitizer-undefined"
-    plan.coverage = false
-    plan.sanitizer = "undefined"
-    context.limits.maxGraphModules = 4
-    let limited = validateTestInstrumentation(plan, context)
+    let limited = validateTestInstrumentation(
+        test002aPlan("sanitizer-undefined", false, "undefined", false),
+        test002aContext(false, 4))
     if not limited.isErr() or limited.unwrapErr().code.value != "test.002a.limit" {
         println("FAIL: TEST-002A_limit")
         failures = failures + 1
     } else { println("PASS: TEST-002A_limit") }
-    test002aReleaseChecked(limited)
-    context.limits.maxGraphModules = 5
 
-    plan.profile = "coverage"
-    plan.coverage = true
-    plan.sanitizer = ""
-    context.cancellation = true
-    let cancelled = validateTestInstrumentation(plan, context)
+    let cancelled = validateTestInstrumentation(
+        test002aPlan("coverage", true, "", false), test002aContext(true, 5))
     if not cancelled.isErr() or cancelled.unwrapErr().code.value != "test.002a.cancelled" {
         println("FAIL: TEST-002A_cancel")
         failures = failures + 1
     } else { println("PASS: TEST-002A_cancel") }
-    test002aReleaseChecked(cancelled)
+    return failures
+}
 
-    var index = 0
-    while index < components.length() {
-        components[index].free()
-        index = index + 1
-    }
-    components.free()
-    plan.free()
-    context.traceId.free()
-    context.limits.free()
-    context.free()
+fun main() r: Int {
+    let initial = memoryStats()
+    var failures = test002aRun()
     let closed = memoryStats()
     if closed.usedBytes != initial.usedBytes or
         closed.allocationFailures != initial.allocationFailures {
@@ -107,5 +83,3 @@ fun main() r: Int {
     if failures != 0 { return 1 }
     return 0
 }
-
-main()
