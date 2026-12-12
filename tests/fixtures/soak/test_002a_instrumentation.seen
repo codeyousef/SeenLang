@@ -5,32 +5,29 @@ import memory.allocation.{memoryStats, memoryReservedBytes}
 import testing.instrumentation.{TestInstrumentationComponent,
     TestInstrumentationPlan, validateTestInstrumentation}
 
-fun test002aReleaseChecked(checked: Result<TestInstrumentationPlan, SeenError>) r: Void {
-    if checked.isErr() {
-        let error = checked.unwrapErr()
-        error.code.free()
-        error.subsystem.free()
-        error.operation.free()
-        // test002aError owns an empty native Vec: there is no backing buffer.
-        error.causes.free()
-        error.nativeCode.free()
-        error.free()
+// validateTestInstrumentation takes its plan: each case validates its own copy
+// of the plan under test and drops the result (plan or error) on return.
+fun test002aCopy(plan: TestInstrumentationPlan) r: TestInstrumentationPlan {
+    let components = Array<TestInstrumentationComponent>()
+    var index = 0
+    while index < plan.components.length() {
+        let component = plan.components[index]
+        components.push(TestInstrumentationComponent{name: component.name,
+            compiled: component.compiled, softwareExecuted: component.softwareExecuted,
+            hardwareExecuted: component.hardwareExecuted})
+        index = index + 1
     }
-    // A successful payload borrows plan; release only Result's storage.
-    checked.releaseContainer()
+    return TestInstrumentationPlan{profile: plan.profile, coverage: plan.coverage,
+        sanitizer: plan.sanitizer, target: plan.target, components: components}
 }
 
 fun test002aLifecycleCase(plan: TestInstrumentationPlan,
     context: OperationContext, expected: String) r: Bool {
-    let checked = validateTestInstrumentation(plan, context)
-    var passed = false
+    let checked = validateTestInstrumentation(test002aCopy(plan), context)
     if expected == "" {
-        passed = not checked.isErr()
-    } else if checked.isErr() {
-        passed = checked.unwrapErr().code.value == expected
+        return not checked.isErr()
     }
-    test002aReleaseChecked(checked)
-    return passed
+    return checked.isErr() and checked.unwrapErr().code.value == expected
 }
 
 fun main() r: Int {
@@ -73,22 +70,21 @@ fun main() r: Int {
         plan.profile = "coverage"
         plan.coverage = true
         plan.sanitizer = ""
-        let component = components[4]
-        component.name = "compiler-host"
+        plan.components[4].name = "compiler-host"
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 5 }
-        component.name = "abi-shims"
-        component.hardwareExecuted = true
+        plan.components[4].name = "abi-shims"
+        plan.components[4].hardwareExecuted = true
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 6 }
-        component.hardwareExecuted = false
-        component.compiled = false
+        plan.components[4].hardwareExecuted = false
+        plan.components[4].compiled = false
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 14 }
-        component.compiled = true
-        component.softwareExecuted = false
+        plan.components[4].compiled = true
+        plan.components[4].softwareExecuted = false
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 15 }
-        component.softwareExecuted = true
-        component.name = "unknown"
+        plan.components[4].softwareExecuted = true
+        plan.components[4].name = "unknown"
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 16 }
-        component.name = "abi-shims"
+        plan.components[4].name = "abi-shims"
         plan.profile = "unknown"
         if not test002aLifecycleCase(plan, context, "test.002a.invalid") { return 17 }
         plan.profile = "coverage"
@@ -121,16 +117,7 @@ fun main() r: Int {
         }
         iteration = iteration + 1
     }
-    componentIndex = 0
-    while componentIndex < components.length() {
-        let component = components[componentIndex]
-        component.free()
-        componentIndex = componentIndex + 1
-    }
-    components.free()
     plan.free()
-    context.traceId.free()
-    context.limits.free()
     context.free()
     let closed = memoryStats()
     if closed.usedBytes != initial.usedBytes or
