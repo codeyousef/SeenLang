@@ -105,6 +105,10 @@ for profile in fast release undefined address; do
     compile_case "$profile" nested-generic-wrappers "$ROOT/tests/fixtures/nested-generic-argument-context/main.seen"
     grep -Fxq 'PASS: nested generic wrappers and method results retain actual types' "$TMP_DIR/nested-generic-wrappers-$profile.log"
 done
+for profile in fast release undefined address; do
+    compile_case "$profile" pointer-receiver "$ROOT/tests/fixtures/temporary-pointer-receiver/main.seen"
+    grep -Fxq 'PASS: fresh pointer receivers park as handle words and release once' "$TMP_DIR/pointer-receiver-$profile.log"
+done
 echo 'PASS: guarded Value call and box boundaries'
 # The inherited-layout proof also enables drop mode itself.
 compile_fixture fast inherited-layout "$ROOT/compiler_seen/tests/inherited_owner_layout.seen"
