@@ -4413,6 +4413,9 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
     }
     if receiverExpr.kind == "MemberAccess" and
         dropExprIsOwnerFieldPathState(receiverExpr, getSharedCodegenState().varNames) {
+        // A field whose class declares free() calls that method, as a named
+        // owner does above; dropAfterUserFreeState then empties the field.
+        if not canonicalDrop and dropTypeHasUserFree(receiverType) { return 2 }
         // `owner.field.free()` on a field of an owner (or of the value a
         // destructor or consuming method destroys): drop the field now and
         // empty its slot, so the owner's glue skips it (partial move).
@@ -4467,18 +4470,21 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
 }
 
 // The class's own free() consumed the binding.
-fun dropAfterUserFreeState(output: StringBuilder, expr: ParserExpressionNode,
-    varNames: Array<String>) r: Void {
+// After a user-written free(): the owner local gives the value up, and an
+// owner's field (`holder.entry.free()`) is emptied so the owner's drop does
+// not release it a second time.
+fun dropAfterUserFreeState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Void {
 
     if not dropGlueActive() { return }
     if expr.operands.length() > 0 {
         if expr.operands[0].kind == "None" { return }
-        dropMoveOutOfExprState(output, expr.operands[0], varNames)
+        dropMoveOutOfExprCtxState(ctx, expr.operands[0])
         return
     }
     let receiverExpr = dropMethodNamedReceiverExpr(expr)
     if receiverExpr.kind == "None" { return }
-    dropMoveOutOfExprState(output, receiverExpr, varNames)
+    dropMoveOutOfExprCtxState(ctx, receiverExpr)
 }
 
 // A statement used a fresh owned value only for its side effects: drop it
