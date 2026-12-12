@@ -1172,7 +1172,18 @@ fun bcTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName:
     // `Link<T>` is Copy by design (L1). TEMP until work item L registers
     // it as a builtin; the kernel does not know it yet.
     if bcTypeBase(core) == "Link" { return 1 }
-    let shared = ownershipTypeIsCopy(registry, bc.functionCanonical, core)
+    // A bare alias spelling (`Label` for `type Label = String`) names the
+    // alias declaration of this module. The shared kernel follows an alias
+    // to its target only from the canonical identity, so hand it that: an
+    // alias of a Value or Copy type is that type.
+    var identity = core
+    if core == bcTypeBase(core) and registry.findCanonical(core) < 0 {
+        let aliasIndex = registry.lookupIndex(bc.moduleName, core)
+        if aliasIndex >= 0 and registry.kinds[aliasIndex] == "TypeAlias" {
+            identity = registry.canonicalNames[aliasIndex]
+        }
+    }
+    let shared = ownershipTypeIsCopy(registry, bc.functionCanonical, identity)
     if shared == 0 or shared == 1 { return shared }
     let base = bcTypeBase(core)
     if bcTypeIsFunction(core) { return 1 }
