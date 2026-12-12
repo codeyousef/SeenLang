@@ -1918,12 +1918,12 @@ fun parseModuleSource(source: String, path: String, lang: String) r: FrontendRes
 var g_traitDefaultModulePaths: Array<String> = Array<String>()
 var g_traitDefaultModulePrograms: Array<ProgramNode> = Array<ProgramNode>()
 
-fun traitDefaultModuleProgram(path: String, lang: String) r: ProgramNode {
+// Index of a module's parse in g_traitDefaultModulePrograms; the cache keeps
+// owning it, so callers borrow the program from there.
+fun traitDefaultModuleIndex(path: String, lang: String) r: Int {
     var i = 0
     while i < g_traitDefaultModulePaths.length() {
-        if g_traitDefaultModulePaths[i] == path {
-            return g_traitDefaultModulePrograms[i]
-        }
+        if g_traitDefaultModulePaths[i] == path { return i }
         i = i + 1
     }
     var program = mainCompilerEmptyProgramNode()
@@ -1938,28 +1938,29 @@ fun traitDefaultModuleProgram(path: String, lang: String) r: ProgramNode {
     }
     g_traitDefaultModulePaths.push(path)
     g_traitDefaultModulePrograms.push(program)
-    return program
+    return g_traitDefaultModulePaths.length() - 1
 }
 
-// Where an imported trait is declared: its declaration, the declaring
-// module, and the import path that reaches that module from the
-// implementing module (through `pub import` facades).
+// Where an imported trait is declared: the declaring module's parse
+// (g_traitDefaultModulePrograms[moduleIndex]), the trait's item in it, and
+// the import path that reaches that module from the implementing module
+// (through `pub import` facades).
 class ImportedTraitDeclaration {
     var found: Bool
-    var traitClass: ClassNode
-    var program: ProgramNode
+    var moduleIndex: Int
+    var itemIndex: Int
     var importPath: Array<String>
 }
 
 fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
     sourceDir: String, lang: String, depth: Int) r: ImportedTraitDeclaration {
-    let result = ImportedTraitDeclaration{ found: false,
-        traitClass: mainCompilerEmptyClassNode(),
-        program: mainCompilerEmptyProgramNode(), importPath: importPath }
+    let result = ImportedTraitDeclaration{ found: false, moduleIndex: -1,
+        itemIndex: -1, importPath: copyStringArray(importPath) }
     if depth > 8 { return result }
     let modulePath = resolveImportPath(importPath, sourceDir)
     if modulePath == "" { return result }
-    let program = traitDefaultModuleProgram(modulePath, lang)
+    let moduleIndex = traitDefaultModuleIndex(modulePath, lang)
+    let program = g_traitDefaultModulePrograms[moduleIndex]
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
@@ -1969,35 +1970,47 @@ fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
                 return result
             }
             result.found = true
-            result.traitClass = item.classNode
-            result.program = program
+            result.moduleIndex = moduleIndex
+            result.itemIndex = i
             return result
         }
         i = i + 1
     }
-    // A facade re-exports the trait with `pub import`.
+    // A facade re-exports the trait with `pub import`. The cached program
+    // is not borrowed across the lookup, which may extend the cache.
+    var facadePath = Array<String>()
+    var facadeSymbol = ""
+    var facadeFound = false
     i = 0
-    while i < program.items.length() {
+    while i < program.items.length() and not facadeFound {
         let item = program.items[i]
         if item.itemType == "Import" and item.visibility == "public" {
             var s = 0
-            while s < item.importSymbols.length() {
+            while s < item.importSymbols.length() and not facadeFound {
                 let symbol = item.importSymbols[s]
                 if importSymbolVisibleName(symbol) == name {
-                    return findImportedTraitDeclaration(item.importPath,
-                        symbol.name, getSourceDir(modulePath), lang,
-                        depth + 1)
+                    facadePath = copyStringArray(item.importPath)
+                    facadeSymbol = symbol.name
+                    facadeFound = true
                 }
                 s = s + 1
             }
         }
         i = i + 1
     }
+    if facadeFound {
+        return findImportedTraitDeclaration(facadePath, facadeSymbol,
+            getSourceDir(modulePath), lang, depth + 1)
+    }
     return result
 }
 
 fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
     lang: String) r: Void {
+    // Find every declaration first: adopting appends to the program.
+    let declarations = Array<ImportedTraitDeclaration>()
+    let traitNames = Array<String>()
+    let targetNames = Array<String>()
     let program = frontend.program
     var block = 0
     while block < program.importedImplTraits.length() {
@@ -2017,9 +2030,9 @@ fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
                             item.importPath, symbol.name, getSourceDir(path),
                             lang, 0)
                         if declaration.found {
-                            frontendAdoptTraitDefaults(frontend, path,
-                                declaration.program, declaration.traitClass,
-                                declaration.importPath, traitName, targetName)
+                            declarations.push(declaration)
+                            traitNames.push(traitName)
+                            targetNames.push(targetName)
                         }
                     }
                     s = s + 1
@@ -2028,6 +2041,15 @@ fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
             i = i + 1
         }
         block = block + 1
+    }
+    var d = 0
+    while d < declarations.length() {
+        let declaration = declarations[d]
+        let traitProgram = g_traitDefaultModulePrograms[declaration.moduleIndex]
+        frontendAdoptTraitDefaults(frontend, path, traitProgram,
+            traitProgram.items[declaration.itemIndex].classNode,
+            declaration.importPath, traitNames[d], targetNames[d])
+        d = d + 1
     }
 }
 
