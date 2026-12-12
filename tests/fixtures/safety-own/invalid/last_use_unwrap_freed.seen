@@ -1,0 +1,26 @@
+// EXPECT: E_DROP_NOT_OWNER
+// EXPECT-TEXT: its container still owns the value
+// `.unwrap()` is a read-only query even at the local's last use when its
+// result is a method receiver: the Result keeps owning the payload, so
+// freeing it here would free it twice. Consume with `parsed.intoOk().free()`
+// (projects/seen_ml/qwen38/src/model_lock.seen).
+import core.result.{Result, Ok}
+
+class Digest {
+    var bytes: Array<UInt8>
+}
+
+class DigestError {
+    var code: Int
+}
+
+fun parseDigest(text: String) r: Result<Digest, DigestError> {
+    return Ok<Digest, DigestError>(Digest{bytes: Array<UInt8>()})
+}
+
+fun main() r: Int {
+    let parsed = parseDigest("00")
+    if parsed.isErr() { return 1 }
+    parsed.unwrap().free()
+    return 0
+}

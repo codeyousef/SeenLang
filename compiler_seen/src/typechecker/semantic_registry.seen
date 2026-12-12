@@ -2411,6 +2411,23 @@ class SemanticDeclarationRegistry {
                 enumState)
             return enumState
         }
+        // A resolved identity may name the alias itself (`type Scalar =
+        // Float` gives a parameter the identity `module::Scalar`). The alias
+        // has exactly the properties of its target, spelled in the alias's
+        // own module; the in-progress marker above stops alias cycles.
+        if kind == "TypeAlias" {
+            let aliasTarget = this.decoratorFirstArgument(ownerCanonical,
+                "type_alias")
+            var aliasState = -3
+            if aliasTarget != "" {
+                let target = parseTypeRef(aliasTarget, 0, 0, "")
+                aliasState = this.lifecycleTypePropertyState(declarationIndex,
+                    target, propertyName)
+            }
+            this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
+                aliasState)
+            return aliasState
+        }
         if kind != "Class" and kind != "Struct" {
             this.setLifecycleStoredPropertyState(declarationIndex, propertyName,
                 -3)
