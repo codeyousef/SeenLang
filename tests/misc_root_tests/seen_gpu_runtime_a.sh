@@ -16,9 +16,18 @@ FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=gpu-runtime-a
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 fixtures=(backend error limits device_info discovery operation device device_stress context_lease)
+# Fixtures migrated to every 0.23 rule (automatic drop included) compile with
+# the rules on whatever the caller's unmigrated-test switch says.
+fixture_switch() {
+    case "$1" in
+        operation) echo 0 ;;
+        *) echo "${SEEN_INTERNAL_UNMIGRATED_TESTS:-0}" ;;
+    esac
+}
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do
-        compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        SEEN_INTERNAL_UNMIGRATED_TESTS=$(fixture_switch "$name") \
+            compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     done
 done
 # Metadata and CPU-default imports must not discover or link an accelerator SDK.
@@ -31,7 +40,8 @@ FIXTURE_COMPILE_FLAGS=(--coverage)
 coverage=()
 for name in "${fixtures[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    compile_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+    SEEN_INTERNAL_UNMIGRATED_TESTS=$(fixture_switch "$name") \
+        compile_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     coverage+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"

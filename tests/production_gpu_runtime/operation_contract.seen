@@ -4,7 +4,7 @@ import core.operation_context.{operationContextValidationStatus, validateOperati
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun main() r: Int { unsafe {
-    let memory = seen_memory_used_bytes(); let context = operation()
+    let memory = seen_memory_used_bytes(); var context = operation()
     let valid = gpuCheckOperation(context, "gpu.context")
     if valid.isErr() or not valid.unwrap() { abort("valid GPU operation context rejected") }
     valid.releaseContainer()
@@ -30,20 +30,24 @@ fun main() r: Int { unsafe {
         if index == 2 { context.limits.maxTargets = 0 }
         if index == 3 { context.traceId.value = "invalid trace" }
         if operationContextValidationStatus(context) != index { abort("core context status changed") }
+        // validateOperationContext takes the context: Ok hands it back, and Err
+        // has already released it, so the next status starts from a new one.
         let checked = validateOperationContext(context)
         if index == 0 {
             if checked.isErr() { abort("valid core context rejected") }
+            context = checked.intoOk()
         } else {
             if checked.isOkay() { abort("invalid core context accepted") }
-            let error = checked.unwrapErr()
+            let error = checked.intoErr()
             var expected = "err.001a.cancelled"
             if index == 2 { expected = "err.001a.limit" }
             if index == 3 { expected = "err.001a.invalid" }
             if error.code.value != expected { abort("core context diagnostic changed") }
             error.code.free(); error.subsystem.free(); error.operation.free()
             error.causes.data.free(); error.causes.free(); error.nativeCode.free(); error.free()
+            context = operation()
         }
-        checked.releaseContainer(); index = index + 1
+        index = index + 1
     }
     releaseOperation(context)
     if seen_memory_used_bytes() != memory { abort("GPU context admission leaked allocations") }
