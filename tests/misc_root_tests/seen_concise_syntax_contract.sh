@@ -160,6 +160,9 @@ expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
 expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
 
+# Each closure body has its own expression cache (registers are per function).
+expect_output closure_expression_cache en "cache 4 5 6 5"
+
 expect_output prelude en "prelude 6 1 2 1"
 
 expect_output prelude_explicit_and_shadow en "explicit 1 shadow 105"

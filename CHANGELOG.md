@@ -955,6 +955,14 @@ memory-safety work is complete.
 - A scalar local passed to a `ref`-returning call is not a root of the
   returned borrow, so returning that call's result no longer reports
   E_BORROW_RETURN_ROOT.
+- A closure lowered after another reused that closure's cached arithmetic:
+  `apply(3, |v| v + 1)` then `apply(4, |w| w + 1)` returned an undefined
+  register and failed IR verification. Each closure body starts and leaves
+  with an empty expression cache.
+- A defer inside a closure runs once, when the closure returns. It had stayed
+  registered for the enclosing function's exits, so it ran again there (and
+  failed to link when it named a captured local out of scope), and the
+  enclosing function's defers ran at the closure's own returns.
 - An argument must be of its parameter's type: a call whose argument is a
   String, Bool, number or class where the closed parameter type is another of
   these, or a class that is not the parameter's class or a subclass of it, is
