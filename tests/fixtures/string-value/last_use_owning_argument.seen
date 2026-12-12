@@ -1,8 +1,10 @@
 // A String local passed to an owning parameter at its last use moves its
 // count (docs/memory-model.md: a string is copied only when it is used
 // again), so the callee's release restores the allocator baseline at once.
-// A use inside a loop of a local declared outside it, a later read, a use
-// in one branch only and a closure capture all keep the local's own copy.
+// A scalar or String bound earlier from an owned call or a concatenation
+// holds no borrow, so it does not stop the move. A use inside a loop of a local declared outside
+// it, a later read, a use in one branch only and a closure capture all keep
+// the local's own copy.
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_string_release_owned(own value: String) r: Void
 
@@ -26,6 +28,46 @@ fun movedAtLastUse(seed: Int) r: Void {
     let text = "moved-" + seed.toString() + "-0123456789abcdef"
     release(text)
     check(usedBytes() == before, "a last-use String argument kept a count")
+}
+
+fun measure(text: String) r: Int {
+    return text.length()
+}
+
+fun echo(text: String) r: String {
+    return text
+}
+
+// Earlier bindings of owned scalar and String call results read the local
+// but hold no borrow of it: the last use still moves the count.
+fun boundBeforeLastUse(seed: Int) r: Void {
+    let before = usedBytes()
+    let text = "bound-" + seed.toString() + "-0123456789abcdef"
+    let size = measure(text)
+    release(text)
+    check(usedBytes() == before, "a String read by an earlier scalar binding kept a count")
+    check(size == ("bound-" + seed.toString()).length() + 17, "measured length")
+}
+
+// A concatenation that read the local is a fresh String, not a borrow.
+fun concatenatedBeforeLastUse(seed: Int) r: Void {
+    let before = usedBytes()
+    let digits = "digits-" + seed.toString() + "-0123456789abcdef"
+    let line = "value: " + digits
+    release(digits)
+    check(line.length() == ("value: digits-" + seed.toString()).length() + 17,
+        "a concatenation of a moved String lost its bytes")
+    release(line)
+    check(usedBytes() == before, "a String read by an earlier concatenation kept a count")
+}
+
+// A String bound from an owned call keeps its own count after the move.
+fun echoedBeforeLastUse(seed: Int) r: Void {
+    let text = "echo-" + seed.toString() + "-0123456789abcdef"
+    let copy = echo(text)
+    release(text)
+    check(copy == "echo-" + seed.toString() + "-0123456789abcdef",
+        "a String bound from an owned call lost its count")
 }
 
 // Read again after the call: the callee receives a copy.
@@ -83,6 +125,9 @@ fun captured(seed: Int) r: Void {
 
 fun round(seed: Int) r: Void {
     movedAtLastUse(seed)
+    boundBeforeLastUse(seed)
+    concatenatedBeforeLastUse(seed)
+    echoedBeforeLastUse(seed)
     readAfterCall(seed)
     loopCarried(seed)
     perIteration(seed)

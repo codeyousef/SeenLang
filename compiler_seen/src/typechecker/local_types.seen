@@ -1,6 +1,7 @@
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, semanticNativeMapAllocationPayload, semanticBoundMethodIndex, semanticBoundGenericOwner}
 import typechecker.semantic_registry.{semanticClassHasInheritance, semanticClassInheritanceParent}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
+import types.send_share.{sendShareBuiltinScalar}
 // local_types.seen - local type resolution for migrated modules.
 // Work item T1 (FEL-3117/FEL-3127), design section 9 row T1 and rule O9.
 //
@@ -5853,6 +5854,10 @@ var g_localHasFieldExtraction: Bool = false
 var g_localAliasNames: Array<String> = Array<String>()
 var g_localAliasLines: Array<Int> = Array<Int>()
 var g_localAliasColumns: Array<Int> = Array<Int>()
+// 1 when the read at the same index is by a binding whose value cannot
+// borrow what it read (localValueDetached): such a binding never keeps an
+// owning-parameter String argument alive.
+var g_localAliasDetached: Array<Int> = Array<Int>()
 // Extraction sites of the module kept as borrowed getters because the
 // local is read again: key "owner|line|column|name|method", text names
 // the later use. Diagnostics read it to suggest the consuming form.
@@ -5923,6 +5928,7 @@ fun localResetLastUses() r: Void {
     while g_localAliasNames.length() > 0 { g_localAliasNames.pop() }
     while g_localAliasLines.length() > 0 { g_localAliasLines.pop() }
     while g_localAliasColumns.length() > 0 { g_localAliasColumns.pop() }
+    while g_localAliasDetached.length() > 0 { g_localAliasDetached.pop() }
 }
 
 fun localResetLaterUses() r: Void {
@@ -6091,8 +6097,61 @@ fun localCollectExcludedInExpression(expression: ParserExpressionNode,
     }
 }
 
-fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
-    declared: Array<String>) r: Void {
+// A binding of this value holds no borrow of a String local it reads: a
+// literal; a plain local (a String binding keeps its own count); arithmetic,
+// comparison, concatenation or interpolation of such values (a fresh value);
+// or a call of a declared function, not a local function value, that returns
+// an owned builtin scalar or String. The local scope is not bound yet when
+// this runs, so method calls (their receiver type is unknown) and calls of
+// names declared or bound in the body stay conservative, as do address-of, casts,
+// projections and every other form, which may hand out a view.
+fun localValueDetached(env: LocalTypeEnv,
+    registry: SemanticDeclarationRegistry, value: ParserExpressionNode,
+    declared: Array<String>, excluded: Array<String>) r: Bool {
+    let kind = value.kind
+    if kind == "Literal" { return true }
+    if kind == "Variable" or kind == "VarExpr" {
+        var name = value.variableName
+        if name == "" { name = value.literalValue }
+        return value.operands.length() == 0 and value.arguments.length() == 0 and
+            name != "" and placeIsRoot(name)
+    }
+    if kind == "Call" {
+        if value.callee == "" or localStringListHas(declared, value.callee) or
+            localStringListHas(excluded, value.callee) {
+            return false
+        }
+        let index = localCalleeIndex(env, registry, value)
+        if index < 0 { return false }
+        let spelling = registry.callableReturnTypeName(index)
+        if spelling != "String" and not sendShareBuiltinScalar(spelling) { return false }
+        if registry.lookupIndex(registry.modules[index], spelling) != -1 { return false }
+        let canonical = registry.canonicalNames[index]
+        if auditedPayloadQueryContract(canonical) or
+            nativeMapMethodContract(canonical) != "" { return false }
+        return not localCallableReturnsBorrow(env, registry, index)
+    }
+    let negation = kind == "Unary" and (value.operator == "-" or
+        value.operator == "not" or value.operator == "!" or value.operator == "~")
+    if kind != "Binary" and kind != "StringInterpolation" and not negation { return false }
+    var i = 0
+    while i < value.operands.length() {
+        if not localValueDetached(env, registry, value.operands[i], declared,
+            excluded) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < value.arguments.length() {
+        if not localValueDetached(env, registry, value.arguments[i], declared,
+            excluded) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fun localCollectExcludedInBlock(env: LocalTypeEnv,
+    registry: SemanticDeclarationRegistry, block: BlockNode,
+    excluded: Array<String>, declared: Array<String>) r: Void {
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
@@ -6107,9 +6166,12 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
                     statement.bindingKind != "" {
                     excluded.push(statement.variableName)
                 }
+                let detached = statement.bindingKind == "" and
+                    localValueDetached(env, registry, statement.initializer, declared,
+                        excluded)
                 declared.push(statement.variableName)
                 localRecordAliasReads(statement.initializer, statement.line,
-                    statement.column)
+                    statement.column, detached)
             } else if statement.variableName != "" {
                 excluded.push(statement.variableName)
             }
@@ -6123,25 +6185,32 @@ fun localCollectExcludedInBlock(block: BlockNode, excluded: Array<String>,
                 line, column)
             localCollectExcludedInExpression(statement.loopCondition, excluded,
                 line, column)
-            localCollectExcludedInBlock(statement.thenBranch, excluded, declared)
-            localCollectExcludedInBlock(statement.elseBranch, excluded, declared)
-            localCollectExcludedInBlock(statement.loopBody, excluded, declared)
+            localCollectExcludedInBlock(env, registry, statement.thenBranch,
+                excluded, declared)
+            localCollectExcludedInBlock(env, registry, statement.elseBranch,
+                excluded, declared)
+            localCollectExcludedInBlock(env, registry, statement.loopBody,
+                excluded, declared)
         }
         i = i + 1
     }
 }
 
 fun localRecordAliasReads(expression: ParserExpressionNode,
-    line: Int, column: Int) r: Void {
+    line: Int, column: Int, detached: Bool = false) r: Void {
     let names = Array<String>()
     localCollectMentionedNames(expression, names, true)
+    var mark = 0
+    if detached { mark = 1 }
     var i = 0
     while i < names.length() {
         g_localAliasNames.push(names[i])
         g_localAliasLines.push(line)
         g_localAliasColumns.push(column)
+        g_localAliasDetached.push(mark)
         i = i + 1
     }
+    names.free()
 }
 
 // True when a binding before the extraction's statement (at line, column),
@@ -6150,12 +6219,14 @@ fun localRecordAliasReads(expression: ParserExpressionNode,
 // implicitly. A binding after the extraction cannot hold one yet, and a
 // loop-carried local never consumes.
 fun localAliasReadElsewhere(name: String, line: Int, column: Int,
-    declarationLine: Int, declarationColumn: Int) r: Bool {
+    declarationLine: Int, declarationColumn: Int,
+    skipDetached: Bool = false) r: Bool {
     var i = 0
     while i < g_localAliasNames.length() {
         let readLine = g_localAliasLines[i]
         let readColumn = g_localAliasColumns[i]
-        if placesOverlap(g_localAliasNames[i], name) and
+        if not (skipDetached and g_localAliasDetached[i] == 1) and
+            placesOverlap(g_localAliasNames[i], name) and
             not (readLine == declarationLine and
                 readColumn == declarationColumn) and
             (readLine < line or (readLine == line and readColumn < column)) {
@@ -6502,9 +6573,11 @@ fun localMarkLastUseArgumentsStatement(body: BlockNode,
             let declaration = [0, 0]
             let after = localLastUseAfter(body, indices, roles, name,
                 declaration, true)
+            // A binding of a detached value (a fresh String or scalar)
+            // holds no borrow of the local.
             if after == "" and not localAliasReadElsewhere(name,
                 statement.line, statement.column, declaration[0],
-                declaration[1]) {
+                declaration[1], true) {
                 marks.push(position + name)
             }
         }
@@ -6585,7 +6658,8 @@ fun localAnalyzeLastUses(env: LocalTypeEnv, registry: SemanticDeclarationRegistr
         declared.push(function.params[p].name)
         p += 1
     }
-    localCollectExcludedInBlock(function.body, excluded, declared)
+    localCollectExcludedInBlock(env, registry, function.body, excluded,
+        declared)
     let indices = Array<Int>()
     let roles = Array<Int>()
     localLastUseVisitBlock(function.body, function.body, indices, roles, -1,
