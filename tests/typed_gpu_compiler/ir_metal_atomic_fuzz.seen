@@ -2,40 +2,51 @@ import codegen.gpu_source.{lowerGpuSource}
 import codegen.gpu_ir_ops.{GPU_IR_ATOMIC_RMW, GPU_IR_ATOMIC_COMPARE}
 import codegen.gpu_options.{GpuOptions}
 import codegen.gpu_artifact.{buildGpuArtifact}
+import codegen.gpu_ir_model.{GpuIrModule}
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun requireAtomicFuzz(value: Bool) r: Void { if not value { abort("Metal atomic malformed-IR or target fuzz contract failed") } }
+// The mutated instruction is reached through the module on each call, so no
+// borrow of it stays live while buildGpuArtifact reads the whole module.
+fun mutateAtomic(ref module: GpuIrModule, index: Int, mode: Int, seed: Int) r: Void {
+    ref operation = module.functions[0].blocks[0].instructions[index]
+    if mode == 0 { operation.memoryScope = 5 + seed % 100 }
+    if mode == 1 { operation.memoryOrder = 6 + seed % 100 }
+    if mode == 2 { operation.immediate = 9 + seed % 100 }
+    if mode == 3 { operation.operands[0] = 0 }
+    if mode == 5 { operation.memorySpaces = 2 }
+    if mode == 8 { operation.opcode = GPU_IR_ATOMIC_COMPARE }
+}
+fun restoreAtomic(ref module: GpuIrModule, index: Int, resource: Int) r: Void {
+    ref operation = module.functions[0].blocks[0].instructions[index]
+    operation.opcode = GPU_IR_ATOMIC_RMW; operation.memoryScope = 4; operation.memoryOrder = 4
+    operation.memorySpaces = 1; operation.immediate = 2; operation.operands[0] = resource
+}
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes()
     let lowered = lowerGpuSource("@compute(1) fun checked(data: Buffer<Int32>, output: WriteBuffer<Int32>) { output[0] = atomicAdd(data, 0, 1, AcquireRelease, DeviceScope) }", "metal-atomic-fuzz.seen")
     requireAtomicFuzz(lowered.isOkay()); let module = lowered.intoOk()
     let block = module.functions[0].blocks[0]; var index = 0
     while index < block.instructions.length() and block.instructions[index].opcode != GPU_IR_ATOMIC_RMW { index = index + 1 }
-    requireAtomicFuzz(index < block.instructions.length()); let operation = block.instructions[index]
-    let resource = operation.operands[0]; let options = GpuOptions.create(); options.backend = "metal"; options.target = "macos15"
+    requireAtomicFuzz(index < block.instructions.length()); let resource = block.instructions[index].operands[0]
+    let options = GpuOptions.create(); options.backend = "metal"; options.target = "macos15"
     // One pass over the full mutation table: every mode runs exactly once.
     let baseline = seen_memory_used_bytes(); let cases = 10; var seed = 1098; var iterations = 0
     while iterations < cases {
         seed = (seed * 48271) % 2147483647; let mode = iterations
-        if mode == 0 { operation.memoryScope = 5 + seed % 100 }
-        if mode == 1 { operation.memoryOrder = 6 + seed % 100 }
-        if mode == 2 { operation.immediate = 9 + seed % 100 }
-        if mode == 3 { operation.operands[0] = 0 }
+        mutateAtomic(module, index, mode, seed)
         if mode == 4 { options.target = "macos13" }
-        if mode == 5 { operation.memorySpaces = 2 }
         if mode == 7 { options.target = "macos14" }
-        if mode == 8 { operation.opcode = GPU_IR_ATOMIC_COMPARE }
         if mode == 9 { options.target = "macos99" }
         let result = buildGpuArtifact(module, options)
         if mode == 6 {
-            requireAtomicFuzz(result.isOkay()); let artifact = result.unwrap(); artifact.release()
+            requireAtomicFuzz(result.isOkay()); let artifact = result.intoOk(); artifact.release()
         } else {
-            requireAtomicFuzz(result.isErr()); let error = result.unwrapErr()
+            requireAtomicFuzz(result.isErr()); let error = result.intoErr()
             requireAtomicFuzz(not error.valid and error.diagnostics.length() > 0 and error.diagnostics.length() <= 64)
             if mode == 4 or mode == 7 { requireAtomicFuzz(error.diagnostics[0].code == "E_GPU_METAL_CAPABILITY") }
             error.release()
-        }; result.releaseContainer()
-        operation.opcode = GPU_IR_ATOMIC_RMW; operation.memoryScope = 4; operation.memoryOrder = 4
-        operation.memorySpaces = 1; operation.immediate = 2; operation.operands[0] = resource; options.target = "macos15"
+        }
+        restoreAtomic(module, index, resource); options.target = "macos15"
         requireAtomicFuzz(seen_memory_used_bytes() == baseline); iterations = iterations + 1
     }
     options.release(); module.release()

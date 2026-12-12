@@ -13,14 +13,13 @@ fun requireSynchronization(value: Bool) r: Void {
 fun checkSynchronizationArtifact(module: GpuIrModule, options: GpuOptions, admitted: Bool) r: Void {
     let built = buildGpuArtifact(module, options)
     if admitted {
-        if built.isErr() { gpuPrintValidation(built.unwrapErr()) }
-        requireSynchronization(built.isOkay()); let artifact = built.unwrap(); artifact.release()
+        if built.isErr() { let rejected = built.intoErr(); gpuPrintValidation(rejected); rejected.release(); requireSynchronization(false); return }
+        let artifact = built.intoOk(); artifact.release()
     } else {
-        requireSynchronization(built.isErr()); let error = built.unwrapErr()
+        requireSynchronization(built.isErr()); let error = built.intoErr()
         requireSynchronization(error.diagnostics.length() == 1 and error.diagnostics[0].code == "E_GPU_METAL_CAPABILITY")
         requireSynchronization(error.diagnostics[0].functionIndex == 0); error.release()
     }
-    built.releaseContainer()
 }
 @noinline
 fun checkSynchronization(source: String, mode: Int) r: Void { unsafe {
