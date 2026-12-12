@@ -955,6 +955,13 @@ memory-safety work is complete.
 - A scalar local passed to a `ref`-returning call is not a root of the
   returned borrow, so returning that call's result no longer reports
   E_BORROW_RETURN_ROOT.
+- `E_ARGUMENT_TYPE` also judges constructor arguments (against the fields
+  they initialize, positional or named), named arguments (against the
+  parameter they name), arguments to a local function value (against its
+  type), and function parameters: a lambda must take the function type's
+  parameters (it stopped code generation with E_FUNCTION_VALUE_ABI) and a
+  number, Bool, String or object is not a function (`apply(3, 7)` compiled
+  and called address 7).
 - A closure lowered after another reused that closure's cached arithmetic:
   `apply(3, |v| v + 1)` then `apply(4, |w| w + 1)` returned an undefined
   register and failed IR verification. Each closure body starts and leaves

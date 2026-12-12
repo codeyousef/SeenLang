@@ -2212,6 +2212,36 @@ fun testArgumentTypes() r: Void {
         "fun main() r: Int { if flag(1) { return 1 }\n return 0 }\n")
     semanticExpect(flagged.contains("E_ARGUMENT_TYPE: argument 'on' of 'flag' has type 'Int', but the parameter is 'Bool'"),
         "an Int argument for a Bool parameter is rejected:\n" + flagged)
+    // Named arguments are judged against the parameter they name.
+    let named = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int { return h(x: \"str\") }\n")
+    semanticExpect(named.contains("E_ARGUMENT_TYPE: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"),
+        "a named argument is judged by its parameter:\n" + named)
+    // Constructor arguments are judged against their fields.
+    let constructed = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun main() r: Int {\n    let p = Problem(\"x\")\n    let q = Problem(code: true)\n" +
+        "    return p.code + q.code\n}\n")
+    semanticExpect(constructed.contains("E_ARGUMENT_TYPE: argument '1' of 'Problem' has type 'String', but the parameter is 'Int'") and
+        constructed.contains("E_ARGUMENT_TYPE: argument 'code' of 'Problem' has type 'Bool', but the parameter is 'Int'"),
+        "constructor arguments are judged by their fields:\n" + constructed)
+    // A function value's arguments are judged against its type, and a
+    // function parameter takes a function.
+    let called = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun apply(x: Int, f: (Int) -> Int) r: Int { return f(x) }\n" +
+        "fun main() r: Int {\n    let f: (Int) -> Int = |v| v + 1\n" +
+        "    return f(\"x\") + apply(3, 7) + apply(3, || 5)\n}\n")
+    semanticExpect(called.contains("E_ARGUMENT_TYPE: argument 1 of function value 'f' has type 'String', but the parameter is 'Int'") and
+        called.contains("E_ARGUMENT_TYPE: argument 'f' of 'apply' has type 'Int', but the parameter is '(Int) -> Int'") and
+        called.contains("E_ARGUMENT_TYPE: argument 'f' of 'apply' is a lambda taking 0 parameters, but the parameter is '(Int) -> Int'"),
+        "function values and function parameters are judged:\n" + called)
+    let accepted2 = argumentTypeDiagnostics(argumentTypeDeclarations() +
+        "fun apply(x: Int, f: (Int) -> Int) r: Int { return f(x) }\n" +
+        "fun twice(v: Int) r: Int { return v * 2 }\n" +
+        "fun main() r: Int {\n    let f: (Int) -> Int = |v| v + 1\n" +
+        "    let p = Problem(4)\n" +
+        "    return f(2) + apply(3, |v| v + 1) + apply(3, twice) + h(x: 2) + p.code\n}\n")
+    semanticExpect(not accepted2.contains("E_ARGUMENT_TYPE"),
+        "matching named, constructor, function value and lambda arguments are accepted:\n" + accepted2)
 }
 
 fun main() r: Int {

@@ -283,6 +283,10 @@ check_rejected call_trailing_block "a trailing block is not passed as an argumen
 check_rejected call_argument_type_string "E_ARGUMENT_TYPE]: argument 'x' of 'h' has type 'String', but the parameter is 'Int'"
 check_rejected call_argument_type_class "E_ARGUMENT_TYPE]: argument 'p' of 'report'"
 check_rejected call_argument_type_method "E_ARGUMENT_TYPE]: argument 'amount' of 'Account.deposit' has type 'Bool', but the parameter is 'Int'"
+check_rejected call_argument_type_constructor "E_ARGUMENT_TYPE]: argument '2' of 'Point' has type 'String', but the parameter is 'Int'"
+check_rejected call_argument_type_named "E_ARGUMENT_TYPE]: argument 'factor' of 'scaled' has type 'String', but the parameter is 'Int'"
+check_rejected call_argument_type_function_value "E_ARGUMENT_TYPE]: argument 1 of function value 'inc' has type 'Bool', but the parameter is 'Int'"
+check_rejected call_argument_type_function_parameter "E_ARGUMENT_TYPE]: argument 'f' of 'apply' has type 'Int', but the parameter is '(Int) -> Int'"
 
 # A default that names a later field is reported once.
 order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"
