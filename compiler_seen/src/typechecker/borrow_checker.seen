@@ -45,7 +45,7 @@ import parser.real_parser.{StatementNode, ParserExpressionNode, ParamNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, parserClosureBlockAt, closureHasBlock}
-import parser.real_parser.{getUiCallArgName}
+import parser.real_parser.{getUiCallArgName, genericParameterCount}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload, semanticResolveClosedTypeArgument}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
@@ -6670,6 +6670,79 @@ fun bcFootprintDeferredEffects(acc: Array<String>, canonical: String,
     }
 }
 
+// True when `canonical` is declared `extern` (a runtime-provided C function
+// or a forward declaration resolved at link time).
+fun bcCanonicalIsForeign(registry: SemanticDeclarationRegistry, canonical: String) r: Bool {
+    let index = registry.findCanonical(canonical)
+    if index < 0 or index >= registry.declarationDetails.length() { return false }
+    let detail = registry.declarationDetails[index]
+    return detail == "#extern" or detail == "#safe_extern"
+}
+
+// An extern function has no Seen body whose conventions inference could
+// read: an unwritten argument it may write through (a pointer, a collection
+// or an object) is a write. Scalars, Bool, Char and String are passed by
+// value and only read.
+fun bcForeignArgumentMayBeWritten(spelling: String) r: Bool {
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" { return true }
+    if reference.arguments.length() != 0 { return true }
+    let base = reference.base
+    if base == "ptr" or base == "Ptr" or base == "Any" or base == "StringBuilder" {
+        return true
+    }
+    return not semanticIsBuiltinType(base)
+}
+
+// True when a value of this type gives C code no way to reach a Seen global
+// or run Seen code: scalars, Bool, Char, String, StringBuilder, raw
+// pointers and pointers to those or to Void, and built-in collections of
+// them. A function type, Any or dyn, a type parameter and every declared
+// Seen type (an object the C side could follow to other Seen objects) do
+// not qualify.
+fun bcForeignTypeReachesNoGlobal(reference: TypeRef, depth: Int) r: Bool {
+    if depth > 16 or not reference.valid { return false }
+    if reference.kind == "pointer" or reference.kind == "const_pointer" or
+        reference.kind == "fixed_array" {
+        if reference.arguments.length() == 0 { return false }
+        let pointee = reference.arguments[0]
+        if pointee.kind == "named" and pointee.base == "Void" { return true }
+        return bcForeignTypeReachesNoGlobal(pointee, depth + 1)
+    }
+    if reference.kind != "named" { return false }
+    let base = reference.base
+    if base == "Any" or base == "Never" { return false }
+    if not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 {
+        return false
+    }
+    var i = 0
+    while i < reference.arguments.length() {
+        if not bcForeignTypeReachesNoGlobal(reference.arguments[i], depth + 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// An extern function whose parameters give the C side no callback and no
+// Seen object to follow cannot touch a Seen global: C code cannot name one.
+// What it does to its arguments counts at each call, by their convention.
+fun bcExternReachesNoGlobal(function: FunctionNode) r: Bool {
+    if genericParameterCount(function.decorators) != 0 { return false }
+    var i = 0
+    while i < function.params.length() {
+        let reference = parseTypeRef(function.params[i].paramType.typeName,
+            0, 0, "")
+        let reachesNone = bcForeignTypeReachesNoGlobal(reference, 0)
+        reference.free()
+        if not reachesNone { return false }
+        i = i + 1
+    }
+    return true
+}
+
 // Whether passing argument `argument` may modify the place it names, from
 // the callee's parameter convention: a written word decides, and an
 // unwritten slot is emitted as a deferred 'a:' effect resolved after the
@@ -6685,6 +6758,10 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, registry: SemanticDeclarationRegi
             let function = program.items[bc.functionItems[index]].function
             if argument < function.params.length() {
                 let written = parameterConvention(function.params[argument])
+                if written == "" and function.isExtern {
+                    return bcForeignArgumentMayBeWritten(
+                        function.params[argument].paramType.typeName)
+                }
                 if written == "" {
                     bcFootprintDeferredEffects(acc,
                         bcLocalCanonical(bc, "", function.name), argument, inputs)
@@ -6704,6 +6781,9 @@ fun bcFootprintArgumentWrites(bc: BorrowCheck, registry: SemanticDeclarationRegi
         argument < callee.declaredParameters.length() {
         let written = callee.declaredAt(argument)
         if written != "" { return written != "borrow" }
+        if bcCanonicalIsForeign(registry, callee.canonical) {
+            return bcForeignArgumentMayBeWritten(callee.parameterTypeAt(argument))
+        }
         bcFootprintDeferredEffects(acc, callee.canonical,
             argument + callee.slotOffset, inputs)
         // A word already known here (a stricter rule for an unmigrated
@@ -6938,6 +7018,20 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, registry: SemanticDeclarationRegistr
         callees.push("")
         return
     }
+    if function.isExtern {
+        // No body: a C function touches no global unless its parameters
+        // hand it a callback or a Seen object; a forward declaration of a
+        // Seen function takes that definition's effects in the graph solve
+        // ("x:" names the link symbol). Without the solve both stay opaque.
+        bc.footprintKeys.push(key)
+        if useSolved or not bcExternReachesNoGlobal(function) {
+            bc.footprintGlobals.push("*")
+        } else {
+            bc.footprintGlobals.push("")
+        }
+        callees.push("x:" + function.name)
+        return
+    }
     bc.functionCanonical = canonical
     bc.functionName = function.name
     bc.ownerClass = insideClass
@@ -7076,7 +7170,7 @@ fun bcGlobalEffectRecords(bc: BorrowCheck, registry: SemanticDeclarationRegistry
             if end == calls.length() or calls.byteAt(end) == 44 {
                 if end > begin {
                     let called = calls.substring(begin, end)
-                    if called.startsWith("d:") {
+                    if called.startsWith("d:") or called.startsWith("x:") {
                         canonicalCalls = bcListAdd(canonicalCalls, called)
                     } else if called.startsWith("c:") {
                         canonicalCalls = bcListAdd(canonicalCalls,

@@ -3295,12 +3295,47 @@ fun solveGlobalEffects(records: Array<String>) r: Void {
         first.push(-1)
         i = i + 1
     }
+    // Link symbols of the graph's Seen top-level functions, for extern
+    // declarations ("x:<symbol>"): a forward declaration of a Seen function
+    // takes the effects of every definition with its symbol, and an extern
+    // with none is a C function, which keeps its own direct effects.
+    let symbols = ConventionSolve.new()
+    let symbolFirst = Array<Int>()
+    let symbolNext = Array<Int>()
+    i = 0
+    while i < names.length() {
+        symbolNext.push(-1)
+        let separator = names[i].lastIndexOf("::")
+        if separator > 0 and not calls[i].contains("x:") {
+            let symbol = names[i].substring(separator + 2, names[i].length())
+            if not symbol.contains(".") {
+                let slot = symbols.slot(symbol)
+                while symbolFirst.length() <= slot { symbolFirst.push(-1) }
+                symbolNext[i] = symbolFirst[slot]
+                symbolFirst[slot] = i
+            }
+        }
+        i = i + 1
+    }
     i = 0
     while i < names.length() {
         let targets = conventionRecordRoots(calls[i])
         var t = 0
         while t < targets.length() {
             var called = targets[t]
+            if called.startsWith("x:") {
+                let slot = symbols.find(called.substring(2, called.length()))
+                var definition = -1
+                if slot >= 0 { definition = symbolFirst[slot] }
+                if definition >= 0 { effects[i] = "" }
+                while definition >= 0 {
+                    from.push(i)
+                    next.push(first[definition])
+                    first[definition] = from.length() - 1
+                    definition = symbolNext[definition]
+                }
+                called = ""
+            }
             if called.startsWith("d:") {
                 let hash = called.indexOf("#", 0)
                 let equal = called.indexOf("=", 0)

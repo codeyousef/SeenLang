@@ -56,6 +56,7 @@ for fixture in "$FIXTURES"/languages/*.seen; do
 done
 [ "$language_count" -ge 1 ] || fail "no non-English fixture"
 [ -f "$FIXTURES/modules/a4_main.seen" ] || fail "no cross-module rule A4 fixture"
+[ -f "$FIXTURES/modules/extern_forward_main.seen" ] || fail "no extern forward declaration fixture"
 # Exactly one runtime definition of the rule A4 panic: seen_link.c (the
 # link runtime) in the integrated tree, or the weak fallback in
 # seen_runtime.c on a branch without it.
@@ -284,5 +285,17 @@ actual="$(printf '%s\n' "$output" | tail -n 1)"
 found="$(cat "$WORK_DIR/a4_main-ir"/*.ll | grep -c 'call void @seen_borrow_panic_overlap' || true)"
 [ "$found" = "$expected_checks" ] ||
     fail "a4_main: $found disjointness checks in the IR, expected $expected_checks"
+
+# An extern forward declaration of a Seen function defined in another module
+# has that definition's global effects, found by its link symbol.
+forward_main="$FIXTURES/modules/extern_forward_main.seen"
+forward_code="$(sed -n '1s|^// EXPECT: ||p' "$forward_main")"
+if run_compiler check "$forward_main" >"$WORK_DIR/extern_forward.raw" 2>&1; then
+    fail "extern_forward_main: accepted by seen check"
+fi
+strip_colour "$WORK_DIR/extern_forward.raw" | grep -Fq "error[$forward_code]" || {
+    strip_colour "$WORK_DIR/extern_forward.raw" | sed -n '1,30p' >&2
+    fail "extern_forward_main: seen check did not report $forward_code"
+}
 
 echo "PASS: safety borrow contract (seen check and seen compile: $invalid_count rejected, $happy_count accepted)"
