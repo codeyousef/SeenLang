@@ -1,3 +1,4 @@
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames, structFieldTypes, structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl}
 import codegen.ir_struct_layout_build.{prepareStructLayoutRegistrationSnapshotImpl}
 import parser.real_parser.{ClassNode}
@@ -42,6 +43,32 @@ import codegen.ir_drop_glue.{dropBindRegistry, dropBindValueLayouts,
     dropStringTempMark, dropValueGroupTempsSince, dropValueAliasGroupTemp,
     dropValueClaimGroupTemp, dropSetCurrentResultBorrowed, dropCurrentResultBorrowed, dropSetCurrentResultHeaderView, dropCurrentResultHeaderView, dropEnterNestedFunction, dropLeaveNestedFunction, dropResetFunctionState, dropActiveImmutableValueClass, dropActiveInlineValueType, dropBindActiveValueLayouts, dropResetValueLayouts, dropInlineValueType, dropImmutableValueClass, dropValueGlobalSlotDefinitionsFor, dropSlotLlvmType, emitDropZeroSlot, emitDropLoadSlot, emitDropGlueDefinition, emitDropValue, dropBindGenericParameters, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropConstructionCleanupDefinitionsFor, dropConstructionCleanupCallback, dropRegisterCleanupTemp, dropConstructionTempPending, dropClaimConstructionTemp}
 
+
+// The drop glue reads the class tables of the codegen registry
+// (ir_codegen_state owns them); dropBindRegistry only binds it to them.
+fun bindDropRegistryTables(move names: Array<String>, move layouts: Array<String>,
+    move fieldTypes: Array<String>, move sizes: Array<Int>,
+    move methodNames: Array<String>, move methodReturns: Array<String>,
+    excludedTypes: String) r: Void {
+    // Rows stay rectangular: field names and LLVM field types are unused here.
+    let fieldNames = Array<String>()
+    let llvmFieldTypes = Array<String>()
+    var row = 0
+    while row < names.length() {
+        fieldNames.push("")
+        llvmFieldTypes.push("")
+        row = row + 1
+    }
+    structFieldNames = fieldNames
+    structLlvmFieldTypes = llvmFieldTypes
+    structNames = names
+    structLayouts = layouts
+    structFieldTypes = fieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodReturns
+    dropBindRegistry(excludedTypes)
+}
 fun expectValueFields(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -396,7 +423,7 @@ fun main() r: Int {
     // Build all metadata before transferring its ownership to the registry.
     let noMethods = Array<String>()
     let noMethodReturns = Array<String>()
-    dropBindRegistry(names, layouts, fieldTypes, sizes, noMethods,
+    bindDropRegistryTables(names, layouts, fieldTypes, sizes, noMethods,
         noMethodReturns, "Leaf|Nested")
     dropBindValueLayouts("Leaf|Nested", "Child|Envelope")
     let constructorCleanup = dropConstructionCleanupDefinitionsFor("Child")
@@ -776,7 +803,7 @@ fun main() r: Int {
     let partialSizes = [8, 16, 24, 24, 16, 16, 24]
     let partialMethods = ["drop", "", "drop", "", "", "", "drop"]
     let partialReturns = ["Void", "", "Void", "", "", "", "Void"]
-    dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
+    bindDropRegistryTables(partialNames, partialLayouts, partialFields, partialSizes,
         partialMethods, partialReturns, "UserMark|UserPair")
     dropBindValueLayouts("UserMark|UserPair", "")
     dropBindInlineUserCleanupLayouts("UserMark|UserPair")
@@ -874,10 +901,13 @@ fun main() r: Int {
         "private body attaches caller flag addresses without resetting their values")
     // The state-aware owner query reads the module's registered class layout.
     let frameHolderIndex = 2
-    let frameRow = ensureStructEntryWithGlobalStateImpl(partialNames[frameHolderIndex])
-    applyStructLayoutRegistrationWithGlobalStateImpl(frameRow, partialNames[frameHolderIndex],
-        partialLayouts[frameHolderIndex], "pair,next", partialFields[frameHolderIndex],
-        partialSizes[frameHolderIndex], partialMethods[frameHolderIndex], partialReturns[frameHolderIndex])
+    // The partial tables are the registry's own tables now; register the
+    // FrameHolder row (index 2 of them) by its values.
+    let frameRow = ensureStructEntryWithGlobalStateImpl("FrameHolder")
+    expectValueFields(frameRow == frameHolderIndex,
+        "the bound registry tables already hold FrameHolder")
+    applyStructLayoutRegistrationWithGlobalStateImpl(frameRow, "FrameHolder",
+        "{ %UserPair, i64 }", "pair,next", "UserPair|FrameHolder", 24, "drop", "Void")
     let previousActive = getActiveVarCountWithGlobalStateImpl()
     setActiveVarCountWithGlobalStateImpl(1)
     dropRegisterOwner("this", "%frame.this", "FrameHolder", 0)
@@ -888,9 +918,9 @@ fun main() r: Int {
         "private destructor roots are actual addresses, never loaded as owner slots")
     rootExpression.free()
     setActiveVarCountWithGlobalStateImpl(previousActive)
-    // Resume the leaf glue checks with all seven synthetic layouts.
-    dropBindRegistry(partialNames, partialLayouts, partialFields, partialSizes,
-        partialMethods, partialReturns, "UserMark|UserPair")
+    // Resume the leaf glue checks with all seven synthetic layouts, which
+    // the registry still holds.
+    dropBindRegistry("UserMark|UserPair")
     dropEnterNestedFunction()
     expectValueFields(not dropExternalDestructorReceiver("%frame.this"),
         "nested body must not borrow its enclosing destructor flag frame")
@@ -904,7 +934,7 @@ fun main() r: Int {
     let framedPending = Array<String>()
     let framedFields = ["UserPair", "FrameHolder"]
     dropAppendObjectGlue(framedGlue, "FrameHolder", 2, framedFields,
-        "FrameHolder_drop", framedPending, "", true)
+        "FrameHolder_drop", framedPending, "", true, 0)
     let framedCode = framedGlue.toString()
     expectValueFields(framedCode.contains("call void @seen_drop_frames_run(i64 %h, ptr @\"FrameHolder.__chain_step\"") and
         framedCode.contains("define linkonce_odr void @\"FrameHolder.__chain_step\"(i64 %h, ptr %work, ptr %state)") and
@@ -931,7 +961,7 @@ fun main() r: Int {
     let heapFramedPending = Array<String>()
     let heapFramedFields = ["UserMark", "HeapChild", "UserMark"]
     dropAppendObjectGlue(heapFramedGlue, "HeapFrame", 6, heapFramedFields,
-        "HeapFrame_drop", heapFramedPending, "", true)
+        "HeapFrame_drop", heapFramedPending, "", true, 0)
     let heapFramedCode = heapFramedGlue.toString()
     expectValueFields(heapFramedCode.contains("%drop.frame = alloca [6 x i1]") and
         heapFramedCode.indexOf("call void @\"HeapFrame__drop_body\"") < heapFramedCode.indexOf("%drop.word.0 =") and
