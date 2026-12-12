@@ -51,6 +51,8 @@ run_logged() {
 mkdir -p "$TMP_DIR/target"
 cat >"$TMP_DIR/math_utils.seen" <<'SEEN'
 type Scalar = Float
+type Label = String
+type Wide = Scalar
 
 @trait
 pub class ScalarTrait {
@@ -70,6 +72,16 @@ pub fun takesInt(value: Int) r: Int {
 }
 
 pub fun aliasRelu(value: Scalar) r: Scalar {
+    return value
+}
+
+// An alias has its target's ownership properties: a borrowed parameter of
+// a Copy (or Value) alias is copied out, never moved from the caller.
+pub fun aliasLabel(value: Label) r: Label {
+    return value
+}
+
+pub fun aliasWide(value: Wide) r: Wide {
     return value
 }
 
