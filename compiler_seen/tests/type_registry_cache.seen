@@ -11,7 +11,7 @@ import codegen.ir_field_registry.{
     findCachedChainedPathTypeRecordImpl, cacheChainedPathTypeImpl
 }
 import codegen.ir_type_info.{resetTypeInfoLookupCaches, findStructIdx}
-import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
+import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl, getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
 import codegen.ir_infer_type.{resetMethodBoolSuffixCache,
     inferMethodCallBoolSuffixImpl}
@@ -215,9 +215,17 @@ fun testSeenFieldTypeCache() r: Void {
         sameLengthStructNames, sameLengthFieldNames, sameLengthFieldTypes) ==
         "Bool", "seen field type cache rejects stale same-length layout")
 
+    // A missing field has no type: the miss is cached as unknown (""), and
+    // only slot layout asks for the i64 default.
     expect(getSeenFieldTypeImpl("CacheFieldRecord", "missing",
         sameLengthStructNames, sameLengthFieldNames, sameLengthFieldTypes) ==
-        "Int", "seen field type cache stores misses as default Int")
+        "", "seen field type lookup reports a missing field as unknown")
+    expect(getSeenFieldTypeImpl("CacheFieldRecord", "missing",
+        sameLengthStructNames, sameLengthFieldNames, sameLengthFieldTypes) ==
+        "", "seen field type cache stores misses as unknown")
+    expect(getSeenFieldTypeOrSlotDefaultImpl("CacheFieldRecord", "missing",
+        sameLengthStructNames, sameLengthFieldNames, sameLengthFieldTypes) ==
+        "Int", "slot layout of a missing field uses the i64 default")
 
     let lateFieldNames = Array<String>()
     let lateFieldTypes = Array<String>()
