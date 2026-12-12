@@ -16,6 +16,7 @@ import codegen.ir_codegen_global_state.{getPreAllocatedTypesWithGlobalStateImpl,
 import codegen.ir_stmt_var_collect_driver.{reserveInlineOwnedExprTempsState, reserveShortCircuitNarrowingState, narrowScanTypeOfState}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl}
+import codegen.ir_codegen_feature_state.{beginClosureDeferScopeImpl, endClosureDeferScopeImpl}
 import codegen.source_coverage_state.{beginSourceCoverageClosure, endSourceCoverageFunction}
 // ir_closure_driver.seen - closure expression lowering.
 
@@ -528,6 +529,9 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
     dropBeginFunctionBodyState(ctx)
     registerClosureParamsFromState(signature, expr, getSharedCodegenState())
     beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
+    // The body's defers belong to the closure: they run at its exits only,
+    // and the enclosing function's defers do not run there.
+    let enclosingDefers = beginClosureDeferScopeImpl()
     if closureHasBlock(expr) {
         // Block body: its statements, then the value (the last statement's
         // expression was moved to operands[0] for "block_value").
@@ -553,6 +557,7 @@ fun emitClosureFunctionDefinitionState(ctx: CodegenLoweringContext,
         // acquisition, temporaries, local owners and deferred cleanup.
         emitClosureReturnFromState(ctx, expr, getSharedCodegenState())
     }
+    endClosureDeferScopeImpl(enclosingDefers)
     endSourceCoverageFunction()
     getSharedCodegenState().output.append("}\n\n")
 
@@ -629,6 +634,7 @@ fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
     emitClosureOwnershipEntryState(entryOutput)
     dropBeginFunctionBodyState(ctx)
     beginSourceCoverageClosure(getSharedCodegenState().output, closureName)
+    let enclosingDefers = beginClosureDeferScopeImpl()
     if callbackBlock.statements.length() > 0 {
         lowerBlock(ctx, callbackBlock)
     }
@@ -638,6 +644,7 @@ fun emitUiCallbackDefinitionState(ctx: CodegenLoweringContext,
         dropReturnEdgeState(getSharedCodegenState().output, "")
         getSharedCodegenState().output.append("  ret i64 0\n")
     }
+    endClosureDeferScopeImpl(enclosingDefers)
     getSharedCodegenState().output.append("}\n\n")
 
     dropFinishFunctionBodyState(ctx, entryOutput)

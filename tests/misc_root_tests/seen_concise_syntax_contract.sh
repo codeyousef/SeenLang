@@ -69,6 +69,37 @@ expect_output() {
     fi
 }
 
+# Compiles a happy fixture with the address sanitizer; the program must print
+# the expected output and the sanitizer must report nothing.
+expect_asan_clean() {
+    local fixture=$1 expected=$2
+    run_compiler compile "$FIXTURES/happy/$fixture.seen" \
+        "$WORK_DIR/${fixture}_asan" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 \
+        --opt-jobs 1 --sanitize=address \
+        >"$WORK_DIR/${fixture}_asan.compile.log" 2>&1 || {
+        tail -n 40 "$WORK_DIR/${fixture}_asan.compile.log" >&2
+        echo "FAIL: $fixture did not compile with ASan" >&2
+        exit 1
+    }
+    local asan_status=0
+    timeout --foreground --kill-after=5s 120s \
+        bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+        --target-root "$WORK_DIR" \
+        --compile-log "$WORK_DIR/${fixture}_asan.compile.log" \
+        -- "$WORK_DIR/${fixture}_asan" \
+        >"$WORK_DIR/${fixture}_asan.out" \
+        2>"$WORK_DIR/${fixture}_asan.err" || asan_status=$?
+    if [ "$asan_status" -ne 0 ] ||
+        [ "$(cat "$WORK_DIR/${fixture}_asan.out")" != "$expected" ] ||
+        grep -Eq "AddressSanitizer|LeakSanitizer|runtime error:" \
+            "$WORK_DIR/${fixture}_asan.err"; then
+        echo "FAIL: $fixture under ASan (exit $asan_status)" >&2
+        cat "$WORK_DIR/${fixture}_asan.out" \
+            "$WORK_DIR/${fixture}_asan.err" >&2
+        exit 1
+    fi
+}
+
 expect_output primary_constructor en "point 3 14
 literal 1 2
 config svc:3:42 hits=102 tags=2 last=102
@@ -109,6 +140,22 @@ expect_output defer_exits en "1ba|dc|2c|e3ee||fEf|fEPg|f4g rv=10 e=12 p1err=1 p2
 
 expect_output arabic_defer ar "arabic-defer 22"
 
+# A defer inside a closure runs once, when the closure returns: it was left
+# registered for the enclosing function's exits (printed again there, or
+# failing to link when the captured name was not in scope), and the
+# enclosing function's defers ran at the closure's exits.
+defer_closure_expected="each 1 of 1
+each 2 of 1
+v 1 20
+closure body
+closure defer 2
+work exit a
+r 2
+end
+main exit"
+expect_output defer_closure en "$defer_closure_expected"
+expect_asan_clean defer_closure "$defer_closure_expected"
+
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
 expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
@@ -132,31 +179,7 @@ positional_expected="positional 1 3 9
 labelled box 4 5 6
 rounds 516390 leaked 0"
 expect_output positional_data_field en "$positional_expected"
-run_compiler compile "$FIXTURES/happy/positional_data_field.seen" \
-    "$WORK_DIR/positional_data_field_asan" ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --fast --jobs 1 \
-    --opt-jobs 1 --sanitize=address \
-    >"$WORK_DIR/positional_data_field_asan.compile.log" 2>&1 || {
-    tail -n 40 "$WORK_DIR/positional_data_field_asan.compile.log" >&2
-    echo "FAIL: positional_data_field did not compile with ASan" >&2
-    exit 1
-}
-asan_status=0
-timeout --foreground --kill-after=5s 120s \
-    bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
-    --target-root "$WORK_DIR" \
-    --compile-log "$WORK_DIR/positional_data_field_asan.compile.log" \
-    -- "$WORK_DIR/positional_data_field_asan" \
-    >"$WORK_DIR/positional_data_field_asan.out" \
-    2>"$WORK_DIR/positional_data_field_asan.err" || asan_status=$?
-if [ "$asan_status" -ne 0 ] ||
-    [ "$(cat "$WORK_DIR/positional_data_field_asan.out")" != "$positional_expected" ] ||
-    grep -Eq "AddressSanitizer|LeakSanitizer|runtime error:" \
-        "$WORK_DIR/positional_data_field_asan.err"; then
-    echo "FAIL: positional_data_field under ASan (exit $asan_status)" >&2
-    cat "$WORK_DIR/positional_data_field_asan.out" \
-        "$WORK_DIR/positional_data_field_asan.err" >&2
-    exit 1
-fi
+expect_asan_clean positional_data_field "$positional_expected"
 
 # assert is in the implicit prelude: no import needed, an explicit import
 # still works, a local declaration wins (no prelude module joins the graph),
