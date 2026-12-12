@@ -50,6 +50,7 @@ PROGRAMS=(
     tests/codegen/test_unsafe_expression.seen
     tests/codegen/test_nullable_data_narrowing.seen
     tests/codegen/test_map_extension_receiver.seen
+    tests/codegen/test_extension_unused_receiver.seen
     tests/codegen/test_module_and_array_regressions.seen
     tests/codegen/test_native_map_bool_lookup.seen
     tests/codegen/test_nullable_field_member_write.seen
