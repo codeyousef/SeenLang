@@ -6,28 +6,44 @@ import async.streams.{AsyncFdStream, AsyncByteSpan, asyncStreamFailure}
 import reactor.reactor.{OwnedHandle}
 import memory.aligned_buffer.{OwnedBuffer}
 import core.result.{Result}
+import core.ownership.{Refused}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 fun expectError<T>(value: Result<T, AsyncError>, code: String, progress: UInt64) r: Void {
     if not errorHasProgress<T>(value, code, progress) { abort("stream error code/progress mismatch") }
 }
+// A rejected take hands its owner back intact; check the error and return
+// the owner so the caller can retry with it or clean it up.
+fun refusedCode(error: AsyncError, code: String) r: Void {
+    if error.code != code or error.progress != (0 as UInt64) { abort("stream take error code/progress mismatch") }
+}
+fun refusedBuffer(value: Result<AsyncByteSpan, Refused<OwnedBuffer<UInt8>, AsyncError>>, code: String) r: OwnedBuffer<UInt8> {
+    if value.isOkay() { abort("stream span accepted an invalid range") }
+    let rejection = value.intoErr(); refusedCode(rejection.error, code)
+    return rejection.owner
+}
+fun refusedHandle(value: Result<AsyncFdStream, Refused<OwnedHandle, AsyncError>>, code: String) r: OwnedHandle {
+    if value.isOkay() { abort("stream take accepted an invalid descriptor") }
+    let rejection = value.intoErr(); refusedCode(rejection.error, code)
+    return rejection.owner
+}
 fun handle(native: Int64) r: OwnedHandle { return OwnedHandle{native: native, valid: true, owned: true} }
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes(); let ctx = context()
     let cancelled = context(); cancelled.operation.cancellation = true
-    let bytes = must(OwnedBuffer<UInt8>.allocate(8 as UInt64, 1 as UInt64, 16 as UInt64))
-    expectError(AsyncByteSpan.take(bytes, 9 as UInt64, 0 as UInt64), "async.invalid", 0 as UInt64)
-    expectError(AsyncByteSpan.take(bytes, 7 as UInt64, 2 as UInt64), "async.invalid", 0 as UInt64)
-    let big = must(OwnedBuffer<UInt8>.allocate(16777218 as UInt64, 1 as UInt64, 16 as UInt64))
-    expectError(AsyncByteSpan.take(big, 0 as UInt64, 16777217 as UInt64), "async.invalid", 0 as UInt64)
+    var bytes = must(OwnedBuffer<UInt8>.allocate(8 as UInt64, 1 as UInt64, 16 as UInt64))
+    bytes = refusedBuffer(AsyncByteSpan.take(bytes, 9 as UInt64, 0 as UInt64), "async.invalid")
+    bytes = refusedBuffer(AsyncByteSpan.take(bytes, 7 as UInt64, 2 as UInt64), "async.invalid")
+    var big = must(OwnedBuffer<UInt8>.allocate(16777218 as UInt64, 1 as UInt64, 16 as UInt64))
+    big = refusedBuffer(AsyncByteSpan.take(big, 0 as UInt64, 16777217 as UInt64), "async.invalid")
     big.close(); big.free()
-    let span = must(AsyncByteSpan.take(bytes, 0 as UInt64, 1 as UInt64)); bytes.data[0] = 42 as UInt8
+    let span = must(AsyncByteSpan.take(bytes, 0 as UInt64, 1 as UInt64)); span.buffer.data[0] = 42 as UInt8
     var readFd = -1 as Int64; var writeFd = -1 as Int64
     if seen_async_process_pipe(1 as Int32, &readFd, &writeFd) != (0 as Int32) { abort("writer pipe construction failed") }
-    let read = handle(readFd); let write = handle(writeFd)
-    expectError(AsyncFdStream.take(read, 1 as UInt64), "async.unsupported_platform", 0 as UInt64)
-    expectError(AsyncFdStream.take(write, 0 as UInt64), "async.invalid", 0 as UInt64)
-    expectError(AsyncFdStream.take(write, 16777217 as UInt64), "async.invalid", 0 as UInt64)
+    var read = handle(readFd); var write = handle(writeFd)
+    read = refusedHandle(AsyncFdStream.take(read, 1 as UInt64), "async.unsupported_platform")
+    write = refusedHandle(AsyncFdStream.take(write, 0 as UInt64), "async.invalid")
+    write = refusedHandle(AsyncFdStream.take(write, 16777217 as UInt64), "async.invalid")
     let writer = must(AsyncFdStream.take(write, 1 as UInt64))
     let sent = must(writer.write(span, ctx))
     if sent.bytes != (1 as UInt64) or sent.eof or writer.writeProgress != (1 as UInt64) { abort("stream write progress mismatch") }
@@ -63,11 +79,12 @@ fun main() r: Int { unsafe {
     must(peer.close()); peer.free()
     let eof = must(reader.read(target, ctx))
     if eof.bytes != (0 as UInt64) or not eof.eof { abort("stream EOF lost") }
-    eof.free(); buffer.close()
+    eof.free(); target.buffer.close()
     expectError(reader.read(target, ctx), "async.invalid", 0 as UInt64)
-    expectError(AsyncByteSpan.take(buffer, 0 as UInt64, 0 as UInt64), "async.invalid", 0 as UInt64)
-    target.release(); let returned = reader.intoHandle(); must(returned.close())
-    expectError(AsyncFdStream.take(returned, 1 as UInt64), "async.invalid", 0 as UInt64); returned.free()
+    let closed = must(OwnedBuffer<UInt8>.allocate(1 as UInt64, 1 as UInt64, 16 as UInt64)); closed.close()
+    let unclaimed = refusedBuffer(AsyncByteSpan.take(closed, 0 as UInt64, 0 as UInt64), "async.invalid"); unclaimed.free()
+    target.release(); var returned = reader.intoHandle(); must(returned.close())
+    returned = refusedHandle(AsyncFdStream.take(returned, 1 as UInt64), "async.invalid"); returned.free()
     let permanent = asyncStreamFailure(11 as Int32, "stream.test", 3 as UInt64)
     if permanent.code != "async.unavailable" or permanent.retryable or permanent.progress != (3 as UInt64) {
         abort("permanent stream error retry policy changed")

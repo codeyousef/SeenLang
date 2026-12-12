@@ -743,6 +743,11 @@ memory-safety work is complete.
 
 ### Changed
 
+- `AsyncByteSpan.take` and `AsyncFdStream.take` return the rejected owner:
+  their error type is `core.ownership.Refused<OwnedBuffer<UInt8>, AsyncError>`
+  and `Refused<OwnedHandle, AsyncError>`, carrying the error and the caller's
+  buffer or still-open descriptor. Before, a rejection consumed the owner, so
+  the caller could neither retry nor close a rejected descriptor.
 - `Mutex.lock`, `RwLock.read` and `RwLock.write` borrow the lock and the
   `LockOrderTracker` instead of moving them into the guard. The guard reaches
   both through a `Link`, so the caller can lock again after releasing it.

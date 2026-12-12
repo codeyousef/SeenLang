@@ -1,4 +1,5 @@
 import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext}
 import async.executor_core.{executorFailure}
 import memory.aligned_buffer.{OwnedBuffer}
@@ -28,13 +29,16 @@ class AsyncByteSpan {
     var offset: UInt64
     var length: UInt64
 
+    /// Takes the buffer on success. A rejected range hands the buffer back
+    /// in the Refused error, untouched.
     static fun take(buffer: OwnedBuffer<UInt8>, offset: UInt64, length: UInt64)
-        r: Result<AsyncByteSpan, AsyncError> {
+        r: Result<AsyncByteSpan, Refused<OwnedBuffer<UInt8>, AsyncError>> {
         if buffer.data == (null as *UInt8) or offset > buffer.byteLength or
             length > buffer.byteLength - offset or length > (16777216 as UInt64) {
-            return Err<AsyncByteSpan, AsyncError>(executorFailure(1 as Int32, "stream.span", 0 as UInt64))
+            return Err(Refused<OwnedBuffer<UInt8>, AsyncError>{owner: buffer,
+                error: executorFailure(1 as Int32, "stream.span", 0 as UInt64)})
         }
-        return Ok<AsyncByteSpan, AsyncError>(AsyncByteSpan{buffer: buffer, offset: offset, length: length})
+        return Ok(AsyncByteSpan{buffer: buffer, offset: offset, length: length})
     }
     fun release() r: Bool { this.buffer.close(); this.buffer.free(); this.free(); return true }
 }
@@ -52,17 +56,22 @@ class AsyncFdStream {
     var readProgress: UInt64
     var writeProgress: UInt64
 
+    /// Takes the descriptor on success. A rejection hands the descriptor
+    /// back in the Refused error, still open, so the caller can retry or
+    /// close it.
     static fun take(descriptor: OwnedHandle, maxTransferBytes: UInt64)
-        r: Result<AsyncFdStream, AsyncError> {
+        r: Result<AsyncFdStream, Refused<OwnedHandle, AsyncError>> {
         if not descriptor.valid or maxTransferBytes == (0 as UInt64) or
             maxTransferBytes > (16777216 as UInt64) {
-            return Err<AsyncFdStream, AsyncError>(executorFailure(1 as Int32, "stream.take", 0 as UInt64))
+            return Err(Refused<OwnedHandle, AsyncError>{owner: descriptor,
+                error: executorFailure(1 as Int32, "stream.take", 0 as UInt64)})
         }
         let status = seen_async_stream_validate(descriptor.native)
         if status != (0 as Int32) {
-            return Err<AsyncFdStream, AsyncError>(asyncStreamFailure(status, "stream.take", 0 as UInt64))
+            return Err(Refused<OwnedHandle, AsyncError>{owner: descriptor,
+                error: asyncStreamFailure(status, "stream.take", 0 as UInt64)})
         }
-        return Ok<AsyncFdStream, AsyncError>(AsyncFdStream{descriptor: descriptor,
+        return Ok(AsyncFdStream{descriptor: descriptor,
             maxTransferBytes: maxTransferBytes, readProgress: 0 as UInt64, writeProgress: 0 as UInt64})
     }
     fun transfer(write: Bool, span: AsyncByteSpan, context: AsyncOperationContext)

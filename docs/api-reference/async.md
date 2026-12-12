@@ -359,10 +359,13 @@ The typed owner remains available to finish metadata cleanup.
 ### Streams, processes and DNS (ASYNC-002E)
 
 `async.streams.AsyncByteSpan.take(buffer, offset, length)` validates a 64-bit
-range and transfers its aligned buffer on success. Rejection retains the caller's
-buffer. Move the owning span into a callback when suspending; a raw pointer to a
-caller's temporary buffer is never retained. `AsyncFdStream.take(descriptor,
-maxTransferBytes)` accepts a nonblocking pipe or socket. Each `read`/`write`
+range and transfers its aligned buffer on success. A rejection returns
+`Refused<OwnedBuffer<UInt8>, AsyncError>`: the error and the caller's buffer,
+untouched, in its `owner` field. Move the owning span into a callback when
+suspending; a raw pointer to a caller's temporary buffer is never retained.
+`AsyncFdStream.take(descriptor, maxTransferBytes)` accepts a nonblocking pipe
+or socket; a rejection likewise hands the still-open descriptor back as
+`Refused<OwnedHandle, AsyncError>`, so the caller can retry or close it. Each `read`/`write`
 performs one bounded OS call and reports actual bytes, read EOF, or a typed error.
 Would-block is retryable `async.unavailable`; a closed peer is unavailable and
 permanent. Context failures include cumulative 64-bit progress. Transfer limits
