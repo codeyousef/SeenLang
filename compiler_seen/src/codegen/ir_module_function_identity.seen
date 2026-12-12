@@ -1296,7 +1296,16 @@ fun moduleNativeArrayElementImpl(spelling: String) r: String {
     // A field declared in another module keeps that module's spelling
     // (`value.arrayValue` is Array<JsonValue> where JsonValue is not
     // imported here); its element is still the declared, registered class.
-    if closed == "" { closed = spelling }
+    // That fallback never applies where `Array` names a declaration of this
+    // module or one it imports: then the spelling is that class.
+    let fallback = closed == ""
+    if fallback {
+        if g_moduleFunctionBindingsActive != 0 and
+            g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, "Array") >= 0 {
+            return ""
+        }
+        closed = spelling
+    }
     let reference = parseTypeRef(closed, 0, 0, "")
     defer { reference.free() }
     if not reference.valid or reference.kind != "named" or
@@ -1305,9 +1314,27 @@ fun moduleNativeArrayElementImpl(spelling: String) r: String {
     // `Array<MarkAlias>` with `type MarkAlias = Mark` stores Marks; an
     // unexpanded alias has no layout (E_ARRAY_ELEMENT_LAYOUT panic).
     let element = reference.arguments[0].canonicalIdentity()
+    // An element the checker could not resolve has no layout to lower.
+    if fallback and moduleSpellingMentionsUnknown(element) { return "" }
     let expanded = moduleMethodReceiverAliasImpl(element)
     if expanded != "" { return expanded }
     return element
+}
+
+fun moduleSpellingMentionsUnknown(spelling: String) r: Bool {
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    return not reference.valid or moduleTypeRefMentionsUnknown(reference, 0)
+}
+
+fun moduleTypeRefMentionsUnknown(reference: TypeRef, depth: Int) r: Bool {
+    if depth > 64 or reference.base == "Unknown" { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if moduleTypeRefMentionsUnknown(reference.arguments[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
 }
 
 // `Array<T?>` inside a generic class lowered with T erased: every `T?`

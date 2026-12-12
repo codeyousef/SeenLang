@@ -167,12 +167,15 @@ fun sourceOptionIdentity() r: Void {
         ownedOptionGlue.contains("@seen_inline_storage_free") and
         ownedOptionGlue.contains("@__seen_str_release"))
     // A nullable callback return/pointee never turns the callback/pointer
-    // itself into an owning header. Only an actual outer '?' owns storage.
-    requireModuleIdentity(dropTypeKind("(Int,String) -> Int?") == 0 and
+    // itself into an owning header. A function value owns its closure
+    // environment (kind 12, FEL-3165); a nullable one is the same word, with
+    // null as the no-op value, so it has no Option header either. Only an
+    // outer '?' on other types owns header storage.
+    requireModuleIdentity(dropTypeKind("(Int,String) -> Int?") == 12 and
         dropOptionPayloadType("(Int,String) -> Int?") == "" and
         dropTypeKind("*Int?") == 0 and dropOptionPayloadType("*Int?") == "" and
-        dropTypeKind("((Int,String) -> Int?)?") == 4 and
-        dropOptionPayloadType("((Int,String) -> Int?)?") == "(Int,String) -> Int?" and
+        dropTypeKind("((Int,String) -> Int?)?") == 12 and
+        dropOptionPayloadType("((Int,String) -> Int?)?") == "" and
         dropTypeKind("(*Int?)?") == 4 and
         dropOptionPayloadType("(*Int?)?") == "*Int?")
     requireModuleIdentity(dropSpellingIsSafe("Array<(ref:Int,String) -> Int?>") and
@@ -191,8 +194,10 @@ fun sourceOptionIdentity() r: Void {
         dropTypeKind("Option<(Int,String) -> Int?>") == 3 and
         dropTypeKind("Option<*Int?>") == 3)
     let callbackGlue = dropGlueDefinitionsFor("Option<(Int,String) -> Int?>")
+    // The payload is dropped through the one function-value identity, never
+    // a per-signature symbol.
     requireModuleIdentity(callbackGlue.contains("@seen_inline_storage_free") and
-        callbackGlue.contains("@seen_pool_free") and
+        callbackGlue.contains("call void @\"__seen_fn_value.__drop\"") and
         not callbackGlue.contains("call void @\"(Int,String) -> Int?.__drop\""))
     let pointerGlue = dropGlueDefinitionsFor("Option<*Int?>")
     requireModuleIdentity(pointerGlue.contains("@seen_inline_storage_free") and
@@ -338,6 +343,9 @@ fun nominalBuiltinCleanupIdentities() r: Void {
         dropTypeKind("Option<Int>") == 3 and dropOptionPayloadType("Option<Int>") == "" and
         dropCanonicalType("Option<T>") == "nominal::Option<T>" and
         dropTypeKind("Int?") == 4 and dropOptionPayloadType("Int?") == "Int")
+    // The loop above already emitted nominal::Option<Int> for this module;
+    // the importing module emits its own definitions.
+    dropGlueSyncModule("nominal.importer", 0)
     let importedOptionGlue = dropGlueDefinitionsFor("Option<Int>")
     requireModuleIdentity(importedOptionGlue.contains("nominal::Option<Int>.__drop") and
         importedOptionGlue.contains("Array<Int>.__drop") and not importedOptionGlue.contains("%tag = load i1"))
@@ -404,8 +412,10 @@ fun canonicalPhysicalClassRows() r: Void {
     requireModuleIdentity(findStructReg("second::Shard", names) == 0 and
         findStructReg("first::Shard", names) < 0)
     registerModulePhysicalClassIdentityImpl("first::Shard", "Shard")
+    // While "second" is lowered its own Shard owns the short row; the other
+    // module's same-named class may not claim it.
     requireModuleIdentity(modulePhysicalClassRowImpl("first::Shard", names) < 0 and
-        modulePhysicalClassRowImpl("second::Shard", names) < 0 and
+        modulePhysicalClassRowImpl("second::Shard", names) == 0 and
         findStructReg("first::Shard", names) < 0)
     // Header ingress can supply a real owner and a different registered
     // physical spelling, without recovering either from the other's leaf.
@@ -478,7 +488,7 @@ fun checkedFunctionValueSignatures() r: Void {
     conventionTableSet("signatures::item", 0, "own", "actual inferred count consumer")
     conventionTableSet("signatures::item", -2, "borrow", "actual returned parameter")
     requireModuleIdentity(moduleFunctionValueSignatureImpl("item") ==
-        "(own:String,(Int,String) -> signatures::Payload?) -> borrow:String" and
+        "(own:String,borrow:(Int,String) -> signatures::Payload?) -> borrow:String" and
         moduleFunctionValueSignatureImpl("explicit") == "(ref:String) -> Int" and
         moduleFunctionValueSignatureImpl("missing") == "" and
         moduleFunctionValueDeclarationImpl("Payload") < 0)
