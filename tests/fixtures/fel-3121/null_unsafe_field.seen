@@ -1,0 +1,32 @@
+// FEL-3121: the rules reject null for a non-nullable type (null_field.seen),
+// but unsafe code can still turn a null raw pointer into an object handle.
+// Reading a field through it must stop the program with a message and a
+// source location.
+class Account {
+    var balance: Int
+    var owner: String
+}
+
+fun lookup(id: Int) r: Account {
+    var found = Account{ balance: 40, owner: "seven" }
+    if id != 7 {
+        unsafe {
+            let raw: *Void = null
+            found = raw as Account
+        }
+    }
+    return found
+}
+
+fun main() r: Int {
+    let ids = Array<Int>()
+    ids.push(7)
+    ids.push(8)
+    let present = lookup(ids[0])
+    println("present balance: " + present.balance.toString())
+    let missing = lookup(ids[1])
+    println("before null field access")
+    println("missing balance: " + missing.balance.toString())
+    println("after null field access")
+    return 0
+}
