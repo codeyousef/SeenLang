@@ -1998,7 +1998,8 @@ fun genericMethodClassOwnerImpl(canonical: String) r: String {
 // of the receiver's concrete class, per closed class and method arguments.
 fun genericMethodSpecializableImpl(registry: SemanticDeclarationRegistry,
     canonical: String) r: Bool {
-    return localSpecializableGenericMethod(registry, registry.findCanonical(canonical))
+    let declaration = registry.findCanonical(canonical)
+    return localSpecializableGenericMethod(registry, declaration)
 }
 
 // The generic class `className` (declared in `moduleName`) whose methods are
@@ -2644,8 +2645,12 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
             if sourceCanonical == "" { sourceCanonical = sourceClass.base }
             let sourceMethod = sourceCanonical + use.canonical.substring(concreteClass.length(),
                 use.canonical.length())
+            var sourceDeclaration = -1
+            if sourceClass.valid {
+                sourceDeclaration = genericAggregateRegistryImpl().findCanonical(sourceMethod)
+            }
             if sourceClass.valid and localGenericClassCallbackMethod(genericAggregateRegistryImpl(),
-                genericAggregateRegistryImpl().findCanonical(sourceMethod)) {
+                sourceDeclaration) {
                 useCanonical = sourceMethod
                 var s = 0
                 while s < sourceClass.arguments.length() {
@@ -2657,7 +2662,9 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         }
         var u = 0
         while u < use.arguments.length() {
-            useArguments.push(use.arguments[u])
+            // An owned copy: the table keeps the use's arguments.
+            useArguments.push(typeRefSubstitute(use.arguments[u],
+                emptyUseNames, emptyUseValues))
             u = u + 1
         }
         var useDeclaration = -1
