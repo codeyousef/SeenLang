@@ -3,7 +3,7 @@ import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentBuiltinAliasImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
@@ -936,7 +936,10 @@ fun inferExpressionTypeState(expr: ParserExpressionNode,
     let inferredSpelling = genericAggregateLoweredResultTypeImpl(
         inferExpressionTypeCoreState(expr, varNames, varTypes, stringConstants),
         g_moduleFunctionOwner)
-    let inferred = resolveScalarExpressionAliasState(inferredSpelling)
+    // A transparent alias of any builtin (`type Label = String`) is its
+    // target for every consumer: comparison, concat, dispatch and drops.
+    let inferred = moduleTransparentBuiltinAliasImpl(
+        resolveScalarExpressionAliasState(inferredSpelling))
     if inferred.startsWith("Future<") {
         let closed = moduleClosedTypeIdentityImpl(inferred, g_moduleFunctionOwner)
         if semanticFuturePayload(closed) != "" { return closed }

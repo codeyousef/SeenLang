@@ -865,7 +865,7 @@ fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {
 fun qualifyModuleFreeFunctionReturnTypeImpl(callee: String, retType: String,
     structNames: Array<String>) r: String {
     if g_moduleFunctionBindingsActive == 0 or retType == "" or
-        retType.contains("::") or retType.contains("<") or retType.endsWith("?") {
+        retType.contains("::") or retType.contains("<") {
         return retType
     }
     var fnIdx = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, callee)
@@ -876,7 +876,12 @@ fun qualifyModuleFreeFunctionReturnTypeImpl(callee: String, retType: String,
         return retType
     }
     let fnModule = g_moduleFunctionBindingRegistry.modules[fnIdx]
-    if fnModule == "" or fnModule == g_moduleFunctionOwner { return retType }
+    if fnModule == "" { return retType }
+    // `r: Label` with `type Label = String` in the declaring module names
+    // nothing at an importer's call site: it is the alias's builtin target.
+    let builtinAlias = moduleTransparentBuiltinAliasAtImpl(retType, fnModule)
+    if builtinAlias != "" { return builtinAlias }
+    if retType.endsWith("?") or fnModule == g_moduleFunctionOwner { return retType }
     let targetIdx = g_moduleFunctionBindingRegistry.lookupIndex(fnModule, retType)
     if targetIdx < 0 { return retType }
     let targetCanonical = g_moduleFunctionBindingRegistry.canonicalNames[targetIdx]
@@ -1298,6 +1303,96 @@ fun moduleMethodReceiverAliasImpl(spelling: String) r: String {
     let kind = g_moduleFunctionBindingRegistry.kinds[index]
     if kind != "Alias" and kind != "TypeAlias" { return spelling }
     return moduleMethodReceiverAliasAtImpl(spelling, g_moduleFunctionOwner, 0, false)
+}
+
+// A plain type name: no generic arguments, ownership prefix, function, tuple
+// or array syntax. A module-qualified name (`m::Label`) is plain.
+fun moduleTransparentAliasPlainNameImpl(spelling: String) r: Bool {
+    if spelling == "" { return false }
+    var i = 0
+    while i < spelling.length() {
+        let ch = spelling.byteAt(i)
+        let word = (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or
+            (ch >= 48 and ch <= 57) or ch == 95 or ch == 46
+        if not word {
+            if ch != 58 or i + 1 >= spelling.length() or
+                spelling.byteAt(i + 1) != 58 { return false }
+            i = i + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// The declaration of the plain type name `name` visible in `moduleName`, or a
+// negative index.
+fun moduleTransparentAliasDeclarationImpl(name: String, moduleName: String) r: Int {
+    if name.contains("::") {
+        return g_moduleFunctionBindingRegistry.findCanonical(name)
+    }
+    return g_moduleFunctionBindingRegistry.lookupIndex(moduleName, name)
+}
+
+// Whether some module declares a type alias spelled `name`. The expression
+// type query is hot; a name no alias declares needs no scoped lookup.
+fun moduleTransparentAliasNameDeclaredImpl(name: String) r: Bool {
+    if name.contains("::") { return true }
+    var row = g_moduleFunctionBindingRegistry.firstNamed(name)
+    while row >= 0 {
+        if g_moduleFunctionBindingRegistry.kinds[row] == "TypeAlias" { return true }
+        row = g_moduleFunctionBindingRegistry.nextNamed(row, name)
+    }
+    return false
+}
+
+///
+The builtin type a transparent type alias names, or "".
+
+`type Label = String` is String in every codegen consumer: method dispatch,
+String comparison and concatenation, ownership (take on return, release at
+scope exit) and LLVM type mapping. `spelling` is resolved in `moduleName`;
+an imported signature's alias is resolved in its declaring module (an
+importer that names only the function cannot see the alias). Alias chains
+are followed, each link in its own module. A `distinct` type is never its
+target, and stops the chain. Only a plain, non-nullable spelling whose chain
+ends at a plain builtin is resolved: `Label?` keeps the nullable layout its
+spelling maps to, and an alias of a class keeps its spelling, as receiver
+lookup (moduleMethodReceiverAliasImpl) resolves it.
+///
+fun moduleTransparentBuiltinAliasAtImpl(spelling: String, moduleName: String) r: String {
+    if g_moduleFunctionBindingsActive == 0 or spelling == "" { return "" }
+    if semanticIsBuiltinType(spelling) or
+        not moduleTransparentAliasPlainNameImpl(spelling) or
+        not moduleTransparentAliasNameDeclaredImpl(spelling) { return "" }
+    var name = spelling
+    var module = moduleName
+    var depth = 0
+    while depth < 64 {
+        if depth > 0 and semanticIsBuiltinType(name) { return name }
+        if not moduleTransparentAliasPlainNameImpl(name) { return "" }
+        let index = moduleTransparentAliasDeclarationImpl(name, module)
+        if index < 0 { return "" }
+        if g_moduleFunctionBindingRegistry.kinds[index] != "TypeAlias" { return "" }
+        let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+        if g_moduleFunctionBindingRegistry.hasDecorator(canonical, "distinct") {
+            return ""
+        }
+        let target = g_moduleFunctionBindingRegistry.decoratorFirstArgument(
+            canonical, "type_alias").trim()
+        if target == "" { return "" }
+        name = target
+        module = g_moduleFunctionBindingRegistry.modules[index]
+        depth = depth + 1
+    }
+    return ""
+}
+
+// `spelling` with a transparent builtin alias of the module being lowered
+// resolved to its target; any other spelling unchanged.
+fun moduleTransparentBuiltinAliasImpl(spelling: String) r: String {
+    let resolved = moduleTransparentBuiltinAliasAtImpl(spelling, g_moduleFunctionOwner)
+    if resolved == "" { return spelling }
+    return resolved
 }
 
 // Native Array operations require the semantic builtin, before any physical

@@ -1,7 +1,7 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import env.env.{getOrDefault}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, moduleTransparentBuiltinAliasImpl}
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
 import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
@@ -178,7 +178,9 @@ fun generateLetStatementState(ctx: CodegenLoweringContext,
     }
     let letPlan = prepareLetStatementPlanWithGlobalStateImpl(stmt,
         declaredType, initializerType)
-    let varType = letPlan.varType
+    // `let name: Label` with `type Label = String` binds, drops and takes a
+    // String.
+    let varType = moduleTransparentBuiltinAliasImpl(letPlan.varType)
     let llvmType = mapTypeState(varType)
     if stmt.bindingKind == "ref" and moduleCopyParameterUsesInoutSlotImpl("ref", varType) {
         if linkLoweringActive() { linkMarkReceiverSpine(stmt.initializer, "refpin") }
