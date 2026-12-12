@@ -13,6 +13,10 @@ memory-safety work is complete.
 
 ### Added
 
+- `JsonValue.getMut(key)` and `JsonValue.getAtMut(index)` give exclusive
+  (`ref`) access to a child of a JSON tree, so a nested node of a parsed
+  document can be changed in place. `get` and `getAt` stay shared borrows. A
+  missing member stops the program like an out-of-range index.
 - `intoRawOwner(x)` gives up an owner and returns its address without dropping
   it; `adoptRawOwner<T>(address)`, allowed only inside `unsafe`, turns that
   address back into an owner. This is the audited round trip for handing an

@@ -4,7 +4,7 @@ import io.file.{readText, size}
 import memory.aligned_buffer.{OwnedBuffer}
 import json.strict.{parseStrictJson, StrictJsonLimits}
 import json.parser.{JsonParseResult, destroyJsonParseResult, takeJsonParseResultValue}
-import json.value.{JsonValue, JsonValue_number, JsonValue_bool, JsonValue_string, JsonValue_emptyArray}
+import json.value.{JsonValue, JsonValue_number, JsonValue_bool, JsonValue_string, JsonValue_emptyArray, JsonValue_destroy}
 import json.builder.{jsonToString, seen_string_clone_owned, seen_string_release_owned}
 extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: String
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -44,30 +44,44 @@ fun adverseJson(text: String) r: JsonParseResult {
     let tree = result.intoOk()
     if tree.value == null { abort("fixture JSON root missing") }; return tree
 }
-fun adverseField(value: JsonValue, key: String) r: JsonValue {
-    let box = value.get(key); if box == null { abort("actual reflection field missing") }
-    let child = box.unwrap(); box.free(); return child
+// Detach a parsed root so the fixture owns it and may change it in place.
+fun adverseRoot(text: String) r: JsonValue {
+    let tree = adverseJson(text); let root = takeJsonParseResultValue(tree)
+    destroyJsonParseResult(tree, false); return root
 }
-fun adverseAt(value: JsonValue, index: Int) r: JsonValue {
-    let box = value.getAt(index); if box == null { abort("actual reflection array element missing") }
-    let child = box.unwrap(); box.free(); return child
+// Exclusive accessors: each returns a child the caller may change in place.
+fun adverseField(ref value: JsonValue, key: String) r: ref JsonValue {
+    if not value.hasKey(key) { abort("actual reflection field missing") }
+    return value.getMut(key)
 }
-fun adverseEntry(root: JsonValue, name: String) r: JsonValue {
-    let entries = adverseField(root, "entries"); var i = 0
+fun adverseAt(ref value: JsonValue, index: Int) r: ref JsonValue {
+    if not value.isArray() or index < 0 or index >= value.length() { abort("actual reflection array element missing") }
+    return value.getAtMut(index)
+}
+// Index of the reflection entry with this name, found through shared reads.
+fun adverseEntryIndex(entries: JsonValue, name: String) r: Int {
+    var i = 0
     while i < entries.length() {
-        let entry = adverseAt(entries, i)
-        if adverseField(entry, "name").getString() == name { return entry }; i = i + 1
-    }; abort("actual reflection entry missing")
+        if let entry = entries.getAt(i) { if let field = entry.get("name") { if field.getString() == name { return i } } }
+        i = i + 1
+    }
+    abort("actual reflection entry missing")
+}
+fun adverseNamed(ref entries: JsonValue, name: String) r: ref JsonValue {
+    return entries.getAtMut(adverseEntryIndex(entries, name))
 }
 // index -2 selects the document, -1 an entry, otherwise a descriptor.
 // Preserve raw numeric tokens: jsonToString currently narrows numbers to Int.
 // The sentinel is a detached, borrowed-literal string node owned by the tree.
 fun adverseChange(reflection: String, entry: String, index: Int, key: String, value: String) r: String { unsafe {
-    let tree = adverseJson(reflection); let root = tree.value.unwrap(); var target = root
-    if index != -2 { target = adverseEntry(root, entry) }
-    if index >= 0 { target = adverseAt(adverseField(target, "bindings"), index) }
-    target.set(key, JsonValue_string("__seen_artifact_adverse_value__"))
-    let skeleton = jsonToString(root); destroyJsonParseResult(tree, true)
+    let root = adverseRoot(reflection); let sentinel = JsonValue_string("__seen_artifact_adverse_value__")
+    if index == -2 { root.set(key, sentinel) }
+    else {
+        let entries = adverseField(root, "entries"); let selected = adverseNamed(entries, entry)
+        if index == -1 { selected.set(key, sentinel) }
+        else { let bindings = adverseField(selected, "bindings"); let target = adverseAt(bindings, index); target.set(key, sentinel) }
+    }
+    let skeleton = jsonToString(root); JsonValue_destroy(root)
     let output = adverseReplace(skeleton, "\"__seen_artifact_adverse_value__\"", value)
     seen_string_release_owned(skeleton); return output
 } }
@@ -251,43 +265,44 @@ fun adverseReflectionCases(binary: String, reflection: String) r: Void { unsafe 
     adverseAccept(binary, decimalWorkgroup, "foundation", 4, 1, 0); seen_string_release_owned(decimalWorkgroup)
     // Uniform Bool has the supported UInt32 physical representation, unlike
     // storage Bool. Keep type/resource/stride metadata mutually consistent.
-    let tree = adverseJson(reflection); let root = tree.value.unwrap(); let bindings = adverseField(adverseEntry(root, "foundation"), "bindings")
+    let root = adverseRoot(reflection); let entries = adverseField(root, "entries"); let foundation = adverseNamed(entries, "foundation")
+    let bindings = adverseField(foundation, "bindings")
     let uniform = adverseAt(bindings, 2)
     // Replace fields rather than inserting an already-owned child into a tree.
     uniform.set("type", JsonValue_number(4001)); uniform.set("value_type", JsonValue_number(1)); uniform.set("scalar_type", JsonValue_number(1))
-    let boolReflection = jsonToString(root); destroyJsonParseResult(tree, true)
+    let boolReflection = jsonToString(root); JsonValue_destroy(root)
     adverseAccept(binary, boolReflection, "foundation", 4, 1, 0); seen_string_release_owned(boolReflection)
-    let storageTree = adverseJson(reflection); let storageRoot = storageTree.value.unwrap(); let storage = adverseAt(adverseField(adverseEntry(storageRoot, "foundation"), "bindings"), 0)
+    let storageRoot = adverseRoot(reflection); let storageEntries = adverseField(storageRoot, "entries"); let storageEntry = adverseNamed(storageEntries, "foundation")
+    let storageBindings = adverseField(storageEntry, "bindings"); let storage = adverseAt(storageBindings, 0)
     storage.set("type", JsonValue_number(1001)); storage.set("value_type", JsonValue_number(1)); storage.set("scalar_type", JsonValue_number(1))
-    let storageReflection = jsonToString(storageRoot); destroyJsonParseResult(storageTree, true)
+    let storageReflection = jsonToString(storageRoot); JsonValue_destroy(storageRoot)
     adverseReject(binary, storageReflection, "foundation", entryOperation); seen_string_release_owned(storageReflection)
 } }
 fun adverseEntryIsolation(binary: String, reflection: String) r: Void { unsafe {
-    let tree = adverseJson(reflection); let root = tree.value.unwrap(); let entries = adverseField(root, "entries")
-    let selected = jsonToString(adverseEntry(root, "foundation")); let duplicate = adverseJson(selected)
+    let root = adverseRoot(reflection)
+    let entries = adverseField(root, "entries"); let selected = jsonToString(adverseNamed(entries, "foundation")); let duplicate = adverseJson(selected)
     entries.push(takeJsonParseResultValue(duplicate)); destroyJsonParseResult(duplicate, false); seen_string_release_owned(selected)
-    let duplicated = jsonToString(root); destroyJsonParseResult(tree, true)
+    let duplicated = jsonToString(root); JsonValue_destroy(root)
     adverseReject(binary, duplicated, "foundation", "gpu.vulkan.artifact.reflection")
     adverseAccept(binary, duplicated, "increment", 2, 1, 0); seen_string_release_owned(duplicated)
-    let nonentryTree = adverseJson(reflection); let nonentryRoot = nonentryTree.value.unwrap(); let ignored = adverseJson("[null,1,false,{}]")
-    let ignoredEntries = ignored.value.unwrap(); var i = 0
+    let nonentryRoot = adverseRoot(reflection); let ignoredEntries = adverseRoot("[null,1,false,{}]"); var i = 0
     // Clone each ignored value into a detached root before transferring it.
     while i < ignoredEntries.length() {
         let text = jsonToString(adverseAt(ignoredEntries, i)); let clone = adverseJson(text); seen_string_release_owned(text)
-        adverseField(nonentryRoot, "entries").push(takeJsonParseResultValue(clone)); destroyJsonParseResult(clone, false); i = i + 1
+        let nonentries = adverseField(nonentryRoot, "entries"); nonentries.push(takeJsonParseResultValue(clone)); destroyJsonParseResult(clone, false); i = i + 1
     }
-    let extra = jsonToString(nonentryRoot); destroyJsonParseResult(ignored, true); destroyJsonParseResult(nonentryTree, true)
+    let extra = jsonToString(nonentryRoot); JsonValue_destroy(ignoredEntries); JsonValue_destroy(nonentryRoot)
     adverseAccept(binary, extra, "foundation", 4, 1, 0); seen_string_release_owned(extra)
     let sizes = [0, 64, 65]; i = 0
     while i < sizes.length() {
-        let descriptorTree = adverseJson(reflection); let descriptorRoot = descriptorTree.value.unwrap(); let entry = adverseEntry(descriptorRoot, "foundation")
-        let sample = jsonToString(adverseAt(adverseField(entry, "bindings"), 0)); let descriptors = JsonValue_emptyArray(); var j = 0
+        let descriptorRoot = adverseRoot(reflection); let descriptorEntries = adverseField(descriptorRoot, "entries"); let entry = adverseNamed(descriptorEntries, "foundation")
+        let sampleBindings = adverseField(entry, "bindings"); let sample = jsonToString(adverseAt(sampleBindings, 0)); let descriptors = JsonValue_emptyArray(); var j = 0
         while j < sizes[i] {
             let copy = adverseJson(sample); let binding = takeJsonParseResultValue(copy); binding.set("binding", JsonValue_number(j))
             descriptors.push(binding); destroyJsonParseResult(copy, false); j = j + 1
         }
         seen_string_release_owned(sample); entry.set("bindings", descriptors); entry.set("requires_fault_buffer", JsonValue_bool(false)); entry.set("fault_binding", JsonValue_number(-1))
-        let changed = jsonToString(descriptorRoot); destroyJsonParseResult(descriptorTree, true)
+        let changed = jsonToString(descriptorRoot); JsonValue_destroy(descriptorRoot)
         var operation = "gpu.vulkan.artifact.physical"; if sizes[i] == 65 { operation = "gpu.vulkan.artifact.reflection" }
         adverseReject(binary, changed, "foundation", operation); seen_string_release_owned(changed); i = i + 1
     }; sizes.free()
@@ -338,15 +353,16 @@ fun adversePhysicalCases(binary: String, reflection: String) r: Void { unsafe {
     // SDK-validated module. The implicit fault descriptor stays in group zero.
     let groupedWords = Array<Int>(); i = 0
     while i < binary.length() / 4 { groupedWords.push(adverseWord(binary, i)); i = i + 1 }
-    let groupTree = adverseJson(reflection); let groupRoot = groupTree.value.unwrap()
-    let groupBindings = adverseField(adverseEntry(groupRoot, "foundation"), "bindings"); i = 0
+    let groupRoot = adverseRoot(reflection)
+    let groupEntries = adverseField(groupRoot, "entries"); let groupEntry = adverseNamed(groupEntries, "foundation")
+    let groupBindings = adverseField(groupEntry, "bindings"); i = 0
     while i < groupBindings.length() {
-        let resource = adverseAt(groupBindings, i); let binding = adverseField(resource, "binding").getInt()
+        let resource = adverseAt(groupBindings, i); let bindingField = adverseField(resource, "binding"); let binding = bindingField.getInt()
         let descriptor = adverseDescriptor(binary, "foundation", binding); let group = adverseDecoration(binary, descriptor, 34)
         groupedWords[group + 3] = 3; resource.set("group", JsonValue_number(3)); i = i + 1
     }
     let groupedBinary = adverseBinary(groupedWords); groupedWords.free()
-    let groupedReflection = jsonToString(groupRoot); destroyJsonParseResult(groupTree, true)
+    let groupedReflection = jsonToString(groupRoot); JsonValue_destroy(groupRoot)
     adverseAccept(groupedBinary, groupedReflection, "foundation", 4, 4, 0)
     seen_string_release_owned(groupedBinary); seen_string_release_owned(groupedReflection)
     let input = adverseDescriptor(binary, "foundation", 0); let variable = adverseFind(binary, 59, input)
@@ -392,8 +408,10 @@ fun adversePhysicalCases(binary: String, reflection: String) r: Void { unsafe {
     words[words.length() - 1] = (1 << 16) | 65535; let unknown = adverseBinary(words)
     adverseReject(unknown, reflection, "foundation", "gpu.vulkan.artifact.conformance"); seen_string_release_owned(unknown); words.free()
 } }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+/// The contract runs here so every local it creates has dropped before main
+/// compares the allocator counter with its baseline.
+fun artifactAdverseRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 3 { abort("requires actual emitted SPIR-V and reflection") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("actual artifact input bounds invalid") }
     let binary = readText(arguments[1]); let reflection = readText(arguments[2]); let retained = seen_memory_used_bytes()
@@ -406,6 +424,10 @@ fun main() r: Int { unsafe {
         if seen_memory_used_bytes() != retained { abort("repeated adverse artifact mutations retained native ownership") }; round = round + 1
     }
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    artifactAdverseRun()
     if seen_memory_used_bytes() != baseline { abort("adverse artifact fixture retained inputs or argument ownership") }
     return 0
 } }
