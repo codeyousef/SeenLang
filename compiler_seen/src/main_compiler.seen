@@ -65,7 +65,7 @@ import typechecker.determinism.{DeterminismEffectGraph, printDeterminismErrors}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticNormalizeModuleIdentity, semanticLocalTypeShadow}
 import typechecker.lexical_semantic.{LexicalSemanticResult, collectLexicalSemanticModule, checkLexicalSemanticModule, setSemanticSafetyChecksEnabled, setSemanticTrustedStdlibRoot}
 import codegen.ir_optimization.{setSafetyZeroInitImpl, setSafetyMigratedModuleImpl, setSafetySmartCastModuleImpl}
-import codegen.ir_module_function_identity.{setModuleNativeStdlibRootImpl, resetModuleFunctionIdentitiesImpl,
+import codegen.ir_module_function_identity.{setModuleNativeStdlibRootImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl, resetModuleFunctionIdentitiesImpl,
     prepareModuleFunctionIdentityImpl, installModuleFreeFunctionBindingsImpl,
     setModuleSafetyLabelImpl}
 import typechecker.gpu_frontend.{gpuCheckFunction as _seedGpuCheckFunction}
@@ -298,8 +298,8 @@ import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getM
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_generic_call_type.{registerGenericCallTypeImpl, specializeGenericCallReturnImpl}
 import codegen.ir_generic_aggregate.{configureGenericAggregateReparseImpl, storeGenericAggregateReparseResultImpl}
-import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateRewriteCountImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
-import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
+import codegen.ir_generic_aggregate.{genericBoundMethodBodiesRequiredImpl, setGenericBoundConventionsReadyImpl, removeGenericBoundTemplateBodiesImpl, resetGenericAggregateSpecializationImpl, genericAggregateRegistryImpl, genericAggregateDemandsImpl, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, registerGenericAggregateDeclarationImpl, setGenericAggregateTrustedStdlibRootImpl, genericAggregateRewriteCountImpl, genericAggregateDiscoveryEffectsImpl, genericFunctionItemDemandsImpl, genericFunctionItemDemandAtImpl, takeGenericFunctionItemDemandImpl, restoreGenericFunctionItemDemandImpl, appendGenericFunctionItemsImpl, collectGenericFunctionItemsImpl, enableGenericFunctionItemReferencesImpl, releaseDiscoveredGenericFunctionItemsImpl}
+import codegen.ir_generic_aggregate_visit.{visitGenericAggregateProgramImpl, normalizeImportedReceiverCallsInRegistryImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, instantiateGenericFunctionItemImpl, instantiateGenericMethodItemImpl}
 import codegen.ir_generic_aggregate_layout.{GenericAggregateLayoutDefinition, snapshotGenericAggregateLayoutImpl, registerGenericAggregateLayoutsImpl}
 // Older bootstrap compilers seed helper declarations from direct CLI imports.
 import codegen.ir_generic_aggregate_function_abi.{genericAggregateFunctionValueAbiImpl}
@@ -8195,6 +8195,23 @@ fun lexicalSemanticModuleIdentity(modulePath: String) r: String {
 /// remain distinct. This preserves legacy project/package aggregation without
 /// exposing unimported declarations across dependency boundaries.
 ///
+// The compilation's registry is filled by these registration passes, which
+// read and write only the registry they are handed: it leaves its global for
+// each pass (takeModuleFunctionBindingRegistryImpl).
+fun registerResolvedSemanticImportsInRegistry(program: ProgramNode,
+    modulePath: String, ownerModule: String) r: Void {
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    registerResolvedSemanticImports(program, modulePath, ownerModule, registry)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+}
+
+fun registerLexicalSemanticAggregateDomainsInRegistry(inputFile: String,
+    modulePaths: Array<String>) r: Void {
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    registerLexicalSemanticAggregateDomains(inputFile, modulePaths, registry)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+}
+
 fun registerLexicalSemanticAggregateDomains(inputFile: String,
     modulePaths: Array<String>, registry: SemanticDeclarationRegistry)
     r: Void {
@@ -8477,8 +8494,7 @@ fun genericAggregateDiscoveryModules(inputFile: String,
 fun parseGenericAggregateBodyInto(path: String, language: String) r: Void {
     let frontend = parseModule(path, language)
     if frontend.success {
-        normalizeImportedReceiverCalls(frontend.program, lexicalSemanticModuleIdentity(path), path,
-            genericAggregateRegistryImpl())
+        normalizeImportedReceiverCallsInRegistryImpl(frontend.program, lexicalSemanticModuleIdentity(path), path)
     }
     storeGenericAggregateReparseResultImpl(frontend)
 }
@@ -8534,7 +8550,7 @@ fun prepareGenericAggregateDemands(inputFile: String,
             }
             let source = parseModule(callbackFile, language)
             if not source.success { printFrontendDiagnostics(source); return false }
-            normalizeImportedReceiverCalls(source.program, callbackOwner, callbackFile, genericAggregateRegistryImpl())
+            normalizeImportedReceiverCallsInRegistryImpl(source.program, callbackOwner, callbackFile)
             var foundCallback = false
             var c = 0
             let callbackDot = callbackDeclaration.indexOf(".", 0)
@@ -8547,16 +8563,18 @@ fun prepareGenericAggregateDemands(inputFile: String,
                     let ownedClass = source.program.items.pop()
                     let callbackMethod = callbackDeclaration.substring(callbackDot + 1,
                         callbackDeclaration.length())
-                    instantiateGenericMethodItemImpl(ownedClass,
-                        genericFunctionItemDemandAtImpl(callbackIndex), callbackMethod)
+                    let takenDemand = takeGenericFunctionItemDemandImpl(callbackIndex)
+                    instantiateGenericMethodItemImpl(ownedClass, takenDemand, callbackMethod)
+                    restoreGenericFunctionItemDemandImpl(callbackIndex, takenDemand)
                     foundCallback = true
                     break
                 }
                 if item.itemType == "Function" and item.function.name == callbackDeclaration {
                     source.program.items.swap(c, source.program.items.length() - 1)
                     let ownedItem = source.program.items.pop()
-                    instantiateGenericFunctionItemImpl(ownedItem,
-                        genericFunctionItemDemandAtImpl(callbackIndex))
+                    let takenDemand = takeGenericFunctionItemDemandImpl(callbackIndex)
+                    instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
+                    restoreGenericFunctionItemDemandImpl(callbackIndex, takenDemand)
                     foundCallback = true
                     break
                 }
@@ -8870,7 +8888,7 @@ fun genericTemplateClassItem(file: String, declaration: String, moduleName: Stri
         status[0] = 1
         return ItemNode.new()
     }
-    normalizeImportedReceiverCalls(source.program, moduleName, normalizePath, genericAggregateRegistryImpl())
+    normalizeImportedReceiverCallsInRegistryImpl(source.program, moduleName, normalizePath)
     var c = 0
     while c < source.program.items.length() {
         if source.program.items[c].itemType == "Class" and
@@ -8930,7 +8948,7 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
             let demandKey = genericFunctionItemDemandAtImpl(i).key
             let source = parseModule(demandFile, language)
             if not source.success { printFrontendDiagnostics(source); return false }
-            normalizeImportedReceiverCalls(source.program, moduleName, "", genericAggregateRegistryImpl())
+            normalizeImportedReceiverCallsInRegistryImpl(source.program, moduleName, "")
             var found = false
             var c = 0
             let demandDot = demandDeclaration.indexOf(".", 0)
@@ -8942,16 +8960,18 @@ fun materializeGenericFunctionItemsForModule(moduleName: String,
                     let ownedClass = source.program.items.pop()
                     let demandMethod = demandDeclaration.substring(demandDot + 1,
                         demandDeclaration.length())
-                    instantiateGenericMethodItemImpl(ownedClass,
-                        genericFunctionItemDemandAtImpl(i), demandMethod)
+                    let takenDemand = takeGenericFunctionItemDemandImpl(i)
+                    instantiateGenericMethodItemImpl(ownedClass, takenDemand, demandMethod)
+                    restoreGenericFunctionItemDemandImpl(i, takenDemand)
                     found = true
                     break
                 }
                 if item.itemType == "Function" and item.function.name == demandDeclaration {
                     source.program.items.swap(c, source.program.items.length() - 1)
                     let ownedItem = source.program.items.pop()
-                    instantiateGenericFunctionItemImpl(ownedItem,
-                        genericFunctionItemDemandAtImpl(i))
+                    let takenDemand = takeGenericFunctionItemDemandImpl(i)
+                    instantiateGenericFunctionItemImpl(ownedItem, takenDemand)
+                    restoreGenericFunctionItemDemandImpl(i, takenDemand)
                     found = true
                     break
                 }
@@ -8972,7 +8992,7 @@ fun prepareGenericAggregateModuleForLowering(program: ProgramNode,
     let moduleName = lexicalSemanticModuleIdentity(modulePath)
     if genericAggregateDemandsImpl().length() == 0 and
         genericFunctionItemDemandsImpl().length() == 0 {
-        normalizeImportedReceiverCalls(program, moduleName, modulePath, genericAggregateRegistryImpl())
+        normalizeImportedReceiverCallsInRegistryImpl(program, moduleName, modulePath)
         return
     }
     removeGenericBoundTemplateBodiesImpl(program, moduleName)
@@ -9306,9 +9326,12 @@ fun conventionModuleLocalTypes(program: ProgramNode, identity: String,
 fun prepareConsumingExtractionsForLowering(program: ProgramNode,
     path: String) r: Void {
     if not safetyModuleGetsAllRules(path) { return }
+    // The pass reads only the registry it is handed: the registry leaves its
+    // global for the pass (takeModuleFunctionBindingRegistryImpl).
+    let registry = takeModuleFunctionBindingRegistryImpl()
     let _ = resolveLocalTypesWithConsumingExtractions(program,
-        lexicalSemanticModuleIdentity(path), path,
-        genericAggregateRegistryImpl())
+        lexicalSemanticModuleIdentity(path), path, registry)
+    restoreModuleFunctionBindingRegistryImpl(registry)
 }
 
 fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
@@ -16490,8 +16513,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         semanticRegistry)
     resetGenericAggregateSpecializationImpl()
     resetGenericTemplateClassCache()
-    registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
-        genericAggregateRegistryImpl())
+    registerLexicalSemanticAggregateDomainsInRegistry(resolvedInput, modulePaths)
     if dropModeEnabled() {
         cacheSignature = cacheSignature + "|drop=1"
     }
@@ -16532,8 +16554,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
         let frontend: FrontendResult = declarationFrontends[passIdx]
         if frontend.success {
-            registerResolvedSemanticImports(frontend.program, path,
-                lexicalSemanticModuleIdentity(path), genericAggregateRegistryImpl())
+            registerResolvedSemanticImportsInRegistry(frontend.program, path,
+                lexicalSemanticModuleIdentity(path))
             registerGenericAggregateDeclarationImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path), path)
             if not isolateCompileSemanticGate {
@@ -19097,8 +19119,7 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     let checkSemanticRegistry = SemanticDeclarationRegistry.new()
     registerLexicalSemanticAggregateDomains(resolvedInput, checkModulePaths,
         checkSemanticRegistry)
-    registerLexicalSemanticAggregateDomains(resolvedInput, checkModulePaths,
-        genericAggregateRegistryImpl())
+    registerLexicalSemanticAggregateDomainsInRegistry(resolvedInput, checkModulePaths)
     var checkSemanticIndex = 0
     while checkSemanticIndex < checkModulePaths.length() {
         let checkSemanticPath = checkModulePaths[checkSemanticIndex]
@@ -19109,8 +19130,8 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
             println("    Error: Failed to parse " + checkSemanticPath)
             return 1
         }
-        registerResolvedSemanticImports(checkSemanticFrontend.program, checkSemanticPath,
-            lexicalSemanticModuleIdentity(checkSemanticPath), genericAggregateRegistryImpl())
+        registerResolvedSemanticImportsInRegistry(checkSemanticFrontend.program, checkSemanticPath,
+            lexicalSemanticModuleIdentity(checkSemanticPath))
         registerGenericAggregateDeclarationImpl(checkSemanticFrontend.program,
             lexicalSemanticModuleIdentity(checkSemanticPath), checkSemanticPath)
         let semanticCollected = collectResolvedLexicalSemanticModule(
@@ -19139,11 +19160,16 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     }
     if g_explainConventions != 0 or g_writeConventions != 0 {
         // Report from the registry that holds the concrete bound bodies when
-        // they were prepared; borrow it in place rather than aliasing it.
+        // they were prepared. The report reads only the registry it is
+        // handed, so that registry leaves its global for it
+        // (takeModuleFunctionBindingRegistryImpl) rather than being aliased.
         if genericBoundMethodBodiesRequiredImpl() {
-            if reportConventions(checkModulePaths, language,
-                genericAggregateRegistryImpl(),
-                genericBoundMethodBodiesRequiredImpl()) != 0 { return 1 }
+            let prepared = genericBoundMethodBodiesRequiredImpl()
+            let reportRegistry = takeModuleFunctionBindingRegistryImpl()
+            let reported = reportConventions(checkModulePaths, language,
+                reportRegistry, prepared)
+            restoreModuleFunctionBindingRegistryImpl(reportRegistry)
+            if reported != 0 { return 1 }
         } else {
             if reportConventions(checkModulePaths, language,
                 checkSemanticRegistry,
@@ -19432,8 +19458,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     if jitSemanticStatus != 0 { return jitSemanticStatus }
     resetGenericAggregateSpecializationImpl()
     resetGenericTemplateClassCache()
-    registerLexicalSemanticAggregateDomains(jitInput, modulePaths,
-        genericAggregateRegistryImpl())
+    registerLexicalSemanticAggregateDomainsInRegistry(jitInput, modulePaths)
 
     var passIdx = 0
     while passIdx < modulePaths.length() {
@@ -19453,8 +19478,8 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         let frontend = parseModuleDeclarations(path, language)
         if frontend.success {
             prepareCompilerModuleFunctionIdentity(jitInput, path)
-            registerResolvedSemanticImports(frontend.program, path,
-                lexicalSemanticModuleIdentity(path), genericAggregateRegistryImpl())
+            registerResolvedSemanticImportsInRegistry(frontend.program, path,
+                lexicalSemanticModuleIdentity(path))
             registerGenericAggregateDeclarationImpl(frontend.program,
                 lexicalSemanticModuleIdentity(path), path)
         } else {

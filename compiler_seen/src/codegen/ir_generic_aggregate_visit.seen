@@ -1,7 +1,8 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
 import typechecker.local_types.{normalizeImportedReceiverCalls}
-import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, parserClosureBlockId, parserClosureBlockAt, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
+import codegen.ir_module_function_identity.{takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
+import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
 import typechecker.lexical_semantic.{semanticGlobalEncodedType, registerSemanticFunctionInto, collectSemanticDeclarationsInto}
 import codegen.ir_generic_aggregate.{noteGenericReceiverCleanupOwnerImpl, noteGenericAggregateRewriteImpl, noteGenericHierarchyLayoutOwnerImpl, genericHierarchyLayoutOwnerImpl, setGenericAggregateVisitContextImpl, requireGenericBoundRuntimeTypeImpl, genericBoundConventionsReadyImpl, genericHierarchyClassBodyRequiredImpl, GenericAggregateDemand, genericAggregateDemandAtImpl, takeGenericAggregateItemImpl, restoreGenericAggregateItemImpl, g_genericAggregateDemands, g_genericAggregateOpenParameters, genericAggregateRegistryImpl, rewriteGenericAggregateSpellingImpl, substituteGenericAggregateSpellingImpl, genericAggregateResolveTypeImpl, genericAggregateValueTypeImpl, recordGenericAggregateFunctionBodyImpl, rejectGenericAggregateImpl, GenericFunctionItemDemand, collectGenericFunctionItemsImpl, markGenericHierarchyBodyImpl, solveGenericHierarchyBodyCallsImpl, markGenericHierarchyClassBodyImpl, genericAggregateTrustedOptionDeclarationImpl, genericAggregateNativeMapResultImpl, genericAggregateNativeCollectionBaseImpl, setGenericAggregateOpenOwnerImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef}
@@ -35,8 +36,12 @@ fun bindGenericAggregateSelfLiteralExpressionImpl(expression: ParserExpressionNo
     // Replay their borrowed parser-owned block before the synthetic tail.
     let closureBlock = parserClosureBlockId(expression)
     if closureBlock >= 0 {
-        bindGenericAggregateSelfLiteralBlockImpl(parserClosureBlockAt(closureBlock),
-            moduleName, sourceOwner, concreteName, depth + 1)
+        // The body leaves the registry for the rewrite, which reaches other
+        // registered bodies (as visitGenericAggregateExpressionImpl does).
+        let block = takeParserClosureBlockAt(closureBlock)
+        bindGenericAggregateSelfLiteralBlockImpl(block, moduleName, sourceOwner,
+            concreteName, depth + 1)
+        restoreParserClosureBlockAt(closureBlock, block)
     }
     var i = 0
     while i < expression.operands.length() {
@@ -52,8 +57,10 @@ fun bindGenericAggregateSelfLiteralExpressionImpl(expression: ParserExpressionNo
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        bindGenericAggregateSelfLiteralBlockImpl(getUiSlotBlock(expression, i), moduleName,
+        let slotBlock = takeUiSlotBlock(expression, i)
+        bindGenericAggregateSelfLiteralBlockImpl(slotBlock, moduleName,
             sourceOwner, concreteName, depth + 1)
+        restoreUiSlotBlock(expression, i, slotBlock)
         i = i + 1
     }
 }
@@ -274,8 +281,11 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
     }
     i = 0
     while i < getUiSlotCount(expression) {
-        visitGenericAggregateBlockImpl(getUiSlotBlock(expression, i), moduleName,
+        // A slot body is rewritten outside the registry, like a closure body.
+        let slotBlock = takeUiSlotBlock(expression, i)
+        visitGenericAggregateBlockImpl(slotBlock, moduleName,
             parameters, arguments, discover, substitute, depth + 1)
+        restoreUiSlotBlock(expression, i, slotBlock)
         i = i + 1
     }
     while g_genericAggregateValueNames.length() > valueScopeStart {
@@ -717,9 +727,20 @@ fun genericReceiverBlockNamesImpl(block: BlockNode, name: String, depth: Int) r:
     return false
 }
 
+// Imported receiver calls are normalized against the compilation's
+// registry. The typechecker pass reads only the registry it is handed, so
+// the registry leaves its global for the pass
+// (takeModuleFunctionBindingRegistryImpl).
+fun normalizeImportedReceiverCallsInRegistryImpl(program: ProgramNode,
+    moduleName: String, file: String) r: Void {
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    normalizeImportedReceiverCalls(program, moduleName, file, registry)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+}
+
 fun visitGenericAggregateProgramImpl(program: ProgramNode, moduleName: String,
     discover: Bool) r: Void {
-    normalizeImportedReceiverCalls(program, moduleName, "", genericAggregateRegistryImpl())
+    normalizeImportedReceiverCallsInRegistryImpl(program, moduleName, "")
     if discover {
         var bodyIndex = 0
         while bodyIndex < program.items.length() {
