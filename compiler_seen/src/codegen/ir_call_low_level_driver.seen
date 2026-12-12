@@ -20,7 +20,7 @@ import str.string.{StringBuilder}
 import codegen.ir_call_builtin_plan.{planLowLevelBuiltinCallImpl, planLowLevelBuiltinArgumentReadsImpl, shouldReadSimdShuffleConstArgImpl, shouldClearLowLevelDebugAssertCseImpl, planIndirectCallImpl}
 import codegen.ir_call_low_level.{isPtrBuiltinCallImpl, isSimdBuiltinCallImpl, emitPreparedLowLevelBuiltinActionImpl}
 import codegen.ir_call_dispatch.{emitAsyncYieldCallImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureDeferCountImpl}
 import codegen.ir_codegen_global_state.{setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropBeginCleanupEdge, dropEndCleanupEdge, dropInCleanupEdge}
 import codegen.ir_autofree_state.{dropReturnEdgeState}
@@ -61,7 +61,7 @@ fun emitPreparedSimpleLowLevelBuiltinCallState(output: StringBuilder,
     var boundsCountBox = Array<Int>()
     boundsCountBox.push(boundsCheckLabelCount)
     let lowResult = emitPreparedLowLevelBuiltinActionImpl(output,
-        getFeatureRegBoxImpl(), action, funcName, insideUnsafe,
+        action, funcName, insideUnsafe,
         boundsCheckEnabled, lowArg0, lowArg1, lowArg2, "", "",
         Array<Int>(), Array<String>(), Array<String>(), Array<Int>(), "",
         Array<String>(), boundsCountBox)
@@ -90,7 +90,7 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     var yieldCounterBox = Array<Int>()
     yieldCounterBox.push(getCurrentFunctionEmissionStateImpl().yieldCounter)
     output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
-    let yieldResult = emitAsyncYieldCallImpl(output, getFeatureRegBoxImpl(),
+    let yieldResult = emitAsyncYieldCallImpl(output,
         yieldCounterBox, cancelLabel,
         getCurrentFunctionEmissionStateImpl().asyncCoroHdl,
         getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + ".suspend")
@@ -103,11 +103,10 @@ fun emitPreparedAsyncYieldBuiltinCallState(ctx: CodegenLoweringContext,
     let movedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let movedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     cseClear()
-    emitPendingReturnDefersState(ctx, output, getFeatureDeferCountImpl(),
-        getFeatureDeferExprsImpl())
+    emitPendingReturnDefersState(ctx, output, getFeatureDeferCountImpl())
     dropReturnEdgeState(output, "")
     emitLinkPinReleasesForReturn(output)
-    emitRegionFramesExitAllImpl(output, getFeatureRegBoxImpl())
+    emitRegionFramesExitAllImpl(output)
     output.append("  call void @seen_async_context_suspend(ptr %seen.async.context)\n")
     output.append("  br label %" + getCurrentFunctionEmissionStateImpl().asyncCleanupLabel + "\n")
     dropEndCleanupEdge(saved)
@@ -128,7 +127,7 @@ fun emitPreparedSimdLowLevelBuiltinCallState(output: StringBuilder,
     r: LowLevelBuiltinEmitResult {
 
     let simdResult = emitPreparedLowLevelBuiltinActionImpl(output,
-        getFeatureRegBoxImpl(), action, funcName, insideUnsafe,
+        action, funcName, insideUnsafe,
         boundsCheckEnabled, lowArg0, lowArg1, lowArg2, "", "",
         Array<Int>(), simdArgs, simdArgTypes, simdConstIndices, "",
         Array<String>(), Array<Int>())
@@ -142,7 +141,7 @@ fun emitPreparedIndirectLowLevelBuiltinCallState(output: StringBuilder,
     boundsCheckLabelCount: Int) r: LowLevelBuiltinEmitResult {
 
     let indirectResult = emitPreparedLowLevelBuiltinActionImpl(output,
-        getFeatureRegBoxImpl(), action, funcName, insideUnsafe,
+        action, funcName, insideUnsafe,
         boundsCheckEnabled, lowArg0, lowArg1, lowArg2, "", "",
         Array<Int>(), Array<String>(), Array<String>(), Array<Int>(),
         indirectTargetReg, icArgRegs, Array<Int>())
@@ -354,7 +353,7 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
                 if expected != previous {
                     let original = getDefaultFillArgRegsImpl()[argument]
                     let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
-                    let converted = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+                    let converted = coerceValueForLlvmTargetImpl(output,
                         expected, actual, previous, original)
                     if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
                         abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")

@@ -6,6 +6,7 @@ Extracted from llvm_ir_gen.seen expression and assignment lowering.
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_stmt_decl.{findCollectedDeclarationTypeImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun getExprVariableNameImpl(variableName: String, literalValue: String) r: String {
     if variableName != "" {
@@ -97,10 +98,10 @@ fun emitFunctionPointerInteropLoadImpl(output: StringBuilder, regBox: Array<Int>
     return fpReg
 }
 
-fun emitLocalVariableLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitLocalVariableLoadImpl(output: StringBuilder,
     llvmType: String, varReg: String) r: String {
 
-    let loadReg = getNextRegFn(regBox)
+    let loadReg = getNextRegFn(codegenRegBox())
     output.append("  " + loadReg + " = load " + llvmType + ", ptr " + varReg + "\n")
     return loadReg
 }
@@ -117,20 +118,20 @@ fun emitDistinctTypeMismatchWarningImpl(output: StringBuilder,
     output.append("  ; WARNING: distinct type mismatch — cannot assign " + rhsType + " to " + varType + "\n")
 }
 
-fun emitImplicitThisPointerLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitImplicitThisPointerLoadImpl(output: StringBuilder,
     thisReg: String) r: String {
 
-    let thisPtrReg = getNextRegFn(regBox)
+    let thisPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + thisPtrReg + " = load ptr, ptr " + thisReg + "\n")
     return thisPtrReg
 }
 
-fun emitImplicitThisFieldStoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitImplicitThisFieldStoreImpl(output: StringBuilder,
     thisReg: String, structLayout: String, fieldIdx: Int,
     fieldType: String, valueReg: String) r: Void {
 
-    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox, thisReg)
-    let fieldPtrReg = getNextRegFn(regBox)
+    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, thisReg)
+    let fieldPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + fieldPtrReg + " = getelementptr inbounds " + structLayout + ", ptr " + thisPtrReg + ", i32 0, i32 " + fieldIdx.toString() + "\n")
     output.append("  store " + fieldType + " " + valueReg + ", ptr " + fieldPtrReg + "\n")
 }

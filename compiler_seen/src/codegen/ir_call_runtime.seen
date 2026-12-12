@@ -14,6 +14,7 @@ import codegen.ir_type_layout.{getLlvmTypeSizeImpl}
 import codegen.ir_method_gen.{emitToStringMethodImpl}
 import codegen.ir_drop_glue.{dropGlueActive, emitDropStringRelease}
 import codegen.ir_autofree_state.{dropStringEnsureHelpersState}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 // The stable C command boundary returns a pointer; Seen expressions consume
 // the CommandResult aggregate. This ABI bridge is not a math optimization.
@@ -37,7 +38,7 @@ fun normalizeRuntimeDoubleOperandImpl(argReg: String) r: String {
     return normalizeDoubleLiteralForLlvmImpl(argReg)
 }
 
-fun emitPrintLikeCallImpl(output: StringBuilder, regBox: Array<Int>, printName: String, argReg: String, argType: String) r: String {
+fun emitPrintLikeCallImpl(output: StringBuilder, printName: String, argReg: String, argType: String) r: String {
     var strReg = argReg
     let integer = argType == "Int" or argType == "Integer" or argType == "Int64" or
         argType == "Int32" or argType == "Int16" or argType == "Int8" or
@@ -47,7 +48,7 @@ fun emitPrintLikeCallImpl(output: StringBuilder, regBox: Array<Int>, printName: 
     if integer or floating or argType == "Bool" or argType == "Char" {
         // Reuse the scalar method conversion: it widens narrow integers with
         // the correct signedness and promotes Float32 before the runtime ABI.
-        strReg = emitToStringMethodImpl(output, regBox, argReg, argType, 0)
+        strReg = emitToStringMethodImpl(output, argReg, argType, 0)
     }
     output.append("  call void @" + printName + "(%SeenString " + strReg + ")\n")
     // Only these conversions create owned temporaries. Bool is static and
@@ -61,9 +62,9 @@ fun emitPrintLikeCallImpl(output: StringBuilder, regBox: Array<Int>, printName: 
             emitDropStringRelease(output, strReg)
             return "0"
         }
-        let data = getNextRegFn(regBox)
-        let length = getNextRegFn(regBox)
-        let bytes = getNextRegFn(regBox)
+        let data = getNextRegFn(codegenRegBox())
+        let length = getNextRegFn(codegenRegBox())
+        let bytes = getNextRegFn(codegenRegBox())
         output.append("  " + data + " = extractvalue %SeenString " + strReg + ", 1\n")
         output.append("  " + length + " = extractvalue %SeenString " + strReg + ", 0\n")
         output.append("  " + bytes + " = add i64 " + length + ", 1\n")
@@ -72,12 +73,12 @@ fun emitPrintLikeCallImpl(output: StringBuilder, regBox: Array<Int>, printName: 
     return "0"
 }
 
-fun emitOptionRuntimeBuiltinCallImpl(output: StringBuilder, regBox: Array<Int>, funcName: String, argReg: String, argType: String, isClassArg: Int) r: String {
+fun emitOptionRuntimeBuiltinCallImpl(output: StringBuilder, funcName: String, argReg: String, argType: String, isClassArg: Int) r: String {
     if funcName == "Some" {
-        return emitTypedSomeConstructorState(output, regBox, argReg, argType, isClassArg)
+        return emitTypedSomeConstructorState(output, argReg, argType, isClassArg)
     }
     if funcName == "None" {
-        return emitNoneConstructorImpl(output, regBox)
+        return emitNoneConstructorImpl(output)
     }
     return ""
 }

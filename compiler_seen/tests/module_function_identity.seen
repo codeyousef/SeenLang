@@ -52,6 +52,16 @@ fun bindDropRegistryTables(move names: Array<String>, move layouts: Array<String
     structMethodRetTypes = methodReturns
     dropBindRegistry(excludedTypes)
 }
+fun copyIdentityStrings(values: Array<String>) r: Array<String> {
+    let copy = Array<String>()
+    var i = 0
+    while i < values.length() {
+        copy.push(values[i])
+        i = i + 1
+    }
+    return copy
+}
+
 fun requireModuleIdentity(value: Bool) r: Void {
     if not value { abort("module-owned native function identity failed") }
 }
@@ -369,8 +379,14 @@ fun canonicalPhysicalClassRows() r: Void {
     requireModuleIdentity(findStructReg("first::Shard", names) == 0)
     requireModuleIdentity(getSeenFieldTypeImpl("first::Shard", "tensorNames",
         names, fields, types) == "Array<String>")
-    requireModuleIdentity(resolveFieldAccessLayoutImpl("first::Shard", "paths",
-        names, layouts, fields) == "{ ptr, ptr }|1")
+    // The field layout lookup reads the codegen registry's class tables.
+    let savedNames = replace(structNames, copyIdentityStrings(names))
+    let savedLayouts = replace(structLayouts, copyIdentityStrings(layouts))
+    let savedFields = replace(structFieldNames, copyIdentityStrings(fields))
+    requireModuleIdentity(resolveFieldAccessLayoutImpl("first::Shard", "paths") == "{ ptr, ptr }|1")
+    structNames = savedNames
+    structLayouts = savedLayouts
+    structFieldNames = savedFields
     requireModuleIdentity(findStructReg("second::Shard", names) < 0)
     // Same table length and row spelling must not reuse the old canonical
     // owner's cached row after a complete compilation-registry reset.

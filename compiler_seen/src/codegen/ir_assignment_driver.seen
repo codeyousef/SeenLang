@@ -62,7 +62,7 @@ fun coerceAssignmentValueForLlvmTargetState(output: StringBuilder,
     if sourceSeenType != "" and sourceSeenType != "Unknown" {
         sourceLlvmType = mapTypeState(sourceSeenType)
     }
-    return coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+    return coerceValueForLlvmTargetImpl(output,
         targetLlvmType, sourceSeenType, sourceLlvmType, valueReg)
 }
 
@@ -110,8 +110,8 @@ fun tryGenerateModuleConstantAssignmentState(
             not narrowIsNullLiteralImpl(valueExpr) {
             payload = coerceAssignmentValueForLlvmTargetState(output, "double", valueSeenType, rawValueReg)
         }
-        storedValueReg = coerceOptionStoreValueCoreImpl(output, getFeatureRegBoxImpl(),
-            targetType, valueSeenType, payload, valueExpr.kind, getGlobalStructNamesImpl())
+        storedValueReg = coerceOptionStoreValueCoreImpl(output,
+            targetType, valueSeenType, payload, valueExpr.kind)
     } else {
         let valueReg = prepareOwnedValueStoreState(output, targetType, rawValueReg,
             valueExpr.kind == "StructLiteral")
@@ -154,7 +154,7 @@ fun tryGenerateModuleConstantAssignmentState(
         let retired = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + different + " = icmp ne i64 " + oldValue + ", " + storedValueReg + "\n")
         output.append("  " + retired + " = select i1 " + different + ", i64 " + oldValue + ", i64 0\n")
-        emitDropValue(output, getFeatureRegBoxImpl(), targetType, retired)
+        emitDropValue(output, targetType, retired)
     } else if oldValue != "" and not dropEmitValueReferenceState(output,
         targetType, oldValue, false, false) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten global Value")
@@ -240,7 +240,7 @@ fun tryGenerateImplicitThisFieldAssignmentState(
         thisStoredReg = dropStringTakeValueState(output, valueExpr,
             storedValueReg)
     }
-    emitImplicitThisFieldStoreImpl(output, getFeatureRegBoxImpl(),
+    emitImplicitThisFieldStoreImpl(output,
         varRegs[thisIdx], getGlobalStructLayoutsImpl()[structIdx],
         fieldIdx, fieldType, thisStoredReg)
     dropStringFinishLocalAssignState(output, stringOldReg)
@@ -305,8 +305,8 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         (narrowPayloadTypeImpl(valueSeenType) == "" or valueReg == "0" or
             valueReg == "null") {
         assignedReg = coerceOptionStoreValueCoreImpl(output,
-            getFeatureRegBoxImpl(), varType, valueSeenType, valueReg,
-            valueExpr.kind, getGlobalStructNamesImpl())
+            varType, valueSeenType, valueReg,
+            valueExpr.kind)
         if assignedReg != valueReg { valueSeenType = varType }
     }
     if varType.startsWith("dyn ") and not valueSeenType.startsWith("dyn ") and
@@ -315,7 +315,7 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
         let concreteName = modulePhysicalClassNameForIdentityImpl(
             trimGenericTypeNameImpl(valueSeenType), getGlobalStructNamesImpl())
         registerBoxedTraitImplWithGlobalStateImpl(concreteName, traitName)
-        assignedReg = emitDynTraitBoxImpl(output, getFeatureRegBoxImpl(),
+        assignedReg = emitDynTraitBoxImpl(output,
             assignedReg, concreteName, traitName)
         valueSeenType = varType
     }
@@ -503,7 +503,7 @@ fun assignMemberwiseValueFieldThroughState(ctx: CodegenLoweringContext,
         dropReviveInlinePlaceState(output, fieldType, address, place, varNames)
         dropFinishInlineOverwriteState(output, fieldType, oldToken)
     } else if oldValue != "" {
-        if physicalOwner { emitDropValue(output, getFeatureRegBoxImpl(), fieldType, oldValue) }
+        if physicalOwner { emitDropValue(output, fieldType, oldValue) }
         else if not dropEmitValueReferenceState(output, fieldType, oldValue, false, false) {
             abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value field")
         }
@@ -992,7 +992,7 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
             dropReviveInlinePlaceState(output, elementType, inlineAddress, indexAccess, varNames)
             dropFinishInlineOverwriteState(output, elementType, oldToken)
         } else if oldValue != "" {
-            if physicalElement { emitDropValue(output, getFeatureRegBoxImpl(), elementType, oldValue) }
+            if physicalElement { emitDropValue(output, elementType, oldValue) }
             else if not dropEmitValueReferenceState(output, elementType, oldValue, false, false) {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release overwritten Value element")
             }

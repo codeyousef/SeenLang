@@ -26,6 +26,7 @@ import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodI
 import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun stripMethodGenericSuffixImpl(typeName: String) r: String {
     var ltIdx = -1
@@ -160,7 +161,7 @@ fun mapFinalMethodReturnTypeImpl(returnTypeStr: String) r: String {
 resolveMethodReceiverAbiImpl — lower receiver storage to the ABI expected by
 the final instance-method call.
 ///
-fun resolveMethodReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
+fun resolveMethodReceiverAbiImpl(output: StringBuilder,
     instanceTypeName: String, receiverStorageLlvmType: String,
     receiverRegBox: Array<String>, receiverLlvmTypeBox: Array<String>,
     receiverNeedsPtrLift: Int, receiverIsDataType: Int) r: Void {
@@ -186,12 +187,12 @@ fun resolveMethodReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
 
     if not receiverLlvmResolved and receiverNeedsPtrLift == 1 {
         emitNullHandleCheckImpl(output, receiverRegBox[0], 2)
-        let ptrReceiverReg = getNextRegFn(regBox)
+        let ptrReceiverReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReceiverReg + " = inttoptr i64 " + receiverRegBox[0] + " to ptr\n")
         receiverRegBox[0] = ptrReceiverReg
     }
     if not receiverLlvmResolved and receiverIsDataType == 1 {
-        let allocaReg = getNextRegFn(regBox)
+        let allocaReg = getNextRegFn(codegenRegBox())
         output.append("  " + allocaReg + " = alloca " + receiverStorageLlvmType + "\n")
         output.append("  store " + receiverStorageLlvmType + " " + receiverRegBox[0] + ", ptr " + allocaReg + "\n")
         receiverRegBox[0] = allocaReg
@@ -204,7 +205,7 @@ fun resolveMethodReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
     receiverLlvmTypeBox[0] = receiverLlvmType
 }
 
-fun prepareMethodCallReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
+fun prepareMethodCallReceiverAbiImpl(output: StringBuilder,
     instanceTypeName: String, receiverRegBox: Array<String>,
     receiverType: String, receiverLlvmTypeBox: Array<String>) r: Void {
 
@@ -226,7 +227,7 @@ fun prepareMethodCallReceiverAbiImpl(output: StringBuilder, regBox: Array<Int>,
     if isDataTypeState(receiverType) {
         receiverIsData = 1
     }
-    resolveMethodReceiverAbiImpl(output, regBox, instanceTypeName,
+    resolveMethodReceiverAbiImpl(output, instanceTypeName,
         receiverStorageLlvmType, receiverRegBox, receiverLlvmTypeBox,
         receiverNeedsPtrLift, receiverIsData)
 }
@@ -259,10 +260,10 @@ emitResultPayloadHandleCallImpl — call a generic Result payload accessor using
 its erased i64 ABI. Callers reify that handle into the payload's LLVM type.
 ///
 fun emitResultPayloadHandleCallImpl(output: StringBuilder,
-    regBox: Array<Int>, methodName: String, receiverLlvmType: String,
+    methodName: String, receiverLlvmType: String,
     receiverReg: String, argRegs: Array<String>) r: String {
 
-    let payloadHandleReg = getNextRegFn(regBox)
+    let payloadHandleReg = getNextRegFn(codegenRegBox())
     if methodName == "unwrapErr" {
         output.append("  " + payloadHandleReg +
             " = call i64 @Result_unwrapErr(" + receiverLlvmType + " " +
@@ -286,51 +287,51 @@ fun emitResultPayloadHandleCallImpl(output: StringBuilder,
 /// be used for a multi-field value.
 ///
 fun emitResultAggregatePayloadLoadImpl(output: StringBuilder,
-    regBox: Array<Int>, methodName: String, payloadType: String,
+    methodName: String, payloadType: String,
     receiverReg: String, argRegs: Array<String>) r: String {
 
-    let labelId = regBox[0].toString()
+    let labelId = codegenRegBox()[0].toString()
     let invalidLabel = "result.aggregate.invalid." + labelId
     let validLabel = "result.aggregate.valid." + labelId
-    let isOkPtrReg = getNextRegFn(regBox)
+    let isOkPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + isOkPtrReg +
         " = getelementptr inbounds { i1, ptr, ptr }, ptr " + receiverReg +
         ", i32 0, i32 0\n")
-    let isOkReg = getNextRegFn(regBox)
+    let isOkReg = getNextRegFn(codegenRegBox())
     output.append("  " + isOkReg + " = load i1, ptr " + isOkPtrReg + "\n")
 
     var storageIndex = 1
     if methodName == "unwrapErr" { storageIndex = 2 }
-    let storagePtrPtrReg = getNextRegFn(regBox)
+    let storagePtrPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + storagePtrPtrReg +
         " = getelementptr inbounds { i1, ptr, ptr }, ptr " + receiverReg +
         ", i32 0, i32 " + storageIndex.toString() + "\n")
-    let storagePtrReg = getNextRegFn(regBox)
+    let storagePtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + storagePtrReg + " = load ptr, ptr " +
         storagePtrPtrReg + "\n")
-    let storageLengthReg = getNextRegFn(regBox)
+    let storageLengthReg = getNextRegFn(codegenRegBox())
     output.append("  " + storageLengthReg +
         " = call i64 @seen_arr_length_ptr(ptr " + storagePtrReg + ")\n")
-    let emptyReg = getNextRegFn(regBox)
+    let emptyReg = getNextRegFn(codegenRegBox())
     output.append("  " + emptyReg + " = icmp eq i64 " + storageLengthReg +
         ", 0\n")
     var wrongBranchReg = isOkReg
     if methodName != "unwrapErr" {
-        wrongBranchReg = getNextRegFn(regBox)
+        wrongBranchReg = getNextRegFn(codegenRegBox())
         output.append("  " + wrongBranchReg + " = xor i1 " + isOkReg +
             ", true\n")
     }
-    let invalidReg = getNextRegFn(regBox)
+    let invalidReg = getNextRegFn(codegenRegBox())
     output.append("  " + invalidReg + " = or i1 " + wrongBranchReg + ", " +
         emptyReg + "\n")
     output.append("  br i1 " + invalidReg + ", label %" + invalidLabel +
         ", label %" + validLabel + "\n")
     output.append(invalidLabel + ":\n")
     if methodName == "expect" and argRegs.length() > 0 {
-        let messageLengthReg = getNextRegFn(regBox)
+        let messageLengthReg = getNextRegFn(codegenRegBox())
         output.append("  " + messageLengthReg +
             " = extractvalue %SeenString " + argRegs[0] + ", 0\n")
-        let messageDataReg = getNextRegFn(regBox)
+        let messageDataReg = getNextRegFn(codegenRegBox())
         output.append("  " + messageDataReg +
             " = extractvalue %SeenString " + argRegs[0] + ", 1\n")
         output.append("  call void @__panic(i64 " + messageLengthReg +
@@ -340,17 +341,17 @@ fun emitResultAggregatePayloadLoadImpl(output: StringBuilder,
     }
     output.append("  unreachable\n")
     output.append(validLabel + ":\n")
-    let elementPtrReg = getNextRegFn(regBox)
+    let elementPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elementPtrReg +
         " = call ptr @seen_arr_get_element_ptr(ptr " + storagePtrReg +
         ", i64 0)\n")
-    let payloadHandleReg = getNextRegFn(regBox)
+    let payloadHandleReg = getNextRegFn(codegenRegBox())
     output.append("  " + payloadHandleReg + " = load i64, ptr " +
         elementPtrReg + "\n")
-    let payloadPtrReg = getNextRegFn(regBox)
+    let payloadPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + payloadPtrReg + " = inttoptr i64 " +
         payloadHandleReg + " to ptr\n")
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     let payloadLlvmType = mapTypeState(payloadType)
     output.append("  " + resultReg + " = load " + payloadLlvmType +
         ", ptr " + payloadPtrReg + "\n")
@@ -361,14 +362,14 @@ fun emitResultAggregatePayloadLoadImpl(output: StringBuilder,
 // word. Destroy its member counts at that address before the existing
 // release_boxed_aggregate runtime frees the checked allocation header.
 fun emitResultValuePayloadReleaseImpl(output: StringBuilder,
-    regBox: Array<Int>, receiver: String, payloadType: String,
+    receiver: String, payloadType: String,
     okPayload: Bool) r: Void {
     if not isDataTypeState(payloadType) or
         not dropUsesMemberwiseCopyState(payloadType) { return }
-    let suffix = regBox[0].toString()
+    let suffix = codegenRegBox()[0].toString()
     let active = "result.value.drop." + suffix
     let done = "result.value.done." + suffix
-    let tag = getNextRegFn(regBox)
+    let tag = getNextRegFn(codegenRegBox())
     output.append("  " + tag + " = load i1, ptr " + receiver + "\n")
     if okPayload {
         output.append("  br i1 " + tag + ", label %" + active +
@@ -378,18 +379,18 @@ fun emitResultValuePayloadReleaseImpl(output: StringBuilder,
             ", label %" + active + "\n")
     }
     output.append(active + ":\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     var field = "2"
     if okPayload { field = "1" }
     output.append("  " + slot +
         " = getelementptr inbounds { i1, ptr, ptr }, ptr " + receiver +
         ", i32 0, i32 " + field + "\n")
-    let storage = getNextRegFn(regBox)
+    let storage = getNextRegFn(codegenRegBox())
     output.append("  " + storage + " = load ptr, ptr " + slot + "\n")
-    let element = getNextRegFn(regBox)
+    let element = getNextRegFn(codegenRegBox())
     output.append("  " + element +
         " = call ptr @seen_arr_get_element_ptr(ptr " + storage + ", i64 0)\n")
-    let pointer = getNextRegFn(regBox)
+    let pointer = getNextRegFn(codegenRegBox())
     output.append("  " + pointer + " = load ptr, ptr " + element + "\n")
     if not dropEmitValueReferenceState(output, payloadType, pointer, false, true) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release boxed Result Value references")
@@ -398,16 +399,16 @@ fun emitResultValuePayloadReleaseImpl(output: StringBuilder,
 }
 
 fun tryGenerateSpecializedInstanceMethodCallImpl(output: StringBuilder,
-    regBox: Array<Int>, methodName: String, instanceTypeName: String,
+    methodName: String, instanceTypeName: String,
     receiverType: String, returnTypeStr: String, receiverLlvmType: String,
     receiverReg: String, argRegs: Array<String>) r: String {
-    return tryGenerateSpecializedInstanceMethodWithTypesImpl(output, regBox,
+    return tryGenerateSpecializedInstanceMethodWithTypesImpl(output,
         methodName, instanceTypeName, receiverType, returnTypeStr,
         receiverLlvmType, receiverReg, argRegs, Array<String>())
 }
 
 fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
-    regBox: Array<Int>, methodName: String, instanceTypeName: String,
+    methodName: String, instanceTypeName: String,
     receiverType: String, returnTypeStr: String, receiverLlvmType: String,
     receiverReg: String, argRegs: Array<String>, argTypeStrs: Array<String>)
     r: String {
@@ -439,7 +440,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         if methodName == "intoErr" { readName = "unwrapErr" }
         if argRegs.length() == 1 { readName = "expect" }
         let movedPayloadReg = tryGenerateSpecializedInstanceMethodWithTypesImpl(
-            output, regBox, readName, instanceTypeName, receiverType,
+            output, readName, instanceTypeName, receiverType,
             returnTypeStr, receiverLlvmType, receiverReg, argRegs, argTypeStrs)
         if movedPayloadReg == "" { return "" }
         var selectedType: String = extractResultInnerType(receiverType)
@@ -459,24 +460,24 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
             // leave the other storage intact so its elements still drop.
             // Boxed String/data payloads keep their existing release path,
             // which frees the box and clears its storage slot itself.
-            let storageSlot = getNextRegFn(regBox)
+            let storageSlot = getNextRegFn(codegenRegBox())
             output.append("  " + storageSlot +
                 " = getelementptr inbounds { i1, ptr, ptr }, ptr " +
                 receiverReg + ", i32 0, i32 " + selectedIndex.toString() + "\n")
-            let storage = getNextRegFn(regBox)
+            let storage = getNextRegFn(codegenRegBox())
             output.append("  " + storage + " = load ptr, ptr " +
                 storageSlot + "\n")
-            let dataSlot = getNextRegFn(regBox)
+            let dataSlot = getNextRegFn(codegenRegBox())
             output.append("  " + dataSlot +
                 " = getelementptr inbounds i8, ptr " + storage + ", i64 24\n")
-            let data = getNextRegFn(regBox)
+            let data = getNextRegFn(codegenRegBox())
             output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
             output.append("  store i64 0, ptr " + data +
                 " ; moved Result payload: " + selectedName + "\n")
         }
         var releaseName = "releaseContainerAfterMoveOk"
         if methodName == "intoErr" { releaseName = "releaseContainerAfterMoveErr" }
-        tryGenerateSpecializedInstanceMethodCallImpl(output, regBox,
+        tryGenerateSpecializedInstanceMethodCallImpl(output,
             releaseName, instanceTypeName, receiverType, "Void",
             receiverLlvmType, receiverReg, Array<String>())
         return movedPayloadReg
@@ -505,10 +506,10 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         // Consuming intoOk/intoErr transfers the selected member counts;
         // ordinary releaseContainer destroys them. Other arms remain owned.
         if methodName != "releaseContainerAfterMoveOk" {
-            emitResultValuePayloadReleaseImpl(output, regBox, receiverReg, okType, true)
+            emitResultValuePayloadReleaseImpl(output, receiverReg, okType, true)
         }
         if methodName != "releaseContainerAfterMoveErr" {
-            emitResultValuePayloadReleaseImpl(output, regBox, receiverReg, errType, false)
+            emitResultValuePayloadReleaseImpl(output, receiverReg, errType, false)
         }
         if okSize > 0 or errSize > 0 {
             output.append("  call void @seen_result_release_boxed_aggregate(ptr " +
@@ -533,7 +534,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         var arg1Type = ""
         if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
         if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
-        return emitHashMapMethodImpl(output, regBox, methodName, receiverReg,
+        return emitHashMapMethodImpl(output, methodName, receiverReg,
             arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0Type, arg1Type)
     }
 
@@ -550,7 +551,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         var arg1Type = ""
         if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
         if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
-        return emitMapMethodImpl(output, regBox, methodName, receiverReg,
+        return emitMapMethodImpl(output, methodName, receiverReg,
             arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0Type,
             arg1Type)
     }
@@ -563,7 +564,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
-        return emitStringHashMapMethodImpl(output, regBox, methodName,
+        return emitStringHashMapMethodImpl(output, methodName,
             receiverReg, arg0, arg1, hasStringValue)
     }
 
@@ -581,23 +582,23 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         let payloadLlvmType = mapTypeState(payloadType)
         if isDataTypeState(payloadType) or
             (payloadType != "String" and payloadLlvmType.startsWith("%")) {
-            return emitResultAggregatePayloadLoadImpl(output, regBox,
+            return emitResultAggregatePayloadLoadImpl(output,
                 methodName, payloadType, receiverReg, argRegs)
         }
         if payloadType == "String" {
             let boxedPayloadReg = emitResultPayloadHandleCallImpl(output,
-                regBox, methodName, receiverLlvmType, receiverReg, argRegs)
-            let slotPtrReg = getNextRegFn(regBox)
+                methodName, receiverLlvmType, receiverReg, argRegs)
+            let slotPtrReg = getNextRegFn(codegenRegBox())
             output.append("  " + slotPtrReg + " = inttoptr i64 " +
                 boxedPayloadReg + " to ptr\n")
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = load %SeenString, ptr " +
                 slotPtrReg + "\n")
             return resultReg
         }
-        let payloadWord = emitResultPayloadHandleCallImpl(output, regBox,
+        let payloadWord = emitResultPayloadHandleCallImpl(output,
             methodName, receiverLlvmType, receiverReg, argRegs)
-        return reifyErasedWordImpl(output, regBox, payloadLlvmType, payloadWord)
+        return reifyErasedWordImpl(output, payloadLlvmType, payloadWord)
     }
 
     let optionExpect = (methodName == "expect" or methodName == "Expect") and argRegs.length() > 0
@@ -610,31 +611,31 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         if isLinkTypeName(innerType) or functionPayload {
             var word = receiverReg
             if receiverLlvmType != "i64" {
-                word = getNextRegFn(regBox)
+                word = getNextRegFn(codegenRegBox())
                 output.append("  " + word + " = ptrtoint " + receiverLlvmType + " " + receiverReg + " to i64\n")
             }
             if optionExpect {
-                emitOptionExpectCheckImpl(output, regBox, "i64", word, argRegs[0], true)
+                emitOptionExpectCheckImpl(output, "i64", word, argRegs[0], true)
                 if functionPayload {
-                    let pointer = getNextRegFn(regBox)
+                    let pointer = getNextRegFn(codegenRegBox())
                     output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
                     return pointer
                 }
                 return word
             }
             if functionPayload {
-                return emitOptionIntoSomeImpl(output, regBox, word, "ptr", 0, false, true)
+                return emitOptionIntoSomeImpl(output, word, "ptr", 0, false, true)
             }
-            return emitOptionIntoSomeImpl(output, regBox, word, "i64", 0, false, true)
+            return emitOptionIntoSomeImpl(output, word, "i64", 0, false, true)
         }
         if optionExpect {
             // expect(message): unwrap after a None check that panics with
             // the caller's message (there is no Option_expect symbol).
-            emitOptionExpectCheckImpl(output, regBox, receiverLlvmType,
+            emitOptionExpectCheckImpl(output, receiverLlvmType,
                 receiverReg, argRegs[0], false)
         }
         if isDataTypeState(innerType) {
-            return emitOptionAggregateUnwrapImpl(output, regBox, receiverReg,
+            return emitOptionAggregateUnwrapImpl(output, receiverReg,
                 mapTypeState(innerType))
         }
         var isClassInner = 0
@@ -644,15 +645,15 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
             baseInnerType == "HashMap" or baseInnerType == "Result" {
             isClassInner = 1
         }
-        let unwrapped = emitOptionUnwrapSpecializedImpl(output, regBox,
+        let unwrapped = emitOptionUnwrapSpecializedImpl(output,
             innerType, receiverLlvmType, receiverReg, isClassInner)
         if unwrapped == "" {
             // Remaining scalar/descriptor payloads occupy the erased word.
             // Always target the reserved runtime ABI, never a nominal method.
-            let word = getNextRegFn(regBox)
+            let word = getNextRegFn(codegenRegBox())
             output.append("  " + word + " = call i64 @__seen_nullable_unwrap(" +
                 receiverLlvmType + " " + receiverReg + ")\n")
-            return reifyErasedWordImpl(output, regBox, mapTypeState(innerType),
+            return reifyErasedWordImpl(output, mapTypeState(innerType),
                 word)
         }
         return unwrapped
@@ -662,7 +663,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
 }
 
 fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
-    regBox: Array<Int>, methodName: String, instanceTypeName: String,
+    methodName: String, instanceTypeName: String,
     funcName: String, receiverReg: String, receiverType: String,
     registeredMethodReturnType: String, inferredMethodReturnType: String,
     argRegs: Array<String>, argTypeStrs: Array<String>,
@@ -678,7 +679,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     let receiverLlvmTypeBox = Array<String>()
     receiverLlvmTypeBox.push("ptr")
     if shouldPrepareReceiverAbi {
-        prepareMethodCallReceiverAbiImpl(output, regBox, instanceTypeName,
+        prepareMethodCallReceiverAbiImpl(output, instanceTypeName,
             receiverRegBox, receiverType, receiverLlvmTypeBox)
     }
 
@@ -687,7 +688,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
 
     if genericAggregateNativeCollectionBaseImpl(receiverType,
         g_moduleFunctionOwner) == "BTreeMap" {
-        let nativeHelper = emitBTreeMapHelperMethodImpl(output, regBox,
+        let nativeHelper = emitBTreeMapHelperMethodImpl(output,
             methodName, normalizedReceiverReg, receiverType, argRegs, argTypeStrs,
             g_moduleFunctionOwner)
         if nativeHelper != "" { return nativeHelper }
@@ -695,7 +696,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
 
     if genericAggregateNativeCollectionBaseImpl(receiverType,
         g_moduleFunctionOwner) == "HashMap" {
-        let nativeHelper = emitHashMapHelperMethodImpl(output, regBox,
+        let nativeHelper = emitHashMapHelperMethodImpl(output,
             methodName, normalizedReceiverReg, receiverType, argRegs, argTypeStrs)
         if nativeHelper != "" { return nativeHelper }
     }
@@ -718,7 +719,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         var arg1Type = ""
         if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
         if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
-        return emitHashMapMethodImpl(output, regBox, methodName,
+        return emitHashMapMethodImpl(output, methodName,
             normalizedReceiverReg, arg0, arg1, hasStringKeyFromArgs,
             hasStringValueFromArgs, receiverType, arg0Type, arg1Type)
     }
@@ -741,7 +742,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         var arg1Type = ""
         if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
         if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
-        return emitMapMethodImpl(output, regBox, methodName,
+        return emitMapMethodImpl(output, methodName,
             normalizedReceiverReg, arg0, arg1, hasStringKeyFromArgs,
             hasStringValueFromArgs, receiverType, arg0Type, arg1Type)
     }
@@ -756,7 +757,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
-        return emitStringHashMapMethodImpl(output, regBox, methodName,
+        return emitStringHashMapMethodImpl(output, methodName,
             normalizedReceiverReg, arg0, arg1, hasStringValueFromArgs)
     }
 
@@ -801,7 +802,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
 
     if shouldTrySpecialized or shouldForceSpecializedMapResult {
         let specializedResult = tryGenerateSpecializedInstanceMethodWithTypesImpl(
-            output, regBox, methodName, instanceTypeName, receiverType,
+            output, methodName, instanceTypeName, receiverType,
             returnTypeStr, receiverLlvmType, normalizedReceiverReg, argRegs,
             argTypeStrs)
         if specializedResult != "" {
@@ -810,7 +811,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     }
 
     if shouldEmitUserMethod {
-        let result = emitUserMethodCallImpl(output, regBox,
+        let result = emitUserMethodCallImpl(output,
             quoteIdentIfNeededImpl(funcName), llvmReturnType,
             receiverLlvmType, normalizedReceiverReg, argRegs, argTypeStrs, 0)
         // Generic method bodies keep their declared word ABI. Restore the
@@ -818,7 +819,7 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
         if llvmReturnType == "i64" and receiverType.contains("<") {
             let semanticType = getMethodReturnTypeState(receiverType, methodName)
             if semanticType != "" {
-                return reifyErasedWordImpl(output, regBox,
+                return reifyErasedWordImpl(output,
                     mapTypeState(semanticType), result)
             }
         }

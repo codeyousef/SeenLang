@@ -7,6 +7,7 @@ Extracted from ir_type_mapping.seen
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_comptime_target.{getComptimeTargetName, comptimeTargetIsX86_64, comptimeTargetIsAarch64, comptimeTargetIsRiscv64}
+import codegen.ir_codegen_state.{codegenStructNames, codegenStructFieldNames, codegenStructFieldTypes}
 
 fun parseSimpleIntImpl(s: String) r: Int {
     if s == "" { return -9999999 }
@@ -273,7 +274,7 @@ fun comptimeTypeFieldTypeImpl(typeName: String, fieldIdx: Int, structNames: Arra
 }
 
 // Evaluate a constant expression as a string at compile time
-fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int, structNames: Array<String>, structFieldNames: Array<String>, structFieldTypes: Array<String>) r: String {
+fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int) r: String {
     if expr.kind == "Literal" {
         if expr.literalType == "String" {
             return expr.literalValue
@@ -288,8 +289,8 @@ fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, 
     }
     if expr.kind == "Binary" {
         if expr.operator == "+" {
-            let leftStr = evaluateConstExprStrImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
-            let rightStr = evaluateConstExprStrImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let leftStr = evaluateConstExprStrImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
+            let rightStr = evaluateConstExprStrImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if leftStr != "__EVAL_FAIL__" and rightStr != "__EVAL_FAIL__" {
                 return leftStr + rightStr
             }
@@ -297,23 +298,23 @@ fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, 
     }
     if expr.kind == "Call" {
         if expr.callee == "toString" and expr.arguments.length() > 0 {
-            let intVal = evaluateConstExprImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let intVal = evaluateConstExprImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if intVal != -9999999 {
                 return intVal.toString()
             }
         }
         if expr.callee == "typeFieldName" and expr.arguments.length() >= 2 {
-            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
-            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
+            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if tyName != "__EVAL_FAIL__" and tyIdx != -9999999 {
-                return comptimeTypeFieldNameImpl(tyName, tyIdx, structNames, structFieldNames)
+                return comptimeTypeFieldNameImpl(tyName, tyIdx, codegenStructNames(), codegenStructFieldNames())
             }
         }
         if expr.callee == "typeFieldType" and expr.arguments.length() >= 2 {
-            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
-            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
+            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if tyName != "__EVAL_FAIL__" and tyIdx != -9999999 {
-                return comptimeTypeFieldTypeImpl(tyName, tyIdx, structNames, structFieldTypes)
+                return comptimeTypeFieldTypeImpl(tyName, tyIdx, codegenStructNames(), codegenStructFieldTypes())
             }
         }
     }
@@ -321,7 +322,7 @@ fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, 
 }
 
 // Evaluate a constant expression at compile time
-fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int, structNames: Array<String>, structFieldNames: Array<String>, structFieldTypes: Array<String>) r: Int {
+fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int) r: Int {
     if expr.kind == "Literal" {
         if expr.literalType == "Int" {
             return parseSimpleIntImpl(expr.literalValue)
@@ -394,8 +395,8 @@ fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, com
         }
     }
     if expr.kind == "Binary" {
-        let leftVal = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
-        let rightVal = evaluateConstExprImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+        let leftVal = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
+        let rightVal = evaluateConstExprImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
         if leftVal == -9999999 or rightVal == -9999999 {
             return -9999999
         }
@@ -433,11 +434,11 @@ fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, com
     }
     if expr.kind == "Unary" {
         if expr.operator == "-" {
-            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if val != -9999999 { return 0 - val }
         }
         if expr.operator == "not" or expr.operator == "!" {
-            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
             if val != -9999999 {
                 if val == 0 { return 1 }
                 return 0
@@ -458,10 +459,10 @@ fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, com
             if expr.arguments.length() > 0 {
                 var tiTypeName = expr.arguments[0].literalValue
                 if tiTypeName == "" {
-                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
                 }
                 if tiTypeName != "" and tiTypeName != "__EVAL_FAIL__" {
-                    return comptimeTypeFieldCountImpl(tiTypeName, structNames, structFieldNames)
+                    return comptimeTypeFieldCountImpl(tiTypeName, codegenStructNames(), codegenStructFieldNames())
                 }
             }
         }
@@ -469,10 +470,10 @@ fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, com
             if expr.arguments.length() > 0 {
                 var tiTypeName = expr.arguments[0].literalValue
                 if tiTypeName == "" {
-                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
                 }
                 if tiTypeName != "" and tiTypeName != "__EVAL_FAIL__" {
-                    return comptimeTypeFieldCountImpl(tiTypeName, structNames, structFieldNames)
+                    return comptimeTypeFieldCountImpl(tiTypeName, codegenStructNames(), codegenStructFieldNames())
                 }
             }
         }

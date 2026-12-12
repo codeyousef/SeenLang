@@ -9,6 +9,7 @@ import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl}
 import codegen.ir_simd_type_helpers.{swizzleLaneIndexImpl, simdLaneCountImpl, isSwizzlePatternImpl}
 import codegen.ir_method_receiver.{getSemanticFieldTypeImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 ///
 emitSimdSwizzleMemberAccessImpl — emit vec.x / vec.xy / vec.xzyw swizzles.
@@ -166,18 +167,18 @@ fun extractLastMemberFieldSegmentImpl(fieldName: String) r: String {
     return fieldName.substring(lastDot + 1, fieldName.length())
 }
 
-fun emitMemberArrayElementPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitMemberArrayElementPtrImpl(output: StringBuilder,
     arrayReg: String, indexValue: String) r: String {
 
-    let elementPtrReg = getNextRegFn(regBox)
+    let elementPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elementPtrReg + " = call ptr @seen_arr_get_element_ptr(ptr " + arrayReg + ", i64 " + indexValue + ")\n")
     return elementPtrReg
 }
 
-fun emitFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitFieldAccessPtrImpl(output: StringBuilder,
     ptrReg: String, structLayout: String, fieldIndex: Int) r: String {
 
-    let fieldPtrReg = getNextRegFn(regBox)
+    let fieldPtrReg = getNextRegFn(codegenRegBox())
     var actualPtrReg = ptrReg
     if actualPtrReg == "0" {
         actualPtrReg = "null"
@@ -186,15 +187,15 @@ fun emitFieldAccessPtrImpl(output: StringBuilder, regBox: Array<Int>,
     return fieldPtrReg
 }
 
-fun emitFieldAccessLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitFieldAccessLoadImpl(output: StringBuilder,
     fieldType: String, fieldPtrReg: String) r: String {
 
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = load " + fieldType + ", ptr " + fieldPtrReg + "\n")
     return resultReg
 }
 
-fun emitBitfieldMaskLoadImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitBitfieldMaskLoadImpl(output: StringBuilder,
     valueReg: String, bitfieldWidth: Int) r: String {
 
     var bitfieldMask = 1
@@ -205,7 +206,7 @@ fun emitBitfieldMaskLoadImpl(output: StringBuilder, regBox: Array<Int>,
     }
     bitfieldMask = bitfieldMask - 1
 
-    let maskedReg = getNextRegFn(regBox)
+    let maskedReg = getNextRegFn(codegenRegBox())
     output.append("  " + maskedReg + " = and i64 " + valueReg + ", " + bitfieldMask.toString() + " ; bitfield(" + bitfieldWidth.toString() + ")\n")
     return maskedReg
 }
@@ -214,7 +215,7 @@ fun emitBitfieldMaskLoadImpl(output: StringBuilder, regBox: Array<Int>,
 prepareExpressionMemberReceiverImpl — normalize an expression-result receiver
 into the register form expected by generateFieldAccess.
 ///
-fun prepareExpressionMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
+fun prepareExpressionMemberReceiverImpl(output: StringBuilder,
     receiverReg: String, receiverType: String, reprCClassNames: String,
     isClassReceiver: Int, isDataReceiver: Int) r: String {
 
@@ -225,14 +226,14 @@ fun prepareExpressionMemberReceiverImpl(output: StringBuilder, regBox: Array<Int
         }
     }
     if isDataReceiver == 1 {
-        let tmpReg = getNextRegFn(regBox)
+        let tmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + tmpReg + " = alloca %" + receiverType + "\n")
         output.append("  store %" + receiverType + " " + receiverReg + ", ptr " + tmpReg + "\n")
         return tmpReg
     }
     if isClassReceiver == 1 {
         emitNullHandleCheckImpl(output, receiverReg, 1)
-        let ptrReg = getNextRegFn(regBox)
+        let ptrReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         return ptrReg
     }
@@ -243,7 +244,7 @@ fun prepareExpressionMemberReceiverImpl(output: StringBuilder, regBox: Array<Int
 prepareVariableMemberReceiverImpl — load a local variable into the register
 form expected by generateFieldAccess.
 ///
-fun prepareVariableMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
+fun prepareVariableMemberReceiverImpl(output: StringBuilder,
     varReg: String, varType: String, reprCClassNames: String,
     isClassReceiver: Int, isDataReceiver: Int) r: String {
 
@@ -251,32 +252,32 @@ fun prepareVariableMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
         let baseType = getBaseTypeNameImpl(varType)
         if not varType.endsWith("?") and not varType.startsWith("*") and
             typeNameListContainsImpl(reprCClassNames, baseType) {
-            let loadReg = getNextRegFn(regBox)
+            let loadReg = getNextRegFn(codegenRegBox())
             output.append("  " + loadReg + " = load %" + baseType + ", ptr " + varReg + "\n")
             return loadReg
         }
     }
     if isClassReceiver == 1 {
-        let loadReg = getNextRegFn(regBox)
+        let loadReg = getNextRegFn(codegenRegBox())
         output.append("  " + loadReg + " = load i64, ptr " + varReg + "\n")
         emitNullHandleCheckImpl(output, loadReg, 1)
-        let ptrReg = getNextRegFn(regBox)
+        let ptrReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReg + " = inttoptr i64 " + loadReg + " to ptr\n")
         return ptrReg
     }
     if isDataReceiver == 1 {
         return varReg
     }
-    let ptrReg = getNextRegFn(regBox)
+    let ptrReg = getNextRegFn(codegenRegBox())
     output.append("  " + ptrReg + " = load ptr, ptr " + varReg + "\n")
     return ptrReg
 }
 
 /// Method receivers borrow an aggregate address rather than a value slot.
 /// Reuse the ordinary repr(C) load before extracting a borrowed field.
-fun prepareBorrowedMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
+fun prepareBorrowedMemberReceiverImpl(output: StringBuilder,
     receiverPtr: String, receiverType: String, reprCClassNames: String) r: String {
-    return prepareVariableMemberReceiverImpl(output, regBox, receiverPtr,
+    return prepareVariableMemberReceiverImpl(output, receiverPtr,
         receiverType, reprCClassNames, 0, 1)
 }
 
@@ -284,15 +285,15 @@ fun prepareBorrowedMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
 prepareModuleConstMemberReceiverImpl — load a module constant into the
 register form expected by generateFieldAccess.
 ///
-fun prepareModuleConstMemberReceiverImpl(output: StringBuilder, regBox: Array<Int>,
+fun prepareModuleConstMemberReceiverImpl(output: StringBuilder,
     quotedGlobalName: String, constType: String, constSeenType: String, invariantSuffix: String,
     isClassReceiver: Int, isDataReceiver: Int) r: String {
 
     if constSeenType != "" and isClassReceiver == 1 {
-        let loadReg = getNextRegFn(regBox)
+        let loadReg = getNextRegFn(codegenRegBox())
         output.append("  " + loadReg + " = load i64, ptr " + quotedGlobalName + invariantSuffix + "\n")
         emitNullHandleCheckImpl(output, loadReg, 1)
-        let ptrReg = getNextRegFn(regBox)
+        let ptrReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReg + " = inttoptr i64 " + loadReg + " to ptr\n")
         return ptrReg
     }
@@ -300,7 +301,7 @@ fun prepareModuleConstMemberReceiverImpl(output: StringBuilder, regBox: Array<In
         return quotedGlobalName
     }
     if constType == "ptr" {
-        let ptrReg = getNextRegFn(regBox)
+        let ptrReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrReg + " = load ptr, ptr " + quotedGlobalName + invariantSuffix + "\n")
         return ptrReg
     }

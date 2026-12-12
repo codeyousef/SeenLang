@@ -3734,7 +3734,7 @@ def class_method_context_array_findings(root: Path) -> list[Finding]:
         "        varNames, varRegs, varTypes",
         "emitClassMethodParameterBindingsStateImpl(output, getFeatureRegBoxImpl(),\n"
         "        varNames, varRegs, varTypes",
-        "emitClassMethodConstructorSetupStateImpl(output, getFeatureRegBoxImpl(),\n"
+        "emitClassMethodConstructorSetupStateImpl(output,\n"
         "        varNames, varRegs, varTypes",
         "tryEmitClassMethodConstructorReturnStateImpl(output,\n"
         "        getFeatureRegBoxImpl(), varNames, varRegs",

@@ -12,7 +12,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_fixups.{isStandaloneParserWorkaroundImpl, emitStandaloneParserWorkaroundCallImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureReprCClassNamesImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCClassNamesImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
@@ -136,14 +136,14 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
             dropClaimOwnedHandleTemp(output, sourceWord, sourceType)
         }
         if dropSourceOptionIdentity(sourceType) != "" {
-            return emitSourceOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
+            return emitSourceOptionIntoSomeImpl(output,
                 sourceWord, mapTypeState(payloadType), payloadBytes,
                 // A function value, like a Link, is stored as its direct
                 // word in the Source Option's `T?` field, with no header.
                 boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType),
                 isTopLevelNullableTypeImpl(payloadType))
         }
-        return emitOptionIntoSomeImpl(output, getFeatureRegBoxImpl(),
+        return emitOptionIntoSomeImpl(output,
             sourceWord, mapTypeState(payloadType), payloadBytes,
             boxedPayload, directLink)
     }
@@ -279,10 +279,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             explicitReceiverTypeBox.push(receiverType)
             let explicitFastPath =
                 tryGeneratePreparedExplicitReceiverFastPathImpl(output,
-                    getFeatureRegBoxImpl(), getFeatureBlockBoxImpl(),
                     methodName, receiverReg, explicitReceiverTypeBox,
-                    getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
-                    getGlobalStructMethodRetTypesImpl(), dynArgRegs,
+                    dynArgRegs,
                     dynArgTypes, getFeatureReprCClassNamesImpl())
             receiverType = explicitReceiverTypeBox[0]
             if explicitFastPath != "" {
@@ -334,7 +332,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 let varReg = varRegs[idx]
                 let varType = varTypes[idx]
                 let localReceiver = emitLocalMethodReceiverLoadImpl(output,
-                    getFeatureRegBoxImpl(), mapTypeState(varType), varReg,
+                    mapTypeState(varType), varReg,
                     varType)
                 receiverReg = localReceiver.receiverReg
                 receiverType = moduleMethodReceiverAliasImpl(localReceiver.receiverType)
@@ -349,7 +347,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 }
                 let localVarFastPath =
                     tryGeneratePreparedLocalVariableReceiverFastPathImpl(
-                    output, getFeatureRegBoxImpl(), methodName, receiverReg,
+                    output, methodName, receiverReg,
                     receiverType, getGlobalStructNamesImpl(),
                     getGlobalStructMethodNamesImpl(),
                     getGlobalStructMethodRetTypesImpl(), svDynArgRegs,
@@ -496,7 +494,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 expr.arguments, false, false, false, "", varNames, varRegs,
                 varTypes, stringConstants)
             return emitStandaloneParserWorkaroundCallImpl(output,
-                getFeatureRegBoxImpl(), methodName,
+                methodName,
                 getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl())
         }
 
@@ -542,7 +540,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         }
         let stringBuilderResult =
             emitPreparedStringBuilderMethodLowerImpl(output,
-            getFeatureRegBoxImpl(), methodName, receiverReg, receiverType,
+            methodName, receiverReg, receiverType,
             sbArg0, isFloatFused)
         if stringBuilderResult != "" {
             return stringBuilderResult
@@ -568,7 +566,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             numArg1 = lowerExpression(ctx, expr.arguments[1])
         }
         let numericResult = emitPreparedNumericMethodLowerImpl(output,
-            getFeatureRegBoxImpl(), methodName, receiverReg, receiverType,
+            methodName, receiverReg, receiverType,
             numArg0, numArg1)
         if numericResult != "" {
             return numericResult
@@ -586,7 +584,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             strArg1 = lowerExpression(ctx, expr.arguments[1])
         }
         let stringLikeResult = emitPreparedStringLikeMethodLowerImpl(output,
-            getFeatureRegBoxImpl(), methodName, receiverReg, receiverType,
+            methodName, receiverReg, receiverType,
             strArg0, strArg1, strArgCount, getFeatureReprCClassNamesImpl(),
             getGlobalStructNamesImpl())
         if stringLikeResult != "" {
@@ -655,5 +653,5 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         // The prepared argument lists are read here, after the return-type
         // lookups, which only read declarations.
         registeredMethodReturnType, inferredMethodReturnType,
-        getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl())
+        copyDefaultFillArgRegsImpl(), copyDefaultFillArgTypeStrsImpl())
 }

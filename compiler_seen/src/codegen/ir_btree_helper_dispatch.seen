@@ -17,6 +17,7 @@ import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl, require
 import codegen.ir_autofree_state.{dropEnsureGlueState}
 import codegen.ir_drop_glue.{dropGenericArguments, dropGlueActive, dropGlueSymbol, emitDropStringRelease}
 import codegen.ir_link_gen.{isLinkableClassName}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun btreeEntryStorageIndexImpl(entryType: String) r: Int {
     let names = getGlobalStructNamesImpl()
@@ -28,18 +29,18 @@ fun btreeEntryStorageIndexImpl(entryType: String) r: Int {
     return index
 }
 
-fun btreeEntryFieldAddressImpl(output: StringBuilder, regBox: Array<Int>,
+fun btreeEntryFieldAddressImpl(output: StringBuilder,
     pointer: String, layout: String, field: Int) r: String {
     let offset = computeStructFieldOffsetFromLayoutImpl(layout, field,
         getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
     if offset < 0 { abort("error[E_NATIVE_COLLECTION_LAYOUT]: ordered entry field offset is unresolved") }
-    let address = getNextRegFn(regBox)
+    let address = getNextRegFn(codegenRegBox())
     output.append("  " + address + " = getelementptr inbounds i8, ptr " + pointer +
         ", i64 " + offset.toString() + "\n")
     return address
 }
 
-fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitBTreeMapHelperMethodImpl(output: StringBuilder,
     method: String, receiver: String, receiverType: String,
     args: Array<String>, llvmTypes: Array<String>, moduleOwner: String) r: String {
     if not nativeBTreeMapHelperMethodNameImpl(method) { return "" }
@@ -68,13 +69,13 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
             var seen: String = key
             var llvm: String = keyLlvm
             if method == "insertionIndex" { seen = "Int"; llvm = "i64" }
-            let argument = mapNativeArgumentImpl(output, regBox, args[index], seen, llvmTypes[index])
+            let argument = mapNativeArgumentImpl(output, args[index], seen, llvmTypes[index])
             native = native + ", " + llvm + " " + argument
             index = index + 1
         }
         var symbol = "seen_btree_native_" + method + suffix
         if method == "insertionIndex" { symbol = "seen_btree_native_insertionIndex" }
-        let result = getNextRegFn(regBox)
+        let result = getNextRegFn(codegenRegBox())
         output.append("  " + result + " = call i64 @" + symbol + "(" + native + ")\n")
         return result
     }
@@ -94,17 +95,17 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if method == "insertEntryAt" {
         var pointer: String = args[1]
         if llvmTypes[1] != "ptr" {
-            pointer = getNextRegFn(regBox)
+            pointer = getNextRegFn(codegenRegBox())
             output.append("  " + pointer + " = inttoptr i64 " + args[1] + " to ptr\n")
         }
-        let keyAddress = btreeEntryFieldAddressImpl(output, regBox, pointer, layout, 0)
-        let valueAddress = btreeEntryFieldAddressImpl(output, regBox, pointer, layout, 1)
-        let keyReg = getNextRegFn(regBox)
-        let valueReg = getNextRegFn(regBox)
+        let keyAddress = btreeEntryFieldAddressImpl(output, pointer, layout, 0)
+        let valueAddress = btreeEntryFieldAddressImpl(output, pointer, layout, 1)
+        let keyReg = getNextRegFn(codegenRegBox())
+        let valueReg = getNextRegFn(codegenRegBox())
         output.append("  " + keyReg + " = load " + fields[0] + ", ptr " + keyAddress + "\n")
         output.append("  " + valueReg + " = load " + fields[1] + ", ptr " + valueAddress + "\n")
-        let nativeKey = mapNativeArgumentImpl(output, regBox, keyReg, key, fields[0])
-        let nativeValue = mapNativeArgumentImpl(output, regBox, valueReg, value, fields[1])
+        let nativeKey = mapNativeArgumentImpl(output, keyReg, key, fields[0])
+        let nativeValue = mapNativeArgumentImpl(output, valueReg, value, fields[1])
         output.append("  call void @seen_btree_native_insertEntryAt" + suffix + "(ptr " + receiver +
             ", i64 " + args[0] + ", " + keyLlvm + " " + nativeKey + ", " + valueLlvm + " " + nativeValue + ")\n")
         // Words moved to the table; Strings supplied an independent stored count.
@@ -112,7 +113,7 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
         if value != "String" { output.append("  store " + fields[1] + " zeroinitializer, ptr " + valueAddress + "\n") }
         if dropGlueActive() {
             dropEnsureGlueState(entryType)
-            let handle = getNextRegFn(regBox)
+            let handle = getNextRegFn(codegenRegBox())
             output.append("  " + handle + " = ptrtoint ptr " + pointer + " to i64\n")
             output.append("  call void " + dropGlueSymbol(entryType) + "(i64 " + handle + ")\n")
         } else {
@@ -121,17 +122,16 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
             if isLinkableClassName(getGlobalStructNamesImpl()[entryIndex]) {
                 output.append("  call void @seen_link_free(ptr " + pointer + ")\n")
             } else {
-                let bytes = emitLlvmAllocationSizeImpl(output, regBox, layout, getGlobalStructSizesImpl()[entryIndex])
-                let alignment = emitLlvmTypeAlignmentImpl(output, regBox, layout)
+                let bytes = emitLlvmAllocationSizeImpl(output, layout, getGlobalStructSizesImpl()[entryIndex])
+                let alignment = emitLlvmTypeAlignmentImpl(output, layout)
                 output.append("  call void @seen_inline_storage_free(ptr " + pointer + ", i64 " + bytes + ", i64 " + alignment + ")\n")
             }
         }
         return "0"
     }
-    let result = emitClassHeapAllocationImpl(output, regBox, entryIndex,
-        getGlobalStructNamesImpl(), getGlobalStructSizesImpl(), getGlobalStructLayoutsImpl())
-    let stack = getNextRegFn(regBox)
-    let transport = getNextRegFn(regBox)
+    let result = emitClassHeapAllocationImpl(output, entryIndex)
+    let stack = getNextRegFn(codegenRegBox())
+    let transport = getNextRegFn(codegenRegBox())
     let nativeLayout = "{ " + keyLlvm + ", " + valueLlvm + " }"
     output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
     output.append("  " + transport + " = alloca " + nativeLayout + "\n")
@@ -141,19 +141,19 @@ fun emitBTreeMapHelperMethodImpl(output: StringBuilder, regBox: Array<Int>,
     while field < 2 {
         var nativeLlvm: String = keyLlvm
         if field == 1 { nativeLlvm = valueLlvm }
-        let source = getNextRegFn(regBox)
-        let loaded = getNextRegFn(regBox)
+        let source = getNextRegFn(codegenRegBox())
+        let loaded = getNextRegFn(codegenRegBox())
         output.append("  " + source + " = getelementptr " + nativeLayout + ", ptr " + transport +
             ", i32 0, i32 " + field.toString() + "\n")
         output.append("  " + loaded + " = load " + nativeLlvm + ", ptr " + source + "\n")
         var stored: String = loaded
-        if nativeLlvm == "i64" { stored = reifyErasedWordImpl(output, regBox, fields[field], loaded) }
-        let target = btreeEntryFieldAddressImpl(output, regBox, result, layout, field)
+        if nativeLlvm == "i64" { stored = reifyErasedWordImpl(output, fields[field], loaded) }
+        let target = btreeEntryFieldAddressImpl(output, result, layout, field)
         output.append("  store " + fields[field] + " " + stored + ", ptr " + target + "\n")
         field = field + 1
     }
     output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
-    let handle = getNextRegFn(regBox)
+    let handle = getNextRegFn(codegenRegBox())
     output.append("  " + handle + " = ptrtoint ptr " + result + " to i64\n")
     return handle
 }

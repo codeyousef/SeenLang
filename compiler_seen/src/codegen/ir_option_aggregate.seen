@@ -6,6 +6,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_declarations.{emitSomeConstructorImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun optionAggregateBytesImpl(bytes: Int) r: Int {
     return nullableAggregateStorageBytesImpl(bytes)
@@ -13,91 +14,91 @@ fun optionAggregateBytesImpl(bytes: Int) r: Int {
 
 // Option.expect(message): a null box or a None box panics with the message;
 // the caller then unwraps as for unwrap(). Box layout: { i1 hasValue, ..., i64 value }.
-fun emitOptionExpectCheckImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionExpectCheckImpl(output: StringBuilder,
     receiverLlvmType: String, receiver: String, message: String,
     directNullableLink: Bool = false) r: Void {
-    let suffix = regBox[0].toString()
+    let suffix = codegenRegBox()[0].toString()
     let check = "option.expect.check." + suffix
     let fail = "option.expect.fail." + suffix
     let ok = "option.expect.ok." + suffix
     var word = receiver
     if receiverLlvmType != "i64" {
-        word = getNextRegFn(regBox)
+        word = getNextRegFn(codegenRegBox())
         output.append("  " + word + " = ptrtoint " + receiverLlvmType + " " +
             receiver + " to i64\n")
     }
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + word + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + fail + ", label %" +
         check + "\n" + check + ":\n")
     if directNullableLink {
         output.append("  br label %" + ok + "\n")
     } else {
-        let box = getNextRegFn(regBox)
+        let box = getNextRegFn(codegenRegBox())
         output.append("  " + box + " = inttoptr i64 " + word + " to ptr\n")
-        let present = getNextRegFn(regBox)
+        let present = getNextRegFn(codegenRegBox())
         output.append("  " + present + " = load i1, ptr " + box + "\n")
         output.append("  br i1 " + present + ", label %" + ok + ", label %" + fail + "\n")
     }
     output.append(fail + ":\n")
-    let length = getNextRegFn(regBox)
+    let length = getNextRegFn(codegenRegBox())
     output.append("  " + length + " = extractvalue %SeenString " + message +
         ", 0\n")
-    let data = getNextRegFn(regBox)
+    let data = getNextRegFn(codegenRegBox())
     output.append("  " + data + " = extractvalue %SeenString " + message +
         ", 1\n")
     output.append("  call void @__panic(i64 " + length + ", ptr " + data +
         ") noreturn\n  unreachable\n" + ok + ":\n")
 }
 
-fun emitOptionAggregateConstructorImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionAggregateConstructorImpl(output: StringBuilder,
     value: String, llvmType: String, payloadBytes: Int, literalAddress: Bool) r: String {
     let bytes = optionAggregateBytesImpl(payloadBytes); var pointer = value
     if not literalAddress {
-        pointer = emitTypedInlineStorageAllocImpl(output, regBox, llvmType, bytes)
+        pointer = emitTypedInlineStorageAllocImpl(output, llvmType, bytes)
         output.append("  store " + llvmType + " " + value + ", ptr " + pointer + "\n")
     }
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = ptrtoint ptr " + pointer + " to i64\n")
-    return emitSomeConstructorImpl(output, regBox, word, "Int", 0)
+    return emitSomeConstructorImpl(output, word, "Int", 0)
 }
 
-fun emitOptionAggregateUnwrapImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionAggregateUnwrapImpl(output: StringBuilder,
     receiver: String, llvmType: String) r: String {
     // The existing generic unwrap validates Some before returning its word.
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = call i64 @__seen_nullable_unwrap(ptr " + receiver + ")\n")
-    let pointer = getNextRegFn(regBox)
+    let pointer = getNextRegFn(codegenRegBox())
     output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
-    let value = getNextRegFn(regBox)
+    let value = getNextRegFn(codegenRegBox())
     output.append("  " + value + " = load " + llvmType + ", ptr " + pointer + "\n")
     return value
 }
 
-fun emitOptionAggregateDropImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionAggregateDropImpl(output: StringBuilder,
     receiverWord: String, payloadBytes: Int, payloadSeenType: String,
     payloadLlvmType: String) r: Void {
-    let bytes = optionAggregateBytesImpl(payloadBytes); let suffix = regBox[0].toString()
+    let bytes = optionAggregateBytesImpl(payloadBytes); let suffix = codegenRegBox()[0].toString()
     let check = "option.aggregate.check." + suffix; let drop = "option.aggregate.drop." + suffix
-    let done = "option.aggregate.done." + suffix; let empty = getNextRegFn(regBox)
+    let done = "option.aggregate.done." + suffix; let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + receiverWord + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + done + ", label %" + check + "\n" + check + ":\n")
-    let receiver = getNextRegFn(regBox)
+    let receiver = getNextRegFn(codegenRegBox())
     output.append("  " + receiver + " = inttoptr i64 " + receiverWord + " to ptr\n")
-    let present = getNextRegFn(regBox)
+    let present = getNextRegFn(codegenRegBox())
     output.append("  " + present + " = load i1, ptr " + receiver + "\n")
     output.append("  br i1 " + present + ", label %" + drop + ", label %" + done + "\n" + drop + ":\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     output.append("  " + slot + " = getelementptr i8, ptr " + receiver + ", i64 8\n")
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = load i64, ptr " + slot + "\n")
-    let pointer = getNextRegFn(regBox)
+    let pointer = getNextRegFn(codegenRegBox())
     output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
     if dropUsesMemberwiseCopyState(payloadSeenType) and
         not dropEmitValueReferenceState(output, payloadSeenType, pointer, false, true) {
         abort("error[E_VALUE_REFERENCE_TRACKING]: cannot release boxed Option Value references")
     }
-    emitTypedInlineStorageFreeImpl(output, regBox, payloadLlvmType, pointer, bytes)
+    emitTypedInlineStorageFreeImpl(output, payloadLlvmType, pointer, bytes)
     output.append("  store i64 0, ptr " + slot + "\n  br label %" + done + "\n" + done + ":\n")
 }
 
@@ -115,62 +116,62 @@ fun optionIntoSomeFailMessageImpl() r: String {
 
 // The None edge of a consuming extraction: the established nullable trap,
 // or a panic with the caller's expect message.
-fun emitOptionIntoSomeFailImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionIntoSomeFailImpl(output: StringBuilder,
     headerArgument: String) r: Void {
     if g_optionIntoSomeFailMessage != "" {
-        let lengthReg = getNextRegFn(regBox)
+        let lengthReg = getNextRegFn(codegenRegBox())
         output.append("  " + lengthReg + " = extractvalue %SeenString " +
             g_optionIntoSomeFailMessage + ", 0\n")
-        let dataReg = getNextRegFn(regBox)
+        let dataReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataReg + " = extractvalue %SeenString " +
             g_optionIntoSomeFailMessage + ", 1\n")
         output.append("  call void @__panic(i64 " + lengthReg + ", ptr " +
             dataReg + ") noreturn\n  unreachable\n")
         return
     }
-    let invalid = getNextRegFn(regBox)
+    let invalid = getNextRegFn(codegenRegBox())
     output.append("  " + invalid + " = call i64 @__seen_nullable_unwrap(ptr " +
         headerArgument + ")\n  unreachable\n")
 }
 
 // The validated header owns its payload. Move the bits before clearing the
 // tag and release storage only: the caller now owns every transferred count.
-fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitOptionIntoSomeImpl(output: StringBuilder,
     receiverWord: String, payloadLlvmType: String, payloadBytes: Int,
     boxedPayload: Bool, directNullableLink: Bool) r: String {
     if directNullableLink {
-        let suffix = regBox[0].toString()
+        let suffix = codegenRegBox()[0].toString()
         let fail = "option.take.link.none." + suffix
         let live = "option.take.link.some." + suffix
-        let present = getNextRegFn(regBox)
+        let present = getNextRegFn(codegenRegBox())
         output.append("  " + present + " = icmp ne i64 " + receiverWord + ", 0\n")
         output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
         // The established None trap has no payload access on this edge.
-        emitOptionIntoSomeFailImpl(output, regBox, "null")
+        emitOptionIntoSomeFailImpl(output, "null")
         output.append(live + ":\n")
         if payloadLlvmType == "ptr" {
             // A function value is a code or closure pointer word.
-            let pointer = getNextRegFn(regBox)
+            let pointer = getNextRegFn(codegenRegBox())
             output.append("  " + pointer + " = inttoptr i64 " + receiverWord + " to ptr\n")
             return pointer
         }
         return receiverWord
     }
-    let suffix = regBox[0].toString()
+    let suffix = codegenRegBox()[0].toString()
     let check = "option.take.check." + suffix
     let fail = "option.take.none." + suffix
     let live = "option.take.some." + suffix
-    let header = getNextRegFn(regBox)
+    let header = getNextRegFn(codegenRegBox())
     output.append("  " + header + " = inttoptr i64 " + receiverWord + " to ptr\n")
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + receiverWord + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + fail + ", label %" + check + "\n" + check + ":\n")
-    let present = getNextRegFn(regBox)
+    let present = getNextRegFn(codegenRegBox())
     output.append("  " + present + " = load i1, ptr " + header + "\n")
     output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
-    emitOptionIntoSomeFailImpl(output, regBox, header)
+    emitOptionIntoSomeFailImpl(output, header)
     output.append(live + ":\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     // The direct Bool constructor uses { i1, i1 }, whose payload starts
     // at byte one. All wider scalar/handle payloads start at byte eight.
     var payloadOffset = 8
@@ -179,22 +180,22 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
         ", i64 " + payloadOffset.toString() + "\n")
     var value: String = ""
     if boxedPayload {
-        let word = getNextRegFn(regBox)
+        let word = getNextRegFn(codegenRegBox())
         output.append("  " + word + " = load i64, ptr " + slot + "\n")
-        let storage = getNextRegFn(regBox)
+        let storage = getNextRegFn(codegenRegBox())
         output.append("  " + storage + " = inttoptr i64 " + word + " to ptr\n")
-        value = getNextRegFn(regBox)
+        value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = load " + payloadLlvmType + ", ptr " + storage + "\n")
-        emitTypedInlineStorageFreeImpl(output, regBox, payloadLlvmType,
+        emitTypedInlineStorageFreeImpl(output, payloadLlvmType,
             storage, optionAggregateBytesImpl(payloadBytes))
     } else {
         if payloadLlvmType == "%SeenString" {
-            value = getNextRegFn(regBox)
+            value = getNextRegFn(codegenRegBox())
             output.append("  " + value + " = load %SeenString, ptr " + slot + "\n")
         } else {
             // All non-aggregate Option storage occupies one erased word;
             // use the concrete scalar width rather than a guessed Int.
-            value = getNextRegFn(regBox)
+            value = getNextRegFn(codegenRegBox())
             output.append("  " + value + " = load " + payloadLlvmType + ", ptr " + slot + "\n")
         }
     }
@@ -213,34 +214,34 @@ fun emitOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
 // A declared Source Option owns an ordinary {Bool, T?} class. Its inner
 // nullable value has the raw nullable ABI; transfer that value first, then
 // release the outer class storage with its actual allocator and alignment.
-fun emitSourceOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSourceOptionIntoSomeImpl(output: StringBuilder,
     receiverWord: String, payloadLlvmType: String, payloadBytes: Int,
     boxedPayload: Bool, directNullableLink: Bool, payloadAlreadyNullable: Bool) r: String {
-    let suffix = regBox[0].toString()
+    let suffix = codegenRegBox()[0].toString()
     let check = "source.option.take.check." + suffix
     let fail = "source.option.take.none." + suffix
     let live = "source.option.take.some." + suffix
-    let header = getNextRegFn(regBox)
+    let header = getNextRegFn(codegenRegBox())
     output.append("  " + header + " = inttoptr i64 " + receiverWord + " to ptr\n")
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + receiverWord + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + fail + ", label %" + check + "\n" + check + ":\n")
-    let present = getNextRegFn(regBox)
+    let present = getNextRegFn(codegenRegBox())
     output.append("  " + present + " = load i1, ptr " + header + "\n")
     output.append("  br i1 " + present + ", label %" + live + ", label %" + fail + "\n" + fail + ":\n")
-    emitOptionIntoSomeFailImpl(output, regBox, "null")
+    emitOptionIntoSomeFailImpl(output, "null")
     output.append(live + ":\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + header + ", i32 0, i32 1\n")
-    let inner = getNextRegFn(regBox)
+    let inner = getNextRegFn(codegenRegBox())
     output.append("  " + inner + " = load i64, ptr " + slot + "\n")
     var value = inner
     if not payloadAlreadyNullable {
-        value = emitOptionIntoSomeImpl(output, regBox, inner, payloadLlvmType,
+        value = emitOptionIntoSomeImpl(output, inner, payloadLlvmType,
             payloadBytes, boxedPayload, directNullableLink)
     }
     output.append("  store i1 false, ptr " + header + "\n  store i64 0, ptr " + slot + "\n")
-    emitTypedInlineStorageFreeImpl(output, regBox, "{ i1, i64 }", header, 16)
+    emitTypedInlineStorageFreeImpl(output, "{ i1, i64 }", header, 16)
     return value
 }
 
@@ -248,19 +249,19 @@ fun emitSourceOptionIntoSomeImpl(output: StringBuilder, regBox: Array<Int>,
 // an owning sink, this operation acquires no member or String counts.
 // Scalars use the ordinary independent-copy constructor instead.
 fun emitOptionBorrowedPayloadHeaderImpl(output: StringBuilder,
-    regBox: Array<Int>, value: String, payloadSeenType: String,
+    value: String, payloadSeenType: String,
     payloadLlvmType: String, payloadBytes: Int, boxedPayload: Bool,
     literalAddress: Bool) r: String {
     if boxedPayload {
         var payload = value
         if literalAddress {
-            payload = getNextRegFn(regBox)
+            payload = getNextRegFn(codegenRegBox())
             output.append("  " + payload + " = load " + payloadLlvmType +
                 ", ptr " + value + "\n")
         }
         // Always materialize a private box: a borrowed literal/field
         // address is not storage this new header may release.
-        return emitOptionAggregateConstructorImpl(output, regBox, payload,
+        return emitOptionAggregateConstructorImpl(output, payload,
             payloadLlvmType, payloadBytes, false)
     }
     if payloadLlvmType != "i64" and payloadLlvmType != "ptr" and
@@ -270,10 +271,10 @@ fun emitOptionBorrowedPayloadHeaderImpl(output: StringBuilder,
     }
     var payload = value
     if payloadLlvmType == "ptr" {
-        payload = getNextRegFn(regBox)
+        payload = getNextRegFn(codegenRegBox())
         output.append("  " + payload + " = ptrtoint ptr " + value + " to i64\n")
     }
-    return emitSomeConstructorImpl(output, regBox, payload, payloadSeenType, 0)
+    return emitSomeConstructorImpl(output, payload, payloadSeenType, 0)
 }
 
 // Snapshot an existing nullable header as a new borrowed-payload view.
@@ -283,8 +284,8 @@ fun emitOptionBorrowedPayloadHeaderImpl(output: StringBuilder,
 // cannot invalidate the other's storage. The reference check keeps the
 // resource roots alive independently of these two boxes.
 fun emitOptionBorrowedHeaderSnapshotImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool) r: String {
-    return emitBorrowedNullableHeaderSnapshotCoreImpl(output, regBox,
+    return emitBorrowedNullableHeaderSnapshotCoreImpl(output,
         sourceWord, payloadLlvmType, payloadBytes, boxedPayload)
 }

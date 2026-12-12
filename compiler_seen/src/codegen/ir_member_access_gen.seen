@@ -10,6 +10,7 @@ import codegen.ir_member_access.{emitMemberArrayElementPtrImpl, prepareExpressio
 import codegen.ir_variable_gen.{emitImplicitThisPointerLoadImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
 import codegen.type_registry_core.{isClassTypeReg}
+import codegen.ir_codegen_state.{codegenStructNames}
 
 fun fallbackMemberAccessValueImpl(fieldLlvmType: String) r: String {
     if fieldLlvmType == "i1" { return "false" }
@@ -19,10 +20,9 @@ fun fallbackMemberAccessValueImpl(fieldLlvmType: String) r: String {
 }
 
 fun emitPreparedReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, preparedReceiverReg: String, receiverType: String,
-    fieldName: String, fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    preparedReceiverReg: String, receiverType: String,
+    fieldName: String, fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
@@ -33,292 +33,274 @@ fun emitPreparedReceiverMemberAccessImpl(output: StringBuilder,
             "', which has no fields (a wrongly inferred receiver type)")
         return fallbackMemberAccessValueImpl(fieldLlvmType)
     }
-    return generateFieldAccessImpl(output, regBox, preparedReceiverReg,
-        receiverType, fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    return generateFieldAccessImpl(output, preparedReceiverReg,
+        receiverType, fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitExpressionReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverReg: String, receiverType: String,
-    fieldName: String, fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    receiverReg: String, receiverType: String,
+    fieldName: String, fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     var exprIsClass = 0
-    if isClassTypeReg(receiverType, structNames) or
-        isClassHandleLikeTypeImpl(receiverType, structNames) == 1 {
+    if isClassTypeReg(receiverType, codegenStructNames()) or
+        isClassHandleLikeTypeImpl(receiverType, codegenStructNames()) == 1 {
         exprIsClass = 1
     }
     var exprIsData = 0
     if isDataTypeImpl(receiverType) == 1 { exprIsData = 1 }
-    let actualReceiverReg = prepareExpressionMemberReceiverImpl(output, regBox,
+    let actualReceiverReg = prepareExpressionMemberReceiverImpl(output,
         receiverReg, receiverType, reprCClassNames, exprIsClass, exprIsData)
-    return emitPreparedReceiverMemberAccessImpl(output, regBox,
+    return emitPreparedReceiverMemberAccessImpl(output,
         actualReceiverReg, receiverType, fieldName, fieldLlvmType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
 }
 
 fun emitVariableReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, varReg: String, varType: String, fieldName: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    varReg: String, varType: String, fieldName: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     var varIsClass = 0
-    if isClassTypeReg(varType, structNames) or
-        isClassHandleLikeTypeImpl(varType, structNames) == 1 {
+    if isClassTypeReg(varType, codegenStructNames()) or
+        isClassHandleLikeTypeImpl(varType, codegenStructNames()) == 1 {
         varIsClass = 1
     }
     var varIsData = 0
     if isDataTypeImpl(varType) == 1 { varIsData = 1 }
-    let actualVarReg = prepareVariableMemberReceiverImpl(output, regBox,
+    let actualVarReg = prepareVariableMemberReceiverImpl(output,
         varReg, varType, reprCClassNames, varIsClass, varIsData)
-    return emitPreparedReceiverMemberAccessImpl(output, regBox, actualVarReg,
-        varType, fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    return emitPreparedReceiverMemberAccessImpl(output, actualVarReg,
+        varType, fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitModuleConstReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, quotedGlobalName: String, constType: String,
+    quotedGlobalName: String, constType: String,
     constSeenType: String, invariantSuffix: String, fieldName: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     var constIsClass = 0
-    if constSeenType != "" and (isClassTypeReg(constSeenType, structNames) or
-        isClassHandleLikeTypeImpl(constSeenType, structNames) == 1) {
+    if constSeenType != "" and (isClassTypeReg(constSeenType, codegenStructNames()) or
+        isClassHandleLikeTypeImpl(constSeenType, codegenStructNames()) == 1) {
         constIsClass = 1
     }
     var constIsData = 0
     if constSeenType != "" and isDataTypeImpl(constSeenType) == 1 {
         constIsData = 1
     }
-    let actualConstReg = prepareModuleConstMemberReceiverImpl(output, regBox,
+    let actualConstReg = prepareModuleConstMemberReceiverImpl(output,
         quotedGlobalName, constType, constSeenType, invariantSuffix,
         constIsClass, constIsData)
     if actualConstReg == "" {
         return ""
     }
-    return emitPreparedReceiverMemberAccessImpl(output, regBox, actualConstReg,
-        constSeenType, fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    return emitPreparedReceiverMemberAccessImpl(output, actualConstReg,
+        constSeenType, fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
-fun emitBracketPathMemberAccessImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitBracketPathMemberAccessImpl(output: StringBuilder,
     receiverName: String, fieldName: String, baseVarName: String,
     baseVarReg: String, baseType: String, arrayField: String,
     arrayFieldLlvmType: String, indexStr: String, elementType: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     var baseIsClass = 0
-    if isClassTypeReg(baseType, structNames) or
-        isClassHandleLikeTypeImpl(baseType, structNames) == 1 {
+    if isClassTypeReg(baseType, codegenStructNames()) or
+        isClassHandleLikeTypeImpl(baseType, codegenStructNames()) == 1 {
         baseIsClass = 1
     }
     var baseIsData = 0
     if isDataTypeImpl(baseType) == 1 { baseIsData = 1 }
-    let basePtrReg = prepareVariableMemberReceiverImpl(output, regBox,
+    let basePtrReg = prepareVariableMemberReceiverImpl(output,
         baseVarReg, baseType, reprCClassNames, baseIsClass, baseIsData)
-    let arrayReg = generateFieldAccessImpl(output, regBox, basePtrReg,
-        baseType, arrayField, arrayFieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    let arrayReg = generateFieldAccessImpl(output, basePtrReg,
+        baseType, arrayField, arrayFieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 
     emitBoundsSiteArrayGuardCall(output, arrayReg, indexStr)
-    let elementPtrReg = emitMemberArrayElementPtrImpl(output, regBox, arrayReg,
+    let elementPtrReg = emitMemberArrayElementPtrImpl(output, arrayReg,
         indexStr)
-    return emitPreparedReceiverMemberAccessImpl(output, regBox, elementPtrReg,
-        elementType, fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    return emitPreparedReceiverMemberAccessImpl(output, elementPtrReg,
+        elementType, fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitChainedReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, fieldName: String, baseVarReg: String,
+    fieldName: String, baseVarReg: String,
     baseType: String, restPath: String, intermediateType: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
     var baseIsClass = 0
-    if isClassTypeReg(baseType, structNames) or
-        isClassHandleLikeTypeImpl(baseType, structNames) == 1 {
+    if isClassTypeReg(baseType, codegenStructNames()) or
+        isClassHandleLikeTypeImpl(baseType, codegenStructNames()) == 1 {
         baseIsClass = 1
     }
     var baseIsData = 0
     if isDataTypeImpl(baseType) == 1 { baseIsData = 1 }
-    let basePtrReg = prepareVariableMemberReceiverImpl(output, regBox,
+    let basePtrReg = prepareVariableMemberReceiverImpl(output,
         baseVarReg, baseType, reprCClassNames, baseIsClass, baseIsData)
 
     let actualIntermediateReg = resolveMemberAccessFieldReceiverPtrImpl(
-        output, regBox, basePtrReg, baseType, restPath, intermediateType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
+        output, basePtrReg, baseType, restPath, intermediateType,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
-    return emitPreparedReceiverMemberAccessImpl(output, regBox,
+    return emitPreparedReceiverMemberAccessImpl(output,
         actualIntermediateReg, intermediateType, fieldName, fieldLlvmType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
 }
 
 fun emitImplicitThisReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverName: String, fieldName: String, thisReg: String,
+    receiverName: String, fieldName: String, thisReg: String,
     thisType: String, intermediateType: String, fieldLlvmType: String,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
     reprCClassNames: String, unionTypes: String, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String)
     r: String {
 
-    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox, thisReg)
+    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, thisReg)
 
-    let accessReg = resolveMemberAccessFieldReceiverPtrImpl(output, regBox,
-        thisPtrReg, thisType, receiverName, intermediateType, structNames,
-        structLayouts, structFieldNames, structFieldTypes, reprCClassNames,
+    let accessReg = resolveMemberAccessFieldReceiverPtrImpl(output,
+        thisPtrReg, thisType, receiverName, intermediateType,
+        reprCClassNames,
         unionTypes, typeAliasNames, typeAliasTargets, typeAliasCount,
         enumTypeNames, bitfieldCount, bitfieldKeys, bitfieldWidths)
-    return emitPreparedReceiverMemberAccessImpl(output, regBox, accessReg,
-        intermediateType, fieldName, fieldLlvmType, structNames,
-        structLayouts, structFieldNames, structFieldTypes, reprCClassNames,
+    return emitPreparedReceiverMemberAccessImpl(output, accessReg,
+        intermediateType, fieldName, fieldLlvmType,
+        reprCClassNames,
         unionTypes, typeAliasNames, typeAliasTargets, typeAliasCount,
         enumTypeNames, bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitPreparedExpressionReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverReg: String, receiverType: String,
-    fieldName: String, fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    receiverReg: String, receiverType: String,
+    fieldName: String, fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitExpressionReceiverMemberAccessImpl(output, regBox,
-        receiverReg, receiverType, fieldName, fieldLlvmType, structNames,
-        structLayouts, structFieldNames, structFieldTypes, reprCClassNames,
+    return emitExpressionReceiverMemberAccessImpl(output,
+        receiverReg, receiverType, fieldName, fieldLlvmType,
+        reprCClassNames,
         unionTypes, typeAliasNames, typeAliasTargets, typeAliasCount,
         enumTypeNames, bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitPreparedVariableReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, varReg: String, varType: String, fieldName: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    varReg: String, varType: String, fieldName: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitVariableReceiverMemberAccessImpl(output, regBox, varReg,
-        varType, fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+    return emitVariableReceiverMemberAccessImpl(output, varReg,
+        varType, fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitPreparedModuleConstReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, quotedGlobalName: String, constType: String,
+    quotedGlobalName: String, constType: String,
     constSeenType: String, invariantSuffix: String, fieldName: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitModuleConstReceiverMemberAccessImpl(output, regBox,
+    return emitModuleConstReceiverMemberAccessImpl(output,
         quotedGlobalName, constType, constSeenType, invariantSuffix,
-        fieldName, fieldLlvmType, structNames, structLayouts,
-        structFieldNames, structFieldTypes, reprCClassNames, unionTypes,
+        fieldName, fieldLlvmType,
+        reprCClassNames, unionTypes,
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
         bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
 
 fun emitPreparedBracketPathMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverName: String, fieldName: String,
+    receiverName: String, fieldName: String,
     baseVarName: String, baseVarReg: String, baseType: String,
     arrayField: String, arrayFieldLlvmType: String, indexStr: String,
-    elementType: String, fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    elementType: String, fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitBracketPathMemberAccessImpl(output, regBox, receiverName,
+    return emitBracketPathMemberAccessImpl(output, receiverName,
         fieldName, baseVarName, baseVarReg, baseType, arrayField,
         arrayFieldLlvmType, indexStr, elementType, fieldLlvmType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
 }
 
 fun emitPreparedChainedReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, fieldName: String, baseVarReg: String,
+    fieldName: String, baseVarReg: String,
     baseType: String, restPath: String, intermediateType: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitChainedReceiverMemberAccessImpl(output, regBox, fieldName,
+    return emitChainedReceiverMemberAccessImpl(output, fieldName,
         baseVarReg, baseType, restPath, intermediateType, fieldLlvmType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
 }
 
 fun emitPreparedImplicitThisReceiverMemberAccessImpl(output: StringBuilder,
-    regBox: Array<Int>, receiverName: String, fieldName: String,
+    receiverName: String, fieldName: String,
     thisReg: String, thisType: String, intermediateType: String,
-    fieldLlvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    fieldLlvmType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: String {
 
-    return emitImplicitThisReceiverMemberAccessImpl(output, regBox,
+    return emitImplicitThisReceiverMemberAccessImpl(output,
         receiverName, fieldName, thisReg, thisType, intermediateType,
-        fieldLlvmType, structNames, structLayouts, structFieldNames,
-        structFieldTypes, reprCClassNames, unionTypes, typeAliasNames,
+        fieldLlvmType,
+        reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
         bitfieldKeys, bitfieldWidths)
 }
