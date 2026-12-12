@@ -4,6 +4,21 @@ import core.option.{ownershipTake, ownershipReplace, ownershipSwap}
 class ValueLabel(let text: String)
 data struct TextValue(label: ValueLabel, text: String, serial: Int)
 class ValueHolder(var value: ValueLabel)
+class ValueToken(let text: String, let line: Int) {
+    fun lineOf() r: Int { return this.line }
+}
+class ValueCursor(var tokens: Array<ValueToken>, var at: Int) {
+    fun prior() r: ValueToken { return this.tokens[this.at - 1] }
+    fun advance() r: ValueToken {
+        this.at = this.at + 1
+        return prior()
+    }
+    // A fresh Value result used only as a receiver, as in a parser's
+    // `previous().getLine()`: its count is released once.
+    fun previousLine() r: Int {
+        return prior().lineOf() + prior().lineOf()
+    }
+}
 extern "C" fun seen_memory_used_bytes() r: Int64
 var receiverEvaluations: Int = 0
 var indexEvaluations: Int = 0
@@ -117,6 +132,33 @@ fun exerciseValueBoundaries() r: Void {
         Ok(Ok(arrayValueCopy))
     if not nested.isOkay() { abort("nested Result control tag") }
 }
+fun tokenAt(cursor: ValueCursor, index: Int) r: ValueToken {
+    return cursor.tokens[index]
+}
+// Discarded Value results and Value call results used only as receivers
+// each release the count their call produced exactly once.
+fun exerciseDiscardedValueResults() r: Void {
+    let cursor = ValueCursor{tokens: Array<ValueToken>(), at: 0}
+    var line = 0
+    while line < 4 {
+        cursor.tokens.push(ValueToken{text: "token-" + line.toString(), line: line})
+        line = line + 1
+    }
+    cursor.advance()
+    cursor.advance()
+    cursor.advance()
+    if cursor.previousLine() != 4 { abort("Value receiver temporary changed the token") }
+    if tokenAt(cursor, 1).lineOf() != 1 or tokenAt(cursor, 3).lineOf() != 3 {
+        abort("Value call receiver read the wrong token")
+    }
+    var index = 0
+    while index < 4 {
+        if cursor.tokens[index].text != "token-" + index.toString() {
+            abort("discarded Value result released its element twice")
+        }
+        index = index + 1
+    }
+}
 fun exerciseValueSnapshots() r: Void {
     let shared = ValueLabel{text: "snapshot-" + (37).toString()}
     let hashed = HashMap<Int, ValueLabel>()
@@ -145,6 +187,7 @@ fun main() r: Int {
         indexEvaluations = 0
         exerciseValueBoundaries()
         exerciseValueSnapshots()
+        exerciseDiscardedValueResults()
         if lifecycleBytes() != baseline { abort("Value ownership boundary leaked a reference or header") }
         iteration = iteration + 1
     }
