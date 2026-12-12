@@ -25,11 +25,11 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun pipelineFaultTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native pipeline fault setup failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 private fun pipelineFaultCacheTake(result: Result<GpuVulkanCacheData, GpuError>) r: GpuVulkanCacheData {
     if result.isErr() { println(result.unwrapErr().code); abort("genuine pipeline cache capture failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 /// One gpu.cache_rejected diagnostic at operation, caused by exactly one
 /// failure with the given code.
@@ -49,7 +49,7 @@ fun pipelineCaptureRejected(result: Result<GpuVulkanCacheData, GpuError>) r: Voi
 }
 fun pipelineFaultRejected<T>(result: Result<T, GpuError>, mode: String, expectedOperation: String) r: Void {
     if result.isOkay() { abort("native constructor or cache fault was admitted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     var code = "gpu.invalid"; var native = 0 as Int64
     if mode.contains("status") or mode == "pipeline-create-partial" { code = "gpu.out_of_memory"; native = -1 as Int64 }
     if mode.contains("incomplete") { code = "gpu.invalid"; native = 5 as Int64 }
