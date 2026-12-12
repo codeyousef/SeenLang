@@ -11,7 +11,7 @@ import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl, coe
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_async_return.{prepareAsyncReturnValuePlanImpl, emitAsyncReturnValueBranchImpl, emitAsyncReturnVoidBranchImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, featureDeferExprCopyAtImpl, featureErrdeferExprCopyAtImpl, featureDeferSequenceAtImpl, featureErrdeferSequenceAtImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowPayloadTypeImpl, narrowedBindingIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, getDataTypeSizeState, isClassTypeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, currentFunctionRegionSizeBytesImpl, isCurrentFunctionAsyncLoweringImpl, markTailCallPositionImpl}
@@ -46,21 +46,20 @@ class ReturnValueResolutionState {
 }
 
 fun emitPendingReturnDefersState(ctx: CodegenLoweringContext,
-    output: StringBuilder, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>) r: Void {
+    output: StringBuilder, deferCount: Int) r: Void {
 
     var deferIdx = beginFunctionBodyReturnDeferCleanupImpl(output,
         deferCount)
     while deferIdx >= 0 {
-        lowerExpression(ctx, deferExprs[deferIdx])
+        lowerExpression(ctx, featureDeferExprCopyAtImpl(deferIdx))
         deferIdx = deferIdx - 1
     }
 }
 
 // Error exit: defers and errdefers of every open scope, newest first.
 fun emitErrorExitDefersState(ctx: CodegenLoweringContext,
-    deferCount: Int, deferExprs: Array<ParserExpressionNode>,
-    errdeferCount: Int, errdeferExprs: Array<ParserExpressionNode>) r: Void {
+    deferCount: Int,
+    errdeferCount: Int) r: Void {
 
     var di = deferCount - 1
     var ei = errdeferCount - 1
@@ -69,16 +68,16 @@ fun emitErrorExitDefersState(ctx: CodegenLoweringContext,
         if di < 0 {
             takeErrdefer = true
         } else if ei >= 0 {
-            if errdeferExprs[ei].literalType.toInt() >
-                deferExprs[di].literalType.toInt() {
+            if featureErrdeferSequenceAtImpl(ei) >
+                featureDeferSequenceAtImpl(di) {
                 takeErrdefer = true
             }
         }
         if takeErrdefer {
-            lowerExpression(ctx, errdeferExprs[ei])
+            lowerExpression(ctx, featureErrdeferExprCopyAtImpl(ei))
             ei = ei - 1
         } else {
-            lowerExpression(ctx, deferExprs[di])
+            lowerExpression(ctx, featureDeferExprCopyAtImpl(di))
             di = di - 1
         }
     }
@@ -87,8 +86,8 @@ fun emitErrorExitDefersState(ctx: CodegenLoweringContext,
 fun prepareErrdeferReturnStatementState(
     ctx: CodegenLoweringContext, output: StringBuilder,
     returnValue: ParserExpressionNode, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, savedReturnReg: String) r: String {
+    deferCount: Int,
+    savedReturnReg: String) r: String {
 
     if errdeferCount == 0 {
         return ""
@@ -127,14 +126,13 @@ fun prepareErrdeferReturnStatementState(
         ", label %" + okLabel + "\n")
     let joinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     output.append(errLabel + ":\n")
-    emitErrorExitDefersState(ctx, deferCount, deferExprs, errdeferCount,
-        errdeferExprs)
+    emitErrorExitDefersState(ctx, deferCount, errdeferCount)
     output.append("  br label %" + joinLabel + "\n")
     output.append(okLabel + ":\n")
     cseClear()
     var okDeferIdx = deferCount - 1
     while okDeferIdx >= 0 {
-        lowerExpression(ctx, deferExprs[okDeferIdx])
+        lowerExpression(ctx, featureDeferExprCopyAtImpl(okDeferIdx))
         okDeferIdx = okDeferIdx - 1
     }
     output.append("  br label %" + joinLabel + "\n")
@@ -230,7 +228,7 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     output: StringBuilder, returnValue: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, errdeferTempAlloca: String) r: String {
+    errdeferTempAlloca: String) r: String {
     let resultType = getCurrentFunctionReturnTypeWithGlobalStateImpl()
     var payload = moduleSourceOptionPayloadImpl(resultType)
     if payload == "" { payload = genericAggregateOwnedOptionPayloadImpl(resultType, g_moduleFunctionOwner) }
@@ -271,7 +269,7 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     // Without drop mode nothing tracks the header: it is returned directly.
     var parked = header
     if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(output, descriptor, header) }
-    emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
+    emitPendingReturnDefersState(ctx, output, deferCount)
     if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
     var profileStringIndex = -1
     if getCurrentFunctionEmissionStateImpl().profiledFlag {
@@ -293,8 +291,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     output: StringBuilder, returnValue: ParserExpressionNode,
     varNames: Array<String>, varRegs: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>,
+    errdeferCount: Int,
     errdeferTempAlloca: String) r: String {
 
     prepareModuleFunctionValueExpressionImpl(returnValue, getCurrentFunctionReturnTypeWithGlobalStateImpl())
@@ -309,7 +306,7 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
     }
     if (dropCurrentResultHeaderView() or copyScalarHeader) and returnValue.kind != "None" {
         return emitNullablePayloadViewReturnState(ctx, output, returnValue,
-            varNames, varRegs, stringConstants, deferCount, deferExprs, errdeferTempAlloca)
+            varNames, varRegs, stringConstants, deferCount, errdeferTempAlloca)
     }
     dropCompleteConstructorReturnState(ctx, output, returnValue, varNames, varRegs)
     // One return lowering for every value: the whole return expression
@@ -384,11 +381,11 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
         }
     }
     var newErrdeferTempAlloca = prepareErrdeferReturnStatementState(ctx,
-        output, returnValue, errdeferCount, errdeferExprs, deferCount, deferExprs,
+        output, returnValue, errdeferCount, deferCount,
         precomputedReg)
     if newErrdeferTempAlloca == "" {
         // No error test was emitted: run the defers here.
-        emitPendingReturnDefersState(ctx, output, deferCount, deferExprs)
+        emitPendingReturnDefersState(ctx, output, deferCount)
         newErrdeferTempAlloca = errdeferTempAlloca
     }
 
@@ -579,10 +576,9 @@ fun generateReturnStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode,
     varNames: Array<String>, varRegs: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>,
+    errdeferCount: Int,
     errdeferTempAlloca: String) r: String {
     return generateReturnExpressionState(ctx, output, stmt.returnValue,
-        varNames, varRegs, stringConstants, deferCount, deferExprs,
-        errdeferCount, errdeferExprs, errdeferTempAlloca)
+        varNames, varRegs, stringConstants, deferCount,
+        errdeferCount, errdeferTempAlloca)
 }

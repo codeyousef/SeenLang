@@ -1,7 +1,7 @@
 import codegen.source_coverage_state.{coverSourceStatement}
 // ir_stmt_driver.seen - recursive statement lowering dispatch.
 
-import codegen.ir_codegen_feature_state.{loopDeferBaseImpl}
+import codegen.ir_codegen_feature_state.{loopDeferBaseImpl, featureDeferExprCopyAtImpl}
 import parser.real_parser.{BlockNode, ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropNoteStatementPosition, dropUnsafeEnter, dropUnsafeExit}
@@ -9,7 +9,7 @@ import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsInlineU
 import codegen.ir_assignment_driver.{generateAssignmentExprState, generateAssignmentStatementState, generateMemberAssignmentState, generateIndexAssignmentState}
 import codegen.ir_block_driver.{generateBlockState}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
-import codegen.ir_codegen_feature_state.{applyStatementDriverFeatureStateImpl, appendFeatureGeneratedDefinitionImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, getFeatureDeferCountImpl, getFeatureDeferExprsImpl, getFeatureDistinctTypeNamesImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferExprsImpl, getFeatureErrdeferTempAllocaImpl, getFeatureInsideUnsafeImpl, reserveFeatureParallelBodyIdImpl, getFeatureTryCatchEndLabelImpl, getFeatureTryCatchLabelImpl, getFeatureWarnUnusedResultImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
+import codegen.ir_codegen_feature_state.{applyStatementDriverFeatureStateImpl, appendFeatureGeneratedDefinitionImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, getFeatureDeferCountImpl, getFeatureDistinctTypeNamesImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl, getFeatureInsideUnsafeImpl, reserveFeatureParallelBodyIdImpl, getFeatureTryCatchEndLabelImpl, getFeatureTryCatchLabelImpl, getFeatureWarnUnusedResultImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getCurrentFunctionReturnTypeWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_deadStoreSkipVars, g_inductionVarName, g_loopsOptimized, g_mlUnrollThreshold, g_mlVectorizeThreshold, g_reductionChainsDetected}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -88,8 +88,8 @@ fun generateStatementFromCodegenState(ctx: CodegenLoweringContext,
         getFeatureTryCatchLabelImpl(), getFeatureTryCatchEndLabelImpl(),
         getFeatureInsideUnsafeImpl())
     generateStatementState(ctx, output, stmt, varNames, varRegs, varTypes,
-        stringConstants, getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(),
-        getFeatureErrdeferCountImpl(), getFeatureErrdeferExprsImpl(),
+        stringConstants, getFeatureDeferCountImpl(),
+        getFeatureErrdeferCountImpl(),
         g_deadStoreSkipVars, getFeatureDistinctTypeNamesImpl(),
         getFeatureBoundsCheckEnabledImpl(), getFeatureWarnUnusedResultImpl(),
         g_mlUnrollThreshold, g_mlVectorizeThreshold, state)
@@ -494,8 +494,8 @@ fun generateStatementState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>, deadStoreSkipVars: String,
+    errdeferCount: Int,
+    deadStoreSkipVars: String,
     distinctTypeNames: String, boundsCheckEnabled: Int,
     warnUnusedResult: Int, mlUnrollThreshold: Int,
     mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
@@ -504,8 +504,8 @@ fun generateStatementState(ctx: CodegenLoweringContext,
     dropNoteStatementPosition(stmt.line, stmt.column)
     let stringTempMark = dropStringStatementMarkState()
     generateStatementDispatchState(ctx, output, stmt, varNames, varRegs,
-        varTypes, stringConstants, deferCount, deferExprs, errdeferCount,
-        errdeferExprs, deadStoreSkipVars, distinctTypeNames,
+        varTypes, stringConstants, deferCount, errdeferCount,
+        deadStoreSkipVars, distinctTypeNames,
         boundsCheckEnabled, warnUnusedResult, mlUnrollThreshold,
         mlVectorizeThreshold, state)
     // String temporaries of this statement (ergonomics E6).
@@ -517,8 +517,8 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     output: StringBuilder, stmt: StatementNode, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>, deferCount: Int,
-    deferExprs: Array<ParserExpressionNode>, errdeferCount: Int,
-    errdeferExprs: Array<ParserExpressionNode>, deadStoreSkipVars: String,
+    errdeferCount: Int,
+    deadStoreSkipVars: String,
     distinctTypeNames: String, boundsCheckEnabled: Int,
     warnUnusedResult: Int, mlUnrollThreshold: Int,
     mlVectorizeThreshold: Int, state: StatementDriverState) r: Void {
@@ -531,8 +531,8 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     if dispatchAction == 2 {
         state.errdeferTempAlloca = generateReturnStatementState(ctx,
             output, stmt, varNames, varRegs, stringConstants,
-            deferCount, deferExprs,
-            errdeferCount, errdeferExprs, state.errdeferTempAlloca)
+            deferCount,
+            errdeferCount, state.errdeferTempAlloca)
     }
     if dispatchAction == 3 {
         generateExpressionStatementState(ctx, output, stmt, varNames,
@@ -574,7 +574,7 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
                 getCurrentLoopEndLabelWithGlobalStateImpl())
             var loopDeferIdx = getFeatureDeferCountImpl() - 1
             while loopDeferIdx >= loopDeferBase {
-                lowerExpression(ctx, getFeatureDeferExprsImpl()[loopDeferIdx])
+                lowerExpression(ctx, featureDeferExprCopyAtImpl(loopDeferIdx))
                 loopDeferIdx = loopDeferIdx - 1
             }
         }

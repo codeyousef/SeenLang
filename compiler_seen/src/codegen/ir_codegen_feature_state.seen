@@ -7,7 +7,7 @@ ir_codegen_feature_state.seen - feature flags and registry globals used
 by LLVM IR lowering.
 ///
 
-import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, ClassNode}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, ClassNode, cloneParserExpression}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, resetFunctionLoweringOptions, g_regBox, g_blockBox, g_floatParamFuncNames, g_floatParamParamIdxs, setCodegenCurrentFunctionReturnType, setCodegenCurrentClassName, codegenActiveVarCount, setCodegenActiveVarCount}
 import codegen.ir_decl_registry.{DeclarationPassState, isAsyncFunctionStateImpl, getAsyncDeclaredRetTypeStateImpl}
@@ -227,6 +227,25 @@ fun getFeatureErrdeferExprsImpl() r: Array<ParserExpressionNode> { return g_errd
 fun getFeatureErrdeferTempAllocaImpl() r: String { return g_errdeferTempAlloca }
 fun setFeatureErrdeferTempAllocaImpl(alloca: String) r: Void { g_errdeferTempAlloca = alloca }
 fun setFeatureErrdeferCountImpl(count: Int) r: Void { g_errdeferCount = count }
+
+// Lowering a defer/errdefer entry lowers a copy of its (block, sequence)
+// node: the body's own nested defers reuse the hidden slots, replacing the
+// table entry while it is lowered.
+fun featureDeferExprCopyAtImpl(index: Int) r: ParserExpressionNode {
+    return cloneParserExpression(g_deferExprs[index])
+}
+
+fun featureErrdeferExprCopyAtImpl(index: Int) r: ParserExpressionNode {
+    return cloneParserExpression(g_errdeferExprs[index])
+}
+
+fun featureDeferSequenceAtImpl(index: Int) r: Int {
+    return g_deferExprs[index].literalType.toInt()
+}
+
+fun featureErrdeferSequenceAtImpl(index: Int) r: Int {
+    return g_errdeferExprs[index].literalType.toInt()
+}
 
 // A defer/errdefer body is lowered at an exit edge of its scope. An exit
 // inside that body (`?`, return) leaves only the scopes older than the defer:

@@ -4,7 +4,7 @@ import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import parser.real_parser.{BlockNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropScopeExitState, dropBeginTakeRestoreState, dropEndTakeRestoreState}
-import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureDeferExprsImpl, setFeatureDeferCountImpl}
+import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, setFeatureDeferCountImpl, featureDeferExprCopyAtImpl}
 import codegen.ir_codegen_feature_state.{getFeatureErrdeferCountImpl, setFeatureErrdeferCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{g_deadStatementsEliminated, g_deadStoresEliminated, g_deadStoreSkipVars}
@@ -43,7 +43,7 @@ fun generateBlockFromCodegenState(ctx: CodegenLoweringContext,
 
     let result = generateBlockState(ctx, codegen.output, block,
         codegen.varNames,
-        getFeatureDeferCountImpl(), getFeatureDeferExprsImpl(), g_deadStoreSkipVars,
+        getFeatureDeferCountImpl(), g_deadStoreSkipVars,
         g_deadStoresEliminated, g_deadStatementsEliminated)
     setFeatureDeferCountImpl(result.deferCount)
     g_deadStoreSkipVars = result.deadStoreSkipVars
@@ -53,7 +53,7 @@ fun generateBlockFromCodegenState(ctx: CodegenLoweringContext,
 
 fun generateBlockState(ctx: CodegenLoweringContext,
     output: StringBuilder, block: BlockNode, varNames: Array<String>,
-    deferCount: Int, deferExprs: Array<ParserExpressionNode>,
+    deferCount: Int,
     deadStoreSkipVars: String, deadStoresEliminated: Int,
     deadStatementsEliminated: Int) r: BlockDriverResult {
 
@@ -99,7 +99,7 @@ fun generateBlockState(ctx: CodegenLoweringContext,
         blockScope.savedDeferCount, getFeatureDeferCountImpl(),
         isLoweringBlockTerminated(ctx))
     while deferCleanupIdx >= blockScope.savedDeferCount {
-        lowerExpression(ctx, deferExprs[deferCleanupIdx])
+        lowerExpression(ctx, featureDeferExprCopyAtImpl(deferCleanupIdx))
         deferCleanupIdx = deferCleanupIdx - 1
     }
     setFeatureErrdeferCountImpl(savedErrdeferCount)
