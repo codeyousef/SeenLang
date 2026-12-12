@@ -1878,7 +1878,8 @@ fun localCallablePayloadType(env: LocalTypeEnv, registry: SemanticDeclarationReg
                 let parameterRef = parseTypeRef(
                     localParameterSpelling(list, argumentIndex + argumentOffset),
                     0, 0, "")
-                if parameterRef.valid and parameterRef.isOpen(functionNames) {
+                if expression.arguments[argumentIndex].kind != "Closure" and
+                    parameterRef.valid and parameterRef.isOpen(functionNames) {
                     if not localResolveTypeRef(env, registry, parameterRef,
                         declaredModule, canonical,
                         classOwner) { return "" }
@@ -1890,6 +1891,28 @@ fun localCallablePayloadType(env: LocalTypeEnv, registry: SemanticDeclarationReg
                             functionNames, foundNames, foundValues, 0) {
                             return ""
                         }
+                    }
+                }
+                argumentIndex = argumentIndex + 1
+            }
+            // A closure literal then binds what only its value determines.
+            argumentIndex = 0
+            while argumentIndex < expression.arguments.length() {
+                let parameterRef = parseTypeRef(
+                    localParameterSpelling(list, argumentIndex + argumentOffset),
+                    0, 0, "")
+                if expression.arguments[argumentIndex].kind == "Closure" and
+                    parameterRef.valid and parameterRef.isOpen(functionNames) {
+                    if not localResolveTypeRef(env, registry, parameterRef,
+                        declaredModule, canonical,
+                        classOwner) { return "" }
+                    let closureIdentity = localClosureArgumentType(env, registry,
+                        parameterRef, expression.arguments[argumentIndex],
+                        functionNames, foundNames, foundValues)
+                    if closureIdentity != "" and not localUnifyCallArgument(env, registry,
+                        parameterRef, parseTypeRef(closureIdentity, 0, 0, ""),
+                        functionNames, foundNames, foundValues, 0) {
+                        return ""
                     }
                 }
                 argumentIndex = argumentIndex + 1
@@ -3015,6 +3038,56 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
 
 // ---- Closure parameter context ----
 
+// Function type of closure literal `closure` passed for the resolved formal
+// `formal` of a generic call: its parameters take the formal's types under
+// the bindings found so far, and its result is the type of its value with
+// those parameters in scope. "" when a parameter is still open or the value
+// has no known type. Only a closure whose value is its whole body binds:
+// the value of a longer block body may name the block's own locals, and a
+// body without a value has no result to bind.
+fun localClosureArgumentType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    formal: TypeRef, closure: ParserExpressionNode, names: Array<String>,
+    foundNames: Array<String>, foundValues: Array<TypeRef>) r: String {
+    if not formal.valid or formal.kind != "function" or formal.nullable or
+        closure.operands.length() == 0 or
+        formal.arguments.length() != closure.arguments.length() + 1 { return "" }
+    if closureHasBlock(closure) {
+        if closure.operator != "block_value" { return "" }
+        let blockId = parserClosureBlockId(closure)
+        let block = takeParserClosureBlockAt(blockId)
+        let statements = block.statements.length()
+        restoreParserClosureBlockAt(blockId, block)
+        if statements > 1 { return "" }
+    }
+    let parameters = typeRefSubstitute(formal, foundNames, foundValues)
+    if not parameters.arguments[closure.arguments.length()].isOpen(names) { return "" }
+    // A parameter's convention (`ref T`) is the function type's; the
+    // closure's binding has the plain type.
+    let types = Array<String>()
+    var text = "("
+    var i = 0
+    while i < closure.arguments.length() {
+        let parameter = parameters.arguments[i]
+        parameter.ownership = ""
+        let identity = parameter.canonicalIdentity()
+        if parameter.isOpen(names) or identity.contains("generic:") { return "" }
+        if i > 0 { text = text + ", " }
+        text = text + identity
+        types.push(identity)
+        i = i + 1
+    }
+    env.beginScope()
+    i = 0
+    while i < closure.arguments.length() {
+        env.define(closure.arguments[i].literalValue, types[i])
+        i = i + 1
+    }
+    let result = localTypeOfExpression(env, registry, closure.operands[0])
+    env.endScope()
+    if result == "" or result == "Null" or result.contains("Unknown") { return "" }
+    return text + ") -> " + result
+}
+
 // Function type identity expected for argument `argumentIndex` of a call,
 // or "" when the callee or its parameter type is unknown.
 fun localExpectedArgumentType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
@@ -3705,6 +3778,57 @@ fun localOpenRefSlot(reference: TypeRef, names: Array<String>, depth: Int) r: Bo
         i = i + 1
     }
     return false
+}
+
+fun localOpenFunctionType(reference: TypeRef, names: Array<String>, depth: Int) r: Bool {
+    if depth > 128 { return true }
+    if reference.kind == "function" and reference.isOpen(names) { return true }
+    var i = 0
+    while i < reference.arguments.length() {
+        if localOpenFunctionType(reference.arguments[i], names, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun localSignatureOpenFunctionType(function: FunctionNode, names: Array<String>) r: Bool {
+    var i = 0
+    while i < function.params.length() {
+        let reference = parseTypeRef(function.params[i].paramType.typeName, 0, 0, "")
+        if reference.valid and localOpenFunctionType(reference, names, 0) { return true }
+        i = i + 1
+    }
+    let result = parseTypeRef(function.returnType.typeName, 0, 0, "")
+    return result.valid and localOpenFunctionType(result, names, 0)
+}
+
+// A generic callable whose parameters or result have a function type over its
+// own type parameters: every call needs its concrete copy, whose function
+// value ABI is that signature with the type arguments substituted.
+fun localDeclarationTakesOpenFunction(registry: SemanticDeclarationRegistry,
+    index: Int) r: Bool {
+    if index < 0 or index >= registry.canonicalNames.length() { return false }
+    let owner = registry.canonicalNames[index]
+    let names = Array<String>()
+    var g = 0
+    while g < registry.genericOwners.length() {
+        if registry.genericOwners[g] == owner { names.push(registry.genericNames[g]) }
+        g = g + 1
+    }
+    if names.length() == 0 { names.free(); return false }
+    let list = registry.callableParameterTypeList(index)
+    var slot = 0
+    var spelling = localParameterSpelling(list, slot)
+    while spelling != "" {
+        let formal = parseTypeRef(spelling, 0, 0, "")
+        if formal.valid and localOpenFunctionType(formal, names, 0) { names.free(); return true }
+        slot = slot + 1
+        spelling = localParameterSpelling(list, slot)
+    }
+    let result = parseTypeRef(registry.callableReturnTypeName(index), 0, 0, "")
+    let open = result.valid and localOpenFunctionType(result, names, 0)
+    names.free()
+    return open
 }
 
 fun localDeclarationNeedsConcreteRefAbi(registry: SemanticDeclarationRegistry,
@@ -4417,6 +4541,28 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
         }
         i = i + 1
     }
+    // With its parameters typed by those bindings, a closure literal's value
+    // binds the type arguments only it determines (`mapAll(words) { w ->
+    // w.length() }` binds R to Int).
+    i = 0
+    while i < expression.arguments.length() and bindingsValid {
+        let formal = parseTypeRef(localParameterSpelling(list, i + argumentOffset), 0, 0, "")
+        if expression.arguments[i].kind == "Closure" and formal.valid and formal.isOpen(names) and
+            localResolveTypeRef(resolver.env, registry, formal, declaredModule, canonical, classOwner) {
+            let closureIdentity = localClosureArgumentType(resolver.env, registry, formal,
+                expression.arguments[i], names, boundNames, boundValues)
+            if closureIdentity != "" {
+                let actual = parseTypeRef(closureIdentity, 0, 0, "")
+                if not localUnifyCallArgument(resolver.env, registry, formal, actual, names,
+                    boundNames, boundValues, 0) {
+                    disagreement = "lambda argument " + (i + 1).toString() + " of type " +
+                        actual.canonicalIdentity() + " for " + formal.canonicalIdentity()
+                    bindingsValid = false
+                }
+            }
+        }
+        i = i + 1
+    }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
             "type arguments disagree with the generic call '" + canonical + "': " + disagreement,
@@ -4451,6 +4597,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             returnSpelling, false,
             declaredModule, canonical, classOwner)
         let forced = localDeclarationNeedsConcreteRefAbi(registry, index) or
+            localDeclarationTakesOpenFunction(registry, index) or
             registry.hasDecorator(resolver.env.functionOwner, "seen_concrete_callback") or
             registry.hasDecorator(canonical, "async") or
             semanticFuturePayload(declaredResult) != "" or
@@ -4495,7 +4642,14 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
                 if boundNames[b] == names[i] { binding = b }
                 b = b + 1
             }
-            if binding < 0 { return }
+            if binding < 0 {
+                if localDeclarationTakesOpenFunction(registry, index) {
+                    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
+                        "cannot infer concrete generic call '" + canonical + "'",
+                        resolver.env.file, line, column))
+                }
+                return
+            }
             let emptyNames = Array<String>()
             let emptyTypes = Array<TypeRef>()
             methodArguments.push(typeRefSubstitute(boundValues[binding], emptyNames, emptyTypes))
@@ -5380,6 +5534,15 @@ fun localWalkFunction(resolver: LocalTypeResolver, registry: SemanticDeclaration
         if localHierarchyBodyBlockImpl(function.body, resolver.env, registry, ownNames, budget, 0) {
             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
                 "this generic method needs a concrete hierarchy body; use a generic free function until method specialization is supported",
+                resolver.env.file, function.line, function.column))
+        }
+        // A function value's ABI is its concrete signature, so a method whose
+        // signature has a function type over its own parameters is copied
+        // per type-argument set. Only a plain class's methods are copied.
+        if registry.genericParameterCountForOwner(classCanonical) > 0 and
+            localSignatureOpenFunctionType(function, ownNames) {
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_METHOD_SPECIALIZATION",
+                "a generic method of a generic class cannot yet take or return a function of its own type parameters; declare it as a generic free function (fun name<T, R>(receiver: Box<T>, f: (T) -> R))",
                 resolver.env.file, function.line, function.column))
         }
         ownNames.free(); budget.free()
