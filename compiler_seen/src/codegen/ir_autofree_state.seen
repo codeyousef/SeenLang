@@ -41,6 +41,11 @@ import parser.real_parser.{parserClosureCaptureNames, parserClosureBlockId, take
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState, beginCodegenGlueRegisters, endCodegenGlueRegisters}
 extern "C" fun seen_sb_free_owned(own value: StringBuilder) r: Void
+// The compiler self-build links only runtime-backed StringBuilder methods,
+// so slices go through the runtime bridge directly (as the JSON parser does).
+@safe
+extern "C" fun seen_sb_append_slice(bytes: Array<UInt8>, text: String,
+    start: Int, end: Int) r: Int
 extern "C" fun seen_string_release_owned(own value: String) r: Void
 import process.process.{processExit}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, lookupCResourceDestructorStateImpl, recordLateUserDeclareIntoStateImpl}
@@ -5083,12 +5088,14 @@ fun dropFinishFunctionBodyState(ctx: CodegenLoweringContext) r: Void {
         var at = 0
         var found = contents.indexOf(marker, 0)
         while found >= 0 {
-            getSharedCodegenState().output.appendSlice(contents, at, found)
+            getSharedCodegenState().output.totalLength = seen_sb_append_slice(
+                getSharedCodegenState().output.parts, contents, at, found)
             getSharedCodegenState().output.append(release)
             at = found + marker.length()
             found = contents.indexOf(marker, at)
         }
-        getSharedCodegenState().output.appendSlice(contents, at, contents.length())
+        getSharedCodegenState().output.totalLength = seen_sb_append_slice(
+            getSharedCodegenState().output.parts, contents, at, contents.length())
     } else {
         getSharedCodegenState().output.append(contents)
     }
