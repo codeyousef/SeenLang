@@ -1,0 +1,66 @@
+// Implicit link() at every expected-type site (safety-ergonomics.md 3.2): a
+// place of type T (owner, borrow, field or element) used where Link<T> or
+// Link<T>? is expected is link(place), the same checked link as written.
+class Node(let id: Int, var next: Link<Node>? = null)
+
+class Holder(var target: Link<Node>)
+
+class Index(var entries: Array<Node> = Array<Node>()) {
+    // Return of a loop borrow at a Link<Node>? result.
+    fun find(id: Int) r: Link<Node>? {
+        for e in this.entries {
+            if e.id == id {
+                return e
+            }
+        }
+        return null
+    }
+}
+
+// Return at a non-nullable Link<Node> result.
+fun firstLink(nodes: Array<Node>) r: Link<Node> {
+    for n in nodes {
+        return n
+    }
+    return link(nodes[0])
+}
+
+fun main() {
+    let nodes = Array<Node>()
+    nodes.push(Node(1))
+    nodes.push(Node(2))
+    nodes[0].next = nodes[1]                 // field store
+    let links = Array<Link<Node>>()
+    links.push(nodes[0])                     // push into Array<Link<Node>>
+    let owner = Node(3)
+    var sum = 0
+    var i = 0
+    while i < 2 {
+        let h = Holder(owner)                // constructor argument, in a loop
+        sum += h.target.id
+        i += 1
+    }
+    let typed: Link<Node> = nodes[1]         // annotated binding
+    var cursor: Link<Node>? = null
+    cursor = owner                           // assignment to a Link<Node>? local
+    let index = Index()
+    index.entries.push(Node(7))
+    index.entries.push(Node(8))
+    let found = index.find(8)
+    var foundId = 0
+    if found != null {
+        foundId = found.id
+    }
+    var nextId = 0
+    let next = nodes[0].next
+    if next != null {
+        nextId = next.id
+    }
+    var cursorId = 0
+    if cursor != null {
+        cursorId = cursor.id
+    }
+    owner.next = nodes[0]
+    nodes[1].next = owner
+    println("sites={firstLink(nodes).id} {links[0].id} {nextId} {sum} {typed.id} {cursorId} {foundId} {owner.next?.id ?? 0}")
+}

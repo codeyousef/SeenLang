@@ -4176,8 +4176,111 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, registry: SemanticDeclar
         expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: false, forceSpecialization: true, canonical: canonical, arguments: arguments})
 }
 
+// ---- Implicit link() at Link-typed sites (safety-ergonomics.md 3.2) ----
+// Where the expected type is Link<T> or Link<T>? and the value is a place
+// (owner, borrow, field or element) of type T, the value is link(place).
+// It is the shared rewrite every phase applies with the consuming
+// extractions, so inference, both checkers and code generation see the same
+// explicit link(place). A temporary is never linked: nothing owns it.
+fun localImplicitLinkTarget(expected: String) r: String {
+    if expected == "" { return "" }
+    let payload = localStripNullable(expected)
+    let target = localLinkDeref(payload)
+    if target == payload { return "" }
+    return target
+}
+
+fun localExpressionIsLinkablePlace(expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "VarExpr" or kind == "Variable" {
+        return expression.variableName != "" or expression.literalValue != ""
+    }
+    if kind == "MemberAccess" or kind == "IndexAccess" { return true }
+    return false
+}
+
+fun localExpressionIsFreshObject(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "StructLiteral" { return true }
+    return localCallResultIsOwned(env, registry, expression)
+}
+
+fun localInsertImplicitLink(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, expected: String, line: Int, column: Int) r: Void {
+    let target = localImplicitLinkTarget(expected)
+    if target == "" { return }
+    let place = localExpressionIsLinkablePlace(expression)
+    let env = resolver.env
+    if not place and not localExpressionIsFreshObject(env, registry, expression) { return }
+    // A program that defines its own `link` keeps its meaning.
+    if env.lookupIndex("link") >= 0 or env.lookupCallable(registry, "link") >= 0 { return }
+    let actual = localTypeOfExpression(env, registry, expression)
+    if actual == "" or actual == "Null" or localTypeIsNullable(actual) { return }
+    let actualRef = parseTypeRef(actual, 0, 0, "")
+    let targetRef = parseTypeRef(target, 0, 0, "")
+    let same = actualRef.valid and targetRef.valid and
+        actualRef.kind == "named" and actualRef.base != "Link" and
+        actualRef.canonicalIdentity() == targetRef.canonicalIdentity()
+    actualRef.free()
+    targetRef.free()
+    if not same { return }
+    if not place {
+        // A new object nothing owns: its link would be stale at once.
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E_LINK_TEMPORARY",
+            "cannot keep a link to a new `" + localLeafName(target) +
+            "` here: nothing owns this object, so a link to it would be stale at once" +
+            "\n  help: store the object first (for example in an Array or a Pool), then link to it there",
+            env.file, line, column))
+        return
+    }
+    let linked = cloneParserExpression(expression)
+    while expression.operands.length() > 0 { let _ = expression.operands.pop() }
+    while expression.arguments.length() > 0 { let _ = expression.arguments.pop() }
+    expression.kind = "Call"
+    expression.callee = "link"
+    expression.variableName = ""
+    expression.literalValue = ""
+    expression.literalType = ""
+    expression.operator = ""
+    expression.arguments.push(linked)
+    resolver.table.rewroteConsumingExtraction = true
+}
+
+// Declared type of the field that positional argument `argumentIndex` of a
+// class constructor call initialises, or "". Named arguments and classes
+// with a parent (whose layout puts inherited fields first) give "".
+fun localConstructorArgumentFieldType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, argumentIndex: Int) r: String {
+    if expression.kind != "Call" or expression.callee == "" or
+        expression.callee.contains("<") or
+        expression.operator.startsWith("__ui_args:") { return "" }
+    if env.lookupIndex(expression.callee) >= 0 { return "" }
+    let index = env.lookupCallable(registry, expression.callee)
+    if index < 0 or registry.kinds[index] != "Class" { return "" }
+    let owner = registry.canonicalNames[index]
+    var row = env.fieldStart(registry, owner)
+    if row < 0 { return "" }
+    var position = 0
+    while row < registry.lifecycleFieldOwners.length() and
+        registry.lifecycleFieldOwners[row] == owner {
+        let name = registry.lifecycleFieldNames[row]
+        if name.startsWith("@") { return "" }
+        if position == argumentIndex {
+            let classType = localTypeOfExpression(env, registry, expression)
+            if classType == "" { return "" }
+            return localFieldType(env, registry, classType, name)
+        }
+        position = position + 1
+        row = row + 1
+    }
+    return ""
+}
+
 fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     expected: String, line: Int, column: Int) r: Void {
+    if g_localConsumingExtractions == 1 and not resolver.replaying and expected != "" {
+        localInsertImplicitLink(resolver, registry, expression, expected, line, column)
+    }
     let saved = resolver.expectedType
     resolver.expectedType = expected
     localWalkExpression(resolver, registry, expression, line, column)
@@ -4424,6 +4527,12 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
             if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
                 expected = localExpectedArgumentTypeInContext(resolver.env, registry, expression, i,
                     resolver.expectedType)
+                if expected == "" and kind == "Call" and g_localConsumingExtractions == 1 {
+                    // A positional constructor argument stored in a Link field.
+                    localInsertImplicitLink(resolver, registry, expression.arguments[i],
+                        localConstructorArgumentFieldType(resolver.env, registry, expression, i),
+                        line, column)
+                }
             } else if not resolver.replaying and kind == "StructLiteral" and
                 expression.arguments[i].kind == "StructField" {
                 // `Pair{result: Err(17)}`: a context-typed constructor in a
