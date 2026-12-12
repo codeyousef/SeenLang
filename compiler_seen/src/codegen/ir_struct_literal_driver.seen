@@ -36,6 +36,7 @@ import codegen.ir_declarations.{emitNoneConstructorImpl}
 import codegen.ir_option_constructor_state.{emitTypedSomeConstructorState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation, isLinkTypeName}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters}
 
 fun inferStructLiteralFieldTypeFromValueExprState(
     valueExpr: ParserExpressionNode, varNames: Array<String>,
@@ -377,8 +378,7 @@ fun ensureStructLiteralStorageCleanupState(structName: String,
     let name = structLiteralStorageCleanupNameState(structName)
     if dropGlueWasEmitted(name) { return }
     let definition = StringBuilder.new()
-    let registers = Array<Int>()
-    registers.push(1)
+    let functionRegisters = beginCodegenGlueRegisters(1)
     definition.append("define linkonce_odr void @\"" + name + "\"(i64 %h) nounwind {\nentry:\n")
     definition.append("  %null = icmp eq i64 %h, 0\n")
     definition.append("  br i1 %null, label %done, label %live\nlive:\n")
@@ -386,17 +386,18 @@ fun ensureStructLiteralStorageCleanupState(structName: String,
     if dropActiveImmutableValueClass(structName) {
         definition.append("  %last = call i1 @seen_value_release(ptr %p)\n")
         definition.append("  br i1 %last, label %release, label %done\nrelease:\n")
-        let size = emitLlvmAllocationSizeImpl(definition, registers, layout, 8)
-        let alignment = emitLlvmTypeAlignmentImpl(definition, registers, layout)
+        let size = emitLlvmAllocationSizeImpl(definition, layout, 8)
+        let alignment = emitLlvmTypeAlignmentImpl(definition, layout)
         definition.append("  call void @seen_value_free(ptr %p, i64 " + size +
             ", i64 " + alignment + ")\n")
     } else {
         if not isDataTypeState(structName) and isLinkableClassName(structName) {
             definition.append("  call void @seen_link_free(ptr %p)\n")
         } else {
-            emitTypedInlineStorageFreeImpl(definition, registers, layout, "%p", bytes)
+            emitTypedInlineStorageFreeImpl(definition, layout, "%p", bytes)
         }
     }
+    endCodegenGlueRegisters(functionRegisters)
     definition.append("  br label %done\ndone:\n  ret void\n}\n\n")
     appendFeatureGeneratedDefinitionImpl(definition.toString())
     dropGlueMarkEmitted(name)
@@ -416,7 +417,7 @@ fun parkStructLiteralFieldState(ctx: CodegenLoweringContext,
         let parked = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + parked + " = select i1 true, %SeenString " + valueReg +
             ", %SeenString zeroinitializer\n")
-        if not dropStringRegisterTemp(output, getFeatureRegBoxImpl(), parked) {
+        if not dropStringRegisterTemp(output, parked) {
             println("error[E_VALUE_REFERENCE_TRACKING]: cannot park String construction field")
             processExit(1)
         }
@@ -509,19 +510,19 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     var mallocReg: String = ""
     if dropActiveImmutableValueClass(structName) {
         dropEnsureValueLifetimeState(structName)
-        mallocReg = emitImmutableValueAllocationImpl(output, getFeatureRegBoxImpl(),
+        mallocReg = emitImmutableValueAllocationImpl(output,
             structLayout, dropValueFieldsSymbol(structName, false))
     } else {
     if isDataTypeState(structName) {
-        mallocReg = emitTypedInlineStorageAllocImpl(output, getFeatureRegBoxImpl(),
+        mallocReg = emitTypedInlineStorageAllocImpl(output,
             structLayout, structSize)
     } else {
     if isLinkableClassName(structName) {
         // @linkable objects live in the link allocator (design 3.6, L2).
-        mallocReg = emitLinkableAllocation(output, getFeatureRegBoxImpl(),
+        mallocReg = emitLinkableAllocation(output,
             structSize, structLayout)
     } else {
-        mallocReg = emitTypedInlineStorageAllocImpl(output, getFeatureRegBoxImpl(),
+        mallocReg = emitTypedInlineStorageAllocImpl(output,
             structLayout, structSize)
     }
     }
@@ -534,7 +535,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     }
 
     if not isDataTypeState(structName) {
-        dropInitializeInheritedObjectState(output, getFeatureRegBoxImpl(), structName, mallocReg)
+        dropInitializeInheritedObjectState(output, structName, mallocReg)
     }
     var pendingStorage: String = ""
     var pendingFields: String = ""
@@ -598,7 +599,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 if isDataTypeState(nestedType) {
                     // Its members move into the containing literal's inline
                     // field; only the temporary materialization header ends.
-                    releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), fieldReg,
+                    releaseTypedLiteralStorageImpl(output, fieldReg,
                         getDataTypeSizeState(nestedType), mapTypeState(nestedType))
                 }
                 fieldReg = loadedFieldReg
@@ -624,9 +625,8 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     dropSourceOptionIdentity(fieldValueSeenType) != ""
                 if linkFromSourceOption {
                     let adoptedReg = coerceOptionStoreValueCoreImpl(output,
-                        getFeatureRegBoxImpl(), fieldSeenType,
-                        fieldValueSeenType, rawFieldReg, fieldValueExpr.kind,
-                        getGlobalStructNamesImpl())
+                        fieldSeenType,
+                        fieldValueSeenType, rawFieldReg, fieldValueExpr.kind)
                     if adoptedReg != rawFieldReg {
                         fieldReg = adoptedReg
                         boxedIntoOption = true
@@ -643,9 +643,8 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                         boxSource = dropStringTakeValueState(output, fieldValueExpr, rawFieldReg)
                     }
                     let boxedReg = coerceOptionStoreValueCoreImpl(output,
-                        getFeatureRegBoxImpl(), boxFieldSeenType,
-                        fieldValueSeenType, boxSource, fieldValueExpr.kind,
-                        getGlobalStructNamesImpl())
+                        boxFieldSeenType,
+                        fieldValueSeenType, boxSource, fieldValueExpr.kind)
                     if boxedReg != rawFieldReg {
                         fieldReg = boxedReg
                         boxedIntoOption = true
@@ -657,17 +656,17 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     if fieldType == "i64" and
                         (semanticFieldType == "double" or semanticFieldType == "float") {
                         let scalar = coerceValueForLlvmTargetImpl(output,
-                            getFeatureRegBoxImpl(), semanticFieldType,
+                            semanticFieldType,
                             fieldValueSeenType, fieldValueLlvmType, fieldReg)
                         fieldReg = eraseFloatingWordImpl(output,
-                            getFeatureRegBoxImpl(), semanticFieldType, scalar)
+                            semanticFieldType, scalar)
                     } else {
                         fieldReg = coerceValueForLlvmTargetImpl(output,
-                            getFeatureRegBoxImpl(), fieldType,
+                            fieldType,
                             fieldValueSeenType, fieldValueLlvmType, fieldReg)
                     }
                     fieldReg = coerceMethodCallHandleAssignmentImpl(output,
-                        getFeatureRegBoxImpl(), fieldType, fieldValueSeenType,
+                        fieldType, fieldValueSeenType,
                         rawFieldReg, fieldValueExpr.kind, fieldReg,
                         getGlobalStructNamesImpl())
                 }

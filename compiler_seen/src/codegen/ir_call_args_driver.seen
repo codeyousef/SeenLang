@@ -94,6 +94,21 @@ fun bindingDisjointCheckAt(index: Int) r: DisjointBindingCheck {
     return g_bindingDisjointChecks[index]
 }
 
+// Lowering a check's index expressions takes the check out of the table and
+// restores it afterwards, so no borrow of the table is held across lowering.
+// The index expressions are simple, so their lowering never looks the
+// taken check up.
+fun takeBindingDisjointCheckAt(index: Int) r: DisjointBindingCheck {
+    return replace(g_bindingDisjointChecks[index],
+        DisjointBindingCheck.new(0, 0, 0, 0, ParserExpressionNode.new(),
+            ParserExpressionNode.new()))
+}
+
+fun restoreBindingDisjointCheckAt(index: Int,
+    check: DisjointBindingCheck) r: Void {
+    g_bindingDisjointChecks[index] = check
+}
+
 fun addProgramBindingDisjointnessChecks(program: ProgramNode) r: Void {
     var i = 0
     while i < program.items.length() {
@@ -193,8 +208,10 @@ fun emitRefBindingDisjointnessChecksState(ctx: CodegenLoweringContext,
             bindingDisjointCheckAt(k).column == statement.column and
             g_bindingDisjointNames[k] == statement.variableName {
 
-            let firstIndex = lowerExpression(ctx, bindingDisjointCheckAt(k).firstIndex)
-            let secondIndex = lowerExpression(ctx, bindingDisjointCheckAt(k).secondIndex)
+            let check = takeBindingDisjointCheckAt(k)
+            let firstIndex = lowerExpression(ctx, check.firstIndex)
+            let secondIndex = lowerExpression(ctx, check.secondIndex)
+            restoreBindingDisjointCheckAt(k, check)
             emitDisjointIndexCompareState(output, firstIndex, secondIndex)
         }
         k = k + 1
@@ -501,8 +518,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     }
                 }
                 boxedReg = coerceOptionStoreValueCoreImpl(output,
-                    getFeatureRegBoxImpl(), nullableParameterIdentity, argType, argReg,
-                    argExpr.kind, getGlobalStructNamesImpl())
+                    nullableParameterIdentity, argType, argReg,
+                    argExpr.kind)
                 // A fresh data-struct literal moves its value, members
                 // included, into the box: the box's drop releases them, so
                 // the literal's statement temps must not release them again.
@@ -585,7 +602,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                         let aggregate = getNextRegFn(getFeatureRegBoxImpl())
                         output.append("  " + aggregate + " = load " + literalType + ", ptr " + argReg + "\n")
                         dropValueAliasGroupTemp(argReg, aggregate, argType)
-                        releaseTypedLiteralStorageImpl(output, getFeatureRegBoxImpl(), argReg,
+                        releaseTypedLiteralStorageImpl(output, argReg,
                             getDataTypeSizeState(argType), literalType)
                         argReg = aggregate
                         preparedKind = "ValueMaterialized"
@@ -626,7 +643,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             let target = mapTypeState(paramSeenType)
             if target != argLlvmType and
                 callArgumentSameNumericDomainState(argLlvmType, target) {
-                argReg = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(),
+                argReg = coerceValueForLlvmTargetImpl(output,
                     target, argType, argLlvmType, argReg)
                 argLlvmType = target
             }
@@ -647,7 +664,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             literalBytes = getDataTypeSizeState(argType)
         }
         let argCountBefore = argRegs.length()
-        appendPreparedCallArgImpl(output, getFeatureRegBoxImpl(), funcName,
+        appendPreparedCallArgImpl(output, funcName,
             argReg, argType, argLlvmType, preparedKind,
             reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
             getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,

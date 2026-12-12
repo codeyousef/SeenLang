@@ -12,6 +12,7 @@ import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
     getFixedWidthScalarSizeImpl, getFixedWidthScalarLlvmTypeImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun isArrayConstructorNameImpl(funcName: String) r: Bool {
     if funcName == "Array" {
@@ -216,11 +217,11 @@ fun emitCollectionConstructorImpl(output: StringBuilder, regBox: Array<Int>,
 emitStaticCollectionNewImpl — Vec/BTreeMap/HashMap/StringHashMap/LinkedList .new() static calls
 Returns result register (ptrtoint'd ptr), or "" if className not matched
 ///
-fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, className: String, fullClassName: String) r: String {
+fun emitStaticCollectionNewImpl(output: StringBuilder, className: String, fullClassName: String) r: String {
     if className == "Vec" {
         let hasStringElem = fullClassName == "Vec<String>"
         let hasFloatElem = fullClassName == "Vec<Float>" or fullClassName == "Vec<Float64>"
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if hasStringElem {
             output.append("  " + rawReg + " = call ptr @Vec_new_str()\n")
         } else {
@@ -230,7 +231,7 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
                 output.append("  " + rawReg + " = call ptr @Vec_new()\n")
             }
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
@@ -239,7 +240,7 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
         if keyArguments.length() == 2 { requireNativeOrderedMapKeyImpl(keyArguments[0]) }
         let hasStringKey = dropSpellingHasStringKey(fullClassName)
         let hasStringValue = dropSpellingHasStringValue(fullClassName)
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if hasStringKey {
             if hasStringValue {
                 output.append("  " + rawReg + " = call ptr @BTreeMap_new_str_str()\n")
@@ -253,14 +254,14 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
                 output.append("  " + rawReg + " = call ptr @BTreeMap_new()\n")
             }
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
     if className == "Map" {
         let hasStringKey = dropSpellingHasStringKey(fullClassName)
         let hasStringValue = dropSpellingHasStringValue(fullClassName)
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if hasStringKey {
             if hasStringValue {
                 output.append("  " + rawReg + " = call ptr @HashMap_new_str_str()\n")
@@ -274,14 +275,14 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
                 output.append("  " + rawReg + " = call ptr @HashMap_new()\n")
             }
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
     if className == "HashMap" {
         let hasStringKey = dropSpellingHasStringKey(fullClassName)
         let hasStringValue = dropSpellingHasStringValue(fullClassName)
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if hasStringKey {
             if hasStringValue {
                 output.append("  " + rawReg + " = call ptr @HashMap_new_str_str()\n")
@@ -295,30 +296,30 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
                 output.append("  " + rawReg + " = call ptr @HashMap_new()\n")
             }
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
     if className == "StringHashMap" {
         let hasStringValue = fullClassName.contains("<String>")
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if hasStringValue {
             output.append("  " + rawReg + " = call ptr @HashMap_new_str_str()\n")
         } else {
             output.append("  " + rawReg + " = call ptr @HashMap_new_str()\n")
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
     if className == "LinkedList" {
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         if dropSpellingHasStringKey(fullClassName) {
             output.append("  " + rawReg + " = call ptr @LinkedList_new_str()\n")
         } else {
             output.append("  " + rawReg + " = call ptr @LinkedList_new()\n")
         }
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = ptrtoint ptr " + rawReg + " to i64\n")
         return resultReg
     }
@@ -326,13 +327,13 @@ fun emitStaticCollectionNewImpl(output: StringBuilder, regBox: Array<Int>, class
 }
 
 // emitArrayWithLengthImpl — Array<T>.withLength(n) zero-initialized
-fun emitArrayWithLengthImpl(output: StringBuilder, regBox: Array<Int>, fullClassName: String, countReg: String) r: String {
+fun emitArrayWithLengthImpl(output: StringBuilder, fullClassName: String, countReg: String) r: String {
     let elementType = resolveArrayConstructorElementTypeImpl(fullClassName)
     if isFixedWidthScalarTypeImpl(elementType) {
-        return emitFixedWidthArrayWithLengthImpl(output, regBox, countReg,
+        return emitFixedWidthArrayWithLengthImpl(output, countReg,
             getFixedWidthScalarSizeImpl(elementType))
     }
-    let arrReg = getNextRegFn(regBox)
+    let arrReg = getNextRegFn(codegenRegBox())
     if fullClassName.contains("<Float") {
         output.append("  " + arrReg + " = call noalias ptr @seen_arr_new_filled_double(i64 " + countReg + ", double 0.0)\n")
     } else {
@@ -343,26 +344,26 @@ fun emitArrayWithLengthImpl(output: StringBuilder, regBox: Array<Int>, fullClass
 
 // Fixed-width arrays must share the element stride used by indexing and
 // Array_set. A word-sized filled array would copy past narrow temporaries.
-fun emitFixedWidthArrayWithLengthImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitFixedWidthArrayWithLengthImpl(output: StringBuilder,
     countReg: String, width: Int) r: String {
     // Reuse the existing checked nonnegative-index boundary before multiplying
     // or allocating. The exclusive ceiling keeps capacity * width in Int64.
     output.append("  call void @seen_bounds_check(i64 " + countReg + ", i64 " +
         (9223372036854775807 / width).toString() + ")\n")
-    let small = getNextRegFn(regBox)
+    let small = getNextRegFn(codegenRegBox())
     output.append("  " + small + " = icmp ult i64 " + countReg + ", 8\n")
-    let capacity = getNextRegFn(regBox)
+    let capacity = getNextRegFn(codegenRegBox())
     output.append("  " + capacity + " = select i1 " + small + ", i64 8, i64 " + countReg + "\n")
-    let bytes = getNextRegFn(regBox)
+    let bytes = getNextRegFn(codegenRegBox())
     output.append("  " + bytes + " = mul i64 " + capacity + ", " + width.toString() + "\n")
-    let array = getNextRegFn(regBox)
+    let array = getNextRegFn(codegenRegBox())
     output.append("  " + array + " = call noalias ptr @seen_checked_malloc(i64 32)\n")
-    let data = getNextRegFn(regBox)
+    let data = getNextRegFn(codegenRegBox())
     output.append("  " + data + " = call noalias ptr @seen_checked_aligned_alloc(i64 32, i64 " + bytes + ")\n")
     output.append("  call void @llvm.memset.p0.i64(ptr " + data + ", i8 0, i64 " + bytes + ", i1 false)\n")
     let values = [countReg, capacity, width.toString(), data]; var index = 0
     while index < 4 {
-        let field = getNextRegFn(regBox)
+        let field = getNextRegFn(codegenRegBox())
         output.append("  " + field + " = getelementptr inbounds %SeenArray, ptr " + array + ", i32 0, i32 " + index.toString() + "\n")
         var fieldType = "i64"; if index == 3 { fieldType = "ptr" }
         output.append("  store " + fieldType + " " + values[index] + ", ptr " + field + "\n")

@@ -2,7 +2,7 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureBitfieldCountImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
 import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl, emitLocalVariableLoadImpl, emitImplicitThisPointerLoadImpl}
 import codegen.ir_method_fastpath.{prepareModuleConstantMethodReceiverImpl}
@@ -30,10 +30,10 @@ class MethodReceiverLoadResult {
 }
 
 fun emitLocalMethodReceiverLoadImpl(output: StringBuilder,
-    regBox: Array<Int>, llvmType: String, varReg: String,
+    llvmType: String, varReg: String,
     varType: String) r: MethodReceiverLoadResult {
 
-    let receiverReg = emitLocalVariableLoadImpl(output, regBox, llvmType,
+    let receiverReg = emitLocalVariableLoadImpl(output, llvmType,
         varReg)
     return MethodReceiverLoadResult.new(receiverReg, varType)
 }
@@ -56,50 +56,47 @@ fun emitModuleConstantMethodReceiverLoadImpl(output: StringBuilder,
 }
 
 fun emitKeywordManagerMethodReceiverLoadImpl(output: StringBuilder,
-    regBox: Array<Int>, thisPtrReg: String) r: MethodReceiverLoadResult {
+    thisPtrReg: String) r: MethodReceiverLoadResult {
 
-    let receiverReg = emitSeenLexerKeywordManagerReceiverImpl(output, regBox,
+    let receiverReg = emitSeenLexerKeywordManagerReceiverImpl(output,
         thisPtrReg)
     return MethodReceiverLoadResult.new(receiverReg, "KeywordManager")
 }
 
 fun emitImplicitDottedMethodReceiverLoadImpl(output: StringBuilder,
-    regBox: Array<Int>, thisReg: String, thisType: String,
+    thisReg: String, thisType: String,
     firstFieldName: String, secondFieldName: String, firstFieldType: String,
-    firstFieldIsClass: Bool, receiverType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, reprCClassNames: String,
+    firstFieldIsClass: Bool, receiverType: String,
+    reprCClassNames: String,
     unionTypes: String, typeAliasNames: String, typeAliasTargets: String,
     typeAliasCount: Int, enumTypeNames: String, bitfieldCount: Int,
     bitfieldKeys: String, bitfieldWidths: String) r: MethodReceiverLoadResult {
 
-    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox, thisReg)
+    let thisPtrReg = emitImplicitThisPointerLoadImpl(output, thisReg)
     var accessFieldReg = ""
     if firstFieldIsClass {
-        let firstFieldLlvmType = mapTypeImpl(firstFieldType, structNames,
+        let firstFieldLlvmType = mapTypeImpl(firstFieldType, getGlobalStructNamesImpl(),
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
-        let firstFieldReg = generateFieldAccessImpl(output, regBox,
+        let firstFieldReg = generateFieldAccessImpl(output,
             thisPtrReg, thisType, firstFieldName, firstFieldLlvmType,
-            structNames, structLayouts, structFieldNames, structFieldTypes,
             reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
             typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
             bitfieldWidths)
         emitNullHandleCheckImpl(output, firstFieldReg, 1)
-        let ptrConvReg = getNextRegFn(regBox)
+        let ptrConvReg = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + ptrConvReg + " = inttoptr i64 " +
             firstFieldReg + " to ptr\n")
         accessFieldReg = ptrConvReg
     }
     if accessFieldReg == "" {
-        accessFieldReg = generateFieldAccessPtrImpl(output, regBox,
-            thisPtrReg, thisType, firstFieldName, structNames, structLayouts,
-            structFieldNames, unionTypes)
+        accessFieldReg = generateFieldAccessPtrImpl(output,
+            thisPtrReg, thisType, firstFieldName,
+            unionTypes)
     }
-    let receiverLlvmType = mapTypeImpl(receiverType, structNames,
+    let receiverLlvmType = mapTypeImpl(receiverType, getGlobalStructNamesImpl(),
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
-    let receiverReg = generateFieldAccessImpl(output, regBox,
+    let receiverReg = generateFieldAccessImpl(output,
         accessFieldReg, firstFieldType, secondFieldName, receiverLlvmType,
-        structNames, structLayouts, structFieldNames, structFieldTypes,
         reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
         typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
         bitfieldWidths)
@@ -107,11 +104,8 @@ fun emitImplicitDottedMethodReceiverLoadImpl(output: StringBuilder,
 }
 
 fun tryResolveImplicitThisDottedMethodReceiverStateImpl(output: StringBuilder,
-    regBox: Array<Int>, literalValue: String, varNames: Array<String>,
+    literalValue: String, varNames: Array<String>,
     varRegs: Array<String>, varTypes: Array<String>, activeVarCount: Int,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
-    structMethodNames: Array<String>, structMethodRetTypes: Array<String>,
     reprCClassNames: String, unionTypes: String, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String)
@@ -126,8 +120,8 @@ fun tryResolveImplicitThisDottedMethodReceiverStateImpl(output: StringBuilder,
 
     let thisType = varTypes[thisIdx]
     let firstFieldType = resolveMethodFieldPathTypeImpl(thisType,
-        pathParts[0], structNames, structFieldNames, structFieldTypes,
-        structMethodNames, structMethodRetTypes)
+        pathParts[0], getGlobalStructNamesImpl(), getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
+        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl())
     let implicitDottedPlan = planImplicitThisDottedReceiverStageImpl(
         thisIdx, firstFieldType)
     if not implicitDottedPlan.shouldResolveImplicitThisDotted {
@@ -135,14 +129,14 @@ fun tryResolveImplicitThisDottedMethodReceiverStateImpl(output: StringBuilder,
     }
 
     let receiverType = resolveMethodFieldPathTypeImpl(firstFieldType,
-        pathParts[1], structNames, structFieldNames, structFieldTypes,
-        structMethodNames, structMethodRetTypes)
-    let firstFieldIsClass = isClassTypeImpl(firstFieldType, structNames) == 1 or
-        isClassHandleLikeTypeImpl(firstFieldType, structNames) == 1
-    return emitImplicitDottedMethodReceiverLoadImpl(output, regBox,
+        pathParts[1], getGlobalStructNamesImpl(), getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
+        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl())
+    let firstFieldIsClass = isClassTypeImpl(firstFieldType, getGlobalStructNamesImpl()) == 1 or
+        isClassHandleLikeTypeImpl(firstFieldType, getGlobalStructNamesImpl()) == 1
+    return emitImplicitDottedMethodReceiverLoadImpl(output,
         varRegs[thisIdx], thisType, pathParts[0], pathParts[1],
-        firstFieldType, firstFieldIsClass, receiverType, structNames,
-        structLayouts, structFieldNames, structFieldTypes, reprCClassNames,
+        firstFieldType, firstFieldIsClass, receiverType,
+        reprCClassNames,
         unionTypes, typeAliasNames, typeAliasTargets, typeAliasCount,
         enumTypeNames, bitfieldCount, bitfieldKeys, bitfieldWidths)
 }
@@ -152,11 +146,8 @@ fun tryResolveImplicitThisDottedMethodReceiverWithOwnerState(output: StringBuild
     varTypes: Array<String>) r: MethodReceiverLoadResult {
 
     return tryResolveImplicitThisDottedMethodReceiverStateImpl(output,
-        getFeatureRegBoxImpl(), literalValue, varNames, varRegs, varTypes,
+        literalValue, varNames, varRegs, varTypes,
         getBoundedActiveVarCountWithGlobalStateImpl(varNames),
-        getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
-        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
         getFeatureReprCClassNamesImpl(), getFeatureUnionTypesImpl(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
@@ -165,56 +156,50 @@ fun tryResolveImplicitThisDottedMethodReceiverWithOwnerState(output: StringBuild
 }
 
 fun emitImplicitThisMethodReceiverLoadImpl(output: StringBuilder,
-    regBox: Array<Int>, lookupAction: Int, thisReg: String,
+    lookupAction: Int, thisReg: String,
     thisType: String, varName: String, receiverType: String,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
     reprCClassNames: String, unionTypes: String, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String)
     r: MethodReceiverLoadResult {
 
     if lookupAction == 1 {
-        let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox,
+        let thisPtrReg = emitImplicitThisPointerLoadImpl(output,
             thisReg)
-        let receiverLlvmType = mapTypeImpl(receiverType, structNames,
+        let receiverLlvmType = mapTypeImpl(receiverType, getGlobalStructNamesImpl(),
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
-        let receiverReg = generateFieldAccessImpl(output, regBox,
-            thisPtrReg, "LLVMIRGenerator", varName, receiverLlvmType, structNames,
-            structLayouts, structFieldNames, structFieldTypes,
+        let receiverReg = generateFieldAccessImpl(output,
+            thisPtrReg, "LLVMIRGenerator", varName, receiverLlvmType,
             reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
             typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
             bitfieldWidths)
         return MethodReceiverLoadResult.new(receiverReg, receiverType)
     }
     if lookupAction == 2 {
-        let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox,
+        let thisPtrReg = emitImplicitThisPointerLoadImpl(output,
             thisReg)
-        let receiverLlvmType = mapTypeImpl(receiverType, structNames,
+        let receiverLlvmType = mapTypeImpl(receiverType, getGlobalStructNamesImpl(),
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
-        let receiverReg = generateFieldAccessImpl(output, regBox,
-            thisPtrReg, thisType, varName, receiverLlvmType, structNames,
-            structLayouts, structFieldNames, structFieldTypes,
+        let receiverReg = generateFieldAccessImpl(output,
+            thisPtrReg, thisType, varName, receiverLlvmType,
             reprCClassNames, unionTypes, typeAliasNames, typeAliasTargets,
             typeAliasCount, enumTypeNames, bitfieldCount, bitfieldKeys,
             bitfieldWidths)
         return MethodReceiverLoadResult.new(receiverReg, receiverType)
     }
     if lookupAction == 3 {
-        let thisPtrReg = emitImplicitThisPointerLoadImpl(output, regBox,
+        let thisPtrReg = emitImplicitThisPointerLoadImpl(output,
             thisReg)
-        return emitKeywordManagerMethodReceiverLoadImpl(output, regBox,
+        return emitKeywordManagerMethodReceiverLoadImpl(output,
             thisPtrReg)
     }
     return MethodReceiverLoadResult.new("", "")
 }
 
 fun tryResolveImplicitThisLiteralMethodReceiverStateImpl(output: StringBuilder,
-    regBox: Array<Int>, varName: String, receiverType: String,
+    varName: String, receiverType: String,
     varNames: Array<String>, varRegs: Array<String>,
     varTypes: Array<String>, activeVarCount: Int,
-    structNames: Array<String>, structLayouts: Array<String>,
-    structFieldNames: Array<String>, structFieldTypes: Array<String>,
     reprCClassNames: String, unionTypes: String, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int, enumTypeNames: String,
     bitfieldCount: Int, bitfieldKeys: String, bitfieldWidths: String)
@@ -228,17 +213,17 @@ fun tryResolveImplicitThisLiteralMethodReceiverStateImpl(output: StringBuilder,
 
     let thisType = varTypes[thisIdx]
     let idxCheck = getLLVMIRGeneratorFieldIndexImpl(varName)
-    let structIdx = findStructReg(thisType, structNames)
+    let structIdx = findStructReg(thisType, getGlobalStructNamesImpl())
     var fieldIdx = -1
     if structIdx >= 0 {
         fieldIdx = getFieldInfoState(thisType, varName)
     }
     let implicitLookupPlan = planImplicitThisReceiverStageImpl(
         thisType, varName, idxCheck, structIdx, fieldIdx)
-    return emitImplicitThisMethodReceiverLoadImpl(output, regBox,
+    return emitImplicitThisMethodReceiverLoadImpl(output,
         implicitLookupPlan.lookupAction, varRegs[thisIdx], thisType,
-        varName, receiverType, structNames, structLayouts, structFieldNames,
-        structFieldTypes, reprCClassNames, unionTypes, typeAliasNames,
+        varName, receiverType,
+        reprCClassNames, unionTypes, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames, bitfieldCount,
         bitfieldKeys, bitfieldWidths)
 }
@@ -249,10 +234,8 @@ fun tryResolveImplicitThisLiteralMethodReceiverWithOwnerState(output: StringBuil
     r: MethodReceiverLoadResult {
 
     return tryResolveImplicitThisLiteralMethodReceiverStateImpl(output,
-        getFeatureRegBoxImpl(), varName, receiverType, varNames, varRegs,
+        varName, receiverType, varNames, varRegs,
         varTypes, getBoundedActiveVarCountWithGlobalStateImpl(varNames),
-        getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
         getFeatureReprCClassNamesImpl(), getFeatureUnionTypesImpl(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),

@@ -13,6 +13,7 @@ import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import str.string.{StringBuilder}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun normalizeArrayFloatLiteralImpl(value: String) r: String {
     if value == "" {
@@ -25,7 +26,7 @@ fun normalizeArrayFloatLiteralImpl(value: String) r: String {
     return value + ".0"
 }
 
-fun coerceArrayFloatArgImpl(output: StringBuilder, regBox: Array<Int>,
+fun coerceArrayFloatArgImpl(output: StringBuilder,
     argReg: String, argSeenType: String) r: String {
 
     if argSeenType == "Float" {
@@ -37,7 +38,7 @@ fun coerceArrayFloatArgImpl(output: StringBuilder, regBox: Array<Int>,
     if argSeenType == "Int" or argSeenType == "Integer" or
         argSeenType == "Char" or argSeenType == "" {
         if argReg.startsWith("%") {
-            let promotedReg = getNextRegFn(regBox)
+            let promotedReg = getNextRegFn(codegenRegBox())
             output.append("  " + promotedReg + " = sitofp i64 " + argReg +
                 " to double\n")
             return promotedReg
@@ -46,7 +47,7 @@ fun coerceArrayFloatArgImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if argSeenType == "Bool" or argSeenType == "Boolean" {
         if argReg.startsWith("%") {
-            let promotedReg = getNextRegFn(regBox)
+            let promotedReg = getNextRegFn(codegenRegBox())
             output.append("  " + promotedReg + " = uitofp i1 " + argReg +
                 " to double\n")
             return promotedReg
@@ -60,12 +61,12 @@ fun coerceArrayFloatArgImpl(output: StringBuilder, regBox: Array<Int>,
 emitToStringMethodImpl — toString dispatch for Float/Bool/Char/String/Class/Int
 isClassReceiver: 1 if receiverType is a class type (pre-resolved by wrapper)
 ///
-fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg: String, receiverType: String, isClassReceiver: Int) r: String {
+fun emitToStringMethodImpl(output: StringBuilder, receiverReg: String, receiverType: String, isClassReceiver: Int) r: String {
     if receiverType == "Float32" {
-        let promotedReg = getNextRegFn(regBox)
+        let promotedReg = getNextRegFn(codegenRegBox())
         output.append("  " + promotedReg + " = fpext float " + receiverReg +
             " to double\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(promotedReg)
         output.append("  " + resultReg +
             " = call %SeenString @seen_float_to_string(double " +
@@ -73,7 +74,7 @@ fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverRe
         return resultReg
     }
     if receiverType == "Float64" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg +
             " = call %SeenString @seen_float_to_string(double " +
@@ -81,18 +82,18 @@ fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverRe
         return resultReg
     }
     if receiverType == "Float" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call %SeenString @seen_float_to_string(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     if receiverType == "Bool" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call %SeenString @seen_bool_to_string(i1 " + receiverReg + ")\n")
         return resultReg
     }
     if receiverType == "Char" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call %SeenString @seen_char_to_str(i64 " + receiverReg + ")\n")
         return resultReg
     }
@@ -100,9 +101,9 @@ fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverRe
         return receiverReg
     }
     if isClassReceiver == 1 {
-        let ptrConvReg = getNextRegFn(regBox)
+        let ptrConvReg = getNextRegFn(codegenRegBox())
         output.append("  " + ptrConvReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call %SeenString @" + receiverType + "_toString(ptr " + ptrConvReg + ")\n")
         return resultReg
     }
@@ -118,13 +119,13 @@ fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverRe
     }
     var widenedReg = receiverReg
     if integerWidth != "" {
-        widenedReg = getNextRegFn(regBox)
+        widenedReg = getNextRegFn(codegenRegBox())
         let extension = if receiverType.startsWith("UInt") { "zext" }
             else { "sext" }
         output.append("  " + widenedReg + " = " + extension + " " +
             integerWidth + " " + receiverReg + " to i64\n")
     }
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     let formatter = if receiverType.startsWith("UInt") {
         "seen_uint_to_string"
     } else { "seen_int_to_string" }
@@ -137,15 +138,15 @@ fun emitToStringMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverRe
 emitToIntMethodImpl — toInt dispatch for Float/String/Int/Char
 Returns "" for user-defined class types (fallthrough to class method call)
 ///
-fun emitToIntMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg: String, receiverType: String) r: String {
+fun emitToIntMethodImpl(output: StringBuilder, receiverReg: String, receiverType: String) r: String {
     if receiverType == "Float" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = fptosi double " + doubleReceiverReg + " to i64\n")
         return resultReg
     }
     if receiverType == "String" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @String_toInt(%SeenString " + receiverReg + ")\n")
         return resultReg
     }
@@ -156,14 +157,14 @@ fun emitToIntMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg: 
 }
 
 // emitToFloatMethodImpl — toFloat dispatch for String/Int/Float
-fun emitToFloatMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg: String, receiverType: String) r: String {
+fun emitToFloatMethodImpl(output: StringBuilder, receiverReg: String, receiverType: String) r: String {
     if receiverType == "String" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call double @String_toFloat(%SeenString " + receiverReg + ")\n")
         return resultReg
     }
     if receiverType == "Int" or receiverType == "" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = sitofp i64 " + receiverReg + " to double\n")
         return resultReg
     }
@@ -174,20 +175,20 @@ fun emitToFloatMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg
 emitNumericMethodImpl — abs/min/max/clamp/floor/ceil/round/sqrt/isNaN/isInfinite
 arg0Reg/arg1Reg: pre-generated argument registers (for min/max/clamp)
 ///
-fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, receiverReg: String, receiverType: String, arg0Reg: String, arg1Reg: String) r: String {
+fun emitNumericMethodImpl(output: StringBuilder, methodName: String, receiverReg: String, receiverType: String, arg0Reg: String, arg1Reg: String) r: String {
     // Int.abs() - branchless absolute value
     if methodName == "abs" and (receiverType == "Int" or receiverType == "") {
         if safetyPanicOnOverflowImpl() {
-            let absBadReg = getNextRegFn(regBox)
+            let absBadReg = getNextRegFn(codegenRegBox())
             output.append("  " + absBadReg + " = icmp eq i64 " + receiverReg +
                 ", -9223372036854775808\n")
-            emitOverflowTrapImpl(output, regBox, absBadReg, 5, receiverReg, "0")
+            emitOverflowTrapImpl(output, absBadReg, 5, receiverReg, "0")
         }
-        let shiftReg = getNextRegFn(regBox)
+        let shiftReg = getNextRegFn(codegenRegBox())
         output.append("  " + shiftReg + " = ashr i64 " + receiverReg + ", 63\n")
-        let xorReg = getNextRegFn(regBox)
+        let xorReg = getNextRegFn(codegenRegBox())
         output.append("  " + xorReg + " = xor i64 " + receiverReg + ", " + shiftReg + "\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         var absSubOp = " = sub nsw i64 "
         if safetyDefinedArithmeticImpl() { absSubOp = " = sub i64 " }
         output.append("  " + resultReg + absSubOp + xorReg + ", " + shiftReg + "\n")
@@ -195,22 +196,22 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     }
     // Float.abs()
     if methodName == "abs" and receiverType == "Float" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.fabs.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Int.min(other)
     if methodName == "min" and (receiverType == "Int" or receiverType == "") {
-        let cmpReg = getNextRegFn(regBox)
+        let cmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + cmpReg + " = icmp slt i64 " + receiverReg + ", " + arg0Reg + "\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = select i1 " + cmpReg + ", i64 " + receiverReg + ", i64 " + arg0Reg + "\n")
         return resultReg
     }
     // Float.min(other)
     if methodName == "min" and receiverType == "Float" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         let doubleArg0Reg = normalizeDoubleLiteralForLlvmImpl(arg0Reg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.minnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
@@ -218,15 +219,15 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     }
     // Int.max(other)
     if methodName == "max" and (receiverType == "Int" or receiverType == "") {
-        let cmpReg = getNextRegFn(regBox)
+        let cmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + cmpReg + " = icmp sgt i64 " + receiverReg + ", " + arg0Reg + "\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = select i1 " + cmpReg + ", i64 " + receiverReg + ", i64 " + arg0Reg + "\n")
         return resultReg
     }
     // Float.max(other)
     if methodName == "max" and receiverType == "Float" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         let doubleArg0Reg = normalizeDoubleLiteralForLlvmImpl(arg0Reg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.maxnum.f64(double " + doubleReceiverReg + ", double " + doubleArg0Reg + ")\n")
@@ -234,57 +235,57 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
     }
     // Int.clamp(low, high)
     if methodName == "clamp" and (receiverType == "Int" or receiverType == "") {
-        let cmpLowReg = getNextRegFn(regBox)
+        let cmpLowReg = getNextRegFn(codegenRegBox())
         output.append("  " + cmpLowReg + " = icmp sgt i64 " + receiverReg + ", " + arg0Reg + "\n")
-        let maxLowReg = getNextRegFn(regBox)
+        let maxLowReg = getNextRegFn(codegenRegBox())
         output.append("  " + maxLowReg + " = select i1 " + cmpLowReg + ", i64 " + receiverReg + ", i64 " + arg0Reg + "\n")
-        let cmpHighReg = getNextRegFn(regBox)
+        let cmpHighReg = getNextRegFn(codegenRegBox())
         output.append("  " + cmpHighReg + " = icmp slt i64 " + maxLowReg + ", " + arg1Reg + "\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = select i1 " + cmpHighReg + ", i64 " + maxLowReg + ", i64 " + arg1Reg + "\n")
         return resultReg
     }
     // Float.floor()
     if methodName == "floor" and (receiverType == "Float" or receiverType == "") {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.floor.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.ceil()
     if methodName == "ceil" and (receiverType == "Float" or receiverType == "") {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.ceil.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.round()
     if methodName == "round" and (receiverType == "Float" or receiverType == "") {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.round.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.sqrt()
     if methodName == "sqrt" and (receiverType == "Float" or receiverType == "") {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = call " + fpFlagsImpl() + "double @llvm.sqrt.f64(double " + doubleReceiverReg + ")\n")
         return resultReg
     }
     // Float.isNaN() - NaN != NaN (must NOT use fast flag)
     if methodName == "isNaN" and (receiverType == "Float" or receiverType == "") {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + resultReg + " = fcmp une double " + doubleReceiverReg + ", " + doubleReceiverReg + "\n")
         return resultReg
     }
     // Float.isInfinite() - |x| == +inf (must NOT use fast flag)
     if methodName == "isInfinite" and (receiverType == "Float" or receiverType == "") {
-        let fabsReg = getNextRegFn(regBox)
+        let fabsReg = getNextRegFn(codegenRegBox())
         let doubleReceiverReg = normalizeDoubleLiteralForLlvmImpl(receiverReg)
         output.append("  " + fabsReg + " = call double @llvm.fabs.f64(double " + doubleReceiverReg + ")\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = fcmp oeq double " + fabsReg + ", 0x7FF0000000000000\n")
         return resultReg
     }
@@ -295,7 +296,7 @@ fun emitNumericMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName:
 emitSmallVecMethodImpl — SmallVec push/get/length/clear
 argReg: pre-generated argument register (for push/get)
 ///
-fun emitSmallVecMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName: String, receiverReg: String, receiverType: String, argReg: String) r: String {
+fun emitSmallVecMethodImpl(output: StringBuilder, methodName: String, receiverReg: String, receiverType: String, argReg: String) r: String {
     var svElemSuffix = "_i64"
     if receiverType.contains("String") {
         svElemSuffix = "_str"
@@ -308,12 +309,12 @@ fun emitSmallVecMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
         return "0"
     }
     if methodName == "get" {
-        let svGetReg = getNextRegFn(regBox)
+        let svGetReg = getNextRegFn(codegenRegBox())
         output.append("  " + svGetReg + " = call i64 @seen_small_vec_get" + svElemSuffix + "(i64 " + receiverReg + ", i64 " + argReg + ")\n")
         return svGetReg
     }
     if methodName == "length" or methodName == "len" {
-        let svLenReg = getNextRegFn(regBox)
+        let svLenReg = getNextRegFn(codegenRegBox())
         output.append("  " + svLenReg + " = call i64 @seen_small_vec_length(i64 " + receiverReg + ")\n")
         return svLenReg
     }
@@ -328,7 +329,7 @@ fun emitSmallVecMethodImpl(output: StringBuilder, regBox: Array<Int>, methodName
 emitArrayBasicMethodImpl — Array<T> len/get/push/set for simple variable receivers
 arg0Reg/arg1Reg: pre-generated argument registers
 ///
-fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArrayBasicMethodImpl(output: StringBuilder,
     methodName: String, receiverReg: String, receiverType: String,
     arg0Reg: String, arg1Reg: String, arg0SeenType: String,
     arg1SeenType: String) r: String {
@@ -336,13 +337,13 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
     let hasFloatElem = receiverType.contains("<Float>")
 
     if methodName == "len" or methodName == "length" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @seen_arr_length_ptr(ptr " + receiverReg + ")\n")
         return resultReg
     }
 
     if methodName == "data" or methodName == "dataPtr" {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = call i64 @seen_arr_data_ptr(ptr " + receiverReg + ")\n")
         return resultReg
     }
@@ -356,13 +357,13 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
         let valueType = mapTypeState(element)
         var storageType = valueType
         if element == "Bool" { storageType = "i64" }
-        let address = getNextRegFn(regBox)
+        let address = getNextRegFn(codegenRegBox())
         output.append("  " + address + " = call ptr @seen_arr_get_element_ptr(ptr " +
             receiverReg + ", i64 " + arg0Reg + ")\n")
-        let value = getNextRegFn(regBox)
+        let value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = load " + storageType + ", ptr " + address + "\n")
         if element == "Bool" {
-            return reifyErasedWordImpl(output, regBox, valueType, value)
+            return reifyErasedWordImpl(output, valueType, value)
         }
         return value
     }
@@ -372,7 +373,7 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
             output.append("  call void @seen_arr_push_str(ptr " + receiverReg + ", %SeenString " + arg0Reg + ")\n")
         } else {
             if hasFloatElem {
-                let floatArgReg = coerceArrayFloatArgImpl(output, regBox,
+                let floatArgReg = coerceArrayFloatArgImpl(output,
                     arg0Reg, arg0SeenType)
                 output.append("  call void @seen_arr_push_f64(ptr " +
                     receiverReg + ", double " + floatArgReg + ")\n")
@@ -389,7 +390,7 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
             output.append("  call void @seen_arr_set_str(ptr " + receiverReg + ", i64 " + arg0Reg + ", %SeenString " + arg1Reg + ")\n")
         } else {
             if hasFloatElem {
-                let floatArgReg = coerceArrayFloatArgImpl(output, regBox,
+                let floatArgReg = coerceArrayFloatArgImpl(output,
                     arg1Reg, arg1SeenType)
                 output.append("  call void @seen_arr_set_double(ptr " +
                     receiverReg + ", i64 " + arg0Reg + ", double " +
@@ -407,22 +408,22 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
             element = receiverType.substring(6, receiverType.length() - 1)
         }
         if isDataTypeState(element) or isFixedWidthScalarTypeImpl(element) {
-            return emitArrayTypedPopImpl(output, regBox, receiverReg,
+            return emitArrayTypedPopImpl(output, receiverReg,
                 mapTypeState(element))
         }
         if element == "String" {
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = call %SeenString @seen_arr_pop_str(ptr " + receiverReg + ")\n")
             return resultReg
         } else {
             if element == "Float" {
-                let resultReg = getNextRegFn(regBox)
+                let resultReg = getNextRegFn(codegenRegBox())
                 output.append("  " + resultReg + " = call double @seen_arr_pop_f64(ptr " + receiverReg + ")\n")
                 return resultReg
             } else {
-                let resultReg = getNextRegFn(regBox)
+                let resultReg = getNextRegFn(codegenRegBox())
                 output.append("  " + resultReg + " = call i64 @seen_arr_pop_i64(ptr " + receiverReg + ")\n")
-                return reifyErasedWordImpl(output, regBox,
+                return reifyErasedWordImpl(output,
                     mapTypeState(element), resultReg)
             }
         }
@@ -432,7 +433,7 @@ fun emitArrayBasicMethodImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  call void @seen_arr_clear(ptr " + receiverReg + ")\n")
         return "0"
     }
-    let relocated = emitArrayRelocationMethodImpl(output, regBox, methodName,
+    let relocated = emitArrayRelocationMethodImpl(output, methodName,
         receiverReg, hasStringElem, hasFloatElem, arg0Reg, arg1Reg,
         arg1SeenType, receiverType)
     return relocated
@@ -444,7 +445,7 @@ truncate, reserve, tryReserve and drain. Elements move by bit copy; no
 element is dropped here (automatic drop handles truncate's tail before the
 call). Returns "" for anything else or a missing argument.
 ///
-fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitArrayRelocationMethodImpl(output: StringBuilder,
     methodName: String, receiverReg: String, hasStringElem: Bool,
     hasFloatElem: Bool, arg0Reg: String, arg1Reg: String,
     arg1SeenType: String, receiverType: String) r: String {
@@ -453,12 +454,12 @@ fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
     if receiverType.startsWith("Array<") {
         let element = receiverType.substring(6, receiverType.length() - 1)
         if isDataTypeState(element) {
-            typedAlignment = emitLlvmTypeAlignmentImpl(output, regBox, mapTypeState(element))
+            typedAlignment = emitLlvmTypeAlignmentImpl(output, mapTypeState(element))
         }
     }
     if typedAlignment != "" {
         if methodName == "drain" {
-            let drained = getNextRegFn(regBox)
+            let drained = getNextRegFn(codegenRegBox())
             output.append("  " + drained + " = call ptr @seen_arr_take_typed(ptr " +
                 receiverReg + ", i64 " + typedAlignment + ")\n")
             return drained
@@ -469,16 +470,16 @@ fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
             return "0"
         }
         if methodName == "tryReserve" and arg0Reg != "" {
-            let raw = getNextRegFn(regBox)
+            let raw = getNextRegFn(codegenRegBox())
             output.append("  " + raw + " = call i64 @seen_arr_try_reserve_typed(ptr " +
                 receiverReg + ", i64 " + arg0Reg + ", i64 " + typedAlignment + ")\n")
-            let ok = getNextRegFn(regBox)
+            let ok = getNextRegFn(codegenRegBox())
             output.append("  " + ok + " = trunc i64 " + raw + " to i1\n")
             return ok
         }
     }
     if methodName == "drain" {
-        let drainedReg = getNextRegFn(regBox)
+        let drainedReg = getNextRegFn(codegenRegBox())
         output.append("  " + drainedReg + " = call ptr @seen_arr_take(ptr " +
             receiverReg + ")\n")
         return drainedReg
@@ -491,7 +492,7 @@ fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
                 receiverReg + ", i64 " + arg0Reg + ", %SeenString " +
                 arg1Reg + ")\n")
         } else if hasFloatElem {
-            let floatArgReg = coerceArrayFloatArgImpl(output, regBox,
+            let floatArgReg = coerceArrayFloatArgImpl(output,
                 arg1Reg, arg1SeenType)
             output.append("  call void @seen_arr_insert_f64(ptr " +
                 receiverReg + ", i64 " + arg0Reg + ", double " +
@@ -505,7 +506,7 @@ fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
     }
     if methodName == "remove" or methodName == "removeAt" {
         if arg1Reg != "" { return "" }
-        let removedReg = getNextRegFn(regBox)
+        let removedReg = getNextRegFn(codegenRegBox())
         if hasStringElem {
             output.append("  " + removedReg +
                 " = call %SeenString @seen_arr_remove_at_str(ptr " +
@@ -532,10 +533,10 @@ fun emitArrayRelocationMethodImpl(output: StringBuilder, regBox: Array<Int>,
         return "0"
     }
     if methodName == "tryReserve" {
-        let rawReg = getNextRegFn(regBox)
+        let rawReg = getNextRegFn(codegenRegBox())
         output.append("  " + rawReg + " = call i64 @seen_arr_try_reserve(ptr " +
             receiverReg + ", i64 " + arg0Reg + ")\n")
-        let okReg = getNextRegFn(regBox)
+        let okReg = getNextRegFn(codegenRegBox())
         output.append("  " + okReg + " = trunc i64 " + rawReg + " to i1\n")
         return okReg
     }
@@ -547,16 +548,16 @@ emitLengthSizeMethodImpl — length/len/size dispatch for Map/HashMap/LinkedList
 Handles types that don't need convertReceiverToPtr class method
 Returns "" for types that need class method dispatch (Vec, BTreeMap, List, StringBuilder)
 ///
-fun emitLengthSizeMethodImpl(output: StringBuilder, regBox: Array<Int>, receiverReg: String, receiverType: String) r: String {
+fun emitLengthSizeMethodImpl(output: StringBuilder, receiverReg: String, receiverType: String) r: String {
     // Map/HashMap size
     let isHashMapType = receiverType == "HashMap" or receiverType.startsWith("HashMap<") or
         receiverType == "Map" or receiverType.startsWith("Map<")
     if isHashMapType {
-        let mapPtrReg = getNextRegFn(regBox)
+        let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringKey = receiverType.contains("<String")
         let hasStringValue = receiverType.contains(", String>") or receiverType.contains(",String>")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if hasStringKey and hasStringValue {
             output.append("  " + resultReg + " = call i64 @HashMap_size_str_str(ptr " + mapPtrReg + ")\n")
         } else if hasStringKey {
@@ -569,10 +570,10 @@ fun emitLengthSizeMethodImpl(output: StringBuilder, regBox: Array<Int>, receiver
     // LinkedList size
     let isLinkedListType = receiverType == "LinkedList" or receiverType.startsWith("LinkedList<")
     if isLinkedListType {
-        let llPtrReg = getNextRegFn(regBox)
+        let llPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + llPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringElement = receiverType.contains("<String")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         if hasStringElement {
             output.append("  " + resultReg + " = call i64 @LinkedList_size_str(ptr " + llPtrReg + ")\n")
         } else {
@@ -583,9 +584,9 @@ fun emitLengthSizeMethodImpl(output: StringBuilder, regBox: Array<Int>, receiver
     // Array direct GEP length (most efficient — enables LICM)
     let isArrayType = receiverType.startsWith("Array<") or receiverType == "Array"
     if isArrayType {
-        let lenPtrReg = getNextRegFn(regBox)
+        let lenPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + lenPtrReg + " = getelementptr inbounds %SeenArray, ptr " + receiverReg + ", i32 0, i32 0\n")
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = load i64, ptr " + lenPtrReg + ", !tbaa !108, !range !188\n")
         return resultReg
     }
@@ -597,7 +598,7 @@ fun emitLengthSizeMethodImpl(output: StringBuilder, regBox: Array<Int>, receiver
     if receiverType == "%SeenString" { isStringLengthReceiver = true }
     if receiverType == "" { isStringLengthReceiver = true }
     if isStringLengthReceiver {
-        let resultReg = getNextRegFn(regBox)
+        let resultReg = getNextRegFn(codegenRegBox())
         var receiverStrReg = receiverReg
         if receiverReg == "0" {
             receiverStrReg = "zeroinitializer"

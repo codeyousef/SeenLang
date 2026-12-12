@@ -13,23 +13,24 @@ import typechecker.safety_mode.{moduleOnUnmigratedList}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 ///
 emitConditionToI1Impl — convert a condition value to i1 based on its type
 condType: "Bool"/"Int"/"Float"/"String"/""
 Returns the i1 register name
 ///
-fun emitConditionToI1Impl(output: StringBuilder, regBox: Array<Int>, condReg: String, condType: String) r: String {
+fun emitConditionToI1Impl(output: StringBuilder, condReg: String, condType: String) r: String {
     if condType == "Float" {
-        let cmpReg = getNextRegFn(regBox)
+        let cmpReg = getNextRegFn(codegenRegBox())
         let doubleCondReg = normalizeDoubleLiteralForLlvmImpl(condReg)
         output.append("  " + cmpReg + " = fcmp one double " + doubleCondReg + ", 0.0\n")
         return cmpReg
     }
     if condType == "String" {
-        let lenReg = getNextRegFn(regBox)
+        let lenReg = getNextRegFn(codegenRegBox())
         output.append("  " + lenReg + " = extractvalue %SeenString " + condReg + ", 0\n")
-        let cmpReg = getNextRegFn(regBox)
+        let cmpReg = getNextRegFn(codegenRegBox())
         output.append("  " + cmpReg + " = icmp ne i64 " + lenReg + ", 0\n")
         return cmpReg
     }
@@ -38,7 +39,7 @@ fun emitConditionToI1Impl(output: StringBuilder, regBox: Array<Int>, condReg: St
         return condReg
     }
     // Default: Int or unknown — compare to 0
-    let cmpReg = getNextRegFn(regBox)
+    let cmpReg = getNextRegFn(codegenRegBox())
     output.append("  " + cmpReg + " = icmp ne i64 " + condReg + ", 0\n")
     return cmpReg
 }
@@ -334,7 +335,7 @@ fun regionFramesResetImpl() r: Void {
     g_regionFrameSavedBaseCount = 0
 }
 
-fun emitRegionFrameExitImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitRegionFrameExitImpl(output: StringBuilder,
     frameIndex: Int) r: Void {
 
     let kind = g_regionFrameKinds[frameIndex]
@@ -344,7 +345,7 @@ fun emitRegionFrameExitImpl(output: StringBuilder, regBox: Array<Int>,
         return
     }
     if kind == 2 {
-        let popReg = getNextRegFn(regBox)
+        let popReg = getNextRegFn(codegenRegBox())
         output.append("  " + popReg + " = call ptr @__seen_region_pop()\n")
         output.append("  call void @__seen_region_destroy(ptr " + reg + ")\n")
         return
@@ -355,26 +356,26 @@ fun emitRegionFrameExitImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 // Exit edge that leaves the function: every open frame, innermost first.
-fun emitRegionFramesExitAllImpl(output: StringBuilder, regBox: Array<Int>)
+fun emitRegionFramesExitAllImpl(output: StringBuilder)
     r: Void {
 
     var frameIndex = g_regionFrameCount - 1
     while frameIndex >= g_regionFrameBase {
-        emitRegionFrameExitImpl(output, regBox, frameIndex)
+        emitRegionFrameExitImpl(output, frameIndex)
         frameIndex = frameIndex - 1
     }
 }
 
 // Exit edge of `break` or `continue`: the frames opened inside the loop that
 // is left or restarted. loopLabel is the end label of that loop.
-fun emitRegionFramesExitLoopImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitRegionFramesExitLoopImpl(output: StringBuilder,
     loopLabel: String) r: Void {
 
     if loopLabel == "" { return }
     var frameIndex = g_regionFrameCount - 1
     while frameIndex >= g_regionFrameBase {
         if g_regionFrameLoops[frameIndex] != loopLabel { return }
-        emitRegionFrameExitImpl(output, regBox, frameIndex)
+        emitRegionFrameExitImpl(output, frameIndex)
         frameIndex = frameIndex - 1
     }
 }
@@ -425,12 +426,12 @@ fun emitRegionOutsideEnterImpl(output: StringBuilder, regBox: Array<Int>,
 // Close the innermost frame. The exit call is emitted only when control can
 // fall out of the block; a block that ended in return/break/continue already
 // emitted its exits on that edge.
-fun emitRegionFrameLeaveImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitRegionFrameLeaveImpl(output: StringBuilder,
     blockTerminated: Bool) r: Void {
 
     if g_regionFrameCount <= g_regionFrameBase { return }
     if not blockTerminated {
-        emitRegionFrameExitImpl(output, regBox, g_regionFrameCount - 1)
+        emitRegionFrameExitImpl(output, g_regionFrameCount - 1)
     }
     regionFramePopImpl()
 }

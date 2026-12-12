@@ -137,15 +137,22 @@ fun beginBlockDeferredCleanupImpl(output: StringBuilder, savedDeferCount: Int,
 // scope through a "__seen_defer_block" node naming an entry here.
 var g_deferredBlocks: Array<BlockNode> = Array<BlockNode>()
 var g_deferredSequence: Int = 0
-// What an index outside the table names: a body with no statements.
-var g_deferredEmptyBlock: BlockNode = BlockNode.new()
 
-// The registered body, borrowed from the table (lowering only reads it).
-fun deferredBlockAtImpl(index: Int) r: BlockNode {
+// Lowering a registered body takes it out of the table and restores it
+// afterwards, so no borrow of the table is held while the body registers
+// nested defers. Exits inside the body run only older defers, so nothing
+// looks the taken body up meanwhile. An index outside the table names a
+// body with no statements.
+fun takeDeferredBlockAtImpl(index: Int) r: BlockNode {
     if index < 0 or index >= g_deferredBlocks.length() {
-        return g_deferredEmptyBlock
+        return BlockNode.new()
     }
-    return g_deferredBlocks[index]
+    return replace(g_deferredBlocks[index], BlockNode.new())
+}
+
+fun restoreDeferredBlockAtImpl(index: Int, block: BlockNode) r: Void {
+    if index < 0 or index >= g_deferredBlocks.length() { return }
+    g_deferredBlocks[index] = block
 }
 
 fun makeDeferredBlockNodeImpl(stmt: StatementNode) r: ParserExpressionNode {

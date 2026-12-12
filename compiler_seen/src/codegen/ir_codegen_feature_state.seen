@@ -7,7 +7,7 @@ ir_codegen_feature_state.seen - feature flags and registry globals used
 by LLVM IR lowering.
 ///
 
-import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, ClassNode}
+import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, ClassNode, cloneParserExpression}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{CodegenState, resetFunctionLoweringOptions, g_regBox, g_blockBox, g_floatParamFuncNames, g_floatParamParamIdxs, setCodegenCurrentFunctionReturnType, setCodegenCurrentClassName, codegenActiveVarCount, setCodegenActiveVarCount}
 import codegen.ir_decl_registry.{DeclarationPassState, isAsyncFunctionStateImpl, getAsyncDeclaredRetTypeStateImpl}
@@ -111,6 +111,29 @@ fun getDefaultFillArgTypeStrsImpl() r: Array<String> {
     return g_defaultFillArgTypeStrs
 }
 
+// The call that consumes a prepared argument list gets its own copy:
+// emitting that call can prepare a nested call's arguments, which replaces
+// the shared lists.
+fun copyDefaultFillArgRegsImpl() r: Array<String> {
+    let copy = Array<String>()
+    var i = 0
+    while i < g_defaultFillArgRegs.length() {
+        copy.push(g_defaultFillArgRegs[i])
+        i = i + 1
+    }
+    return copy
+}
+
+fun copyDefaultFillArgTypeStrsImpl() r: Array<String> {
+    let copy = Array<String>()
+    var i = 0
+    while i < g_defaultFillArgTypeStrs.length() {
+        copy.push(g_defaultFillArgTypeStrs[i])
+        i = i + 1
+    }
+    return copy
+}
+
 // Append one prepared argument, through the owning module.
 fun pushDefaultFillArgImpl(argReg: String, argTypeStr: String) r: Void {
     g_defaultFillArgRegs.push(argReg)
@@ -204,6 +227,25 @@ fun getFeatureErrdeferExprsImpl() r: Array<ParserExpressionNode> { return g_errd
 fun getFeatureErrdeferTempAllocaImpl() r: String { return g_errdeferTempAlloca }
 fun setFeatureErrdeferTempAllocaImpl(alloca: String) r: Void { g_errdeferTempAlloca = alloca }
 fun setFeatureErrdeferCountImpl(count: Int) r: Void { g_errdeferCount = count }
+
+// Lowering a defer/errdefer entry lowers a copy of its (block, sequence)
+// node: the body's own nested defers reuse the hidden slots, replacing the
+// table entry while it is lowered.
+fun featureDeferExprCopyAtImpl(index: Int) r: ParserExpressionNode {
+    return cloneParserExpression(g_deferExprs[index])
+}
+
+fun featureErrdeferExprCopyAtImpl(index: Int) r: ParserExpressionNode {
+    return cloneParserExpression(g_errdeferExprs[index])
+}
+
+fun featureDeferSequenceAtImpl(index: Int) r: Int {
+    return g_deferExprs[index].literalType.toInt()
+}
+
+fun featureErrdeferSequenceAtImpl(index: Int) r: Int {
+    return g_errdeferExprs[index].literalType.toInt()
+}
 
 // A defer/errdefer body is lowered at an exit edge of its scope. An exit
 // inside that body (`?`, return) leaves only the scopes older than the defer:
@@ -794,22 +836,18 @@ fun registerComptimeStrVarWithFeatureStateImpl(name: String,
     g_comptimeStrCount = comptimeStrCountBox[0]
 }
 
-fun evaluateConstExprStrWithFeatureStateImpl(expr: ParserExpressionNode,
-    structNames: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>) r: String {
+fun evaluateConstExprStrWithFeatureStateImpl(expr: ParserExpressionNode) r: String {
 
     return evaluateConstExprStrImpl(expr, g_comptimeNames, g_comptimeValues,
         g_comptimeCount, g_comptimeStrNames, g_comptimeStrValues,
-        g_comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+        g_comptimeStrCount)
 }
 
-fun evaluateConstExprWithFeatureStateImpl(expr: ParserExpressionNode,
-    structNames: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>) r: Int {
+fun evaluateConstExprWithFeatureStateImpl(expr: ParserExpressionNode) r: Int {
 
     return evaluateConstExprImpl(expr, g_comptimeNames, g_comptimeValues,
         g_comptimeCount, g_comptimeStrNames, g_comptimeStrValues,
-        g_comptimeStrCount, structNames, structFieldNames, structFieldTypes)
+        g_comptimeStrCount)
 }
 
 fun lookupComptimeVarWithFeatureStateImpl(name: String) r: Int {

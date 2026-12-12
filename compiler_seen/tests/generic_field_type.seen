@@ -8,21 +8,22 @@ import codegen.ir_member_access.{inferMemberFieldTypeImpl}
 import codegen.ir_field_layout.{emitResolvedFieldAccessLoadImpl, isNativePointerFieldTypeImpl, walkMemberAccessChainFieldSlotImpl}
 import str.string.{StringBuilder}
 import codegen.ir_assignment_coerce.{mapAssignmentSourceValueTypeCoreImpl}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, structNames, structLayouts, structFieldNames, structFieldTypes}
 
 fun requirePointerFieldLoad(layout: String, expectedLoad: String, expectedConversion: Bool) r: Void {
     let output = StringBuilder.new()
-    let registers = [0]
-    let names = ["PointerOwner"]
-    let layouts = [layout]
-    let fields = ["data"]
-    let value = emitResolvedFieldAccessLoadImpl(output, registers, "%owner", "PointerOwner", "data", "i64",
-        names, layouts, fields, 0, "", "", false)
+    beginCodegenGlueRegisters(0)
+    // The field load reads the class tables of the codegen registry.
+    structNames = ["PointerOwner"]
+    structLayouts = [layout]
+    structFieldNames = ["data"]
+    let value = emitResolvedFieldAccessLoadImpl(output, "%owner", "PointerOwner", "data", "i64",
+        0, "", "", false)
     let ir = output.toString()
     if value == "" or not ir.contains(expectedLoad) or ir.contains("ptrtoint ptr") != expectedConversion or ir.contains("inttoptr i64") {
         println(ir)
         abort("pointer field load must agree with pointer expression ABI")
     }
-    names.free(); layouts.free(); fields.free(); registers.free()
 }
 fun requireFieldType(actual: String, expected: String, location: String) r: Void {
     if actual != expected {
@@ -32,13 +33,14 @@ fun requireFieldType(actual: String, expected: String, location: String) r: Void
 }
 fun requireMemberSlotAddress(path: String, receiver: String, expectedLoads: Int) {
     let output = StringBuilder.new()
-    let registers = [0]
-    let names = ["SlotHolder", "SlotOuter", "SlotPayload"]
-    let layouts = ["{ i64, i64, i64 }", "{ i64, i64 }", "{ i64 }"]
-    let fields = ["leading,value,trailing", "holder,sentinel", "number"]
-    let types = ["Int|SlotPayload?|Int", "SlotHolder|Int", "Int"]
-    let address = walkMemberAccessChainFieldSlotImpl(output, registers,
-        "%root", receiver, path, names, layouts, fields, types,
+    beginCodegenGlueRegisters(0)
+    // The member walk reads the class tables of the codegen registry.
+    structNames = ["SlotHolder", "SlotOuter", "SlotPayload"]
+    structLayouts = ["{ i64, i64, i64 }", "{ i64, i64 }", "{ i64 }"]
+    structFieldNames = ["leading,value,trailing", "holder,sentinel", "number"]
+    structFieldTypes = ["Int|SlotPayload?|Int", "SlotHolder|Int", "Int"]
+    let address = walkMemberAccessChainFieldSlotImpl(output,
+        "%root", receiver, path,
         "", "", "", "", 0, "", 0, "", "")
     let ir = output.toString()
     var loads = 0

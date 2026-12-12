@@ -17,6 +17,7 @@ import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, codegenNextReg}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -298,17 +299,15 @@ fun main() r: Int {
         optionStoreInnerTypeCoreImpl("m::Link<m::Node>?") == "m::Link<m::Node>",
         "explicit wrappers and nominal Link shadows retain ordinary box storage")
     let linkStores = StringBuilder.new()
-    let linkRegisters = Array<Int>()
-    linkRegisters.push(0)
-    let linkStructNames = Array<String>()
-    requireNullableConstruction(coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
-        "Link<m::Node>?", "Link<m::Node>", "%link", "VarExpr", linkStructNames) == "%link" and
-        coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
-        "Link<m::Node>?", "Unknown", "0", "VarExpr", linkStructNames) == "0" and
-        coerceOptionStoreValueCoreImpl(linkStores, linkRegisters,
-        "Link<m::Node>?", "Unknown", "null", "Literal", linkStructNames) == "null",
+    beginCodegenGlueRegisters(0)
+    requireNullableConstruction(coerceOptionStoreValueCoreImpl(linkStores,
+        "Link<m::Node>?", "Link<m::Node>", "%link", "VarExpr") == "%link" and
+        coerceOptionStoreValueCoreImpl(linkStores,
+        "Link<m::Node>?", "Unknown", "0", "VarExpr") == "0" and
+        coerceOptionStoreValueCoreImpl(linkStores,
+        "Link<m::Node>?", "Unknown", "null", "Literal") == "null",
         "Link stores pass through live and absent words without Some or None boxes")
-    requireNullableConstruction(linkStores.length() == 0 and linkRegisters[0] == 0,
+    requireNullableConstruction(linkStores.length() == 0 and codegenNextReg() == 0,
         "nullable Link stores must not allocate a wrapper or emit instructions")
     requireNullableConstruction(localImplicitNullableConstruction("m::Payload?", "m::Payload"),
         "nullable parameter constructs an owning Some from its payload")

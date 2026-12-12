@@ -11,6 +11,7 @@ import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import typechecker.ownership_rules.{builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_value_coercion.{requireNativeCollectionWordLayoutImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 // Raw fast-path arguments bypass ordinary call preparation. Only methods
 // actually implemented by this dispatch can consume a stored argument here;
@@ -44,7 +45,7 @@ fun nativeCollectionStoresArgumentImpl(receiverType: String,
 Collection method dispatch: Vec, BTreeMap, HashMap, StringHashMap, LinkedList
 Consolidates duplicated dispatch logic from complex and simple receiver paths
 ///
-fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
+fun dispatchCollectionMethodImpl(output: StringBuilder,
     methodName: String, receiverReg: String, sourceReceiver: String,
     arg0: String, arg1: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {
@@ -69,11 +70,11 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // Vec dispatch
     let isVecType = receiverType == "Vec" or receiverType.startsWith("Vec<")
     if isVecType {
-        let vecPtrReg = getNextRegFn(regBox)
+        let vecPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + vecPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringElement = nativeArguments.length() == 1 and nativeArguments[0] == "String"
         let hasFloatElement = nativeArguments.length() == 1 and nativeArguments[0] == "Float"
-        let vecResult = emitVecMethodImpl(output, regBox, methodName, vecPtrReg, arg0, arg1, hasStringElement, hasFloatElement, receiverType, arg0LlvmType, arg1LlvmType)
+        let vecResult = emitVecMethodImpl(output, methodName, vecPtrReg, arg0, arg1, hasStringElement, hasFloatElement, receiverType, arg0LlvmType, arg1LlvmType)
         if vecResult != "" {
             return vecResult
         }
@@ -82,27 +83,27 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // BTreeMap dispatch
     let isBTreeMapType = receiverType == "BTreeMap" or receiverType.startsWith("BTreeMap<")
     if isBTreeMapType {
-        let mapPtrReg = getNextRegFn(regBox)
+        let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         if methodName == "size" or methodName == "len" {
-            let lenPtrReg = getNextRegFn(regBox)
+            let lenPtrReg = getNextRegFn(codegenRegBox())
             output.append("  " + lenPtrReg + " = getelementptr inbounds { ptr, i64, i64 }, ptr " + mapPtrReg + ", i32 0, i32 2\n")
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = load i64, ptr " + lenPtrReg + "\n")
             return resultReg
         }
         if methodName == "isEmpty" {
-            let lenPtrReg = getNextRegFn(regBox)
+            let lenPtrReg = getNextRegFn(codegenRegBox())
             output.append("  " + lenPtrReg + " = getelementptr inbounds { ptr, i64, i64 }, ptr " + mapPtrReg + ", i32 0, i32 2\n")
-            let lenReg = getNextRegFn(regBox)
+            let lenReg = getNextRegFn(codegenRegBox())
             output.append("  " + lenReg + " = load i64, ptr " + lenPtrReg + "\n")
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = icmp eq i64 " + lenReg + ", 0\n")
             return resultReg
         }
         let hasStringKey = dropSpellingHasStringKey(receiverType)
         let hasStringValue = dropSpellingHasStringValue(receiverType)
-        let btResult = emitBTreeMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
+        let btResult = emitBTreeMapMethodImpl(output, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
         if btResult != "" {
             return btResult
         }
@@ -111,11 +112,11 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // Map dispatch
     let isMapType = receiverType == "Map" or receiverType.startsWith("Map<")
     if isMapType {
-        let mapPtrReg = getNextRegFn(regBox)
+        let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringKey = dropSpellingHasStringKey(receiverType)
         let hasStringValue = dropSpellingHasStringValue(receiverType)
-        let mapResult = emitMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
+        let mapResult = emitMapMethodImpl(output, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
         if mapResult != "" {
             return mapResult
         }
@@ -124,12 +125,12 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // HashMap dispatch
     let isHashMapType = receiverType == "HashMap" or receiverType.startsWith("HashMap<")
     if isHashMapType {
-        let mapPtrReg = getNextRegFn(regBox)
+        let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringKey = dropSpellingHasStringKey(receiverType)
         let hasStringValue = dropSpellingHasStringValue(receiverType)
         if methodName == "size" or methodName == "len" or methodName == "length" {
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             if hasStringKey and hasStringValue {
                 output.append("  " + resultReg + " = call i64 @HashMap_size_str_str(ptr " + mapPtrReg + ")\n")
             } else {
@@ -141,7 +142,7 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
             }
             return resultReg
         }
-        let hmResult = emitHashMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
+        let hmResult = emitHashMapMethodImpl(output, methodName, mapPtrReg, arg0, arg1, hasStringKey, hasStringValue, receiverType, arg0LlvmType, arg1LlvmType)
         if hmResult != "" {
             return hmResult
         }
@@ -150,10 +151,10 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // StringHashMap dispatch
     let isStringHashMapType = receiverType == "StringHashMap" or receiverType.startsWith("StringHashMap<")
     if isStringHashMapType {
-        let mapPtrReg = getNextRegFn(regBox)
+        let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringValue = receiverType.contains("<String>")
-        let shmResult = emitStringHashMapMethodImpl(output, regBox, methodName, mapPtrReg, arg0, arg1, hasStringValue)
+        let shmResult = emitStringHashMapMethodImpl(output, methodName, mapPtrReg, arg0, arg1, hasStringValue)
         if shmResult != "" {
             return shmResult
         }
@@ -162,11 +163,11 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
     // LinkedList dispatch
     let isLinkedListType = receiverType == "LinkedList" or receiverType.startsWith("LinkedList<")
     if isLinkedListType {
-        let llPtrReg = getNextRegFn(regBox)
+        let llPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + llPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
         let hasStringElement = dropSpellingHasStringKey(receiverType)
         if methodName == "size" or methodName == "len" or methodName == "length" {
-            let resultReg = getNextRegFn(regBox)
+            let resultReg = getNextRegFn(codegenRegBox())
             if hasStringElement {
                 output.append("  " + resultReg + " = call i64 @LinkedList_size_str(ptr " + llPtrReg + ")\n")
             } else {
@@ -174,7 +175,7 @@ fun dispatchCollectionMethodImpl(output: StringBuilder, regBox: Array<Int>,
             }
             return resultReg
         }
-        let llResult = emitLinkedListMethodImpl(output, regBox, methodName, llPtrReg, arg0, hasStringElement)
+        let llResult = emitLinkedListMethodImpl(output, methodName, llPtrReg, arg0, hasStringElement)
         if llResult != "" {
             return llResult
         }

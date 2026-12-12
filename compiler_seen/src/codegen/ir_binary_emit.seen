@@ -11,6 +11,7 @@ import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_optimization.{getNextRegFn, emitOverflowTrapImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 class CoreBinaryEmitStateResult {
     var resultReg: String
@@ -85,14 +86,14 @@ fun emitPreparedFloatPeepholeBinaryActionImpl(output: StringBuilder,
 }
 
 fun emitPreparedFmaTripleCallImpl(output: StringBuilder,
-    regBox: Array<Int>, aReg: String, aType: String, bReg: String,
+    aReg: String, aType: String, bReg: String,
     bType: String, cReg: String, cType: String, comment: String)
     r: String {
 
-    let promotedA = emitFmaOperandPromotionImpl(output, regBox, aReg, aType)
-    let promotedB = emitFmaOperandPromotionImpl(output, regBox, bReg, bType)
-    let promotedC = emitFmaOperandPromotionImpl(output, regBox, cReg, cType)
-    return emitFmaCallImpl(output, regBox, promotedA, promotedB,
+    let promotedA = emitFmaOperandPromotionImpl(output, aReg, aType)
+    let promotedB = emitFmaOperandPromotionImpl(output, bReg, bType)
+    let promotedC = emitFmaOperandPromotionImpl(output, cReg, cType)
+    return emitFmaCallImpl(output, promotedA, promotedB,
         promotedC, comment)
 }
 
@@ -104,7 +105,7 @@ fun emitPreparedOverloadedBinaryCallImpl(output: StringBuilder,
         retLlvmType, leftReg, rightReg)
 }
 
-fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitPreparedCoreBinaryOpImpl(output: StringBuilder,
     boundsBox: Array<Int>, cseSig: Array<Int>, operator: String,
     leftReg: String, rightReg: String, leftType: String, rightType: String,
     leftKind: String, leftLiteralValue: String, leftVariableName: String,
@@ -132,9 +133,9 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
         (rightMappedType == "float" or rightMappedType == "double") and
         not (leftMappedType == "float" and rightMappedType == "float") {
 
-        emitLeftReg = coerceValueForLlvmTargetImpl(output, regBox, "double",
+        emitLeftReg = coerceValueForLlvmTargetImpl(output, "double",
             leftType, leftMappedType, leftReg)
-        emitRightReg = coerceValueForLlvmTargetImpl(output, regBox, "double",
+        emitRightReg = coerceValueForLlvmTargetImpl(output, "double",
             rightType, rightMappedType, rightReg)
         emitLeftType = "Float"
         emitRightType = "Float"
@@ -142,12 +143,12 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
     if shouldWidenIntegerBinaryOperandsForI64Impl(operator, leftType,
         rightType, leftMappedType) {
 
-        emitLeftReg = coerceValueForLlvmTargetImpl(output, regBox, "i64",
+        emitLeftReg = coerceValueForLlvmTargetImpl(output, "i64",
             leftType, leftMappedType, leftReg)
-        emitRightReg = coerceValueForLlvmTargetImpl(output, regBox, "i64",
+        emitRightReg = coerceValueForLlvmTargetImpl(output, "i64",
             rightType, rightMappedType, rightReg)
     }
-    let rawResult = emitBinaryOpImpl(output, regBox, boundsBox, cseSig,
+    let rawResult = emitBinaryOpImpl(output, boundsBox, cseSig,
         operator, emitLeftReg, emitRightReg, emitLeftType, emitRightType, leftKind,
         leftLiteralValue, leftVariableName, rightKind, rightLiteralValue,
         panicFlag, inductionVarName, leftMappedType)
@@ -160,7 +161,7 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
         fixedResultLlvmType != "i64" and
         fixedResultLlvmType != "double" {
 
-        let narrowedResult = getNextRegFn(regBox)
+        let narrowedResult = getNextRegFn(codegenRegBox())
         if fixedResultLlvmType == "float" {
             output.append("  " + narrowedResult + " = fptrunc double " +
                 rawResult + " to float\n")
@@ -174,16 +175,16 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                 (operator == "+" or operator == "-" or operator == "*") {
                 var widenOp = "sext"
                 if fixedResultSeenType.startsWith("UInt") { widenOp = "zext" }
-                let widenedReg = getNextRegFn(regBox)
+                let widenedReg = getNextRegFn(codegenRegBox())
                 output.append("  " + widenedReg + " = " + widenOp + " " +
                     fixedResultLlvmType + " " + narrowedResult + " to i64\n")
-                let badReg = getNextRegFn(regBox)
+                let badReg = getNextRegFn(codegenRegBox())
                 output.append("  " + badReg + " = icmp ne i64 " + widenedReg +
                     ", " + rawResult + "\n")
                 var kind = 1
                 if operator == "-" { kind = 2 }
                 if operator == "*" { kind = 3 }
-                emitOverflowTrapImpl(output, regBox, badReg, kind, emitLeftReg,
+                emitOverflowTrapImpl(output, badReg, kind, emitLeftReg,
                     emitRightReg)
             }
         }
@@ -193,7 +194,7 @@ fun emitPreparedCoreBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 fun emitPreparedCoreBinaryOpState(output: StringBuilder,
-    regBox: Array<Int>, boundsCheckLabelCount: Int, operator: String,
+    boundsCheckLabelCount: Int, operator: String,
     leftReg: String, rightReg: String, leftType: String, rightType: String,
     leftKind: String, leftLiteralValue: String, leftVariableName: String,
     rightKind: String, rightLiteralValue: String, panicOnOverflow: Bool,
@@ -209,7 +210,7 @@ fun emitPreparedCoreBinaryOpState(output: StringBuilder,
     let rightMappedType = mapTypeState(rightType)
 
     let result = CoreBinaryEmitStateResult.new()
-    result.resultReg = emitPreparedCoreBinaryOpImpl(output, regBox, boundsBox,
+    result.resultReg = emitPreparedCoreBinaryOpImpl(output, boundsBox,
         cseSig, operator, leftReg, rightReg, leftType, rightType, leftKind,
         leftLiteralValue, leftVariableName, rightKind, rightLiteralValue,
         panicFlag, inductionVarName, leftMappedType, rightMappedType)

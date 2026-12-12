@@ -4,6 +4,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun isBoxedOptionSeenTypeImpl(seenType: String) r: Bool {
     // `Link<T>?` is a raw 64-bit link compared with 0, never a box.
@@ -16,16 +17,16 @@ fun isBoxedOptionSeenTypeImpl(seenType: String) r: Bool {
 // A nullable value is an i64 handle to the boxed Option payload.  None is a
 // real box whose tag is false, not the integer zero used by a null literal.
 fun emitBoxedOptionNullComparisonImpl(output: StringBuilder,
-    regBox: Array<Int>, optionReg: String, equalsNull: Bool) r: String {
+    optionReg: String, equalsNull: Bool) r: String {
 
     // FEL-3121: a zero handle (an unset `T?`) is null too, never a load.
-    let hasValueReg = getNextRegFn(regBox)
+    let hasValueReg = getNextRegFn(codegenRegBox())
     output.append("  " + hasValueReg + " = call i1 @__seen_opt_has(i64 " +
         optionReg + ")\n")
     if not equalsNull {
         return hasValueReg
     }
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = xor i1 " + hasValueReg +
         ", true\n")
     return resultReg
@@ -53,7 +54,7 @@ fun wordIntegerSeenTypeImpl(seenType: String) r: Bool {
 // "" unless one side is a boxed `Int?` and the other a plain word integer
 // (not the null literal, which lowers to "0" without being a Literal).
 fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
-    regBox: Array<Int>, operator: String, leftReg: String, rightReg: String,
+    operator: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String, leftExprKind: String,
     rightExprKind: String) r: String {
 
@@ -69,16 +70,16 @@ fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
         valueReg = leftReg
     }
     if optionReg == "" { return "" }
-    let equalReg = getNextRegFn(regBox)
+    let equalReg = getNextRegFn(codegenRegBox())
     output.append("  " + equalReg + " = call i1 @__seen_opt_eq_i64(i64 " +
         optionReg + ", i64 " + valueReg + ")\n")
     if operator == "==" { return equalReg }
-    let resultReg = getNextRegFn(regBox)
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = xor i1 " + equalReg + ", true\n")
     return resultReg
 }
 
-fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitComparisonBinaryOpImpl(output: StringBuilder,
     operator: String, resultReg: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String,
     leftExprKind: String, leftLiteralValue: String,
@@ -102,7 +103,7 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
     }
 
     if operator == "==" or operator == "!=" {
-        let optionValue = emitBoxedOptionValueComparisonImpl(output, regBox,
+        let optionValue = emitBoxedOptionValueComparisonImpl(output,
             operator, leftReg, rightReg, leftType, rightType, leftExprKind,
             rightExprKind)
         if optionValue != "" { return optionValue }
@@ -110,11 +111,11 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
 
     if operator == "==" {
         if isBoxedOptionSeenTypeImpl(leftType) and rightReg == "0" {
-            return emitBoxedOptionNullComparisonImpl(output, regBox,
+            return emitBoxedOptionNullComparisonImpl(output,
                 leftReg, true)
         }
         if isBoxedOptionSeenTypeImpl(rightType) and leftReg == "0" {
-            return emitBoxedOptionNullComparisonImpl(output, regBox,
+            return emitBoxedOptionNullComparisonImpl(output,
                 rightReg, true)
         }
         if leftType == "Char" or rightType == "Char" {
@@ -168,16 +169,16 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                     var fcmpEqLeft = leftReg
                     var fcmpEqRight = rightReg
                     if leftType != "Float" {
-                        let cvtL = getNextRegFn(regBox)
+                        let cvtL = getNextRegFn(codegenRegBox())
                         output.append("  " + cvtL + " = sitofp i64 " + leftReg + " to double\n")
                         fcmpEqLeft = cvtL
                     }
                     if rightType != "Float" {
-                        let cvtR = getNextRegFn(regBox)
+                        let cvtR = getNextRegFn(codegenRegBox())
                         output.append("  " + cvtR + " = sitofp i64 " + rightReg + " to double\n")
                         fcmpEqRight = cvtR
                     }
-                    let fcmpEqRes = getNextRegFn(regBox)
+                    let fcmpEqRes = getNextRegFn(codegenRegBox())
                     let fcmpEqLeftNorm = normalizeDoubleLiteralForLlvmImpl(fcmpEqLeft)
                     let fcmpEqRightNorm = normalizeDoubleLiteralForLlvmImpl(fcmpEqRight)
                     output.append("  " + fcmpEqRes + " = fcmp oeq double " + fcmpEqLeftNorm + ", " + fcmpEqRightNorm + "\n")
@@ -200,7 +201,7 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                         }
                         if rightType == "Bool" {
                             if leftType == "Bool" {
-                                let cvtR = getNextRegFn(regBox)
+                                let cvtR = getNextRegFn(codegenRegBox())
                                 output.append("  " + cvtR + " = zext i1 " + rightReg + " to i64\n")
                                 eqRightReg = cvtR
                             } else {
@@ -208,7 +209,7 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                                 eqRightReg = resultReg
                             }
                         }
-                        let eqBoolRes = getNextRegFn(regBox)
+                        let eqBoolRes = getNextRegFn(codegenRegBox())
                         output.append("  " + eqBoolRes + " = icmp eq i64 " + eqLeftReg + ", " + eqRightReg + "\n")
                         return eqBoolRes
                     }
@@ -221,11 +222,11 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
 
     if operator == "!=" {
         if isBoxedOptionSeenTypeImpl(leftType) and rightReg == "0" {
-            return emitBoxedOptionNullComparisonImpl(output, regBox,
+            return emitBoxedOptionNullComparisonImpl(output,
                 leftReg, false)
         }
         if isBoxedOptionSeenTypeImpl(rightType) and leftReg == "0" {
-            return emitBoxedOptionNullComparisonImpl(output, regBox,
+            return emitBoxedOptionNullComparisonImpl(output,
                 rightReg, false)
         }
         if leftType == "Char" or rightType == "Char" {
@@ -279,16 +280,16 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                     var fcmpNeLeft = leftReg
                     var fcmpNeRight = rightReg
                     if leftType != "Float" {
-                        let cvtL = getNextRegFn(regBox)
+                        let cvtL = getNextRegFn(codegenRegBox())
                         output.append("  " + cvtL + " = sitofp i64 " + leftReg + " to double\n")
                         fcmpNeLeft = cvtL
                     }
                     if rightType != "Float" {
-                        let cvtR = getNextRegFn(regBox)
+                        let cvtR = getNextRegFn(codegenRegBox())
                         output.append("  " + cvtR + " = sitofp i64 " + rightReg + " to double\n")
                         fcmpNeRight = cvtR
                     }
-                    let fcmpNeRes = getNextRegFn(regBox)
+                    let fcmpNeRes = getNextRegFn(codegenRegBox())
                     let fcmpNeLeftNorm = normalizeDoubleLiteralForLlvmImpl(fcmpNeLeft)
                     let fcmpNeRightNorm = normalizeDoubleLiteralForLlvmImpl(fcmpNeRight)
                     output.append("  " + fcmpNeRes + " = fcmp une double " + fcmpNeLeftNorm + ", " + fcmpNeRightNorm + "\n")
@@ -311,7 +312,7 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                         }
                         if rightType == "Bool" {
                             if leftType == "Bool" {
-                                let cvtR = getNextRegFn(regBox)
+                                let cvtR = getNextRegFn(codegenRegBox())
                                 output.append("  " + cvtR + " = zext i1 " + rightReg + " to i64\n")
                                 neRightReg = cvtR
                             } else {
@@ -319,7 +320,7 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                                 neRightReg = resultReg
                             }
                         }
-                        let neBoolRes = getNextRegFn(regBox)
+                        let neBoolRes = getNextRegFn(codegenRegBox())
                         output.append("  " + neBoolRes + " = icmp ne i64 " + neLeftReg + ", " + neRightReg + "\n")
                         return neBoolRes
                     }
@@ -382,10 +383,10 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
             if leftReg == "0" { leftStrReg = "zeroinitializer" }
             if rightReg == "0" { rightStrReg = "zeroinitializer" }
             // Full lexicographic order, not the first byte.
-            let orderReg = getNextRegFn(regBox)
+            let orderReg = getNextRegFn(codegenRegBox())
             output.append("  " + orderReg + " = call i64 @seen_str_compare(%SeenString " +
                 leftStrReg + ", %SeenString " + rightStrReg + ")\n")
-            let strCmpReg = getNextRegFn(regBox)
+            let strCmpReg = getNextRegFn(codegenRegBox())
             output.append("  " + strCmpReg + " = icmp " + intPredicate +
                 " i64 " + orderReg + ", 0\n")
             return strCmpReg
@@ -410,18 +411,18 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder, regBox: Array<Int>,
                     rightConv = "uitofp"
                 }
                 if leftType != "Float" {
-                    let cvtL = getNextRegFn(regBox)
+                    let cvtL = getNextRegFn(codegenRegBox())
                     output.append("  " + cvtL + " = " + leftConv + " i64 " + leftVal +
                         " to double\n")
                     fcmpLeft = cvtL
                 }
                 if rightType != "Float" {
-                    let cvtR = getNextRegFn(regBox)
+                    let cvtR = getNextRegFn(codegenRegBox())
                     output.append("  " + cvtR + " = " + rightConv + " i64 " + rightVal +
                         " to double\n")
                     fcmpRight = cvtR
                 }
-                let fcmpRes = getNextRegFn(regBox)
+                let fcmpRes = getNextRegFn(codegenRegBox())
                 let fcmpLeftNorm = normalizeDoubleLiteralForLlvmImpl(fcmpLeft)
                 let fcmpRightNorm = normalizeDoubleLiteralForLlvmImpl(fcmpRight)
                 output.append("  " + fcmpRes + " = fcmp " + floatPredicate +

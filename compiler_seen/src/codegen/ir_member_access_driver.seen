@@ -3,7 +3,7 @@
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureRegBoxImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl, getFeatureBitfieldCountImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_field_layout.{generateFieldAccessImpl, generateFieldAccessPtrImpl}
@@ -32,10 +32,8 @@ import codegen.ir_value_coercion.{reifyErasedWordImpl}
 fun generateFieldAccessState(output: StringBuilder, ptrReg: String,
     structType: String, fieldName: String) r: String {
 
-    return generateFieldAccessImpl(output, getFeatureRegBoxImpl(), ptrReg,
+    return generateFieldAccessImpl(output, ptrReg,
         structType, fieldName, getFieldTypeState(structType, fieldName),
-        getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
         getFeatureReprCClassNamesImpl(), getFeatureUnionTypesImpl(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
@@ -46,9 +44,8 @@ fun generateFieldAccessState(output: StringBuilder, ptrReg: String,
 fun generateFieldAccessPtrState(output: StringBuilder, ptrReg: String,
     structType: String, fieldName: String) r: String {
 
-    return generateFieldAccessPtrImpl(output, getFeatureRegBoxImpl(), ptrReg,
-        structType, fieldName, getGlobalStructNamesImpl(),
-        getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
+    return generateFieldAccessPtrImpl(output, ptrReg,
+        structType, fieldName,
         getFeatureUnionTypesImpl())
 }
 
@@ -57,7 +54,7 @@ fun generateFieldAccessPtrState(output: StringBuilder, ptrReg: String,
 fun generateBorrowedFieldAccessState(output: StringBuilder, ptrReg: String,
     structType: String, fieldName: String) r: String {
     let receiver = prepareBorrowedMemberReceiverImpl(output,
-        getFeatureRegBoxImpl(), ptrReg, structType,
+        ptrReg, structType,
         getFeatureReprCClassNamesImpl())
     return generateFieldAccessState(output, receiver, structType, fieldName)
 }
@@ -76,7 +73,7 @@ fun reifyErasedGenericFieldState(output: StringBuilder, value: String,
     if concrete == "" { return value }
     let target = mapTypeState(concrete)
     if target != "double" and target != "float" { return value }
-    return reifyErasedWordImpl(output, getFeatureRegBoxImpl(), target, value)
+    return reifyErasedWordImpl(output, target, value)
 }
 
 fun generateExpressionReceiverMemberAccessState(output: StringBuilder,
@@ -92,10 +89,9 @@ fun generateExpressionReceiverMemberAccessCoreState(output: StringBuilder,
     receiverReg: String, receiverType: String, fieldName: String) r: String {
 
     return emitPreparedExpressionReceiverMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), receiverReg, receiverType, fieldName,
-        getFieldTypeState(receiverType, fieldName), getGlobalStructNamesImpl(),
-        getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
-        getGlobalStructFieldTypesImpl(), getFeatureReprCClassNamesImpl(),
+        receiverReg, receiverType, fieldName,
+        getFieldTypeState(receiverType, fieldName),
+        getFeatureReprCClassNamesImpl(),
         getFeatureUnionTypesImpl(), getFeatureTypeAliasNamesImpl(),
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
         getFeatureEnumTypeNamesImpl(), getFeatureBitfieldCountImpl(),
@@ -150,10 +146,9 @@ fun tryGenerateVariableReceiverMemberAccessState(output: StringBuilder,
     let varType = varTypes[idx]
     let fieldLlvm = getFieldTypeState(varType, fieldName)
     let loaded = emitPreparedVariableReceiverMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), varRegs[idx], varType, fieldName,
-        fieldLlvm, getGlobalStructNamesImpl(),
-        getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
-        getGlobalStructFieldTypesImpl(), getFeatureReprCClassNamesImpl(),
+        varRegs[idx], varType, fieldName,
+        fieldLlvm,
+        getFeatureReprCClassNamesImpl(),
         getFeatureUnionTypesImpl(), getFeatureTypeAliasNamesImpl(),
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
         getFeatureEnumTypeNamesImpl(), getFeatureBitfieldCountImpl(),
@@ -177,11 +172,10 @@ fun tryGenerateModuleConstReceiverMemberAccessState(output: StringBuilder,
     let invSuffix = moduleConstantInvariantLoadSuffixWithModuleStateImpl(
         constIdx)
     return emitPreparedModuleConstReceiverMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), "@" + quoteIdentIfNeededImpl(receiverName),
+        "@" + quoteIdentIfNeededImpl(receiverName),
         constType, constSeenType, invSuffix, fieldName,
-        getFieldTypeState(constSeenType, fieldName), getGlobalStructNamesImpl(),
-        getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
-        getGlobalStructFieldTypesImpl(), getFeatureReprCClassNamesImpl(),
+        getFieldTypeState(constSeenType, fieldName),
+        getFeatureReprCClassNamesImpl(),
         getFeatureUnionTypesImpl(), getFeatureTypeAliasNamesImpl(),
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
         getFeatureEnumTypeNamesImpl(), getFeatureBitfieldCountImpl(),
@@ -224,12 +218,11 @@ fun tryGenerateBracketPathMemberAccessState(output: StringBuilder,
         elementType = arrayType.substring(6, arrayType.length() - 1)
     }
     return emitPreparedBracketPathMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), receiverName, fieldName, baseVar,
+        receiverName, fieldName, baseVar,
         varRegs[baseIdx], baseType, arrayField,
         getFieldTypeState(baseType, arrayField), indexStr, elementType,
-        getFieldTypeState(elementType, fieldName), getGlobalStructNamesImpl(),
-        getGlobalStructLayoutsImpl(), getGlobalStructFieldNamesImpl(),
-        getGlobalStructFieldTypesImpl(), getFeatureReprCClassNamesImpl(),
+        getFieldTypeState(elementType, fieldName),
+        getFeatureReprCClassNamesImpl(),
         getFeatureUnionTypesImpl(), getFeatureTypeAliasNamesImpl(),
         getFeatureTypeAliasTargetsImpl(), getFeatureTypeAliasCountImpl(),
         getFeatureEnumTypeNamesImpl(), getFeatureBitfieldCountImpl(),
@@ -265,10 +258,9 @@ fun tryGenerateChainedReceiverMemberAccessState(output: StringBuilder,
         intermediateType = "ProgramNode"
     }
     return emitPreparedChainedReceiverMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), fieldName, varRegs[baseIdx], baseType,
+        fieldName, varRegs[baseIdx], baseType,
         restPath, intermediateType, getFieldTypeState(intermediateType,
-        fieldName), getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
+        fieldName),
         getFeatureReprCClassNamesImpl(), getFeatureUnionTypesImpl(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
@@ -304,10 +296,9 @@ fun tryGenerateImplicitThisReceiverMemberAccessState(output: StringBuilder,
         return ""
     }
     return emitPreparedImplicitThisReceiverMemberAccessImpl(output,
-        getFeatureRegBoxImpl(), receiverName, fieldName, varRegs[thisIdx],
+        receiverName, fieldName, varRegs[thisIdx],
         thisType, intermediateType, getFieldTypeState(intermediateType,
-        fieldName), getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-        getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
+        fieldName),
         getFeatureReprCClassNamesImpl(), getFeatureUnionTypesImpl(),
         getFeatureTypeAliasNamesImpl(), getFeatureTypeAliasTargetsImpl(),
         getFeatureTypeAliasCountImpl(), getFeatureEnumTypeNamesImpl(),
@@ -332,7 +323,7 @@ fun tryGenerateImplicitThisFieldVariableState(output: StringBuilder,
         let idxCheck = getLLVMIRGeneratorFieldIndexImpl(varName)
         if idxCheck >= 0 {
             let thisPtrReg = emitImplicitThisPointerLoadImpl(output,
-                getFeatureRegBoxImpl(), thisReg)
+                thisReg)
             return generateBorrowedFieldAccessState(output, thisPtrReg, thisType,
                 varName)
         }
@@ -349,7 +340,7 @@ fun tryGenerateImplicitThisFieldVariableState(output: StringBuilder,
     }
 
     let thisPtrReg = emitImplicitThisPointerLoadImpl(output,
-        getFeatureRegBoxImpl(), thisReg)
+        thisReg)
     return generateBorrowedFieldAccessState(output, thisPtrReg, thisType, varName)
 }
 

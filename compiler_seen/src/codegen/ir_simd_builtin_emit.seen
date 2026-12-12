@@ -10,6 +10,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{mapTypeImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl, simdScalarTypeImpl, simdLaneCountImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 fun mapSimdBuiltinTypeImpl(seenType: String) r: String {
     return mapTypeImpl(seenType, Array<String>(), "", "", 0, "")
@@ -17,14 +18,14 @@ fun mapSimdBuiltinTypeImpl(seenType: String) r: String {
 
 /// Constructor conversion is shared by every vector width and by masks.
 /// Semantic validation rejects nonnumeric lanes before this defensive path.
-fun emitSimdConstructorLaneImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSimdConstructorLaneImpl(output: StringBuilder,
     value: String, source: String, target: String) r: String {
     if not simdConstructorLaneSupported(source, target == "i1") {
         abort("Error: [E_SIMD_LANE] SIMD constructor lane has an unsupported type")
     }
     let sourceLlvm = mapSimdBuiltinTypeImpl(source)
     if sourceLlvm == target { return value }
-    let converted = getNextRegFn(regBox)
+    let converted = getNextRegFn(codegenRegBox())
     var operation = ""
     if target == "i1" {
         if sourceLlvm == "float" or sourceLlvm == "double" {
@@ -63,11 +64,11 @@ fun emitSimdConstructorLaneImpl(output: StringBuilder, regBox: Array<Int>,
 SIMD builtin dispatch: vector constructors, load/store, select, shuffle, gather, scatter
 args/argTypes are pre-generated registers/types, constIndices for shuffle lane indices
 ///
-fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSimdBuiltinImpl(output: StringBuilder,
     funcName: String, args: Array<String>, argCount: Int,
     argTypes: Array<String>, constIndices: Array<Int>, constIndexCount: Int) r: String {
 
-    let portable = emitPortableSimdOperationImpl(output, regBox, funcName, args, argTypes)
+    let portable = emitPortableSimdOperationImpl(output, codegenRegBox(), funcName, args, argTypes)
     if portable != "" { return portable }
 
     let armType = simdArmBlockType(funcName)
@@ -83,7 +84,7 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         }
         var llvmType = "float"
         if armType == "Int64" { llvmType = "i64" }
-        let value = getNextRegFn(regBox)
+        let value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = call " + llvmType + " @" + simdArmBlockSymbol(funcName) +
             "(i64 " + args[0] + ", i64 " + args[1])
         if arity == 3 { output.append(", i64 " + args[2]) }
@@ -103,11 +104,11 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         if dotType == "f32x16" {
             intrinsic = "llvm.x86.avx512bf16.dpbf16ps.512"; llvmType = "<16 x float>"
             packedType = "<32 x bfloat>"
-            left = getNextRegFn(regBox); right = getNextRegFn(regBox)
+            left = getNextRegFn(codegenRegBox()); right = getNextRegFn(codegenRegBox())
             output.append("  " + left + " = bitcast <16 x i32> " + args[1] + " to <32 x bfloat>\n")
             output.append("  " + right + " = bitcast <16 x i32> " + args[2] + " to <32 x bfloat>\n")
         }
-        let result = getNextRegFn(regBox)
+        let result = getNextRegFn(codegenRegBox())
         output.append("  " + result + " = call " + llvmType + " @" + intrinsic + "(" +
             llvmType + " " + args[0] + ", " + packedType + " " + left + ", " + packedType + " " + right + ")\n")
         return result
@@ -124,9 +125,9 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         var simdVec = "zeroinitializer"
         var simdArgIdx = 0
         while simdArgIdx < argCount and simdArgIdx < simdLanes {
-            let simdFinalArg = emitSimdConstructorLaneImpl(output, regBox,
+            let simdFinalArg = emitSimdConstructorLaneImpl(output,
                 args[simdArgIdx], argTypes[simdArgIdx], simdST)
-            let simdInsReg = getNextRegFn(regBox)
+            let simdInsReg = getNextRegFn(codegenRegBox())
             output.append("  " + simdInsReg + " = insertelement " + simdLT + " " + simdVec + ", " + simdST + " " + simdFinalArg + ", i32 " + simdArgIdx.toString() + "\n")
             simdVec = simdInsReg
             simdArgIdx = simdArgIdx + 1
@@ -148,9 +149,9 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
             if simdLoadAlign != "1" {
                 simdLoadAlign = (simdBuiltinWidthBits(simdLoadCleanType) / 8).toString()
             }
-            let ptrCastReg = getNextRegFn(regBox)
+            let ptrCastReg = getNextRegFn(codegenRegBox())
             output.append("  " + ptrCastReg + " = inttoptr i64 " + args[0] + " to ptr\n")
-            let loadReg = getNextRegFn(regBox)
+            let loadReg = getNextRegFn(codegenRegBox())
             output.append("  " + loadReg + " = load " + simdLoadLT + ", ptr " + ptrCastReg + ", align " + simdLoadAlign + "\n")
             return loadReg
         }
@@ -170,7 +171,7 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
             if simdStoreAlign != "1" {
                 simdStoreAlign = (simdBuiltinWidthBits(simdStoreCleanType) / 8).toString()
             }
-            let ptrCastReg = getNextRegFn(regBox)
+            let ptrCastReg = getNextRegFn(codegenRegBox())
             output.append("  " + ptrCastReg + " = inttoptr i64 " + args[1] + " to ptr\n")
             output.append("  store " + simdStoreLT + " " + args[0] + ", ptr " + ptrCastReg + ", align " + simdStoreAlign + "\n")
             return "0"
@@ -192,14 +193,14 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
             }
             var selI1Reg = args[0]
             if simdMaskLanes(selMaskType) == 0 {
-                selI1Reg = getNextRegFn(regBox)
+                selI1Reg = getNextRegFn(codegenRegBox())
                 if selMaskType.startsWith("f") {
                     output.append("  " + selI1Reg + " = fcmp une " + selMaskLT + " " + args[0] + ", zeroinitializer\n")
                 } else {
                     output.append("  " + selI1Reg + " = icmp ne " + selMaskLT + " " + args[0] + ", zeroinitializer\n")
                 }
             }
-            let selResReg = getNextRegFn(regBox)
+            let selResReg = getNextRegFn(codegenRegBox())
             output.append("  " + selResReg + " = select <" + selLanes.toString() + " x i1> " + selI1Reg + ", " + selVecLT + " " + args[1] + ", " + selVecLT + " " + args[2] + "\n")
             return selResReg
         }
@@ -230,7 +231,7 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
                 shufI = shufI + 1
             }
             shufMask = shufMask + ">"
-            let shufResReg = getNextRegFn(regBox)
+            let shufResReg = getNextRegFn(codegenRegBox())
             output.append("  " + shufResReg + " = shufflevector " + shufVecLT + " " + args[0] + ", " + shufVecLT + " " + args[1] + ", <" + shufLanes.toString() + " x i32> " + shufMask + "\n")
             return shufResReg
         }
@@ -251,18 +252,18 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
                 gatherElemType = "i32"
                 gatherVecType = "<4 x i32>"
             }
-            let gatherBasePtr = getNextRegFn(regBox)
+            let gatherBasePtr = getNextRegFn(codegenRegBox())
             output.append("  " + gatherBasePtr + " = inttoptr i64 " + args[0] + " to ptr\n")
             var gatherVec = "undef"
             var gatherLane = 0
             while gatherLane < gatherLanes {
-                let gatherExtIdx = getNextRegFn(regBox)
+                let gatherExtIdx = getNextRegFn(codegenRegBox())
                 output.append("  " + gatherExtIdx + " = extractelement <" + gatherLanes.toString() + " x i32> " + args[1] + ", i32 " + gatherLane.toString() + "\n")
-                let gatherGep = getNextRegFn(regBox)
+                let gatherGep = getNextRegFn(codegenRegBox())
                 output.append("  " + gatherGep + " = getelementptr " + gatherElemType + ", ptr " + gatherBasePtr + ", i32 " + gatherExtIdx + "\n")
-                let gatherLoad = getNextRegFn(regBox)
+                let gatherLoad = getNextRegFn(codegenRegBox())
                 output.append("  " + gatherLoad + " = load " + gatherElemType + ", ptr " + gatherGep + "\n")
-                let gatherIns = getNextRegFn(regBox)
+                let gatherIns = getNextRegFn(codegenRegBox())
                 output.append("  " + gatherIns + " = insertelement " + gatherVecType + " " + gatherVec + ", " + gatherElemType + " " + gatherLoad + ", i32 " + gatherLane.toString() + "\n")
                 gatherVec = gatherIns
                 gatherLane = gatherLane + 1
@@ -286,15 +287,15 @@ fun emitSimdBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
                 scatterElemType = "i32"
                 scatterVecType = "<4 x i32>"
             }
-            let scatterBasePtr = getNextRegFn(regBox)
+            let scatterBasePtr = getNextRegFn(codegenRegBox())
             output.append("  " + scatterBasePtr + " = inttoptr i64 " + args[0] + " to ptr\n")
             var scatterLane = 0
             while scatterLane < scatterLanes {
-                let scatterExtIdx = getNextRegFn(regBox)
+                let scatterExtIdx = getNextRegFn(codegenRegBox())
                 output.append("  " + scatterExtIdx + " = extractelement <" + scatterLanes.toString() + " x i32> " + args[1] + ", i32 " + scatterLane.toString() + "\n")
-                let scatterExtVal = getNextRegFn(regBox)
+                let scatterExtVal = getNextRegFn(codegenRegBox())
                 output.append("  " + scatterExtVal + " = extractelement " + scatterVecType + " " + args[2] + ", i32 " + scatterLane.toString() + "\n")
-                let scatterGep = getNextRegFn(regBox)
+                let scatterGep = getNextRegFn(codegenRegBox())
                 output.append("  " + scatterGep + " = getelementptr " + scatterElemType + ", ptr " + scatterBasePtr + ", i32 " + scatterExtIdx + "\n")
                 output.append("  store " + scatterElemType + " " + scatterExtVal + ", ptr " + scatterGep + "\n")
                 scatterLane = scatterLane + 1

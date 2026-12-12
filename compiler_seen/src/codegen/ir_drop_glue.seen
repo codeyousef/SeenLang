@@ -52,7 +52,7 @@ import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNul
 import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
-import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes}
+import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes, codegenRegBox}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
 import codegen.ir_string_collect.{extractStructFieldTypesImpl}
 import codegen.ir_link_gen.{isLinkableClassName}
@@ -1334,10 +1334,10 @@ fun emitDropStringRelease(output: StringBuilder, valueReg: String) r: Void {
 }
 
 // Release the String a slot holds (owner local or temporary) and empty it.
-fun emitDropStringSlot(output: StringBuilder, regBox: Array<Int>,
+fun emitDropStringSlot(output: StringBuilder,
     slotReg: String) r: Void {
 
-    let loaded = getNextRegFn(regBox)
+    let loaded = getNextRegFn(codegenRegBox())
     output.append("  " + loaded + " = load %SeenString, ptr " + slotReg +
         "\n")
     emitDropStringRelease(output, loaded)
@@ -1478,7 +1478,7 @@ fun dropValueClaimGroupTemp(output: StringBuilder, valueReg: String,
 
 // Park a +1 String value until the end of its statement. Returns false
 // outside an active function ledger or for non-register constants.
-fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
+fun dropStringRegisterTemp(output: StringBuilder,
     valueReg: String) r: Bool {
 
     if not dropStringSlotsReady() { return false }
@@ -1487,7 +1487,7 @@ fun dropStringRegisterTemp(output: StringBuilder, regBox: Array<Int>,
     let slotIndex = g_strTempDepth - g_strTempFloor
     dropNoteStringSlot(slotIndex)
     let slot = dropStringSlotName(slotIndex)
-    emitDropStringSlot(output, regBox, slot)
+    emitDropStringSlot(output, slot)
     output.append("  store %SeenString " + valueReg + ", ptr " + slot + "\n")
     if g_strTempDepth < g_strTempRegs.length() {
         g_strTempRegs[g_strTempDepth] = valueReg
@@ -1567,7 +1567,7 @@ fun dropRegisterTaggedHandleTemp(output: StringBuilder, valueReg: String,
 // callbacks run the whole destructor, and claiming only clears ownership.
 // spillSlot must be a preallocated function-entry alloca of llvmType. This
 // helper never allocates a heap block or stack storage at the producer site.
-fun dropRegisterTypedInlineTemp(output: StringBuilder, regBox: Array<Int>,
+fun dropRegisterTypedInlineTemp(output: StringBuilder,
     typeName: String, llvmType: String, valueReg: String,
     spillSlot: String, inlineAddress: Bool) r: Bool {
     if not dropStringSlotsReady() or not valueReg.startsWith("%") or
@@ -1575,11 +1575,11 @@ fun dropRegisterTypedInlineTemp(output: StringBuilder, regBox: Array<Int>,
     if dropValueHasGroupTemp(valueReg, typeName) { return true }
     var value = valueReg
     if inlineAddress {
-        value = getNextRegFn(regBox)
+        value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = load " + llvmType + ", ptr " + valueReg + "\n")
     }
     output.append("  store " + llvmType + " " + value + ", ptr " + spillSlot + "\n")
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = ptrtoint ptr " + spillSlot + " to i64\n")
     let mark = dropStringTempMark()
     if not dropRegisterTaggedHandleTemp(output, word, "@owner:" + typeName) { return false }
@@ -1663,7 +1663,7 @@ fun dropStringTempReg(entry: Int) r: String {
 // Release the temporaries registered at or after fromDepth without
 // forgetting them (a return, break or continue edge).
 fun emitDropStringReleaseTempsFrom(output: StringBuilder,
-    regBox: Array<Int>, fromDepth: Int) r: Void {
+    fromDepth: Int) r: Void {
 
     if not dropStringSlotsReady() { return }
     var floor = fromDepth
@@ -1673,9 +1673,9 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
         if g_strTempRegs[i] != "" {
             let slot = dropStringSlotName(i - g_strTempFloor)
             if g_strTempTypes[i] == "String" {
-                emitDropStringSlot(output, regBox, slot)
+                emitDropStringSlot(output, slot)
             } else {
-                let handle = getNextRegFn(regBox)
+                let handle = getNextRegFn(codegenRegBox())
                 output.append("  " + handle + " = load i64, ptr " + slot + "\n")
                 if g_strTempTypes[i].startsWith("@cleanup:") {
                     let callbackName = g_strTempTypes[i].substring(9, g_strTempTypes[i].length())
@@ -1706,14 +1706,14 @@ fun emitDropStringReleaseTempsFrom(output: StringBuilder,
 
 // A statement ends: release its temporaries (unless control already left)
 // and forget them.
-fun emitDropStringFlushTemps(output: StringBuilder, regBox: Array<Int>,
+fun emitDropStringFlushTemps(output: StringBuilder,
     mark: Int, terminated: Bool) r: Void {
 
     var floor = mark
     if floor < g_strTempFloor { floor = g_strTempFloor }
     if floor >= g_strTempDepth { return }
     if not terminated {
-        emitDropStringReleaseTempsFrom(output, regBox, floor)
+        emitDropStringReleaseTempsFrom(output, floor)
     }
     g_strTempDepth = floor
 }
@@ -1936,10 +1936,9 @@ fun dropClassDestructorFlagPaths(typeName: String) r: Array<String> {
 fun dropExternalDestructorReceiver(slot: String) r: Bool {
     return slot != "" and slot == g_dropExternalDestructorSlot
 }
-fun dropExternalDestructorFieldsNow(output: StringBuilder,
-    regBox: Array<Int>) r: Void {
+fun dropExternalDestructorFieldsNow(output: StringBuilder) r: Void {
     if g_dropExternalDestructorSlot == "" { return }
-    emitDropInlinePlaceFields(output, regBox, g_dropExternalDestructorSlot, "",
+    emitDropInlinePlaceFields(output, g_dropExternalDestructorSlot, "",
         g_dropExternalDestructorSlot, g_dropExternalDestructorType, 0)
 }
 fun dropBindExternalDestructorFrame(output: StringBuilder, regBox: Array<Int>,
@@ -3506,16 +3505,16 @@ fun emitDropZeroSlot(output: StringBuilder, kind: Int, slotReg: String,
 
 // Drop the value in valueReg (an i64 handle for a class, a ptr for an
 // array). Constants need no drop.
-fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
+fun emitDropValue(output: StringBuilder,
     typeName: String, valueReg: String) r: Void {
 
     let kind = dropTypeKind(typeName)
     if kind == 0 { return }
     if not valueReg.startsWith("%") { return }
     if kind == 9 {
-        let stack = getNextRegFn(regBox)
-        let slot = getNextRegFn(regBox)
-        let handle = getNextRegFn(regBox)
+        let stack = getNextRegFn(codegenRegBox())
+        let slot = getNextRegFn(codegenRegBox())
+        let handle = getNextRegFn(codegenRegBox())
         let llvmType = dropSlotLlvmType(kind, typeName)
         output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         output.append("  " + slot + " = alloca " + llvmType + "\n")
@@ -3532,7 +3531,7 @@ fun emitDropValue(output: StringBuilder, regBox: Array<Int>,
         return
     }
     if kind == 2 or kind == 10 or kind == 12 {
-        let handleReg = getNextRegFn(regBox)
+        let handleReg = getNextRegFn(codegenRegBox())
         output.append("  " + handleReg + " = ptrtoint ptr " + valueReg +
             " to i64\n")
         output.append("  call void @\"" + dropCanonicalType(typeName) +
@@ -3605,18 +3604,18 @@ fun dropDrainPrefixSlot(slotReg: String) r: String {
     }
     return ""
 }
-fun emitDropDrainedInlineSlot(output: StringBuilder, regBox: Array<Int>,
+fun emitDropDrainedInlineSlot(output: StringBuilder,
     typeName: String, slotReg: String, countSlot: String) r: Void {
     let element = dropCanonicalType(dropArrayElementType(typeName))
     if element == "" or not dropInlineUserCleanupType(element) {
         abort("error[E_VALUE_LAYOUT]: invalid typed drain owner")
     }
-    let array = getNextRegFn(regBox)
-    let from = getNextRegFn(regBox)
-    let end = getNextRegFn(regBox)
-    let size = getNextRegFn(regBox)
-    let alignmentPointer = getNextRegFn(regBox)
-    let alignment = getNextRegFn(regBox)
+    let array = getNextRegFn(codegenRegBox())
+    let from = getNextRegFn(codegenRegBox())
+    let end = getNextRegFn(codegenRegBox())
+    let size = getNextRegFn(codegenRegBox())
+    let alignmentPointer = getNextRegFn(codegenRegBox())
+    let alignment = getNextRegFn(codegenRegBox())
     output.append("  " + array + " = load ptr, ptr " + slotReg + "\n")
     output.append("  " + from + " = load i64, ptr " + countSlot + "\n")
     output.append("  " + end + " = getelementptr %" + dropPhysicalType(element) + ", ptr null, i32 1\n")
@@ -3633,10 +3632,10 @@ fun emitDropDrainedInlineSlot(output: StringBuilder, regBox: Array<Int>,
 }
 
 // Load the current value of an owner slot.
-fun emitDropLoadSlot(output: StringBuilder, regBox: Array<Int>, kind: Int,
+fun emitDropLoadSlot(output: StringBuilder, kind: Int,
     slotReg: String, typeName: String) r: String {
 
-    let loadReg = getNextRegFn(regBox)
+    let loadReg = getNextRegFn(codegenRegBox())
     output.append("  " + loadReg + " = load " + dropSlotLlvmType(kind, typeName) +
         ", ptr " + slotReg + "\n")
     return loadReg
@@ -3652,14 +3651,14 @@ fun dropLegacyNullableHeaderOwnerType(typeName: String) r: Bool {
         not ownershipIsSourceNullableHeader(typeName)
 }
 
-fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
+fun emitDropSlotWithRegBox(output: StringBuilder,
     typeName: String, slotReg: String) r: Void {
 
     if not dropGlueActive() {
         if not dropLegacyNullableHeaderOwnerType(typeName) or not slotReg.startsWith("%") { return }
-        let header = getNextRegFn(regBox)
+        let header = getNextRegFn(codegenRegBox())
         output.append("  " + header + " = load i64, ptr " + slotReg + "\n")
-        let box = getNextRegFn(regBox)
+        let box = getNextRegFn(codegenRegBox())
         output.append("  " + box + " = inttoptr i64 " + header + " to ptr\n")
         output.append("  call void @seen_pool_free(ptr " + box + ", i64 24) ; legacy nullable view header\n")
         output.append("  store i64 0, ptr " + slotReg + "\n")
@@ -3667,14 +3666,14 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     }
     if typeName == "String" {
         if dropGlueActive() and slotReg.startsWith("%") {
-            emitDropStringSlot(output, regBox, slotReg)
+            emitDropStringSlot(output, slotReg)
         }
         return
     }
     if dropExternalDestructorReceiver(slotReg) { return }
     if slotReg == g_dropFieldsOnlyReceiverSlot and
         typeName == g_dropFieldsOnlyReceiverType {
-        emitDropInlinePlaceFields(output, regBox, slotReg, "", slotReg, typeName, 0)
+        emitDropInlinePlaceFields(output, slotReg, "", slotReg, typeName, 0)
         return
     }
     let kind = dropTypeKind(typeName)
@@ -3682,64 +3681,64 @@ fun emitDropSlotWithRegBox(output: StringBuilder, regBox: Array<Int>,
     if kind == 9 and dropOwnedInlineType(typeName) and
         dropInlineUserCleanupType(typeName) {
         if dropInlineDestructorSymbol(typeName) != "" {
-            if not emitDropLivePlaceCallback(output, regBox, slotReg, "", slotReg,
+            if not emitDropLivePlaceCallback(output, slotReg, "", slotReg,
                 dropCanonicalType(typeName) + ".__drop") {
                 abort("error[E_VALUE_REFERENCE_TRACKING]: missing complete inline owner validity")
             }
         } else {
-            emitDropInlinePlaceFields(output, regBox, slotReg, "", slotReg, typeName, 0)
+            emitDropInlinePlaceFields(output, slotReg, "", slotReg, typeName, 0)
         }
         emitDropZeroSlot(output, kind, slotReg, typeName)
         return
     }
     if dropScopedClassOwnerType(typeName) and dropFindPlaceFlag(slotReg, "") >= 0 {
-        emitDropScopedClassInlineSlot(output, regBox, typeName, slotReg)
+        emitDropScopedClassInlineSlot(output, typeName, slotReg)
         return
     }
     let drainCount = dropDrainPrefixSlot(slotReg)
     if drainCount != "" {
-        emitDropDrainedInlineSlot(output, regBox, typeName, slotReg, drainCount)
+        emitDropDrainedInlineSlot(output, typeName, slotReg, drainCount)
         return
     }
-    let loaded = emitDropLoadSlot(output, regBox, kind, slotReg, typeName)
-    emitDropValue(output, regBox, typeName, loaded)
+    let loaded = emitDropLoadSlot(output, kind, slotReg, typeName)
+    emitDropValue(output, typeName, loaded)
     emitDropZeroSlot(output, kind, slotReg, typeName)
 }
 
 // Regional class destruction remains deferred against actual allocation
 // state. No callback captures these stack flags. Heap-local destruction uses
 // the finite inline flags before releasing only the concrete root storage.
-fun emitDropScopedClassInlineSlot(output: StringBuilder, regBox: Array<Int>,
+fun emitDropScopedClassInlineSlot(output: StringBuilder,
     typeName: String, slotReg: String) r: Void {
-    emitDropScopedClassPlace(output, regBox, typeName, slotReg, "", slotReg)
+    emitDropScopedClassPlace(output, typeName, slotReg, "", slotReg)
 }
-fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
+fun emitDropScopedClassPlace(output: StringBuilder,
     typeName: String, rootSlot: String, path: String, slotReg: String) r: Void {
     if dropHierarchyType(typeName) {
-        emitDropInheritedScopedPlace(output, regBox, typeName, rootSlot, path, slotReg)
+        emitDropInheritedScopedPlace(output, typeName, rootSlot, path, slotReg)
         return
     }
-    let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
-    let pointer = getNextRegFn(regBox)
-    let nonnull = getNextRegFn(regBox)
-    let label = getNextRegFn(regBox)
+    let value = emitDropLoadSlot(output, dropTypeKind(typeName), slotReg, typeName)
+    let pointer = getNextRegFn(codegenRegBox())
+    let nonnull = getNextRegFn(codegenRegBox())
+    let label = getNextRegFn(codegenRegBox())
     let id = label.substring(1, label.length())
     output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
     output.append("  " + nonnull + " = icmp ne i64 " + value + ", 0\n")
     output.append("  br i1 " + nonnull + ", label %inline.class.route." + id +
         ", label %inline.class.done." + id + "\n")
     output.append("inline.class.route." + id + ":\n")
-    let owns = getNextRegFn(regBox)
-    let regional = getNextRegFn(regBox)
+    let owns = getNextRegFn(codegenRegBox())
+    let regional = getNextRegFn(codegenRegBox())
     output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
     output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
     output.append("  br i1 " + regional + ", label %inline.class.region." + id +
         ", label %inline.class.heap." + id + "\n")
     output.append("inline.class.region." + id + ":\n")
-    emitDropValue(output, regBox, typeName, value)
+    emitDropValue(output, typeName, value)
     output.append("  br label %inline.class.done." + id + "\n")
     output.append("inline.class.heap." + id + ":\n")
-    emitDropInlinePlaceFields(output, regBox, rootSlot, path, pointer, typeName, 0)
+    emitDropInlinePlaceFields(output, rootSlot, path, pointer, typeName, 0)
     output.append("  call void @\"" + dropCanonicalType(typeName) +
         ".__projected_storage.__drop\"(i64 " + value + ")\n")
     output.append("  br label %inline.class.done." + id + "\n")
@@ -3749,19 +3748,19 @@ fun emitDropScopedClassPlace(output: StringBuilder, regBox: Array<Int>,
 
 // Caller flags describe arbitrary finite paths, not merely a class's own
 // destructor schema. Keep those paths here while destroying the static prefix.
-fun emitDropInheritedScopedPlace(output: StringBuilder, regBox: Array<Int>,
+fun emitDropInheritedScopedPlace(output: StringBuilder,
     typeName: String, rootSlot: String, path: String, slotReg: String) r: Void {
-    let value = emitDropLoadSlot(output, regBox, dropTypeKind(typeName), slotReg, typeName)
-    let label = getNextRegFn(regBox)
+    let value = emitDropLoadSlot(output, dropTypeKind(typeName), slotReg, typeName)
+    let label = getNextRegFn(codegenRegBox())
     let id = label.substring(1, label.length())
-    let nonnull = getNextRegFn(regBox)
-    let pointer = getNextRegFn(regBox)
+    let nonnull = getNextRegFn(codegenRegBox())
+    let pointer = getNextRegFn(codegenRegBox())
     output.append("  " + nonnull + " = icmp ne i64 " + value + ", 0\n")
     output.append("  br i1 " + nonnull + ", label %inherited.route." + id +
         ", label %inherited.done." + id + "\ninherited.route." + id + ":\n")
     output.append("  " + pointer + " = inttoptr i64 " + value + " to ptr\n")
-    let owns = getNextRegFn(regBox)
-    let regional = getNextRegFn(regBox)
+    let owns = getNextRegFn(codegenRegBox())
+    let regional = getNextRegFn(codegenRegBox())
     output.append("  " + owns + " = call i64 @seen_region_owns(ptr " + pointer + ")\n")
     output.append("  " + regional + " = icmp ne i64 " + owns + ", 0\n")
     output.append("  br i1 " + regional + ", label %inherited.complete." + id +
@@ -3771,8 +3770,8 @@ fun emitDropInheritedScopedPlace(output: StringBuilder, regBox: Array<Int>,
     while i < g_dropPlaceCount {
         if g_dropPlaceRoots[i] == rootSlot and g_dropPlacePaths[i] != path and
             dropPlacePathContains(path, g_dropPlacePaths[i]) {
-            let live = getNextRegFn(regBox)
-            let combined = getNextRegFn(regBox)
+            let live = getNextRegFn(codegenRegBox())
+            let combined = getNextRegFn(codegenRegBox())
             output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[i] + "\n")
             output.append("  " + combined + " = and i1 " + allLive + ", " + live + "\n")
             allLive = combined
@@ -3781,9 +3780,9 @@ fun emitDropInheritedScopedPlace(output: StringBuilder, regBox: Array<Int>,
     }
     output.append("  br i1 " + allLive + ", label %inherited.complete." + id +
         ", label %inherited.partial." + id + "\ninherited.complete." + id + ":\n")
-    emitDropValue(output, regBox, typeName, value)
+    emitDropValue(output, typeName, value)
     output.append("  br label %inherited.done." + id + "\ninherited.partial." + id + ":\n")
-    emitDropInlinePlaceFields(output, regBox, rootSlot, path, pointer, typeName, 0)
+    emitDropInlinePlaceFields(output, rootSlot, path, pointer, typeName, 0)
     dropAppendHierarchyResidualCall(output, typeName, value, pointer, "scope." + id)
     output.append("  br label %inherited.done." + id + "\ninherited.done." + id + ":\n")
     emitDropZeroSlot(output, dropTypeKind(typeName), slotReg, typeName)
@@ -3808,12 +3807,12 @@ fun dropFindPlaceFlag(rootSlot: String, path: String) r: Int {
 
 // Called where the owner becomes initialized, before conditional transfers.
 // This allocation/store must dominate all cleanup and mutation of the place.
-fun dropDeclarePlaceLiveFlag(output: StringBuilder, regBox: Array<Int>,
+fun dropDeclarePlaceLiveFlag(output: StringBuilder,
     rootSlot: String, path: String, activeIndex: Int, initialized: Bool) r: String {
     if not dropGlueActive() or not rootSlot.startsWith("%") { return "" }
     let found = dropFindPlaceFlag(rootSlot, path)
     if found >= 0 { return g_dropPlaceFlags[found] }
-    let flag = getNextRegFn(regBox)
+    let flag = getNextRegFn(codegenRegBox())
     output.append("  " + flag + " = alloca i1, align 1\n")
     var live = "false"
     if initialized { live = "true" }
@@ -3893,10 +3892,10 @@ fun dropInlinePlaceFieldTypes(typeName: String) r: Array<String> {
 // Regional validity is separate from scoped flags: an interior place can
 // remain owned by a deferred regional object after the moving frame returns.
 // The exact typed callback distinguishes a root from its offset-zero child.
-fun emitDropRegionalInlineLive(output: StringBuilder, regBox: Array<Int>,
+fun emitDropRegionalInlineLive(output: StringBuilder,
     address: String, typeName: String) r: String {
-    let rawLive = getNextRegFn(regBox)
-    let live = getNextRegFn(regBox)
+    let rawLive = getNextRegFn(codegenRegBox())
+    let live = getNextRegFn(codegenRegBox())
     output.append("  " + rawLive + " = call i64 @seen_region_inline_live(ptr " +
         address + ", ptr @\"" + dropCanonicalType(typeName) + ".__drop\")\n")
     output.append("  " + live + " = icmp ne i64 " + rawLive + ", 0\n")
@@ -3954,14 +3953,14 @@ fun emitDropRegionalInlineTreeForOwner(output: StringBuilder, regBox: Array<Int>
 // flags. Data without a user destructor is visited recursively, preserving
 // partial moves of descendants; a child with a destructor is always whole.
 // This helper neither calls the root user destructor nor frees inline storage.
-fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
+fun emitDropInlinePlaceFields(output: StringBuilder,
     rootSlot: String, path: String, address: String, typeName: String,
     depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: inline destructor nesting limit") }
     let flagIndex = dropFindPlaceFlag(rootSlot, path)
     if flagIndex < 0 { abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline field validity") }
-    let live = dropLoadPlaceLive(output, regBox, rootSlot, path)
-    let labelReg = getNextRegFn(regBox)
+    let live = dropLoadPlaceLive(output, rootSlot, path)
+    let labelReg = getNextRegFn(codegenRegBox())
     let labelId = labelReg.substring(1, labelReg.length())
     let destroyLabel = "owned.fields.destroy." + labelId
     let doneLabel = "owned.fields.done." + labelId
@@ -3984,7 +3983,7 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
             let offset = computeStructFieldOffsetFromLayoutImpl(dropStructLayoutsTable()[index],
                 i, dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline field offset") }
-            let fieldAddress = getNextRegFn(regBox)
+            let fieldAddress = getNextRegFn(codegenRegBox())
             output.append("  " + fieldAddress + " = getelementptr inbounds i8, ptr " +
                 address + ", i64 " + offset.toString() + "\n")
             var fieldPath = i.toString()
@@ -3993,19 +3992,19 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
                 let childIndex = dropClassStorageIndexOfBase(dropGenericBase(fieldType))
                 if childIndex < 0 { abort("error[E_VALUE_LAYOUT]: unresolved inline child destructor") }
                 if dropInlineDestructorSymbol(fieldType) != "" {
-                    if not emitDropLivePlaceCallback(output, regBox, rootSlot, fieldPath,
+                    if not emitDropLivePlaceCallback(output, rootSlot, fieldPath,
                         fieldAddress, fieldType + ".__drop") {
                         abort("error[E_VALUE_REFERENCE_TRACKING]: missing inline child validity")
                     }
                 } else {
-                    emitDropInlinePlaceFields(output, regBox, rootSlot, fieldPath,
+                    emitDropInlinePlaceFields(output, rootSlot, fieldPath,
                         fieldAddress, fieldType, depth + 1)
                 }
             } else if dropScopedClassOwnerType(fieldType) and
                 dropFindPlaceFlag(rootSlot, fieldPath) >= 0 {
-                emitDropScopedClassPlace(output, regBox, fieldType, rootSlot, fieldPath, fieldAddress)
+                emitDropScopedClassPlace(output, fieldType, rootSlot, fieldPath, fieldAddress)
             } else {
-                emitDropSlotWithRegBox(output, regBox, fieldType, fieldAddress)
+                emitDropSlotWithRegBox(output, fieldType, fieldAddress)
             }
         }
         i = i + 1
@@ -4018,13 +4017,13 @@ fun emitDropInlinePlaceFields(output: StringBuilder, regBox: Array<Int>,
 // An overwrite snapshot lives only between its post-RHS capture and the
 // matching store/cleanup. It contains real typed bytes and runtime flag
 // values, not an aggregate comparison or a zero-byte initialization guess.
-fun dropSnapshotInlineFlags(output: StringBuilder, regBox: Array<Int>,
+fun dropSnapshotInlineFlags(output: StringBuilder,
     sourceRoot: String, sourcePath: String, sourceAddress: String,
     targetRoot: String, targetPath: String, typeName: String, depth: Int) r: Void {
     if depth > 64 { abort("error[E_VALUE_LAYOUT]: overwrite snapshot nesting limit") }
-    var live = dropLoadPlaceLive(output, regBox, sourceRoot, sourcePath)
-    if live == "" { live = emitDropRegionalInlineLive(output, regBox, sourceAddress, typeName) }
-    let flag = dropDeclarePlaceLiveFlag(output, regBox, targetRoot, targetPath, -1, false)
+    var live = dropLoadPlaceLive(output, sourceRoot, sourcePath)
+    if live == "" { live = emitDropRegionalInlineLive(output, sourceAddress, typeName) }
+    let flag = dropDeclarePlaceLiveFlag(output, targetRoot, targetPath, -1, false)
     output.append("  store i1 " + live + ", ptr " + flag + " ; old place snapshot\n")
     let fields = dropInlinePlaceFieldTypes(typeName)
     let index = dropClassStorageIndexOfBase(dropGenericBase(typeName))
@@ -4039,16 +4038,16 @@ fun dropSnapshotInlineFlags(output: StringBuilder, regBox: Array<Int>,
             let offset = computeStructFieldOffsetFromLayoutImpl(dropStructLayoutsTable()[index],
                 i, dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
             if offset < 0 { abort("error[E_VALUE_LAYOUT]: unresolved overwrite child offset") }
-            let sourceChild = getNextRegFn(regBox)
+            let sourceChild = getNextRegFn(codegenRegBox())
             output.append("  " + sourceChild + " = getelementptr inbounds i8, ptr " +
                 sourceAddress + ", i64 " + offset.toString() + "\n")
-            dropSnapshotInlineFlags(output, regBox, sourceRoot, sourceNext, sourceChild,
+            dropSnapshotInlineFlags(output, sourceRoot, sourceNext, sourceChild,
                 targetRoot, targetNext, fields[i], depth + 1)
         }
         i = i + 1
     }
 }
-fun dropSnapshotScopedFlags(output: StringBuilder, regBox: Array<Int>,
+fun dropSnapshotScopedFlags(output: StringBuilder,
     sourceRoot: String, sourcePath: String, targetRoot: String) r: Void {
     let end = g_dropPlaceCount
     var i = g_dropPlaceBase
@@ -4061,56 +4060,56 @@ fun dropSnapshotScopedFlags(output: StringBuilder, regBox: Array<Int>,
                 else { path = path.substring(sourcePath.length() + 1, path.length()) }
             }
             if dropFindPlaceFlag(targetRoot, path) < 0 {
-                let live = getNextRegFn(regBox)
+                let live = getNextRegFn(codegenRegBox())
                 output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[i] + "\n")
-                let flag = dropDeclarePlaceLiveFlag(output, regBox, targetRoot, path, -1, false)
+                let flag = dropDeclarePlaceLiveFlag(output, targetRoot, path, -1, false)
                 output.append("  store i1 " + live + ", ptr " + flag + " ; old heap path snapshot\n")
             }
         }
         i = i + 1
     }
 }
-fun dropBeginInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
+fun dropBeginInlineOverwrite(output: StringBuilder,
     typeName: String, address: String, sourceRoot: String, sourcePath: String) r: String {
     if not dropOwnedInlineType(typeName) or not dropInlineUserCleanupType(typeName) { return "" }
     if not address.startsWith("%") { abort("error[E_VALUE_REFERENCE_TRACKING]: missing overwrite storage") }
     let saved = g_dropPlaceCount
-    let stack = getNextRegFn(regBox)
-    let snapshot = getNextRegFn(regBox)
-    let value = getNextRegFn(regBox)
+    let stack = getNextRegFn(codegenRegBox())
+    let snapshot = getNextRegFn(codegenRegBox())
+    let value = getNextRegFn(codegenRegBox())
     let llvmType = dropSlotLlvmType(9, typeName)
     output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
     output.append("  " + snapshot + " = alloca " + llvmType + "\n")
     output.append("  " + value + " = load " + llvmType + ", ptr " + address + "\n")
     output.append("  store " + llvmType + " " + value + ", ptr " + snapshot + "\n")
-    dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
+    dropSnapshotInlineFlags(output, sourceRoot, sourcePath, address,
         snapshot, "", typeName, 0)
-    dropSnapshotScopedFlags(output, regBox, sourceRoot, sourcePath, snapshot)
+    dropSnapshotScopedFlags(output, sourceRoot, sourcePath, snapshot)
     return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
 }
-fun dropBeginScopedClassOverwrite(output: StringBuilder, regBox: Array<Int>,
+fun dropBeginScopedClassOverwrite(output: StringBuilder,
     typeName: String, slot: String) r: String {
-    return dropBeginScopedClassPlaceOverwrite(output, regBox, typeName, slot, slot, "")
+    return dropBeginScopedClassPlaceOverwrite(output, typeName, slot, slot, "")
 }
-fun dropBeginScopedClassPlaceOverwrite(output: StringBuilder, regBox: Array<Int>,
+fun dropBeginScopedClassPlaceOverwrite(output: StringBuilder,
     typeName: String, slot: String, sourceRoot: String, sourcePath: String) r: String {
     if not dropScopedClassOwnerType(typeName) or dropFindPlaceFlag(sourceRoot, sourcePath) < 0 { return "" }
     let saved = g_dropPlaceCount
-    let stack = getNextRegFn(regBox)
-    let snapshot = getNextRegFn(regBox)
-    let value = getNextRegFn(regBox)
-    let address = getNextRegFn(regBox)
+    let stack = getNextRegFn(codegenRegBox())
+    let snapshot = getNextRegFn(codegenRegBox())
+    let value = getNextRegFn(codegenRegBox())
+    let address = getNextRegFn(codegenRegBox())
     output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
     output.append("  " + snapshot + " = alloca i64\n")
     output.append("  " + value + " = load i64, ptr " + slot + "\n")
     output.append("  store i64 " + value + ", ptr " + snapshot + "\n")
     output.append("  " + address + " = inttoptr i64 " + value + " to ptr\n")
-    dropSnapshotInlineFlags(output, regBox, sourceRoot, sourcePath, address,
+    dropSnapshotInlineFlags(output, sourceRoot, sourcePath, address,
         snapshot, "", typeName, 0)
-    dropSnapshotScopedFlags(output, regBox, sourceRoot, sourcePath, snapshot)
+    dropSnapshotScopedFlags(output, sourceRoot, sourcePath, snapshot)
     return "@inline-overwrite\t" + stack + "\t" + snapshot + "\t" + saved.toString()
 }
-fun dropFinishInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
+fun dropFinishInlineOverwrite(output: StringBuilder,
     typeName: String, token: String) r: Void {
     if token == "" { return }
     let parts = dropSplitList(token, "\t")
@@ -4122,7 +4121,7 @@ fun dropFinishInlineOverwrite(output: StringBuilder, regBox: Array<Int>,
     if saved < g_dropPlaceBase or saved > g_dropPlaceCount {
         abort("error[E_VALUE_REFERENCE_TRACKING]: overwrite snapshot scope mismatch")
     }
-    emitDropSlotWithRegBox(output, regBox, typeName, parts[2])
+    emitDropSlotWithRegBox(output, typeName, parts[2])
     output.append("  call void @llvm.stackrestore(ptr " + parts[1] + ")\n")
     g_dropPlaceCount = saved
 }
@@ -4145,11 +4144,11 @@ fun dropSetPlaceLive(output: StringBuilder, rootSlot: String, path: String,
 }
 
 // Missing metadata is reported to the caller; never substitute a byte test.
-fun dropLoadPlaceLive(output: StringBuilder, regBox: Array<Int>,
+fun dropLoadPlaceLive(output: StringBuilder,
     rootSlot: String, path: String) r: String {
     let found = dropFindPlaceFlag(rootSlot, path)
     if found < 0 { return "" }
-    let live = getNextRegFn(regBox)
+    let live = getNextRegFn(codegenRegBox())
     output.append("  " + live + " = load i1, ptr " + g_dropPlaceFlags[found] + "\n")
     return live
 }
@@ -4159,13 +4158,13 @@ fun dropLoadPlaceLive(output: StringBuilder, regBox: Array<Int>,
 // not masquerade as a moved value. The caller selects a complete-value
 // callback; partial-field teardown must visit its live children separately.
 // Missing flags fail closed rather than silently treating a moved place live.
-fun emitDropLivePlaceCallback(output: StringBuilder, regBox: Array<Int>,
+fun emitDropLivePlaceCallback(output: StringBuilder,
     rootSlot: String, path: String, address: String, callbackName: String) r: Bool {
     if not address.startsWith("%") or callbackName == "" { return false }
     let index = dropFindPlaceFlag(rootSlot, path)
     if index < 0 { return false }
-    let live = dropLoadPlaceLive(output, regBox, rootSlot, path)
-    let labelReg = getNextRegFn(regBox)
+    let live = dropLoadPlaceLive(output, rootSlot, path)
+    let labelReg = getNextRegFn(codegenRegBox())
     let labelId = labelReg.substring(1, labelReg.length())
     let destroyLabel = "owned.place.destroy." + labelId
     let doneLabel = "owned.place.done." + labelId
@@ -4177,7 +4176,7 @@ fun emitDropLivePlaceCallback(output: StringBuilder, regBox: Array<Int>,
     // only after that complete destructor returns.
     output.append("  store i1 false, ptr " + g_dropPlaceFlags[index] +
         " ; destroying owned place\n")
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = ptrtoint ptr " + address + " to i64\n")
     output.append("  call void @\"" + callbackName + "\"(i64 " + word + ")\n")
     dropSetPlaceLive(output, rootSlot, path, false)
@@ -4290,7 +4289,7 @@ fun dropForgetOwnersFrom(firstActiveIndex: Int) r: Void {
 // Emit the drops of every owner bound at or after firstActiveIndex, in
 // reverse declaration order, skipping the binding named skipVar (D1, D2).
 // The table is not changed: the lexical scope may still be open.
-fun emitDropOwnersFrom(output: StringBuilder, regBox: Array<Int>,
+fun emitDropOwnersFrom(output: StringBuilder,
     firstActiveIndex: Int, skipVar: String) r: Void {
 
     // Without drop mode only legacy nullable headers are registered.
@@ -4299,7 +4298,7 @@ fun emitDropOwnersFrom(output: StringBuilder, regBox: Array<Int>,
         g_dropOwnerIndexes[i] >= firstActiveIndex {
 
         if skipVar == "" or g_dropOwnerNames[i] != skipVar {
-            emitDropSlotWithRegBox(output, regBox, dropOwnerType(i),
+            emitDropSlotWithRegBox(output, dropOwnerType(i),
                 dropOwnerReg(i))
         }
         i = i - 1
@@ -4321,7 +4320,7 @@ fun dropOwnerTypesFrom(firstActiveIndex: Int) r: Array<String> {
 
 // Design-facing form of the scope-exit emitter: drop the named owner slots
 // in reverse declaration order, skipping skipVar.
-fun emitScopeExitDrops(output: StringBuilder, regBox: Array<Int>,
+fun emitScopeExitDrops(output: StringBuilder,
     varNames: Array<String>, varTypes: Array<String>, varRegs: Array<String>,
     skipVar: String) r: Void {
 
@@ -4330,17 +4329,17 @@ fun emitScopeExitDrops(output: StringBuilder, regBox: Array<Int>,
     while i >= 0 {
         if i < varTypes.length() and i < varRegs.length() and
             varNames[i] != skipVar {
-            emitDropSlotWithRegBox(output, regBox, varTypes[i], varRegs[i])
+            emitDropSlotWithRegBox(output, varTypes[i], varRegs[i])
         }
         i = i - 1
     }
 }
 
-fun emitDropSlot(output: StringBuilder, regBox: Array<Int>,
+fun emitDropSlot(output: StringBuilder,
     typeName: String, slotReg: String) r: Void {
 
     if not dropGlueActive() { return }
-    emitDropSlotWithRegBox(output, regBox, typeName, slotReg)
+    emitDropSlotWithRegBox(output, typeName, slotReg)
 }
 
 // ---- loops ----------------------------------------------------------------
@@ -4407,14 +4406,14 @@ fun dropTempTypesSince(mark: Int) r: Array<String> {
 
 // Drop the temporaries pushed since mark, newest first (D2), and forget
 // them.
-fun emitDropTempsSince(output: StringBuilder, regBox: Array<Int>, mark: Int)
+fun emitDropTempsSince(output: StringBuilder, mark: Int)
     r: Void {
 
     var floor = mark
     if floor < g_dropTempFloor { floor = g_dropTempFloor }
     var i = g_dropTempCount - 1
     while i >= floor {
-        emitDropValue(output, regBox, dropTempTypeAt(i), dropTempRegAt(i))
+        emitDropValue(output, dropTempTypeAt(i), dropTempRegAt(i))
         i = i - 1
     }
     if g_dropTempCount > floor { g_dropTempCount = floor }

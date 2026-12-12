@@ -19,7 +19,7 @@ import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
 import codegen.ir_generic_call_type.{genericCallWordTypeNameImpl, findGenericCallTypeImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl}
 import codegen.ir_call_runtime_driver.{tryGenerateRuntimeBuiltinCallState, tryGenerateMathBuiltinCallState, tryGenerateCommandRuntimeBridgeCallState}
-import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl}
+import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, getGlobalFuncNamesImpl}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -190,7 +190,7 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
         }
         let clonedObject = lowerExpression(ctx, cloneCall)
         if routed {
-            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+            emitRegionFrameLeaveImpl(output, false)
         }
         return clonedObject
     }
@@ -205,7 +205,7 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
             " = call %SeenString @seen_string_clone_owned(%SeenString " +
             argumentReg + ")\n")
         if routed {
-            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+            emitRegionFrameLeaveImpl(output, false)
         }
         return clonedString
     }
@@ -225,7 +225,7 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
         output.append("  " + clonedArray + " = inttoptr i64 " + clonedWord +
             " to ptr\n")
         if routed {
-            emitRegionFrameLeaveImpl(output, getFeatureRegBoxImpl(), false)
+            emitRegionFrameLeaveImpl(output, false)
         }
         return clonedArray
     }
@@ -400,7 +400,7 @@ fun generateCallState(ctx: CodegenLoweringContext,
             let boxed = emitResultRuntimeBuiltinCallImpl(output, getFeatureRegBoxImpl(), "Ok", getDefaultFillArgRegsImpl()[genericArgument], getDefaultFillArgTypeStrsImpl()[genericArgument])
             if boxed != "" {
                 let physical = mapTypeState(wordType)
-                let coerced = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(), physical, "Int", "i64", boxed)
+                let coerced = coerceValueForLlvmTargetImpl(output, physical, "Int", "i64", boxed)
                 setDefaultFillArgImpl(genericArgument, coerced, physical)
             }
         }
@@ -410,11 +410,11 @@ fun generateCallState(ctx: CodegenLoweringContext,
     var tailPosition = takeTailCallPositionImpl(getSharedCodegenState().functionOptions)
     if erasedReturn and llvmReturnType != mapTypeState(returnType) { tailPosition = false }
     let resultReg = emitRegularFunctionCallTailState(output, funcName,
-        llvmReturnType, getDefaultFillArgRegsImpl(), getDefaultFillArgTypeStrsImpl(), tailPosition)
+        llvmReturnType, copyDefaultFillArgRegsImpl(), copyDefaultFillArgTypeStrsImpl(), tailPosition)
     var concreteResult = resultReg
     if erasedReturn {
-        let word = coerceValueForLlvmTargetImpl(output, getFeatureRegBoxImpl(), "i64", "Int", llvmReturnType, resultReg)
-        concreteResult = reifyErasedWordImpl(output, getFeatureRegBoxImpl(), mapTypeState(returnType), word)
+        let word = coerceValueForLlvmTargetImpl(output, "i64", "Int", llvmReturnType, resultReg)
+        concreteResult = reifyErasedWordImpl(output, mapTypeState(returnType), word)
     }
     return CallDriverResult.new(concreteResult,
         lowLevelBuiltinResult.boundsCheckLabelCount)

@@ -4,6 +4,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import process.process.{processExit}
+import codegen.ir_codegen_state.{codegenRegBox}
 
 // Native word containers implement scalars/handles and an explicit String
 // slot. A concrete inline aggregate cannot be truncated, cast or retained
@@ -30,33 +31,33 @@ fun requireNativeOrderedMapKeyImpl(typeName: String) r: Void {
 }
 
 /// Preserve floating bit patterns when storing a scalar in a generic word.
-fun eraseFloatingWordImpl(output: StringBuilder, regBox: Array<Int>,
+fun eraseFloatingWordImpl(output: StringBuilder,
     source: String, value: String) r: String {
-    let bits = getNextRegFn(regBox)
+    let bits = getNextRegFn(codegenRegBox())
     if source == "double" {
         output.append("  " + bits + " = bitcast double " +
             normalizeDoubleLiteralForLlvmImpl(value) + " to i64\n")
         return bits
     }
     output.append("  " + bits + " = bitcast float " + value + " to i32\n")
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = zext i32 " + bits + " to i64\n")
     return word
 }
 
 /// Restore scalar/pointer bit patterns from the generic single-word ABI.
 /// This is representation conversion, rather than numeric conversion.
-fun reifyErasedWordImpl(output: StringBuilder, regBox: Array<Int>,
+fun reifyErasedWordImpl(output: StringBuilder,
     target: String, word: String) r: String {
     if target == "i64" { return word }
     if target == "float" {
-        let bits = getNextRegFn(regBox)
+        let bits = getNextRegFn(codegenRegBox())
         output.append("  " + bits + " = trunc i64 " + word + " to i32\n")
-        let result = getNextRegFn(regBox)
+        let result = getNextRegFn(codegenRegBox())
         output.append("  " + result + " = bitcast i32 " + bits + " to float\n"); return result
     }
     if target != "ptr" and target != "double" and target != "i1" and target != "i8" and target != "i16" and target != "i32" { return word }
-    let result = getNextRegFn(regBox)
+    let result = getNextRegFn(codegenRegBox())
     if target == "ptr" { output.append("  " + result + " = inttoptr i64 " + word + " to ptr\n"); return result }
     if target == "double" { output.append("  " + result + " = bitcast i64 " + word + " to double\n"); return result }
     if target == "i1" or target == "i8" or target == "i16" or target == "i32" {
@@ -65,7 +66,7 @@ fun reifyErasedWordImpl(output: StringBuilder, regBox: Array<Int>,
     return word
 }
 
-fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
+fun coerceValueForLlvmTargetImpl(output: StringBuilder,
     targetLlvmType: String, sourceSeenType: String, sourceLlvmType: String,
     valueReg: String) r: String {
 
@@ -81,13 +82,13 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
         return valueReg
     }
     if targetLlvmType == "double" and sourceLlvmType == "float" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = fpext float " + valueReg +
             " to double\n")
         return coercedReg
     }
     if targetLlvmType == "float" and sourceLlvmType == "double" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         let doubleValue = normalizeDoubleLiteralForLlvmImpl(valueReg)
         output.append("  " + coercedReg + " = fptrunc double " +
             doubleValue + " to float\n")
@@ -96,35 +97,35 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
     if (targetLlvmType == "i8" or targetLlvmType == "i16" or
         targetLlvmType == "i32") and sourceLlvmType == "i64" {
 
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = trunc i64 " + valueReg +
             " to " + targetLlvmType + "\n")
         return coercedReg
     }
     if targetLlvmType == "double" and sourceLlvmType == "i64" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = sitofp i64 " + valueReg +
             " to double\n")
         return coercedReg
     }
     if targetLlvmType == "double" and sourceLlvmType == "i1" {
-        let intReg = getNextRegFn(regBox)
+        let intReg = getNextRegFn(codegenRegBox())
         output.append("  " + intReg + " = zext i1 " + valueReg +
             " to i64\n")
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = sitofp i64 " + intReg +
             " to double\n")
         return coercedReg
     }
     if targetLlvmType == "i64" and sourceLlvmType == "double" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         let doubleValue = normalizeDoubleLiteralForLlvmImpl(valueReg)
         output.append("  " + coercedReg + " = fptosi double " + doubleValue +
             " to i64\n")
         return coercedReg
     }
     if targetLlvmType == "i64" and sourceLlvmType == "i1" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = zext i1 " + valueReg +
             " to i64\n")
         return coercedReg
@@ -133,7 +134,7 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
         (sourceLlvmType == "i8" or sourceLlvmType == "i16" or
             sourceLlvmType == "i32") {
 
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         var extendOp = "sext"
         if sourceSeenType == "UInt8" or sourceSeenType == "UInt16" or
             sourceSeenType == "UInt32" {
@@ -145,7 +146,7 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
         return coercedReg
     }
     if targetLlvmType == "i64" and sourceLlvmType == "ptr" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = ptrtoint ptr " + valueReg +
             " to i64\n")
         return coercedReg
@@ -154,19 +155,19 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
         if valueReg == "0" {
             return "null"
         }
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = inttoptr i64 " + valueReg +
             " to ptr\n")
         return coercedReg
     }
     if targetLlvmType == "i1" and sourceLlvmType == "i64" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         output.append("  " + coercedReg + " = icmp ne i64 " + valueReg +
             ", 0\n")
         return coercedReg
     }
     if targetLlvmType == "i1" and sourceLlvmType == "double" {
-        let coercedReg = getNextRegFn(regBox)
+        let coercedReg = getNextRegFn(codegenRegBox())
         let doubleValue = normalizeDoubleLiteralForLlvmImpl(valueReg)
         output.append("  " + coercedReg + " = fcmp one double " +
             doubleValue + ", 0.0\n")
@@ -176,65 +177,65 @@ fun coerceValueForLlvmTargetImpl(output: StringBuilder, regBox: Array<Int>,
 }
 
 // LLVM supplies target ABI alignment, including nested vectors and padding.
-fun emitLlvmTypeAlignmentImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitLlvmTypeAlignmentImpl(output: StringBuilder,
     llvmType: String) r: String {
-    let end = getNextRegFn(regBox)
+    let end = getNextRegFn(codegenRegBox())
     output.append("  " + end + " = getelementptr { i8, " + llvmType +
         " }, ptr null, i32 0, i32 1\n")
-    let alignment = getNextRegFn(regBox)
+    let alignment = getNextRegFn(codegenRegBox())
     output.append("  " + alignment + " = ptrtoint ptr " + end + " to i64\n")
     return alignment
 }
-fun emitLlvmTypeSizeImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitLlvmTypeSizeImpl(output: StringBuilder,
     llvmType: String) r: String {
-    let end = getNextRegFn(regBox)
+    let end = getNextRegFn(codegenRegBox())
     output.append("  " + end + " = getelementptr " + llvmType +
         ", ptr null, i32 1\n")
-    let size = getNextRegFn(regBox)
+    let size = getNextRegFn(codegenRegBox())
     output.append("  " + size + " = ptrtoint ptr " + end + " to i64\n")
     return size
 }
-fun emitTypedArrayAllocationImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitTypedArrayAllocationImpl(output: StringBuilder,
     llvmType: String) r: String {
-    let size = emitLlvmTypeSizeImpl(output, regBox, llvmType)
-    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
-    let array = getNextRegFn(regBox)
+    let size = emitLlvmTypeSizeImpl(output, llvmType)
+    let alignment = emitLlvmTypeAlignmentImpl(output, llvmType)
+    let array = getNextRegFn(codegenRegBox())
     output.append("  " + array + " = call ptr @seen_arr_new_typed_ptr(i64 " +
         size + ", i64 " + alignment + ")\n")
     return array
 }
 
-fun emitLlvmAllocationSizeImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitLlvmAllocationSizeImpl(output: StringBuilder,
     llvmType: String, minimumBytes: Int) r: String {
-    let rawSize = emitLlvmTypeSizeImpl(output, regBox, llvmType)
-    let small = getNextRegFn(regBox)
+    let rawSize = emitLlvmTypeSizeImpl(output, llvmType)
+    let small = getNextRegFn(codegenRegBox())
     output.append("  " + small + " = icmp ult i64 " + rawSize + ", " + minimumBytes.toString() + "\n")
-    let size = getNextRegFn(regBox)
+    let size = getNextRegFn(codegenRegBox())
     output.append("  " + size + " = select i1 " + small + ", i64 " +
         minimumBytes.toString() + ", i64 " + rawSize + "\n")
     return size
 }
-fun emitTypedInlineStorageAllocImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitTypedInlineStorageAllocImpl(output: StringBuilder,
     llvmType: String, bytes: Int) r: String {
-    let size = emitLlvmAllocationSizeImpl(output, regBox, llvmType, bytes)
-    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
-    let storage = getNextRegFn(regBox)
+    let size = emitLlvmAllocationSizeImpl(output, llvmType, bytes)
+    let alignment = emitLlvmTypeAlignmentImpl(output, llvmType)
+    let storage = getNextRegFn(codegenRegBox())
     output.append("  " + storage + " = call ptr @seen_inline_storage_alloc(i64 " +
         size + ", i64 " + alignment + ")\n")
     return storage
 }
-fun emitTypedInlineStorageFreeImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitTypedInlineStorageFreeImpl(output: StringBuilder,
     llvmType: String, storage: String, bytes: Int) r: Void {
-    let size = emitLlvmAllocationSizeImpl(output, regBox, llvmType, bytes)
-    let alignment = emitLlvmTypeAlignmentImpl(output, regBox, llvmType)
+    let size = emitLlvmAllocationSizeImpl(output, llvmType, bytes)
+    let alignment = emitLlvmTypeAlignmentImpl(output, llvmType)
     output.append("  call void @seen_inline_storage_free(ptr " + storage +
         ", i64 " + size + ", i64 " + alignment + ")\n")
 }
-fun releaseTypedLiteralStorageImpl(output: StringBuilder, regBox: Array<Int>,
+fun releaseTypedLiteralStorageImpl(output: StringBuilder,
     storage: String, bytes: Int, llvmType: String) r: Void {
     var allocationBytes = bytes
     if allocationBytes < 8 { allocationBytes = 8 }
-    emitTypedInlineStorageFreeImpl(output, regBox, llvmType, storage,
+    emitTypedInlineStorageFreeImpl(output, llvmType, storage,
         allocationBytes)
 }
 
@@ -246,21 +247,21 @@ fun releaseLiteralStorageImpl(output: StringBuilder, storage: String, bytes: Int
     output.append("  call void @seen_pool_free(ptr " + storage + ", i64 " +
         allocationBytes.toString() + ") ; release copied literal storage\n")
 }
-fun loadOwnedLiteralValueImpl(output: StringBuilder, regBox: Array<Int>,
+fun loadOwnedLiteralValueImpl(output: StringBuilder,
     llvmType: String, storage: String, bytes: Int) r: String {
-    let value = getNextRegFn(regBox)
+    let value = getNextRegFn(codegenRegBox())
     output.append("  " + value + " = load " + llvmType + ", ptr " + storage + "\n")
-    releaseTypedLiteralStorageImpl(output, regBox, storage, bytes, llvmType)
+    releaseTypedLiteralStorageImpl(output, storage, bytes, llvmType)
     return value
 }
 
 // Leaf release operation shared by explicit and automatic class cleanup.
-fun emitPoolFreeValueSlotCoreImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitPoolFreeValueSlotCoreImpl(output: StringBuilder,
     valueSlotReg: String, classSize: Int) r: Void {
 
-    let valReg = getNextRegFn(regBox)
+    let valReg = getNextRegFn(codegenRegBox())
     output.append("  " + valReg + " = load i64, ptr " + valueSlotReg + "\n")
-    let ptrReg = getNextRegFn(regBox)
+    let ptrReg = getNextRegFn(codegenRegBox())
     output.append("  " + ptrReg + " = inttoptr i64 " + valReg + " to ptr\n")
     output.append("  call void @seen_pool_free(ptr " + ptrReg + ", i64 " +
         classSize.toString() + ")\n")
@@ -274,9 +275,9 @@ fun nullableAggregateStorageBytesImpl(bytes: Int) r: Int {
 }
 
 fun emitBorrowedNullableHeaderSnapshotCoreImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool) r: String {
-    return emitNullableHeaderSnapshotImpl(output, regBox, sourceWord,
+    return emitNullableHeaderSnapshotImpl(output, sourceWord,
         payloadLlvmType, payloadBytes, boxedPayload, false)
 }
 
@@ -284,9 +285,9 @@ fun emitBorrowedNullableHeaderSnapshotCoreImpl(output: StringBuilder,
 // `T?` header. Snapshot that inner box for a native `T?` consumer; a zero
 // object or a zero box is absent. The object itself is left untouched.
 fun emitSourceOptionNativeSnapshotImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool) r: String {
-    return emitNullableHeaderSnapshotImpl(output, regBox, sourceWord,
+    return emitNullableHeaderSnapshotImpl(output, sourceWord,
         payloadLlvmType, payloadBytes, boxedPayload, true)
 }
 
@@ -295,41 +296,41 @@ fun emitSourceOptionNativeSnapshotImpl(output: StringBuilder,
 // storage is released. Copying the object's words instead would expose its
 // box pointer as the payload.
 fun emitSourceOptionAdoptNativeHeaderImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String) r: String {
-    let outer = getNextRegFn(regBox)
+    sourceWord: String) r: String {
+    let outer = getNextRegFn(codegenRegBox())
     output.append("  " + outer + " = inttoptr i64 " + sourceWord + " to ptr\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
-    let inner = getNextRegFn(regBox)
+    let inner = getNextRegFn(codegenRegBox())
     output.append("  " + inner + " = load i64, ptr " + slot + "\n")
-    emitTypedInlineStorageFreeImpl(output, regBox, "{ i1, i64 }", outer, 16)
+    emitTypedInlineStorageFreeImpl(output, "{ i1, i64 }", outer, 16)
     return inner
 }
 
 fun emitNullableHeaderSnapshotImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool, throughSourceOption: Bool) r: String {
-    let header = getNextRegFn(regBox)
-    let suffix = regBox[0].toString()
+    let header = getNextRegFn(codegenRegBox())
+    let suffix = codegenRegBox()[0].toString()
     let absent = "option.view.absent." + suffix
     let copy = "option.view.copy." + suffix
     let payload = "option.view.payload." + suffix
     let done = "option.view.done." + suffix
     output.append("  " + header + " = call ptr @seen_pool_alloc(i64 24)\n")
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + sourceWord + ", 0\n")
     var boxWord = sourceWord
     if throughSourceOption {
         let unwrap = "option.view.unwrap." + suffix
         output.append("  br i1 " + empty + ", label %" + absent +
             ", label %" + unwrap + "\n" + unwrap + ":\n")
-        let outer = getNextRegFn(regBox)
+        let outer = getNextRegFn(codegenRegBox())
         output.append("  " + outer + " = inttoptr i64 " + sourceWord + " to ptr\n")
-        let slot = getNextRegFn(regBox)
+        let slot = getNextRegFn(codegenRegBox())
         output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
-        boxWord = getNextRegFn(regBox)
+        boxWord = getNextRegFn(codegenRegBox())
         output.append("  " + boxWord + " = load i64, ptr " + slot + "\n")
-        let boxEmpty = getNextRegFn(regBox)
+        let boxEmpty = getNextRegFn(codegenRegBox())
         output.append("  " + boxEmpty + " = icmp eq i64 " + boxWord + ", 0\n")
         output.append("  br i1 " + boxEmpty + ", label %" + absent +
             ", label %" + copy + "\n" + absent + ":\n")
@@ -339,76 +340,76 @@ fun emitNullableHeaderSnapshotImpl(output: StringBuilder,
     }
     output.append("  store i1 false, ptr " + header + "\n")
     output.append("  br label %" + done + "\n" + copy + ":\n")
-    let source = getNextRegFn(regBox)
+    let source = getNextRegFn(codegenRegBox())
     output.append("  " + source + " = inttoptr i64 " + boxWord + " to ptr\n")
     output.append("  call void @llvm.memcpy.p0.p0.i64(ptr " + header +
         ", ptr " + source + ", i64 24, i1 false)\n")
     if boxedPayload {
-        let present = getNextRegFn(regBox)
+        let present = getNextRegFn(codegenRegBox())
         output.append("  " + present + " = load i1, ptr " + source + "\n")
         output.append("  br i1 " + present + ", label %" + payload +
             ", label %" + done + "\n" + payload + ":\n")
-        let sourceSlot = getNextRegFn(regBox)
+        let sourceSlot = getNextRegFn(codegenRegBox())
         output.append("  " + sourceSlot + " = getelementptr i8, ptr " + source + ", i64 8\n")
-        let sourcePayloadWord = getNextRegFn(regBox)
+        let sourcePayloadWord = getNextRegFn(codegenRegBox())
         output.append("  " + sourcePayloadWord + " = load i64, ptr " + sourceSlot + "\n")
-        let sourceStorage = getNextRegFn(regBox)
+        let sourceStorage = getNextRegFn(codegenRegBox())
         output.append("  " + sourceStorage + " = inttoptr i64 " + sourcePayloadWord + " to ptr\n")
-        let value = getNextRegFn(regBox)
+        let value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = load " + payloadLlvmType + ", ptr " + sourceStorage + "\n")
-        let storage = emitTypedInlineStorageAllocImpl(output, regBox,
+        let storage = emitTypedInlineStorageAllocImpl(output,
             payloadLlvmType, nullableAggregateStorageBytesImpl(payloadBytes))
         output.append("  store " + payloadLlvmType + " " + value + ", ptr " + storage + "\n")
-        let storageWord = getNextRegFn(regBox)
+        let storageWord = getNextRegFn(codegenRegBox())
         output.append("  " + storageWord + " = ptrtoint ptr " + storage + " to i64\n")
-        let targetSlot = getNextRegFn(regBox)
+        let targetSlot = getNextRegFn(codegenRegBox())
         output.append("  " + targetSlot + " = getelementptr i8, ptr " + header + ", i64 8\n")
         output.append("  store i64 " + storageWord + ", ptr " + targetSlot + "\n")
     }
     output.append("  br label %" + done + "\n" + done + ":\n")
-    let result = getNextRegFn(regBox)
+    let result = getNextRegFn(codegenRegBox())
     output.append("  " + result + " = ptrtoint ptr " + header + " to i64\n")
     return result
 }
 
-fun emitSourceOptionHeaderImpl(output: StringBuilder, regBox: Array<Int>,
+fun emitSourceOptionHeaderImpl(output: StringBuilder,
     innerWord: String, present: String) r: String {
-    let outer = emitTypedInlineStorageAllocImpl(output, regBox, "{ i1, i64 }", 16)
+    let outer = emitTypedInlineStorageAllocImpl(output, "{ i1, i64 }", 16)
     output.append("  store i1 " + present + ", ptr " + outer + "\n")
-    let slot = getNextRegFn(regBox)
+    let slot = getNextRegFn(codegenRegBox())
     output.append("  " + slot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
     output.append("  store i64 " + innerWord + ", ptr " + slot + "\n")
-    let word = getNextRegFn(regBox)
+    let word = getNextRegFn(codegenRegBox())
     output.append("  " + word + " = ptrtoint ptr " + outer + " to i64\n")
     return word
 }
 
 fun emitSourceOptionBorrowedSnapshotImpl(output: StringBuilder,
-    regBox: Array<Int>, sourceWord: String, payloadLlvmType: String,
+    sourceWord: String, payloadLlvmType: String,
     payloadBytes: Int, boxedPayload: Bool, directNullableLink: Bool) r: String {
-    let outerWord = emitSourceOptionHeaderImpl(output, regBox, "0", "false")
-    let outer = getNextRegFn(regBox)
+    let outerWord = emitSourceOptionHeaderImpl(output, "0", "false")
+    let outer = getNextRegFn(codegenRegBox())
     output.append("  " + outer + " = inttoptr i64 " + outerWord + " to ptr\n")
-    let suffix = regBox[0].toString()
+    let suffix = codegenRegBox()[0].toString()
     let copy = "source.option.view.copy." + suffix
     let done = "source.option.view.done." + suffix
-    let empty = getNextRegFn(regBox)
+    let empty = getNextRegFn(codegenRegBox())
     output.append("  " + empty + " = icmp eq i64 " + sourceWord + ", 0\n")
     output.append("  br i1 " + empty + ", label %" + done + ", label %" + copy + "\n" + copy + ":\n")
-    let source = getNextRegFn(regBox)
+    let source = getNextRegFn(codegenRegBox())
     output.append("  " + source + " = inttoptr i64 " + sourceWord + " to ptr\n")
-    let present = getNextRegFn(regBox)
+    let present = getNextRegFn(codegenRegBox())
     output.append("  " + present + " = load i1, ptr " + source + "\n")
-    let sourceSlot = getNextRegFn(regBox)
+    let sourceSlot = getNextRegFn(codegenRegBox())
     output.append("  " + sourceSlot + " = getelementptr { i1, i64 }, ptr " + source + ", i32 0, i32 1\n")
-    let sourceInner = getNextRegFn(regBox)
+    let sourceInner = getNextRegFn(codegenRegBox())
     output.append("  " + sourceInner + " = load i64, ptr " + sourceSlot + "\n")
     var inner = sourceInner
     if not directNullableLink {
-        inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output, regBox,
+        inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output,
             sourceInner, payloadLlvmType, payloadBytes, boxedPayload)
     }
-    let targetSlot = getNextRegFn(regBox)
+    let targetSlot = getNextRegFn(codegenRegBox())
     output.append("  " + targetSlot + " = getelementptr { i1, i64 }, ptr " + outer + ", i32 0, i32 1\n")
     output.append("  store i64 " + inner + ", ptr " + targetSlot + "\n  store i1 " + present + ", ptr " + outer + "\n")
     output.append("  br label %" + done + "\n" + done + ":\n")
