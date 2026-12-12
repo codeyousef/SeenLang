@@ -368,10 +368,13 @@ fun main() r: Int {
         inferredConvention("m::readFailure", 0) == "borrow",
         "constructor and array stores own their elements inside returned calls; direct field queries remain borrowed")
     let argumentEnv = LocalTypeEnv.new("m", "value-counts.seen")
+    let readIndex = registry.findCanonical("m::read")
+    let releaseIndex = registry.findCanonical("m::release")
+    let mutateIndex = registry.findCanonical("m::mutateResource")
     requireCountInference(localArgumentIsReadOnly(argumentEnv, registry,
-        registry.findCanonical("m::read"), 0) and
-        not localArgumentIsReadOnly(argumentEnv, registry, registry.findCanonical("m::release"), 0) and
-        not localArgumentIsReadOnly(argumentEnv, registry, registry.findCanonical("m::mutateResource"), 0),
+        readIndex, 0) and
+        not localArgumentIsReadOnly(argumentEnv, registry, releaseIndex, 0) and
+        not localArgumentIsReadOnly(argumentEnv, registry, mutateIndex, 0),
         "cached call signatures preserve borrow/ref/own for nullable payload ownership")
     let pathFrontend = run_frontend_declarations("data struct Packet(text: String, tag: Int) { fun drop() {} }\nclass Part { var pair: Packet }\nclass Tracked { var child: Part; var mark: Packet; fun drop() { this.child.pair.free(); if true { let child: Part = this.child; child.pair.free() }; this.mark.drop() } }\nclass Empty { fun drop() {} }\nclass Ordinary { fun read() r: Int { return 7 } }\n", "destructor-paths.seen", "en")
     requireCountInference(pathFrontend.success, "destructor path source must parse")

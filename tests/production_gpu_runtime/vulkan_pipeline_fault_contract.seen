@@ -25,11 +25,11 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun pipelineFaultTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native pipeline fault setup failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 private fun pipelineFaultCacheTake(result: Result<GpuVulkanCacheData, GpuError>) r: GpuVulkanCacheData {
     if result.isErr() { println(result.unwrapErr().code); abort("genuine pipeline cache capture failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 /// One gpu.cache_rejected diagnostic at operation, caused by exactly one
 /// failure with the given code.
@@ -49,7 +49,7 @@ fun pipelineCaptureRejected(result: Result<GpuVulkanCacheData, GpuError>) r: Voi
 }
 fun pipelineFaultRejected<T>(result: Result<T, GpuError>, mode: String, expectedOperation: String) r: Void {
     if result.isOkay() { abort("native constructor or cache fault was admitted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     var code = "gpu.invalid"; var native = 0 as Int64
     if mode.contains("status") or mode == "pipeline-create-partial" { code = "gpu.out_of_memory"; native = -1 as Int64 }
     if mode.contains("incomplete") { code = "gpu.invalid"; native = 5 as Int64 }
@@ -81,8 +81,8 @@ private fun bufferUnborrowed(borrow buffer: GpuBuffer<UInt32>) r: Void {
     let slot = buffer.core.slots[buffer.slot]
     if slot.readers != 0 or slot.writers != 0 { abort("failed prepared constructor did not consume every region") }
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics(); let arguments = args()
+fun pipelineFaultRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 5 { abort("requires actual foundation SPIR-V reflection mode and explicit software-reference") }
     if arguments[4] != "software-reference" { abort("fault fixture requires explicitly selected software-reference Vulkan") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("artifact input size is invalid") }
@@ -174,6 +174,12 @@ fun main() r: Int { unsafe {
     released(stream.release(), true); released(allocator.release(), true); released(context.release(), true); released(device.release(), true)
     physical.release(); limits.release(); releaseOperation(op)
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
+} }
+/// The contract runs in pipelineFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    pipelineFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("pipeline fault fixture retained Seen or atomic ownership") }
     println("PASS: real Vulkan pipeline constructor faults preserve typed errors and exact native and Seen ownership")
     return 0

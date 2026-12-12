@@ -39,7 +39,7 @@ for profile in fast release undefined address; do
         else
             if [ "$name" = vulkan_provider ]; then
                 # Migrated to the full rules: a refused release hands its owner back.
-                (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen")
+                compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
             else
                 compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
             fi
@@ -65,7 +65,7 @@ for name in "${native_fixtures[@]}" vulkan_properties_fuzz; do
     if [ "$name" = vulkan_abi ] || [ "$name" = vulkan_properties_fuzz ]; then
         compile_fixture fast "coverage-$name" "$source"
     elif [ "$name" = vulkan_provider ]; then
-        (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture fast "coverage-$name" "$source")
+        compile_vulkan_fixture fast "coverage-$name" "$source"
     else
         compile_vulkan_fixture fast "coverage-$name" "$source"
     fi

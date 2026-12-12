@@ -19,7 +19,7 @@ import typechecker.type_ref.{TypeRef, parseTypeRef}
 import typechecker.ownership_rules.{conventionTableClear, conventionTableSet, conventionTableWord}
 import codegen.ir_generic_aggregate_visit.{refreshConcreteCopySignatureImpl, copyGenericInstantiationConventionsImpl, normalizeConcreteResultConventionImpl, instantiateGenericAggregateClassImpl, appendGenericAggregateClassesImpl, copyGenericAggregateAnnotationImpl, visitGenericAggregateProgramImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
-import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import codegen.ir_codegen_global_state.{getActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
@@ -405,12 +405,11 @@ fun concreteCallSemanticIdentity() r: Bool {
     let parsed = run_frontend(source, "compiler_seen/src/concrete_identity.seen")
     if not parsed.success { return false }
     registerGenericAggregateDeclarationImpl(parsed.program, "identity", "identity.seen")
-    let registry = genericAggregateRegistryImpl()
-    registry.setConcreteTypeSourceIdentity("identity::Closed",
+    genericAggregateRegistryImpl().setConcreteTypeSourceIdentity("identity::Closed",
         "identity::Result<identity::Payload,Int>")
-    registry.setConcreteTypeSourceIdentity("identity::OtherClosed",
+    genericAggregateRegistryImpl().setConcreteTypeSourceIdentity("identity::OtherClosed",
         "identity::OtherResult<identity::Payload,Int>")
-    let table = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    let table = resolveLocalTypes(parsed.program, "identity", "identity.seen", genericAggregateRegistryImpl())
     if table.diagnostics.length() != 0 { return false }
     // Unification may inspect the source identity, but cannot change the
     // physical signature or accept a different nominal declaration.
@@ -420,14 +419,14 @@ fun concreteCallSemanticIdentity() r: Bool {
     // Return walk, since b245dd429); a pass that rewrites a signature
     // republishes it with refreshConcreteCopySignatureImpl, as replay does.
     refreshConcreteCopySignatureImpl(parsed.program.items[7].function, "identity::replay")
-    let rejected = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    let rejected = resolveLocalTypes(parsed.program, "identity", "identity.seen", genericAggregateRegistryImpl())
     if rejected.diagnostics.length() == 0 or
         rejected.diagnostics[0].code != "E_TYPE_BOUND" { return false }
-    if registry.concreteTypeSourceIdentity("identity::Payload") != "" { return false }
+    if genericAggregateRegistryImpl().concreteTypeSourceIdentity("identity::Payload") != "" { return false }
     parsed.program.items[7].function.returnType.typeName = "Closed"
     refreshConcreteCopySignatureImpl(parsed.program.items[7].function, "identity::replay")
-    registry.setConcreteTypeSourceIdentity("identity::Closed", "identity::Closed")
-    let cyclic = resolveLocalTypes(parsed.program, "identity", "identity.seen", registry)
+    genericAggregateRegistryImpl().setConcreteTypeSourceIdentity("identity::Closed", "identity::Closed")
+    let cyclic = resolveLocalTypes(parsed.program, "identity", "identity.seen", genericAggregateRegistryImpl())
     return cyclic.diagnostics.length() > 0 and
         cyclic.diagnostics[0].code == "E_TYPE_BOUND"
 }
@@ -471,26 +470,25 @@ fun canonicalOptionStorageFields() r: Bool {
     if not parsed.success { return false }
     let moduleName = "seen_std.src.core.option"
     registerGenericAggregateDeclarationImpl(parsed.program, moduleName, "seen_std/src/core/option.seen")
-    let registry = genericAggregateRegistryImpl()
     let env = LocalTypeEnv.new(moduleName, "seen_std/src/core/option.seen")
     let owner = moduleName + "::Option"
-    let genericThis = localThisType(env, registry, owner, owner + ".Replace")
-    if localFieldType(env, registry, genericThis, "hasValue") != "Bool" { return false }
+    let genericThis = localThisType(env, genericAggregateRegistryImpl(), owner, owner + ".Replace")
+    if localFieldType(env, genericAggregateRegistryImpl(), genericThis, "hasValue") != "Bool" { return false }
     // Option's storage slot `value: T?` is a raw nullable payload (null when
     // empty), not a nested Source Option: it reads as T?, substituted.
-    if localFieldType(env, registry, genericThis, "value") != "generic:" + owner + "::T?" { return false }
-    if localFieldType(env, registry, owner + "<Int>", "value") != "Int?" { return false }
-    if localFieldType(env, registry, owner + "<Link<Int>>", "value") != "Link<Int>?" { return false }
-    if localFieldType(env, registry, "Link<" + owner + "<Int>>", "hasValue") != "Bool" { return false }
-    let checked = resolveLocalTypes(parsed.program, moduleName, "seen_std/src/core/option.seen", registry)
+    if localFieldType(env, genericAggregateRegistryImpl(), genericThis, "value") != "generic:" + owner + "::T?" { return false }
+    if localFieldType(env, genericAggregateRegistryImpl(), owner + "<Int>", "value") != "Int?" { return false }
+    if localFieldType(env, genericAggregateRegistryImpl(), owner + "<Link<Int>>", "value") != "Link<Int>?" { return false }
+    if localFieldType(env, genericAggregateRegistryImpl(), "Link<" + owner + "<Int>>", "hasValue") != "Bool" { return false }
+    let checked = resolveLocalTypes(parsed.program, moduleName, "seen_std/src/core/option.seen", genericAggregateRegistryImpl())
     if checked.diagnostics.length() != 0 { return false }
     // A user class with the same leaf keeps its exact nominal storage types.
     let user = run_frontend("class Payload { var value: Int } class Option<T> { var hasValue: Int; var value: T }", "compiler_seen/src/user_option.seen")
     if not user.success { return false }
     registerGenericAggregateDeclarationImpl(user.program, "user_option", "user_option.seen")
     let userEnv = LocalTypeEnv.new("user_option", "user_option.seen")
-    return localFieldType(userEnv, registry, "user_option::Option<user_option::Payload>", "value") == "user_option::Payload" and
-        localFieldType(userEnv, registry, "user_option::Option<Int>", "hasValue") == "Int"
+    return localFieldType(userEnv, genericAggregateRegistryImpl(), "user_option::Option<user_option::Payload>", "value") == "user_option::Payload" and
+        localFieldType(userEnv, genericAggregateRegistryImpl(), "user_option::Option<Int>", "hasValue") == "Int"
 }
 
 // This is the exact canonical receiver and explicit Some call shape used
@@ -597,9 +595,8 @@ fun foreignResultStorageActualIdentity() r: Bool {
     }
     registerGenericAggregateDeclarationImpl(template.program, moduleName,
         "seen_std/src/core/result.seen")
-    let registry = genericAggregateRegistryImpl()
     let checked = resolveLocalTypes(template.program, moduleName,
-        "seen_std/src/core/result.seen", registry)
+        "seen_std/src/core/result.seen", genericAggregateRegistryImpl())
     if checked.diagnostics.length() != 0 { return false }
     let env = LocalTypeEnv.new(moduleName, "seen_std/src/core/result.seen")
     // A same-leaf type in the template module must remain a different type.
@@ -607,7 +604,7 @@ fun foreignResultStorageActualIdentity() r: Bool {
     if not shadow.success { return false }
     registerGenericAggregateDeclarationImpl(shadow.program, moduleName,
         "seen_std/src/core/result.seen")
-    return localFieldType(env, registry, moduleName + "::Storage", "errStorage") ==
+    return localFieldType(env, genericAggregateRegistryImpl(), moduleName + "::Storage", "errStorage") ==
         "Array<caller.payload::Payload>"
 }
 
@@ -682,6 +679,13 @@ fun hierarchyClassBodyDemand() r: Bool {
     return false
 }
 
+// The ABI verdict for one declaration of the shared registry; the index is
+// looked up first, because findCanonical updates the registry's caches.
+fun foreignHandleAbiOf(canonical: String) r: Bool {
+    let index = genericAggregateRegistryImpl().findCanonical(canonical)
+    return localGenericForeignHandleAbi(genericAggregateRegistryImpl(), index)
+}
+
 fun fixedGenericForeignHandleSchema() r: Bool {
     resetGenericAggregateSpecializationImpl()
     let source = "class State<T> { var values: Array<T> } " +
@@ -700,17 +704,16 @@ fun fixedGenericForeignHandleSchema() r: Bool {
     let parsed = run_frontend(source, "generic-foreign.seen", "en")
     if not parsed.success { return false }
     registerGenericAggregateDeclarationImpl(parsed.program, "foreign_handle", "generic-foreign.seen")
-    let registry = genericAggregateRegistryImpl()
-    if not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt")) or
-        not localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::view")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badWord")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badInline")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badArray")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badCallback")) or
-        localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::badRepr")) {
+    if not foreignHandleAbiOf("foreign_handle::adopt") or
+        not foreignHandleAbiOf("foreign_handle::view") or
+        foreignHandleAbiOf("foreign_handle::badWord") or
+        foreignHandleAbiOf("foreign_handle::badInline") or
+        foreignHandleAbiOf("foreign_handle::badArray") or
+        foreignHandleAbiOf("foreign_handle::badCallback") or
+        foreignHandleAbiOf("foreign_handle::badRepr") {
         return false
     }
-    let table = resolveLocalTypes(parsed.program, "foreign_handle", "generic-foreign.seen", registry)
+    let table = resolveLocalTypes(parsed.program, "foreign_handle", "generic-foreign.seen", genericAggregateRegistryImpl())
     if table.diagnostics.length() != 0 { return false }
     var i = 0
     while i < table.functionItems.length() {
@@ -724,7 +727,7 @@ fun fixedGenericForeignHandleSchema() r: Bool {
     let shadow = run_frontend("data struct State<T>(value: T)", "foreign-shadow.seen", "en")
     if not shadow.success { return false }
     registerGenericAggregateDeclarationImpl(shadow.program, "foreign_shadow", "foreign-shadow.seen")
-    return localGenericForeignHandleAbi(registry, registry.findCanonical("foreign_handle::adopt"))
+    return foreignHandleAbiOf("foreign_handle::adopt")
 }
 
 // Reparse and consume the actual class twice, as prepared validation then ABI
@@ -770,8 +773,12 @@ fun hostedAggregateConsumerBindings() r: Bool {
     visitGenericAggregateProgramImpl(consumer.program, "consumer", false)
     visitGenericAggregateProgramImpl(consumer.program, "consumer", false)
     if genericAggregateRegistryImpl().importOwners.length() != before + 2 { return false }
+    // The pass reads only the registry it is handed, taken out of the global
+    // for the call as the driver does.
+    let consumerRegistry = takeModuleFunctionBindingRegistryImpl()
     let checked = checkLexicalSemanticModule(consumer.program, "consumer",
-        "hosted-consumer.seen", genericAggregateRegistryImpl())
+        "hosted-consumer.seen", consumerRegistry)
+    restoreModuleFunctionBindingRegistryImpl(consumerRegistry)
     if not checked.success { return false }
     // A real foreign declaration using the selected physical spelling cannot
     // redirect the compiler's declaration edge or be overwritten silently.
@@ -1049,9 +1056,8 @@ fun typedOwnerCleanupDemand() r: Bool {
 fun nativeBuilderFieldIdentity() r: Bool {
     let previousRoot = moduleNativeStdlibRootImpl()
     resetModuleFunctionBindingRegistryImpl()
-    let registry = moduleFunctionBindingRegistryImpl()
     prepareModuleFunctionIdentityImpl("builder_fields", "builder-fields.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     let names = ["JsonParser"]
     let layouts = ["{ i64 }"]
     let fields = ["marker"]
@@ -1064,26 +1070,28 @@ fun nativeBuilderFieldIdentity() r: Bool {
         getSeenFieldTypeImpl("StringBuilder", "totalLength", names, fields, types) != "Int" or
         getSeenFieldTypeImpl("StringBuilder", "unknown", names, fields, types) != "" or
         resolveStructFieldLlvmTypeImpl("StringBuilder", "parts", names, fields, types, llvmTypes, "", "", "", 0, "") != "ptr" { return false }
-    if not registry.registerDeclaration("builder_fields", "NativeBuilder", "Alias",
+    if not moduleFunctionBindingRegistryImpl().registerDeclaration("builder_fields", "NativeBuilder", "Alias",
         "builder_fields::NativeBuilder", "builder-fields.seen", 1, 1) { return false }
-    registry.declarationDetails[registry.findCanonical("builder_fields::NativeBuilder")] =
+    let detailIndex1068 = moduleFunctionBindingRegistryImpl().findCanonical("builder_fields::NativeBuilder")
+    moduleFunctionBindingRegistryImpl().declarationDetails[detailIndex1068] =
         "seen_std.src.str.string::StringBuilder"
     if not moduleNativeStringBuilderTypeImpl("NativeBuilder") { return false }
-    if not registry.registerDeclaration("seen_std.src.str.string", "StringBuilder", "Class",
+    if not moduleFunctionBindingRegistryImpl().registerDeclaration("seen_std.src.str.string", "StringBuilder", "Class",
         "seen_std.src.str.string::StringBuilder", "/untrusted/str/string.seen", 1, 1) { return false }
     setModuleNativeStdlibRootImpl("/trusted/seen_std/src")
     if moduleNativeStringBuilderTypeImpl("NativeBuilder") or
         moduleNativeStringBuilderTypeImpl("seen_std.src.str.string::StringBuilder") { return false }
-    registry.files[registry.findCanonical("seen_std.src.str.string::StringBuilder")] =
+    let detailIndex1076 = moduleFunctionBindingRegistryImpl().findCanonical("seen_std.src.str.string::StringBuilder")
+    moduleFunctionBindingRegistryImpl().files[detailIndex1076] =
         "/trusted/seen_std/src/str/string.seen"
     if not moduleNativeStringBuilderTypeImpl("NativeBuilder") { return false }
-    if not registry.registerDeclaration("builder_fields", "StringBuilder", "Class",
+    if not moduleFunctionBindingRegistryImpl().registerDeclaration("builder_fields", "StringBuilder", "Class",
         "builder_fields::StringBuilder", "builder-fields.seen", 1, 1) { return false }
     names[0] = "StringBuilder"; layouts[0] = "{ i64, i1, i64 }"
     fields[0] = "data,parts,totalLength"; types[0] = "Int|Bool|Int"
     if moduleNativeStringBuilderTypeImpl("StringBuilder") or
         moduleNativeStringBuilderTypeImpl("builder_fields::StringBuilder") { return false }
-    // The field layout lookup reads the codegen registry's class tables.
+    // The field layout lookup reads the codegen moduleFunctionBindingRegistryImpl()'s class tables.
     let savedNames = replace(structNames, ["StringBuilder"])
     let savedLayouts = replace(structLayouts, ["{ i64, i1, i64 }"])
     let savedFields = replace(structFieldNames, ["data,parts,totalLength"])
@@ -1095,9 +1103,9 @@ fun nativeBuilderFieldIdentity() r: Bool {
         getSeenFieldTypeImpl("StringBuilder", "parts", names, fields, types) != "Bool" or
         resolveStructFieldLlvmTypeImpl("StringBuilder", "data", names, fields, types, llvmTypes, "", "", "", 0, "") != "i64" or
         resolveStructFieldLlvmTypeImpl("StringBuilder", "parts", names, fields, types, llvmTypes, "", "", "", 0, "") != "i1" { return false }
-    registry.registerImport("builder_import", "ImportedBuilder", "builder_fields", "StringBuilder")
+    moduleFunctionBindingRegistryImpl().registerImport("builder_import", "ImportedBuilder", "builder_fields", "StringBuilder")
     prepareModuleFunctionIdentityImpl("builder_import", "builder-import.seen")
-    installModuleFreeFunctionBindingsImpl(registry)
+    installModuleFreeFunctionBindingsImpl(moduleFunctionBindingRegistryImpl())
     if moduleNativeStringBuilderTypeImpl("ImportedBuilder") { return false }
     resetModuleFunctionIdentitiesImpl()
     setModuleNativeStdlibRootImpl(previousRoot)
@@ -1183,13 +1191,13 @@ fun main() r: Int {
     if specializeGenericTypeImpl("alpha::Pair<beta::Right, Float>", "Pair", "Left") != "beta::Right" { return 12 }
     if specializeGenericTypeImpl("alpha::Pair<beta::Right, Float>", "Pair", "Pair<Left,Right>") != "Pair<beta::Right,Float>" { return 13 }
     if specializeGenericTypeImpl("alpha::Pair<Int, Float>", "Pair", "(Left,beta::Right) -> Array<Right>") != "(Int,beta::Right) -> Array<Float>" { return 14 }
-    let baseline = seen_memory_used_bytes()
+    let baseline = unsafe { seen_memory_used_bytes() }
     var i = 0
     while i < 10000 {
         if genericAggregateClassParameterNameImpl("alpha::Pair", 1, 2) != "Right" { return 7 }
         i = i + 1
     }
-    if seen_memory_used_bytes() != baseline { return 8 }
+    if unsafe { seen_memory_used_bytes() } != baseline { return 8 }
     println("PASS: scoped generic metadata lookup without whole-table allocations")
     return 0
 }

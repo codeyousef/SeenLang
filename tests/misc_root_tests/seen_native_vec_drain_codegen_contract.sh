@@ -16,7 +16,6 @@ FIXTURE_ARTIFACT_PREFIX=native-vec-drain-codegen
 ATTESTED_SEEN="$ATTESTED"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
-export SEEN_INTERNAL_UNMIGRATED_TESTS=0
 source "$ROOT/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
     compile_case "$profile" fallible "$ROOT/tests/fixtures/native-vec-drain/fallible_snapshot.seen"

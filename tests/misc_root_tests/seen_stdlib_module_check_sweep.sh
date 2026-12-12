@@ -47,7 +47,7 @@ while IFS= read -r source; do
     # must not make already migrated modules skip their reference rules.
     status=0
     timeout --foreground --kill-after=5s 300s \
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$program" >"$log" 2>&1 || status=$?
+        bash "$ATTESTED_SEEN" "$COMPILER" check "$program" >"$log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$WORK_DIR/check_$label.status"
     if [ "$status" -ne 0 ]; then
         # Stop the queue on containment, timeout, launch or resource failure.

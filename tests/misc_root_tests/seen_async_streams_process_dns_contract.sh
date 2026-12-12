@@ -45,12 +45,8 @@ compile_case() {
 }
 
 for profile in fast release; do
-    (
-        unset SEEN_INTERNAL_UNMIGRATED_TESTS
-        export SEEN_INTERNAL_MIGRATION_CHECK="seen_std.src.async.dns_wire${SEEN_INTERNAL_MIGRATION_CHECK:+,$SEEN_INTERNAL_MIGRATION_CHECK}"
-        compile_case "$profile" dns-owned-release "$ROOT_DIR/seen_std/tests/async/dns_owned_release.seen"
-    )
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002e.seen"
+    compile_case "$profile" dns-owned-release "$ROOT_DIR/seen_std/tests/async/dns_owned_release.seen"
+    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002e.seen"
     compile_case "$profile" arguments "$ROOT_DIR/tests/fixtures/async/process_arguments_invalid.seen"
     compile_case "$profile" dns-fuzz "$ROOT_DIR/seen_std/tests/async/dns_wire_fuzz.seen"
     for source in dns_wire_adverse dns_policy_adverse streams_adverse processes_adverse process_validation_corpus spawner_scope_cleanup process_scope_cleanup; do
@@ -58,7 +54,7 @@ for profile in fast release; do
         # automatic drop, so they run migrated (drops on).
         if [ "$source" = processes_adverse ] || [ "$source" = spawner_scope_cleanup ] ||
             [ "$source" = process_scope_cleanup ] || [ "$source" = streams_adverse ]; then
-            SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
+            compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
         else
             compile_case "$profile" "$source" "$ROOT_DIR/seen_std/tests/async/$source.seen"
         fi
@@ -75,7 +71,7 @@ for name in lifecycle arguments dns-fuzz dns_wire_adverse dns_policy_adverse str
     if [ "$name" = lifecycle ] || [ "$name" = processes_adverse ] ||
         [ "$name" = spawner_scope_cleanup ] || [ "$name" = process_scope_cleanup ] ||
         [ "$name" = streams_adverse ]; then
-        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$source"
+        compile_case fast "coverage-$name" "$source"
     else
         compile_case fast "coverage-$name" "$source"
     fi

@@ -18,7 +18,6 @@ bash "$CAPPED" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 # The Seen fixture follows the full memory-safety rules.
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/link-memory-accounting.XXXXXX")"
 

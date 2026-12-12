@@ -1,9 +1,9 @@
 import bootstrap.owned_frontend.{runOwnedFrontendCompat}
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, cloneParserType}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
 var receiverCalls: Int = 0
-fun assignmentReceiver(function: FunctionNode) r: FunctionNode {
+fun assignmentReceiver(ref function: FunctionNode) r: ref FunctionNode {
     receiverCalls = receiverCalls + 1; return function
 }
 fun requireAssignment(value: Bool) r: Void {
@@ -13,8 +13,9 @@ fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes()
     let owner = runOwnedFrontendCompat("@compute(1) fun copy(output: WriteBuffer<Int32>) { output[0] = 7 }", "assignment.seen", "en")
     requireAssignment(owner.result.success)
-    let function = owner.result.program.items[0].function
-    let original = function.params[0].paramType
+    ref function = owner.result.program.items[0].function
+    // An independent copy of the inline type: later writes must not reach it.
+    let original = cloneParserType(function.params[0].paramType)
     let originalLine = function.params[0].line
     var round = 0
     while round < 64 {
@@ -26,7 +27,7 @@ fun main() r: Int { unsafe {
         requireAssignment(function.params[0].paramType.typeName == "WriteBuffer<Int64>")
         requireAssignment(function.params[0].line == originalLine)
         requireAssignment(original.typeName == "WriteBuffer<Int32>" and not original.isNullable)
-        function.params[0].paramType = original
+        function.params[0].paramType = cloneParserType(original)
         round = round + 1
     }
     assignmentReceiver(function).returnType.typeName = "Int32"

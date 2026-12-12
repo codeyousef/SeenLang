@@ -73,7 +73,6 @@ trap cleanup EXIT
 
 run_compiler() {
     timeout --foreground --kill-after=10s 900s \
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
@@ -152,7 +151,7 @@ done
 # The driver binaries import legacy compiler code. Their input fixtures run
 # with the same strict graph policy as run_compiler above.
 run_fixture_driver() {
-    timeout 60 env -u SEEN_INTERNAL_UNMIGRATED_TESTS "$@"
+    timeout 60 "$@"
 }
 
 header() { sed -n "s|^// $1: ||p" "$2" | head -n 1; }
@@ -625,7 +624,7 @@ esac
 # accumulator once grew past 16 GiB here.
 PROBE_TRACE="$WORK_DIR/probe.trace"
 if ! SEEN_TRACE_BUILD="$PROBE_TRACE" timeout --foreground --kill-after=10s \
-    2400s env SEEN_INTERNAL_UNMIGRATED_TESTS=0 bash "$ATTESTED_SEEN" \
+    2400s env bash "$ATTESTED_SEEN" \
     "$COMPILER" check "$ROOT_DIR/compiler_seen/tests/convention_inference_probe.seen" --no-fork \
     >"$WORK_DIR/probe.log" 2>&1; then
     tail -n 30 "$WORK_DIR/probe.log" >&2

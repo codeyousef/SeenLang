@@ -1,11 +1,9 @@
 import typechecker.ownership_rules.{functionTypeParameterAt, functionTypeParameterConvention}
 import typechecker.ownership_rules.{nativeMapMethodContract, nativeMapParameterContract, nativeMapReceiverContract}
 // Exercises the public surface of the memory-safety modules (FEL-3125).
-// The temporary migration state is read from the process environment, so the
-// same binary is run with and without SEEN_INTERNAL_UNMIGRATED_TESTS=1.
 import typechecker.safety_mode.{moduleOnUnmigratedList,
     dropModeEnabled, setModuleUnmigrated, setDropModeEnabled,
-    classifyModuleUnmigrated, safetyUnmigratedTestSwitchOn,
+    classifyModuleUnmigrated,
     safetyUnmigratedModuleCount, safetyCacheSignature, safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention,
     conventionTransfersOwnership, placeRoot, placesOverlap,
@@ -39,20 +37,9 @@ fun checkMigrationState() r: Int {
     let compilerModule = "seen_compiler.src.typechecker.safety_mode"
     let userModule = "project.src.main"
     failures = failures + expect("unmigrated list is empty", safetyUnmigratedModuleCount() == 0)
-    failures = failures + expect("compiler module is unmigrated",
-        moduleOnUnmigratedList(compilerModule))
-    if safetyUnmigratedTestSwitchOn() {
-        // The internal switch: every module keeps the older behaviour.
-        failures = failures + expect("switch: user module", moduleOnUnmigratedList(userModule))
-        failures = failures + expect("switch: classification", classifyModuleUnmigrated(userModule,
-            "/home/user/app/src/main.seen"))
-        setDropModeEnabled(true)
-        failures = failures + expect("switch: drops stay off", not dropModeEnabled())
-        failures = failures + expect("switch: cache signature",
-            safetyCacheSignature() == "safety-v1:drop=0:tests=1")
-        return failures
-    }
-    // Default: every module that is not on the list gets all rules.
+    failures = failures + expect("compiler module gets all rules",
+        not moduleOnUnmigratedList(compilerModule))
+    // Every module gets all rules.
     failures = failures + expect("user module gets all rules", not moduleOnUnmigratedList(userModule))
     failures = failures + expect("user path classification", not classifyModuleUnmigrated(userModule,
         "/home/user/app/src/main.seen"))
@@ -67,7 +54,7 @@ fun checkMigrationState() r: Int {
         "/work/seen/seen_std/src/framework/vdom.seen"))
     failures = failures + expect("installed stdlib path", not classifyModuleUnmigrated("other.framework.vdom",
         "/usr/lib/seen/std/framework/vdom.seen"))
-    failures = failures + expect("compiler path", classifyModuleUnmigrated("other.safety_mode",
+    failures = failures + expect("compiler path", not classifyModuleUnmigrated("other.safety_mode",
         "/work/seen/compiler_seen/src/typechecker/safety_mode.seen"))
     failures = failures + expect("stdlib view identity", not classifyModuleUnmigrated(stdModule,
         "/work/app/.seen/views/local/a/b/source/src/framework/vdom.seen"))

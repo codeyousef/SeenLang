@@ -14,29 +14,29 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun allocated(result: Result<GpuBuffer<UInt8>, GpuError>) r: GpuBuffer<UInt8> {
     if result.isErr() { abort("copy byte buffer rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 
 fun signal(result: Result<UInt64, GpuError>) r: UInt64 {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); abort("native copy rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun rejected(result: Result<UInt64, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("invalid native copy accepted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code { println(error.code); abort("native copy rejection changed") }
     error.release()
 }
 fun mapped(result: Result<GpuVulkanMappedRegion, GpuError>) r: GpuVulkanMappedRegion {
     if result.isErr() { abort("copy host mapping rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
-fun finish(borrow queue: GpuVulkanCopyQueue, sequence: UInt64) r: Void {
+fun finish(ref queue: GpuVulkanCopyQueue, sequence: UInt64) r: Void {
     var polls = 0
     while polls < 100000 {
         let ready = queue.poll(sequence)
         if ready.isErr() { abort("native completion rejected") }
-        let done = ready.unwrap(); ready.releaseContainer()
+        let done = ready.intoOk()
         if done { return }
         polls = polls + 1
     }
@@ -50,14 +50,14 @@ fun main() r: Int { unsafe {
     let world = mappingWorldSelected(GpuMemoryKind.HostCoherent, hardware); let op = world.operation
     let created = GpuAllocator.create(world.context, GpuMemoryKind.DeviceLocal, 1024 as UInt64, 2, op)
     if created.isErr() { abort("explicit device-local pool rejected") }
-    let devicePool = created.unwrap(); created.releaseContainer()
+    let devicePool = created.intoOk()
     let from = allocated(GpuBuffer<UInt8>.allocate(world.allocator, 64 as UInt64, 1 as UInt64, 256 as UInt64, op))
     let to = allocated(GpuBuffer<UInt8>.allocate(world.allocator, 64 as UInt64, 1 as UInt64, 256 as UInt64, op))
     let first = allocated(GpuBuffer<UInt8>.allocate(devicePool, 64 as UInt64, 1 as UInt64, 256 as UInt64, op))
     let second = allocated(GpuBuffer<UInt8>.allocate(devicePool, 64 as UInt64, 1 as UInt64, 256 as UInt64, op))
     let opened = GpuVulkanCopyQueue.open(world.allocator, 2, op)
     if opened.isErr() { abort("explicit bounded Vulkan copy queue rejected") }
-    let queue = opened.unwrap(); opened.releaseContainer(); var cycle = 0
+    let queue = opened.intoOk(); var cycle = 0
     while cycle < 20 {
         let writer = mapped(gpuVkMapBuffer(from, 0 as UInt64, 64 as UInt64, true, op)); var i = 0 as UInt64
         while i < (64 as UInt64) {
@@ -92,7 +92,7 @@ fun main() r: Int { unsafe {
     }
     let unifiedResult = GpuAllocator.create(world.context, GpuMemoryKind.Unified, 1024 as UInt64, 1, op)
     if unifiedResult.isErr() { abort("explicit unified-memory capability unavailable; no fallback permitted") }
-    let unifiedPool = unifiedResult.unwrap(); unifiedResult.releaseContainer()
+    let unifiedPool = unifiedResult.intoOk()
     let unified = allocated(GpuBuffer<UInt8>.allocate(unifiedPool, 64 as UInt64, 1 as UInt64, 256 as UInt64, op))
     let unifiedCopy = signal(gpuVkCopy(queue, from, 0 as UInt64, unified, 0 as UInt64, 64 as UInt64, op))
     finish(queue, unifiedCopy)

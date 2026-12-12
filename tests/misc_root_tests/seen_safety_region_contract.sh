@@ -45,8 +45,6 @@ COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 export SEEN_DATA_PATH="$ROOT_DIR/languages"
-# These are new-style tests: they never run as unmigrated modules.
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 WORK_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/safety-region.XXXXXX")"
 
 cleanup() {
@@ -70,9 +68,6 @@ run_compiler() {
     timeout --foreground --kill-after=10s 600s \
         bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
-
-# The checker and allocation routing run for every module that is not on the
-# temporary unmigrated list (typechecker/safety_mode.seen).
 
 # run_positive <name> <source> <pass line>: compile, run, require the PASS
 # line; when <routed_required> is 1 also require the ROUTED line.
@@ -157,19 +152,6 @@ for fixture in region_drop_order region_drop_reads_peer region_drop_creation_ord
     grep -q '^PASS: ' "$asan_log" ||
         { tail -n 40 "$asan_log" >&2; fail "$fixture printed no PASS under ASan"; }
 done
-
-# The same binary source compiled as an unmigrated module keeps the old
-# unrouted region: routing without the escape check would be unsound.
-unmigrated_log="$WORK_DIR/unmigrated.log"
-SEEN_INTERNAL_UNMIGRATED_TESTS=1 run_compiler compile \
-    "$MEMORY_TESTS/test_region_baseline.seen" "$WORK_DIR/unmigrated" \
-    --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$unmigrated_log" 2>&1 ||
-    { sed -n '1,80p' "$unmigrated_log" >&2; fail "unmigrated build failed"; }
-timeout --foreground --kill-after=5s 120s "$WORK_DIR/unmigrated" \
-    >"$WORK_DIR/unmigrated.out" 2>&1 ||
-    { cat "$WORK_DIR/unmigrated.out" >&2; fail "unmigrated run failed"; }
-grep -q '^UNROUTED: ' "$WORK_DIR/unmigrated.out" ||
-    fail "a module on the unmigrated list routed its region"
 
 negatives=0
 for source in "$FIXTURES"/invalid/*.seen; do

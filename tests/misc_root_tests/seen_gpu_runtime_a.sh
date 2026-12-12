@@ -16,19 +16,10 @@ FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=gpu-runtime-a
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 fixtures=(backend error limits device_info discovery operation device device_stress context_lease)
-# Fixtures migrated to every 0.23 rule (automatic drop included) compile with
-# the rules on whatever the caller's unmigrated-test switch says. A refused
-# release hands its owner back (core.ownership.Refused).
-fixture_switch() {
-    case "$1" in
-        operation|device|context_lease) echo 0 ;;
-        *) echo "${SEEN_INTERNAL_UNMIGRATED_TESTS:-0}" ;;
-    esac
-}
+# A refused release hands its owner back (core.ownership.Refused).
 for profile in fast release undefined address; do
     for name in "${fixtures[@]}"; do
-        SEEN_INTERNAL_UNMIGRATED_TESTS=$(fixture_switch "$name") \
-            compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+        compile_case "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     done
 done
 # Metadata and CPU-default imports must not discover or link an accelerator SDK.
@@ -41,8 +32,7 @@ FIXTURE_COMPILE_FLAGS=(--coverage)
 coverage=()
 for name in "${fixtures[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=$(fixture_switch "$name") \
-        compile_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
+    compile_case fast "coverage-$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     coverage+=(--fixture "$TMP_DIR/coverage-$name-fast" "$TMP_DIR/$name.profraw")
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
@@ -59,7 +49,7 @@ seen_verify_source_coverage "$TMP_DIR/foundations" "${coverage[@]}" \
     --source seen_std/src/compute/context_lease.seen
 for name in device context context_lease; do
     # Every rule on: the fixture's callee really consumes its argument.
-    if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" check "$ROOT_DIR/tests/production_gpu_runtime/${name}_move_rejected.seen" > "$TMP_DIR/$name-move.log" 2>&1; then
+    if bash "$ATTESTED_SEEN" "$COMPILER" check "$ROOT_DIR/tests/production_gpu_runtime/${name}_move_rejected.seen" > "$TMP_DIR/$name-move.log" 2>&1; then
         echo 'FAIL: GPU ownership transfer allowed use of the previous owner' >&2
         exit 1
     fi

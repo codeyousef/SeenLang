@@ -18,11 +18,11 @@ extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 fun hostTransferTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { let error = result.unwrapErr(); println(error.code); println(error.operation); println(error.message); abort("native host transfer contract failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun hostTransferReject(result: Result<UInt64, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("invalid host transfer succeeded") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code or error.progress != (0 as UInt64) { abort("host transfer lost typed pre-admission failure") }; error.release()
 }
 fun hostTransferSelect(borrow provider: GpuVulkanProvider, hardware: Bool) r: Int {
@@ -73,7 +73,7 @@ fun main() r: Int { unsafe {
         let interrupted = gpuVkHostTransfer(destinationMap, 13 as UInt64, sourceMap, 7 as UInt64, 131077 as UInt64, op)
         set("SEEN_VULKAN_FIXTURE_FAULT", ""); op.monotonicDeadline = 9223372036854775807 as Int64
         if interrupted.isOkay() { abort("injected chunk deadline was not observed") }
-        let error = interrupted.unwrapErr(); interrupted.releaseContainer()
+        let error = interrupted.intoErr()
         if error.code != "gpu.timeout" or error.progress != (65536 as UInt64) { abort("partial host transfer lost exact written-prefix progress") }; error.release()
         if not sourceMap.valid() or not destinationMap.valid() { abort("partial host transfer consumed borrowed mappings") }
         i = 0; while i < 131113 {

@@ -14,7 +14,7 @@ extern "C" fun seen_time_monotonic_nanos() r: Int64
 
 fun stagingFaultReject(result: Result<Bool, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("injected staging fault was ignored") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code { println(error.code); abort("staging fault diagnostic differs") }
     error.release()
 }
@@ -23,18 +23,17 @@ fun stagingFaultFinish(borrow ticket: GpuVulkanStagingTicket, lost: Bool) r: Voi
     while fuel < 100000 {
         let ready = ticket.poll()
         if ready.isErr() {
-            let error = ready.unwrapErr(); ready.releaseContainer()
+            let error = ready.intoErr()
             if not lost or error.code != "gpu.device_lost" { abort("unexpected staging completion error") }
             error.release(); return
         }
-        let done = ready.unwrap(); ready.releaseContainer()
+        let done = ready.intoOk()
         if done { if lost { abort("lost staging copy reported valid output") }; return }
         fuel = fuel + 1
     }
     abort("staging fault completion fuel exhausted")
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun stagingFaultRun() r: Void { unsafe {
     let arguments = args()
     if arguments.length() != 3 { abort("staging fault requires mode and diagnostic") }
     let mode = arguments[1]; let code = arguments[2]
@@ -48,18 +47,18 @@ fun main() r: Int { unsafe {
         mode == "timeline-none" or mode.startsWith("buffer-") or mode.startsWith("memory-") or
         mode == "bind-status" or mode == "staging-buffer-second" {
         if opened.isOkay() { abort("partial staging construction fault was ignored") }
-        let error = opened.unwrapErr(); opened.releaseContainer()
+        let error = opened.intoErr()
         if error.code != code { println(error.code); abort("staging construction fault differs") }
         error.release()
     } else {
         if opened.isErr() { abort("staging fault failed before ring creation") }
-        let ring = opened.unwrap(); opened.releaseContainer()
+        let ring = opened.intoOk()
         let reserved = ring.reserve(32 as UInt64, op)
         if reserved.isErr() { abort("staging fault ticket unavailable") }
-        let ticket = reserved.unwrap(); reserved.releaseContainer()
+        let ticket = reserved.intoOk()
         let hostResult = OwnedBuffer<UInt8>.allocate(32 as UInt64, 1 as UInt64, 64 as UInt64)
         if hostResult.isErr() { abort("staging fault host storage unavailable") }
-        let host = hostResult.unwrap(); hostResult.releaseContainer()
+        let host = hostResult.intoOk()
         var index = 0 as UInt64
         while index < (32 as UInt64) { host.data[index] = index as UInt8; index = index + (1 as UInt64) }
         if mode.startsWith("map-") {
@@ -68,7 +67,7 @@ fun main() r: Int { unsafe {
         } else {
             let allocated = GpuBuffer<UInt8>.allocate(world.allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)
             if allocated.isErr() { abort("staging fault device bytes unavailable") }
-            let device = allocated.unwrap(); allocated.releaseContainer()
+            let device = allocated.intoOk()
             if mode == "copy-late-timeout" or mode == "copy-post-submit-timeout" {
                 op.monotonicDeadline = seen_time_monotonic_nanos() + (1000000000 as Int64)
             }
@@ -107,6 +106,12 @@ fun main() r: Int { unsafe {
         host.close(); host.free()
     }
     world.release(); releaseArgs(arguments)
+} }
+/// The contract runs in stagingFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    stagingFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("staging fault leaked owner or live bytes") }
     println("PASS: owned staging partial construction mapping submit completion retirement and cold cleanup")
     return 0

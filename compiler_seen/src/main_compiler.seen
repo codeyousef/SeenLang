@@ -223,7 +223,7 @@ import typechecker.gpu_module_frontend.{gpuCheckModule as _seedGpuCheckModule}
 // module list predates them.
 import typechecker.safety_mode.{moduleOnUnmigratedList as _seedModuleOnUnmigratedList,
     classifyModuleUnmigrated, setModuleUnmigrated, setDropModeEnabled,
-    dropModeEnabled, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains,
+    dropModeEnabled, safetyUnmigratedListContains,
     safetyListIdentityForPath}
 import typechecker.ownership_rules.{effectiveParameterConvention as _seedEffectiveParameterConvention}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, ownershipOperationCallKind, ownershipOperationDecorator, ownershipImplicitMethodCaptures}
@@ -1099,9 +1099,6 @@ fun buildCacheSignature(profile: String, language: String, targetCpu: String, si
     sanitizePolicy: String, pgoMode: String, pgoPath: String,
     effectiveTarget: String, panicOnOverflow: Bool) r: String {
     var signature = "cache-v5"
-    if safetyUnmigratedTestSwitchOn() {
-        signature = signature + "|unmigratedTests=1"
-    }
     signature = signature + "|layoutAbi=" + compilerLayoutAbiIdentity()
     signature = signature + "|objectCacheAbi=" +
         compilerObjectCacheAbiIdentity()
@@ -9538,14 +9535,6 @@ fun prepareConsumingExtractionsForLowering(program: ProgramNode,
     restoreModuleFunctionBindingRegistryImpl(registry)
 }
 
-fun conventionKeepsLibrarySummary(modulePath: String) r: Bool {
-    // The list names checkout and installed standard-library modules by
-    // their path-derived identity, not the cache identity of this graph.
-    let listIdentity = safetyListIdentityForPath(modulePath)
-    return listIdentity.startsWith("seen_std.") and
-        not safetyUnmigratedListContains(listIdentity)
-}
-
 // A prepared graph takes the binding registry out of its global for each
 // per-module pass; `registry` is read only for an unprepared graph.
 fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
@@ -9559,12 +9548,8 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     }
     conventionTableClear()
     var i = 0
-    // Linkability (E7) is a program-wide layout fact, not a convention: a
-    // class used as Link<T> needs its generation header whether or not the
-    // modules get all rules. Old-style test graphs, where every module is on
-    // the temporary list, still run the walk but keep only its linkable rows.
-    let linkOnly = graphKey.endsWith("link-only\n")
-    if linkOnly and not safetyUnmigratedTestSwitchOn() { return 0 }
+    // A graph where no module gets all rules has no conventions to infer.
+    if graphKey.endsWith("link-only\n") { return 0 }
     let startTime = getTraceTimeSeconds()
     // Large graphs: one forked worker per module, as the semantic gate does,
     // so this process keeps only the compact summary texts. Without fork
@@ -9611,26 +9596,12 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     let summaries = Array<String>()
     var reused = 0
     var unchanged = 0
-    // The link-only walk keeps just linkable rows, which only a module that
-    // spells a link, link(x) or a Linkable-bounded generic can produce.
-    var linkableGenericNames = Array<String>()
-    if linkOnly {
-        if prepared {
-            let graphRegistry = takeModuleFunctionBindingRegistryImpl()
-            linkableGenericNames = linkableBoundGenericLeafNames(graphRegistry)
-            restoreModuleFunctionBindingRegistryImpl(graphRegistry)
-        } else {
-            linkableGenericNames = linkableBoundGenericLeafNames(registry)
-        }
-    }
     i = 0
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
         let identity = lexicalSemanticModuleIdentity(modulePath)
         if isPrebuiltPackageModulePathForInput(inputFile, modulePath) or
-            (largeGraph and not isolate and moduleOnUnmigratedList(identity)) or
-            (linkOnly and not moduleMayNoteLinkable(modulePath, language,
-                linkableGenericNames)) {
+            (largeGraph and not isolate and moduleOnUnmigratedList(identity)) {
             i = i + 1
             continue
         }
@@ -9689,10 +9660,7 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         if tag != "0" and not prepared {
             g_writtenConventionRecords[i] = record
         }
-        var moduleSummary = record.substring(start, record.length())
-        if linkOnly and not conventionKeepsLibrarySummary(modulePath) {
-            moduleSummary = conventionLinkableRowsOnly(moduleSummary)
-        }
+        let moduleSummary = record.substring(start, record.length())
         summaries.push(moduleSummary)
         // The solver reads nonempty lines from each entry in order. When
         // both walks are identical it needs the same sequence twice, but
@@ -9724,75 +9692,6 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
             "bytes=" + exported.length().toString())
     }
     return 0
-}
-
-// Leaf names of the declarations with a generic parameter bounded
-// Linkable (Pool<T: Linkable>): an instantiation of one makes its type
-// argument linkable. A declaration's parameters are registered together.
-fun linkableBoundGenericLeafNames(registry: SemanticDeclarationRegistry)
-    r: Array<String> {
-    let names = Array<String>()
-    var index = 0
-    var i = 0
-    while i < registry.genericOwners.length() {
-        let owner = registry.genericOwners[i]
-        if i > 0 and registry.genericOwners[i - 1] == owner {
-            index = index + 1
-        } else {
-            index = 0
-        }
-        if registry.genericParameterHasLifecycleBoundAtForOwner(owner, index,
-            "Linkable") {
-            var leaf = owner
-            let separator = leaf.lastIndexOf("::")
-            if separator >= 0 { leaf = leaf.substring(separator + 2, leaf.length()) }
-            var known = false
-            var k = 0
-            while k < names.length() {
-                if names[k] == leaf { known = true }
-                k = k + 1
-            }
-            if not known and leaf != "" { names.push(leaf) }
-        }
-        i = i + 1
-    }
-    return names
-}
-
-// False only when an English module cannot produce a linkable row: its
-// source never spells Link<, link( or a Linkable-bounded generic (renamed
-// imports still name the generic). Other languages translate those words,
-// so their modules are always walked.
-fun moduleMayNoteLinkable(modulePath: String, language: String,
-    linkableGenericNames: Array<String>) r: Bool {
-    if moduleSourceLanguage(modulePath, language) != "en" { return true }
-    let text = readText(modulePath)
-    if text.contains("Link<") or text.contains("link(") { return true }
-    var k = 0
-    while k < linkableGenericNames.length() {
-        if text.contains(linkableGenericNames[k]) { return true }
-        k = k + 1
-    }
-    return false
-}
-
-// The linkable-class rows ("L" records) of one convention summary.
-fun conventionLinkableRowsOnly(summary: String) r: String {
-    let rows = StringBuilder.new()
-    var start = 0
-    var i = 0
-    while i <= summary.length() {
-        if i == summary.length() or summary.byteAt(i) == 10 {
-            if i > start + 2 and summary.byteAt(start) == 76 and
-                summary.byteAt(start + 1) == 9 {
-                rows.append(summary.substring(start, i))
-                rows.append("\n")
-            }
-            start = i + 1
-        }
-        i = i + 1
-    }
-    return rows.toString()
 }
 
 // seen check --explain-conventions and --write-conventions: every inferred

@@ -30,7 +30,7 @@ fun mappingWorldSelected(kind: GpuMemoryKind, hardware: Bool) r: VulkanMappingWo
     let op = operation(); let limits = GpuLimits.bounded(4, 2, 64, 1048576 as UInt64)
     let discovered = GpuVulkanProvider.discover(op, limits, not hardware)
     if discovered.isErr() { abort("explicit Vulkan reference unavailable") }
-    let provider = discovered.unwrap(); discovered.releaseContainer()
+    let provider = discovered.intoOk()
     var selected = 0
     if hardware {
         selected = -1; var index = 0
@@ -43,13 +43,13 @@ fun mappingWorldSelected(kind: GpuMemoryKind, hardware: Bool) r: VulkanMappingWo
     }
     let opened = openVulkanDevice(provider, selected, op)
     if opened.isErr() { abort("explicit Vulkan reference open failed") }
-    let device = opened.unwrap(); opened.releaseContainer()
+    let device = opened.intoOk()
     if hardware { println(device.core.info.name); println(device.core.info.identity.uuid) }
     let created = device.createContext(op)
     if created.isErr() { abort("Vulkan mapping context failed") }
-    let context = created.unwrap(); created.releaseContainer()
+    let context = created.intoOk()
     let pooled = GpuAllocator.create(context, kind, 1024 as UInt64, 2, op)
     if pooled.isErr() { abort("Vulkan staging allocator unavailable") }
-    let allocator = pooled.unwrap(); pooled.releaseContainer()
+    let allocator = pooled.intoOk()
     return VulkanMappingWorld{operation: op, limits: limits, device: device, context: context, allocator: allocator}
 }

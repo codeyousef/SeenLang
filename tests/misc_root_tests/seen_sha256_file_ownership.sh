@@ -28,13 +28,13 @@ fi
 compile_and_run() {
     local profile=$1
     shift
-    local binary="$WORK/bin/$closure-$profile"
-    local compile_log="$WORK/logs/$closure-$profile.compile.log"
-    local run_log="$WORK/logs/$closure-$profile.run.log"
+    local binary="$WORK/bin/sha256-file-$profile"
+    local compile_log="$WORK/logs/sha256-file-$profile.compile.log"
+    local run_log="$WORK/logs/sha256-file-$profile.run.log"
     local status=0
 
     timeout --foreground --kill-after=10s 900s \
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" compile "$SOURCE" "$binary" \
+        bash "$ATTESTED_SEEN" "$COMPILER" compile "$SOURCE" "$binary" \
             ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 "$@" \
             >"$compile_log" 2>&1 || status=$?
     if [ "$status" -ne 0 ]; then
@@ -64,13 +64,9 @@ compile_and_run() {
     grep -Fxq 'PASS: FEL-2378 SHA-256 file allocator baseline' "$run_log"
 }
 
-for closure in mixed strict; do
-    unset SEEN_INTERNAL_MIGRATION_CHECK
-    if [ "$closure" = strict ]; then export SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src; fi
-    compile_and_run fast --fast
-    compile_and_run release --release --lto=thin --target-cpu=x86-64
-    compile_and_run undefined --fast --sanitize undefined
-    compile_and_run address --fast --sanitize address
-done
+compile_and_run fast --fast
+compile_and_run release --release --lto=thin --target-cpu=x86-64
+compile_and_run undefined --fast --sanitize undefined
+compile_and_run address --fast --sanitize address
 
-echo 'PASS: FEL-2378 mixed and strict four-profile ownership'
+echo 'PASS: FEL-2378 four-profile ownership'

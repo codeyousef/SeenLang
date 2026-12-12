@@ -29,7 +29,7 @@ run_seen() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 
 INVALID="$ROOT_DIR/tests/fixtures/fel-1567/invalid_branch_move.seen"
 # Every rule on: the fixture's callee really consumes its argument.
-run_seen_rules_on() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+run_seen_rules_on() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 if run_seen_rules_on check "$INVALID" >"$WORK_DIR/invalid-check.log" 2>&1; then
     echo "FAIL: FEL-1567 use-after-move passed seen check" >&2
     exit 1

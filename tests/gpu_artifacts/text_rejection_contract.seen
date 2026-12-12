@@ -36,6 +36,13 @@ fun rejectSource(source: String, expected: String, backend: String, target: Stri
     validation.release(); options.release(); module.release()
 }
 
+// The store is reached through the module on each call, so no borrow of it
+// stays live while the emitter reads the whole module.
+fun setStore(ref module: GpuIrModule, index: Int, opcode: Int, typeCode: Int, operand: Int) r: Void {
+    ref store = module.functions[0].blocks[0].instructions[index]
+    store.opcode = opcode; store.typeCode = typeCode; store.operands[0] = operand
+}
+
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let argv = args(); require(argv.length() == 2, "GPU text fuzz requires a backend")
     let backend = argv[1]; require(backend == "cuda" or backend == "hip" or backend == "metal", "GPU text fuzz backend")
@@ -54,29 +61,29 @@ fun main() r: Int { unsafe {
     require(seen_memory_used_bytes() == sourceBaseline, "GPU source rejection allocation baseline differs")
     let lowered = lowerGpuSource("@compute(1) fun arbitrary(output: WriteBuffer<Int32>) { output[0] = 7 }", "ptx-mutation.seen")
     require(lowered.isOkay(), "GPU text mutation source did not lower"); let module = lowered.intoOk()
-    let function = module.functions[0]; let block = function.blocks[0]
-    let store = block.instructions[block.instructions.length() - 1]
+    let function = module.functions[0]; let registerCount = function.registerCount; let block = function.blocks[0]
+    let storeIndex = block.instructions.length() - 1; let store = block.instructions[storeIndex]
     let options = GpuOptions.create(); options.backend = backend; options.target = target
-    let originalOpcode = store.opcode; let originalOperand = store.operands[0]
+    let originalOpcode = store.opcode; let originalType = store.typeCode; let originalOperand = store.operands[0]
     // A fixed table: 64 seeded rows for each of the five mutation modes.
     let baseline = seen_memory_used_bytes(); var iterations = 0; var seed = 1091
     if backend == "hip" { seed = 1094 }
     if backend == "metal" { seed = 1097 }
     while iterations < 320 {
         seed = (seed * 48271) % 2147483647; let mode = iterations % 5
-        if mode == 0 { store.opcode = 48 + seed % 10000 }
-        if mode == 1 { store.operands[0] = function.registerCount + 1 + seed % 1000 }
+        if mode == 0 { setStore(module, storeIndex, 48 + seed % 10000, originalType, originalOperand) }
+        if mode == 1 { setStore(module, storeIndex, originalOpcode, originalType, registerCount + 1 + seed % 1000) }
         if mode == 2 { options.backend = "spirv"; options.target = "vulkan1.2" }
         if mode == 3 { options.target = "sm_999"; if backend == "hip" { options.target = "gfx99999" }; if backend == "metal" { options.target = "macos99" } }
         let emitted = emitText(module, options, backend)
-        if mode == 4 { require(emitted.isOkay(), "GPU text valid mutation control was rejected"); releaseJsonText(emitted.unwrap()) }
+        if mode == 4 { require(emitted.isOkay(), "GPU text valid mutation control was rejected"); releaseJsonText(emitted.intoOk()) }
         else {
-            require(emitted.isErr(), "GPU text malformed IR or target was accepted"); let validation = emitted.unwrapErr()
+            require(emitted.isErr(), "GPU text malformed IR or target was accepted"); let validation = emitted.intoErr()
             require(not validation.valid and validation.diagnostics.length() > 0 and validation.diagnostics.length() <= 64, "GPU text mutation diagnostic bounds")
             if mode == 2 { require(validation.diagnostics[0].code == targetCode, "GPU text wrong-backend diagnostic") }
             validation.release()
         }
-        emitted.releaseContainer(); store.opcode = originalOpcode; store.operands[0] = originalOperand
+        setStore(module, storeIndex, originalOpcode, originalType, originalOperand)
         options.backend = backend; options.target = target
         require(seen_memory_used_bytes() == baseline, "GPU text mutation allocation baseline"); iterations = iterations + 1
     }

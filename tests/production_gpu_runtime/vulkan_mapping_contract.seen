@@ -11,11 +11,11 @@ extern "C" fun seen_sync_live_atomics() r: UInt64
 
 fun mapped(result: Result<GpuVulkanMappedRegion, GpuError>) r: GpuVulkanMappedRegion {
     if result.isErr() { abort("Vulkan coherent mapping was rejected") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun rejected(result: Result<GpuVulkanMappedRegion, GpuError>, code: String) r: Void {
     if result.isOkay() { abort("invalid Vulkan mapping accepted") }
-    let error = result.unwrapErr(); result.releaseContainer()
+    let error = result.intoErr()
     if error.code != code { println(error.code); abort("Vulkan mapping rejection code differs") }
     error.release()
 }
@@ -28,11 +28,11 @@ fun main() r: Int { unsafe {
         let a = GpuBuffer<UInt8>.allocate(allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)
         let b = GpuBuffer<UInt8>.allocate(allocator, 32 as UInt64, 1 as UInt64, 256 as UInt64, op)
         if a.isErr() or b.isErr() { abort("Vulkan staging buffers unavailable") }
-        let first = a.unwrap(); let second = b.unwrap(); a.releaseContainer(); b.releaseContainer()
+        let first = a.intoOk(); let second = b.intoOk()
         let writeA = mapped(gpuVkMapBuffer(first, 0 as UInt64, 32 as UInt64, true, op))
         let acquiredWrite = second.region(0 as UInt64, 32 as UInt64, true, op)
         if acquiredWrite.isErr() { abort("existing mapping lease unavailable") }
-        let ownedWrite = acquiredWrite.unwrap(); acquiredWrite.releaseContainer()
+        let ownedWrite = acquiredWrite.intoOk()
         let writeB = mapped(gpuVkMapRegion(ownedWrite, op))
         var i = 0 as UInt64
         while i < (32 as UInt64) {
@@ -66,19 +66,20 @@ fun main() r: Int { unsafe {
         gpuFixtureRejected(readA.writeByte(0 as UInt64, 0 as UInt8), "gpu.invalid")
         let outside = readA.readByte(32 as UInt64)
         if outside.isOkay() { abort("mapped read escaped payload") }
-        let error = outside.unwrapErr(); outside.releaseContainer(); error.release()
+        let error = outside.intoErr(); error.release()
         completed(readA.close(), true); retired.push(readA)
         released(readB.release(), true); released(readSecond.release(), true)
         rejected(gpuVkMapBuffer(first, 32 as UInt64, 1 as UInt64, false, op), "gpu.invalid")
         let staleResult = first.region(0 as UInt64, 1 as UInt64, false, op)
         if staleResult.isErr() { abort("stale lease fixture acquisition failed") }
-        let staleRegion = staleResult.unwrap(); staleResult.releaseContainer()
+        let staleRegion = staleResult.intoOk()
         completed(staleRegion.close(), true)
+        // The rejected stale region is consumed and released by the call;
+        // first.close() below proves no lease stayed behind.
         rejected(gpuVkMapRegion(staleRegion, op), "gpu.invalid")
-        released(staleRegion.release(), true)
         let cancelResult = first.region(0 as UInt64, 1 as UInt64, true, op)
         if cancelResult.isErr() { abort("cancelled lease fixture acquisition failed") }
-        let cancelRegion = cancelResult.unwrap(); cancelResult.releaseContainer()
+        let cancelRegion = cancelResult.intoOk()
         op.cancellation = true
         rejected(gpuVkMapRegion(cancelRegion, op), "gpu.cancelled")
         rejected(gpuVkMapBuffer(first, 0 as UInt64, 1 as UInt64, false, op), "gpu.cancelled")
@@ -94,11 +95,11 @@ fun main() r: Int { unsafe {
         completed(retired[cycle].close(), false)
         let stale = retired[cycle].readByte(0 as UInt64)
         if stale.isOkay() { abort("closed mapped view remained readable") }
-        let error = stale.unwrapErr(); stale.releaseContainer()
+        let error = stale.intoErr()
         if error.code != "gpu.invalid" { abort("closed mapped view diagnostic changed") }
-        error.release()
-        released(retired[cycle].release(), true); cycle = cycle + 1
+        error.release(); cycle = cycle + 1
     }
+    while retired.length() > 0 { released(retired.pop().release(), true) }
     retired.free()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics {
         abort("Vulkan mapping lifecycle retained Seen ownership")

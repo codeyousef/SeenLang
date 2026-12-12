@@ -41,8 +41,7 @@ import typechecker.ownership_rules.{conventionTableLinkableCount, conventionTabl
 import typechecker.semantic_registry.{semanticNormalizeModuleIdentity}
 import typechecker.gpu_annotations.{gpuFunctionStage}
 import typechecker.gpu_module_frontend.{gpuCheckModule}
-import typechecker.safety_mode.{moduleOnUnmigratedList, safetyUnmigratedTestSwitchOn, safetyUnmigratedListContains}
-import env.env.{getOrDefault}
+import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.ownership_rules.{ownershipTypeIsCopy, functionNeverReturns, unresolvedBuiltinNeverReturns}
 import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypeParameterCount, functionTypeIsFunction}
 import typechecker.ownership_rules.{callerViewConventionFor,
@@ -3179,14 +3178,6 @@ fun semanticReportUnsafeOperation(result: LexicalSemanticResult,
     operation: String, file: String, line: Int, column: Int) r: Void {
 
     if g_semanticUnsafePolicy == 1 or g_semanticUnsafeDepth > 0 { return }
-    if g_semanticUnsafePolicy == 2 {
-        // Internal migration audit of a module on the unmigrated list: list
-        // the site without failing. Never a user-facing mode.
-        println("audit[E_UNSAFE_REQUIRED]: " + operation)
-        println("  --> " + file + ":" + line.toString() + ":" +
-            column.toString())
-        return
-    }
     result.addError("E_UNSAFE_REQUIRED", operation +
         " is only allowed in an unsafe context; " +
         "wrap it in an `unsafe` block, or declare the enclosing function " +
@@ -5629,10 +5620,6 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     g_semanticUnsafePolicy = 1
     if not moduleOnUnmigratedList(moduleName) {
         g_semanticUnsafePolicy = 0
-    } else if getOrDefault("SEEN_INTERNAL_UNSAFE_AUDIT", "") == "1" {
-        // Temporary migration device (deleted with the unmigrated list):
-        // report where a listed module still needs `unsafe`.
-        g_semanticUnsafePolicy = 2
     }
     checkSemanticDeclarations(result, registry, program, moduleName, file,
         Array<String>())

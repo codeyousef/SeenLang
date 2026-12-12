@@ -4,9 +4,25 @@ import codegen.gpu_source.{lowerGpuSource}
 import codegen.gpu_artifact.{buildGpuArtifact}
 import codegen.gpu_ir_ops.{GPU_IR_PACK}
 import codegen.gpu_options.{GpuOptions}
+import codegen.gpu_ir_model.{GpuIrModule}
 import json.builder.{releaseJsonText}
 extern "C" fun seen_memory_used_bytes() r: Int64
 fun witnessRequire(value: Bool) r: Void { if not value { abort("GPU packed capability fuzz contract failed") } }
+// The mutated instruction is reached through the module on each call, so no
+// borrow of it stays live while buildGpuArtifact reads the whole module.
+fun mutatePacked(ref module: GpuIrModule, index: Int, mode: Int, seed: Int) r: Void {
+    ref operation = module.functions[0].blocks[0].instructions[index]
+    if mode == 0 { operation.immediate = 14 + seed % 10000 }
+    if mode == 1 { operation.typeCode = 1 }
+    if mode == 2 { operation.operands[1] = 0 }
+    if mode == 3 { operation.leftBlock = 0 }
+    if mode == 4 { operation.memoryOrder = 99 }
+}
+fun restorePacked(ref module: GpuIrModule, index: Int, format: Int, typeCode: Int, operand: Int) r: Void {
+    ref operation = module.functions[0].blocks[0].instructions[index]
+    operation.immediate = format; operation.typeCode = typeCode; operation.operands[1] = operand
+    operation.leftBlock = -1; operation.memoryOrder = 0
+}
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let argv = args(); witnessRequire(argv.length() == 3)
     witnessRequire(argv[1] == "spirv" or argv[1] == "cuda" or argv[1] == "hip" or argv[1] == "metal")
@@ -14,8 +30,9 @@ fun main() r: Int { unsafe {
     let lowered = lowerGpuSource(text, "packed-fuzz.seen"); releaseJsonText(text); witnessRequire(lowered.isOkay())
     let module = lowered.intoOk(); let root = module.functions[0].blocks[0]; var index = 0
     while index < root.instructions.length() and root.instructions[index].opcode != GPU_IR_PACK { index = index + 1 }
-    witnessRequire(index < root.instructions.length()); let operation = root.instructions[index]
-    let originalFormat = operation.immediate; let originalType = operation.typeCode; let originalOperand = operation.operands[1]
+    witnessRequire(index < root.instructions.length())
+    let originalFormat = root.instructions[index].immediate; let originalType = root.instructions[index].typeCode
+    let originalOperand = root.instructions[index].operands[1]
     let options = GpuOptions.create(); options.backend = argv[1]; options.target = "vulkan1.2"
     if argv[1] == "cuda" { options.target = "sm_80" }
     if argv[1] == "hip" { options.target = "gfx90a" }
@@ -24,21 +41,16 @@ fun main() r: Int { unsafe {
     let baseline = seen_memory_used_bytes(); let cases = 8; var iterations = 0; var seed = 1089
     while iterations < cases {
         seed = (seed * 48271) % 2147483647; let mode = iterations
-        if mode == 0 { operation.immediate = 14 + seed % 10000 }
-        if mode == 1 { operation.typeCode = 1 }
-        if mode == 2 { operation.operands[1] = 0 }
-        if mode == 3 { operation.leftBlock = 0 }
-        if mode == 4 { operation.memoryOrder = 99 }
+        mutatePacked(module, index, mode, seed)
         if mode == 5 { module.requiresFaultBuffer = false }
         if mode == 7 { options.fallback = "cpu" }
         let result = buildGpuArtifact(module, options)
-        if mode >= 6 { witnessRequire(result.isOkay()); let artifact = result.unwrap(); artifact.release() }
+        if mode >= 6 { witnessRequire(result.isOkay()); let artifact = result.intoOk(); artifact.release() }
         else {
-            witnessRequire(result.isErr()); let error = result.unwrapErr()
+            witnessRequire(result.isErr()); let error = result.intoErr()
             witnessRequire(not error.valid and error.diagnostics.length() > 0 and error.diagnostics.length() <= 64); error.release()
-        }; result.releaseContainer()
-        operation.immediate = originalFormat; operation.typeCode = originalType; operation.operands[1] = originalOperand
-        operation.leftBlock = -1; operation.memoryOrder = 0; module.requiresFaultBuffer = true; options.fallback = "error"
+        }
+        restorePacked(module, index, originalFormat, originalType, originalOperand); module.requiresFaultBuffer = true; options.fallback = "error"
         witnessRequire(seen_memory_used_bytes() == baseline); iterations = iterations + 1
     }
     options.release(); module.release(); releaseArgs(argv)

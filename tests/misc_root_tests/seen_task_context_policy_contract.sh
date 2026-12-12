@@ -55,8 +55,8 @@ compile_case() {
 }
 
 for profile in fast release; do
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002f.seen"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002f-adverse.seen"
+    compile_case "$profile" lifecycle "$ROOT_DIR/seen_std/tests/async/async-002f.seen"
+    compile_case "$profile" adverse "$ROOT_DIR/seen_std/tests/async/async-002f-adverse.seen"
     compile_case "$profile" unhandled-panic "$ROOT_DIR/tests/fixtures/async/unhandled_task_panic.seen" 134
     rg -Fq "PANIC:" "$TMP_DIR/unhandled-panic-$profile.log"
 done
@@ -67,7 +67,7 @@ for name in lifecycle adverse; do
     if [ "$name" = adverse ]; then source="$ROOT_DIR/seen_std/tests/async/async-002f-adverse.seen"; fi
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
     if [ "$name" = adverse ]; then
-        SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_case fast "coverage-$name" "$source"
+        compile_case fast "coverage-$name" "$source"
     else
         compile_case fast "coverage-$name" "$source"
     fi

@@ -1,5 +1,12 @@
 # Memory-safety migration playbook (internal, FEL-3128)
 
+> Historical. The migration is complete: the unmigrated list is empty and the
+> internal switches this playbook uses (`SEEN_INTERNAL_MIGRATION_CHECK`,
+> `SEEN_INTERNAL_UNMIGRATED_TESTS`, `SEEN_INTERNAL_UNSAFE_AUDIT`) are deleted
+> from the compiler and every script. Every module and every test compiles
+> with all rules; a plain `seen check` is the migration check. The patterns
+> in sections 3 and 4 still apply to new code.
+
 How to take a `seen_std` or `compiler_seen` module off the temporary
 unmigrated list (`typechecker/safety_mode.seen`) so that it passes the one
 0.23.0 rule set. Written from migrating the standard-library foundation

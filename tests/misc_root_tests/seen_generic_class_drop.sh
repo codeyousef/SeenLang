@@ -14,7 +14,6 @@ bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 # Full rules: automatic drop runs the specialized drop through every glue site.
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 TMP_DIR=$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-class-drop.XXXXXX")
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 FIXTURE_REUSE_OBJECTS=1

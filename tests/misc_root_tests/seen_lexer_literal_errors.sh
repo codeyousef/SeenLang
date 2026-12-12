@@ -14,7 +14,7 @@ ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/lexer-literal-errors.XXXXXX")"
 FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=lexer-literal-errors
-run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
+run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 source "$ROOT/scripts/compiled_fixture_support.sh"
 invalid="$ROOT/tests/fixtures/lexer-literals/two-scalars.seen"

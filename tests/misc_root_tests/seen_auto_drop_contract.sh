@@ -50,11 +50,8 @@ fail() {
     exit 1
 }
 
-# The regression runner sets the internal old-style-test switch for every
-# script; new memory-safety tests never run under it (design 8.3). The
-# drop-off checks below set it explicitly.
 run_compiler() {
-    env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+    bash "$ATTESTED_SEEN" "$COMPILER" "$@"
 }
 
 BASE_FLAGS=(--frozen --target-cpu=x86-64 --jobs 1 --opt-jobs 1)
@@ -135,26 +132,9 @@ run_fixture() {
         fail "$name printed no PASS line in the $profile profile"
 }
 
-# Argument evaluation and T? literal layout do not depend on drop mode: they
-# must hold for every program, so they always run with drop off as well.
-for always in "evaluated-once|$ROOT_DIR/tests/codegen/test_argument_evaluated_once.seen|PASS: every call argument is evaluated exactly once" \
-    "option-literals|$ROOT_DIR/tests/codegen/test_option_literal_fields.seen|PASS: struct literals box T? fields"; do
-    IFS='|' read -r name source expected <<<"$always"
-    log="$WORK_DIR/$name-dropoff.log"
-    SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" \
-        "$WORK_DIR/$name-dropoff" --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
-        fail "$name does not compile with drop off (see $log)"
-    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name-dropoff" \
-        >>"$log" 2>&1 || fail "$name failed with drop off (see $log)"
-    grep -Fq "$expected" "$log" ||
-        fail "$name printed no PASS line with drop off"
-done
-
-# Codegen fixes that must hold in both modes: the old-style test switch (no
-# inference, drop off) and the default rules. Each fixture compiles, runs and
-# prints its PASS line in both.
+# Codegen fixes: each fixture compiles, runs and prints its PASS line.
 ACCEPT="$ROOT_DIR/tests/fixtures/codegen-accept"
-BOTH_MODES=(
+ACCEPT_FIXTURES=(
     "typed-callback|$ACCEPT/typed_callback.seen|PASS: typed callbacks keep their declared conventions"
     "link-methods|$ACCEPT/link_methods.seen|PASS: Link methods lower for inferred link targets"
     "if-let-nullable|$ACCEPT/if_let_nullable.seen|PASS: if let tests the Option box and binds its payload"
@@ -168,42 +148,32 @@ BOTH_MODES=(
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 # Also run under AddressSanitizer with leak detection.
-BOTH_MODES_ASAN=(
+ACCEPT_ASAN=(
     "nullable-view-header|$ACCEPT/nullable_view_header.seen|PASS: narrowed nullable views read their payload members"
     "generic-take-chain|$ACCEPT/generic_take_chain.seen|PASS: take on a narrowed nullable field takes the stored payload"
     "nullable-early-return-scalar|$ACCEPT/nullable_early_return_scalar.seen|PASS: early-return narrowing reads the payload's scalar field"
     "move-inferred-conventions|$ACCEPT/move_inferred_conventions.seen|PASS: @move values passed to inferred borrow and ref parameters stay with the caller"
     "generic-callbacks|$ACCEPT/generic_callbacks.seen|PASS: generic functions take function values per instantiation"
 )
-BOTH_MODES+=("${BOTH_MODES_ASAN[@]}")
-# Default rules only (old-style programs drop nothing), under AddressSanitizer:
-# escaping closures own their environment and drop each capture once.
+ACCEPT_FIXTURES+=("${ACCEPT_ASAN[@]}")
+# Under AddressSanitizer only: escaping closures own their environment and
+# drop each capture once.
 DEFAULT_ASAN=(
     "closure-owned|$ACCEPT/closure_owned.seen|PASS: escaping closures own their captures and drop them once"
 )
-for entry in "${BOTH_MODES[@]}"; do
+for entry in "${ACCEPT_FIXTURES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
-    for mode in old-style default; do
-        log="$WORK_DIR/$name-$mode.log"
-        if [ "$mode" = old-style ]; then
-            SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
-                "$source" "$WORK_DIR/$name-$mode" --fast "${COMMON_FLAGS[@]}" \
-                >"$log" 2>&1 || fail "$name does not compile in $mode mode (see $log)"
-        else
-            run_compiler compile "$source" "$WORK_DIR/$name-$mode" --fast \
-                "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
-                fail "$name does not compile in $mode mode (see $log)"
-        fi
-        timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name-$mode" \
-            >>"$log" 2>&1 || fail "$name failed in $mode mode (see $log)"
-        grep -Fq "$expected" "$log" ||
-            fail "$name printed no PASS line in $mode mode"
-    done
+    log="$WORK_DIR/$name-default.log"
+    run_compiler compile "$source" "$WORK_DIR/$name-default" --fast \
+        "${COMMON_FLAGS[@]}" >"$log" 2>&1 ||
+        fail "$name does not compile (see $log)"
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$name-default" \
+        >>"$log" 2>&1 || fail "$name failed (see $log)"
+    grep -Fq "$expected" "$log" ||
+        fail "$name printed no PASS line"
 done
 
-# Old-style programs release nothing automatically, so the leak check runs
-# with the default rules only.
-for entry in "${BOTH_MODES_ASAN[@]}" "${DEFAULT_ASAN[@]}"; do
+for entry in "${ACCEPT_ASAN[@]}" "${DEFAULT_ASAN[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
     log="$WORK_DIR/$name-default-asan.log"
     run_compiler compile "$source" "$WORK_DIR/$name-default-asan" --fast \
@@ -220,18 +190,16 @@ done
 
 # Generic functions, methods and classes taking function values over their
 # type parameters print exactly their expected lines in every build above:
-# old-style, default rules and AddressSanitizer with leak detection.
+# the default build and AddressSanitizer with leak detection.
 expected="$WORK_DIR/generic-callbacks.expected"
 sed -n 's|^// EXPECT-OUTPUT: ||p' "$ACCEPT/generic_callbacks.seen" >"$expected"
 [ -s "$expected" ] || fail "generic_callbacks.seen has no EXPECT-OUTPUT lines"
-for build in old-style default; do
-    timeout --foreground --kill-after=5s 60s "$WORK_DIR/generic-callbacks-$build" \
-        >"$WORK_DIR/generic-callbacks-$build.out" 2>&1 ||
-        fail "generic-callbacks failed in $build mode (see $WORK_DIR/generic-callbacks-$build.out)"
-    cmp -s "$expected" "$WORK_DIR/generic-callbacks-$build.out" ||
-        { diff "$expected" "$WORK_DIR/generic-callbacks-$build.out" >&2 || true
-            fail "generic-callbacks output differs in $build mode"; }
-done
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/generic-callbacks-default" \
+    >"$WORK_DIR/generic-callbacks-default.out" 2>&1 ||
+    fail "generic-callbacks failed (see $WORK_DIR/generic-callbacks-default.out)"
+cmp -s "$expected" "$WORK_DIR/generic-callbacks-default.out" ||
+    { diff "$expected" "$WORK_DIR/generic-callbacks-default.out" >&2 || true
+        fail "generic-callbacks output differs"; }
 timeout --foreground --kill-after=5s 180s \
     bash "$ASAN_RUNNER" --target-root "$WORK_DIR" \
         --compile-log "$WORK_DIR/generic-callbacks-default-asan.log" -- \
@@ -245,42 +213,26 @@ cmp -s "$expected" "$WORK_DIR/generic-callbacks-asan.out" ||
 # A capturing closure passed directly to a borrowing Seen parameter keeps its
 # environment in the frame; bound, stored, returned or passed to `own` it owns
 # a heap environment (closure-owned above). A C callback and a raw pointer
-# cast cannot carry an environment at all: the reference check rejects them,
-# and old-style code still reaches the lowering guard.
+# cast cannot carry an environment at all: the reference check rejects them.
 for fixture in closure_capture_extern closure_capture_cast; do
     log="$WORK_DIR/invalid-$fixture.check.log"
     if run_compiler check "$ACCEPT/invalid/$fixture.seen" >"$log" 2>&1; then
         fail "$fixture was accepted by the reference check"
     fi
     grep -Fq 'E_BORROW_ESCAPES' "$log" || fail "$fixture missed its capture loan (see $log)"
-    log="$WORK_DIR/invalid-$fixture.old-style.log"
-    if SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \
-        compile "$ACCEPT/invalid/$fixture.seen" "$WORK_DIR/invalid-$fixture" \
-        --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
-        fail "$fixture was accepted by old-style lowering"
-    fi
-    grep -Fq 'E_FUNCTION_VALUE_ABI' "$log" || fail "$fixture missed its ABI diagnostic (see $log)"
 done
 
-# Reading or writing a field the class does not declare is E_UNKNOWN_FIELD in
-# both modes (it used to compile to a read of an unrelated slot).
+# Reading or writing a field the class does not declare is E_UNKNOWN_FIELD
+# (it used to compile to a read of an unrelated slot).
 for fixture in unknown_field unknown_field_write; do
-    for mode in old-style default; do
-        log="$WORK_DIR/invalid-$fixture-$mode.log"
-        if [ "$mode" = old-style ]; then
-            if SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" \
-                compile "$ACCEPT/invalid/$fixture.seen" "$WORK_DIR/invalid-$fixture" \
-                --fast "${COMMON_FLAGS[@]}" >"$log" 2>&1; then
-                fail "$fixture was accepted in $mode mode"
-            fi
-        elif run_compiler compile "$ACCEPT/invalid/$fixture.seen" \
-            "$WORK_DIR/invalid-$fixture" --fast "${COMMON_FLAGS[@]}" \
-            >"$log" 2>&1; then
-            fail "$fixture was accepted in $mode mode"
-        fi
-        grep -Fq 'E_UNKNOWN_FIELD' "$log" ||
-            fail "$fixture was rejected without E_UNKNOWN_FIELD in $mode mode (see $log)"
-    done
+    log="$WORK_DIR/invalid-$fixture.log"
+    if run_compiler compile "$ACCEPT/invalid/$fixture.seen" \
+        "$WORK_DIR/invalid-$fixture" --fast "${COMMON_FLAGS[@]}" \
+        >"$log" 2>&1; then
+        fail "$fixture was accepted"
+    fi
+    grep -Fq 'E_UNKNOWN_FIELD' "$log" ||
+        fail "$fixture was rejected without E_UNKNOWN_FIELD (see $log)"
 done
 
 # A @move value moves only into a parameter whose convention is own; one

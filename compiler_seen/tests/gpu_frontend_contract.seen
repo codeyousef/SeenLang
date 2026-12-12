@@ -1,5 +1,5 @@
 import bootstrap.owned_frontend.{OwnedFrontend, runOwnedFrontendCompat}
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, StatementNode}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.gpu_frontend.{gpuCheckFunction}
 import typechecker.gpu_annotations.{gpuFunctionStage}
@@ -14,17 +14,33 @@ fun gpuFixture(source: String) r: OwnedFrontend {
     let frontend = runOwnedFrontendCompat(source, "gpu-contract.seen", "en")
     gpuRequire(frontend.result.success); return frontend
 }
-// The function is borrowed until the frontend owner releases its full AST.
-fun gpuFixtureFunction(frontend: OwnedFrontend) r: borrow FunctionNode {
+fun gpuFixtureIndex(borrow frontend: OwnedFrontend) r: Int {
     let program = frontend.result.program
     var i = 0
-    while i < program.items.length() and not (program.items[i].itemType == "Function" and
-        (gpuFunctionStage(program.items[i].function) & 1) != 0) { i = i + 1 }
-    if i >= program.items.length() { abort("parsed compute definition was lost") }
-    return program.items[i].function
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" and (gpuFunctionStage(item.function) & 1) != 0 { return i }
+        i = i + 1
+    }
+    abort("parsed compute definition was lost")
+    return -1
 }
-// Freeing the array drops each diagnostic and its location.
-fun gpuReleaseDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Void { diagnostics.free() }
+// The function is borrowed until the frontend owner releases its full AST.
+fun gpuFixtureFunction(borrow frontend: OwnedFrontend) r: borrow FunctionNode {
+    return frontend.result.program.items[gpuFixtureIndex(frontend)].function
+}
+// Synthetic nodes and array growth belong to the same test AST owner.
+fun gpuGrowStatements(ref frontend: OwnedFrontend, count: Int) r: Void {
+    let index = gpuFixtureIndex(frontend); frontend.allocations.recording = true; var round = 0
+    while round < count {
+        let statement = StatementNode.new(); statement.kind = "Return"
+        frontend.result.program.items[index].function.body.statements.push(statement); round = round + 1
+    }
+    frontend.allocations.pause()
+}
+fun gpuReleaseDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Void {
+    while diagnostics.length() > 0 { let diagnostic = diagnostics.pop(); diagnostic.location.free(); diagnostic.free() }; diagnostics.free()
+}
 fun gpuExpect(source: String, code: String) r: Void {
     let frontend = gpuFixture(source); let function = gpuFixtureFunction(frontend)
     let diagnostics = gpuCheckFunction(function, "gpu-contract.seen")
@@ -93,15 +109,8 @@ fun main() r: Int { unsafe {
         gpuReleaseDiagnostics(diagnostics); gpuRequire(seen_memory_used_bytes() == baseline); round = round + 1
     }
     stableOwner.release()
-    // A body nested past the traversal ceiling: every node is distinct, so
-    // the frontend owner frees each exactly once.
-    var nested = "@compute(64) fun bounded() { "; round = 0
-    while round < 80 { nested = nested + "if true { "; round = round + 1 }
-    round = 0
-    while round < 80 { nested = nested + "} "; round = round + 1 }
-    nested = nested + "}"
-    let boundedOwner = gpuFixture(nested)
-    let bounded = gpuFixtureFunction(boundedOwner)
+    let boundedOwner = gpuFixture("@compute(64) fun bounded() { }")
+    gpuGrowStatements(boundedOwner, 65537); let bounded = gpuFixtureFunction(boundedOwner)
     let diagnostics = gpuCheckFunction(bounded, "gpu-contract.seen"); gpuRequire(diagnostics.length() > 0 and diagnostics.length() <= 64)
     var limited = false; round = 0
     while round < diagnostics.length() { if diagnostics[round].code == "E_GPU_LIMIT" { limited = true }; round = round + 1 }

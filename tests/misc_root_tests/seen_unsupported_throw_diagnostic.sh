@@ -20,7 +20,7 @@ for language in en es; do
         args=("$action" "$source")
         if [ "$action" = compile ]; then args+=("$output" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1); fi
         status=0
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$RUNNER" "$COMPILER" \
+        bash "$RUNNER" "$COMPILER" \
             "${args[@]}" --language "$language" >"$output.log" 2>&1 || status=$?
         case "$status" in 124|125|126|127|137|143) cat "$output.log" >&2; exit "$status" ;; esac
         if [ "$status" != 1 ] || ! grep -Fq E_THROW_UNSUPPORTED "$output.log" || [ -e "$output" ]; then
@@ -35,7 +35,7 @@ TMP_DIR="$WORK"
 FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=unsupported-throw
 ATTESTED_SEEN="$RUNNER"
-run_compiler() { env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$RUNNER" "$COMPILER" "$@"; }
+run_compiler() { bash "$RUNNER" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
 export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"

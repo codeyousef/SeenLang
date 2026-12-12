@@ -5,6 +5,18 @@ import memory.aligned_buffer.{OwnedBuffer}
 extern "C" fun seen_memory_used_bytes() r: Int64
 extern "C" fun seen_string_view_bytes(data: *const UInt8, length: Int64) r: String
 
+// The path views are dropped when this returns, before the leak check.
+fun checkProcessPathLimits(storage: OwnedBuffer<UInt8>) r: Void { unsafe {
+    storage.data[0] = 47 as UInt8
+    let pathLimit = seen_string_view_bytes(storage.data as *const UInt8, 4095 as Int64)
+    let tooLong = seen_string_view_bytes(storage.data as *const UInt8, 4096 as Int64)
+    if not validProcessProgram(pathLimit) or validProcessProgram(tooLong) { abort("process path byte limit changed") }
+    // A String is immutable: view the changed bytes as a new string.
+    storage.data[2] = 0 as UInt8
+    let nulPath = seen_string_view_bytes(storage.data as *const UInt8, 4095 as Int64)
+    if validProcessProgram(nulPath) { abort("NUL process path accepted") }
+} }
+
 fun main() r: Int { unsafe {
     let memory = seen_memory_used_bytes()
     let valid = ["/a", "/bin/cat", "/a/.hidden", "/a/...", "/a-b/c_0"]
@@ -39,12 +51,7 @@ fun main() r: Int { unsafe {
     let storage = must(OwnedBuffer<UInt8>.allocate(65536 as UInt64, 1 as UInt64, 16 as UInt64))
     index = 0
     while index < 65536 { storage.data[index] = 65 as UInt8; index = index + 1 }
-    storage.data[0] = 47 as UInt8
-    let pathLimit = seen_string_view_bytes(storage.data as *const UInt8, 4095 as Int64)
-    let tooLong = seen_string_view_bytes(storage.data as *const UInt8, 4096 as Int64)
-    if not validProcessProgram(pathLimit) or validProcessProgram(tooLong) { abort("process path byte limit changed") }
-    storage.data[2] = 0 as UInt8
-    if validProcessProgram(pathLimit) { abort("NUL process path accepted") }
+    checkProcessPathLimits(storage)
     storage.data[0] = 65 as UInt8; storage.data[2] = 65 as UInt8
     storage.data[65534] = 61 as UInt8
     environment[0] = seen_string_view_bytes(storage.data as *const UInt8, 65535 as Int64)

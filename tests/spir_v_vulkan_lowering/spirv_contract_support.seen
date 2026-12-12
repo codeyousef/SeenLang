@@ -9,17 +9,17 @@ import json.builder.{JsonBuilder_new, destroyJsonBuilder, releaseJsonText}
 fun require(value: Bool) r: Void { if not value { abort("SPIR-V emitter contract failed") } }
 fun checkEmission(borrow module: GpuIrModule, borrow options: GpuOptions, emit: Bool) r: Void {
     let result = emitGpuSpirv(module, options); require(result.isOkay())
-    let words = result.unwrap(); result.releaseContainer()
+    let words = result.intoOk()
     let encoded = gpuSpirvBinary(words); require(encoded.isOkay())
-    let binary = encoded.unwrap(); encoded.releaseContainer(); require(binary.length() == words.length() * 4); var byteIndex = 0
+    let binary = encoded.intoOk(); require(binary.length() == words.length() * 4); var byteIndex = 0
     while byteIndex < binary.length() {
         require(binary.byteAt(byteIndex) == ((words[byteIndex / 4] >> ((byteIndex % 4) * 8)) & 255)); byteIndex = byteIndex + 1
     }; releaseJsonText(binary)
     let repeated = emitGpuSpirv(module, options); require(repeated.isOkay())
-    let again = repeated.unwrap(); repeated.releaseContainer(); require(words.length() == again.length()); var i = 0
+    let again = repeated.intoOk(); require(words.length() == again.length()); var i = 0
     while i < words.length() { require(words[i] == again[i]); i = i + 1 }; again.free()
     let reflection = reflectGpuModule(module, options); require(reflection.isOkay())
-    let text = reflection.unwrap(); reflection.releaseContainer()
+    let text = reflection.intoOk()
     if emit {
         let json = JsonBuilder_new(); json.startObject(); json.stringProp("schema", "seen-spirv-artifact-v1")
         json.stringProp("target", options.target); json.key("words"); json.startArray(); i = 0

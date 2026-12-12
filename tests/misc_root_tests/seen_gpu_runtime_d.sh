@@ -17,7 +17,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 run_purpose() {
     local purpose=$1; shift
     if [ "$purpose" = move ]; then
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
     else
         run_compiler "$@"
     fi

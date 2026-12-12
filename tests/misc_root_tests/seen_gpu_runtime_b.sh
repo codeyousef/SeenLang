@@ -17,7 +17,7 @@ run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 run_purpose() {
     local purpose=$1; shift
     if [ "$purpose" = move ]; then
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$COMPILER" "$@"
+        bash "$ATTESTED_SEEN" "$COMPILER" "$@"
     else
         run_compiler "$@"
     fi
@@ -28,14 +28,9 @@ FIXTURE_ARTIFACT_PREFIX=gpu-runtime-b
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 # This CPU-only owning-container contract needs the real imported closure's
-# automatic drop authority. The development override can only ADD checks;
-# dependency failures remain failures while the migration list is nonempty.
+# automatic drop authority.
 (
-    run_compiler() {
-        env -u SEEN_INTERNAL_UNMIGRATED_TESTS \
-            SEEN_INTERNAL_MIGRATION_CHECK=seen_std.src \
-            bash "$ATTESTED_SEEN" "$COMPILER" "$@"
-    }
+    run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
     source="$ROOT_DIR/tests/production_gpu_runtime/vulkan_memory_info_cleanup_contract.seen"
     run_compiler check "$source" > "$TMP_DIR/memory-info-ownership-check.log" 2>&1
     for profile in fast release undefined address; do
@@ -47,7 +42,7 @@ fixtures=(resource_foundations resource_geometry resource_ranges resource_alloca
 # (core.ownership.Refused), so these compile with the switch off.
 migrated_case() {
     case "$2" in
-        resource_ranges|resource_allocator|resource_adverse|coverage-resource_ranges|coverage-resource_allocator|coverage-resource_adverse) (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_case "$@") ;;
+        resource_ranges|resource_allocator|resource_adverse|coverage-resource_ranges|coverage-resource_allocator|coverage-resource_adverse) compile_case "$@" ;;
         *) compile_case "$@" ;;
     esac
 }
@@ -76,7 +71,7 @@ for profile in fast release undefined address; do
     for name in "${native_fixtures[@]}"; do
         if [ "$name" = vulkan_resource ]; then
             # Migrated to the full rules: a refused release hands its owner back.
-            (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen")
+            compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
         else
             compile_vulkan_fixture "$profile" "$name" "$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
         fi
@@ -92,7 +87,7 @@ for name in "${fixtures[@]}" "${native_fixtures[@]}" vulkan_properties_fuzz; do
     source="$ROOT_DIR/tests/production_gpu_runtime/${name}_contract.seen"
     if [ "$name" = vulkan_properties_fuzz ]; then source="$ROOT_DIR/tests/production_gpu_runtime/$name.seen"; fi
     if [ "$name" = vulkan_resource ]; then
-        (unset SEEN_INTERNAL_UNMIGRATED_TESTS; compile_vulkan_fixture fast "coverage-$name" "$source")
+        compile_vulkan_fixture fast "coverage-$name" "$source"
         run_fixture fast "coverage-$name"
     elif [ "$name" = vulkan_properties ]; then
         compile_vulkan_fixture fast "coverage-$name" "$source"

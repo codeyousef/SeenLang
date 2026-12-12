@@ -21,7 +21,6 @@ fi
 bash "$CAPPED" --verify-active "$SCOPE" --compiler "$COMPILER"
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 ATTESTED_SEEN="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
-unset SEEN_INTERNAL_UNMIGRATED_TESTS
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT_DIR"
 FIXTURES="$ROOT_DIR/tests/fixtures/generic-method-specialization"
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/generic-method-specialization.XXXXXX")"
@@ -55,21 +54,13 @@ for entry in "${CASES[@]}"; do
     IFS='|' read -r name source expected <<<"$entry"
     bash "$ATTESTED_SEEN" "$COMPILER" check "$source" >"$WORK/$name-check.log" 2>&1 ||
         { tail -n 40 "$WORK/$name-check.log" >&2; fail "$name fixture does not check"; }
-    for mode in default old-style; do
-        log="$WORK/$name-$mode.log"
-        if [ "$mode" = old-style ]; then
-            SEEN_INTERNAL_UNMIGRATED_TESTS=1 bash "$ATTESTED_SEEN" "$COMPILER" compile \
-                "$source" "$WORK/$name-$mode" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1 ||
-                { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
-        else
-            bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" "$WORK/$name-$mode" \
-                --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1 ||
-                { tail -n 40 "$log" >&2; fail "$name fixture does not compile in $mode mode"; }
-        fi
-        timeout --foreground --kill-after=5s 60s "$WORK/$name-$mode" >>"$log" 2>&1 ||
-            { tail -n 40 "$log" >&2; fail "$name fixture failed in $mode mode"; }
-        grep -Fq "$expected" "$log" || fail "$name fixture printed no PASS line in $mode mode"
-    done
+    log="$WORK/$name.log"
+    bash "$ATTESTED_SEEN" "$COMPILER" compile "$source" "$WORK/$name" \
+        --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$log" 2>&1 ||
+        { tail -n 40 "$log" >&2; fail "$name fixture does not compile"; }
+    timeout --foreground --kill-after=5s 60s "$WORK/$name" >>"$log" 2>&1 ||
+        { tail -n 40 "$log" >&2; fail "$name fixture failed"; }
+    grep -Fq "$expected" "$log" || fail "$name fixture printed no PASS line"
 done
 
 for invalid in "$FIXTURES/invalid/generic_class_method.seen"; do

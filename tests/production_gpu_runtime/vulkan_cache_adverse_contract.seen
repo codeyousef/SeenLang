@@ -63,8 +63,7 @@ fun cacheAdverseEqual(actual: Array<Int>, expected: Array<Int>) r: Void {
         if actual[i] != expected[i] { abort("cache adverse bytes changed") }; i = i + 1
     }
 }
-fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
-    let baseline = seen_memory_used_bytes()
+fun cacheAdverseCodecCases(payload: Array<Int>) r: Void { unsafe {
     var maximum = seen_string_clone_owned("x")
     while maximum.length() < 4096 {
         let doubled = maximum + maximum; seen_string_release_owned(maximum); maximum = doubled
@@ -111,12 +110,18 @@ fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
             cacheAdverseReject(gpuVkCacheDecode(maximum, envelope), name); envelope[position] = previous; j = j + 1
         }; i = i + 1
     }; invalid.free(); positions.free(); envelope.free(); seen_string_release_owned(oversized); seen_string_release_owned(maximum)
+} }
+/// Measures the codec cases after cacheAdverseCodecCases returns, so its
+/// locals have dropped before the allocator comparison.
+fun cacheAdverseCodec(payload: Array<Int>) r: Void { unsafe {
+    let baseline = seen_memory_used_bytes()
+    cacheAdverseCodecCases(payload)
     if seen_memory_used_bytes() != baseline { abort("cache codec adverse cases retained ownership") }
 } }
 fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     let op = operation(); let steady = seen_memory_used_bytes(); let descriptors = cacheAdverseDescriptors()
     let absent = gpuVkLoadPipelineCache(path, identity, op)
-    if absent.isOkay() { absent.unwrap().release(); abort("missing requested cache became a success") }
+    if absent.isOkay() { absent.intoOk().release(); abort("missing requested cache became a success") }
     let missing = absent.intoErr()
     cacheAdverseError(missing, "gpu.unavailable", "gpu.vulkan.cache.open", 5, false, 0); missing.release()
     if not writeText(path.asString(), "short") { abort("cache short fixture creation failed") }
@@ -135,15 +140,15 @@ fun cacheAdverseLoadContract(path: Path, identity: String) r: Void { unsafe {
     cacheAdverseLoadRejected(gpuVkLoadPipelineCache(path, identity, op), "gpu.vulkan.cache")
     op.cancellation = true
     let cancelled = gpuVkLoadPipelineCache(path, identity, op)
-    if cancelled.isOkay() { cancelled.unwrap().release(); abort("cache ignored cancellation before acquisition") }
+    if cancelled.isOkay() { cancelled.intoOk().release(); abort("cache ignored cancellation before acquisition") }
     let cancellation = cancelled.intoErr()
     cacheAdverseError(cancellation, "gpu.cancelled", "gpu.vulkan.cache.read", -1, false, 0); cancellation.release(); op.cancellation = false
     let afterBytes = seen_memory_used_bytes(); let afterDescriptors = cacheAdverseDescriptors()
     if afterBytes != steady or afterDescriptors != descriptors { abort("cache load rejection retained allocation or fd") }
     if not deleteFile(path.asString()) { abort("cache sparse fixture cleanup failed") }; releaseOperation(op)
 } }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let arguments = args()
+fun cacheAdverseRun() r: Void { unsafe {
+    let arguments = args()
     if arguments.length() != 3 { abort("requires absent absolute cache path and adverse mode") }
     let mode = arguments[2]; let text = arguments[1]
     if not text.startsWith("/") or exists(text) { abort("cache adverse fixture requires its own absent absolute path") }
@@ -171,7 +176,7 @@ fun main() r: Int { unsafe {
             // A file that ends early is incomplete data: rejected, never used.
             cacheAdverseLoadRejected(loaded, "gpu.vulkan.cache")
         } else {
-            if loaded.isOkay() { loaded.unwrap().release(); abort("cache read fault became success") }
+            if loaded.isOkay() { loaded.intoOk().release(); abort("cache read fault became success") }
             let error = loaded.intoErr()
             var code = "gpu.unavailable"; var name = "gpu.vulkan.cache.read"; var native = 4; var retryable = false; var causes = 0
             if mode == "close-error" { name = "gpu.vulkan.cache.close" }
@@ -187,6 +192,12 @@ fun main() r: Int { unsafe {
         if not deleteFile(text) { abort("cache read fixture cleanup failed") }
     }
     payload.free(); path.raw.free(); path.free(); releaseArgs(arguments)
+} }
+/// The contract runs in cacheAdverseRun so every local it creates has dropped
+/// before main compares the allocator counter.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes()
+    cacheAdverseRun()
     if seen_memory_used_bytes() != baseline { abort("cache adverse fixture retained live ownership") }
     println("PASS: cache adverse codec and read lifecycle preserve typed diagnostics, reject malformed data and keep exact ownership")
     return 0

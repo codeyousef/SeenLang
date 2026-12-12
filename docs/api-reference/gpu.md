@@ -508,7 +508,7 @@ The reflected compute interfaces are:
 | `GpuVulkanPipelineDevice.capture(provider, index)` | Copy physical limits and device/driver/cache identities before discovery ownership is consumed |
 | `GpuVulkanArtifact.parse(binary, reflection, entry)` | Own copied SPIR-V bytes and actual entry-specific reflection; require official conformance validation and matching physical layouts |
 | `GpuVulkanPipeline.open(allocator, stream, physical, artifact, initialEnvelope, operation)` | Consume the artifact on success or rejection; own shader, descriptor layouts, pipeline layout, cache and compute pipeline |
-| `GpuVulkanDispatch.prepare(pipeline, regions, operation)` | Consume valid byte regions in reflection order and prepare reusable descriptor/command resources; reject stale regions without transfer |
+| `GpuVulkanDispatch.prepare(pipeline, regions, operation)` | Consume valid byte regions in reflection order and prepare reusable descriptor/command resources; a stale region is released, then rejected |
 | `dispatch.submit` / `submitAfter` | Check geometry and admit recorded work through the retained stream, preserving ownership after uncertain acceptance |
 | `dispatch.poll` | Observe native completion without blocking; a checked shader fault returns sticky `gpu.kernel_fault` with native fault bits and the completed timeline sequence in `progress` |
 
@@ -834,8 +834,8 @@ start revalidates confirmed activation and device ordinals before native copy.
 
 `compute.cuda_device_transfer.GpuCudaDeviceTransfer.prepare(destinationTicket,
 sourceTicket, sourceOffset, linkOption, operation)` borrows a completed valid
-source and reserved destination from distinct staging rings. The `Option`
-container transfers on every return; its link payload remains borrowed.
+source and reserved destination from distinct staging rings. It borrows the
+`Option` too: the caller keeps owning the container and its link payload.
 Same-device transfers require `None<GpuCudaPeerLink>()`; distinct-device
 transfers require `Some(enabledLink)` with matching ordinals. There is no
 automatic host route. Byte geometry is checked and transfers are capped at

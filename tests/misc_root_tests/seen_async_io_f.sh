@@ -21,7 +21,7 @@ for profile in fast release undefined address; do
     # The worker queue, its pool and the overlap fixture have migrated. Drop
     # glue releases the emptied Option fields in the pool's placement and task
     # owners, which the soak's live-allocation baseline measures.
-    SEEN_INTERNAL_UNMIGRATED_TESTS=0 compile_fixture "$profile" overlap "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/io_overlap.seen"
+    compile_fixture "$profile" overlap "$ROOT_DIR/tests/cross_platform_asynchronous_i_o/io_overlap.seen"
     command=("$TMP_DIR/overlap-$profile")
     if [ "$profile" = address ]; then
         command=(bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" --target-root "$TMP_DIR" \

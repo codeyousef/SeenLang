@@ -61,15 +61,15 @@ test ! -e "$WORK_DIR/invalid"
 # Run the positive in both ownership modes even when the enclosing group
 # supplied the internal legacy switch. The fast and release binaries below
 # execute the default and explicit arguments and check receiver evaluation.
-env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" check "$VALID" \
+bash "$ATTESTED_SEEN" "$SEEN_BIN" check "$VALID" \
     >"$WORK_DIR/check-valid-strict.log" 2>&1
-if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" check \
+if bash "$ATTESTED_SEEN" "$SEEN_BIN" check \
     "$ROOT_DIR/tests/fixtures/fel-1535/consumed_receiver.seen" >"$WORK_DIR/check-move.log" 2>&1; then
     echo "FAIL: consuming an imported receiver allowed further use" >&2
     exit 1
 fi
 grep -Fq 'E_OWNERSHIP_USE_AFTER_MOVE' "$WORK_DIR/check-move.log"
-if env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" check \
+if bash "$ATTESTED_SEEN" "$SEEN_BIN" check \
     "$ROOT_DIR/tests/fixtures/fel-1535/wrong_receiver.seen" >"$WORK_DIR/check-wrong-receiver.log" 2>&1; then
     echo "FAIL: imported function accepted an unrelated receiver" >&2
     exit 1
@@ -92,13 +92,13 @@ if run_seen check "$ROOT_DIR/tests/fixtures/fel-1535/parameter_call_defaults.see
 fi
 test "$(grep -c 'E_DEFAULT_NOT_CONSTANT' "$WORK_DIR/check-parameter-defaults.log")" -ge 2
 
-env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" check "$VALID" >"$WORK_DIR/check-valid.log" 2>&1
-env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-fast" --fast --no-cache --no-fork \
+bash "$ATTESTED_SEEN" "$SEEN_BIN" check "$VALID" >"$WORK_DIR/check-valid.log" 2>&1
+bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-fast" --fast --no-cache --no-fork \
     --target-cpu "$RELEASE_TARGET_CPU" --emit-module-ir-dir "$WORK_DIR/valid-fast-ir" \
     >"$WORK_DIR/compile-fast.log" 2>&1
 bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/valid-fast"
 timeout --kill-after=5s 120s "$WORK_DIR/valid-fast"
-env -u SEEN_INTERNAL_UNMIGRATED_TESTS bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-release" --release --lto thin \
+bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$VALID" "$WORK_DIR/valid-release" --release --lto thin \
     --no-fork --no-cache --target-cpu "$RELEASE_TARGET_CPU" --emit-module-ir-dir "$WORK_DIR/valid-release-ir" \
     >"$WORK_DIR/compile-release.log" 2>&1
 bash "$BASELINE_CHECKER" "$RELEASE_TARGET_CPU" "$WORK_DIR/valid-release"

@@ -16,7 +16,7 @@ private fun streamFaultOpened(result: Result<GpuVulkanStream, GpuError>) r: GpuV
 }
 fun submitted(result: Result<UInt64, GpuError>) r: UInt64 {
     if result.isErr() { abort("stream fault unexpectedly rejected submission") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    let value = result.intoOk(); return value
 }
 fun rejected(result: Result<UInt64, GpuError>, code: String, progress: UInt64) r: Void {
     if result.isOkay() { abort("native stream fault was ignored") }
@@ -30,7 +30,7 @@ fun rejectedEvent(result: Result<GpuVulkanEvent, GpuError>, code: String) r: Voi
     if error.code != code { println(error.code); abort("unavailable event diagnostic differs") }
     error.release()
 }
-fun finish(borrow owner: GpuVulkanStream, lost: Bool) r: Void {
+fun finish(ref owner: GpuVulkanStream, lost: Bool) r: Void {
     var fuel = 100000
     while fuel > 0 {
         let observed = owner.poll(1 as UInt64)
@@ -39,7 +39,7 @@ fun finish(borrow owner: GpuVulkanStream, lost: Bool) r: Void {
             if not lost or error.code != "gpu.device_lost" or owner.core.inFlight != 0 { abort("stream device loss did not retire native use") }
             error.release(); return
         }
-        let done = observed.unwrap(); observed.releaseContainer()
+        let done = observed.intoOk()
         if done {
             if lost { abort("lost timeline validated successful outputs") }
             return
@@ -48,8 +48,7 @@ fun finish(borrow owner: GpuVulkanStream, lost: Bool) r: Void {
     }
     abort("bounded stream fault poll fuel exhausted")
 }
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+fun streamFaultRun() r: Void { unsafe {
     let arguments = args()
     if arguments.length() != 3 { abort("stream fault requires mode and diagnostic") }
     let mode = arguments[1]; let expected = arguments[2]
@@ -110,6 +109,12 @@ fun main() r: Int { unsafe {
         released(a.release(), true); released(b.release(), true)
     }
     world.release(); releaseArgs(arguments)
+} }
+/// The contract runs in streamFaultRun so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    streamFaultRun()
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("native stream fault retained Seen ownership") }
     println("PASS: GPU-006D native stream faults preserve retry signals uncertain acceptance foreign dependencies and exact cleanup")
     return 0

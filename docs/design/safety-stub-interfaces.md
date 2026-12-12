@@ -24,9 +24,9 @@ section 8), deleted before release:
   `safetyLevelStrict` and friends) is deleted and the release gate rejects
   it.
 - The list is a table inside `typechecker/safety_mode.seen` naming the
-  `compiler_seen` and `seen_std` modules not yet migrated, plus one internal
-  switch, `SEEN_INTERNAL_UNMIGRATED_TESTS=1`, set centrally by this
-  repository's old-style test runners. Everything else gets all rules.
+  `compiler_seen` and `seen_std` modules not yet migrated. It is empty
+  (FEL-3128), and the internal test switch that once treated every module of
+  a compilation as unmigrated is deleted. Everything gets all rules.
 - `dropModeEnabled()` is true for a program when none of its modules is on
   the list.
 - `tests/misc_root_tests/seen_safety_migration_release_gate.sh` is the 0.23.0
@@ -52,18 +52,11 @@ so the self-build is unaffected.
 - Migrating a module means making it pass all rules and deleting its line.
 - A new compiler or standard-library module written in the old style needs a
   line, or every rule applies to it at once.
-- Old-style tests: the runners export `SEEN_INTERNAL_UNMIGRATED_TESTS=1`
-  (default, overridable) in `scripts/seen_stage1_acceptance.sh`,
-  `scripts/run_capped_regression.sh`, `scripts/ci_required.sh`,
-  `scripts/run_ci_acceptance_group.sh` and
-  `tests/e2e_multilang/run_all_e2e.sh`; `scripts/run_attested_seen.sh` passes
-  it through its clean environment. No test source was edited.
-- New memory-safety tests must run with all rules: set
-  `SEEN_INTERNAL_UNMIGRATED_TESTS=0` on each compiler invocation, as
-  `tests/misc_root_tests/seen_safety_mode_contract.sh` does. Under the capped
-  runner the variable is otherwise `1`.
-- Invoking a compiler by hand without the variable gives all rules.
-- The switch and the drop mode are part of the object cache signature.
+- Tests: every runner (acceptance, capped regressions, CI and the
+  multilingual suite) compiles with all rules and automatic drop. The
+  old-style test switch these runners used to export is deleted (FEL-3128);
+  tests were migrated to the rules instead.
+- The drop mode is part of the object cache signature.
 
 ### What changed for existing code when E and S landed
 
