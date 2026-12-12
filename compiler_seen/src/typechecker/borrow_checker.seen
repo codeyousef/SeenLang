@@ -1131,6 +1131,23 @@ fun bcExpressionTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
     return bcTypeCopy(bc, registry, typeName)
 }
 
+// A plain scalar (number, Bool, Char, enum): a Copy value with no
+// reference inside it, so no borrow can be derived from it.
+fun bcScalarCopyType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Bool {
+    let core = bcTypeCore(typeName)
+    if core == "" or core.endsWith("?") or core.contains("<") { return false }
+    if core == "Bool" or core == "Char" or core == "Int" or core == "Int8" or
+        core == "Int16" or core == "Int32" or core == "Int64" or core == "UInt" or
+        core == "UInt8" or core == "UInt16" or core == "UInt32" or core == "UInt64" or
+        core == "Byte" or core == "Float" or core == "Float32" or core == "Float64" {
+        return true
+    }
+    var index = -1
+    if core.contains("::") { index = registry.findCanonical(core) }
+    if index < 0 { index = registry.lookupIndex(bc.moduleName, core) }
+    return index >= 0 and registry.kinds[index] == "Enum"
+}
+
 // 1 Copy, 0 owned, -1 unresolved.
 fun bcTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Int {
     let core = bcTypeCore(typeName)
@@ -3665,7 +3682,11 @@ fun bcCollectHolds(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
         var i = 0
         while i < expression.arguments.length() {
             let convention = callee.conventionAt(i)
-            if (convention == "borrow" or convention == "ref") and
+            // A scalar passed to a `borrow` parameter is a copy: the result
+            // cannot borrow from it, so it is no root of the result.
+            let scalarCopy = convention == "borrow" and
+                bcScalarCopyType(bc, registry, bcTypeOf(bc, registry, program, expression.arguments[i]))
+            if (convention == "borrow" or convention == "ref") and not scalarCopy and
                 not localImplicitNullableConstruction(callee.parameterTypeAt(i),
                     bcTypeOf(bc, registry, program, expression.arguments[i])) {
                 bcCollectHolds(bc, registry, program, expression.arguments[i], resultExclusive,
