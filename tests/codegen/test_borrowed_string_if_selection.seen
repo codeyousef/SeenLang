@@ -1,0 +1,79 @@
+// `f(if c { a } else { b })` with String locals and a borrowing parameter
+// selects one of the two places: neither local is copied or moved, so the
+// selection owns no count and nothing may be released after the call. A
+// selection that was parked as a statement temporary released the selected
+// local's count once per call (DeterminismEffectGraph.addDeclaration in the
+// lexical-semantic fixture), freeing a String its owners still held.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class Rows {
+    var names: Array<String>
+
+    fun add(borrow identity: String, borrow kind: String,
+        borrow returnType: String) r: Int {
+        this.names.push(identity)
+        this.names.push(kind)
+        this.names.push(returnType)
+        return this.names.length()
+    }
+}
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+fun expect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun measure(borrow text: String) r: Int {
+    return text.length()
+}
+
+fun selectRound(serial: Int) r: Void {
+    let left = "left-selection-" + serial.toString()
+    let right = "right-selection-" + serial.toString()
+    var total = 0
+    var i = 0
+    while i < 4 {
+        total = total + measure(if i % 2 == 0 { left } else { right })
+        i = i + 1
+    }
+    expect(total == left.length() * 2 + right.length() * 2,
+        "a borrowed if selection measured the wrong String")
+    expect(left == "left-selection-" + serial.toString() and
+        right == "right-selection-" + serial.toString(),
+        "a borrowed if selection released a selected String local")
+}
+
+fun rowsRound(serial: Int) r: Void {
+    let rows = Rows{names: Array<String>()}
+    let identity = "module::Declaration" + serial.toString()
+    let alias = if serial % 3 == 0 { "alias-" + serial.toString() } else { "" }
+    // The same local is lent twice, once through the selection.
+    rows.add(identity, "Type", if alias != "" { alias } else { identity })
+    rows.add(identity, "Method", if alias != "" { alias } else { identity })
+    expect(identity == "module::Declaration" + serial.toString(),
+        "a String lent through an if selection lost its owner's count")
+    expect(rows.names.length() == 6 and rows.names[0] == identity and
+        rows.names[5] == (if alias != "" { alias } else { identity }),
+        "rows holding a selected String were corrupted")
+}
+
+fun main() r: Int {
+    selectRound(0)
+    rowsRound(0)
+    let baseline = usedBytes()
+    var serial = 1
+    while serial < 24 {
+        selectRound(serial)
+        rowsRound(serial)
+        serial = serial + 1
+    }
+    expect(usedBytes() == baseline,
+        "borrowed String if selections changed the allocator balance")
+    println("borrowed String if selection: ok")
+    return 0
+}

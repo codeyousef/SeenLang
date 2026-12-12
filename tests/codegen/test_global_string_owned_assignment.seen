@@ -1,0 +1,72 @@
+// A String global owns one count of its value. Assigning a call result (a
+// statement temporary) must move that count into the global instead of
+// releasing the buffer the global now holds at the end of the statement; a
+// computed initializer is the same assignment. A borrowed source is copied,
+// `g = g` keeps the value, and an overwrite releases the old value, so the
+// allocator returns to its baseline once the global holds a literal again.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var g_seed: Int = 3
+var g_initialized: String = "initial-" + g_seed.toString() + "-value"
+var g_label: String = ""
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+fun expect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun makeLabel(n: Int) r: String {
+    return "label-" + n.toString() + "-suffix"
+}
+
+// Same-sized strings kept alive, so a buffer released too early is reused
+// and overwritten while the global is still read.
+fun churn() r: Array<String> {
+    let kept = Array<String>()
+    var i = 0
+    while i < 32 {
+        kept.push("noise-" + (i % 10).toString() + "-suffix")
+        i = i + 1
+    }
+    return kept
+}
+
+fun storeBorrowed(borrow value: String) r: Void {
+    g_label = value
+}
+
+fun main() r: Int {
+    let warm = churn()
+    expect(warm.length() == 32 and g_initialized == "initial-3-value",
+        "a computed String global initializer lost its value")
+
+    let baseline = usedBytes()
+    var round = 0
+    while round < 8 {
+        let expected = "label-" + round.toString() + "-suffix"
+        g_label = makeLabel(round)
+        let first = churn()
+        expect(first.length() == 32 and g_label == expected,
+            "a String global lost the call result assigned to it")
+        g_label = g_label
+        let second = churn()
+        expect(second.length() == 32 and g_label == expected,
+            "self-assignment released the String global's value")
+        let local = "local-" + round.toString() + "-owned-value"
+        storeBorrowed(local)
+        let third = churn()
+        expect(third.length() == 32 and g_label == local,
+            "a borrowed String stored in a global was lost")
+        round = round + 1
+    }
+    g_label = ""
+    expect(usedBytes() == baseline,
+        "overwritten String global values were not released")
+    println("global String ownership: ok")
+    return 0
+}

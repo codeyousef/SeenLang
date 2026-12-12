@@ -41,6 +41,8 @@ PROGRAMS=(
     tests/codegen/test_fixed_width_array_storage.seen
     tests/codegen/test_float_param_promotion.seen
     tests/codegen/test_function_global_value.seen
+    tests/codegen/test_global_string_owned_assignment.seen
+    tests/codegen/test_borrowed_string_if_selection.seen
     tests/codegen/test_implicit_zero_receiver_methodcall_regression.seen
     tests/codegen/test_imported_class_methods_regression.seen
     tests/codegen/test_literal_set_membership.seen

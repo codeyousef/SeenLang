@@ -5210,6 +5210,10 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
     if kind == "StringInterpolation" or kind == "Call" or kind == "Await" { candidate = true }
     if kind == "MethodCall" or kind == "WhenExpression" or kind == "IfExpression" { candidate = true }
     if not candidate { return }
+    // A borrowed `if` over two locals selected a place: neither arm was
+    // copied, so the result holds no count of its own. Parking it released
+    // the selected local's count after the call.
+    if kind == "IfExpression" and ifBorrowedSelectionResultImpl(valueReg) { return }
     if inferLoweredExpressionType(ctx, expr) != "String" { return }
     if kind == "MethodCall" {
         if not dropStringMethodIsFresh(ctx, expr) { return }
