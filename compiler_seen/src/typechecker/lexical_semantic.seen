@@ -2305,6 +2305,18 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     let kind = registry.kinds[index]
     if kind != "Class" and kind != "Struct" and kind != "Enum" { return }
     let owner = registry.canonicalNames[index]
+    // An imported standard map has exactly the methods an unimported one
+    // has: code generation lowers the same native table either way, so
+    // Map.set/len and HashMap.length are accepted, and a field spelled as a
+    // call (BTreeMap.length()) is not.
+    var ownerLeaf = owner
+    let leafStart = ownerLeaf.lastIndexOf("::")
+    if leafStart >= 0 { ownerLeaf = ownerLeaf.substring(leafStart + 2, ownerLeaf.length()) }
+    if semanticImplicitNativeMapOwner(ownerLeaf) == owner {
+        semanticCheckImplicitNativeMapMethod(result, registry, moduleName,
+            target, ownerLeaf, method, file, line, column)
+        return
+    }
     if kind == "Class" {
         // Declared fields (callable values) and methods, superclasses included;
         // -1 when the hierarchy is not fully known here.
@@ -2329,6 +2341,8 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
 // lowers beyond the declaration: set, len, length). Before this check `check`
 // accepted any method on such a receiver (HashMap.put, Map.insert) and the
 // program failed to link with an undefined HashMap_put or Map_insert.
+// An imported HashMap, BTreeMap or Map is checked against the same table
+// (semanticCheckMethodExists), so importing never changes the method set.
 fun semanticImplicitNativeMapOwner(base: String) r: String {
     if base == "HashMap" { return "seen_std.src.collections.hash_map::HashMap" }
     if base == "BTreeMap" { return "seen_std.src.collections.btree_map::BTreeMap" }
