@@ -27,6 +27,7 @@ import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, g
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl}
 import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_expr_type_driver.{isSafeValueNodeState}
 
 class BinaryDriverResult {
@@ -278,9 +279,11 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
     // A plain String or Int needle keeps the runtime scan of those arrays.
     if membershipNeedleWarningImpl(elementType, needleType) == "" and
         membershipUnsupportedSetWarningImpl(elementType, rightType) == "" {
-        return BinaryDriverResult.new(emitPreparedMembershipContainsImpl(
+        let contained = emitPreparedMembershipContainsImpl(
             getSharedCodegenState().output, getFeatureRegBoxImpl(), elementType,
-            leftReg, rightReg), boundsCheckLabelCount, 0, 0)
+            leftReg, rightReg)
+        parkMembershipArrayLiteralState(rightExpr, rightReg, "Array<" + elementType + ">")
+        return BinaryDriverResult.new(contained, boundsCheckLabelCount, 0, 0)
     }
     var arrayType = rightType
     var arrayElementType = inferDeclaredMembershipElementTypeImpl(rightType)
@@ -291,7 +294,17 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
     let found = emitArrayMembershipScanState(ctx,
         arrayType, arrayElementType, rightReg, leftReg, needleType,
         leftExpr.kind, leftExpr.literalValue, countBox, panicOnOverflow)
+    parkMembershipArrayLiteralState(rightExpr, rightReg, arrayType)
     return BinaryDriverResult.new(found, countBox[0], 0, 0)
+}
+
+// `x in [a, b]` only reads its array literal: the fresh array is a
+// statement temporary, dropped when the statement ends (it leaked before).
+fun parkMembershipArrayLiteralState(arrayExpr: ParserExpressionNode,
+    arrayReg: String, arrayType: String) r: Void {
+    if not dropGlueActive() or arrayExpr.kind != "ArrayLiteral" or
+        not arrayReg.startsWith("%") { return }
+    dropParkTemporaryReceiverState(arrayReg, arrayType)
 }
 
 // `x == null` / `x != null` on a value whose class declares operator== or
