@@ -1790,6 +1790,25 @@ fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRe
         }
         return fieldType
     }
+    // A `?.` link is null when its receiver is (Kotlin): `x?.m()`,
+    // `a?.field` and the later links of the chain have nullable types.
+    if (expression.safeCall or expression.safeLink) and (kind == "MethodCall" or kind == "IndexAccess") {
+        if kind == "IndexAccess" { return "" }
+        let receiver = semNullReceiverSpelled(result, registry, expression, bindings,
+            moduleName)
+        if receiver == "" { return "" }
+        let signature = semNullMethodSignature(result, registry, moduleName,
+            receiver, expression.callee)
+        if signature < 0 { return "" }
+        return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, signature))
+    }
+    if kind == "SafeNavigation" and expression.operands.length() > 0 {
+        let receiver = semNullTypeOf(result, registry, expression.operands[0], bindings,
+            moduleName)
+        if receiver == "" { return "" }
+        return semNullSafeChainSpelled(semNullFieldSpelled(result, registry, moduleName,
+            receiver, expression.variableName))
+    }
     if kind == "MethodCall" {
         let method = expression.callee
         let receiver = semNullReceiverSpelled(result, registry, expression, bindings,
@@ -1830,6 +1849,14 @@ fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRe
             moduleName)
     }
     return ""
+}
+
+// The type of a `?.` link from the type of its member on a present
+// receiver: nullable, "" when unknown or Void.
+fun semNullSafeChainSpelled(spelled: String) r: String {
+    if spelled == "" or spelled == "Void" or spelled == "null" { return "" }
+    if semNullIsNullable(spelled) { return spelled }
+    return spelled + "?"
 }
 
 // Field chain `b.c` on a receiver type (the parser may store a dotted path).
@@ -1897,6 +1924,8 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String, file: String, line: Int, column: Int) r: Void {
 
+    // A link of a `?.` chain runs only on a present receiver.
+    if (expression.safeCall or expression.safeLink) { return }
     var member = expression.variableName
     if expression.kind == "MethodCall" and expression.callee != "" {
         member = expression.callee
@@ -2115,6 +2144,10 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
         receiver = bindings.lookup(expression.literalValue)
     }
     if receiver == "" or receiver == "Unknown" { return }
+    // `x?.m()` calls m on the payload of a `T?` receiver.
+    if (expression.safeCall or expression.safeLink) and semNullIsNullable(receiver) and receiver.endsWith("?") {
+        receiver = receiver.substring(0, receiver.length() - 1)
+    }
     // Ownership intrinsics every value has, String included.
     if method == "free" or method == "drop" or method == "clone" or
         method == "toString" or method == "equals" { return }

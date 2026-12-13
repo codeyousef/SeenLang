@@ -1,4 +1,6 @@
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
+import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState, dropFreshFieldReceiverState, dropMethodMayConsumeReceiverState, dropParkTemporaryReceiverState, dropCalleeReturnsBorrowState, dropKindOfTypeState}
 import codegen.source_coverage_state.{coverSourceBranch}
 // ir_forin_iterator_driver.seen - iterator-protocol for-in lowering.
 
@@ -29,7 +31,20 @@ fun tryEmitIteratorProtocolForInLoopState(
         return false
     }
 
+    // The loop only reads its iterable, as the indexed loop does: a field of
+    // a fresh temporary (`for x in make(k).items`) borrows the temporary,
+    // which is parked with this statement's temporaries, alive for the
+    // whole loop and dropped after it.
+    let savedBorrow = setBorrowedExpressionRequest(dropGlueActive() and
+        dropBorrowedRequestReachesState(forInIterable))
     let iterableReg = lowerExpression(ctx, forInIterable)
+    setBorrowedExpressionRequest(savedBorrow)
+    // A fresh iterable (`for x in makeBag(k)`) that iter() only borrows is
+    // such a temporary too.
+    if dropGlueActive() and dropFreshFieldReceiverState(ctx, forInIterable, iterableType) and
+        not dropMethodMayConsumeReceiverState(iterableType, "iter") {
+        dropParkTemporaryReceiverState(iterableReg, iterableType)
+    }
     let iterThisReg = getNextRegFn(getFeatureRegBoxImpl())
     getSharedCodegenState().output.append("  " + iterThisReg + " = inttoptr i64 " + iterableReg +
         " to ptr\n")
@@ -38,6 +53,13 @@ fun tryEmitIteratorProtocolForInLoopState(
     getSharedCodegenState().output.append("  " + iterObjReg + " = call " + iterRetLlvm + " @" +
         quoteIdentIfNeededImpl(iterPlan.iterFuncName) + "(ptr " +
         iterThisReg + ")\n")
+    // The iterator iter() made is owned by the loop: parked with the for
+    // statement's temporaries, it is dropped after the loop (or at an exit
+    // that leaves it). A lent iterator (a borrowed iter() result) is not.
+    if dropGlueActive() and dropKindOfTypeState(iterPlan.iterReturnType) == 1 and
+        not dropCalleeReturnsBorrowState(iterPlan.iterFuncName) {
+        dropParkTemporaryReceiverState(iterObjReg, iterPlan.iterReturnType)
+    }
     let iterStoreReg = getNextRegFn(getFeatureRegBoxImpl())
     getSharedCodegenState().output.append("  " + iterStoreReg + " = alloca i64, align 8\n")
     getSharedCodegenState().output.append("  store i64 " + iterObjReg + ", ptr " +

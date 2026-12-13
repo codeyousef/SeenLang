@@ -16,7 +16,7 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot, dropRegisterBorrowBindingSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
-import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState}
+import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState, isSafeChainLinkState, safeChainPlainState, safeChainReceiverExprState, safeChainPayloadTypeState}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
@@ -2649,6 +2649,16 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     // `var x: T? = null` owns its (empty) nullable: a later explicit free
     // of the local is a no-op, not a free of a borrow.
     if narrowIsNullLiteralImpl(expr) { return 1 }
+    // `x?.m()`, `a?.b.c`: the result of the plain chain over the payload
+    // (zero when the receiver is null, which every drop treats as empty).
+    if isSafeChainLinkState(expr) {
+        let payload = ParserExpressionNode.new()
+        payload.kind = "PrecomputedValue"
+        payload.literalType = safeChainPayloadTypeState(inferLoweredExpressionType(ctx,
+            safeChainReceiverExprState(expr)))
+        return dropInitializerShapeTypedState(ctx, safeChainPlainState(expr, payload),
+            bindingTypes)
+    }
     if kind == "MethodCall" {
         if dropMethodCallReturnsOwnerState(ctx, expr, true) {
             return 1
@@ -4246,7 +4256,9 @@ fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     let payload = receiverType.substring(0, receiverType.length() - 1)
     if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
     let payloadKind = dropKindOfTypeState(payload)
-    if payload != "String" and payloadKind != 1 and payloadKind != 2 { return false }
+    // A scalar payload (`Int?`) owns nothing: its box glue frees the box.
+    if payload != "String" and payloadKind != 1 and payloadKind != 2 and
+        not (payload != "" and dropResultCannotBorrowState(payload)) { return false }
     return dropInitializerShapeState(ctx, receiverExpr) == 1
 }
 
@@ -4312,7 +4324,32 @@ fun dropElvisPayloadMovedState(output: StringBuilder, boxWord: String) r: Void {
 // that forwards the request to the operands it selects.
 fun dropBorrowedRequestReachesState(expr: ParserExpressionNode) r: Bool {
     return expr.kind == "MemberAccess" or expr.kind == "Cast" or
-        expr.kind == "Elvis" or expr.kind == "NullCoalesce"
+        expr.kind == "Elvis" or expr.kind == "NullCoalesce" or
+        dropPayloadExtractionCallState(expr)
+}
+
+// `x.unwrap()`, `x.expect(..)` and `x!!`: a borrowed read of the payload of
+// a `T?` (a consuming extraction is renamed intoSome by the checker).
+fun dropPayloadExtractionCallState(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "MethodCall" and not expr.safeCall and not expr.safeLink and
+        (expr.callee == "unwrap" or expr.callee == "expect") and
+        expr.operands.length() == 1
+}
+
+// `find(k).unwrap()` (or expect, `!!`): a fresh `T?` box from a call whose
+// payload is only read within the statement. The box is a statement
+// temporary: its glue releases box and payload when the statement ends. A
+// String payload is copied by every consumer that keeps it and a scalar is
+// copied out, so only a class or Array payload needs a consumer that reads
+// it within the statement (`readsWithinStatement`); the checker rejects
+// keeping a borrowed payload of a temporary (E_BORROW_ESCAPES).
+fun dropExtractionBoxIsTemporaryState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode, receiverType: String,
+    readsWithinStatement: Bool) r: Bool {
+    if not dropFreshNullableBoxState(ctx, receiverExpr, receiverType) { return false }
+    let payload = receiverType.substring(0, receiverType.length() - 1)
+    return readsWithinStatement or payload == "String" or
+        dropResultCannotBorrowState(payload)
 }
 
 // A field value that never refers into its object: a scalar is copied out
@@ -5179,6 +5216,8 @@ fun dropRewriteDiscardedRemoveState(expr: ParserExpressionNode)
     rewritten.literalType = expr.literalType
     rewritten.variableName = expr.variableName
     rewritten.callee = "removeOrDefault"
+    rewritten.safeCall = expr.safeCall
+    rewritten.safeLink = expr.safeLink
     let zero = ParserExpressionNode.new()
     zero.kind = "Literal"
     zero.literalType = "Int"

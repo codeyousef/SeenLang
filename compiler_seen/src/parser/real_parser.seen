@@ -422,6 +422,12 @@ class ParserExpressionNode {
     // no later statement reads (localMarkLastUseArguments): an owning
     // parameter receives the local's own String count instead of a copy.
     var lastUse: Bool
+    // Kotlin `?.` chains: safeCall marks the `?.` link itself (a
+    // SafeNavigation, or a MethodCall written `x?.m(...)`); safeLink marks a
+    // later link of the same chain (`.c`, `.m(...)` or `[i]` after `a?.b`),
+    // skipped with the rest of the chain when a `?.` receiver is null.
+    var safeCall: Bool
+    var safeLink: Bool
     ///
     Index access: obj[index] - object is variableName, index in operands[0]
     Member access: obj.field - object is variableName, member is callee
@@ -438,7 +444,9 @@ class ParserExpressionNode {
             callee: "",
             arguments: Array<ParserExpressionNode>(),
             unsafeContext: false,
-            lastUse: false
+            lastUse: false,
+            safeCall: false,
+            safeLink: false
         }
     }
 }
@@ -1183,6 +1191,8 @@ fun cloneParserExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
     copy.callee = expr.callee
     copy.unsafeContext = expr.unsafeContext
     copy.lastUse = expr.lastUse
+    copy.safeCall = expr.safeCall
+    copy.safeLink = expr.safeLink
     var i = 0
     while i < expr.operands.length() {
         copy.operands.push(cloneParserExpression(expr.operands[i]))
@@ -1641,7 +1651,9 @@ fun parserLiteralExpression(value: String, typeName: String) r: ParserExpression
         callee: "",
         arguments: Array<ParserExpressionNode>(),
         unsafeContext: false,
-        lastUse: false
+        lastUse: false,
+        safeCall: false,
+        safeLink: false
     }
 }
 
@@ -8545,6 +8557,8 @@ class RealParser {
         expr.literalType = result.literalType
         expr.variableName = result.variableName
         expr.callee = result.callee
+        expr.safeCall = result.safeCall
+        expr.safeLink = result.safeLink
         expr.operands = result.operands
         expr.arguments = result.arguments
     }
@@ -8569,6 +8583,8 @@ class RealParser {
         expr.literalType = result.literalType
         expr.variableName = result.variableName
         expr.callee = result.callee
+        expr.safeCall = result.safeCall
+        expr.safeLink = result.safeLink
         expr.operands = result.operands
         expr.arguments = result.arguments
         // trace
@@ -8697,6 +8713,8 @@ class RealParser {
             stmt.returnValue.kind = exprResult.kind
             // trace
             stmt.returnValue.variableName = exprResult.variableName
+            stmt.returnValue.safeCall = exprResult.safeCall
+            stmt.returnValue.safeLink = exprResult.safeLink
             ///
             trace
             Only copy other fields if needed for this expression type
@@ -8919,6 +8937,8 @@ class RealParser {
         original.literalType = node.literalType
         original.variableName = node.variableName
         original.callee = node.callee
+        original.safeCall = node.safeCall
+        original.safeLink = node.safeLink
         parserDrainExpressionsInto(original.operands, node.operands)
         parserDrainExpressionsInto(original.arguments, node.arguments)
         let tempStmt = StatementNode.new()
@@ -9986,8 +10006,10 @@ class RealParser {
             ///
             memberExpr.literalValue = ""
             memberExpr.operands.push(expr)
-        } else if expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess" or expr.kind == "ArrayBuilder" {
-            // Chained expression: result.method() or arr[0] - store the expression in operands
+        } else if expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess" or expr.kind == "ArrayBuilder" or
+            expr.kind == "SafeNavigation" {
+            // Chained expression: result.method(), arr[0] or a `?.` chain
+            // (`(a?.b)!!`) - store the expression in operands
             memberExpr.literalValue = ""  // Signal: use operands[0] as receiver
             memberExpr.operands.push(expr)
         } else if expr.kind == "Literal" or
@@ -10008,10 +10030,33 @@ class RealParser {
         }
     }
 
+    ///
+    `x?.m` followed by a call (`x?.m(args)` or a trailing lambda): a
+    MethodCall on the same receiver that keeps the link's place in its `?.`
+    chain (safeCall for the `?.` itself, safeLink for a later link).
+    ///
+    fun safeNavigationToMethodCall(own link: ParserExpressionNode) r: ParserExpressionNode {
+        let call = ParserExpressionNode.new()
+        call.kind = "MemberAccess"
+        attachMemberReceiver(call, link.operands.pop())
+        call.variableName = link.variableName
+        call.kind = "MethodCall"
+        call.callee = link.variableName
+        call.safeCall = not link.safeLink
+        call.safeLink = link.safeLink
+        return call
+    }
+
     fun parsePostfixTail(initial: ParserExpressionNode, allowCast: Bool)
         r: ParserExpressionNode {
 
         var expr = initial
+        // After `?.` the rest of the postfix chain is skipped when the
+        // receiver is null (Kotlin): `a?.b.c` is null when a is, never a
+        // read of `.c` on null. Each later `.c`, `.m()` or `[i]` is marked
+        // as a link of the chain (safeLink). `!!`, `as` and `?` apply to
+        // the whole chain and end it.
+        var inSafeChain = false
 
         // Check for function call, member access, method call, and index access
         while true {
@@ -10025,7 +10070,12 @@ class RealParser {
 
                 // Check if this is a method call (expr.method())
                 var wasMemberAccess = false
-                if expr.kind == "MemberAccess" {
+                // `x?.m(args)`: a safe method call (Kotlin), null when x is.
+                if expr.kind == "SafeNavigation" and expr.operands.length() > 0 {
+                    expr = safeNavigationToMethodCall(expr)
+                    wasMemberAccess = true
+                }
+                if not wasMemberAccess and expr.kind == "MemberAccess" {
                     ///
                     trace
                     Convert MemberAccess to MethodCall in-place to avoid memory corruption
@@ -10048,8 +10098,7 @@ class RealParser {
                     // otherwise keep only a name and drop that expression.
                     let calleeKind = expr.kind
                     if calleeKind == "Call" or calleeKind == "MethodCall" or
-                        calleeKind == "IndexAccess" or calleeKind == "Closure" or
-                        calleeKind == "SafeNavigation" {
+                        calleeKind == "IndexAccess" or calleeKind == "Closure" {
                         reportSafetySyntaxAtCurrent("E_CALL_RESULT_CALLEE",
                             "cannot call the result of an expression directly; bind it " +
                             "to a local first (`let f = make()` then `f(...)`)")
@@ -10103,6 +10152,11 @@ class RealParser {
             // for, match and similar heads suppress this, so their `{`
             // opens the statement's body.
             if not callTokenHandled and g_uiTrailingBlockSuppressionDepth == 0 and checkToken(SeenTokenType.LeftBrace) {
+                // `x?.forEach { ... }`: a safe call whose argument is the lambda.
+                if expr.kind == "SafeNavigation" and expr.operands.length() > 0 and
+                    not trailingBlockLooksLikeFields() {
+                    expr = safeNavigationToMethodCall(expr)
+                }
                 if expr.kind == "Call" or expr.kind == "MethodCall" or expr.kind == "VarExpr" or
                     (expr.kind == "MemberAccess" and not trailingBlockLooksLikeFields()) {
                     // `Name{}` after a name the struct-literal lookahead
@@ -10129,8 +10183,10 @@ class RealParser {
                     memberExpr.kind = "SafeNavigation"
                     memberExpr.variableName = memberName
                     memberExpr.operands.push(expr)  // [0] = receiver
+                    memberExpr.safeCall = true
                     expr = memberExpr
                     safeNavIdentFound = true
+                    inSafeChain = true
                 }
                 if not safeNavIdentFound {
                     break
@@ -10155,14 +10211,22 @@ class RealParser {
                     postfixAwait.operands.push(expr)
                     expr = postfixAwait
                     dotAwaitHandled = true
+                    inSafeChain = false
                 }
                 // Not '..', continue with member access (dot already consumed)
                 var dotIdentFound = false
                 if not dotAwaitHandled and checkNameLikeToken() {
                     let memberName = advance().getValue()
                     let memberExpr = ParserExpressionNode.new()
-                    memberExpr.kind = "MemberAccess"
-                    attachMemberReceiver(memberExpr, expr)
+                    if inSafeChain {
+                        // `a?.b.c`: a later link of the `?.` chain.
+                        memberExpr.kind = "SafeNavigation"
+                        memberExpr.operands.push(expr)
+                        memberExpr.safeLink = true
+                    } else {
+                        memberExpr.kind = "MemberAccess"
+                        attachMemberReceiver(memberExpr, expr)
+                    }
                     memberExpr.variableName = memberName         // member/method name
                     expr = memberExpr
                     dotIdentFound = true
@@ -10207,6 +10271,8 @@ class RealParser {
                 accessExpr.kind = "IndexAccess"
                 accessExpr.operands.push(expr)      // [0] = array/object
                 accessExpr.operands.push(indexExpr) // [1] = index
+                // `a?.items[i]`: a later link of the `?.` chain.
+                if inSafeChain { accessExpr.safeLink = true }
                 expr = accessExpr
                 callTokenHandled = true
             }
@@ -10224,6 +10290,7 @@ class RealParser {
                 castExpr.operands.push(expr)
                 castExpr.literalValue = castType.typeName
                 expr = castExpr
+                inSafeChain = false
                 callTokenHandled = true
             }
             // Postfix `!!` (Kotlin): the value of a `T?` that must not be
@@ -10243,6 +10310,7 @@ class RealParser {
                 unwrapExpr.kind = "MethodCall"
                 unwrapExpr.callee = "unwrap"
                 expr = unwrapExpr
+                inSafeChain = false
                 callTokenHandled = true
             }
             // Postfix '?' error propagation: expr?
@@ -10252,6 +10320,7 @@ class RealParser {
                 tryExpr.kind = "TryPropagate"
                 tryExpr.operands.push(expr) // [0] = inner
                 expr = tryExpr
+                inSafeChain = false
                 callTokenHandled = true
             }
             if not callTokenHandled {
