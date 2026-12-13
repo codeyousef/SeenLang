@@ -9,7 +9,7 @@ Extracted from ir_type_info.seen
 import parser.real_parser.{TypeNode}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_generic_aggregate.{genericAggregateRegistryImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl, modulePhysicalClassCanonicalImpl}
+import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceDeclarationOwnerImpl, modulePhysicalClassCanonicalImpl, moduleTransparentAliasImpl}
 import codegen.ir_string_collect.{trimSpacesImpl, getBaseTypeNameImpl, parseSeenStaticArrayLengthImpl, parseSeenStaticArrayElementTypeImpl, isSeenStaticArrayTypeImpl}
 
 // Only the outer structural type controls nullable storage. A callback's
@@ -415,6 +415,13 @@ fun mapTypeImpl(seenType: String, structNames: Array<String>,
             }
             taIdx = taIdx + 1
         }
+    }
+    // The table holds the module's own aliases. An imported one (`Label`
+    // from its module, or renamed: `import m.{Label as L}`) has its target's
+    // ABI too, as its bindings have the target's type.
+    let importedAlias = moduleTransparentAliasImpl(trimmed)
+    if importedAlias != trimmed {
+        return mapTypeImpl(importedAlias, structNames, typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
     }
     if isSeenStaticArrayTypeImpl(trimmed) {
         let arrayLen = parseSeenStaticArrayLengthImpl(trimmed)

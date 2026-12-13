@@ -2,62 +2,11 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
-import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
-
-class OverloadedUnaryPlan {
-    var funcName: String
-    var retLlvmType: String
-
-    static fun new() r: OverloadedUnaryPlan {
-        return OverloadedUnaryPlan{
-            funcName: "",
-            retLlvmType: ""
-        }
-    }
-}
-
-fun unaryOperatorMethodNameImpl(operator: String) r: String {
-    if operator == "-" {
-        return "operator_neg"
-    }
-    if operator == "not" or operator == "!" {
-        return "operator_not"
-    }
-    return ""
-}
-
-fun shouldSkipUnaryOverloadTypeImpl(unaryType: String) r: Bool {
-    return unaryType == "Int" or unaryType == "Float" or
-        unaryType == "Bool" or unaryType == "String"
-}
-
-fun planOverloadedUnaryState(operator: String, unaryOpType: String,
-    funcNames: Array<String>, funcRetTypes: Array<String>)
-    r: OverloadedUnaryPlan {
-
-    let plan = OverloadedUnaryPlan.new()
-    let unaryOpMethod = unaryOperatorMethodNameImpl(operator)
-    if unaryOpMethod == "" {
-        return plan
-    }
-    if shouldSkipUnaryOverloadTypeImpl(unaryOpType) {
-        return plan
-    }
-    let unaryOpFuncName = unaryOpType + "_" + unaryOpMethod
-    let unaryOpRetType = getFunctionReturnTypeStateImpl(unaryOpFuncName,
-        funcNames, funcRetTypes)
-    if unaryOpRetType == "" {
-        return plan
-    }
-    plan.funcName = unaryOpFuncName
-    plan.retLlvmType = mapTypeState(unaryOpRetType)
-    return plan
-}
 
 fun negatedComparisonPredicateImpl(operator: String) r: String {
     if operator == "==" { return "ne" }
@@ -79,19 +28,6 @@ fun shouldEmitNegatedComparisonForTypesImpl(leftType: String,
     }
     return leftType == "Int" or rightType == "Int" or
         leftType == "Char" or rightType == "Char"
-}
-
-fun emitOverloadedUnaryCallImpl(output: StringBuilder, regBox: Array<Int>,
-    quotedFuncName: String, retLlvmType: String, unaryValueReg: String)
-    r: String {
-
-    let thisReg = getNextRegFn(regBox)
-    output.append("  " + thisReg + " = inttoptr i64 " + unaryValueReg +
-        " to ptr\n")
-    let resultReg = getNextRegFn(regBox)
-    output.append("  " + resultReg + " = call " + retLlvmType + " @" +
-        quotedFuncName + "(ptr " + thisReg + ")\n")
-    return resultReg
 }
 
 fun signedMinimumLiteralImpl(llvmType: String) r: String {

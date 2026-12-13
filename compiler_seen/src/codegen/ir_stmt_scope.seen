@@ -1,6 +1,7 @@
 // ir_stmt_scope.seen — scoped statement and dispatcher helpers
 
-import parser.real_parser.{StatementNode, ParserExpressionNode, BlockNode}
+import parser.real_parser.{StatementNode, ParserExpressionNode, BlockNode, cloneParserBlock,
+    cloneParserExpression}
 import str.string.{StringBuilder}
 
 fun ensureStmtScopeIntBoxValue(box: Array<Int>) r: Void {
@@ -155,14 +156,17 @@ fun restoreDeferredBlockAtImpl(index: Int, block: BlockNode) r: Void {
     g_deferredBlocks[index] = block
 }
 
+// The table keeps a copy of the body: the statement stays owned by its
+// block, so registering a defer only borrows it. Storing its parts here
+// would infer `own` for every statement lowering function, which then frees
+// the caller's AST under drop mode.
 fun makeDeferredBlockNodeImpl(stmt: StatementNode) r: ParserExpressionNode {
-    var body = stmt.thenBranch
+    let body = cloneParserBlock(stmt.thenBranch)
     if body.statements.length() == 0 and stmt.expression.kind != "" and
         stmt.expression.kind != "None" {
-        body = BlockNode.new()
         let exprStmt = StatementNode.new()
         exprStmt.kind = "Expression"
-        exprStmt.expression = stmt.expression
+        exprStmt.expression = cloneParserExpression(stmt.expression)
         exprStmt.line = stmt.line
         exprStmt.column = stmt.column
         body.statements.push(exprStmt)

@@ -3,7 +3,7 @@ import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
-import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentBuiltinAliasImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentAliasImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
@@ -23,7 +23,8 @@ import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheCh
 import codegen.ir_expr_infer_plan.{planExprInferenceDispatchImpl, planMethodCallInferenceImpl, planGeneratedCallInferenceImpl, planBuiltinCallInferenceImpl, planResolvedCallInferenceImpl, planMemberAccessInferenceImpl, planSpecialExprInferenceImpl}
 import codegen.ir_expr_leaf_driver.{inferLiteralExprTypeLocal}
 import codegen.ir_infer_method_leaf_driver.{tryInferImplicitOrFreeMethodCallType, tryInferStaticMethodCallTypeState, tryInferBuiltinReceiverMethodCallType, tryInferReceiverRegistryMethodCallType, tryInferLateMethodCallFallbackType, tryInferGeneratedCallType, tryInferResolvedCallExprType}
-import codegen.ir_infer_type.{inferBinaryTypeImpl, inferOperatorOverloadSuffix, inferBuiltinCallExprTypeStateImpl, inferCallExprTypeImpl}
+import codegen.ir_binary_expr.{operatorMethodResultTypeState, isNullLiteralOperandImpl, isOperatorMethodReceiverTypeImpl}
+import codegen.ir_infer_type.{inferBinaryTypeImpl, inferBuiltinCallExprTypeStateImpl, inferCallExprTypeImpl}
 import codegen.ir_local_type_leaf_driver.{findVarTypeState, inferVariableExprTypeLocalState}
 import codegen.ir_member_access.{inferSimdSwizzleMemberTypeImpl, inferJsonValueMemberAccessTypeImpl, inferLiteralReceiverMemberAccessTypeImpl, inferDirectMemberAccessTypeImpl, extractLastMemberFieldSegmentImpl}
 import codegen.ir_method_receiver.{resolveLiteralMethodReceiverTypeImpl, resolveMethodFieldPathTypeImpl}
@@ -286,17 +287,17 @@ fun inferBinaryExprTypeLocalState(expr: ParserExpressionNode,
         rightType = inferExpressionTypeState(expr.operands[1], varNames,
             varTypes, stringConstants)
     }
+    // A declared operator (`fun operator*(k: Float) r: Vec2`) gives its
+    // method's result, before any scalar promotion reads `v * 2.0` as Float.
+    if expr.operands.length() == 2 and
+        not isNullLiteralOperandImpl(expr.operands[0]) and
+        not isNullLiteralOperandImpl(expr.operands[1]) {
+        let operatorType = operatorMethodResultTypeState(expr.operator, leftType)
+        if operatorType != "" { return operatorType }
+    }
     let inferredType = inferBinaryTypeImpl(expr.operator, leftType, rightType)
     if inferredType != "" {
         return inferredType
-    }
-    let opSuffix = inferOperatorOverloadSuffix(expr.operator)
-    if opSuffix != "" and expr.operands.length() > 0 {
-        let opFuncN = leftType + "_" + opSuffix
-        let overloadType = getFunctionReturnTypeWithGlobalStateImpl(opFuncN)
-        if overloadType != "" {
-            return overloadType
-        }
     }
     return "Int"
 }
@@ -604,6 +605,13 @@ fun inferIndexAccessExprTypeLocalState(expr: ParserExpressionNode,
     }
     let arrayType = inferExpressionTypeState(expr.operands[0], varNames,
         varTypes, stringConstants)
+    // `grid[i]` on a class that declares `operator[]` (lowered by
+    // ir_index_access_driver as that method's call).
+    if isOperatorMethodReceiverTypeImpl(arrayType) {
+        let operatorIndexType = getFunctionReturnTypeWithGlobalStateImpl(
+            arrayType + "_operator_index")
+        if operatorIndexType != "" { return operatorIndexType }
+    }
     let indexedElementType = inferIndexElementType(arrayType)
     return inferIndexAccessExprTypeImpl(arrayType, indexedElementType)
 }
@@ -1089,9 +1097,10 @@ fun inferExpressionTypeState(expr: ParserExpressionNode,
     let inferredSpelling = genericAggregateLoweredResultTypeImpl(
         inferExpressionTypeCoreState(expr, varNames, varTypes, stringConstants),
         g_moduleFunctionOwner)
-    // A transparent alias of any builtin (`type Label = String`) is its
-    // target for every consumer: comparison, concat, dispatch and drops.
-    let inferred = moduleTransparentBuiltinAliasImpl(
+    // A transparent alias (`type Label = String`, `type View = Reading<T>`)
+    // is its target for every consumer: comparison, concat, dispatch, result
+    // conventions and drops.
+    let inferred = moduleTransparentAliasImpl(
         resolveScalarExpressionAliasState(inferredSpelling))
     if inferred.startsWith("Future<") {
         let closed = moduleClosedTypeIdentityImpl(inferred, g_moduleFunctionOwner)

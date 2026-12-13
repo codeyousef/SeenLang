@@ -95,6 +95,7 @@ POSITIVE=(
     "nullable-expressions|$ROOT_DIR/tests/memory/test_nullable_expressions.seen|PASS: nullable expressions read payloads in their own type and drop each value once"
     "safe-call-temporaries|$ROOT_DIR/tests/memory/test_safe_call_temporaries.seen|PASS: extractions, safe calls and iterator loops drop their temporaries exactly once"
     "native-map|$ROOT_DIR/compiler_seen/tests/native_map_owner.seen|PASS: native Map factory owners are dropped without collections.map in the graph"
+    "type-aliases|$ROOT_DIR/tests/fixtures/type-alias-drops/main.seen|PASS: type aliases allocate, dispatch and drop as their targets"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"

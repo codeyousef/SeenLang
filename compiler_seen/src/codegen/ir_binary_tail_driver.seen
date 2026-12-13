@@ -1,21 +1,23 @@
 // ir_binary_tail_driver.seen - prepared binary expression tail emission.
 
 import str.string.{StringBuilder}
-import codegen.ir_binary_emit.{emitPreparedOverloadedBinaryCallImpl, emitPreparedCoreBinaryOpState, tryLookupPreparedBinaryCseImpl, recordPreparedBinaryCseImpl}
-import codegen.ir_binary_expr.{planOverloadedBinaryState}
+import codegen.ir_binary_emit.{emitPreparedCoreBinaryOpState, tryLookupPreparedBinaryCseImpl, recordPreparedBinaryCseImpl}
+import codegen.ir_binary_expr.{operatorMethodForBinaryState, operatorMethodCallNodeImpl, loweredValueNodeImpl}
 import codegen.ir_binary_fold_plan.{planBinaryFoldCseImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl}
+import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression}
+import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.type_registry_core.{findStructReg}
 import codegen.ir_codegen_metrics_state.{cseClear}
-import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_autofree_state.{dropFunctionValueTypeState}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, getSharedCodegenState}
 import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
-import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropSourceOptionPayload}
+import codegen.ir_drop_glue.{dropCanonicalType, dropSourceOptionIdentity, dropSourceOptionPayload, dropSplitList}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl, emitBoxedOptionNullComparisonImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl}
+import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, reifyErasedWordImpl}
 
 class BinaryTailResult {
     var resultReg: String
@@ -31,7 +33,8 @@ class BinaryTailResult {
     }
 }
 
-fun emitPreparedBinaryTailState(output: StringBuilder, operator: String,
+fun emitPreparedBinaryTailState(ctx: CodegenLoweringContext,
+    operator: String,
     leftReg: String, rightReg: String, leftType: String, rightType: String,
     leftKind: String, leftLiteralValue: String, leftVariableName: String,
     rightKind: String, rightLiteralValue: String,
@@ -47,17 +50,27 @@ fun emitPreparedBinaryTailState(output: StringBuilder, operator: String,
         }
     }
 
-    let overloadedBinaryPlan = planOverloadedBinaryState(operator, leftType,
-        getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl())
-    if overloadedBinaryPlan.funcName != "" {
-        return BinaryTailResult.new(emitPreparedOverloadedBinaryCallImpl(
-            output, getFeatureRegBoxImpl(),
-            quoteIdentIfNeededImpl(overloadedBinaryPlan.funcName),
-            overloadedBinaryPlan.retLlvmType, leftReg, rightReg),
+    // Operands already lowered (a nullable payload, an array element, a
+    // `when` subject): a declared operator is still its method call.
+    let operatorMethod = operatorMethodForBinaryState(operator, leftType)
+    if operatorMethod != "" and rightType != "Null" {
+        return BinaryTailResult.new(emitOperatorMethodCallState(ctx,
+            operatorMethod, leftReg, leftType, rightReg, rightType),
             boundsCheckLabelCount)
     }
+    if (operator == "==" or operator == "!=") and isDataTypeState(leftType) and
+        isDataTypeState(rightType) and mapTypeState(leftType) == mapTypeState(rightType) {
+        let dataCountBox = Array<Int>()
+        dataCountBox.push(boundsCheckLabelCount)
+        var dataEqual = emitDataStructuralEqualityState(ctx, leftReg,
+            leftType, rightReg, dataCountBox, panicOnOverflow)
+        if dataEqual != "" {
+            if operator == "!=" { dataEqual = emitBoolNotState(getSharedCodegenState().output, dataEqual) }
+            return BinaryTailResult.new(dataEqual, dataCountBox[0])
+        }
+    }
 
-    let coreBinaryResult = emitPreparedCoreBinaryOpState(output,
+    let coreBinaryResult = emitPreparedCoreBinaryOpState(getSharedCodegenState().output,
         boundsCheckLabelCount, operator, leftReg,
         rightReg, leftType, rightType, leftKind, leftLiteralValue,
         leftVariableName, rightKind, rightLiteralValue, panicOnOverflow,
@@ -73,6 +86,78 @@ fun emitPreparedBinaryTailState(output: StringBuilder, operator: String,
     }
 
     return BinaryTailResult.new(resultReg, nextBoundsCount)
+}
+
+// `left operator right` through the declared operator `method` (from
+// operatorMethodForBinaryState; a leading "!" negates its Bool result), for
+// operands already lowered into registers.
+fun emitOperatorMethodCallState(ctx: CodegenLoweringContext,
+    method: String, leftReg: String, leftType: String,
+    rightReg: String, rightType: String) r: String {
+
+    var name = method
+    if method.startsWith("!") { name = method.substring(1, method.length()) }
+    let call = operatorMethodCallNodeImpl(name, loweredValueNodeImpl(leftReg,
+        leftType), loweredValueNodeImpl(rightReg, rightType), true)
+    let resultReg = lowerExpression(ctx, call)
+    if method.startsWith("!") { return emitBoolNotState(getSharedCodegenState().output, resultReg) }
+    return resultReg
+}
+
+// Kotlin data-class equality for two values of one `data struct` type
+// without a declared operator==: equal when every field is equal by that
+// field's own `==` (String contents, IEEE Float, nested data structurally,
+// a nullable field by the nullable rule, an enum by variant, a class by
+// identity or its operator==, an Array by identity), compared in field
+// order and stopping at the first unequal field. Returns "" when the
+// layout is not registered.
+fun emitDataStructuralEqualityState(ctx: CodegenLoweringContext,
+    leftReg: String, dataType: String, rightReg: String,
+    countBox: Array<Int>, panicOnOverflow: Bool) r: String {
+
+    let names = codegenStructNames()
+    var index = findStructReg(dataType, names)
+    if index < 0 { index = findStructReg(dropCanonicalType(dataType), names) }
+    if index < 0 or index >= codegenStructFieldTypes().length() or
+        index >= codegenStructLayouts().length() { return "" }
+    let spelled = codegenStructFieldTypes()[index]
+    if spelled == "" { return "true" }
+    let fieldTypes = dropSplitList(spelled, "|")
+    let fieldLlvmTypes = extractStructFieldTypesImpl(codegenStructLayouts()[index])
+    if fieldLlvmTypes.length() != fieldTypes.length() { return "" }
+    let aggregate = mapTypeState(dataType)
+    var equal: String = ""
+    var i = 0
+    while i < fieldTypes.length() {
+        var labels = Array<String>()
+        if equal != "" {
+            // Later fields are compared only while every earlier one is equal.
+            labels = openNullableGuardState(getSharedCodegenState().output)
+            enterNullableGuardState(getSharedCodegenState().output, labels, equal)
+        }
+        let fieldType = fieldTypes[i]
+        let fieldLlvm = mapTypeState(fieldType)
+        let leftRaw = getNextRegFn(codegenRegBox())
+        getSharedCodegenState().output.append("  " + leftRaw + " = extractvalue " + aggregate + " " +
+            leftReg + ", " + i.toString() + "\n")
+        let rightRaw = getNextRegFn(codegenRegBox())
+        getSharedCodegenState().output.append("  " + rightRaw + " = extractvalue " + aggregate + " " +
+            rightReg + ", " + i.toString() + "\n")
+        let leftField = coerceValueForLlvmTargetImpl(getSharedCodegenState().output, fieldLlvm,
+            fieldType, fieldLlvmTypes[i], leftRaw)
+        let rightField = coerceValueForLlvmTargetImpl(getSharedCodegenState().output, fieldLlvm,
+            fieldType, fieldLlvmTypes[i], rightRaw)
+        let fieldEqual = emitValueEqualityState(ctx, leftField,
+            fieldType, "", "", rightField, fieldType, "", "", countBox,
+            panicOnOverflow)
+        if equal == "" {
+            equal = fieldEqual
+        } else {
+            equal = closeNullableGuardState(getSharedCodegenState().output, labels, fieldEqual, "false")
+        }
+        i = i + 1
+    }
+    return equal
 }
 
 // ---------------------------------------------------------------------------
@@ -215,7 +300,8 @@ fun emitOrderedNullableOperandState(output: StringBuilder, boxReg: String,
 // type "Null" is the null literal. Returns the i1 result, or "" when neither
 // side is a boxed nullable (the caller lowers the ordinary comparison).
 // `countBox[0]` carries the bounds-check label count through the tail.
-fun emitNullableComparisonState(output: StringBuilder, operator: String,
+fun emitNullableComparisonState(ctx: CodegenLoweringContext,
+    operator: String,
     leftReg: String, leftType: String, leftKind: String, leftLiteral: String,
     rightReg: String, rightType: String, rightKind: String,
     rightLiteral: String, countBox: Array<Int>, panicOnOverflow: Bool)
@@ -228,22 +314,22 @@ fun emitNullableComparisonState(output: StringBuilder, operator: String,
         var orderedLeft = leftReg
         var orderedLeftType = leftType
         if leftLayer != "" {
-            orderedLeft = emitOrderedNullableOperandState(output, leftReg,
+            orderedLeft = emitOrderedNullableOperandState(getSharedCodegenState().output, leftReg,
                 leftType, leftLayer)
             orderedLeftType = leftLayer
         }
         var orderedRight = rightReg
         var orderedRightType = rightType
         if rightLayer != "" {
-            orderedRight = emitOrderedNullableOperandState(output, rightReg,
+            orderedRight = emitOrderedNullableOperandState(getSharedCodegenState().output, rightReg,
                 rightType, rightLayer)
             orderedRightType = rightLayer
         }
-        let nested = emitNullableComparisonState(output, operator, orderedLeft,
+        let nested = emitNullableComparisonState(ctx, operator, orderedLeft,
             orderedLeftType, "", "", orderedRight, orderedRightType, rightKind,
             rightLiteral, countBox, panicOnOverflow)
         if nested != "" { return nested }
-        let ordered = emitPreparedBinaryTailState(output, operator, orderedLeft,
+        let ordered = emitPreparedBinaryTailState(ctx, operator, orderedLeft,
             orderedRight, orderedLeftType, orderedRightType, "", "", "",
             rightKind, rightLiteral, countBox[0], panicOnOverflow, "")
         countBox[0] = ordered.boundsCheckLabelCount
@@ -256,28 +342,28 @@ fun emitNullableComparisonState(output: StringBuilder, operator: String,
         // `x == null`: no box, or a box without a value.
         var boxReg = leftReg
         if leftLayer == "" { boxReg = rightReg }
-        equal = emitBoxedOptionNullComparisonImpl(output, boxReg, true)
+        equal = emitBoxedOptionNullComparisonImpl(getSharedCodegenState().output, boxReg, true)
     } else if leftLayer != "" and rightLayer != "" {
-        let labels = openNullableGuardState(output)
+        let labels = openNullableGuardState(getSharedCodegenState().output)
         let leftHas = getNextRegFn(codegenRegBox())
-        output.append("  " + leftHas + " = call i1 @__seen_opt_has(i64 " +
+        getSharedCodegenState().output.append("  " + leftHas + " = call i1 @__seen_opt_has(i64 " +
             leftReg + ")\n")
         let rightHas = getNextRegFn(codegenRegBox())
-        output.append("  " + rightHas + " = call i1 @__seen_opt_has(i64 " +
+        getSharedCodegenState().output.append("  " + rightHas + " = call i1 @__seen_opt_has(i64 " +
             rightReg + ")\n")
         let both = getNextRegFn(codegenRegBox())
-        output.append("  " + both + " = and i1 " + leftHas + ", " + rightHas + "\n")
+        getSharedCodegenState().output.append("  " + both + " = and i1 " + leftHas + ", " + rightHas + "\n")
         let either = getNextRegFn(codegenRegBox())
-        output.append("  " + either + " = or i1 " + leftHas + ", " + rightHas + "\n")
-        let neither = emitBoolNotState(output, either)
-        enterNullableGuardState(output, labels, both)
-        let leftValue = emitNullableLayerLoadState(output, leftReg, leftType,
+        getSharedCodegenState().output.append("  " + either + " = or i1 " + leftHas + ", " + rightHas + "\n")
+        let neither = emitBoolNotState(getSharedCodegenState().output, either)
+        enterNullableGuardState(getSharedCodegenState().output, labels, both)
+        let leftValue = emitNullableLayerLoadState(getSharedCodegenState().output, leftReg, leftType,
             leftLayer)
-        let rightValue = emitNullableLayerLoadState(output, rightReg, rightType,
+        let rightValue = emitNullableLayerLoadState(getSharedCodegenState().output, rightReg, rightType,
             rightLayer)
-        let payloadEqual = emitValueEqualityState(output, leftValue, leftLayer,
+        let payloadEqual = emitValueEqualityState(ctx, leftValue, leftLayer,
             "", "", rightValue, rightLayer, "", "", countBox, panicOnOverflow)
-        equal = closeNullableGuardState(output, labels, payloadEqual, neither)
+        equal = closeNullableGuardState(getSharedCodegenState().output, labels, payloadEqual, neither)
     } else {
         // One box against a plain value: equal only when the box holds a
         // value equal to it.
@@ -297,39 +383,40 @@ fun emitNullableComparisonState(output: StringBuilder, operator: String,
             plainKind = leftKind
             plainLiteral = leftLiteral
         }
-        let labels = openNullableGuardState(output)
+        let labels = openNullableGuardState(getSharedCodegenState().output)
         let has = getNextRegFn(codegenRegBox())
-        output.append("  " + has + " = call i1 @__seen_opt_has(i64 " + boxReg +
+        getSharedCodegenState().output.append("  " + has + " = call i1 @__seen_opt_has(i64 " + boxReg +
             ")\n")
-        enterNullableGuardState(output, labels, has)
-        let value = emitNullableLayerLoadState(output, boxReg, boxType, layer)
+        enterNullableGuardState(getSharedCodegenState().output, labels, has)
+        let value = emitNullableLayerLoadState(getSharedCodegenState().output, boxReg, boxType, layer)
         var payloadEqual: String = ""
         if leftLayer != "" {
-            payloadEqual = emitValueEqualityState(output, value, layer, "", "",
+            payloadEqual = emitValueEqualityState(ctx, value, layer, "", "",
                 plainReg, plainType, plainKind, plainLiteral, countBox,
                 panicOnOverflow)
         } else {
-            payloadEqual = emitValueEqualityState(output, plainReg, plainType,
+            payloadEqual = emitValueEqualityState(ctx, plainReg, plainType,
                 plainKind, plainLiteral, value, layer, "", "", countBox,
                 panicOnOverflow)
         }
-        equal = closeNullableGuardState(output, labels, payloadEqual, "false")
+        equal = closeNullableGuardState(getSharedCodegenState().output, labels, payloadEqual, "false")
     }
-    if operator == "!=" { return emitBoolNotState(output, equal) }
+    if operator == "!=" { return emitBoolNotState(getSharedCodegenState().output, equal) }
     return equal
 }
 
 // `left == right` by the operands' equality, nullable layers included.
-fun emitValueEqualityState(output: StringBuilder, leftReg: String,
+fun emitValueEqualityState(ctx: CodegenLoweringContext,
+    leftReg: String,
     leftType: String, leftKind: String, leftLiteral: String, rightReg: String,
     rightType: String, rightKind: String, rightLiteral: String,
     countBox: Array<Int>, panicOnOverflow: Bool) r: String {
 
-    let nullable = emitNullableComparisonState(output, "==", leftReg, leftType,
+    let nullable = emitNullableComparisonState(ctx, "==", leftReg, leftType,
         leftKind, leftLiteral, rightReg, rightType, rightKind, rightLiteral,
         countBox, panicOnOverflow)
     if nullable != "" { return nullable }
-    let tail = emitPreparedBinaryTailState(output, "==", leftReg, rightReg,
+    let tail = emitPreparedBinaryTailState(ctx, "==", leftReg, rightReg,
         leftType, rightType, leftKind, leftLiteral, "", rightKind,
         rightLiteral, countBox[0], panicOnOverflow, "")
     countBox[0] = tail.boundsCheckLabelCount

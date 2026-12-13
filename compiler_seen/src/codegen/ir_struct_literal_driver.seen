@@ -1,5 +1,5 @@
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
-import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl}
+import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl, moduleTransparentAliasImpl}
 import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -46,7 +46,7 @@ fun inferStructLiteralFieldTypeFromValueExprState(
 
     if valueExpr.kind == "StructLiteral" and valueExpr.literalType != "" {
         sizeOut[0] = 24
-        return "%" + quoteIdentIfNeededImpl(valueExpr.literalType)
+        return "%" + quoteIdentIfNeededImpl(moduleTransparentAliasImpl(valueExpr.literalType))
     }
     var fieldType = inferStructFieldTypeFromExpr(valueExpr, sizeOut)
     if valueExpr.kind == "MethodCall" {
@@ -481,8 +481,11 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
 
     // Bind before choosing storage, including synthetic global initializers.
     dropBindCurrentModuleState()
-    let structName = moduleRenamedImportTypeRowImpl(expr.literalType,
-        getGlobalStructNamesImpl())
+    // `HolderAlias{...}` (`type HolderAlias = Holder`) builds a Holder: the
+    // alias's own declaration row is an empty placeholder layout, so
+    // allocating by it disagreed with every later field store and drop.
+    let structName = moduleRenamedImportTypeRowImpl(
+        moduleTransparentAliasImpl(expr.literalType), getGlobalStructNamesImpl())
     let nativeCollection = genericAggregateNativeCollectionBaseImpl(structName,
         g_moduleFunctionOwner)
     if nativeCollection == "HashMap" or nativeCollection == "BTreeMap" {

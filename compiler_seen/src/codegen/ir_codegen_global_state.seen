@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl, moduleTransparentBuiltinAliasImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl, moduleTransparentAliasImpl}
 import parser.real_parser.{parameterConvention}
 import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesImpl, moduleMethodResultLentImpl, moduleReceiverMethodIdentityImpl}
 import codegen.ir_infer_type.{inferMethodCallBoolSuffixImpl}
@@ -93,7 +93,7 @@ fun getCurrentFunctionReturnTypeWithGlobalStateImpl() r: String {
 fun setCurrentFunctionReturnTypeWithGlobalStateImpl(value: String) r: Void {
     // `r: Label` with `type Label = String` returns a String: the result
     // takes its count like any String result.
-    currentFunctionReturnType = moduleTransparentBuiltinAliasImpl(value)
+    currentFunctionReturnType = moduleTransparentAliasImpl(value)
 }
 
 fun setGlobalCurrentClassNameImpl(value: String) r: Void {
@@ -444,6 +444,29 @@ fun getGlobalCurrentClassNameImpl() r: String {
 
 fun getGlobalFuncNamesImpl() r: Array<String> {
     return funcNames
+}
+
+// `fun HolderAlias.total()` (`type HolderAlias = Holder`) declares the free
+// function HolderAlias_total. A receiver whose type resolves to the alias's
+// target (a binding typed HolderAlias is a Holder) calls it: the alias's
+// extension, found by the alias spelling resolving to the receiver's type.
+fun aliasExtensionMethodSymbolImpl(receiverType: String, methodName: String) r: String {
+    var receiver = receiverType
+    if receiver.endsWith("?") { receiver = receiver.substring(0, receiver.length() - 1) }
+    if receiver == "" { return "" }
+    let suffix = "_" + methodName
+    var i = 0
+    while i < funcNames.length() {
+        let name = funcNames[i]
+        if name.length() > suffix.length() and name.endsWith(suffix) {
+            let owner = name.substring(0, name.length() - suffix.length())
+            if owner != receiver and moduleTransparentAliasImpl(owner) == receiver {
+                return name
+            }
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 fun getGlobalFuncRetTypesImpl() r: Array<String> {
