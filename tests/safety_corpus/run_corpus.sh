@@ -63,11 +63,18 @@ case "$JOBS" in 1|2|3|4) ;; *) echo "ERROR: --jobs must be 1..4" >&2; exit 2 ;; 
 cd "$ROOT" || exit 2
 ulimit -c 0
 
-# Seen flag modes: name|flags
+# Seen flag modes: name|flags. `checked` is the compiler's checked build
+# (`--checked`: integer overflow traps and debug_assert; bounds, null and
+# memory-safety checks are on in every mode). A compiler older than
+# `--checked` gets its predecessor flags, which add nothing to the default.
+CHECKED_FLAGS="--bounds-check --null-safety"
+if "$SEEN" compile --help 2>&1 | grep -q -- '--checked'; then
+    CHECKED_FLAGS="--checked"
+fi
 SEEN_MODES=(
     "default|"
-    "checked|--bounds-check --null-safety"
-    "sanitized|--bounds-check --null-safety --sanitize address"
+    "checked|$CHECKED_FLAGS"
+    "sanitized|$CHECKED_FLAGS --sanitize address"
 )
 # Single-flag probes on one program each: program|label|flags
 FLAG_PROBES=(
@@ -363,7 +370,7 @@ kloc() { # Kotlin LOC for a safe program, or -
     echo "- Seen compiler: \`$("$SEEN" --version 2>/dev/null | head -1)\` (\`$(basename "$SEEN")\`), invoked as \`seen compile <src> <out> --fast --no-cache [mode flags]\` with \`SEEN_INTERNAL_UNMIGRATED_TESTS\` unset (all rules on)"
     echo "- Source commit: \`$(git rev-parse HEAD)\`; Seen SHA-256: \`$(sha256sum "$SEEN" | cut -d' ' -f1)\`"
     echo "- Rust compiler: \`$("$RUSTC" --version)\`, invoked as \`rustc -O --edition 2021\`"
-    echo "- Seen modes: \`default\` (no flags), \`checked\` (\`--bounds-check --null-safety\`), \`sanitized\` (\`--bounds-check --null-safety --sanitize address\`)"
+    echo "- Seen modes: \`default\` (no flags), \`checked\` (\`$CHECKED_FLAGS\`), \`sanitized\` (\`$CHECKED_FLAGS --sanitize address\`)"
     echo
     echo "Outcomes:"
     echo
@@ -473,7 +480,7 @@ kloc() { # Kotlin LOC for a safe program, or -
 - The Seen sources follow the 0.23.0 rules: automatic drop, inferred parameter and receiver conventions, `T?` where null is meant, `Link<T>` for references that do not own, `unsafe` around raw APIs, concise class headers. The baseline columns were measured on the pre-safety sources: `safe/*/legacy.seen` (kept in the tree) and `bugs/*/legacy_main.seen` / `legacy_control.seen` (in git history at commit `e6e15774`).
 - Rust programs are unchanged: `main.rs` is the natural safe-Rust attempt, `workaround.rs` the idiomatic fix.
 - Seen `sanitized` mode instruments the C runtime only; class instances come from the runtime pool allocator, which AddressSanitizer does not see.
-- `checked` mode passes `--bounds-check --null-safety`, which are accepted no-ops now that both checks are on by default.
+- `checked` mode passes `--checked`, the checked build (integer overflow traps and `debug_assert`); bounds and null checks are on in every mode. With a compiler that predates `--checked` it passes `--bounds-check --null-safety`, which add nothing to the default.
 
 ### How each bug is written in 0.23.0 Seen
 
@@ -483,10 +490,10 @@ kloc() { # Kotlin LOC for a safe program, or -
 - `ref_in_struct_outlives`: the same source as before; storing `rows` in the struct now moves it, so the later `rows.free()` is a use after move.
 - `null_deref_lookup`: the lookup returns `User?` (an inferred borrowed nullable, ergonomics F6); the caller checks one result and not the other. `null_deref_optional_field`: the first link is checked, the second is read unchecked.
 - `uninit_field`: the class header has no default for `timeoutMs` and the constructor call omits it.
-- `data_race_global_via_call`: the bug program is the natural attempt without `unsafe` (as Rust's `main.rs` has no `unsafe`); the control updates the global once, on the main thread, inside `unsafe`. Since FEL-3116 an unsynchronised mutable global is thread-local and needs no `unsafe`: each `parallel_for` worker increments its own copy, so there is no data race and no undefined behaviour, but the program prints `hits=0` without any diagnostic. It is recorded as `silently-wrong` because the result silently differs from what the code says; Rust rejects the program (E0133). `docs/design/memory-safety-model.md` 3.10 still describes the older `unsafe` rule.
+- `data_race_global_via_call`: the bug program is the natural attempt without `unsafe` (as Rust's `main.rs` has no `unsafe`); the control updates the global once, on the main thread, inside `unsafe`. Since FEL-3116 an unsynchronised mutable global is thread-local and needs no `unsafe`: each `parallel_for` worker increments its own copy, so there is no data race and no undefined behaviour, but the program prints `hits=0` without any diagnostic. It was recorded as `silently-wrong` because the result silently differs from what the code says; Rust rejects the program (E0133). Since FEL-3122 a call in a `parallel_for` body whose transitive effects write a per-thread mutable global is `E_TASK_GLOBAL_WRITE`, as naming the global in the body already was `E_CAPTURE_MUTABLE`.
 - `use_after_region_handle`: the raw region API is `extern`, so both programs call it inside `unsafe`; the bug is the stale-handle dereference. `use_after_region_block` uses the `region { }` block.
 - `leak_forgot_free` (`// NOBUG:`): under automatic drop a forgotten free cannot be written without `unsafe { forget(x) }`. `leak_cycle` (`// NOBUG:`): owned values form a tree and mutual references are non-owning links, so a reference cycle cannot keep objects alive. Both programs are the natural Seen code for the same task and count as `passed` when they run cleanly.
-- `int_overflow`: overflow is defined (wrapping) in 0.23.0 unless `--panic-on-overflow` is given (see the single-flag probes). `rustc -O` also wraps; a Rust debug build would panic.
+- `int_overflow`: overflow is defined (wrapping) in default and `--release` builds, as in `rustc -O`; the checked build (`--checked`, the `checked` and `sanitized` modes) traps it, as a Rust debug build panics. `--panic-on-overflow` alone is the single-flag probe.
 
 ### Safe corpus sources
 

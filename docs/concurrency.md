@@ -50,6 +50,26 @@ compiler proves synchronized or disjoint mutation. Values moved into owned
 task state must satisfy `Send`. Worker errors are selected by the lowest
 failing iteration and sibling work is joined.
 
+Each thread has its own copy of a mutable global of an ordinary type, so a
+worker cannot change the copy the rest of the program reads. Naming such a
+global in the body is `E_CAPTURE_MUTABLE`, and calling a function that writes
+one, directly or through further calls in any module, is
+`E_TASK_GLOBAL_WRITE`:
+
+```seen
+var hits: Int = 0
+fun record(i: Int) r: Int { hits = hits + 1; return i }
+
+parallel_for i in 0..1000 {
+    record(i)          // E_TASK_GLOBAL_WRITE: the write is lost
+}
+```
+
+Combine worker results through a synchronised global (`AtomicInt`, `Mutex`,
+`AsyncIntReduction`) or return them and combine after the loop. A function
+that keeps deliberate per-thread state writes it inside `unsafe { }`. A call
+through a function value is not followed.
+
 ## Synchronization
 
 Import `sync.mod` for checked `Arc<T>`, atomics, bounded channels, scoped mutex

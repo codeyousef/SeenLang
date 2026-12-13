@@ -52,6 +52,17 @@ expect_rejection parallel-capture-call-unshareable E_CAPTURE_SHARE
 # FEL-3165 rule C3: a closure stored in a Send job captures only Send values.
 expect_rejection closure-task-capture-not-send E_CAPTURE_SEND
 expect_rejection closure-task-function-value E_CAPTURE_SEND
+# FEL-3122: a parallel_for body that writes a per-thread mutable global
+# through calls (an assignment two calls away, a method's receiver write).
+expect_rejection parallel-call-global-write E_TASK_GLOBAL_WRITE
+for callee in record note; do
+    grep -Fq "calls '$callee', which writes the mutable global" \
+        "$TMP_DIR/parallel-call-global-write.log" || {
+        echo "FAIL: the call to $callee in parallel_for was not reported" >&2
+        cat "$TMP_DIR/parallel-call-global-write.log" >&2
+        exit 1
+    }
+done
 grep -Fq "capture 'tally' of type '" "$TMP_DIR/parallel-capture-call-unshareable.log" &&
     ! grep -Fq "of type 'Unknown'" "$TMP_DIR/parallel-capture-call-unshareable.log" || {
     echo "FAIL: a call-initialised capture was not typed from its callee" >&2
@@ -90,4 +101,14 @@ run_compiler compile "$FIXTURES/closure-task-capture-send.seen" \
     echo "FAIL: a Send job closure printed the wrong value" >&2
     exit 1
 }
-echo "PASS: Share, Send and parallel_for capture rules reject seven programs by code and accept four controls"
+run_compiler compile "$FIXTURES/parallel-call-global-ok.seen" \
+    "$TMP_DIR/call-global-ok" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/call-global-ok.log" 2>&1 || {
+    cat "$TMP_DIR/call-global-ok.log" >&2
+    echo "FAIL: parallel_for calls to synchronised, read-only or unsafe per-thread globals were rejected" >&2
+    exit 1
+}
+[ "$("$TMP_DIR/call-global-ok")" = 10 ] || {
+    echo "FAIL: parallel_for workers did not combine through the synchronised global" >&2
+    exit 1
+}
+echo "PASS: Share, Send and parallel_for capture rules reject eight programs by code and accept five controls"

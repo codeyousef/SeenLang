@@ -148,6 +148,22 @@ threads may hold the old value. Prefer a `let` global for shared state.
 Rust makes every access to a `static mut` unsafe; Seen gives each thread its
 own copy instead, so ordinary code never writes `unsafe` for a global.
 
+The one place a per-thread copy would silently lose work is a task: a write a
+`parallel_for` worker makes is gone when the worker finishes. A
+`parallel_for` body that calls a function writing a mutable global of an
+ordinary type, directly or through further calls in any module, is
+`E_TASK_GLOBAL_WRITE`. Put the write in `unsafe { }` when per-thread state is
+what you want:
+
+```seen
+fun remember(value: Int) r: Int {
+    unsafe {                       // this worker's own scratch value
+        scratch = scratch + value
+        return scratch
+    }
+}
+```
+
 These stay safe, because they only inspect or produce a value: `ptr_is_null`,
 `sizeof`, `alignof`, `offsetof`, `str_to_cstr`, `null as *T`, casts between
 integers and pointer types and between pointer types, declaring an `extern` function, holding or passing a pointer

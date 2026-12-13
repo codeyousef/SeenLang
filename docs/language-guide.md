@@ -1093,8 +1093,8 @@ the minimum integer with remainder `0`.
 Shift counts are reduced to the operand width (`x << 70` on an `Int` shifts
 by 6), so a shift never has an undefined result.
 
-Compile with `--panic-on-overflow` to stop the program on overflow instead of
-wrapping: `+`, `-`, `*`, unary minus and `abs()` on every integer type
+Compile with `--checked` (the checked build for development and tests) or
+`--panic-on-overflow` to stop the program on overflow instead of wrapping: `+`, `-`, `*`, unary minus and `abs()` on every integer type
 including the fixed-width ones (`Int8` ... `UInt64`), and shift counts outside
 `0` up to the operand width minus one.
 

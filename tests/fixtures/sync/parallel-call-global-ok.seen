@@ -1,0 +1,36 @@
+// FEL-3122: calls a parallel_for body may make. A synchronised global is one
+// object shared by every thread, so updating it through a call is the way
+// to combine worker results; reading a per-thread global sees the worker's
+// own copy; a per-thread write inside `unsafe` is deliberate per-thread
+// state. None of them is E_TASK_GLOBAL_WRITE.
+import sync.atomic.{AtomicInt, MemoryOrder}
+
+let total: AtomicInt = AtomicInt.create(0 as Int64).unwrap()
+var limit: Int = 1000
+var scratch: Int = 0
+
+fun add(value: Int) r: Void {
+    let previous = total.fetchAdd(value as Int64, MemoryOrder.SeqCst)
+    if previous.isErr() { abort("atomic add failed") }
+}
+
+fun clamp(value: Int) r: Int {
+    if value > limit { return limit }
+    return value
+}
+
+fun remember(value: Int) r: Int {
+    unsafe {
+        scratch = scratch + value
+        return scratch
+    }
+}
+
+fun main() r: Int {
+    parallel_for index in 0..4 {
+        add(clamp(index + 1))
+        if remember(index) < 0 { println("unreachable") }
+    }
+    println(total.load(MemoryOrder.SeqCst).unwrap())
+    return 0
+}
