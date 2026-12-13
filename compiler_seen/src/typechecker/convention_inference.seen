@@ -23,11 +23,12 @@ import typechecker.liveness.{computeClosureLiveness}
 // Summary records, one per line, fields separated by a tab:
 //   S <function> <slot> <demand> <reason>
 //       an unwritten slot (-1 receiver, 0.. parameter) and its local demand
-//   E <function> <slot> <callee> <callee slot> <w|p|n> <fallback> <reason>
+//   E <function> <slot> <callee> <callee slot> <w|p|n|o> <fallback> <reason>
 //       slot >= convention of the callee slot; "p" when only a projection
 //       of the slot reaches the callee (an `own` there is not a demand on
-//       the slot: moving out of a place is the checker's error); fallback
-//       is the callee convention used when the callee has no summary
+//       the slot: moving out of a place is the checker's error); "o" (an
+//       extern link) carries only `own`; fallback is the callee convention
+//       used when the callee has no summary
 //   R <function> <root slots, comma separated> <reason>
 //       f:<callee>|<written result>|<caller slots separated by ;> is a
 //       conditional returned-call proof; ? marks an unrooted temporary.
@@ -47,6 +48,16 @@ import typechecker.liveness.{computeClosureLiveness}
 //       unresolved or a function value, or has no body
 //   G <method> <override>
 //       the method's footprint includes an override's or implementation's
+//   X <extern> <link symbol> <name:word,...>
+//       an extern declaration; word is the written one, ?<value kind> for
+//       an unwritten ownership slot, - for a trivial Copy argument
+//   K <function> <link symbol> <slot:name:word,...>
+//       a Seen definition an extern may forward to, per extern argument
+//       (a receiver is the first). The solve links X to K by symbol for
+//       ownership: an unwritten extern slot is `own` when the definition
+//       takes the value, a written word must agree on that
+//       (E_OWNERSHIP_EXTERN_CONVENTION); the definition's result is
+//       borrowed (for the extern too) only when rooted in globals alone
 // Demands are 0 borrow, 1 ref, 2 own.
 //
 // Rules (design 1.1): borrow by default; ref when the body writes through
@@ -2253,10 +2264,67 @@ fun cwTypeHasUserDestructor(w: ConventionWalk, registry: SemanticDeclarationRegi
     return registry.isLifecycleDestructor(canonical + ".drop")
 }
 
+// Link symbol of a Seen definition, as an extern forward declaration
+// names it: `fn` for a function, `Class_method` for a method.
+fun cwLinkSymbol(canonical: String) r: String {
+    let separator = canonical.lastIndexOf("::")
+    var symbol = canonical
+    if separator >= 0 { symbol = canonical.substring(separator + 2, canonical.length()) }
+    return symbol.replace(".", "_")
+}
+
+// One parameter of a link record: the written word, else "?<value kind>"
+// for an ownership slot, else "-" (a trivial Copy value owns nothing).
+fun cwLinkParameterWord(w: ConventionWalk, registry: SemanticDeclarationRegistry, parameter: ParamNode)
+    r: String {
+
+    let written = parameterConvention(parameter)
+    if written != "" { return written }
+    let typeName = bcDeclaredValueType(w.bc, registry, parameter.paramType.typeName,
+        parameter.paramType.isNullable)
+    let header = bcDeclaredNullableHasHeader(w.bc, registry, typeName,
+        parameter.paramType.isNullable)
+    if header { return "?0" }
+    if bcTypeCopy(w.bc, registry, typeName) != 1 or
+        ownershipValueNeedsCount(registry, w.functionCanonical, typeName, 0) or
+        cwTypeHasUserDestructor(w, registry, typeName) {
+        return "?" + cwSlotValueKind(w, registry, typeName).toString()
+    }
+    return "-"
+}
+
+// An extern declaration (record X): its link symbol and, per argument,
+// name:word (cwLinkParameterWord). When the symbol names a Seen definition
+// of the compilation (record K), the solve links their conventions.
+fun cwExternLinkRecord(w: ConventionWalk, registry: SemanticDeclarationRegistry, function: FunctionNode)
+    r: Void {
+
+    w.bc.functionName = function.name
+    w.bc.ownerClass = ""
+    w.bc.ownerCanonical = ""
+    w.bc.hasReceiver = false
+    w.bc.functionCanonical = semanticCanonicalDeclaration(w.bc.moduleName, function.name)
+    w.functionCanonical = w.bc.functionCanonical
+    let entries = StringBuilder.new()
+    var i = 0
+    while i < function.params.length() {
+        if i > 0 { entries.append(",") }
+        entries.append(function.params[i].name)
+        entries.append(":")
+        entries.append(cwLinkParameterWord(w, registry, function.params[i]))
+        i = i + 1
+    }
+    w.out.push("X\t" + w.functionCanonical + "\t" + function.name + "\t" +
+        entries.toString())
+}
+
 fun cwFunction(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, function: FunctionNode,
     classNode: ClassNode, hasClass: Bool) r: Void {
 
-    if function.isExtern { return }
+    if function.isExtern {
+        cwExternLinkRecord(w, registry, function)
+        return
+    }
     var className = ""
     if hasClass { className = classNode.name }
     var functionName = function.name
@@ -2466,6 +2534,49 @@ fun cwFunction(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTy
         i = i + 1
     }
     let hasBody = function.body.statements.length() > 0
+    if hasBody {
+        // Record K: the definition an extern may forward to, with, per
+        // extern argument, slot:name:word. A receiver is the first argument.
+        let link = StringBuilder.new()
+        if w.bc.hasReceiver {
+            var receiverWord = functionReceiverConvention(function)
+            if typedReceiver { receiverWord = parameterConvention(function.params[0]) }
+            if receiverWord == "" {
+                receiverWord = "-"
+                if w.slotIndices.length() > 0 and w.slotIndices[0] == -1 {
+                    receiverWord = "?" + w.slotValues[0].toString()
+                }
+            }
+            link.append("-1:this:")
+            link.append(receiverWord)
+        }
+        var linkIndex = 0
+        while linkIndex < function.params.length() {
+            let parameter = function.params[linkIndex]
+            if parameter.name != "this" {
+                var word = parameterConvention(parameter)
+                if word == "" {
+                    word = "-"
+                    var linkSlot = 0
+                    while linkSlot < w.slotIndices.length() {
+                        if w.slotIndices[linkSlot] == linkIndex {
+                            word = "?" + w.slotValues[linkSlot].toString()
+                        }
+                        linkSlot = linkSlot + 1
+                    }
+                }
+                if link.length() > 0 { link.append(",") }
+                link.append(linkIndex.toString())
+                link.append(":")
+                link.append(parameter.name)
+                link.append(":")
+                link.append(word)
+            }
+            linkIndex = linkIndex + 1
+        }
+        w.out.push("K\t" + w.functionCanonical + "\t" +
+            cwLinkSymbol(w.functionCanonical) + "\t" + link.toString())
+    }
     let nativeMap = nativeMapMethodContract(w.functionCanonical)
     if nativeMap != "" {
         // Runtime-native declarations describe one ABI. A bootstrap fallback
@@ -3223,6 +3334,12 @@ fun conventionEdgeDemand(solve: ConventionSolve, edge: Int) r: Int {
         if target > 0 { return 2 }
         return 0
     }
+    // An extern link carries ownership only: whether the callee takes the
+    // value. A `ref` behind it stays the definition's own business.
+    if solve.eWhole[edge] == 3 {
+        if target == 2 { return 2 }
+        return 0
+    }
     if target == 2 and solve.eWhole[edge] == 0 { return 0 }
     return target
 }
@@ -3430,6 +3547,112 @@ fun conventionPropagateDemands(solve: ConventionSolve, work: Array<Int>)
 // slot = join(local demand, edges) on the chain borrow < ref < own; each
 // slot rises at most twice, so the worklist runs in O(slots + edges) and
 // the result does not depend on the order of the summaries.
+// Link one argument of an extern forward declaration to the matching slot
+// of its Seen definition, for ownership ("o" edges): an unwritten extern
+// argument is `own` when the definition takes the value; a written `own`
+// raises the definition to `own`, and any other written word is checked
+// after the solve (`checks`); two written words must agree on ownership
+// (`errors`: "<extern>\t<message>"). `ref` is not carried across: the
+// extern's callers do not see the definition's exclusive borrows.
+fun conventionLinkArgument(solve: ConventionSolve, externKey: String, position: Int,
+    argument: String, definition: String, target: String, edgeRecords: Array<String>,
+    checks: Array<String>, errors: Array<String>) r: Void {
+
+    let colon = argument.indexOf(":", 0)
+    let first = target.indexOf(":", 0)
+    if colon < 0 or first < 0 { return }
+    let second = target.indexOf(":", first + 1)
+    if second < 0 { return }
+    let name = argument.substring(0, colon)
+    let word = argument.substring(colon + 1, argument.length())
+    let slot = target.substring(0, first)
+    let definitionWord = target.substring(second + 1, target.length())
+    if word == "-" or definitionWord == "-" { return }
+    let definitionName = conventionCalleeName(definition + "#" + slot)
+    let externName = conventionCalleeName(externKey + "#0")
+    if word.startsWith("?") {
+        let index = solve.slot(externKey + "#" + position.toString())
+        let kind = conventionParseInt(word.substring(1, word.length()))
+        if kind == 1 or kind == 2 { solve.values[index] = kind }
+        var fallback = "borrow"
+        if not definitionWord.startsWith("?") { fallback = definitionWord }
+        edgeRecords.push("E\t" + externKey + "\t" + position.toString() + "\t" +
+            definition + "\t" + slot + "\to\t" + fallback +
+            "\tthe extern forwards to its Seen definition " + definitionName)
+        return
+    }
+    if definitionWord.startsWith("?") {
+        edgeRecords.push("E\t" + definition + "\t" + slot + "\t" + externKey +
+            "\t" + position.toString() + "\to\t" + word + "\tdeclared `" +
+            word + "` by extern " + externName)
+        checks.push(externKey + "\t" + name + "\t" + word + "\t" + definition +
+            "#" + slot)
+        return
+    }
+    if (conventionDemandOf(word) == 2) != (conventionDemandOf(definitionWord) == 2) {
+        errors.push(externKey + "\textern '" + externName + "' declares parameter '" +
+            name + "' as `" + word + "`, but its Seen definition " +
+            definitionName + " declares `" + definitionWord +
+            "`; callers follow the extern, so both must agree on who owns the argument")
+    }
+}
+
+// Extern forward declarations (records X) take the conventions of the Seen
+// definitions with their link symbol (records K, as solveGlobalEffects
+// links effects): callers of the externKey then hand over what the definition
+// consumes. An externKey with no such definition is a C function and keeps
+// its own words. `linked` collects the definitions reached this way and
+// `pairs` each "<definition>\t<extern>".
+fun conventionLinkExterns(solve: ConventionSolve, externs: Array<String>,
+    definitions: Array<String>, edgeRecords: Array<String>,
+    linked: ConventionSolve, pairs: Array<String>, checks: Array<String>,
+    errors: Array<String>) r: Void {
+
+    if externs.length() == 0 { return }
+    let symbols = ConventionSolve.new()
+    let first = Array<Int>()
+    let next = Array<Int>()
+    var d = 0
+    while d < definitions.length() {
+        next.push(-1)
+        let fields = conventionRecordFields(definitions[d])
+        if fields.length() >= 4 {
+            let slot = symbols.slot(fields[2])
+            while first.length() <= slot { first.push(-1) }
+            next[d] = first[slot]
+            first[slot] = d
+        }
+        d = d + 1
+    }
+    var x = 0
+    while x < externs.length() {
+        let fields = conventionRecordFields(externs[x])
+        if fields.length() >= 4 {
+            let slot = symbols.find(fields[2])
+            var definition = -1
+            if slot >= 0 { definition = first[slot] }
+            let arguments = conventionRecordRoots(fields[3])
+            while definition >= 0 {
+                let target = conventionRecordFields(definitions[definition])
+                let parameters = conventionRecordRoots(target[3])
+                // Another arity is another function under the same name.
+                if target[1] != fields[1] and parameters.length() == arguments.length() {
+                    linked.slot(target[1])
+                    pairs.push(target[1] + "\t" + fields[1])
+                    var a = 0
+                    while a < arguments.length() {
+                        conventionLinkArgument(solve, fields[1], a, arguments[a],
+                            target[1], parameters[a], edgeRecords, checks, errors)
+                        a = a + 1
+                    }
+                }
+                definition = next[definition]
+            }
+        }
+        x = x + 1
+    }
+}
+
 fun solveConventions(summaries: Array<String>) r: Void {
     let captures = Array<String>()
     // The summaries until a retry needs seeds; then an owned copy of them.
@@ -3492,6 +3715,8 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     let terminalRecords = Array<String>()
     let globalEffectRecords = Array<String>()
     let snapshotRecords = Array<String>()
+    let externRecords = Array<String>()
+    let definitionRecords = Array<String>()
     // Pass 1: slots and local demands, linkable classes, result rows.
     var s = 0
     while s < summaries.length() {
@@ -3553,6 +3778,10 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                         terminalRecords.push(record)
                     } else if tag == "W" {
                         globalEffectRecords.push(record)
+                    } else if tag == "X" {
+                        externRecords.push(record)
+                    } else if tag == "K" {
+                        definitionRecords.push(record)
                     }
                 }
                 start = i + 1
@@ -3561,6 +3790,13 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
         }
         s = s + 1
     }
+    // Extern argument slots and their edges join the graph before pass 2.
+    let linkedDefinitions = ConventionSolve.new()
+    let linkChecks = Array<String>()
+    let linkErrors = Array<String>()
+    let linkPairs = Array<String>()
+    conventionLinkExterns(solve, externRecords, definitionRecords, edgeRecords,
+        linkedDefinitions, linkPairs, linkChecks, linkErrors)
     let summarisedCount = solve.keys.length()
     // Pass 2: edges between summarised slots. An edge whose source has no
     // summary (an implementation joining into a trait method of another
@@ -3576,6 +3812,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 solve.eFrom.push(from)
                 solve.eTo.push(to)
                 if fields[5] == "w" { solve.eWhole.push(1) }
+                else if fields[5] == "o" { solve.eWhole.push(3) }
                 else if fields[5] == "n" { solve.eWhole.push(2) }
                 else { solve.eWhole.push(0) }
                 solve.eFallback.push(conventionDemandOf(fields[6]))
@@ -3759,6 +3996,13 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 }
                 q = q + 1
             }
+            // A definition reached through an extern lends a borrowed result
+            // only from canonical globals: no extern argument maps to it.
+            // Any other result it has is owned.
+            if linkedDefinitions.find(resultFunctions[r]) >= 0 and
+                not (onlyGlobals and globals != "") {
+                allBorrow = false
+            }
             if allBorrow {
                 globals = bcListUnion(conventionGlobalResultRoots(resultFunctions[r]), globals)
                 var resultWord = "borrow"
@@ -3804,6 +4048,47 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                 solve.reasons[raisedKey])
             raisedKey = raisedKey + 1
         }
+    }
+    // A written extern word is a contract: its definition may not need more.
+    var check = 0
+    while check < linkChecks.length() {
+        let fields = conventionRecordFields(linkChecks[check])
+        let index = solve.find(fields[3])
+        if index >= 0 and index < summarisedCount and solve.values[index] == 0 and
+            solve.demands[index] == 2 and conventionDemandOf(fields[2]) < 2 {
+            var because = ""
+            if solve.reasons[index] != "" { because = " (" + solve.reasons[index] + ")" }
+            linkErrors.push(fields[0] + "\textern '" + conventionCalleeName(fields[0] + "#0") +
+                "' declares parameter '" + fields[1] + "' as `" + fields[2] +
+                "`, but its Seen definition " + conventionCalleeName(fields[3]) + " needs `" +
+                conventionDemandWord(solve.demands[index]) + "`" + because +
+                "; remove `" + fields[2] + "` from the extern so its callers follow the definition")
+        }
+        check = check + 1
+    }
+    var linkError = 0
+    while linkError < linkErrors.length() {
+        let tab = linkErrors[linkError].indexOf("\t", 0)
+        let externKey = linkErrors[linkError].substring(0, tab)
+        let message = linkErrors[linkError].substring(tab + 1, linkErrors[linkError].length())
+        var previous = conventionTableWord(externKey, -12)
+        if previous != "" { previous = previous + "\n" }
+        conventionTableSet(externKey, -12, previous + message, "extern convention mismatch")
+        linkError = linkError + 1
+    }
+    // The extern's callers see the definition's global-only borrowed result.
+    var pair = 0
+    while pair < linkPairs.length() {
+        let fields = conventionRecordFields(linkPairs[pair])
+        let word = conventionTableWord(fields[0], -2)
+        if (word == "borrow" or word == "ref") and conventionResultOnlyGlobals(fields[0]) {
+            conventionTableSet(fields[1], -2, word, conventionTableReason(fields[0], -2))
+            conventionTableSet(fields[1], -4, conventionGlobalResultRoots(fields[0]),
+                "canonical global result roots")
+            conventionTableSet(fields[1], -8, "global-only",
+                "every returned borrow source is a canonical global")
+        }
+        pair = pair + 1
     }
     solveGlobalEffects(globalEffectRecords)
 
@@ -4037,7 +4322,8 @@ fun inferredSnapshotText(moduleName: String) r: String {
             not key.endsWith("#-4") and not key.endsWith("#-5") and
             not key.endsWith("#-6") and not key.endsWith("#-7") and
             not key.endsWith("#-8") and not key.endsWith("#-9") and
-            not key.endsWith("#-10") and not key.endsWith("#-11") {
+            not key.endsWith("#-10") and not key.endsWith("#-11") and
+            not key.endsWith("#-12") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))

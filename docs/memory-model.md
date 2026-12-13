@@ -430,6 +430,17 @@ and ownership of raw addresses it passes across that boundary.
 [Foreign reference conflict](../tests/fixtures/safety-borrow/invalid/ref_result_binding_overlap.seen) ·
 [FFI](ffi.md)
 
+An `extern` whose symbol is a Seen function of the same program
+(`extern fun Ledger_settle(...)` for the method `Ledger.settle`) is a forward
+declaration. A parameter written without a word is `own` when the
+definition takes ownership of it, so callers hand over what the definition
+consumes. A written word must agree with the definition on ownership: a
+`borrow` extern in front of a definition that frees its argument is
+`E_OWNERSHIP_EXTERN_CONVENTION`. Such a definition's result is owned, unless
+it lends only from globals; callers of the extern then borrow it too.
+[Transfer](../tests/fixtures/safety-own/happy/extern_forward_transfers.seen) ·
+[Mismatch](../tests/fixtures/safety-own/invalid/extern_borrow_owning_definition.seen)
+
 ## Closures and threads
 
 Ordinary closure literals that capture enclosing locals still have
@@ -579,6 +590,7 @@ fun allocateResources() r: Result<Handle, String> {
 | `E_OWNERSHIP_POSSIBLY_MOVED` | a value moved on some paths is used |
 | `E_OWNERSHIP_MOVE_FROM_PLACE` | an attempted field or element move lacks ownership or would leave an invalid container |
 | `E_OWNERSHIP_TYPE_UNRESOLVED` | the type of a binding is unknown; add an annotation |
+| `E_OWNERSHIP_EXTERN_CONVENTION` | an extern forward declaration of a Seen function writes a convention its definition does not have |
 | `E_DROP_NOT_OWNER` | `.free()` on something that is not an owner |
 | `E_BORROW_CONFLICT` | a value is changed, moved or freed while borrowed, or read while exclusively borrowed |
 | `E_BORROW_EXCLUSIVE_OVERLAP` | two `ref` arguments of one call overlap |
