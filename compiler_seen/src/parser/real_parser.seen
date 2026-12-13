@@ -9970,6 +9970,44 @@ class RealParser {
         return parsePostfixTail(parsePrimary(), true)
     }
 
+    ///
+    Attach the receiver `expr` of a member access or method call.
+    A named receiver is kept by name; every other receiver is kept as an
+    expression tree so later stages keep the exact object.
+    ///
+    fun attachMemberReceiver(memberExpr: ParserExpressionNode,
+        expr: ParserExpressionNode) r: Void {
+
+        // Build full receiver path for chained access like diag.line.field
+        if expr.kind == "MemberAccess" {
+            ///
+            Preserve chained receivers as an expression tree so
+            later stages keep the exact object pointer.
+            ///
+            memberExpr.literalValue = ""
+            memberExpr.operands.push(expr)
+        } else if expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess" or expr.kind == "ArrayBuilder" {
+            // Chained expression: result.method() or arr[0] - store the expression in operands
+            memberExpr.literalValue = ""  // Signal: use operands[0] as receiver
+            memberExpr.operands.push(expr)
+        } else if expr.kind == "Literal" or
+            expr.kind == "Unary" or expr.kind == "Binary" or
+            expr.kind == "Cast" or expr.kind == "StructLiteral" or
+            expr.kind == "IfExpression" or expr.kind == "WhenExpression" or
+            expr.kind == "ArrayLiteral" or expr.kind == "StringInterpolation" or
+            expr.kind == "TryPropagate" or expr.kind == "Await" or
+            expr.kind == "NullCoalesce" or expr.kind == "Elvis" {
+            // Literal/expression receiver (e.g. '~'.toInt(), (a+b).method(),
+            // Resource{..}.drop(), (if c { a } else { b }).drop()).
+            // These have no name, so the name path would drop the receiver.
+            memberExpr.literalValue = ""
+            memberExpr.operands.push(expr)
+        } else {
+            // Simple variable access
+            memberExpr.literalValue = getVariableExprName(expr)
+        }
+    }
+
     fun parsePostfixTail(initial: ParserExpressionNode, allowCast: Bool)
         r: ParserExpressionNode {
 
@@ -10124,34 +10162,7 @@ class RealParser {
                     let memberName = advance().getValue()
                     let memberExpr = ParserExpressionNode.new()
                     memberExpr.kind = "MemberAccess"
-                    // Build full receiver path for chained access like diag.line.field
-                    if expr.kind == "MemberAccess" {
-                        ///
-                        Preserve chained receivers as an expression tree so
-                        later stages keep the exact object pointer.
-                        ///
-                        memberExpr.literalValue = ""
-                        memberExpr.operands.push(expr)
-                    } else if expr.kind == "MethodCall" or expr.kind == "Call" or expr.kind == "IndexAccess" or expr.kind == "ArrayBuilder" {
-                        // Chained expression: result.method() or arr[0] - store the expression in operands
-                        memberExpr.literalValue = ""  // Signal: use operands[0] as receiver
-                        memberExpr.operands.push(expr)
-                    } else if expr.kind == "Literal" or
-                        expr.kind == "Unary" or expr.kind == "Binary" or
-                        expr.kind == "Cast" or expr.kind == "StructLiteral" or
-                        expr.kind == "IfExpression" or expr.kind == "WhenExpression" or
-                        expr.kind == "ArrayLiteral" or expr.kind == "StringInterpolation" or
-                        expr.kind == "TryPropagate" or expr.kind == "Await" or
-                        expr.kind == "NullCoalesce" or expr.kind == "Elvis" {
-                        // Literal/expression receiver (e.g. '~'.toInt(), (a+b).method(),
-                        // Resource{..}.drop(), (if c { a } else { b }).drop()).
-                        // These have no name, so the name path would drop the receiver.
-                        memberExpr.literalValue = ""
-                        memberExpr.operands.push(expr)
-                    } else {
-                        // Simple variable access
-                        memberExpr.literalValue = getVariableExprName(expr)
-                    }
+                    attachMemberReceiver(memberExpr, expr)
                     memberExpr.variableName = memberName         // member/method name
                     expr = memberExpr
                     dotIdentFound = true
@@ -10213,6 +10224,25 @@ class RealParser {
                 castExpr.operands.push(expr)
                 castExpr.literalValue = castType.typeName
                 expr = castExpr
+                callTokenHandled = true
+            }
+            // Postfix `!!` (Kotlin): the value of a `T?` that must not be
+            // null, lowered as `expr.unwrap()`, which stops the program on
+            // null. Both marks follow the operand on its line, so a `!!x`
+            // that starts the next statement keeps its prefix meaning.
+            if not callTokenHandled and checkToken(SeenTokenType.LogicalNot) and
+                peekAt(1).getType() == SeenTokenType.LogicalNot and
+                peek().getLine() == previous().getLine() {
+
+                advance() // consume first '!'
+                advance() // consume second '!'
+                let unwrapExpr = ParserExpressionNode.new()
+                unwrapExpr.kind = "MemberAccess"
+                attachMemberReceiver(unwrapExpr, expr)
+                unwrapExpr.variableName = "unwrap"
+                unwrapExpr.kind = "MethodCall"
+                unwrapExpr.callee = "unwrap"
+                expr = unwrapExpr
                 callTokenHandled = true
             }
             // Postfix '?' error propagation: expr?
@@ -11458,6 +11488,37 @@ class RealParser {
             advance()
             return expr
         }
+        if checkToken(SeenTokenType.CharLiteral) {
+            expr.variableName = "Literal"
+            expr.literalType = "Char"
+            expr.literalValue = advance().getValue()
+            return expr
+        }
+        if checkToken(SeenTokenType.FloatLiteral) {
+            expr.variableName = "Literal"
+            expr.literalType = "Float"
+            expr.literalValue = advance().getValue()
+            return expr
+        }
+        // `-1 ->`: a negative number literal.
+        if checkToken(SeenTokenType.Minus) and
+            (peekAt(1).getType() == SeenTokenType.IntegerLiteral or
+                peekAt(1).getType() == SeenTokenType.FloatLiteral) {
+            advance()
+            expr.variableName = "Literal"
+            expr.literalType = "Int"
+            if checkToken(SeenTokenType.FloatLiteral) { expr.literalType = "Float" }
+            expr.literalValue = "-" + advance().getValue()
+            return expr
+        }
+        // `null ->` matches a nullable subject that holds no value.
+        if checkToken(SeenTokenType.KeywordNull) {
+            advance()
+            expr.variableName = "Literal"
+            expr.literalType = "Null"
+            expr.literalValue = "null"
+            return expr
+        }
 
         // Default: treat as variable binding pattern
         if checkToken(SeenTokenType.Identifier) {
@@ -11466,7 +11527,11 @@ class RealParser {
             return expr
         }
 
-        // Unknown pattern - advance to avoid infinite loop
+        // Unknown pattern: an arm that could never match is an error, not
+        // a silently skipped arm. Advance to avoid an infinite loop.
+        reportSafetySyntaxAtCurrent("E_PATTERN_UNSUPPORTED",
+            "this `when`/`match` arm pattern is not supported; use a literal, " +
+            "`null`, an enum variant, `is Type`, `_`, `else` or a binding name")
         advance()
         expr.variableName = "Unknown"
         return expr
