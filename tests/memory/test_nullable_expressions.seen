@@ -1,0 +1,269 @@
+// `?.`, `?:` and `expect` on `String?` and `Array<T>?` values, and the
+// `length` property of a String. The payload of a `T?` Option box is read in
+// its own type: a String is stored in the box, an Array is the box's pointer
+// word (both used to be read as one Int word, which was invalid IR).
+// `x ?: y` and `x.expect(..)` yield the payload type, so `(x ?: y).length()`
+// and `x.expect("..").length()` dispatch on it (they used to infer Int and
+// stop the compiler). `text.length` is `text.length()` (it used to be an
+// internal compiler error).
+// A fresh box read only within its statement is dropped when the statement
+// ends. An owning `?:` (`return found ?: fallback`, an `own` argument, a
+// store) moves the payload out of its box and the box is released on its
+// own; a named fallback moves too.
+// Every round returns the allocator to its baseline and drops every Box it
+// made exactly once; AddressSanitizer catches a double drop.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var made: Int = 0
+var drops: Int = 0
+
+class Tag {
+    var id: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Box {
+    var value: Int
+    var tag: Tag
+}
+
+class Holder {
+    var items: Array<Int>
+    var box: Box
+}
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+// Longer than the inline String size: every word is a heap String.
+fun word(k: Int) r: String { return "word-" + k.toString() + "-abcdefghijklmnop" }
+
+fun textMaybe(k: Int) r: String? {
+    if k % 2 == 0 { return null }
+    return word(k)
+}
+
+fun items(k: Int) r: Array<Int> {
+    let values = Array<Int>()
+    values.push(k)
+    values.push(k + 1)
+    return values
+}
+
+fun itemsMaybe(k: Int) r: Array<Int>? {
+    if k % 2 == 0 { return null }
+    return items(k)
+}
+
+fun mkBox(k: Int) r: Box {
+    made = made + 1
+    return Box{value: k, tag: Tag{id: k}}
+}
+
+fun boxMaybe(k: Int) r: Box? {
+    if k % 2 == 0 { return null }
+    return mkBox(k)
+}
+
+fun count(values: Array<Int>) r: Int { return values.length() }
+fun size(text: String) r: Int { return text.length() }
+fun consumeItems(own values: Array<Int>) r: Int { return values.length() }
+fun consumeBox(own box: Box) r: Int { return box.value }
+
+// What every case below must add up to for k: the payload when k is odd.
+fun wordLength(k: Int) r: Int {
+    if k % 2 == 0 { return 0 }
+    return word(k).length()
+}
+
+fun safeNavigation(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + (textMaybe(i)?.length ?: 0)
+        sum = sum + (itemsMaybe(i)?.length ?: 0)
+        let text = textMaybe(i)
+        let values = itemsMaybe(i)
+        sum = sum + (text?.length ?: 0) + (values?.length ?: 0)
+        i = i + 1
+    }
+    return sum
+}
+
+fun safeNavigationReference(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        if i % 2 == 1 { sum = sum + 2 * (wordLength(i) + 2) }
+        i = i + 1
+    }
+    return sum
+}
+
+// `?:` results read within the statement, and a let that copies a String.
+fun borrowedElvis(rounds: Int) r: Int {
+    let fallbackText = "fallback-text-abcdefghij"
+    let fallbackItems = items(100)
+    fallbackItems.push(102)
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + (textMaybe(i) ?: fallbackText).length()
+        sum = sum + size(textMaybe(i) ?: fallbackText)
+        let text = textMaybe(i) ?: "short"
+        sum = sum + text.length()
+        sum = sum + (itemsMaybe(i) ?: fallbackItems).length()
+        sum = sum + count(itemsMaybe(i) ?: fallbackItems)
+        let values = itemsMaybe(i)
+        sum = sum + (values ?: fallbackItems).length()
+        i = i + 1
+    }
+    return sum
+}
+
+fun borrowedElvisReference(rounds: Int) r: Int {
+    let fallback = "fallback-text-abcdefghij".length()
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        if i % 2 == 1 { sum = sum + 2 * wordLength(i) + wordLength(i) + 3 * 2 }
+        else { sum = sum + 2 * fallback + "short".length() + 3 * 3 }
+        i = i + 1
+    }
+    return sum
+}
+
+// `expect` yields the payload; `.length` on a String is its length().
+fun expectAndLength(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + word(i).length
+        let w = word(i)
+        sum = sum + w.length
+        if i % 2 == 1 {
+            let text = textMaybe(i)
+            let values = itemsMaybe(i)
+            sum = sum + text.expect("odd keys have text").length()
+            sum = sum + values.expect("odd keys have items").length()
+        }
+        i = i + 1
+    }
+    return sum
+}
+
+fun expectAndLengthReference(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + 2 * word(i).length()
+        sum = sum + wordLength(i)
+        if i % 2 == 1 { sum = sum + 2 }
+        i = i + 1
+    }
+    return sum
+}
+
+// Owning `?:`: returns, `own` arguments and stores take whichever arm ran.
+fun itemsFromLocal(k: Int) r: Array<Int> {
+    let values = itemsMaybe(k)
+    return values ?: items(100)
+}
+
+fun itemsFromCall(k: Int) r: Array<Int> { return itemsMaybe(k) ?: items(100) }
+
+fun boxFromLocal(k: Int) r: Box {
+    let box = boxMaybe(k)
+    let other = mkBox(100)
+    return box ?: other
+}
+
+fun boxFromCall(k: Int) r: Box { return boxMaybe(k) ?: mkBox(100) }
+
+fun textFromLocal(k: Int) r: String {
+    let text = textMaybe(k)
+    return text ?: "fallback"
+}
+
+fun textFromCall(k: Int) r: String { return textMaybe(k) ?: "fallback" }
+
+fun owningElvis(rounds: Int) r: Int {
+    var holder = Holder{items: items(0), box: mkBox(0)}
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + itemsFromLocal(i).length() + itemsFromCall(i).length()
+        sum = sum + boxFromLocal(i).value + boxFromCall(i).value
+        sum = sum + textFromLocal(i).length() + textFromCall(i).length()
+        sum = sum + consumeItems(itemsMaybe(i) ?: items(7))
+        sum = sum + consumeBox(boxMaybe(i) ?: mkBox(7))
+        holder.items = itemsMaybe(i) ?: items(9)
+        holder.box = boxMaybe(i) ?: mkBox(9)
+        sum = sum + holder.items[0] + holder.box.value
+        i = i + 1
+    }
+    return sum
+}
+
+fun owningElvisReference(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        sum = sum + 2 * 2
+        sum = sum + 2 * wordLength(i)
+        if i % 2 == 1 {
+            sum = sum + 2 * i + i + i + i
+        } else {
+            sum = sum + 2 * 100 + 2 * "fallback".length() + 7 + 9 + 9
+        }
+        sum = sum + 2
+        i = i + 1
+    }
+    return sum
+}
+
+fun run(which: Int, rounds: Int) r: Int {
+    if which == 0 { return safeNavigation(rounds) }
+    if which == 1 { return borrowedElvis(rounds) }
+    if which == 2 { return expectAndLength(rounds) }
+    return owningElvis(rounds)
+}
+
+fun reference(which: Int, rounds: Int) r: Int {
+    if which == 0 { return safeNavigationReference(rounds) }
+    if which == 1 { return borrowedElvisReference(rounds) }
+    if which == 2 { return expectAndLengthReference(rounds) }
+    return owningElvisReference(rounds)
+}
+
+// Runs one case after a warm-up round: the result matches the reference,
+// the allocator is back at its baseline and every Box made was dropped once.
+fun check(label: String, which: Int, rounds: Int) r: Void {
+    run(which, rounds)
+    let expected = reference(which, rounds)
+    let before = usedBytes()
+    let madeBefore = made
+    let dropsBefore = drops
+    let sum = run(which, rounds)
+    let leaked = usedBytes() - before
+    let boxes = made - madeBefore
+    let dropped = drops - dropsBefore
+    println(label + " leaked " + leaked.toString() + " boxes " + boxes.toString() +
+        " drops " + dropped.toString() + " sum " + sum.toString())
+    if sum != expected { abort(label + ": wrong result, want " + expected.toString()) }
+    if leaked != 0 { abort(label + ": a value leaked") }
+    if dropped != boxes { abort(label + ": a Box was not dropped exactly once") }
+}
+
+fun main() r: Int {
+    let rounds = 40
+    check("safe navigation", 0, rounds)
+    check("borrowed elvis", 1, rounds)
+    check("expect and length", 2, rounds)
+    check("owning elvis", 3, rounds)
+    println("PASS: nullable expressions read payloads in their own type and drop each value once")
+    return 0
+}

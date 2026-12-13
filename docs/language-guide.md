@@ -650,11 +650,11 @@ name = "Alice"
 ### Safe access with `?.`
 
 ```seen
-let len = name?.length()
+let len = name?.length
 ```
 
-Currently `x?.field` yields the field's zero value, not `null`, when `x` is
-null. See [Known Limitations](known-limitations.md#language-and-code-generation).
+`?.` reads a field or property, not a method call. Currently `x?.field`
+yields the field's zero value, not `null`, when `x` is null. See [Known Limitations](known-limitations.md#language-and-code-generation).
 
 ### Null coalescing with `??`
 
