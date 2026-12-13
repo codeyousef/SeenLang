@@ -2114,6 +2114,22 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     } else if expression.literalValue != "" {
         receiver = bindings.lookup(expression.literalValue)
     }
+    if expression.operator == "!!" {
+        // A field's declared type (a checked field still needs `!!`).
+        if receiver == "" and expression.operands.length() > 0 and
+            expression.operands[0].kind == "MemberAccess" {
+            let owner = semNullReceiverSpelled(result, registry,
+                expression.operands[0], bindings, moduleName)
+            if owner != "" {
+                receiver = semNullFieldChainSpelled(result, registry, moduleName,
+                    owner, expression.operands[0].variableName)
+            }
+        }
+        if receiver == "" or receiver == "Unknown" { return }
+        semanticCheckNonNullAssertion(result, expression, receiver, file, line,
+            column)
+        return
+    }
     if receiver == "" or receiver == "Unknown" { return }
     // Ownership intrinsics every value has, String included.
     if method == "free" or method == "drop" or method == "clone" or
@@ -2223,6 +2239,31 @@ fun semanticMethodProvidedOutside(result: LexicalSemanticResult, registry: Seman
         i = i + 1
     }
     return false
+}
+
+// `x!!` (parsed as `x.unwrap()` marked "!!") asserts that a `T?` or
+// Option<T> holds a value. Kotlin only warns when `x` can never be null;
+// here it is an error, like the other nullable diagnostics: the assertion
+// is dead and usually means the declared type is not the one intended.
+// A type parameter may be instantiated with a nullable type and is left.
+fun semanticCheckNonNullAssertion(result: LexicalSemanticResult,
+    expression: ParserExpressionNode, receiver: String, file: String,
+    line: Int, column: Int) r: Void {
+    if semNullIsNullable(receiver) or receiver.startsWith("generic:") or
+        receiver == "Any" { return }
+    let base = semNullBase(receiver)
+    if base == "Option" or base.endsWith("::Option") or
+        base.endsWith(".Option") { return }
+    var described = "this value"
+    if expression.operands.length() > 0 {
+        described = semNullDescribe(expression.operands[0])
+    } else if expression.literalValue != "" {
+        described = "'" + expression.literalValue + "'"
+    }
+    result.addError("E_UNNECESSARY_NON_NULL_ASSERTION", described +
+        " has type " + semNullShow(receiver) +
+        ", which is never null; remove '!!' (it asserts that a T? or " +
+        "Option<T> holds a value)", file, line, column)
 }
 
 fun semanticReportUnknownMethod(result: LexicalSemanticResult, typeName: String,

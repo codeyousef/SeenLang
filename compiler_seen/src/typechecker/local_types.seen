@@ -2709,6 +2709,42 @@ fun localPatternBindingType(env: LocalTypeEnv, registry: SemanticDeclarationRegi
 
 // ---- Expression types ----
 
+// The method a class declares for a binary operator (`fun operator+`).
+fun localOperatorMethodName(operator: String) r: String {
+    if operator == "+" { return "operator_add" }
+    if operator == "-" { return "operator_sub" }
+    if operator == "*" { return "operator_mul" }
+    if operator == "/" { return "operator_div" }
+    if operator == "%" { return "operator_mod" }
+    return ""
+}
+
+// The result type of `left op right` when the left operand's class declares
+// the operator (`fun operator*(scalar: Float) r: Vec2` makes `v * 2.0` a
+// Vec2, not a Float), else "".
+fun localOperatorMethodType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, left: String) r: String {
+    let method = localOperatorMethodName(expression.operator)
+    if method == "" { return "" }
+    return localDeclaredOperatorType(env, registry, expression, left, method)
+}
+
+// The result type of the operator method `method` declared by the class of
+// `left` (with its parents), or "".
+fun localDeclaredOperatorType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, left: String, method: String) r: String {
+    let base = localTypeBaseName(left)
+    if base == "" { return "" }
+    let ownerIndex = env.findCanonical(registry, base)
+    if ownerIndex < 0 { return "" }
+    let ownerKind = registry.kinds[ownerIndex]
+    if ownerKind != "Class" and ownerKind != "Struct" { return "" }
+    let index = localFindMethodIndex(env, registry,
+        registry.canonicalNames[ownerIndex], method)
+    if index < 0 { return "" }
+    return localCallableReturnType(env, registry, index, left, expression)
+}
+
 fun localBinaryIsBoolean(operator: String) r: Bool {
     return operator == "==" or operator == "!=" or operator == "<" or
         operator == ">" or operator == "<=" or operator == ">=" or
@@ -2905,6 +2941,8 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
         }
         if left == "Null" { left = "" }
         if right == "Null" { right = "" }
+        let overloaded = localOperatorMethodType(env, registry, expression, left)
+        if overloaded != "" { return overloaded }
         if left == "String" or right == "String" { return "String" }
         if left == "Float" or right == "Float" { return "Float" }
         if left != "" { return left }
@@ -2980,7 +3018,11 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     if kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
         let collection = localTypeOfExpression(env, registry, expression.operands[0])
-        return localElementType(env, collection, false)
+        let element = localElementType(env, collection, false)
+        if element != "" { return element }
+        // `grid[i]` on a class that declares `operator[]`.
+        return localDeclaredOperatorType(env, registry, expression, collection,
+            "operator_index")
     }
     if kind == "IfExpression" {
         if expression.operands.length() < 3 { return "" }
