@@ -4235,6 +4235,15 @@ fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
     return dropInitializerShapeState(ctx, receiverExpr) == 1
 }
 
+// A consumer that only reads its operand within the statement marks it
+// borrowed (setBorrowedExpressionRequest) when the request reaches a field
+// read off a fresh temporary: the field read itself, or a cast or `?:`
+// that forwards the request to the operands it selects.
+fun dropBorrowedRequestReachesState(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "MemberAccess" or expr.kind == "Cast" or
+        expr.kind == "Elvis" or expr.kind == "NullCoalesce"
+}
+
 // A field value that never refers into its object: a scalar is copied out
 // and a String consumer takes its own count (dropStringTakeValueState).
 fun dropFieldReadDetachedState(fieldType: String) r: Bool {
@@ -4251,37 +4260,45 @@ fun dropTypeHasUserDropState(typeName: String) r: Bool {
 // `return make(k).items`, `Holder{inner: make(k).inner}`, `make(k).a.b`
 // handed to an owner: the field moves out of the temporary, which then
 // releases only the rest (O7, as for an owner local). Every object on the
-// path is a heap class without a user drop (a user destructor must see its
-// fields intact) and the root is a fresh temporary
-// (dropFreshFieldReceiverState).
-fun dropTemporaryFieldMovableState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode) r: Bool {
-    if not dropGlueActive() or expr.kind != "MemberAccess" { return false }
+// path is a heap class and the root is a fresh temporary
+// (dropFreshFieldReceiverState). 1 = movable; 2 = an owned field of such a
+// temporary whose path has a class with a user drop (a user destructor
+// must see its fields intact): the checker rejects that move
+// (E_OWNERSHIP_MOVE_FROM_PLACE, ownTemporaryFieldHasUserDrop); 0 = not an
+// owned field of a fresh temporary.
+fun dropTemporaryFieldMovePlanState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Int {
+    if not dropGlueActive() or expr.kind != "MemberAccess" { return 0 }
     let fieldType = inferLoweredExpressionType(ctx, expr)
-    if dropUsesMemberwiseCopyState(fieldType) { return false }
+    if dropUsesMemberwiseCopyState(fieldType) { return 0 }
     let fieldKind = dropKindOfTypeState(fieldType)
-    if fieldKind == 0 or fieldKind == 9 { return false }
-    if expr.literalValue != "" or expr.operands.length() == 0 { return false }
+    if fieldKind == 0 or fieldKind == 9 { return 0 }
+    if expr.literalValue != "" or expr.operands.length() == 0 { return 0 }
     if dropFieldSlotInfoState(inferLoweredExpressionType(ctx, expr.operands[0]),
-        expr.variableName) == "" { return false }
+        expr.variableName) == "" { return 0 }
+    var userDrop = false
     var node = expr
     var depth = 0
     while node.kind == "MemberAccess" and node.literalValue == "" and
         node.operands.length() > 0 {
-        if depth > 128 { return false }
+        if depth > 128 { return 0 }
         let objectType = inferLoweredExpressionType(ctx, node.operands[0])
         if objectType == "" or objectType.endsWith("?") or
             isInlineDataStructState(objectType) or
-            dropKindOfTypeState(objectType) != 1 or
-            dropTypeHasUserDropState(objectType) { return false }
+            dropKindOfTypeState(objectType) != 1 { return 0 }
+        if dropTypeHasUserDropState(objectType) { userDrop = true }
         node = node.operands[0]
         depth = depth + 1
     }
-    return dropFreshFieldReceiverState(ctx, node, inferLoweredExpressionType(ctx, node))
+    if not dropFreshFieldReceiverState(ctx, node, inferLoweredExpressionType(ctx, node)) {
+        return 0
+    }
+    if userDrop { return 2 }
+    return 1
 }
 
 // Empty the field slot of a temporary's object after its value was read
-// (dropTemporaryFieldMovableState): the moved value has one owner.
+// (dropTemporaryFieldMovePlanState): the moved value has one owner.
 fun dropMoveFieldOutOfTemporaryState(objectReg: String, objectType: String,
     fieldName: String, fieldType: String) r: Bool {
     if not objectReg.startsWith("%") { return false }

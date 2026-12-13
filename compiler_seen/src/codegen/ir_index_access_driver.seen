@@ -1,5 +1,5 @@
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
-import codegen.ir_autofree_state.{dropParkIndexedSnapshotTempState}
+import codegen.ir_autofree_state.{dropParkIndexedSnapshotTempState, dropBorrowedRequestReachesState}
 import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
 import codegen.ir_optimization.{emitNullPointerCheckImpl}
 import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
@@ -197,7 +197,8 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
     // An element is read, never moved, out of its container (the checker
     // rejects consuming one), so a container that is a field of a fresh
     // temporary (`make(k).items[0]`) is only read within the statement.
-    let savedBorrow = setBorrowedExpressionRequest(expr.operands[0].kind == "MemberAccess")
+    let savedBorrow = setBorrowedExpressionRequest(
+        dropBorrowedRequestReachesState(expr.operands[0]))
     var arrayReg = lowerExpression(ctx, expr.operands[0])
     setBorrowedExpressionRequest(savedBorrow)
     dropParkIndexedSnapshotTempState(ctx, expr.operands[0], arrayReg)
