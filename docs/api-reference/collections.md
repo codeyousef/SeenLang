@@ -20,7 +20,20 @@ let arr = Array<Int>.withLength(100)  // pre-sized
 | `pop()` | `T` | Remove and return last element |
 | `get(index: Int)` | `T` | Get element at index |
 | `set(index: Int, value: T)` | `Void` | Set element at index |
-| `length()` | `Int` | Number of elements |
+| `length()` / `len()` / `size()` | `Int` | Number of elements |
+| `isEmpty()` | `Bool` | True when there are no elements |
+| `first()` / `last()` | `T` | First / last element; stops on an empty array like `get` |
+| `insert(index: Int, value: T)` | `Void` | Insert, shifting later elements |
+| `remove(index: Int)` / `removeAt(index: Int)` | `T` | Remove and return the element at index |
+| `swap(i: Int, j: Int)` / `reverse()` | `Void` | Reorder in place |
+| `truncate(length: Int)` / `clear()` | `Void` | Drop elements from the end / all elements |
+| `reserve(n: Int)` / `tryReserve(n: Int)` | `Void` / `Bool` | Grow storage up front |
+| `drain()` | `Array<T>` | Move every element into a new array, leaving this one empty |
+| `contains(value: T)` / `indexOf(value: T)` | `Bool` / `Int` | Search with `==`; `indexOf` is -1 when absent. `T` is `Int`, `Float` or `String` |
+| `sort()` | `Void` | Ascending in place (`Float`: NaN last; `String`: byte order). `T` is `Int`, `Float` or `String` |
+
+`seen check` rejects any other method on an `Array`, and a wrong argument
+count. `join(separator)` on `Array<String>` comes from `import str.string`.
 
 ### Runtime Array Functions
 
@@ -111,7 +124,7 @@ let map = HashMap<String, Int>.withCapacity(100)
 
 | Method | Return | Description |
 |--------|--------|-------------|
-| `insert(key: K, value: V)` | `Void` | Insert or update |
+| `insert(key: K, value: V)` | `Bool` | Insert or update; true when the key was new, false when it replaced a value |
 | `get(key: K)` | `Option<V>` | Lookup by key |
 | `getOrDefault(key: K, defaultValue: V)` | `V` | Lookup without allocating an `Option` result |
 | `containsKey(key: K)` | `Bool` | Probe without allocating an `Option` result |

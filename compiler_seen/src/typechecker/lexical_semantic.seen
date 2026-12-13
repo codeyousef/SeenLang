@@ -50,7 +50,7 @@ import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypePar
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable, localBuiltinMethodArity}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -2251,6 +2251,12 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
             column)
         return
     }
+    if receiver == "" and expression.operands.length() == 0 and
+        expression.literalValue != "" {
+        semanticCheckBuiltinStaticMethod(result, registry, expression,
+            moduleName, expression.literalValue, method, file, line, column)
+        return
+    }
     if receiver == "" or receiver == "Unknown" { return }
     // A transparent alias has its target's methods (`type Label = String`).
     receiver = semanticTransparentAliasIdentity(registry, receiver, moduleName)
@@ -2258,16 +2264,13 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if (expression.safeCall or expression.safeLink) and semNullIsNullable(receiver) and receiver.endsWith("?") {
         receiver = receiver.substring(0, receiver.length() - 1)
     }
-    // Ownership intrinsics every value has, String included.
+    // String, the scalars, Array and an unimported Vec or StringBuilder
+    // have exactly the methods code generation lowers.
+    if semanticCheckBuiltinValueMethod(result, registry, expression,
+        moduleName, receiver, method, file, line, column) { return }
+    // Ownership intrinsics every class value has.
     if method == "free" or method == "drop" or method == "clone" or
         method == "toString" or method == "equals" { return }
-    if receiver == "String" {
-        if localBuiltinStringMethodKnown(method) { return }
-        if semanticMethodProvidedOutside(result, registry, moduleName, "String", "String",
-            method) { return }
-        semanticReportUnknownMethod(result, "String", method, file, line, column)
-        return
-    }
     // Wrapper, view and pointer receivers have their own method sets.
     if receiver.endsWith("?") or receiver.startsWith("dyn ") or
         receiver.startsWith("*") or receiver.startsWith("(") { return }
@@ -2332,6 +2335,125 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if registry.hasSynthesizedMethod(owner, method) { return }
     if leaf == "StringBuilder" and localStringBuilderMethodResult(method) != "" { return }
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
+}
+
+// A builtin value receiver (local_types.localBuiltinMethodArity): an
+// unknown method or a wrong argument count is reported here, because code
+// generation has nothing to lower it to (before, `check` accepted any name
+// on an Array, Int or Char and the program failed to link or lower).
+// False when the table does not own the receiver.
+fun semanticCheckBuiltinValueMethod(result: LexicalSemanticResult,
+    registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
+    moduleName: String, receiver: String, method: String, file: String,
+    line: Int, column: Int) r: Bool {
+    let base = semNullBase(receiver)
+    if base == "" { return false }
+    // A declaration in scope (a user class named Array, an imported Vec or
+    // StringBuilder) is checked as that class; String is always the builtin.
+    var native = true
+    if receiver != "String" and (registry.findCanonical(base) >= 0 or
+        registry.lookupIndex(moduleName, base) >= 0) {
+        native = false
+        if base == "Array" { return false }
+    }
+    let arity = localBuiltinMethodArity(receiver, method, native)
+    if arity == -2 { return false }
+    if arity == -1 {
+        if semanticMethodProvidedOutside(result, registry, moduleName, receiver,
+            base, method) { return true }
+        let hint = semanticBuiltinMethodHint(receiver, base, method)
+        if hint == "" {
+            semanticReportUnknownMethod(result, base, method, file, line, column)
+        } else {
+            result.addError("E_UNKNOWN_METHOD", "'" + receiver +
+                "' has no method '" + method + "'; " + hint, file, line, column)
+        }
+        return true
+    }
+    let least = arity / 100
+    let most = arity % 100
+    let passed = expression.arguments.length()
+    if passed < least or passed > most {
+        var takes = least.toString()
+        if most != least { takes = least.toString() + " or " + most.toString() }
+        var noun = " arguments"
+        if most == 1 { noun = " argument" }
+        result.addError("E_CALL_ARITY", "'" + base + "." + method + "' takes " +
+            takes + noun + " but this call passes " + passed.toString(),
+            file, line, column)
+    }
+    return true
+}
+
+// `Array<Int>.withLength(n)`, `Vec<T>.new()`, `String.fromCharCode(c)`:
+// the static factories code generation lowers for a builtin type with no
+// declaration in scope (ir_method_fastpath tryGenerateStaticFactoryMethodCallImpl,
+// emitStaticCollectionNewImpl). Any other static call on these failed to
+// link (Array_new, Array_withCapacity).
+fun semanticCheckBuiltinStaticMethod(result: LexicalSemanticResult,
+    registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
+    moduleName: String, spelled: String, method: String, file: String,
+    line: Int, column: Int) r: Void {
+    let base = semNullBase(spelled)
+    if base != "Array" and base != "Vec" and base != "String" and
+        base != "StringBuilder" { return }
+    if registry.findCanonical(base) >= 0 or
+        registry.lookupIndex(moduleName, base) >= 0 { return }
+    var arity = -1
+    if base == "Array" and method == "withLength" { arity = 101 }
+    if base == "Vec" {
+        if method == "new" { arity = 0 }
+        if method == "withCapacity" or method == "tryWithCapacity" { arity = 101 }
+    }
+    if base == "String" and (method == "fromCharCode" or method == "fromCString") {
+        arity = 101
+    }
+    if base == "StringBuilder" and method == "new" { arity = 0 }
+    if arity == -1 {
+        if semanticMethodProvidedOutside(result, registry, moduleName, spelled,
+            base, method) { return }
+        var hint = "check the spelling"
+        if base == "Array" {
+            hint = "an Array is built with Array<T>(), Array<T>(capacity), " +
+                "Array<T>(n) with an element block, or Array<T>.withLength(n)"
+        }
+        result.addError("E_UNKNOWN_METHOD", "'" + base +
+            "' has no static method '" + method + "'; " + hint, file, line, column)
+        return
+    }
+    let passed = expression.arguments.length()
+    if passed != arity % 100 {
+        var noun = " arguments"
+        if arity % 100 == 1 { noun = " argument" }
+        result.addError("E_CALL_ARITY", "'" + base + "." + method + "' takes " +
+            (arity % 100).toString() + noun + " but this call passes " +
+            passed.toString(), file, line, column)
+    }
+}
+
+// The fix for a builtin method code generation does not lower, or "".
+fun semanticBuiltinMethodHint(receiver: String, base: String, method: String)
+    r: String {
+    if base == "String" and method == "lengthCodepoints" {
+        return "use utf8CodepointLength(text) from str.string for the code point count; length() counts UTF-8 bytes"
+    }
+    if base == "Array" and method == "join" {
+        return "import str.string, whose Array<String>.join(separator) builds the text"
+    }
+    if (base == "Array" or base == "Vec") and (method == "contains" or
+        method == "indexOf" or method == "sort") {
+        return "the native search and sort take Int, Float and String elements" +
+            " (sort: Int and Float for Vec); loop over the elements instead"
+    }
+    if base == "Vec" and method == "size" { return "use len()" }
+    if base == "StringBuilder" {
+        return "without importing StringBuilder from str.string a builder has only append, appendChar, appendInt, appendFloat, clear, length, toString, view and writeToFile"
+    }
+    if base == "Char" and (method == "toFloat" or method == "abs" or
+        method == "min" or method == "max") {
+        return "convert with toInt() first"
+    }
+    return ""
 }
 
 // A program may use HashMap, BTreeMap and the compatibility Map without

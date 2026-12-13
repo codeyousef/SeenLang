@@ -1,0 +1,261 @@
+// Every method `seen check` accepts on a builtin value compiles, links and
+// gives the right result (typechecker local_types.localBuiltinMethodArity is
+// the contract; codegen ir_method_gen.emitBuiltinValueMethodImpl and the
+// older lowerings implement it). No imports: Array, Vec, StringBuilder,
+// HashMap and BTreeMap are the native builtins here.
+
+var g_builtinChecks = 0
+var g_builtinFailures = 0
+
+fun expect(ok: Bool, label: String) r: Void {
+    g_builtinChecks = g_builtinChecks + 1
+    if not ok {
+        g_builtinFailures = g_builtinFailures + 1
+        println("FAIL: " + label)
+    }
+}
+
+fun near(value: Float, wanted: Float) r: Bool {
+    return (value - wanted).abs() < 0.000001
+}
+
+fun stringMethods() r: Void {
+    let s = "Hello, World"
+    expect(s.length() == 12 and s.size() == 12 and s.len() == 12, "String length")
+    expect(s.count("l") == 3, "String.count")
+    expect(s.indexOf("o") == 4 and s.indexOf("o", 5) == 8, "String.indexOf")
+    expect(s.lastIndexOf("o") == 8, "String.lastIndexOf")
+    expect(s.byteAt(0) == 72 and s.charCodeAt(1) == 101, "String.byteAt/charCodeAt")
+    expect(s.charAt(1) == 'e', "String.charAt")
+    expect("42".toInt() == 42, "String.toInt")
+    expect(near("1.5".toFloat(), 1.5), "String.toFloat")
+    expect(s.substring(0, 3) == "Hel", "String.substring")
+    expect("  a b ".trim() == "a b", "String.trim")
+    expect(s.replace("l", "L") == "HeLLo, WorLd", "String.replace")
+    expect(s.toLowerCase() == "hello, world" and s.toUpperCase() == "HELLO, WORLD", "String case")
+    expect("ab".repeat(3) == "ababab", "String.repeat")
+    expect("ab".repeat(0) == "" and "ab".repeat(-2) == "", "String.repeat empty")
+    expect("".repeat(4).isEmpty(), "String.repeat of empty")
+    expect(s.reverse() == "dlroW ,olleH", "String.reverse")
+    expect(s.toString() == s and s.clone() == s, "String.toString/clone")
+    expect(s.startsWith("He") and s.endsWith("ld") and s.contains("lo"), "String search")
+    expect(not s.isEmpty() and "".isEmpty(), "String.isEmpty")
+    let parts = s.split(",")
+    expect(parts.length() == 2 and parts[1] == " World", "String.split")
+    expect(s.equals("Hello, World") and not s.equals("x"), "String.equals")
+}
+
+fun charMethods() r: Void {
+    let c = 'a'
+    expect(not c.isDigit() and '7'.isDigit(), "Char.isDigit")
+    expect(c.isAlpha() and c.isAlphanumeric() and not '-'.isAlphanumeric(), "Char.isAlpha")
+    expect(c.isLowerCase() and not c.isUpperCase() and 'Q'.isUpperCase(), "Char case tests")
+    expect(' '.isWhitespace() and not c.isWhitespace(), "Char.isWhitespace")
+    expect(c.toUpperCase() == 'A' and 'Q'.toLowerCase() == 'q', "Char case")
+    expect(c.toInt() == 97 and c.toString() == "a", "Char.toInt/toString")
+    expect(c.clone() == 'a' and c.equals('a') and not c.equals('b'), "Char.clone/equals")
+}
+
+fun intMethods() r: Void {
+    let n = -3
+    expect(n.abs() == 3 and n.min(2) == -3 and n.max(2) == 2, "Int abs/min/max")
+    expect(n.clamp(0, 5) == 0 and 9.clamp(0, 5) == 5, "Int.clamp")
+    expect(n.toInt() == -3 and near(n.toFloat(), -3.0), "Int conversions")
+    expect(n.toString() == "-3" and n.clone() == -3, "Int.toString/clone")
+    expect(n.equals(-3) and not n.equals(3), "Int.equals")
+}
+
+fun signedMethods() r: Void {
+    let a: Int8 = -3 as Int8
+    expect(a.abs().toInt() == 3 and a.min(2 as Int8).toInt() == -3, "Int8 abs/min")
+    expect(a.max(2 as Int8).toInt() == 2 and a.clamp(0 as Int8, 5 as Int8).toInt() == 0, "Int8 max/clamp")
+    expect(a.toInt() == -3 and near(a.toFloat(), -3.0) and a.toString() == "-3", "Int8 conversions")
+    expect(a.clone().toInt() == -3 and a.equals(-3 as Int8), "Int8 clone/equals")
+    let b: Int16 = -300 as Int16
+    expect(b.abs().toInt() == 300 and b.max(7 as Int16).toInt() == 7, "Int16 abs/max")
+    expect(b.toInt() == -300 and b.min(7 as Int16).toInt() == -300, "Int16 toInt/min")
+    expect(b.clamp(-10 as Int16, 10 as Int16).toInt() == -10, "Int16.clamp")
+    expect(near(b.toFloat(), -300.0) and b.equals(-300 as Int16), "Int16 toFloat/equals")
+    let c: Int32 = -70000 as Int32
+    expect(c.abs().toInt() == 70000 and c.min(1 as Int32).toInt() == -70000, "Int32 abs/min")
+    expect(c.max(1 as Int32).toInt() == 1 and c.clamp(0 as Int32, 9 as Int32).toInt() == 0, "Int32 max/clamp")
+    expect(near(c.toFloat(), -70000.0) and c.toString() == "-70000", "Int32 conversions")
+    expect(c.clone().toInt() == -70000 and not c.equals(1 as Int32), "Int32 clone/equals")
+    let d: Int64 = -5000000000 as Int64
+    expect(d.abs().toInt() == 5000000000 and d.toInt() == -5000000000, "Int64 abs/toInt")
+    expect(d.min(0 as Int64).toInt() == -5000000000 and d.max(0 as Int64).toInt() == 0, "Int64 min/max")
+    expect(d.clamp(-1 as Int64, 1 as Int64).toInt() == -1 and d.equals(-5000000000 as Int64), "Int64 clamp/equals")
+    expect(near(d.toFloat(), -5000000000.0), "Int64.toFloat")
+}
+
+fun unsignedMethods() r: Void {
+    let a: UInt8 = 250 as UInt8
+    expect(a.toInt() == 250 and near(a.toFloat(), 250.0), "UInt8 conversions")
+    expect(a.abs().toInt() == 250 and a.min(7 as UInt8).toInt() == 7, "UInt8 abs/min")
+    expect(a.max(7 as UInt8).toInt() == 250 and a.clamp(1 as UInt8, 200 as UInt8).toInt() == 200, "UInt8 max/clamp")
+    expect(a.toString() == "250" and a.clone().equals(250 as UInt8), "UInt8 toString/clone/equals")
+    let b: UInt16 = 60000 as UInt16
+    expect(b.toInt() == 60000 and b.min(5 as UInt16).toInt() == 5, "UInt16 toInt/min")
+    expect(b.max(5 as UInt16).toInt() == 60000 and near(b.toFloat(), 60000.0), "UInt16 max/toFloat")
+    let c: UInt32 = 4000000000 as UInt32
+    expect(c.toInt() == 4000000000 and near(c.toFloat(), 4000000000.0), "UInt32 conversions")
+    expect(c.min(3 as UInt32).toInt() == 3 and c.max(3 as UInt32).toInt() == 4000000000, "UInt32 min/max")
+    expect(c.clamp(1 as UInt32, 10 as UInt32).toInt() == 10 and c.equals(4000000000 as UInt32), "UInt32 clamp/equals")
+    let d: UInt = 12 as UInt
+    expect(d.toInt() == 12 and d.abs().toInt() == 12 and d.min(3 as UInt).toInt() == 3, "UInt methods")
+    let e: UInt64 = 99 as UInt64
+    expect(e.max(100 as UInt64).toInt() == 100 and near(e.toFloat(), 99.0) and e.toString() == "99", "UInt64 methods")
+}
+
+fun floatMethods() r: Void {
+    let f = 2.5
+    expect(near((0.0 - f).abs(), 2.5) and near(f.min(1.0), 1.0) and near(f.max(1.0), 2.5), "Float abs/min/max")
+    expect(near(f.clamp(0.0, 1.0), 1.0) and near(f.clamp(3.0, 4.0), 3.0), "Float.clamp")
+    expect(near(f.floor(), 2.0) and near(f.ceil(), 3.0) and near(f.round(), 3.0), "Float rounding")
+    expect(near((f * 1.6).sqrt(), 2.0), "Float.sqrt")
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    expect(nan.isNaN() and not f.isNaN() and inf.isInfinite() and not f.isInfinite(), "Float isNaN/isInfinite")
+    expect(f.toInt() == 2 and near(f.toFloat(), 2.5) and f.toString() == "2.5", "Float conversions")
+    expect(near(f.clone(), 2.5) and f.equals(2.5) and not nan.equals(nan), "Float clone/equals")
+    let g: Float64 = 6.25
+    expect(near(g.sqrt(), 2.5) and near(g.floor(), 6.0) and g.toInt() == 6, "Float64 methods")
+    expect(near(g.min(1.0), 1.0) and near(g.clamp(0.0, 3.0), 3.0) and g.equals(6.25), "Float64 min/clamp/equals")
+    let h: Float32 = 2.25 as Float32
+    expect(near(h.sqrt().toFloat(), 1.5) and near(h.floor().toFloat(), 2.0), "Float32 sqrt/floor")
+    expect(near(h.ceil().toFloat(), 3.0) and near(h.round().toFloat(), 2.0), "Float32 ceil/round")
+    let negative: Float32 = -4.5 as Float32
+    expect(near(negative.abs().toFloat(), 4.5) and negative.toInt() == -4, "Float32 abs/toInt")
+    expect(near(h.min(negative).toFloat(), -4.5) and near(h.max(negative).toFloat(), 2.25), "Float32 min/max")
+    expect(near(h.clamp(0.0 as Float32, 1.0 as Float32).toFloat(), 1.0), "Float32.clamp")
+    expect(not h.isNaN() and not h.isInfinite() and h.equals(2.25 as Float32), "Float32 tests")
+}
+
+fun boolMethods() r: Void {
+    let b = true
+    expect(b.toString() == "true" and b.clone() and b.equals(true) and not b.equals(false), "Bool methods")
+}
+
+fun arrayMethods() r: Void {
+    var a = Array<Int>()
+    expect(a.isEmpty() and a.indexOf(1) == -1 and not a.contains(1), "Array empty")
+    a.push(3)
+    a.push(1)
+    a.push(2)
+    expect(not a.isEmpty() and a.length() == 3 and a.len() == 3 and a.size() == 3, "Array length")
+    expect(a.first() == 3 and a.last() == 2 and a.get(1) == 1, "Array first/last/get")
+    expect(a.contains(1) and not a.contains(9) and a.indexOf(2) == 2 and a.indexOf(9) == -1, "Array search")
+    a.sort()
+    expect(a[0] == 1 and a[1] == 2 and a[2] == 3, "Array.sort")
+    a.set(0, 7)
+    a.swap(0, 2)
+    expect(a[0] == 3 and a[2] == 7, "Array set/swap")
+    a.insert(0, 9)
+    a.reverse()
+    expect(a[0] == 7 and a[3] == 9 and a.length() == 4, "Array insert/reverse")
+    expect(a.remove(0) == 7 and a.removeAt(0) == 2 and a.pop() == 9, "Array remove/removeAt/pop")
+    a.reserve(10)
+    expect(a.tryReserve(20) and a.length() == 1, "Array reserve")
+    a.push(5)
+    a.truncate(1)
+    let copy = a.clone()
+    copy.push(4)
+    expect(a.length() == 1 and copy.length() == 2, "Array truncate/clone")
+    let drained = copy.drain()
+    expect(drained.length() == 2 and copy.length() == 0, "Array.drain")
+    a.clear()
+    expect(a.isEmpty(), "Array.clear")
+
+    var floats = Array<Float>()
+    floats.push(2.5)
+    floats.push(-1.0)
+    floats.push(0.5)
+    expect(floats.indexOf(0.5) == 2 and floats.contains(-1.0) and not floats.contains(3.0), "Array<Float> search")
+    floats.sort()
+    expect(near(floats.first(), -1.0) and near(floats.last(), 2.5), "Array<Float> sort/first/last")
+
+    var words = Array<String>()
+    words.push("pear")
+    words.push("apple")
+    words.push("app")
+    expect(words.contains("app") and words.indexOf("pear") == 0 and words.indexOf("fig") == -1, "Array<String> search")
+    words.sort()
+    expect(words[0] == "app" and words[1] == "apple" and words.last() == "pear", "Array<String> sort")
+
+    var flags = Array<Bool>()
+    flags.push(true)
+    flags.push(false)
+    expect(flags.first() and not flags.last() and not flags.isEmpty(), "Array<Bool> first/last")
+    let sized = Array<Int>.withLength(2)
+    expect(sized.length() == 2, "Array.withLength")
+}
+
+fun vecMethods() r: Void {
+    var v = Vec<Int>()
+    v.push(3)
+    v.push(1)
+    v.push(2)
+    expect(v.len() == 3 and v.length() == 3 and v.capacity() >= 3 and not v.isEmpty(), "Vec length")
+    expect(v.contains(1) and v.indexOf(2) == 2 and v.first() == 3 and v.last() == 2, "Vec search")
+    v.sort()
+    v.set(1, 8)
+    v.insert(0, 9)
+    expect(v.get(0) == 9 and v.get(2) == 8 and v.remove(0) == 9 and v.pop() == 3, "Vec mutation")
+    v.reverse()
+    v.reserve(16)
+    v.ensureCapacity(32)
+    expect(v.capacity() >= 32 and v.get(0) == 8, "Vec reserve/reverse")
+    expect(v.tryPush(4).isOk() and v.tryReserve(40).isOk() and v.tryEnsureCapacity(48).isOk(), "Vec fallible growth")
+    expect(v.toArray().length() == 3 and v.tryToArray().isOk(), "Vec snapshots")
+    let moved = v.drain()
+    expect(moved.length() == 3 and v.len() == 0, "Vec.drain")
+    v.clear()
+    let made = Vec<Int>.withCapacity(4)
+    let tried = Vec<Int>.tryWithCapacity(5)
+    expect(made.len() == 0 and Vec<Int>.new().isEmpty(), "Vec factories")
+    expect(tried.isOk() and tried.intoOk().capacity() >= 5, "Vec.tryWithCapacity")
+    let triedText = Vec<String>.tryWithCapacity(2)
+    expect(triedText.isOk(), "Vec<String>.tryWithCapacity")
+}
+
+fun builderMethods() r: Void {
+    var sb = StringBuilder.new()
+    sb.append("ab")
+    sb.appendChar('c')
+    sb.appendInt(4)
+    expect(sb.length() == 4 and sb.view() == "abc4" and sb.toString() == "abc4", "StringBuilder appends")
+    sb.clear()
+    sb.appendFloat(1.5)
+    expect(sb.toString() == "1.500000", "StringBuilder.appendFloat")
+}
+
+fun mapInsertResults() r: Void {
+    var hashed = HashMap<String, Int>()
+    let added = hashed.insert("a", 1)
+    let replaced = hashed.insert("a", 2)
+    expect(added and not replaced and hashed.len() == 1, "HashMap.insert result")
+    var ordered = BTreeMap<Int, Int>()
+    let first = ordered.insert(1, 1)
+    let again = ordered.insert(1, 2)
+    expect(first and not again and ordered.len() == 1, "BTreeMap.insert result")
+}
+
+fun main() r: Int {
+    stringMethods()
+    charMethods()
+    intMethods()
+    signedMethods()
+    unsignedMethods()
+    floatMethods()
+    boolMethods()
+    arrayMethods()
+    vecMethods()
+    builderMethods()
+    mapInsertResults()
+    if g_builtinFailures != 0 {
+        println("FAIL: builtin methods " + g_builtinFailures.toString())
+        return 1
+    }
+    println("PASS: builtin methods " + g_builtinChecks.toString())
+    return 0
+}

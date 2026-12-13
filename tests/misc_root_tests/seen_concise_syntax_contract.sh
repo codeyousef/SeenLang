@@ -297,6 +297,17 @@ check_rejected unknown_method_native_map "E_UNKNOWN_METHOD]: 'HashMap' has no me
 check_rejected unknown_method_ordered_map "E_UNKNOWN_METHOD]: 'BTreeMap' has no method 'firstKey'"
 check_rejected unknown_method_compat_map "E_UNKNOWN_METHOD]: 'Map' has no method 'insert'; use put(key, value)"
 check_rejected unknown_method_imported_ordered_map "E_UNKNOWN_METHOD]: 'BTreeMap' has no method 'length'"
+# Builtin values (String, scalars, Array, unimported Vec and StringBuilder)
+# have exactly the methods code generation lowers, with their argument counts.
+check_rejected unknown_method_builtin_array "E_UNKNOWN_METHOD]: 'Array' has no method 'forEach'"
+check_rejected unknown_method_builtin_scalar "E_UNKNOWN_METHOD]: 'Int' has no method 'frob'"
+check_rejected unknown_method_char_to_float "E_UNKNOWN_METHOD]: 'Char' has no method 'toFloat'; convert with toInt() first"
+check_rejected unknown_method_string_codepoints "E_UNKNOWN_METHOD]: 'String' has no method 'lengthCodepoints'; use utf8CodepointLength(text)"
+check_rejected unknown_method_array_element_search "E_UNKNOWN_METHOD]: 'Array<Bool>' has no method 'contains'; the native search and sort take Int, Float and String elements"
+check_rejected unknown_method_unimported_builder "E_UNKNOWN_METHOD]: 'StringBuilder' has no method 'appendLine'; without importing StringBuilder from str.string"
+check_rejected unknown_method_vec_size "E_UNKNOWN_METHOD]: 'Vec<Int>' has no method 'size'; use len()"
+check_rejected unknown_static_builtin_array "E_UNKNOWN_METHOD]: 'Array' has no static method 'new'"
+check_rejected builtin_method_arity "E_CALL_ARITY]: 'String.count' takes 1 argument but this call passes 0"
 check_rejected unknown_chain_root "E_BINDING_UNKNOWN]: unknown binding 'info'"
 check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
 check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT

@@ -3,6 +3,75 @@
 import codegen.ir_infer_type.{inferReceiverMethodTypeImpl}
 import codegen.ir_method_return_type_collections.{getCollectionMethodReturnTypeImpl}
 import codegen.ir_type_tables.{resolveCollectionGetTypeImpl, resolvePopElementTypeImpl, resolveUnwrapTypeImpl}
+import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
+
+// Fixed-width integer receivers other than Int (their LLVM width comes
+// from mapTypeState; UInt* compare and convert unsigned).
+fun builtinValueSizedIntegerImpl(receiverType: String) r: Bool {
+    return receiverType == "Int8" or receiverType == "Int16" or
+        receiverType == "Int32" or receiverType == "Int64" or
+        receiverType == "UInt" or receiverType == "UInt8" or
+        receiverType == "UInt16" or receiverType == "UInt32" or
+        receiverType == "UInt64"
+}
+
+fun builtinValueScalarImpl(receiverType: String) r: Bool {
+    return receiverType == "Int" or receiverType == "Float" or
+        receiverType == "Float32" or receiverType == "Float64" or
+        receiverType == "Char" or receiverType == "Bool" or
+        builtinValueSizedIntegerImpl(receiverType)
+}
+
+// Array elements whose descriptor layout the runtime search and sort
+// helpers read (seen_arr_index_of_*, seen_arr_sort_*).
+fun builtinValueSearchableElementImpl(element: String) r: Bool {
+    return element == "Int" or element == "Float" or element == "String"
+}
+
+///
+The builtin value methods lowered by generateMethodCallState's
+tryGenerateBuiltinValueMethodCallState, with their result types: one table,
+so inference and lowering agree. "" when that lowering does not handle the
+call. The typechecker's contract (local_types.localBuiltinMethodArity)
+accepts exactly these plus the older lowerings.
+///
+fun builtinValueMethodResultImpl(receiverType: String, methodName: String)
+    r: String {
+
+    if builtinValueScalarImpl(receiverType) {
+        if methodName == "clone" { return receiverType }
+        if methodName == "equals" { return "Bool" }
+        if methodName == "clamp" and receiverType == "Float" { return "Float" }
+        let sizedInteger = builtinValueSizedIntegerImpl(receiverType)
+        let sizedFloat = receiverType == "Float32" or receiverType == "Float64"
+        if not sizedInteger and not sizedFloat { return "" }
+        if methodName == "toInt" { return "Int" }
+        if methodName == "toFloat" { return "Float" }
+        if methodName == "abs" or methodName == "min" or methodName == "max" or
+            methodName == "clamp" { return receiverType }
+        if sizedFloat {
+            if methodName == "floor" or methodName == "ceil" or
+                methodName == "round" or methodName == "sqrt" { return receiverType }
+            if methodName == "isNaN" or methodName == "isInfinite" { return "Bool" }
+        }
+        return ""
+    }
+    if receiverType == "String" {
+        if methodName == "equals" { return "Bool" }
+        if methodName == "repeat" { return "String" }
+        return ""
+    }
+    let element = moduleNativeArrayElementImpl(receiverType)
+    if element == "" { return "" }
+    if methodName == "isEmpty" { return "Bool" }
+    if methodName == "first" or methodName == "last" { return element }
+    if builtinValueSearchableElementImpl(element) {
+        if methodName == "contains" { return "Bool" }
+        if methodName == "indexOf" { return "Int" }
+        if methodName == "sort" { return "Void" }
+    }
+    return ""
+}
 
 fun tryInferSimpleBuiltinReceiverMethodTypeState(methodName: String,
     receiverType: String) r: String {
@@ -102,6 +171,9 @@ fun tryInferBuiltinReceiverMethodCallTypeState(methodName: String,
             return receiverType.substring(7, receiverType.length() - 1)
         }
     }
+    let builtinValueType = builtinValueMethodResultImpl(receiverType,
+        methodName)
+    if builtinValueType != "" { return builtinValueType }
     // The same authoritative Array table serves lowering and extension
     // visibility checks. An unrelated free function must not hide a builtin
     // Array operation such as consuming remove or typed insert.

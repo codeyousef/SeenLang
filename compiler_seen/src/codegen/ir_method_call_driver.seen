@@ -43,6 +43,8 @@ import codegen.ir_method_resolved_fastpath_driver.{tryGenerateResolvedReceiverFa
 import codegen.ir_method_static_driver.{tryGenerateStaticMethodCallState}
 import codegen.ir_path_expr.{splitChainedPathImpl, buildChainedPathExprImpl}
 import codegen.ir_receiver_method_emit.{emitSimdReductionImpl}
+import codegen.ir_method_gen.{emitBuiltinValueMethodImpl}
+import codegen.ir_method_builtin_type_infer.{builtinValueMethodResultImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl}
@@ -71,6 +73,27 @@ fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
         argTypes.push(mapTypeState(argType))
         argIdx = argIdx + 1
     }
+}
+
+// The builtin value methods with one shared result table
+// (builtinValueMethodResultImpl): arguments are lowered only for a call that
+// table owns, so any other call falls through with them unevaluated.
+fun tryGenerateBuiltinValueMethodCallState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, methodName: String, receiverReg: String,
+    receiverType: String) r: String {
+
+    if builtinValueMethodResultImpl(receiverType, methodName) == "" { return "" }
+    var argRegs = Array<String>()
+    var argLlvmTypes = Array<String>()
+    var argIdx = 0
+    while argIdx < expr.arguments.length() {
+        argRegs.push(lowerExpression(ctx, expr.arguments[argIdx]))
+        argLlvmTypes.push(mapTypeState(inferLoweredExpressionType(ctx,
+            expr.arguments[argIdx])))
+        argIdx = argIdx + 1
+    }
+    return emitBuiltinValueMethodImpl(getSharedCodegenState().output,
+        methodName, receiverReg, receiverType, argRegs, argLlvmTypes)
 }
 
 fun resolveLiteralMethodReceiverTypeWithState(literalValue: String,
@@ -467,6 +490,14 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     let activeClassName = getGlobalCurrentClassNameImpl()
     let postResolutionPhase = planMethodReceiverPostResolutionPhaseImpl(
         receiverReg, activeClassName)
+
+    if receiverReg != "" {
+        let builtinValueResult = tryGenerateBuiltinValueMethodCallState(ctx,
+            expr, methodName, receiverReg, receiverType)
+        if builtinValueResult != "" {
+            return builtinValueResult
+        }
+    }
 
     if postResolutionPhase.shouldTryArrayMutator {
         let earlyArrayMutatorResult =
