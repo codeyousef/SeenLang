@@ -5,7 +5,7 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl}
 import codegen.ir_call_runtime.{emitPrintLikeCallImpl, emitOptionRuntimeBuiltinCallImpl, emitSuperRuntimeBuiltinCallImpl, emitReadTextRuntimeCallImpl, emitWriteTextRuntimeCallImpl, emitArgsRuntimeCallImpl, emitReadFileBytesPathRuntimeCallImpl, emitPanicRuntimeCallImpl, emitMathBuiltinCallImpl, emitCommandResultRuntimeBridgeImpl}
-import codegen.ir_call_runtime_plan.{isOptionRuntimeCallPlanImpl, shouldReadSomeRuntimeArgImpl, isSuperRuntimeCallPlanImpl, isEmptyRuntimeCalleeImpl, isPrintRuntimeCallPlanImpl, shouldReadPrintRuntimeArgImpl, runtimeIoCallActionImpl, isPanicRuntimeCallPlanImpl, shouldReadPanicRuntimeArgImpl, isMathRuntimeCallPlanImpl, shouldReadMathRuntimeArgImpl, planRuntimeBuiltinDispatchImpl}
+import codegen.ir_call_runtime_plan.{isOptionRuntimeCallPlanImpl, shouldReadSomeRuntimeArgImpl, isSuperRuntimeCallPlanImpl, isEmptyRuntimeCalleeImpl, isPrintRuntimeCallPlanImpl, shouldReadPrintRuntimeArgImpl, runtimeIoCallActionImpl, isPanicRuntimeCallPlanImpl, shouldReadPanicRuntimeArgImpl, isMathRuntimeCallPlanImpl, shouldReadMathRuntimeArgImpl, planRuntimeBuiltinDispatchImpl, wrappingArithmeticOpcodeImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl}
@@ -15,6 +15,7 @@ import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
 import codegen.ir_assignment_coerce.{prepareOwnedValueStoreCoreImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState}
+import codegen.ir_optimization.{getNextRegFn}
 
 fun tryGenerateOptionRuntimeBuiltinCallState(
     ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
@@ -206,6 +207,21 @@ fun tryGenerateCommandRuntimeBridgeCallState(
     }
     let argument = lowerExpression(ctx, expr.arguments[0])
     return emitCommandResultRuntimeBridgeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), argument)
+}
+
+fun tryGenerateWrappingArithmeticCallState(
+    ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
+
+    if expr.arguments.length() != 2 { return "" }
+    var opcode = wrappingArithmeticOpcodeImpl(funcName)
+    if opcode == "" { opcode = wrappingArithmeticOpcodeImpl(expr.callee) }
+    if opcode == "" { return "" }
+    let left = lowerExpression(ctx, expr.arguments[0])
+    let right = lowerExpression(ctx, expr.arguments[1])
+    let result = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + result + " = " + opcode +
+        " i64 " + left + ", " + right + " ; wrapping\n")
+    return result
 }
 
 fun tryGenerateMathBuiltinCallState(

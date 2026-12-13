@@ -16135,6 +16135,23 @@ int64_t seen_checked_mul(int64_t a, int64_t b) {
     return r;
 }
 
+// Wrapping (two's complement, modulo 2^64) integer arithmetic. Never traps,
+// whatever the overflow mode: hashes and random generators rely on it under
+// --checked too. The compiler lowers calls to these inline as plain
+// add/sub/mul without nsw/nuw; these bodies serve compilers that predate the
+// inline lowering. Unsigned arithmetic keeps C free of signed-overflow UB.
+int64_t seen_int_wrapping_add(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a + (uint64_t)b);
+}
+
+int64_t seen_int_wrapping_sub(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a - (uint64_t)b);
+}
+
+int64_t seen_int_wrapping_mul(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a * (uint64_t)b);
+}
+
 // ============================================================================
 // Pointer Arithmetic
 // ============================================================================

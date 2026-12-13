@@ -19,6 +19,13 @@ const FRAC_1_PI: Float = 0.31830988618379067154
 const FRAC_2_PI: Float = 0.63661977236758134308
 const FRAC_1_SQRT2: Float = 0.70710678118654752440
 
+// Runtime wrapping primitives; the compiler lowers these inline.
+@safe
+extern "C" fun seen_int_wrapping_add(a: Int, b: Int) r: Int
+@safe
+extern "C" fun seen_int_wrapping_sub(a: Int, b: Int) r: Int
+@safe
+extern "C" fun seen_int_wrapping_mul(a: Int, b: Int) r: Int
 @safe
 extern "C" fun seen_math_positive_infinity() r: Float
 @safe
@@ -294,7 +301,7 @@ fun radToDeg(radians: Float) r: Float {
 }
 
 fun saturatingAdd(a: Int, b: Int) r: Int {
-    let result = a + b
+    let result = seen_int_wrapping_add(a, b)
     if (a > 0 and b > 0 and result < 0) {
         return Int.max()
     }
@@ -305,8 +312,8 @@ fun saturatingAdd(a: Int, b: Int) r: Int {
 }
 
 fun saturatingSub(a: Int, b: Int) r: Int {
-    let result = a - b
-    if (a > 0 and b < 0 and result < 0) {
+    let result = seen_int_wrapping_sub(a, b)
+    if (a >= 0 and b < 0 and result < 0) {
         return Int.max()
     }
     if (a < 0 and b > 0 and result > 0) {
@@ -319,7 +326,7 @@ fun saturatingMul(a: Int, b: Int) r: Int {
     if a == 0 or b == 0 {
         return 0
     }
-    let result = a * b
+    let result = seen_int_wrapping_mul(a, b)
     if (a == -1 and b == Int.min()) or (b == -1 and a == Int.min()) {
         return Int.max()
     }
@@ -333,7 +340,7 @@ fun saturatingMul(a: Int, b: Int) r: Int {
 }
 
 fun checkedAdd(a: Int, b: Int) r: Int {
-    let result = a + b
+    let result = seen_int_wrapping_add(a, b)
     if (a > 0 and b > 0 and result < 0) or (a < 0 and b < 0 and result > 0) {
         abort("checkedAdd overflow")
     }
@@ -341,7 +348,7 @@ fun checkedAdd(a: Int, b: Int) r: Int {
 }
 
 fun checkedSub(a: Int, b: Int) r: Int {
-    let result = a - b
+    let result = seen_int_wrapping_sub(a, b)
     if (a >= 0 and b < 0 and result < 0) or (a <= 0 and b > 0 and result > 0) {
         abort("checkedSub overflow")
     }
@@ -352,23 +359,29 @@ fun checkedMul(a: Int, b: Int) r: Int {
     if a == 0 or b == 0 {
         return 0
     }
-    let result = a * b
+    let result = seen_int_wrapping_mul(a, b)
     if result / b != a {
         abort("checkedMul overflow")
     }
     return result
 }
 
+// Two's-complement wrapping arithmetic that never traps, in every build mode
+// (including --checked). Plain `+`/`-`/`*` trap on overflow under --checked.
 fun wrappingAdd(a: Int, b: Int) r: Int {
-    return (a + b) // wrap via overflow semantics
+    return seen_int_wrapping_add(a, b)
 }
 
 fun wrappingSub(a: Int, b: Int) r: Int {
-    return (a - b)
+    return seen_int_wrapping_sub(a, b)
 }
 
 fun wrappingMul(a: Int, b: Int) r: Int {
-    return (a * b)
+    return seen_int_wrapping_mul(a, b)
+}
+
+fun wrappingNeg(a: Int) r: Int {
+    return seen_int_wrapping_sub(0, a)
 }
 
 fun checkedDiv(a: Int, b: Int) r: Int {

@@ -1,0 +1,58 @@
+// FEL-3122: hashing, random generators and the wrapping helpers wrap modulo
+// 2^64 by design. Under --checked (overflow traps) they must not trap and
+// must print exactly what the default build prints.
+import hash.mod.{hashInt, hashString, combineHashes}
+import random.rng.{LCG, PCG, Xorshift}
+import math.math.{wrappingAdd, wrappingSub, wrappingMul, wrappingNeg,
+    saturatingAdd, saturatingSub, saturatingMul}
+import io.file.{writeText, hash}
+import env.env.{args}
+
+fun main() r: Int {
+    let values = Array<Int>()
+    values.push(9223372036854775807)
+    values.push(-9223372036854775807 - 1)
+    values.push(6364136223846793005)
+    let max = values[0]
+    let min = values[1]
+    println("wrappingAdd: " + wrappingAdd(max, 2).toString())
+    println("wrappingSub: " + wrappingSub(min, 3).toString())
+    println("wrappingMul: " + wrappingMul(max, values[2]).toString())
+    println("wrappingNeg: " + wrappingNeg(min).toString())
+    println("saturatingAdd: " + saturatingAdd(max, 5).toString())
+    println("saturatingSub: " + saturatingSub(0, min).toString())
+    println("saturatingMul: " + saturatingMul(min, 3).toString())
+
+    println("hashInt: " + hashInt(max).toString())
+    var text = "wrapping arithmetic must not trap"
+    var round = 0
+    while round < 3 {
+        text = text + text
+        round = round + 1
+    }
+    println("hashString: " + hashString(text).toString())
+    println("combineHashes: " +
+        combineHashes(hashInt(min), hashString(text)).toString())
+
+    let pcg = PCG.new(max)
+    let lcg = LCG.withParams(max, 2147483647, 6364136223846793005, 1442695040888963407)
+    let xorshift = Xorshift.new(values[2])
+    var step = 0
+    while step < 4 {
+        println("pcg " + step.toString() + ": " + pcg.next().toString())
+        println("lcg " + step.toString() + ": " + lcg.next().toString())
+        println("xorshift " + step.toString() + ": " +
+            xorshift.next().toString())
+        step = step + 1
+    }
+
+    let arguments = args()
+    if arguments.length() > 1 {
+        let path = arguments[1]
+        if writeText(path, text) {
+            println("file hash: " + hash(path))
+        }
+    }
+    println("done")
+    return 0
+}

@@ -23,6 +23,15 @@ memory-safety work is complete.
 - `seen compile --checked`: the checked build. Integer overflow traps (as
   `--panic-on-overflow`) and `debug_assert` runs; default and `--release`
   builds keep wrapping arithmetic and their speed.
+- `wrappingAdd`, `wrappingSub`, `wrappingMul` and `wrappingNeg` (`math.math`)
+  wrap in every build, including `--checked`: they are runtime-backed
+  primitives the compiler lowers inline to plain `add`/`sub`/`mul`. The
+  stdlib hashes (`hashInt`, `hashString`, `combineHashes`, `io.file.hash`),
+  the `LCG`/`PCG` generators and the `saturating*`/`checked*` helpers use
+  them, so they no longer trap under `--checked` and print the same values
+  as the default build. `LCG.withParams` and `PCG.withStreams` are now static
+  (they shifted their arguments into the wrong fields), and
+  `saturatingSub(0, Int.min())` saturates instead of returning `Int.min()`.
 - `when` takes Kotlin's forms: no subject (`when { cond -> ... }`), several
   values per arm (`1, 2 ->`), any expression compared with the subject's
   equality, `in`/`!in` ranges, `is`/`!is` with smart casts, `null` arms,
