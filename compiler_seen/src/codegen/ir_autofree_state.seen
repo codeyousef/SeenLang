@@ -1,4 +1,5 @@
 import codegen.ir_module_function_identity.{moduleMethodResultLentImpl, moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
+import codegen.ir_binary_expr.{operatorMethodCallState}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
@@ -2595,6 +2596,18 @@ fun dropClosureCapturesLocalState(expr: ParserExpressionNode,
     return captures
 }
 
+// A Binary or Unary expression that lowers to a declared operator method
+// returning a value (`a + b` with operator+): a call result for ownership,
+// a fresh temporary when it is used as a receiver or discarded.
+fun dropIsOperatorCallState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Binary" and expr.kind != "Unary" { return false }
+    let operatorNegate = Array<Int>()
+    operatorNegate.push(0)
+    let operatorCall = operatorMethodCallState(ctx, expr, operatorNegate)
+    return operatorCall.kind == "MethodCall" and operatorNegate[0] == 0
+}
+
 fun dropInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: Int {
     return dropInitializerShapeTypedState(ctx, expr, true)
@@ -2633,6 +2646,14 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
             // Both Result representations transfer the success payload.
             return 1
         }
+    }
+    // `a + b` on a class that declares operator+ is the call a.operator_add(b)
+    // and owns what that call returns.
+    if dropIsOperatorCallState(ctx, expr) {
+        let operatorNegate = Array<Int>()
+        operatorNegate.push(0)
+        return dropInitializerShapeTypedState(ctx,
+            operatorMethodCallState(ctx, expr, operatorNegate), bindingTypes)
     }
     if kind == "Call" {
         if bindingTypes and dropFunctionValueReturnsBorrowState(expr,
@@ -4209,7 +4230,8 @@ fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
     if receiverType.startsWith("dyn ") { return false }
-    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" { return false }
+    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
+        not dropIsOperatorCallState(ctx, receiverExpr) { return false }
     // A link dereference (`__seen_link_deref`) and other internal calls
     // yield a borrowed view of an existing owner.
     if receiverExpr.callee.startsWith("__") { return false }
@@ -4912,7 +4934,8 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() or terminated { return }
     if expr.kind != "Call" and expr.kind != "MethodCall" and
-        expr.kind != "StructLiteral" and expr.kind != "ArrayLiteral" {
+        expr.kind != "StructLiteral" and expr.kind != "ArrayLiteral" and
+        not dropIsOperatorCallState(ctx, expr) {
         return
     }
     if not valueReg.startsWith("%") { return }
@@ -5401,7 +5424,7 @@ fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
     if expr.kind != "Call" and expr.kind != "MethodCall" and
         expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
         expr.kind != "Await" and expr.kind != "WhenExpression" and
-        expr.kind != "IfExpression" { return }
+        expr.kind != "IfExpression" and not dropIsOperatorCallState(ctx, expr) { return }
     // A borrowed `if` over two locals selected a place; it owns no members.
     if expr.kind == "IfExpression" and ifBorrowedSelectionResultImpl(valueReg) { return }
     let typeName = inferLoweredExpressionType(ctx, expr)

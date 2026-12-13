@@ -31,11 +31,44 @@ fun normalizeDoubleLiteralForLlvmImpl(value: String) r: String {
     if value.startsWith("%") or value == "undef" {
         return value
     }
-    if value.contains(".") or value.contains("e") or value.contains("E") or
-        value.startsWith("0x") or value.startsWith("0X") {
+    if value.startsWith("0x") or value.startsWith("0X") or value.contains(".") {
+        return value
+    }
+    var exponent = value.indexOf("e", 0)
+    if exponent < 0 { exponent = value.indexOf("E", 0) }
+    if exponent >= 0 {
+        // LLVM reads a decimal exponent only after a point: the literal
+        // `1e3` is written 1.0e3. Any other spelling is passed through.
+        if exponent > 0 and isDecimalDigitsImpl(value.substring(0, exponent)) {
+            return value.substring(0, exponent) + ".0" +
+                value.substring(exponent, value.length())
+        }
         return value
     }
     return value + ".0"
+}
+
+// `digits` is one or more decimal digits, optionally after a `-`.
+fun isDecimalDigitsImpl(digits: String) r: Bool {
+    var i = 0
+    if digits.startsWith("-") { i = 1 }
+    if i >= digits.length() { return false }
+    while i < digits.length() {
+        let b = digits.byteAt(i)
+        if b < 48 or b > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// Whether an integer literal spelling is hex, binary or octal, signed or
+// not (`0x10`, `-0x10` from a `when` arm pattern).
+fun isRadixIntegerLiteralImpl(value: String) r: Bool {
+    var digits = value
+    if digits.startsWith("-") { digits = digits.substring(1, digits.length()) }
+    return digits.startsWith("0x") or digits.startsWith("0X") or
+        digits.startsWith("0b") or digits.startsWith("0B") or
+        digits.startsWith("0o") or digits.startsWith("0O")
 }
 
 // The output buffer and string table have one owner, the shared codegen
@@ -43,7 +76,7 @@ fun normalizeDoubleLiteralForLlvmImpl(value: String) r: String {
 fun generateLiteralFree(expr: ParserExpressionNode) r: String {
     if expr.literalType == "Int" or expr.literalType == "Integer" {
         let value = expr.literalValue
-        if value.startsWith("0x") or value.startsWith("0X") or value.startsWith("0b") or value.startsWith("0B") or value.startsWith("0o") or value.startsWith("0O") {
+        if isRadixIntegerLiteralImpl(value) {
             return parseIntManual(value).toString()
         }
         return hexToDecimalImpl(value)
@@ -96,7 +129,7 @@ fun generateLiteralFree(expr: ParserExpressionNode) r: String {
         return strReg
     }
     if expr.literalType == "Float" {
-        if expr.literalValue.startsWith("0x") or expr.literalValue.startsWith("0X") or expr.literalValue.startsWith("0b") or expr.literalValue.startsWith("0B") or expr.literalValue.startsWith("0o") or expr.literalValue.startsWith("0O") {
+        if isRadixIntegerLiteralImpl(expr.literalValue) {
             return normalizeDoubleLiteralForLlvmImpl(parseIntManual(expr.literalValue).toString())
         }
         return normalizeDoubleLiteralForLlvmImpl(expr.literalValue)

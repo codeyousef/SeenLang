@@ -3,13 +3,13 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_binary_emit.{emitPreparedPointerArithmeticBinaryImpl, emitPreparedSimdBinaryExprImpl, emitPreparedSelfComparisonConstResultImpl, emitPreparedIntPeepholeBinaryActionImpl, emitPreparedAssociativeIntFoldResultImpl, emitPreparedFoldedBoolLiteralBinaryResultImpl, emitPreparedFoldedIntLiteralBinaryResultImpl, emitPreparedFloatPeepholeBinaryActionImpl, emitPreparedFmaTripleCallImpl}
-import codegen.ir_binary_expr.{isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
+import codegen.ir_binary_expr.{operatorMethodCallState, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
 import codegen.ir_binary_fold_plan.{planBinaryOperandLiteralFactsImpl, isBinaryIntLiteralOperandImpl, planBinaryFoldActionImpl, shouldTryBinaryAssociativeIntFoldImpl, binaryAssociativeIntFoldRewriteCostImpl, shouldApplyBinaryAssociativeIntFoldImpl, planBinaryLiteralComparisonFoldImpl, planBinaryLiteralConstantFoldImpl, planBinaryFloatPeepholeImpl, planBinaryFoldFmaImpl}
 import codegen.ir_binary_membership.{inferDeclaredMembershipElementTypeImpl, shouldInferMembershipArrayLiteralElementImpl, membershipPendingArrayLiteralTypeImpl, membershipNeedleWarningImpl, membershipUnsupportedSetWarningImpl, emitPreparedMembershipContainsImpl}
 import codegen.ir_binary_operand_driver.{lowerBinaryOperandState, generateFlattenedStringConcatState}
 import codegen.ir_binary_plan.{shouldTryPointerArithmeticBinaryImpl, shouldTrySimdBinaryGateImpl, shouldUseIntPeepholeGateImpl, shouldUseFloatPeepholeGateImpl, shortCircuitBinaryActionImpl}
 import codegen.ir_binary_short_circuit_driver.{generateShortCircuitState}
-import codegen.ir_binary_tail_driver.{emitPreparedBinaryTailState, nullableComparisonLayerState, emitNullableComparisonState, emitValueEqualityState, emitNullableLayerLoadState, openNullableGuardState, enterNullableGuardState, closeNullableGuardState, isOrderingOperatorState}
+import codegen.ir_binary_tail_driver.{emitBoolNotState, emitPreparedBinaryTailState, nullableComparisonLayerState, emitNullableComparisonState, emitValueEqualityState, emitNullableLayerLoadState, openNullableGuardState, enterNullableGuardState, closeNullableGuardState, isOrderingOperatorState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -20,7 +20,7 @@ import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_egraph_rules.{egraphLookup, egraphLookupFloat, egraphSelfComparison}
-import codegen.ir_lowering_context.{CodegenLoweringContext, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, getNextRegFn, getNextBlockFn, emitNullPointerCheckImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
@@ -135,7 +135,7 @@ fun generateNullableComparisonState(ctx: CodegenLoweringContext,
     let rightReg = lowerComparisonOperandState(ctx, rightExpr, rightOperandType)
     let countBox = Array<Int>()
     countBox.push(boundsCheckLabelCount)
-    let resultReg = emitNullableComparisonState(getSharedCodegenState().output,
+    let resultReg = emitNullableComparisonState(ctx,
         expr.operator, leftReg, leftOperandType, leftExpr.kind,
         leftExpr.literalValue, rightReg, rightOperandType, rightExpr.kind,
         rightExpr.literalValue, countBox, panicOnOverflow)
@@ -169,11 +169,11 @@ fun generateRangeMembershipState(ctx: CodegenLoweringContext,
         valueReg = emitNullableLayerLoadState(getSharedCodegenState().output, needleReg, needleType, layer)
         valueType = layer
     }
-    let atLeast = emitPreparedBinaryTailState(getSharedCodegenState().output, ">=", valueReg, lowReg,
+    let atLeast = emitPreparedBinaryTailState(ctx, ">=", valueReg, lowReg,
         valueType, lowType, "", "", "", lowExpr.kind, lowExpr.literalValue,
         countBox[0], panicOnOverflow, "")
     countBox[0] = atLeast.boundsCheckLabelCount
-    let below = emitPreparedBinaryTailState(getSharedCodegenState().output, "<", valueReg, highReg,
+    let below = emitPreparedBinaryTailState(ctx, "<", valueReg, highReg,
         valueType, highType, "", "", "", highExpr.kind, highExpr.literalValue,
         countBox[0], panicOnOverflow, "")
     countBox[0] = below.boundsCheckLabelCount
@@ -188,12 +188,13 @@ fun generateRangeMembershipState(ctx: CodegenLoweringContext,
 
 // `x in array` for any element type: a scan that compares each element with
 // the needle by `==` (a nullable needle or element included).
-fun emitArrayMembershipScanState(output: StringBuilder, arrayType: String,
+fun emitArrayMembershipScanState(ctx: CodegenLoweringContext,
+    arrayType: String,
     elementType: String, arrayReg: String, needleReg: String,
     needleType: String, needleKind: String, needleLiteral: String,
     countBox: Array<Int>, panicOnOverflow: Bool) r: String {
 
-    emitNullPointerCheckImpl(output, arrayReg, 3)
+    emitNullPointerCheckImpl(getSharedCodegenState().output, arrayReg, 3)
     let pre = getNextBlockFn(getFeatureBlockBoxImpl())
     let head = getNextBlockFn(getFeatureBlockBoxImpl())
     let body = getNextBlockFn(getFeatureBlockBoxImpl())
@@ -204,33 +205,33 @@ fun emitArrayMembershipScanState(output: StringBuilder, arrayType: String,
     // index before the body's numbered values are defined.
     let indexReg = "%seen.in.index." + head
     let nextIndexReg = "%seen.in.next." + head
-    output.append("  br label %" + pre + "\n" + pre + ":\n")
+    getSharedCodegenState().output.append("  br label %" + pre + "\n" + pre + ":\n")
     let lengthPtr = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + lengthPtr + " = getelementptr inbounds %SeenArray, ptr " +
+    getSharedCodegenState().output.append("  " + lengthPtr + " = getelementptr inbounds %SeenArray, ptr " +
         arrayReg + ", i32 0, i32 0\n")
     let lengthReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + lengthReg + " = load i64, ptr " + lengthPtr + "\n")
-    output.append("  br label %" + head + "\n" + head + ":\n")
-    output.append("  " + indexReg + " = phi i64 [ 0, %" + pre + " ], [ " +
+    getSharedCodegenState().output.append("  " + lengthReg + " = load i64, ptr " + lengthPtr + "\n")
+    getSharedCodegenState().output.append("  br label %" + head + "\n" + head + ":\n")
+    getSharedCodegenState().output.append("  " + indexReg + " = phi i64 [ 0, %" + pre + " ], [ " +
         nextIndexReg + ", %" + next + " ]\n")
     let more = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + more + " = icmp slt i64 " + indexReg + ", " +
+    getSharedCodegenState().output.append("  " + more + " = icmp slt i64 " + indexReg + ", " +
         lengthReg + "\n")
-    output.append("  br i1 " + more + ", label %" + body + ", label %" + done +
+    getSharedCodegenState().output.append("  br i1 " + more + ", label %" + body + ", label %" + done +
         "\n" + body + ":\n")
     cseClear()
-    let elementReg = emitTypedIndexAccessState(output, arrayType, arrayReg,
+    let elementReg = emitTypedIndexAccessState(getSharedCodegenState().output, arrayType, arrayReg,
         indexReg)
-    let equal = emitValueEqualityState(output, elementReg, elementType, "", "",
+    let equal = emitValueEqualityState(ctx, elementReg, elementType, "", "",
         needleReg, needleType, needleKind, needleLiteral, countBox,
         panicOnOverflow)
-    output.append("  br label %" + bodyEnd + "\n" + bodyEnd + ":\n")
-    output.append("  br i1 " + equal + ", label %" + done + ", label %" + next +
+    getSharedCodegenState().output.append("  br label %" + bodyEnd + "\n" + bodyEnd + ":\n")
+    getSharedCodegenState().output.append("  br i1 " + equal + ", label %" + done + ", label %" + next +
         "\n" + next + ":\n")
-    output.append("  " + nextIndexReg + " = add i64 " + indexReg + ", 1\n")
-    output.append("  br label %" + head + "\n" + done + ":\n")
+    getSharedCodegenState().output.append("  " + nextIndexReg + " = add i64 " + indexReg + ", 1\n")
+    getSharedCodegenState().output.append("  br label %" + head + "\n" + done + ":\n")
     let found = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + found + " = phi i1 [ false, %" + head + " ], [ true, %" +
+    getSharedCodegenState().output.append("  " + found + " = phi i1 [ false, %" + head + " ], [ true, %" +
         bodyEnd + " ]\n")
     cseClear()
     return found
@@ -272,7 +273,7 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
         arrayType = "Array<" + elementType + ">"
         arrayElementType = elementType
     }
-    let found = emitArrayMembershipScanState(getSharedCodegenState().output,
+    let found = emitArrayMembershipScanState(ctx,
         arrayType, arrayElementType, rightReg, leftReg, needleType,
         leftExpr.kind, leftExpr.literalValue, countBox, panicOnOverflow)
     return BinaryDriverResult.new(found, countBox[0], 0, 0)
@@ -305,6 +306,19 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
         let nullableComparison = generateNullableComparisonState(ctx, expr,
             leftType, rightType, boundsCheckLabelCount, panicOnOverflow)
         if nullableComparison.resultReg != "" { return nullableComparison }
+    }
+
+    // A declared operator (`fun operator+`, `fun operator==`) is the method
+    // call it names, with the written operands as receiver and argument.
+    let operatorNegate = Array<Int>()
+    operatorNegate.push(0)
+    let operatorCall = operatorMethodCallState(ctx, expr, operatorNegate)
+    if operatorCall.kind == "MethodCall" {
+        var operatorReg = lowerExpression(ctx, operatorCall)
+        if operatorNegate[0] == 1 {
+            operatorReg = emitBoolNotState(getSharedCodegenState().output, operatorReg)
+        }
+        return BinaryDriverResult.new(operatorReg, boundsCheckLabelCount, 0, 0)
     }
 
     if expr.operator == "+" and isStringConcatTypePairImpl(leftType,
@@ -567,7 +581,7 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
 
     let leftReg = lowerBinaryOperandState(ctx, leftExpr)
     let rightReg = lowerBinaryOperandState(ctx, rightExpr)
-    let binaryTail = emitPreparedBinaryTailState(getSharedCodegenState().output, expr.operator,
+    let binaryTail = emitPreparedBinaryTailState(ctx, expr.operator,
         leftReg, rightReg, leftType, rightType, leftExpr.kind,
         leftExpr.literalValue, leftExpr.variableName, rightExpr.kind,
         rightExpr.literalValue, boundsCheckLabelCount, panicOnOverflow,
