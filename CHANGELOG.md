@@ -13,6 +13,29 @@ memory-safety work is complete.
 
 ### Added
 
+- `when` takes Kotlin's forms: no subject (`when { cond -> ... }`), several
+  values per arm (`1, 2 ->`), any expression compared with the subject's
+  equality, `in`/`!in` ranges, `is`/`!is` with smart casts, `null` arms,
+  guards, and a subject binding (`when (let x = e)`). A `when` used as a value
+  needs `else` unless its arms are exhaustive (`E_WHEN_NOT_EXHAUSTIVE`); arm
+  conditions must be Bool (`E_WHEN_CONDITION_NOT_BOOL`). A bare lowercase name
+  in an arm is now compared as a value, as in Kotlin.
+- Safe calls and chains: `x?.m(args)`, `a?.b.c`, `a?.f()?.g()`. A `?.` chain
+  yields a real `T?` (a present zero is not null), skips the rest of the chain
+  when a receiver is null, and evaluates each receiver once. `x!!` asserts a
+  value is present; on a non-nullable value it is
+  `E_UNNECESSARY_NON_NULL_ASSERTION`.
+- Operators declared in a class body (`fun operator==(other: T)`,
+  `operator+`, unary `operator-()`, `operator[]`) are called for `a == b`,
+  `a + b` and so on; `x == null` stays a null test. A `data struct` without
+  `operator==` compares field by field.
+- `distinct` types are enforced wherever a value meets a declared type
+  (`E_DISTINCT_TYPE`); convert explicitly with `as`. Literals still fit any
+  distinct type of their kind.
+- An `extern` forward declaration takes its Seen definition's ownership
+  convention; a written convention that disagrees is
+  `E_OWNERSHIP_EXTERN_CONVENTION`. A trait implementation must match its
+  method's result convention (`E_DYN_RESULT_CONVENTION`).
 - Trailing lambdas, as in Kotlin: a block after a call's closing paren is a
   lambda passed as the call's last argument (`apply(3) { v -> v + 1 }`), and
   so is a block after a name (`run { ... }`, `items.forEach { ... }`). The
@@ -990,6 +1013,31 @@ memory-safety work is complete.
   until their separate verification is completed.
 
 ### Fixed
+
+- Elvis binds tighter than comparison and the named checks follow it, as in
+  Kotlin: `f() ?: 0 > 0` is `(f() ?: 0) > 0`; `a ?: b ?: c` chains. Elvis arms
+  of different types are `E_ELVIS_TYPE`; `Bool?`/`Float?` elvis produced
+  invalid IR.
+- `==`/`!=` between types that can never be equal is E012. Comparisons with a
+  nullable operand follow Kotlin (both null, or equal payloads); they had
+  compared box handles or folded to a constant. `in` scans arrays of any
+  element type and ranges; `when` arms on nullable, Char, Float and negative
+  values match.
+- Type aliases of classes, generics, nullables and renamed imports resolve
+  consistently in code generation and the checkers: a borrowed result through
+  an alias receiver was freed twice ("pool release size class mismatch").
+- Fresh temporaries are dropped after a field is read off them (`mk(k).n`), a
+  field moved out of them, used as a receiver, or iterated in `for`; the value
+  a moved field replaces is dropped. Moving a field out of a temporary whose
+  class has `drop()` is rejected like moving it from a local.
+- Fresh `T?` values are released after comparisons, `in`, `when` subjects,
+  `!!`/`unwrap`/`expect` and nullable elvis; an owning `x ?: fallback` no
+  longer frees the value it returns.
+- `defer` bodies are stored as copies, so statement lowering borrows its
+  statement (a use-after-free in tools built from compiler modules).
+- Class results of dyn calls and dyn results returning arrays are owned and
+  lowered correctly.
+- Arithmetic on a smart-cast `Int?` read the box address.
 
 - A value whose type is a transparent alias of a builtin (`type Label =
   String`) is now treated as that builtin everywhere: `==`/`!=` against the
