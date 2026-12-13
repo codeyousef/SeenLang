@@ -999,6 +999,11 @@ fun parserCaptureAdd(name: String, locals: Array<String>,
 fun parserCaptureExpression(expression: ParserExpressionNode,
     locals: Array<String>, names: Array<String>, assignedOnly: Bool) r: Void {
     let kind = expression.kind
+    if parserWhenPatternHasValue(expression) {
+        // A `when` arm's compared value (`Limit ->`) reads its names.
+        parserCaptureExpression(expression.arguments[0], locals, names, assignedOnly)
+        return
+    }
     if kind == "None" or kind == "Literal" or kind == "Pattern" or
         kind == "PatternField" or kind == "Sentinel" { return }
     if kind == "Closure" {
@@ -1188,6 +1193,200 @@ fun cloneParserParam(param: ParamNode) r: ParamNode {
 var g_whenConditionDepth: Int = 0
 var g_whenArmDepth: Int = 0
 
+// ---- `when (let x = e)` subject bindings ----------------------------------
+// Kotlin's `when (val x = e) { ... }`, spelled with the binding keywords
+// (`let`/`var`): x is the subject's value, scoped to the arms. The parser
+// lowers it to a hidden local `__seen_when_<line>_<column>_x` declared just
+// before the statement whose value the when is (so e is evaluated exactly
+// where the when is), the subject reads that local, and every use of x in
+// the arms is renamed to it. Every pass and code generation then see an
+// ordinary local and a plain subject. Pending lowered declarations wait
+// here until their statement is committed (commitLastStatement,
+// makeReturnBlock).
+var g_whenBindingNames: Array<String> = Array<String>()
+var g_whenBindingStatements: Array<StatementNode> = Array<StatementNode>()
+
+fun parserNameListHas(names: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// The hidden subject local of the `when (let x = ...)` whose value the
+// statement is, or "": an expression statement, an assigned value, a
+// let/var initializer or a returned value that is itself such a when.
+fun parserStatementWhenBinding(statement: StatementNode) r: String {
+    let kind = statement.kind
+    if kind == "Let" or kind == "Var" { return parserWhenBindingOf(statement.initializer) }
+    if kind == "Return" { return parserWhenBindingOf(statement.returnValue) }
+    if kind != "Expression" { return "" }
+    let expression = statement.expression
+    if expression.kind == "Assignment" and expression.operands.length() > 0 {
+        return parserWhenBindingOf(expression.operands[0])
+    }
+    if (expression.kind == "MemberAssignment" or expression.kind == "IndexAssignment") and
+        expression.operands.length() > 1 {
+        return parserWhenBindingOf(expression.operands[1])
+    }
+    return parserWhenBindingOf(expression)
+}
+
+fun parserWhenBindingOf(expression: ParserExpressionNode) r: String {
+    if expression.kind != "WhenExpression" or expression.operands.length() == 0 { return "" }
+    let subject = expression.operands[0]
+    if subject.kind != "VarExpr" or not subject.variableName.startsWith("__seen_when_") {
+        return ""
+    }
+    return subject.variableName
+}
+
+// Rename the reads and writes of local `from` to `to`, except where a
+// binding of the same name declared inside shadows it (`locals`).
+fun parserRenameLocalInExpression(expression: ParserExpressionNode, from: String,
+    to: String, locals: Array<String>) r: Void {
+    let kind = expression.kind
+    if parserWhenPatternHasValue(expression) {
+        parserRenameLocalInExpression(expression.arguments[0], from, to, locals)
+        return
+    }
+    if kind == "None" or kind == "Literal" or kind == "Pattern" or
+        kind == "PatternField" or kind == "Sentinel" { return }
+    if kind == "Closure" {
+        let mark = locals.length()
+        var parameter = 0
+        while parameter < expression.arguments.length() {
+            let name = expression.arguments[parameter].literalValue
+            if name != "" { locals.push(name) }
+            parameter = parameter + 1
+        }
+        if closureHasBlock(expression) {
+            let blockId = parserClosureBlockId(expression)
+            let block = takeParserClosureBlockAt(blockId)
+            var index = 0
+            while index < block.statements.length() {
+                parserRenameLocalInStatement(block.statements[index], from, to, locals)
+                index = index + 1
+            }
+            restoreParserClosureBlockAt(blockId, block)
+        }
+        if expression.operands.length() > 0 {
+            parserRenameLocalInExpression(expression.operands[0], from, to, locals)
+        }
+        while locals.length() > mark { locals.pop() }
+        return
+    }
+    if not parserNameListHas(locals, from) {
+        if kind == "Variable" or kind == "VarExpr" {
+            if expression.variableName == from {
+                expression.variableName = to
+                if expression.literalValue == from { expression.literalValue = to }
+            } else if expression.variableName == "" and expression.literalValue == from {
+                expression.literalValue = to
+            }
+        } else if kind == "Call" and expression.callee == from {
+            expression.callee = to
+        } else if (kind == "MemberAccess" or kind == "MethodCall" or
+            kind == "IndexAccess" or kind == "SafeNavigation") and
+            expression.literalValue == from {
+            expression.literalValue = to
+        }
+        if kind == "Assignment" and expression.variableName == from {
+            expression.variableName = to
+        }
+    }
+    if kind == "PatternArm" and expression.operands.length() > 1 {
+        // A destructuring arm (`is V(a, x)`) binds its names in its guard
+        // and value.
+        let pattern = expression.operands[0]
+        parserRenameLocalInExpression(pattern, from, to, locals)
+        let mark = locals.length()
+        if pattern.kind == "Pattern" and pattern.variableName == "Is" {
+            var field = 0
+            while field < pattern.operands.length() {
+                let name = pattern.operands[field].literalValue
+                if name != "" { locals.push(name) }
+                field = field + 1
+            }
+        }
+        var operand = 1
+        while operand < expression.operands.length() {
+            parserRenameLocalInExpression(expression.operands[operand], from, to, locals)
+            operand = operand + 1
+        }
+        while locals.length() > mark { locals.pop() }
+        return
+    }
+    var index = 0
+    while index < expression.operands.length() {
+        parserRenameLocalInExpression(expression.operands[index], from, to, locals)
+        index = index + 1
+    }
+    index = 0
+    while index < expression.arguments.length() {
+        parserRenameLocalInExpression(expression.arguments[index], from, to, locals)
+        index = index + 1
+    }
+    let mark = locals.length()
+    if kind == "ArrayBuilder" and expression.variableName != "" {
+        locals.push(expression.variableName)
+    }
+    index = 0
+    while index < getUiSlotCount(expression) {
+        let slot = takeUiSlotBlock(expression, index)
+        parserRenameLocalInBlock(slot, from, to, locals)
+        restoreUiSlotBlock(expression, index, slot)
+        index = index + 1
+    }
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserRenameLocalInStatement(statement: StatementNode, from: String, to: String,
+    locals: Array<String>) r: Void {
+    parserRenameLocalInExpression(statement.initializer, from, to, locals)
+    parserRenameLocalInExpression(statement.returnValue, from, to, locals)
+    parserRenameLocalInExpression(statement.expression, from, to, locals)
+    parserRenameLocalInExpression(statement.condition, from, to, locals)
+    parserRenameLocalInExpression(statement.loopCondition, from, to, locals)
+    let kind = statement.kind
+    if kind == "Assignment" and statement.variableName == from and
+        not parserNameListHas(locals, from) {
+        statement.variableName = to
+    }
+    if kind == "Let" or kind == "Var" or kind == "UiState" or kind == "UiComputed" {
+        if statement.variableName != "" { locals.push(statement.variableName) }
+    }
+    let mark = locals.length()
+    if kind == "IfLet" and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserRenameLocalInBlock(statement.thenBranch, from, to, locals)
+    while locals.length() > mark { locals.pop() }
+    if kind == "TryCatch" and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserRenameLocalInBlock(statement.elseBranch, from, to, locals)
+    while locals.length() > mark { locals.pop() }
+    if (kind == "ForIn" or kind == "ParallelFor") and statement.variableName != "" {
+        locals.push(statement.variableName)
+    }
+    parserRenameLocalInBlock(statement.loopBody, from, to, locals)
+    while locals.length() > mark { locals.pop() }
+}
+
+fun parserRenameLocalInBlock(block: BlockNode, from: String, to: String,
+    locals: Array<String>) r: Void {
+    let mark = locals.length()
+    var index = 0
+    while index < block.statements.length() {
+        parserRenameLocalInStatement(block.statements[index], from, to, locals)
+        index = index + 1
+    }
+    while locals.length() > mark { locals.pop() }
+}
+
 // The value of the enclosing `when` subject, evaluated once.
 fun parserWhenSubjectExpression() r: ParserExpressionNode {
     let node = ParserExpressionNode.new()
@@ -1227,6 +1426,19 @@ fun parserNameHasLowercase(name: String) r: Bool {
 // pattern is `subject == literal`; `is Name` is an IsExpression whose
 // operands[1], when present, is the value a non-variant name denotes
 // (literalType "when" marks it).
+///
+The value a `when` arm compares the subject with when the arm is a bare
+capitalized name or `Owner.Name` (parseWhenArmItem): a Pattern of kind "Is"
+whose arguments[0] is that value. Code generation tests an enum variant of
+the subject's enum by the name, and otherwise compares with the value, which
+may read a local (`Limit ->` with a local `Limit`). Checkers visit it as a
+read of the arm, before its guard.
+///
+fun parserWhenPatternHasValue(pattern: ParserExpressionNode) r: Bool {
+    return pattern.kind == "Pattern" and pattern.variableName == "Is" and
+        pattern.operands.length() == 0 and pattern.arguments.length() > 0
+}
+
 fun parserWhenItemCondition(item: ParserExpressionNode) r: ParserExpressionNode {
     if item.kind != "Pattern" { return cloneParserExpression(item) }
     if item.variableName == "Literal" {
@@ -6424,6 +6636,9 @@ class RealParser {
         } else {
             returnStmt.returnValue = value
         }
+        if g_whenBindingNames.length() > 0 {
+            hoistWhenSubjectBindingsInto(returnBlock, returnStmt)
+        }
         returnBlock.statements.push(returnStmt)
         return returnBlock
     }
@@ -7760,6 +7975,9 @@ class RealParser {
     }
 
     fun commitLastStatement() r: Void {
+        if g_whenBindingNames.length() > 0 {
+            hoistWhenSubjectBindingsInto(this.currentBlock, this.lastStatement)
+        }
         this.currentBlock.statements.push(replace(this.lastStatement,
             StatementNode.new()))
     }
@@ -11394,9 +11612,25 @@ class RealParser {
         // Parse optional subject expression — parenthesized or bare
         var hasSubject = false
         var subjectExpr = ParserExpressionNode.new()
+        let whenToken = previous()
+        // `when (let x = e)` / `when (var x: T = e)`: a subject binding.
+        var bindingName = ""
+        var bindingKind = "Let"
+        var bindingType = TypeNode.new()
         if checkToken(SeenTokenType.LeftParen) {
             advance() // consume '('
             hasSubject = true
+            if (checkToken(SeenTokenType.KeywordLet) or checkToken(SeenTokenType.KeywordVar)) and
+                peekAt(1).getType() == SeenTokenType.Identifier {
+                if checkToken(SeenTokenType.KeywordVar) { bindingKind = "Var" }
+                advance()
+                rejectReservedBindingName()
+                bindingName = consumeNameLike("Expected a name for the when subject").getValue()
+                if matchTokenStr(SeenTokenType.Colon) {
+                    bindingType = parseTypeNode()
+                }
+                consume(SeenTokenType.Equal, "Expected '=' after the when subject's name")
+            }
             g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
             subjectExpr = parseExpression()
             g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth - 1
@@ -11417,13 +11651,60 @@ class RealParser {
         let whenExpr = ParserExpressionNode.new()
         whenExpr.kind = "WhenExpression"
         // operands[0] = subject expression (if present)
+        let declaration = StatementNode.new()
         if hasSubject {
-            whenExpr.operands.push(subjectExpr)
+            if bindingName == "" {
+                whenExpr.operands.push(subjectExpr)
+            } else {
+                declaration.initializer = subjectExpr
+            }
         }
         parseWhenArmsInto(whenExpr, not hasSubject)
         consume(SeenTokenType.RightBrace, "Expected '}' after when expression")
         g_whenConditionDepth = savedConditionDepth
+        if bindingName != "" {
+            let hidden = "__seen_when_" + whenToken.getLine().toString() + "_" +
+                whenToken.getColumn().toString() + "_" + bindingName
+            let locals = Array<String>()
+            var arm = 0
+            while arm < whenExpr.arguments.length() {
+                parserRenameLocalInExpression(whenExpr.arguments[arm], bindingName,
+                    hidden, locals)
+                arm = arm + 1
+            }
+            declaration.kind = bindingKind
+            declaration.variableName = hidden
+            declaration.variableType = bindingType
+            declaration.line = whenToken.getLine()
+            declaration.column = whenToken.getColumn()
+            g_whenBindingNames.push(hidden)
+            g_whenBindingStatements.push(declaration)
+            whenExpr.operands.push(makeVariable(hidden))
+        }
         return whenExpr
+    }
+
+    // Declare the hidden subject locals of the `when (let x = e)` whose
+    // value `statement` is in `block`, before the statement. A subject
+    // binding anywhere else (an operand, an argument, a condition) would be
+    // evaluated out of order, so it is rejected.
+    fun hoistWhenSubjectBindingsInto(block: BlockNode, statement: StatementNode) r: Void {
+        if g_whenBindingNames.length() == 0 { return }
+        let head = parserStatementWhenBinding(statement)
+        var i = 0
+        while i < g_whenBindingNames.length() {
+            if g_whenBindingNames[i] == head {
+                block.statements.push(replace(g_whenBindingStatements[i], StatementNode.new()))
+            } else {
+                reportSafetySyntax(statement.line, statement.column, "E_WHEN_SUBJECT_BINDING",
+                    "a `when (let x = ...)` subject binding must be the whole statement, " +
+                    "a let/var initializer, an assigned value or a returned value; bind " +
+                    "the value with `let` before this statement")
+            }
+            i = i + 1
+        }
+        g_whenBindingNames = Array<String>()
+        g_whenBindingStatements = Array<StatementNode>()
     }
 
     ///

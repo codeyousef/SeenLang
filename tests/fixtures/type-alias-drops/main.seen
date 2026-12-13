@@ -5,11 +5,13 @@
 // alias, a struct literal written with the alias name, a nullable String
 // alias and renamed alias imports, plus the shapes the checkers once
 // rejected: elements of a generic alias of Array, a field read through an
-// own alias parameter, and an alias's extension called on its target.
+// own alias parameter, and an alias's extension called on its target, and
+// extensions declared on renamed imports (of an alias, GA, and of a class,
+// Dial), which are methods of every Gauge.
 // Borrowed method results must never be dropped (a double free aborted with
 // "Seen pool release size class mismatch"), owned ones must be, and every
 // round returns the allocator to its baseline, also under AddressSanitizer.
-import alias_shapes.{Caption as Cap, GaugeAlias as GA, Gauge, caption, gauge}
+import alias_shapes.{Caption as Cap, GaugeAlias as GA, Gauge as Dial, Gauge, caption, gauge}
 
 extern "C" fun seen_memory_used_bytes() r: Int64
 
@@ -89,6 +91,17 @@ fun viaImport(view: GA) r: Int {
     return view.current() + view.tag.length()
 }
 
+fun GA.boosted() r: Int { return this.current() + 1000 }
+
+fun Dial.tagged() r: Int { return this.tag.length() + 2000 }
+
+// Extensions on renamed imports, called on a Gauge and on a Dial.
+fun renamedExtensions(seed: Int) r: Int {
+    let plain: Gauge = gauge(seed)
+    let dial: Dial = gauge(seed)
+    return plain.boosted() + plain.tagged() + dial.boosted() + dial.tagged()
+}
+
 // The renamed alias and its target are one type.
 fun viaTarget(view: Gauge) r: Int {
     return view.current()
@@ -118,10 +131,15 @@ fun round(seed: Int) r: Int {
     sum = sum + target.total()
     let g: GA = gauge(seed)
     sum = sum + viaImport(g) + viaTarget(g) + g.current()
+    sum = sum + renamedExtensions(seed)
     return sum
 }
 
 fun main() r: Int {
+    if renamedExtensions(1) != 6016 {
+        println("FAIL: extensions on renamed imports")
+        return 4
+    }
     let first = round(1)
     if round(1) != first {
         println("FAIL: alias rounds disagree: {first}")

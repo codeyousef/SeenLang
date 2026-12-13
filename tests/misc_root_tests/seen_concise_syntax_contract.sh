@@ -239,6 +239,7 @@ expect_output immutable_field_controls en "fields 7 3 2"
 
 expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
 expect_output call_argument_types en "types 7 3 42 2 102 3"
+expect_output distinct_conversions en "distinct 5 19 5 14 6"
 
 # Trailing lambdas: a block after a call's parentheses or a name is the
 # last argument, for functions, methods, extensions and constructors; the
@@ -325,6 +326,21 @@ check_rejected call_argument_type_function_value "E_ARGUMENT_TYPE]: argument 1 o
 check_rejected equality_unrelated_result "E012]: cannot compare"
 check_rejected equality_unrelated_enum "E012]: cannot compare"
 check_rejected call_argument_type_function_parameter "E_ARGUMENT_TYPE]: argument 'f' of 'apply' has type 'Int', but the parameter is '(Int) -> Int'"
+# A distinct type is its own type wherever a value meets a declared type;
+# conversions are explicit (`x as Meters`).
+check_rejected distinct_argument "E_DISTINCT_TYPE]: argument 'm' of 'pace' has type 'Seconds', but the parameter is 'Meters'"
+check_rejected distinct_class_argument "E_DISTINCT_TYPE]: argument 'l' of 'take' has type 'Holder', but the parameter is 'Ledger'"
+check_rejected distinct_class_argument "E_DISTINCT_TYPE]: argument '1' of 'Book' has type 'Holder', but the parameter is 'Ledger'"
+check_rejected distinct_return "E_DISTINCT_TYPE]: a value of type 'Seconds' is used where 'Meters' is expected"
+check_rejected distinct_let "E_DISTINCT_TYPE]: a value of type 'Int' is used where 'Meters' is expected"
+check_rejected distinct_assignment "E_DISTINCT_TYPE]: cannot apply \`+\` to \`Meters\` and \`Seconds\`"
+check_rejected distinct_assignment "E_DISTINCT_TYPE]: a value of type 'Seconds' is used where 'Meters' is expected"
+check_rejected distinct_field "E_DISTINCT_TYPE]: a value of type 'Seconds' is used where 'Meters' is expected"
+check_rejected distinct_array_element "E_DISTINCT_TYPE]: array element 2 has type 'Seconds', but element 1 has type 'Meters'"
+check_rejected distinct_type_argument "E_DISTINCT_TYPE]: a value of type 'Array<Seconds>' is used where 'Array<Meters>' is expected"
+check_rejected distinct_comparison "E012]: cannot compare \`Meters\` and \`Seconds\` with \`==\`"
+check_rejected distinct_ordering "E012]: cannot compare \`Meters\` and \`Seconds\` with \`<\`"
+check_rejected distinct_arithmetic "E_DISTINCT_TYPE]: cannot apply \`+\` to \`Meters\` and \`Seconds\`"
 
 # A default that names a later field is reported once.
 order_output="$(run_compiler check "$FIXTURES/invalid/default_reads_later_field.seen" 2>&1 || true)"

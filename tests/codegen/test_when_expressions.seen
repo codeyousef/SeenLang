@@ -4,8 +4,10 @@ expression as an arm value compared with the subject's `==` (String
 content, nullable, data struct field by field, declared operator==),
 several values per arm, `in`/`!in`, `is T` / `!is T` (enum variants, a
 nullable subject holding a value, with a smart cast in the arm), `null`
-arms, guards, and statement-position `when` without `else`. Subjects come
-from calls where the evaluation count matters: a subject is evaluated once.
+arms, guards, statement-position `when` without `else`, a capitalized local
+as an arm value, and `when (let v = e)` subject bindings scoped to the arms.
+Subjects come from calls where the evaluation count matters: a subject is
+evaluated once.
 ///
 
 enum Dir { North, South, East, West }
@@ -163,6 +165,43 @@ fun statements(x: Int) r: Int {
     return hits
 }
 
+// A capitalized local is a value compared with the subject, not a pattern.
+fun capitalizedLocal(x: Int, base: Int) r: Int {
+    let Threshold = base * 2
+    return when (x) {
+        Threshold -> 1
+        else -> 0
+    }
+}
+
+// `when (let v = e)`: v is the subject's value in the arms (Kotlin's
+// `when (val v = e)`), evaluated once where the when is.
+fun bound(x: Int) r: Int {
+    return when (let v = counted(x * 2)) {
+        0 -> -1
+        in 1..9 -> v + 100
+        else -> v
+    }
+}
+
+// The binding is scoped to the when: the outer v is unchanged after it.
+fun boundStatement(x: Int) r: Int {
+    let v = 7
+    var hits = 0
+    when (let v = counted(x)) {
+        1 -> hits = v + 10
+        else -> hits = v
+    }
+    return hits + v
+}
+
+fun boundNullable(b: Box?) r: Int {
+    return when (let box = b) {
+        null -> -1
+        else -> box.v
+    }
+}
+
 fun main() r: Int {
     check("subject-less negative", classify(-3) == "negative", true)
     check("subject-less zero", classify(0) == "zero", true)
@@ -214,6 +253,18 @@ fun main() r: Int {
 
     check("statement when", statements(5) == 101, true)
     check("statement when no arm", statements(-2) == 10, true)
+
+    check("capitalized local value", capitalizedLocal(6, 3) == 1, true)
+    check("capitalized local no match", capitalizedLocal(5, 3) == 0, true)
+    g_subjectCalls = 0
+    check("bound subject in range", bound(3) == 106, true)
+    check("bound subject else", bound(20) == 40, true)
+    check("bound subject literal", bound(0) == -1, true)
+    check("bound subject evaluated once", g_subjectCalls == 3, true)
+    check("bound statement", boundStatement(1) == 18, true)
+    check("bound statement else", boundStatement(4) == 11, true)
+    check("bound nullable", boundNullable(Box(3)) == 3, true)
+    check("bound nullable null", boundNullable(null) == -1, true)
 
     g_subjectCalls = 0
     let once = when (counted(4)) {

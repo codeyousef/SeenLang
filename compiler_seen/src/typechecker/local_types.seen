@@ -36,6 +36,7 @@ import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticLocalTypeShadow}
 import typechecker.semantic_registry.{semanticTransparentAliasIdentity, semanticAliasExtensionIndex}
+import typechecker.semantic_registry.{semanticDistinctDeclaration, semanticDistinctTargetIdentity}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType, semanticPointerLoadResult}
 import typechecker.semantic_registry.{semanticRuntimeIntrinsicResult, semanticRawBuiltinResult}
@@ -3192,6 +3193,10 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
         let overloaded = localOperatorMethodType(env, registry, expression, left)
         if overloaded != "" { return overloaded }
         if left == "String" or right == "String" { return "String" }
+        // `1 + m` is a Meters when m is (a literal has no type of its own).
+        if right != "" and expression.operands.length() > 1 and
+            expression.operands[0].kind == "Literal" and
+            semanticDistinctDeclaration(registry, localTypeBaseName(right)) >= 0 { return right }
         if left == "Float" or right == "Float" { return "Float" }
         if left != "" { return left }
         return right
@@ -4510,6 +4515,13 @@ fun localArgumentKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
     let index = registry.findCanonical(name)
     if index < 0 { return "" }
     let kind = registry.kinds[index]
+    if kind == "TypeAlias" {
+        // A distinct type is of its target's kind (E_DISTINCT_TYPE judges
+        // the distinct identity itself).
+        let representation = localDistinctRepresentation(registry, reference)
+        if not representation.valid { return "" }
+        return localArgumentKind(registry, representation, base)
+    }
     if kind != "Class" and kind != "Struct" { return "" }
     base.push(registry.canonicalNames[index])
     return "class"
@@ -4633,6 +4645,18 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
         declaredModule, canonical, classOwner) { return "" }
     let semanticFormal = localCallUnificationType(resolver.env, registry,
         typeRefSubstitute(formal, emptyNames, emptyValues), 0, remaining)
+    if localDistinctTypesDeclared(registry) {
+        let distinctActual = localDistinctValueType(resolver.env, registry, argument)
+        // Type arguments of a closed generic parameter are
+        // E_TYPE_ARGUMENT_MISMATCH's (localCheckClosedArgumentTypes).
+        if distinctActual.valid and
+            localDistinctDisagrees(registry, semanticFormal, distinctActual, 16) {
+            g_localArgumentDiagnosticCode = "E_DISTINCT_TYPE"
+            return label + " has type '" + localDistinctShown(distinctActual) +
+                "', but the parameter is '" + localDistinctShown(semanticFormal) + "'; " +
+                localDistinctAdvice(registry, semanticFormal, distinctActual)
+        }
+    }
     let formalClass = Array<String>()
     let formalKind = localArgumentKind(registry, semanticFormal, formalClass)
     var agrees = formalKind == "" or actualKind == "" or formalKind == actualKind
@@ -4646,9 +4670,332 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
 
 fun localReportArgumentType(resolver: LocalTypeResolver, message: String,
     line: Int, column: Int) r: Void {
+    let code = g_localArgumentDiagnosticCode
+    g_localArgumentDiagnosticCode = "E_ARGUMENT_TYPE"
     if message == "" { return }
-    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_ARGUMENT_TYPE", message,
+    resolver.table.diagnostics.push(SemanticDiagnostic.new(code, message,
         resolver.env.file, line, column))
+}
+
+// ---------------------------------------------------------------------------
+// Distinct types (E_DISTINCT_TYPE). `distinct Meters = Int` declares a new
+// type represented as Int: a Meters value is not an Int, an Int is not a
+// Meters, and a Seconds is not a Meters, wherever a value meets a declared
+// type: arguments (functions, methods, constructors, function values),
+// returns, let/var initializers, assignments (also compound), struct literal
+// fields, array elements, type arguments (`Array<Meters>` is not
+// `Array<Seconds>`), arithmetic operands (here) and comparisons (E012). The
+// conversion is explicit: `x as Meters`, `m as Int`. A literal has no type of
+// its own and is a value of any distinct type of its kind (`let m: Meters =
+// 5`, `m + 1`, `m < 10`). Distinct types of classes follow the same rule
+// (`distinct Ledger = Holder`: a Holder is not a Ledger). Values of generic,
+// trait, function and unresolved types are left to their own checks.
+// ---------------------------------------------------------------------------
+
+// The code localReportArgumentType reports a localArgumentTypeMismatch
+// message with: a distinct-type mismatch is E_DISTINCT_TYPE.
+var g_localArgumentDiagnosticCode: String = "E_ARGUMENT_TYPE"
+
+// Whether the program declares any `distinct` type. Most programs declare
+// none, and then no value is judged. Cached per number of alias rows.
+var g_localDistinctAliasRows: Int = -1
+var g_localDistinctDeclared: Bool = false
+
+fun localDistinctTypesDeclared(registry: SemanticDeclarationRegistry) r: Bool {
+    let rows = registry.typeAliasRows.length()
+    if rows == g_localDistinctAliasRows { return g_localDistinctDeclared }
+    g_localDistinctAliasRows = rows
+    g_localDistinctDeclared = false
+    var i = 0
+    while i < rows {
+        if registry.hasDecorator(registry.canonicalNames[registry.typeAliasRows[i]],
+            "distinct") {
+            g_localDistinctDeclared = true
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// The name a resolved type is declared by (its identity base).
+fun localDistinctTypeName(reference: TypeRef) r: String {
+    if reference.identityBase != "" { return reference.identityBase }
+    return reference.base
+}
+
+// The payload of `T?` and `Option<T>` (null safety judges the nullability).
+fun localDistinctPayload(reference: TypeRef) r: TypeRef {
+    if reference.valid and reference.kind == "named" {
+        let name = localDistinctTypeName(reference)
+        if (localIsOptionBase(name) or name.endsWith("::Option")) and
+            reference.arguments.length() == 1 {
+            return localDistinctPayload(reference.arguments[0])
+        }
+    }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    return typeRefSubstitute(reference, emptyNames, emptyValues)
+}
+
+// The `distinct` declaration a resolved type names, or -1.
+fun localDistinctIndex(registry: SemanticDeclarationRegistry, reference: TypeRef) r: Int {
+    let payload = localDistinctPayload(reference)
+    if not payload.valid or payload.kind != "named" { return -1 }
+    return semanticDistinctDeclaration(registry, localDistinctTypeName(payload))
+}
+
+// The type a distinct type is represented as (followed through distinct
+// types of distinct types), or an invalid TypeRef.
+fun localDistinctRepresentation(registry: SemanticDeclarationRegistry,
+    reference: TypeRef) r: TypeRef {
+    var index = localDistinctIndex(registry, reference)
+    var depth = 0
+    while index >= 0 and depth < 16 {
+        let target = semanticDistinctTargetIdentity(registry, index)
+        if target == "" { return parseTypeRef("", 0, 0, "") }
+        let representation = parseTypeRef(target, 0, 0, "")
+        let next = localDistinctIndex(registry, representation)
+        if next < 0 { return representation }
+        index = next
+        depth = depth + 1
+    }
+    return parseTypeRef("", 0, 0, "")
+}
+
+// Whether a type that is not distinct is a value type the rule compares a
+// distinct type with: a scalar, Bool, Char, String, a builtin, a class,
+// struct, enum or union. Traits, `Any`, generic parameters, functions and
+// unresolved types are judged by their own checks.
+fun localDistinctJudged(registry: SemanticDeclarationRegistry, reference: TypeRef) r: Bool {
+    let payload = localDistinctPayload(reference)
+    if not payload.valid or payload.kind != "named" { return false }
+    let name = localDistinctTypeName(payload)
+    if name == "" or name == "Any" or name == "Unknown" or name == "Null" or
+        name == "Void" or name.startsWith("generic:") { return false }
+    if localScalarArgumentFamily(name) != "" or name == "Char" or name == "Bool" or
+        name == "String" { return true }
+    if semanticIsBuiltinType(name) or semanticBuiltinGenericArity(name) >= 0 { return true }
+    let index = registry.findCanonical(name)
+    if index < 0 { return false }
+    let kind = registry.kinds[index]
+    return kind == "Class" or kind == "Struct" or kind == "Enum" or kind == "Union"
+}
+
+// Whether a value of resolved type `actual` cannot be used where `formal`
+// is declared because a distinct type differs, at the top or in the same
+// type argument position (`Array<Meters>` against `Array<Seconds>`). At
+// `depth` 16 only the top is compared.
+fun localDistinctDisagrees(registry: SemanticDeclarationRegistry, formal: TypeRef,
+    actual: TypeRef, depth: Int) r: Bool {
+    if depth > 32 { return false }
+    let formalPayload = localDistinctPayload(formal)
+    let actualPayload = localDistinctPayload(actual)
+    if not formalPayload.valid or not actualPayload.valid or
+        formalPayload.kind != "named" or actualPayload.kind != "named" { return false }
+    let formalDistinct = localDistinctIndex(registry, formalPayload)
+    let actualDistinct = localDistinctIndex(registry, actualPayload)
+    if formalDistinct != actualDistinct {
+        if formalDistinct >= 0 and actualDistinct >= 0 { return true }
+        if formalDistinct >= 0 { return localDistinctJudged(registry, actualPayload) }
+        return localDistinctJudged(registry, formalPayload)
+    }
+    if formalDistinct >= 0 or depth >= 16 { return false }
+    if localDistinctTypeName(formalPayload) != localDistinctTypeName(actualPayload) or
+        formalPayload.arguments.length() != actualPayload.arguments.length() { return false }
+    var i = 0
+    while i < formalPayload.arguments.length() {
+        if localDistinctDisagrees(registry, formalPayload.arguments[i],
+            actualPayload.arguments[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// The resolved type of a value for the distinct rule, or an invalid TypeRef
+// when the value has no type of its own: a literal (a value of any distinct
+// type of its kind, like an untyped constant), null, arithmetic of literals,
+// and forms whose parts are judged on their own (if/when/elvis branches, a
+// struct literal field, a lambda).
+fun localDistinctValueType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: TypeRef {
+    let kind = expression.kind
+    if kind == "Literal" or kind == "None" or kind == "" or kind == "IfExpression" or
+        kind == "WhenExpression" or kind == "Elvis" or kind == "NullCoalesce" or
+        kind == "Closure" or kind == "StructField" or kind == "ReturnExpr" or
+        kind == "UiCallback" or kind == "Sentinel" {
+        return parseTypeRef("", 0, 0, "")
+    }
+    if kind == "Unary" and expression.operands.length() == 1 and
+        (expression.operator == "-" or expression.operator == "+" or
+            expression.operator == "~") {
+        return localDistinctValueType(env, registry, expression.operands[0])
+    }
+    if kind == "Binary" and expression.operands.length() == 2 and
+        not localBinaryIsBoolean(expression.operator) {
+        // A literal operand takes the other operand's type (`m + 1`).
+        let left = localDistinctValueType(env, registry, expression.operands[0])
+        if not left.valid {
+            return localDistinctValueType(env, registry, expression.operands[1])
+        }
+        let right = localDistinctValueType(env, registry, expression.operands[1])
+        if not right.valid { return left }
+    }
+    if kind == "ArrayLiteral" {
+        // The first element with a type of its own types the array.
+        var i = 0
+        while i < expression.arguments.length() {
+            let element = localDistinctValueType(env, registry, expression.arguments[i])
+            if element.valid {
+                return parseTypeRef("Array<" + element.canonicalIdentity() + ">", 0, 0, "")
+            }
+            i = i + 1
+        }
+        return parseTypeRef("", 0, 0, "")
+    }
+    let spelling = localTypeOfExpression(env, registry, expression)
+    if spelling == "" or spelling == "Null" or spelling.contains("generic:") or
+        spelling.contains("Unknown") { return parseTypeRef("", 0, 0, "") }
+    let actual = parseTypeRef(spelling, 0, 0, "")
+    if not actual.valid or actual.kind != "named" { return parseTypeRef("", 0, 0, "") }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let remaining = [1048576]
+    return localCallUnificationType(env, registry,
+        typeRefSubstitute(actual, emptyNames, emptyValues), 0, remaining)
+}
+
+// A type as the diagnostic names it: module qualifiers dropped.
+fun localDistinctShown(reference: TypeRef) r: String {
+    let text = reference.canonicalIdentity()
+    let out = StringBuilder.new()
+    var start = 0
+    var i = 0
+    while i < text.length() {
+        let ch = text.byteAt(i)
+        if ch == 58 and i + 1 < text.length() and text.byteAt(i + 1) == 58 {
+            start = i + 2
+            i = i + 2
+            continue
+        }
+        let word = (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 90) or
+            (ch >= 97 and ch <= 122) or ch == 95 or ch == 46 or ch >= 128
+        if not word {
+            out.append(text.substring(start, i + 1))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < text.length() { out.append(text.substring(start, text.length())) }
+    return out.toString()
+}
+
+// How to convert, for a mismatch of `actual` used as `formal`.
+fun localDistinctAdvice(registry: SemanticDeclarationRegistry, formal: TypeRef,
+    actual: TypeRef) r: String {
+    let formalPayload = localDistinctPayload(formal)
+    let actualPayload = localDistinctPayload(actual)
+    let shown = localDistinctShown(formalPayload)
+    if localDistinctIndex(registry, formalPayload) >= 0 {
+        return "'" + shown + "' is a distinct type; convert explicitly with `value as " +
+            shown + "`"
+    }
+    if localDistinctIndex(registry, actualPayload) >= 0 {
+        return "'" + localDistinctShown(actualPayload) +
+            "' is a distinct type; convert explicitly with `value as " + shown + "`"
+    }
+    return "their type arguments are different distinct types; convert the values explicitly"
+}
+
+// A value used where `expected` is declared (let/var initializer, return,
+// assignment, struct literal field, if/when/elvis branch, element of a
+// sequence method). Call arguments are judged with their parameter's name
+// by localArgumentTypeMismatch.
+fun localCheckDistinctFlow(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, expected: String, line: Int, column: Int) r: Void {
+    if expected == "" or expected.contains("generic:") or expected.contains("Unknown") or
+        not localDistinctTypesDeclared(registry) { return }
+    let actual = localDistinctValueType(resolver.env, registry, expression)
+    if not actual.valid { return }
+    let declared = parseTypeRef(expected, 0, 0, "")
+    if not declared.valid or declared.kind != "named" { return }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let remaining = [1048576]
+    let formal = localCallUnificationType(resolver.env, registry,
+        typeRefSubstitute(declared, emptyNames, emptyValues), 0, remaining)
+    if not localDistinctDisagrees(registry, formal, actual, 0) { return }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_DISTINCT_TYPE",
+        "a value of type '" + localDistinctShown(actual) + "' is used where '" +
+            localDistinctShown(formal) + "' is expected; " +
+            localDistinctAdvice(registry, formal, actual),
+        resolver.env.file, line, column))
+}
+
+// Arithmetic and ordering operands of different distinct types (or of a
+// distinct type and another typed value): E_DISTINCT_TYPE for arithmetic,
+// E012 for `<`, `<=`, `>`, `>=` (`==`/`!=`: localEqualityOperandMismatch).
+fun localCheckDistinctOperands(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    if expression.operands.length() != 2 or not localDistinctTypesDeclared(registry) { return }
+    let operator = expression.operator
+    let ordering = operator == "<" or operator == "<=" or operator == ">" or operator == ">="
+    let arithmetic = operator == "+" or operator == "-" or operator == "*" or
+        operator == "/" or operator == "%" or operator == "&" or operator == "|" or
+        operator == "^" or operator == "<<" or operator == ">>" or operator == "**"
+    if not ordering and not arithmetic { return }
+    let left = localDistinctValueType(resolver.env, registry, expression.operands[0])
+    if not left.valid { return }
+    let right = localDistinctValueType(resolver.env, registry, expression.operands[1])
+    if not right.valid or not localDistinctDisagrees(registry, left, right, 0) { return }
+    let leftShown = localDistinctShown(left)
+    let rightShown = localDistinctShown(right)
+    var distinctShown = leftShown
+    if localDistinctIndex(registry, left) < 0 { distinctShown = rightShown }
+    if ordering {
+        resolver.table.diagnostics.push(SemanticDiagnostic.new("E012",
+            "cannot compare `" + leftShown + "` and `" + rightShown + "` with `" +
+                operator + "`: `" + distinctShown + "` is a distinct type; convert one " +
+                "operand explicitly (`value as " + distinctShown + "`)",
+            resolver.env.file, line, column))
+        return
+    }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_DISTINCT_TYPE",
+        "cannot apply `" + operator + "` to `" + leftShown + "` and `" + rightShown +
+            "`: `" + distinctShown + "` is a distinct type; convert one operand " +
+            "explicitly (`value as " + distinctShown + "`)",
+        resolver.env.file, line, column))
+}
+
+// Elements of one array literal have one type: `[m, s]` mixes Meters and
+// Seconds.
+fun localCheckDistinctElements(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    if expression.arguments.length() < 2 or not localDistinctTypesDeclared(registry) { return }
+    var first = -1
+    var i = 0
+    while i < expression.arguments.length() {
+        let element = localDistinctValueType(resolver.env, registry, expression.arguments[i])
+        if element.valid {
+            if first < 0 {
+                first = i
+            } else {
+                let firstType = localDistinctValueType(resolver.env, registry,
+                    expression.arguments[first])
+                if localDistinctDisagrees(registry, firstType, element, 0) {
+                    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_DISTINCT_TYPE",
+                        "array element " + (i + 1).toString() + " has type '" +
+                            localDistinctShown(element) + "', but element " +
+                            (first + 1).toString() + " has type '" +
+                            localDistinctShown(firstType) + "'; " +
+                            localDistinctAdvice(registry, firstType, element),
+                        resolver.env.file, line, column))
+                    return
+                }
+            }
+        }
+        i = i + 1
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4686,6 +5033,11 @@ fun localEqualityKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
     let index = registry.findCanonical(name)
     if index < 0 { return "" }
     let kind = registry.kinds[index]
+    if kind == "TypeAlias" {
+        let representation = localDistinctRepresentation(registry, reference)
+        if not representation.valid { return "" }
+        return localEqualityKind(registry, representation, base, generic)
+    }
     var equalityKind = ""
     if kind == "Class" or kind == "Struct" { equalityKind = "class" }
     if kind == "Enum" { equalityKind = "enum" }
@@ -4723,6 +5075,23 @@ fun localEqualityOperandType(env: LocalTypeEnv, registry: SemanticDeclarationReg
 // relation, or "" when the operands are comparable or not judged.
 fun localEqualityOperandMismatch(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: String {
+    if localDistinctTypesDeclared(registry) {
+        // Values of different distinct types (or of a distinct type and
+        // another typed value) are never equal; a literal is of any.
+        let leftValue = localDistinctValueType(env, registry, expression.operands[0])
+        let rightValue = localDistinctValueType(env, registry, expression.operands[1])
+        if leftValue.valid and rightValue.valid and
+            localDistinctDisagrees(registry, leftValue, rightValue, 0) {
+            var distinctShown = localDistinctShown(localDistinctPayload(leftValue))
+            if localDistinctIndex(registry, leftValue) < 0 {
+                distinctShown = localDistinctShown(localDistinctPayload(rightValue))
+            }
+            return "cannot compare `" + localDistinctShown(leftValue) + "` and `" +
+                localDistinctShown(rightValue) + "` with `" + expression.operator +
+                "`: `" + distinctShown + "` is a distinct type; convert one operand " +
+                "explicitly (`value as " + distinctShown + "`)"
+        }
+    }
     let left = localEqualityOperandType(env, registry, expression.operands[0])
     if not left.valid { return "" }
     let right = localEqualityOperandType(env, registry, expression.operands[1])
@@ -5466,6 +5835,9 @@ fun localConstructorArgumentFieldType(env: LocalTypeEnv, registry: SemanticDecla
 
 fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     expected: String, line: Int, column: Int) r: Void {
+    // An argument of a declared callee is judged with its parameter's name.
+    let argumentOfDeclared = g_localDistinctArgumentWalk
+    g_localDistinctArgumentWalk = false
     if g_localConsumingExtractions == 1 and not resolver.replaying and expected != "" {
         localInsertImplicitLink(resolver, registry, expression, expected, line, column)
     }
@@ -5473,7 +5845,13 @@ fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclaration
     resolver.expectedType = expected
     localWalkExpression(resolver, registry, expression, line, column)
     resolver.expectedType = saved
+    if not resolver.replaying and expected != "" and not argumentOfDeclared {
+        localCheckDistinctFlow(resolver, registry, expression, expected, line, column)
+    }
 }
+
+// Set for one localWalkExpected of an argument whose callee is declared.
+var g_localDistinctArgumentWalk: Bool = false
 
 fun localFunctionItemSourceSpelling(expression: ParserExpressionNode) r: String {
     if expression.kind == "Call" { return "C:" + expression.callee }
@@ -5584,6 +5962,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
     if not resolver.replaying and kind == "Binary" {
         localCheckEqualityOperands(resolver, registry, expression, line, column)
         localCheckMembershipOperands(resolver, registry, expression, line, column)
+        localCheckDistinctOperands(resolver, registry, expression, line, column)
+    }
+    if not resolver.replaying and kind == "ArrayLiteral" {
+        localCheckDistinctElements(resolver, registry, expression, line, column)
     }
     if not resolver.replaying and kind == "Await" and expression.operands.length() > 0 {
         let operand = localTypeOfExpression(resolver.env, registry, expression.operands[0])
@@ -5760,6 +6142,10 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
             if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
                 expected = localExpectedArgumentTypeInContext(resolver.env, registry, expression, i,
                     resolver.expectedType)
+                if expected != "" and localDistinctTypesDeclared(registry) and
+                    localCalleeIndex(resolver.env, registry, expression) >= 0 {
+                    g_localDistinctArgumentWalk = true
+                }
                 if expected == "" and kind == "Call" and g_localConsumingExtractions == 1 {
                     // A positional constructor argument stored in a Link field.
                     let fieldType = localConstructorArgumentFieldType(resolver.env, registry,
