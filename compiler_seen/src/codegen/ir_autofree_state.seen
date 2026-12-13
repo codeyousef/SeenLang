@@ -1037,6 +1037,15 @@ fun dropDynMethodConsumesReceiverState(traitName: String, methodName: String) r:
         hasConventionMarkImpl("ownrecv!" + physical + "_" + methodName)
 }
 
+// A trait method whose result is a borrow (`r: borrow T`, or the
+// `return_convention` decorator): the dyn call's result is never an owner.
+fun dropDynMethodReturnsBorrowState(traitName: String, methodName: String) r: Bool {
+    if dropCalleeReturnsBorrowState(traitName + "_" + methodName) { return true }
+    let physical = dropPhysicalType(traitName)
+    return physical != traitName and
+        dropCalleeReturnsBorrowState(physical + "_" + methodName)
+}
+
 // `value.release()` through a `dyn` box whose method consumes `this`: the
 // method took the object, so the caller gives up the box value and frees
 // only the box (the box glue would drop the object a second time).
@@ -5185,6 +5194,11 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
         // marked non-owning view (safety/perf): never freed, not fresh.
         return methodName == "toString"
     }
+    // A `dyn` call runs a compiled implementation through the vtable. A
+    // String result is never an inferred borrow, so it hands the caller a
+    // count of its own unless the trait method declares a borrowed result.
+    let dynTrait = dropDynReceiverTraitState(receiverType)
+    if dynTrait != "" { return not dropDynMethodReturnsBorrowState(dynTrait, methodName) }
     return dropStringClassHasSeenMethods(receiverType)
 }
 
