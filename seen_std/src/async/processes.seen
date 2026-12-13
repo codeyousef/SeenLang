@@ -394,9 +394,9 @@ class ProcessSpawnJob {
         } else { pendingProcess.free() }
         let pendingLeases = take(this.leases)
         if pendingLeases.isSome() {
-            if pendingLeases.intoSome().release() != (0 as Int32) {
-                abort("unclaimed process lease could not be released")
-            }
+            let released = pendingLeases.intoSome().release()
+            if released.isErr() { abort("unclaimed process lease could not be released") }
+            released.releaseContainer()
         } else { pendingLeases.free() }
         let pendingQuota = take(this.childQuota)
         if pendingQuota.isSome() { pendingQuota.intoSome().release() }
@@ -546,9 +546,9 @@ class AsyncProcessSpawner {
         this.disposed = true
         let quota = take(this.quotaOwner)
         if quota != null {
-            if quota.release() != (0 as Int32) {
-                abort("closed process quota changed during cleanup")
-            }
+            let released = quota.release()
+            if released.isErr() { abort("closed process quota changed during cleanup") }
+            released.releaseContainer()
         }
         let core = take(this.core).intoSome()
         asyncSyncDetach(core)

@@ -5,7 +5,7 @@ import core.option.{Option, Some, None}
 import core.result.{Result, Ok, Err}
 import sync.contracts.{Send}
 import async.structured.{AsyncError, AsyncOperationContext, validateAsyncContext, seen_time_monotonic_nanos}
-import async.executor_core.{ExecutorTaskContext, ExecutorCoreLease, SpawnFailure, executorFailure, executorCopyContext, executorWitnessMatches,
+import async.executor_core.{ExecutorTaskContext, ExecutorCoreLease, executorFailure, executorCopyContext,
     executorReleaseSnapshot, EXECUTOR_FOREVER}
 import async.multithread.{MultithreadExecutor, ExecutorJoinHandle, executorSubmitWitness}
 import async.sync_domain.{asyncSyncAttach, asyncSyncDetach}
@@ -24,26 +24,14 @@ trait AsyncIoJob {
 }
 
 
-// The nullable slot is the sole task owner. A trait witness is validated and
-// discarded during binding; it never becomes persisted dispatch authority.
+// The nullable slot is the sole task owner. T is closed, so callbacks and
+// release dispatch through T's own methods; no trait witness is ever bound.
 @send
 class OwnedAsyncIoJob<T: Send + AsyncIoJob> {
     var value: Option<T>
-    /// Wrap a job the caller owns; T is closed, so no witness box is needed
-    /// (see ExecutorOwnedJob.own).
+    /// Wrap a job the caller owns (see ExecutorOwnedJob.own).
     static fun own(value: T) r: OwnedAsyncIoJob<T> {
         return OwnedAsyncIoJob<T>{value: Some<T>(value)}
-    }
-    // dispatch is a borrowed view (see ExecutorOwnedJob.bind): neither its
-    // box nor the object behind it is released here.
-    static fun bind(value: T, borrow dispatch: dyn AsyncIoJob) r: Result<OwnedAsyncIoJob<T>, SpawnFailure<T>> {
-        var matched = false
-        unsafe { matched = executorWitnessMatches(value as UInt64, dispatch as UInt64) }
-        if not matched {
-            return Err<OwnedAsyncIoJob<T>, SpawnFailure<T>>(SpawnFailure<T>{
-                error: Some<AsyncError>(executorFailure(1 as Int32, "io.job.alias", 0 as UInt64)), task: Some<T>(value)})
-        }
-        return Ok<OwnedAsyncIoJob<T>, SpawnFailure<T>>(OwnedAsyncIoJob<T>{value: Some<T>(value)})
     }
     fun onEvent(event: AsyncIoEvent, descriptor: Int64, context: ExecutorTaskContext) r: Bool {
         let pending = take(this.value)
@@ -299,18 +287,12 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
 
     // Both APIs consume on every path. Rejection carries the original task
     // and descriptor, so retry never relies on conditional owner inference.
-    fun register(task: T, borrow witness: dyn AsyncIoJob, descriptor: OwnedHandle, interest: Interest,
+    // register takes the concrete job itself: T is closed, so no witness is
+    // needed, and a separate view of the same job would alias its owner.
+    fun register(task: T, descriptor: OwnedHandle, interest: Interest,
         timerDeadline: Int64, context: AsyncOperationContext)
         r: Result<AsyncIoRegistration, IoRegistrationFailure<T>> {
-        let bound = OwnedAsyncIoJob<T>.bind(task, witness)
-        if bound.isErr() {
-            let rejected = bound.intoErr()
-            let error = rejected.takeError(); let original = rejected.takeTask()
-            rejected.releaseEmpty()
-            return Err<AsyncIoRegistration, IoRegistrationFailure<T>>(IoRegistrationFailure<T>{
-                error: Some<AsyncError>(error), task: Some<T>(original), descriptor: Some<OwnedHandle>(descriptor)})
-        }
-        let registered = this.registerOwned(bound.intoOk(), descriptor, interest, timerDeadline, context)
+        let registered = this.registerOwned(OwnedAsyncIoJob<T>.own(task), descriptor, interest, timerDeadline, context)
         if registered.isErr() {
             let rejected = registered.intoErr()
             let error = rejected.takeError(); let owner = rejected.takeTask()
@@ -398,8 +380,10 @@ class AsyncEventLoop<T: Send + AsyncIoJob> {
     fun stopWatching(slot: Int) r: Int32 {
         let entry = this.takeEntry(slot)
         if not entry.watching { this.putEntry(slot, entry); return 0 as Int32 }
+        // The native layer already reports an absent registration (ENOENT)
+        // as 0; every nonzero status is a real refusal that keeps watching.
         let status = seen_async_readiness_deregister(this.native, entry.job.unwrap().descriptor.unwrap().native)
-        if status == (0 as Int32) or status == (6 as Int32) {
+        if status == (0 as Int32) {
             entry.watching = false; this.putEntry(slot, entry); return 0 as Int32
         }
         this.putEntry(slot, entry)

@@ -1,5 +1,6 @@
 // Coordinator-owned bounded borrowing; producers own independent move leases.
 import core.result.{Result, Ok, Err}
+import core.ownership.{Refused}
 import async.structured.{AsyncError}
 import async.executor_core.{executorFailure}
 import sync.atomic.{seen_sync_atomic_create, seen_sync_atomic_load,
@@ -68,8 +69,8 @@ class AsyncIoLeaseCounter {
         }
         return Ok<AsyncIoLease, AsyncError>(AsyncIoLease{native: native, counter: this.native, active: true})
     } }
-    // Failure retains the wrapper and native counter so the owner may retry.
-    // Successful close leaves an empty wrapper for its owner to release.
+    // Failure retains the native counter so the owner may retry. Successful
+    // close leaves an empty wrapper for its owner to release.
     fun close() r: Int32 { unsafe {
         if this.native == (0 as UInt64) { return 0 as Int32 }
         let idle = this.idleStatus()
@@ -81,9 +82,16 @@ class AsyncIoLeaseCounter {
             abort("I/O lease counter dropped with outstanding leases")
         }
     }
-    fun release() r: Int32 {
+    // Consumes the counter once it is idle. While leases are outstanding the
+    // refusal hands the same live counter back beside the error, so the
+    // owner retries after the leases end (`counter = refused.owner`).
+    fun release() r: Result<Bool, Refused<AsyncIoLeaseCounter, AsyncError>> {
         let status = this.close()
-        if status == (0 as Int32) { this.free() }
-        return status
+        if status != (0 as Int32) {
+            return Err(Refused<AsyncIoLeaseCounter, AsyncError>{owner: this,
+                error: executorFailure(status, "io.lease.release", 0 as UInt64)})
+        }
+        this.free()
+        return Ok(true)
     }
 }

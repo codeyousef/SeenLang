@@ -273,8 +273,13 @@ registration never creates threads. The executor refuses destruction while a
 loop borrows it. Close the loop before releasing the executor and reap every
 returned executor join handle.
 
-`register(task, task, descriptor, interest, timerDeadline, ctx)` transfers ownership
-only on success. Use `timerDeadline = -1` for descriptor readiness, or an invalid
+`register(task, descriptor, interest, timerDeadline, ctx)` takes the concrete
+callback job itself; no witness or trait view is passed, since `T` is closed and
+a second view of the same job would alias its owner. It transfers ownership
+only on success; a rejection returns the exact job and descriptor in
+`IoRegistrationFailure` (`takeTask()`, `takeDescriptor()`, `takeError()`), ready
+to register again. `registerOwned(OwnedAsyncIoJob<T>.own(task), ...)` is the
+same operation for a caller that already holds the owner wrapper. Use `timerDeadline = -1` for descriptor readiness, or an invalid
 unowned `OwnedHandle` and a nonnegative monotonic deadline for a timer. All
 registrations share the explicit capacity (1..1,048,576). A fixed indexed heap
 orders timers and operation deadlines; an intrusive FIFO holds ready work.
@@ -287,8 +292,10 @@ wakeup, then queues one-shot callbacks. `dispatchNext()` admits one ready callba
 to the borrowed executor and returns its typed join handle. Backpressure retains
 the callback and descriptor for retry. Reap the join and call `ReadyIoJob.release`
 to release callback storage before closing its descriptor. `cancel(registration)`
-deregisters and releases pending work; cancellation after dispatch uses the
-executor join handle. `close()` releases pending registrations and is idempotent.
+deregisters and releases pending work. A registration the kernel no longer
+holds deregisters as success; any other native refusal keeps the registration
+and its owners, and `cancel`/`close` report it for retry. Cancellation after
+dispatch uses the executor join handle. `close()` releases pending registrations and is idempotent.
 Already dispatched work belongs to the executor, not the loop. Immutable context
 snapshots own their string storage. A timed-out pending registration is cleaned
 before `pollOnce` returns `async.timeout`.
@@ -305,6 +312,18 @@ misrepresented as readiness. `wakeHandle()` creates a bounded move-only producer
 lease. Move each handle to its producer, call `wakeup()` there, then release it
 after its final wake. The loop refuses to close while any producer lease remains.
 The loop object itself stays on the coordinator.
+
+`async.io_lease.AsyncIoLeaseCounter` bounds those leases (capacity 1..1,048,576).
+`acquire(target)` returns a move-only `AsyncIoLease` or `async.limit` when full.
+`close()` is retryable and returns a status: 3 while leases are outstanding,
+leaving the counter intact. `release()` consumes an idle counter and returns
+`Ok(true)`; while leases are outstanding it returns
+`Err(Refused<AsyncIoLeaseCounter, AsyncError>)` (`async.unavailable`,
+operation `io.lease.release`) carrying the same live counter, so the owner
+retries once the leases end:
+
+    let refused = counter.release().intoErr()
+    counter = refused.owner     // end the outstanding leases, then release again
 
 `async.sockets.AsyncTcpSocket` owns a nonblocking, close-on-exec TCP descriptor.
 `SocketAddress.fromBytes` validates packed IPv4/IPv6 bytes and a port; it performs
@@ -566,7 +585,8 @@ Binding does not make an arbitrary callback Send. Users must create owners
 through `own` or `bind` and must not construct or alter their internal fields.
 Rejected admission retains the typed job (or the explicit owner for
 `spawnOwned`). Pools, task groups, and readiness registrations use the same
-ownership rule. Worker completion submission consumes an explicit owner on
+ownership rule; readiness callbacks have no `bind` and take the job directly
+(`AsyncEventLoop.register`) or through `OwnedAsyncIoJob.own`. Worker completion submission consumes an explicit owner on
 both success and rejection, as documented by that queue.
 
 `ExecutorJoinReport.task` holds an optional owned job wrapper. Use `takeTask()`
