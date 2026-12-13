@@ -108,7 +108,17 @@ to an owner, as in `return make(k).items`, the field moves out and the rest
 of the temporary is dropped. If a class on the field's path declares its own
 `drop()`, the move is rejected with `E_OWNERSHIP_MOVE_FROM_PLACE`, as it is
 for a local: bind the value and use `replace(...)` or `take(...)`.
+A `for` loop over a field of a temporary, as in `for x in make(k).items`,
+keeps the temporary until the loop ends.
 [Temporary field reads](../tests/memory/test_temporary_field_reads.seen)
+
+`found ?: fallback` used where an owner is required, as in
+`return find(k) ?: fallback`, an `own` argument or a store, hands over
+whichever arm ran. The payload moves out of its `T?` box, and the box is
+then dropped on its own. A named fallback moves too. Read only within its
+statement, a fresh `T?` from a call is a temporary, as in `find(k)?.length`
+or `(find(k) ?: other).length()`.
+[Nullable expressions](../tests/memory/test_nullable_expressions.seen)
 
 A class can declare a destructor. It runs first; then the owned fields are
 dropped in declaration order:

@@ -18,6 +18,8 @@ import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionReq
 import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropFieldReadDetachedState, dropFreshNullableFieldReceiverState, dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropElvisMovesPayloadState, dropElvisPayloadMovedState, dropElvisPayloadIsOwnerState}
+import codegen.ir_expr_type_driver.{safeNavigationPayloadTypeState}
 import codegen.ir_autofree_state.{dropBorrowedRequestReachesState, dropResultCannotBorrowState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
@@ -205,6 +207,32 @@ fun emitOptionPayloadState(output: StringBuilder, boxReg: String) r: String {
     return valueReg
 }
 
+// The payload of a present `T?` Option box as a value of T's own LLVM type:
+// a String is the two-word SeenString stored in the box ({ i1, %SeenString },
+// as narrowTextPayloadImpl reads it), an Array is the box's word as a
+// pointer, any other payload the word itself. The box keeps ownership.
+fun emitOptionTypedPayloadState(output: StringBuilder, boxReg: String,
+    payloadType: String) r: String {
+    let payloadLlvm = mapTypeState(payloadType)
+    if payloadLlvm == "%SeenString" {
+        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+        let textPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + textPtr + " = getelementptr inbounds { i1, %SeenString }, ptr " +
+            boxPtr + ", i32 0, i32 1\n")
+        let textReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + textReg + " = load %SeenString, ptr " + textPtr + "\n")
+        return textReg
+    }
+    let word = emitOptionPayloadState(output, boxReg)
+    if payloadLlvm == "ptr" {
+        let pointer = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
+        return pointer
+    }
+    return word
+}
+
 fun optionHandlePayloadState(seenType: String) r: String {
     // A Link<T>? is a nullable i64 compared with 0, never an Option box.
     if isLinkTypeName(seenType) { return "" }
@@ -215,9 +243,15 @@ fun optionHandlePayloadState(seenType: String) r: String {
     return payload
 }
 
+// `?:` on a `T?` Option box: the payload when the box holds one, else the
+// fallback. The result has T's LLVM type (safeNavigationPayloadTypeState:
+// a word, a String or an Array payload). An owning consumer moves both
+// arms: the found payload leaves its box (movesPayload marks the box empty,
+// dropElvisMovesPayloadState), a named fallback owner is moved.
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, leftReg: String,
-    flaggedOwner: Bool, borrowedResult: Bool) r: String {
+    expr: ParserExpressionNode, leftReg: String, leftType: String,
+    payloadType: String, flaggedOwner: Bool, borrowedResult: Bool,
+    movesFallback: Bool, movesPayload: Bool) r: String {
 
     let noneReg = emitOptionIsNoneState(getSharedCodegenState().output, leftReg)
     let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
@@ -225,23 +259,36 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     let thenLabel = branchLabels[0]
     let elseLabel = branchLabels[1]
     let endLabel = branchLabels[2]
-    let payloadReg = emitOptionPayloadState(getSharedCodegenState().output, leftReg)
+    let payloadReg = emitOptionTypedPayloadState(getSharedCodegenState().output,
+        leftReg, payloadType)
+    if movesPayload { dropElvisPayloadMovedState(getSharedCodegenState().output, leftReg) }
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
-    let rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedResult)
-    if flaggedOwner { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
+    var rightReg: String = ""
+    if movesFallback { rightReg = lowerOwningExpression(ctx, expr.operands[1]) }
+    else { rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedResult) }
+    if flaggedOwner or movesFallback { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     getSharedCodegenState().output.append("  br label %" + elseJoinLabel + "\n")
     getSharedCodegenState().output.append(elseJoinLabel + ":\n")
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
+    let payloadLlvm = mapTypeState(payloadType)
     let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
-        "i64", payloadReg, thenLabel, rightReg, elseJoinLabel)
-    if flaggedOwner {
+        payloadLlvm, payloadReg, thenLabel, rightReg, elseJoinLabel)
+    if flaggedOwner and payloadLlvm == "i64" {
         dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
             elseJoinLabel))
+    }
+    // A fresh box (`find(k) ?: other`) is a statement temporary once nothing
+    // keeps its payload: the payload moved out, the consumer only reads the
+    // result within the statement, or the result is a String the consumer
+    // copies. Otherwise it stays alive (a borrow of it may be kept).
+    if (movesPayload or borrowedResult or payloadType == "String") and
+        dropFreshNullableBoxState(ctx, expr.operands[0], leftType) {
+        dropParkTemporaryReceiverState(leftReg, leftType)
     }
     return merged
 }
@@ -261,7 +308,7 @@ fun lowerElvisOperandState(ctx: CodegenLoweringContext,
 }
 
 fun generateElvisState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode, borrowedResult: Bool) r: String {
+    expr: ParserExpressionNode, owningResult: Bool, borrowedResult: Bool) r: String {
 
     // Taken before the operands are lowered: a `?:` nested in them is not
     // the let's own operator.
@@ -275,13 +322,29 @@ fun generateElvisState(ctx: CodegenLoweringContext,
         borrowedOperands = (resultType != "" and dropResultCannotBorrowState(resultType)) or
             (borrowedResult and not flaggedOwner)
     }
-    let leftReg = lowerElvisOperandState(ctx, expr.operands[0], borrowedOperands)
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
+    let optionPayload = safeNavigationPayloadTypeState(leftType)
+    // An owning consumer (`return found ?: fallback`, an owning argument or
+    // store) of a heap-owner payload owns whichever arm ran: the fallback
+    // moves, and the found payload moves out of its box when the box's owner
+    // allows it. The box is then only read within the statement, so a field
+    // of a fresh temporary is lowered as a borrow (the temporary is dropped
+    // at the statement end, without the payload).
+    var movesFallback = false
+    var movesPayload = false
+    if owningResult and not flaggedOwner and optionPayload != "" {
+        movesFallback = dropElvisPayloadIsOwnerState(optionPayload)
+        movesPayload = movesFallback and
+            dropElvisMovesPayloadState(ctx, expr.operands[0], leftType)
+    }
+    let leftReg = lowerElvisOperandState(ctx, expr.operands[0],
+        borrowedOperands or movesPayload)
     // A temporary nullable header found arm is released with the
     // statement's temporaries, like any other call result.
-    if optionHandlePayloadState(leftType) != "" {
-        return generateOptionElvisState(ctx, expr, leftReg,
-            flaggedOwner, borrowedOperands)
+    if optionPayload != "" {
+        return generateOptionElvisState(ctx, expr, leftReg, leftType,
+            optionPayload, flaggedOwner, borrowedOperands, movesFallback,
+            movesPayload)
     }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
@@ -348,6 +411,14 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
             return merged
         }
     }
+    // A String or Array payload (`find(k)?.length`) is read in its own LLVM
+    // type out of the box, never as the box's word.
+    let typedPayload = safeNavigationPayloadTypeState(recvType)
+    if typedPayload != "" and mapTypeState(typedPayload) != "i64" {
+        return generateTypedSafeNavigationState(ctx, expr, recvReg, recvType,
+            typedPayload, enumVariantNames, enumVariantParent,
+            enumVariantTags, enumVariantFieldCounts, enumVariantCount)
+    }
     let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
         getFeatureRegBoxImpl(), recvReg, mapTypeState(recvType))
     let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
@@ -383,4 +454,49 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
 
     return finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         memberLlvm, memberReg, thenJoinLabel, defaultVal, elseLabel)
+}
+
+// `x?.member` on a `T?` box whose payload is a String or an Array: the
+// member is read off the typed payload (emitOptionTypedPayloadState) when
+// the box holds one, else the member type's zero value. A fresh box whose
+// member result keeps nothing of it is dropped when the statement ends.
+fun generateTypedSafeNavigationState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, recvReg: String, recvType: String,
+    payloadType: String, enumVariantNames: String, enumVariantParent: String,
+    enumVariantTags: String, enumVariantFieldCounts: String,
+    enumVariantCount: Int) r: String {
+
+    let noneReg = emitOptionIsNoneState(getSharedCodegenState().output, recvReg)
+    let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
+        getFeatureBlockBoxImpl(), noneReg))
+    let elseLabel = branchLabels[1]
+    let endLabel = branchLabels[2]
+    let loadedPayload = ParserExpressionNode.new()
+    loadedPayload.kind = "PrecomputedValue"
+    loadedPayload.literalValue = emitOptionTypedPayloadState(getSharedCodegenState().output,
+        recvReg, payloadType)
+    loadedPayload.literalType = payloadType
+    let memberExpr = buildSafeNavigationMemberExprImpl(expr.variableName,
+        loadedPayload)
+    let memberReg = generateMemberAccessState(ctx, memberExpr,
+        enumVariantNames, enumVariantParent,
+        enumVariantTags, enumVariantFieldCounts, enumVariantCount, false, false)
+    let memberType = inferLoweredExpressionType(ctx, memberExpr)
+    let memberLlvm = mapTypeState(memberType)
+    // The member access may open blocks of its own; the phi names the block
+    // that actually reaches the end.
+    let thenJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    getSharedCodegenState().output.append("  br label %" + thenJoinLabel + "\n")
+    getSharedCodegenState().output.append(thenJoinLabel + ":\n")
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
+    enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
+    let defaultVal = defaultValueForLlvmTypeImpl(memberLlvm)
+    emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
+    let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+        endLabel, memberLlvm, memberReg, thenJoinLabel, defaultVal, elseLabel)
+    if dropFieldReadDetachedState(memberType) and
+        dropFreshNullableBoxState(ctx, expr.operands[0], recvType) {
+        dropParkTemporaryReceiverState(recvReg, recvType)
+    }
+    return merged
 }

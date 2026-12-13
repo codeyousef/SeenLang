@@ -462,6 +462,40 @@ fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
     return 0
 }
 
+// `text.length` (or `.size`) on a String: the checker types it as the
+// String's byte length (typechecker/local_types), the value `text.length()`
+// returns. A String has no fields, so it is lowered as that method call on
+// the same receiver (a field read would ICE, E_CODEGEN_RECEIVER_TYPE). An
+// expression receiver is lowered once and handed over as its register.
+// Returns "" for every other member access.
+fun generateStringLengthPropertyState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: String {
+    if expr.variableName != "length" and expr.variableName != "size" { return "" }
+    var receiverType: String = ""
+    if expr.operands.length() > 0 {
+        receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+    } else if expr.literalValue != "" and expr.literalValue != "this" and
+        not expr.literalValue.contains(".") {
+        receiverType = findVarTypeState(getSharedCodegenState().varNames,
+            getSharedCodegenState().varTypes, expr.literalValue)
+    }
+    if receiverType != "String" { return "" }
+    let call = ParserExpressionNode.new()
+    call.kind = "MethodCall"
+    call.callee = "length"
+    call.variableName = "length"
+    if expr.operands.length() > 0 {
+        let loaded = ParserExpressionNode.new()
+        loaded.kind = "PrecomputedValue"
+        loaded.literalValue = lowerExpression(ctx, expr.operands[0])
+        loaded.literalType = "String"
+        call.operands.push(loaded)
+    } else {
+        call.literalValue = expr.literalValue
+    }
+    return lowerExpression(ctx, call)
+}
+
 fun generateMemberAccessState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     enumVariantNames: String,
@@ -474,6 +508,8 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
         // (normalizeLinkReceiverState), whatever path reached this node.
         let linkNormalizedType = inferLoweredExpressionType(ctx, expr)
     }
+    let stringLength = generateStringLengthPropertyState(ctx, expr)
+    if stringLength != "" { return stringLength }
     let receiverName = expr.literalValue
     let fieldName = expr.variableName
     let operandCount = expr.operands.length()

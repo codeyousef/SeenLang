@@ -28,6 +28,8 @@ let bytes = s.length()                       // UTF-8 byte length: 7
 let codepoints = utf8CodepointLength(s)      // Unicode scalar count: 5
 ```
 
+`s.length`, without parentheses, is the same value as `s.length()`.
+
 `String.length()`, `byteAt()`, `substring()`, and `indexOf()` use UTF-8 byte
 offsets. `charAt()` uses a Unicode codepoint index. Never pass a `charAt()` loop
 index directly to `substring()` when the text may be non-ASCII; convert it with

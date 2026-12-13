@@ -92,6 +92,7 @@ POSITIVE=(
     "native-builder|$ROOT_DIR/compiler_seen/tests/native_builder_owner.seen|PASS: native StringBuilder owners are dropped without str.string in the graph"
     "temporary-free|$ROOT_DIR/tests/memory/test_temporary_free.seen|PASS: explicit free of a temporary frees the whole value"
     "temporary-field-reads|$ROOT_DIR/tests/memory/test_temporary_field_reads.seen|PASS: field reads drop fresh temporaries exactly once"
+    "nullable-expressions|$ROOT_DIR/tests/memory/test_nullable_expressions.seen|PASS: nullable expressions read payloads in their own type and drop each value once"
     "native-map|$ROOT_DIR/compiler_seen/tests/native_map_owner.seen|PASS: native Map factory owners are dropped without collections.map in the graph"
 )
 

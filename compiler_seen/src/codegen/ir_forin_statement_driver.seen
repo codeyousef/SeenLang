@@ -1,4 +1,4 @@
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_stmt_decl.{resolveForInPrivateSlotNameImpl}
 import codegen.ir_codegen_global_state.{getPreAllocatedRegsWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropInlineUserCleanupType, dropSetPlaceLive}
@@ -14,7 +14,7 @@ import codegen.simd_report.{appendBoundsLoopRecord}
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit, dropGlueActive, dropRegisterOwner, dropForgetOwnersFrom, emitDropSlot, emitDropZeroSlot, dropTypeKind}
-import codegen.ir_autofree_state.{dropEnsureGlueState, dropDrainElementOwnedState}
+import codegen.ir_autofree_state.{dropEnsureGlueState, dropDrainElementOwnedState, dropBorrowedRequestReachesState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, resolveFunctionBodyForInLoopVariableStorageWithGlobalStateImpl, resolveFunctionBodyForInIndexAllocaWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -141,7 +141,15 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             // at the loop exit and before any return inside the body.
             linkMarkReceiverSpine(forInIterable, "pin")
         }
+        // The loop only reads its iterable. A field of a fresh temporary
+        // (`for x in make(k).items`) borrows the temporary, which is parked
+        // with this statement's temporaries: it stays alive for the whole
+        // loop and is dropped after it (break and continue release only the
+        // body's temporaries, a return releases all of them).
+        let savedBorrow = setBorrowedExpressionRequest(dropGlueActive() and
+            dropBorrowedRequestReachesState(forInIterable))
         let arrReg = lowerExpression(ctx, forInIterable)
+        setBorrowedExpressionRequest(savedBorrow)
         let iterType = iterableType
         var elementType: String = "Int"
         if iterType.startsWith("Array<") {
