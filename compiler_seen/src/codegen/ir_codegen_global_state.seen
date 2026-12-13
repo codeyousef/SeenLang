@@ -1,6 +1,6 @@
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl, moduleTransparentBuiltinAliasImpl}
 import parser.real_parser.{parameterConvention}
-import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesImpl}
+import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesImpl, moduleMethodResultLentImpl, moduleReceiverMethodIdentityImpl}
 // Bootstrap-sensitive generator globals.
 // These remain module globals instead of LLVMIRGenerator fields so older
 // bootstrap compilers do not need to lower self-hosted field stores for them.
@@ -8,14 +8,15 @@ import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesIm
 
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import parser.real_parser.{ProgramNode, ClassNode, FunctionNode, StatementNode, ParserExpressionNode}
-import codegen.ir_drop_glue.{dropStringRcEnableCall}
+import codegen.ir_drop_glue.{dropStringRcEnableCall, dropPhysicalType}
 import codegen.ir_generic_call_type.{resetGenericCallTypesImpl}
 import codegen.ir_codegen_target_state.{resetForeignScalarAbiImpl}
 import str.string.{StringBuilder}
 // The registry tables and function context are owned by ir_codegen_state;
 // this module works on them by name.
 import codegen.ir_codegen_state.{funcNames, funcRetTypes, structNames, structLayouts, structFieldNames, structFieldTypes, structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes, preAllocatedRegs, preAllocatedVars, preAllocatedTypes, activeVarCount, declOrdinalNames, declOrdinalCounts, currentFunctionReturnType, currentClassName, blockTerminated, stringConstantPrefix}
-import codegen.ir_decl_registry.{DeclarationPassState, getFunctionReturnTypeStateImpl, registerFunctionStateImpl}
+import codegen.ir_decl_registry.{DeclarationPassState, getFunctionReturnTypeStateImpl, registerFunctionStateImpl, hasConventionMarkImpl}
+import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
 import codegen.ir_decl_scan.{collectStructMethodSignaturesImpl}
 import codegen.ir_decl_items.{DeclarationItemContext, mapDeclaredTypeImpl}
 import codegen.ir_decl_pass_driver.{beginDeclarationRegistrationPassImpl}
@@ -497,7 +498,91 @@ fun registerBoxedTraitImplWithGlobalStateImpl(className: String, traitName: Stri
     if not ("|" + getTraitImplRegistryStateImpl()).contains("|" + traitName + ":" + className + ":") {
         abort("Error: [E_DYN_IMPLEMENTATION] boxed trait has no complete declared implementation: " + className + " as " + traitName)
     }
+    checkDynResultConventionsImpl(className, traitName)
     appendDynTraitNameWithFeatureStateImpl(traitName)
+}
+
+// A result type that carries no ownership: a dyn call's caller neither
+// drops nor keeps it, so the trait and implementation conventions cannot
+// disagree about it.
+fun dynResultCarriesOwnershipImpl(resultType: String) r: Bool {
+    var t = resultType.trim()
+    if t.startsWith("borrow:") { t = t.substring(7, t.length()) }
+    if t.startsWith("ref:") { t = t.substring(4, t.length()) }
+    return not (t == "" or t == "Void" or t == "Unit" or t == "Int" or
+        t == "Float" or t == "Bool" or t == "Char" or t == "Byte" or
+        t == "Int8" or t == "Int16" or t == "Int32" or t == "Int64" or
+        t == "UInt" or t == "UInt8" or t == "UInt16" or t == "UInt32" or
+        t == "UInt64" or t == "Float32" or t == "Float64")
+}
+
+// The declaration pass marks a lent result "rb!symbol" (a nullable view
+// header too: its payload is lent); a declaration whose pass did not run in
+// this module answers through its semantic identity.
+fun dynResultIsLentImpl(symbol: String, owner: String, method: String) r: Bool {
+    if hasConventionMarkImpl("rb!" + symbol) { return true }
+    return moduleMethodResultLentImpl(moduleReceiverMethodIdentityImpl(owner, method), true)
+}
+
+// Boxing a class as `dyn Trait` makes each of its methods the body behind
+// the trait's vtable slot. A dyn call's caller follows the trait method's
+// result convention: an owned result is dropped by the caller, a borrowed
+// one never is. An implementation's convention is inferred from its own
+// body, so it must conform to the trait's declared (or defaulted, owned)
+// contract: an implementation returning a borrow (a field, a parameter)
+// where the trait hands out an owned value would be freed by the caller
+// while its owner still holds it, and a fresh result behind a borrowed
+// trait result would leak. Neither is repaired silently.
+fun checkDynResultConventionsImpl(className: String, traitName: String) r: Void {
+    let registry = "|" + getTraitImplRegistryStateImpl()
+    let entryPrefix = "|" + traitName + ":" + className + ":"
+    let keyedPrefix = className + "__" + traitName + "__"
+    let plainPrefix = className + "_"
+    let physicalTrait = dropPhysicalType(traitName)
+    var at = registry.indexOf(entryPrefix, 0)
+    while at >= 0 {
+        let start = at + entryPrefix.length()
+        var end = registry.indexOf("|", start)
+        if end < 0 { end = registry.length() }
+        let symbol = registry.substring(start, end)
+        var method = ""
+        if symbol.startsWith(keyedPrefix) {
+            method = symbol.substring(keyedPrefix.length(), symbol.length())
+        } else if symbol.startsWith(plainPrefix) {
+            method = symbol.substring(plainPrefix.length(), symbol.length())
+        }
+        if method != "" {
+            let resultType = getMethodReturnTypeImpl(traitName, method,
+                structNames, structMethodNames, structMethodRetTypes)
+            if dynResultCarriesOwnershipImpl(resultType) {
+                var traitBorrows = dynResultIsLentImpl(traitName + "_" + method,
+                    traitName, method)
+                if not traitBorrows and physicalTrait != traitName {
+                    traitBorrows = hasConventionMarkImpl("rb!" + physicalTrait + "_" + method)
+                }
+                let implBorrows = dynResultIsLentImpl(symbol, className, method)
+                if implBorrows and not traitBorrows {
+                    abort("error[E_DYN_RESULT_CONVENTION]: `" + className + "." + method +
+                        "` cannot implement `" + traitName + "." + method + "` for `dyn " +
+                        traitName + "`: the trait method hands its caller an owned `" +
+                        resultType + "`, but this implementation returns a borrow (a field " +
+                        "of its receiver or a parameter), which a dyn caller would drop while " +
+                        "its owner still holds it; return a new or moved value (construct one, " +
+                        "or take(...) the field), or declare the trait result `r: borrow " +
+                        resultType + "` if every implementation lends it")
+                }
+                if traitBorrows and not implBorrows {
+                    abort("error[E_DYN_RESULT_CONVENTION]: `" + className + "." + method +
+                        "` cannot implement `" + traitName + "." + method + "` for `dyn " +
+                        traitName + "`: the trait method lends its caller a borrowed `" +
+                        resultType + "`, but this implementation returns a new value nobody " +
+                        "else owns, which a dyn caller would never drop; return a value its " +
+                        "receiver or a parameter owns, or give the trait an owned result")
+                }
+            }
+        }
+        at = registry.indexOf(entryPrefix, end)
+    }
 }
 
 // The trait object type a value stored into targetType becomes: "dyn T" for

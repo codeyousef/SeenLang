@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
+import codegen.ir_module_function_identity.{moduleMethodResultLentImpl, moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
@@ -12,7 +12,7 @@ import typechecker.ownership_rules.{ownershipCountMapDefaultCalls, ownershipStat
 import typechecker.type_ref.{TypeRef, parseTypeRef}
 import codegen.ir_module_function_identity.{moduleWrittenParameterConventionImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{functionTypeParameterConvention}
-import typechecker.ownership_rules.{ownershipCastReadsAddress, conventionForResult}
+import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot, dropRegisterBorrowBindingSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
@@ -1042,8 +1042,11 @@ fun dropDynMethodConsumesReceiverState(traitName: String, methodName: String) r:
 fun dropDynMethodReturnsBorrowState(traitName: String, methodName: String) r: Bool {
     if dropCalleeReturnsBorrowState(traitName + "_" + methodName) { return true }
     let physical = dropPhysicalType(traitName)
-    return physical != traitName and
-        dropCalleeReturnsBorrowState(physical + "_" + methodName)
+    if physical != traitName and
+        dropCalleeReturnsBorrowState(physical + "_" + methodName) { return true }
+    // An imported trait whose declaration pass did not run in this module.
+    return moduleMethodResultLentImpl(
+        moduleReceiverMethodIdentityImpl(traitName, methodName), false)
 }
 
 // `value.release()` through a `dyn` box whose method consumes `this`: the
@@ -2217,6 +2220,13 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     }
     if receiverType == "String" { return methodName == "split" }
     if receiverType == "" or receiverType.contains("?") { return false }
+    // A `dyn` call runs whichever implementation the box holds. Every
+    // implementation conforms to the trait method's result convention
+    // (checkDynResultConventionsImpl rejects one that does not when the
+    // class is boxed), so the trait's declared or defaulted convention
+    // decides: an owned result is the caller's, a borrowed one never is.
+    let dynTrait = dropDynReceiverTraitState(receiverType)
+    if dynTrait != "" { return not dropDynMethodReturnsBorrowState(dynTrait, methodName) }
     let receiverBase = dropGenericBase(receiverType)
     if receiverBase == "HashMap" or receiverBase == "BTreeMap" or
         receiverBase == "Vec" or receiverBase == "Map" or
@@ -2252,16 +2262,9 @@ fun dropStaticMethodReturnsBorrowState(owner: String, methodName: String) r: Boo
 // True when a resolved method identity's result is a borrow: written
 // `r: borrow T` / `r: ref T`, or inferred (conventionForResult).
 fun dropMethodIdentityReturnsBorrowState(identity: String) r: Bool {
-    if identity == "" or g_moduleFunctionBindingsActive == 0 { return false }
-    let index = g_moduleFunctionBindingRegistry.findCanonical(identity)
-    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Method" { return false }
     // As the "rh!" mark: a borrowed nullable payload still hands out an
     // owned header.
-    if functionResultHasBorrowedNullablePayload(identity) { return false }
-    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(index)
-    if spelling.startsWith("borrow:") or spelling.startsWith("ref:") { return true }
-    let convention = conventionForResult(identity, "")
-    return convention == "borrow" or convention == "ref"
+    return moduleMethodResultLentImpl(identity, false)
 }
 
 // Design table 3.9, decided from the initialiser alone:
@@ -5194,9 +5197,10 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
         // marked non-owning view (safety/perf): never freed, not fresh.
         return methodName == "toString"
     }
-    // A `dyn` call runs a compiled implementation through the vtable. A
-    // String result is never an inferred borrow, so it hands the caller a
-    // count of its own unless the trait method declares a borrowed result.
+    // A `dyn` call runs a compiled implementation through the vtable, which
+    // conforms to the trait method's result convention (as for every other
+    // result type, dropMethodCallReturnsOwnerState): a String result hands
+    // the caller a count of its own unless the trait declares a borrow.
     let dynTrait = dropDynReceiverTraitState(receiverType)
     if dynTrait != "" { return not dropDynMethodReturnsBorrowState(dynTrait, methodName) }
     return dropStringClassHasSeenMethods(receiverType)

@@ -52,6 +52,30 @@ for profile in fast release undefined address; do
         'PASS: borrowed dyn views live exactly as long as their borrow'; do
         rg -Fxq "$line" "$TMP_DIR/dyn-borrowed-result-$profile.log"
     done
+    # dyn results follow the trait method's result convention: owned class,
+    # Array, nullable, Option and String results (fresh, moved-out fields,
+    # copied String fields) are dropped by the caller, also as statement
+    # values and receivers; `r: borrow T` results lent from fields are not.
+    compile_case "$profile" dyn-owned-results "$ROOT_DIR/tests/codegen/dyn_owned_results/main.seen"
+    for line in 'owned result 14646 leaked 0' 'lent result 250 drops 0 leaked 0 kept 4' \
+        'PASS: dyn call results follow the trait result convention'; do
+        rg -Fxq "$line" "$TMP_DIR/dyn-owned-results-$profile.log"
+    done
+done
+# An implementation whose result convention differs from the trait method's
+# is rejected when its class is boxed as the trait.
+for invalid in "$ROOT_DIR"/tests/codegen/dyn_owned_results/invalid/*.seen; do
+    code="$(sed -n '1s|^// EXPECT: ||p' "$invalid")"
+    [ -n "$code" ] || { echo "FAIL: $invalid names no expected code" >&2; exit 1; }
+    log="$TMP_DIR/dyn-result-invalid-$(basename "$invalid" .seen).log"
+    status=0
+    run_compiler compile "$invalid" "$TMP_DIR/dyn-result-invalid-$(basename "$invalid" .seen)" --fast \
+        > "$log" 2>&1 || status=$?
+    case "$status" in
+        0) echo "FAIL: nonconforming dyn result accepted: $invalid" >&2; exit 1 ;;
+        124|125|126|127|137|143) exit "$status" ;;
+    esac
+    rg -Fq "error[$code]" "$log"
 done
 # A view cannot be made to outlive the frame that owns its box: storing it,
 # returning it as an owner or past its object's block, capturing it in an
@@ -69,4 +93,4 @@ for invalid in "$ROOT_DIR"/tests/codegen/dyn_borrowed_result/invalid/*.seen; do
     rg -Fq "error[$code]" "$log"
     rg -q -F -- "--> $invalid:" "$log"
 done
-echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults, dyn ownership and borrowed dyn views in fast release UBSan and ASan; escaping views rejected'
+echo 'PASS: dynamic Void calls, mixed return types, same- and cross-module trait defaults, dyn ownership, borrowed dyn views and dyn result conventions in fast release UBSan and ASan; escaping views and nonconforming dyn results rejected'

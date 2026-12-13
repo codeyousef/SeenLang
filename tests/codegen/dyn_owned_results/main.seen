@@ -1,0 +1,161 @@
+// dyn method results follow the trait method's result convention. A trait
+// result written without a word is owned: every implementation hands the
+// caller a new or moved value (a constructed class, Array, Option or
+// String; a field moved out with replace(...); a String field, which is
+// copied), and the caller drops it, so a dyn call never leaks. A trait
+// result written `r: borrow T` is lent: implementations return their own
+// fields and the caller never drops them. Exact drops, allocator bytes back
+// at the baseline. (An implementation that does not conform is rejected
+// when its class is boxed: invalid/.)
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var drops: Int = 0
+
+class Box1 {
+    var n: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+trait Maker {
+    fun make(this: Maker, k: Int) r: Box1
+    fun list(this: Maker, k: Int) r: Array<Int>
+    fun maybe(this: Maker, k: Int) r: Box1?
+    fun option(this: Maker, k: Int) r: Option<Box1>
+    fun label(this: Maker, k: Int) r: String
+}
+
+trait Shelf {
+    fun item(this: Shelf) r: borrow Box1
+    fun items(this: Shelf) r: borrow Array<Int>
+}
+
+// Fresh values.
+class Fresh {
+    var base: Int
+    fun make(k: Int) r: Box1 { return Box1{n: this.base + k} }
+    fun list(k: Int) r: Array<Int> {
+        let items = Array<Int>()
+        items.push(this.base)
+        items.push(k)
+        return items
+    }
+    fun maybe(k: Int) r: Box1? {
+        if k % 2 == 0 { return null }
+        return Box1{n: k}
+    }
+    fun option(k: Int) r: Option<Box1> {
+        if k % 3 == 0 { return None<Box1>() }
+        return Some<Box1>(Box1{n: k})
+    }
+    fun label(k: Int) r: String { return "fresh-" + k.toString() }
+}
+
+// Fields moved out (replaced by a new value) or copied (a String).
+class Mover {
+    var inner: Box1
+    var items: Array<Int>
+    var name: String
+    fun make(k: Int) r: Box1 { return replace(this.inner, Box1{n: k}) }
+    fun list(k: Int) r: Array<Int> {
+        let next = Array<Int>()
+        next.push(k)
+        return replace(this.items, next)
+    }
+    fun maybe(k: Int) r: Box1? { return replace(this.inner, Box1{n: k}) }
+    fun option(k: Int) r: Option<Box1> { return Some<Box1>(replace(this.inner, Box1{n: k})) }
+    fun label(k: Int) r: String { return this.name }
+}
+
+// Fields lent through a borrowed trait result.
+class Rack {
+    var inner: Box1
+    var items: Array<Int>
+    fun item() r: Box1 { return this.inner }
+    fun items() r: Array<Int> { return this.items }
+}
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+fun useAll(maker: dyn Maker, k: Int) r: Int {
+    var total = 0
+    let made = maker.make(k)
+    total = total + made.n
+    let list = maker.list(k)
+    total = total + list.length() + list[0]
+    let maybe = maker.maybe(k)
+    if maybe != null { total = total + maybe.n }
+    let option = maker.option(k)
+    if option.isSome() {
+        let got = option.unwrap()
+        total = total + got.n
+    }
+    let label = maker.label(k)
+    total = total + label.length()
+    return total
+}
+
+// Results used only as temporaries: an expression statement, a receiver.
+fun temporaries(maker: dyn Maker, k: Int) r: Int {
+    maker.make(k)
+    maker.list(k)
+    maker.maybe(k)
+    maker.option(k)
+    maker.label(k)
+    return maker.list(k).length() + maker.label(k).length()
+}
+
+fun forward(maker: dyn Maker, k: Int) r: Box1 { return maker.make(k) }
+
+fun lend(borrow shelf: dyn Shelf) r: Int {
+    let item = shelf.item()
+    return item.n + shelf.items().length()
+}
+
+fun owned() r: Int {
+    let fresh = Fresh{base: 1}
+    let mover = Mover{inner: Box1{n: 5}, items: Array<Int>(), name: "mover"}
+    mover.items.push(9)
+    // The first calls settle Mover's fields at steady-state sizes.
+    var total = useAll(fresh, 1) + useAll(mover, 1)
+    let start = usedBytes()
+    var i = 2
+    while i < 60 {
+        total = total + useAll(fresh, i) + useAll(mover, i)
+        total = total + temporaries(fresh, i) + temporaries(mover, i)
+        let kept = forward(fresh, i)
+        total = total + kept.n
+        i = i + 1
+    }
+    let leaked = usedBytes() - start
+    println("owned result " + total.toString() + " leaked " + leaked.toString())
+    return total
+}
+
+fun lent() r: Int {
+    let rack = Rack{inner: Box1{n: 4}, items: Array<Int>()}
+    rack.items.push(3)
+    var total = lend(rack)
+    let start = usedBytes()
+    let before = drops
+    var i = 1
+    while i < 50 {
+        total = total + lend(rack)
+        i = i + 1
+    }
+    let lostDrops = drops - before
+    let leaked = usedBytes() - start
+    println("lent result " + total.toString() + " drops " + lostDrops.toString() +
+        " leaked " + leaked.toString() + " kept " + rack.inner.n.toString())
+    return total
+}
+
+fun main() r: Int {
+    owned()
+    lent()
+    println("PASS: dyn call results follow the trait result convention")
+    return 0
+}
