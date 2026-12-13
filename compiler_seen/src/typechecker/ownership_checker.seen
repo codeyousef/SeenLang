@@ -3888,6 +3888,34 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
 }
 
 // Check the ownership rules of one module.
+// An extern forward declaration of a Seen function whose written words
+// disagree with what that definition does with its parameters. Convention
+// inference links the two (conventionLinkExterns) and leaves one message
+// per mismatch, separated by newlines, in table slot -12.
+fun ownExternConventions(c: OwnChecker, function: FunctionNode, moduleName: String)
+    r: Void {
+
+    let mismatches = conventionTableWord(semanticCanonicalDeclaration(moduleName,
+        function.name), -12)
+    if mismatches == "" { return }
+    c.dead = 0
+    c.line = function.line
+    c.column = function.column
+    var start = 0
+    var i = 0
+    while i <= mismatches.length() {
+        if i == mismatches.length() or mismatches.byteAt(i) == 10 {
+            if i > start {
+                ownReport(c, "E_OWNERSHIP_EXTERN_CONVENTION", "extern",
+                    function.name + "#" + start.toString(),
+                    mismatches.substring(start, i))
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+}
+
 fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     file: String, registry: SemanticDeclarationRegistry,
     localTypes: LocalTypeTable) r: Array<SemanticDiagnostic> {
@@ -3900,6 +3928,9 @@ fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     while i < program.items.length() {
         let item = program.items[i]
         if item.itemType == "Function" {
+            if item.function.isExtern {
+                ownExternConventions(checker, item.function, moduleName)
+            }
             ownFunction(checker, localTypes, registry, item.function, "")
         } else if item.itemType == "Class" {
             let classCanonical = semanticCanonicalDeclaration(moduleName,

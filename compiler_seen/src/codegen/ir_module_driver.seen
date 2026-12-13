@@ -2,7 +2,7 @@ import codegen.source_coverage_state.{finishSourceCoverageModule}
 // ir_module_driver.seen - recursive module generation orchestration.
 
 import parser.real_parser.{ProgramNode}
-import codegen.ir_codegen_state.{CodegenState, FunctionLoweringOptions, getSharedCodegenState}
+import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_codegen_global_state.{setStringConstantPrefixWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{emitLateUserDeclaresWithModuleStateImpl}
 import codegen.ir_function_usage.{emitUnusedTopLevelFunctionWarningsImpl}
@@ -40,11 +40,12 @@ fun emitSingleModuleEntryFromState(state: CodegenState,
 fun emitSharedModuleTailFromState(state: CodegenState,
     stringConstCountBeforeGen: Int, moduleIndex: Int,
     globalInitializationIndex: Int, clearModuleCse: Bool,
-    writeLogBeforeMetadata: Bool, functionOptions: FunctionLoweringOptions)
-    r: Void {
+    writeLogBeforeMetadata: Bool) r: Void {
+    // The function options belong to the state: one exclusive borrow
+    // reaches both.
     emitSharedModuleTailState(state.output, state.stringConstants,
         stringConstCountBeforeGen, moduleIndex, globalInitializationIndex,
-        clearModuleCse, writeLogBeforeMetadata, functionOptions)
+        clearModuleCse, writeLogBeforeMetadata, state.functionOptions)
 }
 
 fun emitMultipleState(ctx: CodegenLoweringContext,
@@ -81,8 +82,7 @@ fun emitMultipleState(ctx: CodegenLoweringContext,
 
     prepareDynVtableDropGlueState()
     emitSharedModuleTailFromState(getSharedCodegenState(),
-        stringConstCountBeforeGen, 0, 0, false, false,
-        currentLoweringFunctionOptions(ctx))
+        stringConstCountBeforeGen, 0, 0, false, false)
     finishSourceCoverageModule(getSharedCodegenState().output)
 }
 
@@ -128,7 +128,6 @@ fun emitSingleWithInitializationState(ctx: CodegenLoweringContext,
         program)
     emitSharedModuleTailFromState(getSharedCodegenState(),
         stringConstCountBeforeGen, moduleIndex, globalInitializationIndex,
-        true, true,
-        currentLoweringFunctionOptions(ctx))
+        true, true)
     finishSourceCoverageModule(getSharedCodegenState().output)
 }

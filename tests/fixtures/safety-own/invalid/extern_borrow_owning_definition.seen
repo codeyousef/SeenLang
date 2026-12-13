@@ -1,0 +1,29 @@
+// EXPECT: E_OWNERSHIP_EXTERN_CONVENTION
+// EXPECT-TEXT: declares parameter 'entry' as `borrow`, but its Seen definition Ledger.settle needs `own`
+// An extern forward declaration is the contract its callers follow. Written
+// `borrow`, callers keep the entry and drop it after the call, while the
+// definition the symbol links to frees it: a double free. The words must
+// agree, or the extern must leave the word out and take the definition's.
+class Entry {
+    var amount: Int
+}
+
+class Ledger {
+    var name: String
+    fun settle(entry: Entry) r: Int {
+        let amount = entry.amount
+        entry.free()
+        return amount
+    }
+}
+
+@safe
+extern fun Ledger_settle(ledger: Ledger, borrow entry: Entry) r: Int
+
+fun main() r: Int {
+    let ledger = Ledger{name: "main"}
+    let entry = Entry{amount: 7}
+    let settled = Ledger_settle(ledger, entry)
+    println("{settled} {entry.amount}")
+    return 0
+}
