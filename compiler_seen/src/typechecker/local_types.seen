@@ -4338,6 +4338,126 @@ fun localReportArgumentType(resolver: LocalTypeResolver, message: String,
         resolver.env.file, line, column))
 }
 
+// ---------------------------------------------------------------------------
+// Equality operands (E012). `make() != (0 as Int32)` with make() a
+// Result<Bool, Int> compiled: `==`/`!=` accepted any two operands and
+// lowering compared unrelated representations. Two operands have an
+// equality relation when they are of one kind: numbers (every scalar width
+// and Char, under the language's numeric conversions), Bool, String (and
+// Char against String), one enum, or classes where one descends from the
+// other. Nullable and Option wrappers are seen through and `null` is left to
+// null safety; transparent aliases are compared as their targets. A class or
+// enum that declares `operator ==`/`operator !=` defines its own relation.
+// Generic, open, trait, function, pointer and builtin collection types and
+// anything unresolved are not judged here.
+// ---------------------------------------------------------------------------
+
+// The equality kind of a resolved type, or "" when this check does not judge
+// it. `base` receives the declaration identity of "class" and "enum", and
+// `generic` is set when that declaration is used with type arguments.
+fun localEqualityKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
+    base: Array<String>, generic: Array<Bool>) r: String {
+    if not reference.valid or reference.kind != "named" { return "" }
+    var name = reference.base
+    if reference.identityBase != "" { name = reference.identityBase }
+    if localIsOptionBase(name) or name.endsWith("::Option") {
+        if reference.arguments.length() != 1 { return "" }
+        return localEqualityKind(registry, reference.arguments[0], base, generic)
+    }
+    if name == "" or name == "Any" or name == "Unknown" or name == "Null" or
+        name.startsWith("generic:") { return "" }
+    if name == "Char" { return "char" }
+    if localScalarArgumentFamily(name) != "" { return "number" }
+    if name == "Bool" { return "bool" }
+    if name == "String" { return "string" }
+    let index = registry.findCanonical(name)
+    if index < 0 { return "" }
+    let kind = registry.kinds[index]
+    var equalityKind = ""
+    if kind == "Class" or kind == "Struct" { equalityKind = "class" }
+    if kind == "Enum" { equalityKind = "enum" }
+    if equalityKind == "" { return "" }
+    base.push(registry.canonicalNames[index])
+    generic.push(reference.arguments.length() > 0)
+    return equalityKind
+}
+
+// Whether the declaration `canonical` (a class or enum) declares its own
+// `==` or `!=`.
+fun localDeclaresEqualityOperator(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    canonical: String) r: Bool {
+    return localFindMethodIndex(env, registry, canonical, "operator_eq") >= 0 or
+        localFindMethodIndex(env, registry, canonical, "operator_neq") >= 0
+}
+
+// The semantic type of one equality operand, or an invalid TypeRef when the
+// operand is not judged.
+fun localEqualityOperandType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    operand: ParserExpressionNode) r: TypeRef {
+    let spelling = localTypeOfExpression(env, registry, operand)
+    if spelling == "" or spelling == "Null" or spelling.contains("generic:") or
+        spelling.contains("Unknown") { return parseTypeRef("", 0, 0, "") }
+    let actual = parseTypeRef(spelling, 0, 0, "")
+    if not actual.valid or actual.kind != "named" { return parseTypeRef("", 0, 0, "") }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let remaining = [1048576]
+    return localCallUnificationType(env, registry,
+        typeRefSubstitute(actual, emptyNames, emptyValues), 0, remaining)
+}
+
+// Why `left operator right` compares values of types with no equality
+// relation, or "" when the operands are comparable or not judged.
+fun localEqualityOperandMismatch(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: String {
+    let left = localEqualityOperandType(env, registry, expression.operands[0])
+    if not left.valid { return "" }
+    let right = localEqualityOperandType(env, registry, expression.operands[1])
+    if not right.valid { return "" }
+    let leftBase = Array<String>()
+    let leftGeneric = Array<Bool>()
+    let leftKind = localEqualityKind(registry, left, leftBase, leftGeneric)
+    if leftKind == "" { return "" }
+    let rightBase = Array<String>()
+    let rightGeneric = Array<Bool>()
+    let rightKind = localEqualityKind(registry, right, rightBase, rightGeneric)
+    if rightKind == "" { return "" }
+    if leftBase.length() > 0 and localDeclaresEqualityOperator(env, registry, leftBase[0]) {
+        return ""
+    }
+    if rightBase.length() > 0 and localDeclaresEqualityOperator(env, registry, rightBase[0]) {
+        return ""
+    }
+    var comparable = leftKind == rightKind
+    // Char is a number, and a one-character String.
+    if (leftKind == "char" and (rightKind == "number" or rightKind == "string")) or
+        (rightKind == "char" and (leftKind == "number" or leftKind == "string")) {
+        comparable = true
+    }
+    if comparable and leftKind == "enum" {
+        comparable = leftBase[0] == rightBase[0]
+    }
+    if comparable and leftKind == "class" and not leftGeneric[0] and not rightGeneric[0] {
+        comparable = localClassDescendsFrom(registry, leftBase[0], rightBase[0]) or
+            localClassDescendsFrom(registry, rightBase[0], leftBase[0])
+    }
+    if comparable { return "" }
+    return "cannot compare `" + left.canonicalIdentity() + "` and `" +
+        right.canonicalIdentity() + "` with `" + expression.operator +
+        "`: values of these types are never equal; convert one operand " +
+        "explicitly or compare values of matching types"
+}
+
+fun localCheckEqualityOperands(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    if expression.operands.length() != 2 { return }
+    if expression.operator != "==" and expression.operator != "!=" { return }
+    let message = localEqualityOperandMismatch(resolver.env, registry, expression)
+    if message == "" { return }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E012", message,
+        resolver.env.file, line, column))
+}
+
 // The declared position of named argument `name`, or -1.
 fun localNamedParameterIndex(parameterNames: String, name: String, offset: Int) r: Int {
     var j = offset
@@ -5129,6 +5249,9 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
     }
     if not resolver.replaying and (kind == "Call" or kind == "MethodCall") {
         localCheckCallConstraints(resolver, registry, expression, line, column)
+    }
+    if not resolver.replaying and kind == "Binary" {
+        localCheckEqualityOperands(resolver, registry, expression, line, column)
     }
     if not resolver.replaying and kind == "Await" and expression.operands.length() > 0 {
         let operand = localTypeOfExpression(resolver.env, registry, expression.operands[0])
