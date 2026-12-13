@@ -2170,7 +2170,8 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "push" or methodName == "set" or
             methodName == "clear" or methodName == "swap" or
             methodName == "insert" or methodName == "sort" or
-            methodName == "truncate" or methodName == "reserve" {
+            methodName == "truncate" or methodName == "reserve" or
+            methodName == "reverse" {
             return "Void"
         }
         if methodName == "tryReserve" { return "Bool" }
@@ -2199,6 +2200,13 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         }
         if methodName == "set" or methodName == "put" or
             methodName == "clear" { return "Void" }
+        // The compatibility Map's remaining native operations
+        // (nativeIndexedMapMethodContract), typed as collections.map
+        // declares them, so an unimported Map infers what an imported one does.
+        if base == "Map" {
+            if methodName == "containsValue" { return "Bool" }
+            if methodName == "reserve" { return "Void" }
+        }
         if methodName == "getOrDefault" or methodName == "getUnchecked" or
             methodName == "removeOrDefault" or methodName == "removeUnchecked" {
             return typeRef.arguments[1].canonical()
@@ -2234,6 +2242,25 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         if methodName == "toFloat" { return "Float" }
         if methodName == "abs" or methodName == "min" or
             methodName == "max" { return receiverIdentity }
+        // Code generation's Char, Int and Float intrinsics
+        // (ir_receiver_method_emit, ir_method_gen), with the receiver
+        // types they are lowered for.
+        if receiverIdentity == "Char" {
+            if methodName == "isDigit" or methodName == "isAlpha" or
+                methodName == "isAlphanumeric" or methodName == "isUpperCase" or
+                methodName == "isLowerCase" or methodName == "isWhitespace" {
+                return "Bool"
+            }
+            if methodName == "toUpperCase" or methodName == "toLowerCase" {
+                return "Char"
+            }
+        }
+        if receiverIdentity == "Int" and methodName == "clamp" { return "Int" }
+        if receiverIdentity == "Float" {
+            if methodName == "floor" or methodName == "ceil" or
+                methodName == "round" or methodName == "sqrt" { return "Float" }
+            if methodName == "isNaN" or methodName == "isInfinite" { return "Bool" }
+        }
         return ""
     }
     return ""
