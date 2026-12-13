@@ -21,35 +21,45 @@ fun rejectionRestore(ref program: ProgramNode, statementKind: String, expression
     function.body.statements[0].kind = statementKind; function.body.statements[0].expression.kind = expressionKind
     function.decorators[0].name = "compute"; function.isAsync = false; function.params[0].paramType.typeName = parameterType
 }
-fun main() r: Int { unsafe {
-    let owner = runOwnedFrontendCompat("@compute(1) fun copy(output: WriteBuffer<Int32>) { output[0] = 7 }", "rejection.seen", "en")
-    irRequire(owner.result.success)
-    let statementKind = owner.result.program.items[0].function.body.statements[0].kind
-    let expressionKind = owner.result.program.items[0].function.body.statements[0].expression.kind
-    let parameterType = owner.result.program.items[0].function.params[0].paramType.typeName; let baseline = seen_memory_used_bytes()
+// The kinds it keeps are counted copies of parsed strings: they are dropped
+// when this returns, before the frontend owner releases the parse.
+fun rejectionFuzzTable(ref program: ProgramNode) r: Void { unsafe {
+    let statementKind = program.items[0].function.body.statements[0].kind
+    let expressionKind = program.items[0].function.body.statements[0].expression.kind
+    let parameterType = program.items[0].function.params[0].paramType.typeName
+    // Restore once before the baseline: it replaces the parsed decorator name
+    // with the "compute" literal, and the parsed copy it releases must not
+    // count against every later iteration's exact baseline.
+    rejectionRestore(program, statementKind, expressionKind, parameterType)
+    let baseline = seen_memory_used_bytes()
     // One pass over the full mutation table: every mode runs exactly once.
     let cases = 8; var seed = 1087; var iterations = 0
     while iterations < cases {
         seed = (seed * 48271) % 2147483647; let mode = iterations
         let number = seed.toString(); let unknown = "UnsupportedNode_" + number
         let line = 7 + seed % 100; let column = 1 + seed % 80
-        rejectionMutate(owner.result.program, mode, unknown, line, column)
+        rejectionMutate(program, mode, unknown, line, column)
         if mode == 0 or mode == 6 {
-            rejectionExpect(owner.result.program, "E_GPU_UNSUPPORTED", "unsupported GPU statement or host effect", line, column, false)
+            rejectionExpect(program, "E_GPU_UNSUPPORTED", "unsupported GPU statement or host effect", line, column, false)
         } else if mode == 1 {
-            rejectionExpect(owner.result.program, "E_GPU_UNSUPPORTED", "unsupported GPU expression or host effect", line, column, false)
+            rejectionExpect(program, "E_GPU_UNSUPPORTED", "unsupported GPU expression or host effect", line, column, false)
         } else if mode == 2 or mode == 3 {
-            rejectionExpect(owner.result.program, "E_GPU_SIGNATURE", "", 0, 0, false)
+            rejectionExpect(program, "E_GPU_SIGNATURE", "", 0, 0, false)
         } else if mode == 4 {
-            rejectionExpect(owner.result.program, "E_GPU_SIGNATURE", "", 0, 0, false)
+            rejectionExpect(program, "E_GPU_SIGNATURE", "", 0, 0, false)
         } else if mode == 5 {
-            rejectionExpect(owner.result.program, "E_GPU_RESOURCE", "", 0, 0, false)
-        } else { rejectionObserve(owner.result.program, 7) }
-        rejectionRestore(owner.result.program, statementKind, expressionKind, parameterType)
+            rejectionExpect(program, "E_GPU_RESOURCE", "", 0, 0, false)
+        } else { rejectionObserve(program, 7) }
+        rejectionRestore(program, statementKind, expressionKind, parameterType)
         releaseJsonText(unknown); releaseJsonText(number)
         if seen_memory_used_bytes() != baseline { abort("GPU rejection fuzz did not restore its allocation baseline") }
         iterations = iterations + 1
     }
+} }
+fun main() r: Int { unsafe {
+    let owner = runOwnedFrontendCompat("@compute(1) fun copy(output: WriteBuffer<Int32>) { output[0] = 7 }", "rejection.seen", "en")
+    irRequire(owner.result.success)
+    rejectionFuzzTable(owner.result.program)
     owner.release()
     println("PASS: GPU-001E rejection fuzz full-table seed=1087 preserved diagnostics source positions and allocation baseline")
     return 0
