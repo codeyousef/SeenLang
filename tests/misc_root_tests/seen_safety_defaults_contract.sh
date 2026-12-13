@@ -209,6 +209,12 @@ expect_out overflow_panic "before overflow"
 refuse_out overflow_panic "after overflow"
 expect_trap overflow_panic "PANIC: integer overflow in add"
 
+# The checked build (--checked) traps overflow too; --release stays wrapping.
+compile overflow_panic overflow_panic_checked --checked
+run overflow_panic_checked
+refuse_out overflow_panic_checked "after overflow"
+expect_trap overflow_panic_checked "PANIC: integer overflow in add"
+
 compile overflow_panic overflow_panic_default
 run overflow_panic_default
 expect_out overflow_panic_default "steps: 6"
