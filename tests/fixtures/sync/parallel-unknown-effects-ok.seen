@@ -1,0 +1,36 @@
+// FEL-3122: unknown effects are rejected only when some code in the program
+// writes a per-thread mutable global outside `unsafe`. This program has
+// none (its per-thread write is in `unsafe`, its shared total is atomic), so
+// a parallel_for body may call code that runs a function value, and a
+// `@send` job may hold a closure. Prints 10 then 7.
+import sync.atomic.{AtomicInt, MemoryOrder}
+
+let total: AtomicInt = AtomicInt.create(0 as Int64).unwrap()
+var scratch: Int = 0
+
+fun add(value: Int) r: Int {
+    let previous = total.fetchAdd(value as Int64, MemoryOrder.SeqCst)
+    if previous.isErr() { abort("atomic add failed") }
+    unsafe { scratch = value }
+    return value
+}
+
+fun apply(action: (Int) -> Int, value: Int) r: Int {
+    return action(value)
+}
+
+@send
+class Job {
+    var run: (Int) -> Int
+}
+
+fun main() r: Int {
+    parallel_for index in 0..4 {
+        apply(add, index + 1)
+    }
+    println(total.load(MemoryOrder.SeqCst).unwrap())
+    let job = Job{run: |value| value + 4}
+    let run: (Int) -> Int = job.run
+    println(run(3))
+    return 0
+}

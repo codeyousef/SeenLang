@@ -3518,6 +3518,24 @@ fun solveGlobalEffects(records: Array<String>) r: Void {
     }
 }
 
+// FEL-3122: whether any body in the graph writes a per-thread mutable global
+// outside `unsafe` ("T<TAB>declaration<TAB>global" records). A parallel task
+// calling code whose effects cannot be worked out (a function value, an
+// opaque summary) can reach such a write only when one exists.
+fun solveThreadWriteCensus(records: Array<String>) r: Void {
+    var word = "="
+    var i = 0
+    while i < records.length() and word == "=" {
+        let fields = conventionRecordFields(records[i])
+        if fields.length() >= 3 and fields[2] != "" {
+            word = "=" + fields[1] + "|" + fields[2]
+        }
+        i = i + 1
+    }
+    conventionTableSet("@thread-writers", -5, word,
+        "per-thread mutable global writers")
+}
+
 // Raise slots along the edges in `work` until nothing rises (the least
 // fixed point on borrow < ref < own); `work` is emptied.
 fun conventionPropagateDemands(solve: ConventionSolve, work: Array<Int>)
@@ -3722,6 +3740,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
     let overrideRecords = Array<String>()
     let terminalRecords = Array<String>()
     let globalEffectRecords = Array<String>()
+    let threadWriterRecords = Array<String>()
     let snapshotRecords = Array<String>()
     let externRecords = Array<String>()
     let definitionRecords = Array<String>()
@@ -3786,6 +3805,8 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                         terminalRecords.push(record)
                     } else if tag == "W" {
                         globalEffectRecords.push(record)
+                    } else if tag == "T" {
+                        threadWriterRecords.push(record)
                     } else if tag == "X" {
                         externRecords.push(record)
                     } else if tag == "K" {
@@ -4099,7 +4120,7 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
         pair = pair + 1
     }
     solveGlobalEffects(globalEffectRecords)
-
+    solveThreadWriteCensus(threadWriterRecords)
 }
 
 

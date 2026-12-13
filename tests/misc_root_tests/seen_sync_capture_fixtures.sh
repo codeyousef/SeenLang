@@ -63,6 +63,26 @@ for callee in record note; do
         exit 1
     }
 done
+# Unknown effects (a call that runs a function value) in a parallel_for body
+# of a program with a per-thread global writer, and executor-task closures
+# stored in a @send job: written directly, through a call, as a named function.
+expect_rejection parallel-unknown-effects-global-write E_TASK_GLOBAL_WRITE
+grep -Fq "calls 'apply', whose effects cannot be worked out" \
+    "$TMP_DIR/parallel-unknown-effects-global-write.log" || {
+    echo "FAIL: the opaque call in parallel_for was not reported" >&2
+    cat "$TMP_DIR/parallel-unknown-effects-global-write.log" >&2
+    exit 1
+}
+expect_rejection task-closure-global-write E_TASK_GLOBAL_WRITE
+for expected in "'Job.run' (run by an executor task on a worker thread) writes the mutable global 'completed'" \
+    "'Job.run' (run by an executor task on a worker thread) calls 'markDone', which writes" \
+    "function value stored in 'Job.run' (run by an executor task on a worker thread), which writes"; do
+    grep -Fq "$expected" "$TMP_DIR/task-closure-global-write.log" || {
+        echo "FAIL: task closure write not reported: $expected" >&2
+        cat "$TMP_DIR/task-closure-global-write.log" >&2
+        exit 1
+    }
+done
 grep -Fq "capture 'tally' of type '" "$TMP_DIR/parallel-capture-call-unshareable.log" &&
     ! grep -Fq "of type 'Unknown'" "$TMP_DIR/parallel-capture-call-unshareable.log" || {
     echo "FAIL: a call-initialised capture was not typed from its callee" >&2
@@ -111,4 +131,14 @@ run_compiler compile "$FIXTURES/parallel-call-global-ok.seen" \
     echo "FAIL: parallel_for workers did not combine through the synchronised global" >&2
     exit 1
 }
-echo "PASS: Share, Send and parallel_for capture rules reject eight programs by code and accept five controls"
+run_compiler compile "$FIXTURES/parallel-unknown-effects-ok.seen" \
+    "$TMP_DIR/unknown-effects-ok" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/unknown-effects-ok.log" 2>&1 || {
+    cat "$TMP_DIR/unknown-effects-ok.log" >&2
+    echo "FAIL: opaque calls were rejected in a program with no per-thread global writer" >&2
+    exit 1
+}
+[ "$("$TMP_DIR/unknown-effects-ok" | tr '\n' ' ')" = "10 7 " ] || {
+    echo "FAIL: parallel-unknown-effects-ok printed the wrong values" >&2
+    exit 1
+}
+echo "PASS: Share, Send and parallel_for capture rules reject ten programs by code and accept six controls"

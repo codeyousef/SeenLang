@@ -1,0 +1,23 @@
+// FEL-3122: a parallel_for body that calls code whose effects the checker
+// cannot work out is E_TASK_GLOBAL_WRITE when the program writes a
+// per-thread mutable global outside `unsafe`: that code could be the write.
+// `apply` calls a function value, so its effects are opaque; here the value
+// is `step`, which writes `hits`, and each worker would bump its own copy.
+var hits: Int = 0
+
+fun step(value: Int) r: Int {
+    hits = hits + value
+    return value
+}
+
+fun apply(action: (Int) -> Int, value: Int) r: Int {
+    return action(value)
+}
+
+fun main() r: Int {
+    parallel_for index in 0..4 {
+        apply(step, index)
+    }
+    println(hits)
+    return 0
+}

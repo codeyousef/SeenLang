@@ -20,6 +20,13 @@ memory-safety work is complete.
   body was already `E_CAPTURE_MUTABLE`. Deliberate per-thread state is
   written inside `unsafe { }`; synchronised globals (`AtomicInt`, `Mutex`)
   stay allowed.
+  The rule is sound for calls the checker cannot follow: a call through a
+  function value, or into code whose effects are opaque, is rejected when
+  any code in the program writes such a global outside `unsafe` (a
+  graph-wide census that includes closure bodies); programs without one are
+  unaffected. Closures stored in `@send`/`@share` classes, which executor
+  tasks run on worker threads, are checked the same way, including their own
+  writes, as are named functions stored there.
 - `seen compile --checked`: the checked build. Integer overflow traps (as
   `--panic-on-overflow`) and `debug_assert` runs; default and `--release`
   builds keep wrapping arithmetic and their speed.
