@@ -1,7 +1,7 @@
 // ir_member_access_driver.seen - acyclic member/field access lowering leaves.
 
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
-import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovableState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovePlanState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState}
 import codegen.ir_drop_glue.{dropGlueActive}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
@@ -445,6 +445,10 @@ fun tryGenerateEnumMemberAccessState(output: StringBuilder,
 // 2 an owning consumer takes the field, which moves out of the temporary
 // before the rest is dropped. An owned field read for an unknown consumer
 // keeps the temporary alive (0): an owner derived from it must not dangle.
+// A field of a temporary whose class declares drop() is never moved (the
+// checker rejects it, ownTemporaryFieldHasUserDrop); an owning request
+// that still reaches one keeps the temporary alive rather than dropping a
+// value its new owner also holds.
 fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, owningResult: Bool, borrowedResult: Bool)
     r: Int {
@@ -454,7 +458,7 @@ fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
         receiverKind != "MemberAccess" { return 0 }
     if borrowedResult or
         dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr)) { return 1 }
-    if owningResult and dropTemporaryFieldMovableState(ctx, expr) { return 2 }
+    if owningResult and dropTemporaryFieldMovePlanState(ctx, expr) == 1 { return 2 }
     return 0
 }
 

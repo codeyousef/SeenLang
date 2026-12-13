@@ -16,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
+import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -238,12 +238,21 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         // a consuming method takes the field out of the temporary; a scalar
         // result only reads it within the statement. Either way the
         // temporary is dropped when the statement ends (planTemporaryFieldUseState).
-        if dropGlueActive() and expr.operands[0].kind == "MemberAccess" and
-            dropMethodMayConsumeReceiverState(receiverType, methodName) {
+        // A field of a temporary whose class declares drop() never moves
+        // (the checker rejects consuming it, E_OWNERSHIP_MOVE_FROM_PLACE,
+        // and a payload it lends must not outlive the statement,
+        // E_BORROW_ESCAPES): `make(k).maybe.unwrap().length()` only reads it.
+        let consumingMethod = dropGlueActive() and
+            expr.operands[0].kind == "MemberAccess" and
+            dropMethodMayConsumeReceiverState(receiverType, methodName)
+        let userDropField = consumingMethod and
+            dropTemporaryFieldMovePlanState(ctx, expr.operands[0]) == 2
+        if consumingMethod and not userDropField {
             receiverReg = lowerOwningExpression(ctx, expr.operands[0])
         } else {
-            var readsReceiverOnly = false
-            if dropGlueActive() and expr.operands[0].kind == "MemberAccess" {
+            var readsReceiverOnly = userDropField
+            if dropGlueActive() and dropBorrowedRequestReachesState(expr.operands[0]) and
+                not userDropField {
                 let callResultType = inferLoweredExpressionType(ctx, expr)
                 readsReceiverOnly = callResultType != "" and
                     dropResultCannotBorrowState(callResultType)

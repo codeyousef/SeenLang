@@ -14,10 +14,11 @@ import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl, defaultValueForLlvmTypeImpl, emitNullishBranchingImpl, emitNullishBranchToEndImpl, enterNullishElseBranchImpl, finalizeNullishMergeImpl, buildSafeNavigationMemberExprImpl}
 import codegen.ir_optimization.{splitPipe, getNextRegFn}
-import codegen.ir_codegen_state.{getSharedCodegenState}
-import typechecker.ownership_rules.{disjointCopyExpression}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
 import codegen.ir_autofree_state.{dropFieldReadDetachedState, dropFreshNullableFieldReceiverState, dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState, dropResultCannotBorrowState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
@@ -216,7 +217,7 @@ fun optionHandlePayloadState(seenType: String) r: String {
 
 fun generateOptionElvisState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, leftReg: String,
-    flaggedOwner: Bool) r: String {
+    flaggedOwner: Bool, borrowedResult: Bool) r: String {
 
     let noneReg = emitOptionIsNoneState(getSharedCodegenState().output, leftReg)
     let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
@@ -227,7 +228,7 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     let payloadReg = emitOptionPayloadState(getSharedCodegenState().output, leftReg)
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
-    let rightReg = lowerExpression(ctx, expr.operands[1])
+    let rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedResult)
     if flaggedOwner { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
@@ -245,19 +246,42 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     return merged
 }
 
+// An operand of `?:` lowered for a consumer that only reads the result
+// within the statement: a field read off a fresh temporary there
+// (`make(k).count ?: 0`, `count(make(k).items ?: fallback)`) borrows the
+// temporary, which is dropped when the statement ends
+// (planTemporaryFieldUseState).
+fun lowerElvisOperandState(ctx: CodegenLoweringContext,
+    operand: ParserExpressionNode, borrowed: Bool) r: String {
+    let savedBorrow = setBorrowedExpressionRequest(borrowed and
+        dropBorrowedRequestReachesState(operand))
+    let reg = lowerExpression(ctx, operand)
+    setBorrowedExpressionRequest(savedBorrow)
+    return reg
+}
+
 fun generateElvisState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode, borrowedResult: Bool) r: String {
 
     // Taken before the operands are lowered: a `?:` nested in them is not
     // the let's own operator.
     let flaggedOwner = dropTakeElvisOwnerRequestState()
-    let leftReg = lowerExpression(ctx, expr.operands[0])
+    // The operands are only read within the statement when the result is
+    // a scalar copied out of them, or when the consumer borrows the result
+    // and no `let` owns it (flaggedOwner takes an owned operand).
+    var borrowedOperands = false
+    if dropGlueActive() {
+        let resultType = inferLoweredExpressionType(ctx, expr)
+        borrowedOperands = (resultType != "" and dropResultCannotBorrowState(resultType)) or
+            (borrowedResult and not flaggedOwner)
+    }
+    let leftReg = lowerElvisOperandState(ctx, expr.operands[0], borrowedOperands)
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
     // A temporary nullable header found arm is released with the
     // statement's temporaries, like any other call result.
     if optionHandlePayloadState(leftType) != "" {
         return generateOptionElvisState(ctx, expr, leftReg,
-            flaggedOwner)
+            flaggedOwner, borrowedOperands)
     }
     let llvmType = mapTypeState(leftType)
     let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
@@ -271,7 +295,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
 
     enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
-    let rightReg = lowerExpression(ctx, expr.operands[1])
+    let rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedOperands)
     if flaggedOwner { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
     // The right operand may open blocks of its own; name the block that
     // reaches the end in the phi.
@@ -332,10 +356,15 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
     let elseLabel = branchLabels[1]
     let endLabel = branchLabels[2]
 
-    // The member access gets its own copy of the receiver tree (the node
-    // stays in this expression).
+    // The member access reads the receiver already lowered above: lowering
+    // the receiver tree again would run a call receiver twice
+    // (`next(c)?.amount` on a `Link<T>?`).
+    let loadedReceiver = ParserExpressionNode.new()
+    loadedReceiver.kind = "PrecomputedValue"
+    loadedReceiver.literalValue = recvReg
+    loadedReceiver.literalType = recvType
     let memberExpr = buildSafeNavigationMemberExprImpl(expr.variableName,
-        disjointCopyExpression(expr.operands[0]))
+        loadedReceiver)
     let memberReg = generateMemberAccessState(ctx, memberExpr,
         enumVariantNames, enumVariantParent,
         enumVariantTags, enumVariantFieldCounts, enumVariantCount, false, false)

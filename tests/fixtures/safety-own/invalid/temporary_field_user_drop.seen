@@ -1,0 +1,35 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: a field of a temporary whose class declares its own drop
+// EXPECT-TEXT: replace(
+// A fresh temporary is dropped when its statement ends. Moving an owned
+// field out of it, when a class on the field path declares drop(), would
+// run that destructor on a value with a missing field: rejected exactly as
+// the same move out of a local is (last_use_field_user_drop.seen).
+class Logged {
+    var items: Array<Int>
+    fun drop() r: Void { }
+}
+class Plain {
+    var items: Array<Int>
+    var logged: Logged
+}
+class Holder { var items: Array<Int> }
+fun makeLogged(k: Int) r: Logged {
+    let items = Array<Int>()
+    items.push(k)
+    return Logged{items: items}
+}
+fun makePlain(k: Int) r: Plain {
+    return Plain{items: Array<Int>(), logged: makeLogged(k)}
+}
+fun makeMaybe(k: Int) r: Logged? {
+    if k == 0 { return null }
+    return makeLogged(k)
+}
+fun consume(own values: Array<Int>) r: Int { return values.length() }
+fun returned(k: Int) r: Array<Int> { return makeLogged(k).items }
+fun passed(k: Int) r: Int { return consume(makeLogged(k).items) }
+fun stored(k: Int) r: Holder { return Holder{items: makeLogged(k).items} }
+fun throughPath(k: Int) r: Array<Int> { return makePlain(k).logged.items }
+fun throughNullable(k: Int) r: Array<Int>? { return makeMaybe(k)?.items }
+fun main() r: Int { return 0 }

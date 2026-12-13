@@ -1043,6 +1043,33 @@ fun ownPathHasUserDropAt(c: OwnChecker, registry: SemanticDeclarationRegistry, n
     return false
 }
 
+// Moving an owned field out of a fresh temporary (`make(k).items`,
+// `make(k).inner.items`, `maybe(k)?.items`) is a partial move like one out
+// of a local (O7), and the temporary is dropped when its statement ends: a
+// class with its own drop on the path would see the field missing, so the
+// move is rejected exactly as for a local (ownPathHasUserDrop). A Copy
+// field is copied and a borrowed projection is reported by
+// ownCheckBorrowedConsumed.
+fun ownTemporaryFieldHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Bool {
+    if expression.kind != "MemberAccess" and expression.kind != "SafeNavigation" {
+        return false
+    }
+    let fieldType = localTypeOfExpression(c.env, registry, expression)
+    if ownCopyState(c, registry, fieldType) != 0 { return false }
+    if ownIsBorrowedValue(c, registry, expression) { return false }
+    var node = expression
+    var depth = 0
+    while (node.kind == "MemberAccess" or node.kind == "SafeNavigation") and
+        node.literalValue == "" and node.operands.length() > 0 and depth < 64 {
+        let receiverIdentity = localReceiverType(c.env, registry, node)
+        if ownReceiverHasUserDrop(c, registry, node, receiverIdentity) { return true }
+        node = node.operands[0]
+        depth = depth + 1
+    }
+    return false
+}
+
 // The destructor may dismantle its actual receiver, not another reachable
 // owner merely because it has the same type. Inline no-drop paths are checked
 // one field step at a time by ownPathHasUserDrop.
@@ -1579,6 +1606,15 @@ fun ownConsumePlace(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     let root = ownPlaceRootName(c, expression)
     let fieldOnly = c.placeFieldOnly
     if root == "" {
+        if ownTemporaryFieldHasUserDrop(c, registry, expression) {
+            ownReportMoveFromPlace(c, ownPlaceText(expression),
+                "a field of a temporary whose class declares its own drop, " +
+                "which runs on the temporary at the end of the statement",
+                context, "bind the value to a local first and move the " +
+                "field out with replace(...) or take(...), which leave it " +
+                "whole for its drop(), or keep borrowing the field")
+            return
+        }
         // A projection of a computed value: owned only when that value is.
         ownCheckBorrowedConsumed(c, rootBody, localTypes, registry, expression, context)
         return

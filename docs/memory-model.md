@@ -105,7 +105,9 @@ the end of its statement, for example in `make(k).count` or
 `make(k).items.length()`. A binding that would outlive the temporary is
 rejected with `E_BORROW_ESCAPES`. If an owned field of a temporary is handed
 to an owner, as in `return make(k).items`, the field moves out and the rest
-of the temporary is dropped.
+of the temporary is dropped. If a class on the field's path declares its own
+`drop()`, the move is rejected with `E_OWNERSHIP_MOVE_FROM_PLACE`, as it is
+for a local: bind the value and use `replace(...)` or `take(...)`.
 [Temporary field reads](../tests/memory/test_temporary_field_reads.seen)
 
 A class can declare a destructor. It runs first; then the owned fields are
