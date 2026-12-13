@@ -43,9 +43,10 @@ fun setStore(ref module: GpuIrModule, index: Int, opcode: Int, typeCode: Int, op
     store.opcode = opcode; store.typeCode = typeCode; store.operands[0] = operand
 }
 
-fun main() r: Int { unsafe {
-    let initial = seen_memory_used_bytes(); let argv = args(); require(argv.length() == 2, "GPU text fuzz requires a backend")
-    let backend = argv[1]; require(backend == "cuda" or backend == "hip" or backend == "metal", "GPU text fuzz backend")
+// Runs the whole table. Its String locals (the backend name copied from argv
+// among them) drop when it returns, before main's exact final check.
+fun textRejectionTable(backend: String) r: Void { unsafe {
+    require(backend == "cuda" or backend == "hip" or backend == "metal", "GPU text fuzz backend")
     var target = "sm_80"; var layoutCode = "E_GPU_PTX_LAYOUT"; var capabilityCode = "E_GPU_PTX_CAPABILITY"; var targetCode = "E_GPU_PTX_TARGET"
     if backend == "hip" { target = "gfx90a"; layoutCode = "E_GPU_AMDGPU_LAYOUT"; capabilityCode = "E_GPU_AMDGPU_CAPABILITY"; targetCode = "E_GPU_AMDGPU_TARGET" }
     if backend == "metal" { target = "macos13"; layoutCode = "E_GPU_METAL_LAYOUT"; capabilityCode = "E_GPU_METAL_CAPABILITY"; targetCode = "E_GPU_METAL_TARGET" }
@@ -87,7 +88,13 @@ fun main() r: Int { unsafe {
         options.backend = backend; options.target = target
         require(seen_memory_used_bytes() == baseline, "GPU text mutation allocation baseline"); iterations = iterations + 1
     }
-    let cuda = backend == "cuda"; let metal = backend == "metal"; options.release(); module.release(); releaseArgs(argv)
+    options.release(); module.release()
+} }
+
+fun main() r: Int { unsafe {
+    let initial = seen_memory_used_bytes(); let argv = args(); require(argv.length() == 2, "GPU text fuzz requires a backend")
+    textRejectionTable(argv[1])
+    let cuda = argv[1] == "cuda"; let metal = argv[1] == "metal"; releaseArgs(argv)
     require(seen_memory_used_bytes() == initial, "GPU text mutation final cleanup")
     if cuda { println("PASS: PTX table seed=1091 malformed IR target capability and shared limits restore allocation baseline") }
     else if metal { println("PASS: Metal table seed=1097 malformed IR target capability and padded shared limits restore allocation baseline") }

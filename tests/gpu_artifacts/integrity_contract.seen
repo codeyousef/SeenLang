@@ -3,6 +3,8 @@ import tools.gpu_command.{gpuReadBoundedText}
 import codegen.gpu_source.{lowerGpuSource}
 import codegen.gpu_options.{GpuOptions}
 import codegen.gpu_ir_model.{GpuIrModule}
+import codegen.gpu_ir_model.{GpuIrValidation}
+import core.result.{Result}
 import codegen.gpu_artifact.{buildGpuArtifact}
 import codegen.gpu_artifact_model.{GpuArtifact}
 import codegen.gpu_artifact_manifest.{gpuArtifactManifest}
@@ -37,12 +39,17 @@ fun checkArtifact(borrow module: GpuIrModule, borrow options: GpuOptions, emit: 
     let target = artifact.target; artifact.target = "unknown"; rejectArtifact(artifact); artifact.target = target
     artifact.release()
 }
+// The source text drops when this returns. Released in main instead, while
+// the lowered result was alive, it was a retained copy whose count the local
+// kept until main's end, past the exact final allocation check.
+fun integrityLowerFile(path: String) r: Result<GpuIrModule, GpuIrValidation> {
+    let read = gpuReadBoundedText(path, 1048576); require(read.isOkay()); let text = read.intoOk()
+    return lowerGpuSource(text, "gpu-artifact.seen")
+}
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let argv = args(); require(argv.length() == 3)
     require(argv[1] == "spirv" or argv[1] == "cuda" or argv[1] == "hip" or argv[1] == "metal")
-    let read = gpuReadBoundedText(argv[2], 1048576); require(read.isOkay())
-    let text = read.unwrap(); read.releaseContainer()
-    let lowered = lowerGpuSource(text, "gpu-artifact.seen"); releaseJsonText(text); require(lowered.isOkay())
+    let lowered = integrityLowerFile(argv[2]); require(lowered.isOkay())
     let module = lowered.intoOk(); let options = GpuOptions.create(); options.backend = argv[1]
     let targets = Array<String>()
     if options.backend == "spirv" { targets.push("vulkan1.2"); targets.push("vulkan1.3") }
