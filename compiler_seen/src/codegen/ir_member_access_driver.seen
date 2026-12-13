@@ -1,7 +1,7 @@
 // ir_member_access_driver.seen - acyclic member/field access lowering leaves.
 
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
-import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovePlanState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovePlanState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState, dropPayloadExtractionCallState}
 import codegen.ir_drop_glue.{dropGlueActive}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
@@ -582,8 +582,11 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
         let temporaryUse = planTemporaryFieldUseState(ctx, expr,
             owningResult, borrowedResult)
         // The object of a field read is only read within this statement.
-        let savedBorrow = setBorrowedExpressionRequest(temporaryUse != 0 and
-            receiverExpr.kind == "MemberAccess")
+        // So is the payload of `find(k).unwrap().value` (its box is then a
+        // statement temporary, dropExtractionBoxIsTemporaryState).
+        let savedBorrow = setBorrowedExpressionRequest((temporaryUse != 0 and
+            receiverExpr.kind == "MemberAccess") or
+            (temporaryUse == 1 and dropPayloadExtractionCallState(receiverExpr)))
         var receiverReg = lowerExpression(ctx, receiverExpr)
         setBorrowedExpressionRequest(savedBorrow)
         var receiverType = inferLoweredExpressionType(ctx, receiverExpr)

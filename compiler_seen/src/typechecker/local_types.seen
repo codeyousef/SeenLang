@@ -1269,6 +1269,33 @@ fun localNamedElementType(target: TypeRef, forIteration: Bool) r: String {
     return ""
 }
 
+// `for x in bag` over a class with the iterator protocol (iter() returning
+// an iterator with hasNext() and next(), as code generation lowers it in
+// tryEmitIteratorProtocolForInLoopState): the element is what next()
+// returns. "" when the class has no such protocol.
+fun localIteratorProtocolElement(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    collection: String) r: String {
+    if collection == "" or localTypeIsNullable(collection) { return "" }
+    let base = localTypeBaseName(localMethodReceiverIdentity(env, registry, collection))
+    if base == "" or semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 { return "" }
+    let iterIndex = localFindMethodIndex(env, registry, base, "iter")
+    if iterIndex < 0 { return "" }
+    let iterCall = ParserExpressionNode.new()
+    iterCall.kind = "MethodCall"
+    iterCall.callee = "iter"
+    let iterator = localCallableReturnType(env, registry, iterIndex, collection, iterCall)
+    if iterator == "" or localTypeIsNullable(iterator) { return "" }
+    let iteratorBase = localTypeBaseName(localMethodReceiverIdentity(env, registry, iterator))
+    if iteratorBase == "" { return "" }
+    if localFindMethodIndex(env, registry, iteratorBase, "hasNext") < 0 { return "" }
+    let nextIndex = localFindMethodIndex(env, registry, iteratorBase, "next")
+    if nextIndex < 0 { return "" }
+    let nextCall = ParserExpressionNode.new()
+    nextCall.kind = "MethodCall"
+    nextCall.callee = "next"
+    return localCallableReturnType(env, registry, nextIndex, iterator, nextCall)
+}
+
 // Declaration index of a method found on a class or one of its parents.
 fun localFindMethodIndex(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ownerCanonical: String,
     methodName: String) r: Int {
@@ -2265,7 +2292,27 @@ fun localBuiltinFunctionType(name: String) r: String {
 
 // Type identity of a method receiver or member-access base. Sets
 // env.receiverKind: 0 value, 1 type name, 2 module alias or unknown name.
+// A link of a `?.` chain (`x?.m()`, `a?.b.m()`) runs only on a present
+// receiver, so its method is looked up on the payload of a `T?` receiver.
 fun localReceiverType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode)
+    r: String {
+
+    let receiver = localReceiverTypeExact(env, registry, expression)
+    if (expression.safeCall or expression.safeLink) and localTypeIsRawNullable(receiver) {
+        return localRawNullablePayload(receiver)
+    }
+    return receiver
+}
+
+// The type of `a?.x` from the type of `x` read off a present `a`: `T?`
+// (a nullable `x` stays as it is), "" when unknown or Void.
+fun localSafeChainResult(identity: String) r: String {
+    if identity == "" or identity == "Unknown" or identity == "Void" { return "" }
+    if localTypeIsNullable(identity) { return identity }
+    return typeRefNullableSpelling(identity)
+}
+
+fun localReceiverTypeExact(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode)
     r: String {
 
     env.receiverKind = 0
@@ -2780,6 +2827,9 @@ fun localPropagatedType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry
 // (normalizeImportedReceiverCalls) rewrites the tree.
 fun localImportedReceiverTarget(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: Int {
+    // A `?.` link calls on a present receiver only; it stays a method call
+    // (generateSafeMethodCallState tests the receiver first).
+    if (expression.safeCall or expression.safeLink) { return -1 }
     let name = expression.callee
     var i = 0
     while i < env.importedReceiverNames.length() {
@@ -2971,6 +3021,11 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     if kind == "Call" or kind == "MethodCall" {
         let callType = localTypeOfCall(env, registry, expression)
         if callType == "Unknown" { return "" }
+        // `x?.m()` is null when x is (Kotlin): the result is nullable.
+        if kind == "MethodCall" and (expression.safeCall or expression.safeLink) {
+            if callType == "Void" { return "Void" }
+            return localSafeChainResult(callType)
+        }
         return callType
     }
     if kind == "MemberAccess" {
@@ -3018,6 +3073,11 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     if kind == "IndexAccess" {
         if expression.operands.length() == 0 { return "" }
         let collection = localTypeOfExpression(env, registry, expression.operands[0])
+        // `a?.items[i]`: an element of a present collection, else null.
+        if (expression.safeCall or expression.safeLink) {
+            return localSafeChainResult(localElementType(env,
+                localStripNullable(collection), false))
+        }
         let element = localElementType(env, collection, false)
         if element != "" { return element }
         // `grid[i]` on a class that declares `operator[]`.
@@ -5604,6 +5664,9 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, registry: SemanticDecl
             if not resolver.replaying {
                 let collection = localTypeOfExpression(resolver.env, registry, statement.expression)
                 elementIdentity = localElementType(resolver.env, collection, true)
+                if elementIdentity == "" {
+                    elementIdentity = localIteratorProtocolElement(resolver.env, registry, collection)
+                }
             }
             resolver.env.beginScope()
             localBind(resolver, statement.variableName, elementIdentity,

@@ -8,7 +8,7 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropTempMark}
-import codegen.ir_lowering_context_bridge.{beginMethodArgumentScope, endMethodArgumentScope}
+import codegen.ir_lowering_context_bridge.{beginMethodArgumentScope, endMethodArgumentScope, loweringNodeIdentity}
 import codegen.ir_autofree_state.{dropMoveStructLiteralFieldsState, dropMoveExprListCtxState, dropMoveOutOfExprCtxState, dropTryManualFreeState, dropAfterUserFreeState, dropAfterMethodCallState, tryLowerCloneState, dropStringNoteProducedState, dropValueNoteProducedState, dropStringInterpolationState, dropMoveExprListState, dropPushCallPreparationState, dropPopCallPreparationState}
 import codegen.ir_array_literal_driver.{generateArrayLiteralState}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
@@ -20,8 +20,8 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwn
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
-import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest, takeBorrowedExpressionRequest}
-import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
+import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest, takeBorrowedExpressionRequest, setBorrowedMethodCallNode}
+import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState, generateSafeChainState, generateSafeChainUnwrapState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
 import codegen.ir_literal_gen.{generateLiteralFree}
@@ -36,7 +36,7 @@ import codegen.ir_unary_driver.{generateUnaryState}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_when_expression_driver.{generateWhenExpressionState}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState}
+import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState, isSafeChainLinkState, isSafeChainUnwrapState}
 import codegen.ir_link_gen.{linkFieldTypeIsCopy, linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
@@ -139,6 +139,15 @@ fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
 
     let owningResult = takeOwningExpressionRequest()
     let borrowedResult = takeBorrowedExpressionRequest()
+    // `x?.m()`, `a?.b.c`: the plain chain is lowered (with its own result
+    // tracking) inside the branch where the receiver is present.
+    if isSafeChainLinkState(expr) {
+        return generateSafeChainState(ctx, expr)
+    }
+    if isSafeChainUnwrapState(expr) {
+        let unwrapped = generateSafeChainUnwrapState(ctx, expr)
+        if unwrapped != "" { return unwrapped }
+    }
     let state = loadExpressionDriverStateFromGlobals()
     var result = generateExpressionState(ctx, expr, state, owningResult,
         borrowedResult)
@@ -633,7 +642,14 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
             return cloneReg
         }
         beginMethodArgumentScope(expr.arguments)
+        // A consumer that only reads the result within the statement
+        // (`find(k).unwrap().value`): the call may treat a fresh receiver
+        // box as a statement temporary.
+        var borrowedNode = 0
+        if borrowedResult { borrowedNode = loweringNodeIdentity(expr) }
+        let previousBorrowedNode = setBorrowedMethodCallNode(borrowedNode)
         let methodResult = generateMethodCallWithDropState(ctx, expr)
+        setBorrowedMethodCallNode(previousBorrowedNode)
         endMethodArgumentScope()
         return methodResult
     }

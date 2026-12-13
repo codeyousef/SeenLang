@@ -685,11 +685,25 @@ name = "Alice"
 ### Safe access with `?.`
 
 ```seen
-let len = name?.length
+let len = name?.length()
+let total = order?.price(quantity) ?: 0
+let city = user?.address.city ?: "unknown"
 ```
 
-`?.` reads a field or property, not a method call. Currently `x?.field`
-yields the field's zero value, not `null`, when `x` is null. See [Known Limitations](known-limitations.md#language-and-code-generation).
+`x?.member` reads a field and `x?.method(args)` calls a method, as in Kotlin:
+when `x` is null the call does not run and the result is null; `x` itself is
+evaluated once. After a `?.` the rest of the chain is skipped when the
+receiver is null, so `user?.address.city` is null when `user` is, and
+`a?.f().g()` calls neither method. `a?.b?.c` tests each nullable link, and
+`!!` and `?:` apply to the whole chain (`user?.address!!.city`,
+`user?.name() ?: "guest"`). A method that takes ownership of its receiver
+(`own this`) cannot be called through `?.` (`E_OWNERSHIP_MOVE_FROM_PLACE`):
+check the value with `!= null` first.
+
+The checker types a `?.` result as `T?`. Code generation currently reads a
+plain field or method result as its own type with its zero value when the
+receiver is null, so `?.` on an `Int` member followed by `?:` cannot tell a
+null receiver from a zero member. See [Known Limitations](known-limitations.md#language-and-code-generation).
 
 ### Null coalescing with `??`
 

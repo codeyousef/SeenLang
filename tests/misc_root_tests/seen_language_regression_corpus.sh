@@ -242,4 +242,19 @@ grep -Fq 'E_UNNECESSARY_NON_NULL_ASSERTION' "$TMP_DIR/non-null-assertion.log" ||
     tail -c 4096 "$TMP_DIR/non-null-assertion.log" >&2
     exit 1
 }
-echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators and data struct equality"
+# A `?.` result (`x?.m()`, `x?.field`) is nullable: ordering it or binding it
+# where a class value is required reports E_NULLABLE_UNCHECKED, once per site.
+SAFE_UNCHECKED="$ROOT_DIR/tests/fixtures/safe-calls/unchecked_safe_call_result.seen"
+if run_compiler compile "$SAFE_UNCHECKED" "$TMP_DIR/safe-unchecked" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/safe-unchecked.log" 2>&1; then
+    echo "FAIL: an unchecked ?. result compiled" >&2
+    exit 1
+fi
+safe_unchecked_count=$(sed -E 's/\x1b\[[0-9;]*m//g' "$TMP_DIR/safe-unchecked.log" |
+    grep -c 'error\[E_NULLABLE_UNCHECKED\]' || true)
+[ "$safe_unchecked_count" -eq 3 ] || {
+    echo "FAIL: unchecked ?. results must report E_NULLABLE_UNCHECKED 3 times, got $safe_unchecked_count" >&2
+    tail -c 4096 "$TMP_DIR/safe-unchecked.log" >&2
+    exit 1
+}
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators data struct equality and ?. results"

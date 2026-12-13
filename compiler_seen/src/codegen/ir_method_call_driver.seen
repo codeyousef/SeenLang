@@ -1,4 +1,4 @@
-import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest, borrowedMethodCallNodeIs}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -16,7 +16,8 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState}
+import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState, dropExtractionBoxIsTemporaryState, dropPayloadExtractionCallState}
+import codegen.ir_lowering_context_bridge.{loweringNodeIdentity}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -150,6 +151,8 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
 fun generateMethodCallState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
+    // The consumer reads this call's result only within the statement.
+    let borrowedResult = borrowedMethodCallNodeIs(loweringNodeIdentity(expr))
     let methodName = expr.callee
     // intoSome with one argument is a consuming `expect(message)`
     // (typechecker/local_types consuming extraction). Its message is
@@ -278,6 +281,13 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             dropInitializerShapeState(ctx, expr.operands[0]) == 1 and
             dropTemporaryReceiverDropsState(receiverType, methodName,
                 inferLoweredExpressionType(ctx, expr)) {
+            dropParkTemporaryReceiverState(receiverReg, receiverType)
+        } else if dropGlueActive() and dropPayloadExtractionCallState(expr) and
+            dropExtractionBoxIsTemporaryState(ctx, expr.operands[0], receiverType,
+                borrowedResult) {
+            // `find(k).unwrap().length()`: the payload is read within the
+            // statement; the fresh box (and the payload it owns) is
+            // released when the statement ends.
             dropParkTemporaryReceiverState(receiverReg, receiverType)
         }
         let simdRedResult = emitSimdReductionImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),

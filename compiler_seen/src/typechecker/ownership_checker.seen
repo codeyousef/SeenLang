@@ -2240,6 +2240,16 @@ fun ownMethodCall(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable
             if ownCopyState(c, registry, payloadType) != 1 { consumesReceiver = true }
         }
     }
+    // `x?.m()` reads the payload of x in place: a method that takes its
+    // receiver would move the payload out of a `T?` that still owns it.
+    if consumesReceiver and (call.safeCall or call.safeLink) {
+        ownReport(c, "E_OWNERSHIP_MOVE_FROM_PLACE", "place", methodName,
+            "cannot call '" + methodName + "' through '?.': it takes ownership of " +
+            "its receiver, and '?.' only borrows the value inside the nullable; " +
+            "check it first (`if x != null { x." + methodName + "() }`) or take " +
+            "the value out with `?:` or `!!`")
+        return
+    }
     if simple {
         if consumesReceiver {
             ownConsumeName(c, rootBody, localTypes, registry, call.literalValue, receiverIdentity,

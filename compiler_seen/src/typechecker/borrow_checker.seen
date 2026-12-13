@@ -3295,6 +3295,8 @@ fun bcApplyOptionMethodRule(bc: BorrowCheck, registry: SemanticDeclarationRegist
     callee: BorrowCallee) r: Void {
 
     if expression.kind != "MethodCall" { return }
+    // `x?.m()` calls the payload's own method, never the box's.
+    if (expression.safeCall or expression.safeLink) { return }
     let method = expression.callee
     if bcOptionQueryMethod(method) {
         callee.receiver = "borrow"
@@ -3358,7 +3360,8 @@ fun bcApplyOptionReceiverRule(bc: BorrowCheck, registry: SemanticDeclarationRegi
 
 fun bcConsumesNullableFieldOfOwner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
     expression: ParserExpressionNode) r: Bool {
-    if expression.kind != "MethodCall" or expression.operands.length() == 0 {
+    if expression.kind != "MethodCall" or expression.operands.length() == 0 or
+        (expression.safeCall or expression.safeLink) {
         return false
     }
     if expression.callee != "unwrap" and expression.callee != "expect" and
@@ -3497,6 +3500,10 @@ fun bcResolveCallPlain(bc: BorrowCheck, registry: SemanticDeclarationRegistry, p
         receiverType = bcNameType(bc, registry, receiverName)
     } else if expression.operands.length() > 0 {
         receiverType = bcTypeOf(bc, registry, program, expression.operands[0])
+    }
+    // A `?.` link calls its method on the payload of a `T?` receiver.
+    if (expression.safeCall or expression.safeLink) and receiverType.endsWith("?") {
+        receiverType = receiverType.substring(0, receiverType.length() - 1)
     }
     return bcResolveMethod(bc, registry, program, receiverType, expression.callee,
         argumentCount, display)
