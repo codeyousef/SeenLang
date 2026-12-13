@@ -35,6 +35,7 @@ import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNu
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticLocalTypeShadow}
+import typechecker.semantic_registry.{semanticTransparentAliasIdentity, semanticAliasExtensionIndex}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration}
 import typechecker.semantic_registry.{semanticIsBuiltinType, semanticPointerLoadResult}
 import typechecker.semantic_registry.{semanticRuntimeIntrinsicResult, semanticRawBuiltinResult}
@@ -697,8 +698,8 @@ fun localMethodReceiverIdentityAt(env: LocalTypeEnv, registry: SemanticDeclarati
         target.substring(base.length(), target.length())
 }
 
-// Plain aliases delegate lookup to their target. Native collection layouts
-// additionally need the actuals of generic aliases and compiler-created rows.
+// Transparent aliases (plain, generic, nullable) delegate lookup to their
+// target. Native collection layouts additionally need compiler-created rows.
 fun localNativeReceiverBase(base: String) r: Bool {
     return base == "Vec" or base == "seen_std.src.collections.vec::Vec" or
         base == "BTreeMap" or base == "seen_std.src.collections.btree_map::BTreeMap"
@@ -718,29 +719,9 @@ fun localAliasReceiverIdentity(env: LocalTypeEnv, registry: SemanticDeclarationR
         }
         return receiver
     }
-    if registry.decoratorFirstArgument(canonical, "distinct") != "" { return receiver }
-    let target = registry.decoratorFirstArgument(canonical, "type_alias")
-    if target == "" { return receiver }
-    var spelling = target
-    let names = localGenericNames(env, registry, canonical)
-    defer { names.free() }
-    let genericAlias = names.length() > 0
-    if genericAlias {
-        let actual = parseTypeRef(receiver, 0, 0, "")
-        defer { actual.free() }
-        if not actual.valid or actual.arguments.length() != names.length() { return receiver }
-        let template = parseTypeRef(target, 0, 0, "")
-        defer { template.free() }
-        let substituted = typeRefSubstitute(template, names, actual.arguments)
-        spelling = substituted.canonicalIdentity()
-        substituted.free()
-    }
-    let aliasModule = registry.modules[declaration]
-    let resolved = localResolveSpelling(env, registry, spelling, false, aliasModule, "", "")
+    let resolved = semanticTransparentAliasIdentity(registry, receiver, "")
     if resolved == "" or resolved == receiver { return receiver }
-    let result = localMethodReceiverIdentityAt(env, registry, resolved, depth + 1)
-    if genericAlias and not localNativeReceiverBase(localTypeBaseName(result)) { return receiver }
-    return result
+    return localMethodReceiverIdentityAt(env, registry, resolved, depth + 1)
 }
 
 // Last segment of a canonical declaration name: "m::Vec" gives "Vec".
@@ -968,7 +949,35 @@ fun localResolveTypeRef(env: LocalTypeEnv, registry: SemanticDeclarationRegistry
             genericOwner, classOwner) { valid = false }
         i = i + 1
     }
+    if valid and declared >= 0 and registry.kinds[declared] == "TypeAlias" {
+        localExpandTransparentAlias(registry, typeRef)
+    }
     return valid
+}
+
+// A transparent alias is its target (semanticTransparentAliasIdentity):
+// every local, field, element and call result typed by `HolderAlias`,
+// `Boxes<Score>` or `Label?` has the target's identity, so field, element
+// and method lookups and the ownership and borrow rules see the target, as
+// code generation does. `typeRef` is resolved; it is rewritten in place.
+fun localExpandTransparentAlias(registry: SemanticDeclarationRegistry, typeRef: TypeRef) r: Void {
+    let identity = typeRef.canonicalIdentity()
+    let expanded = semanticTransparentAliasIdentity(registry, identity, "")
+    if expanded == identity { return }
+    let target = parseTypeRef(expanded, 0, 0, "")
+    defer { target.free() }
+    if not target.valid { return }
+    typeRef.kind = target.kind
+    typeRef.base = target.base
+    typeRef.identityBase = target.base
+    if target.kind != "named" { typeRef.identityBase = "" }
+    typeRef.nullable = target.nullable
+    while typeRef.arguments.length() > 0 { typeRef.arguments.pop() }
+    var i = 0
+    while i < target.arguments.length() {
+        typeRef.arguments.push(parseTypeRef(target.arguments[i].canonicalIdentity(), 0, 0, ""))
+        i = i + 1
+    }
 }
 
 // Identity of a type spelling, or "" when it cannot be resolved.
@@ -1355,7 +1364,8 @@ fun localExtensionIndex(env: LocalTypeEnv, registry: SemanticDeclarationRegistry
     let implemented = registry.implMethodIndex(env.moduleName, typeBase,
         methodName, env.functionOwner)
     if implemented >= 0 { return implemented }
-    return -1
+    // `fun HolderAlias.total()` on a receiver of the alias's target.
+    return semanticAliasExtensionIndex(registry, typeBase, methodName)
 }
 
 // Receiver spelling `Type<A, B>` of an extension declared `fun Type<A, B>.m`

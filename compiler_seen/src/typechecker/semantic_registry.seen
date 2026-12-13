@@ -142,6 +142,15 @@ fun semanticImplTypeLeaf(spelling: String) r: String {
     return text.substring(start, text.length())
 }
 
+// Declaration part of a type identity: "m::Box<Int>?" gives "m::Box".
+fun semanticImplTypeBase(identity: String) r: String {
+    var text = identity
+    let generic = text.indexOf("<", 0)
+    if generic >= 0 { text = text.substring(0, generic) }
+    if text.endsWith("?") { text = text.substring(0, text.length() - 1) }
+    return text
+}
+
 fun semanticNormalizeModuleIdentity(path: String) r: String {
     var normalized = path
     if normalized.endsWith(".seen") {
@@ -636,6 +645,8 @@ class SemanticDeclarationRegistry {
     var decoratorArguments: Array<String>
     var wholeModuleImportRows: Array<Int>
     var publicDeclarations: Array<Int>
+    // Rows of type alias declarations (semanticAliasExtensionIndex).
+    var typeAliasRows: Array<Int>
     var importOwners: Array<String>
     var importAliases: Array<String>
     var importTargetModules: Array<String>
@@ -708,6 +719,7 @@ class SemanticDeclarationRegistry {
             decoratorArguments: Array<String>(),
             wholeModuleImportRows: Array<Int>(),
             publicDeclarations: Array<Int>(),
+            typeAliasRows: Array<Int>(),
             importOwners: Array<String>(),
             importAliases: Array<String>(),
             importTargetModules: Array<String>(),
@@ -883,6 +895,36 @@ class SemanticDeclarationRegistry {
                         return this.implBoundMethodIndex(callerFunction, leaf, method)
                     }
                     found = declaration
+                }
+            }
+            i = i + 1
+        }
+        if found >= 0 { return found }
+        return this.implAliasTargetMethodIndex(callerModule, receiver, leaf, method)
+    }
+
+    // `impl Measured for ScoreAlias` (`type ScoreAlias = Score`) implements
+    // the trait for Score: a method call on a Score reaches it. -1 when no
+    // implementation is declared for a transparent alias of the receiver.
+    fun implAliasTargetMethodIndex(callerModule: String, receiver: String,
+        leaf: String, method: String) r: Int {
+        if this.typeAliasRows.length() == 0 { return -1 }
+        var receiverBase = this.implReceiverCanonical(callerModule, receiver, leaf)
+        if receiverBase == "" { receiverBase = semanticImplTypeBase(receiver) }
+        var found = -1
+        var i = 0
+        while i < this.implDeclarations.length() {
+            if this.implMethodNames[i] == method and this.implTargetLeaves[i] != leaf {
+                let declaration = this.implDeclarations[i]
+                let alias = semanticTransparentAliasDeclaration(this,
+                    this.implTargetLeaves[i], this.modules[declaration])
+                if alias >= 0 {
+                    let target = semanticTransparentAliasIdentity(this,
+                        this.canonicalNames[alias], "")
+                    if semanticImplTypeBase(target) == receiverBase {
+                        if found >= 0 and found != declaration { return -2 }
+                        found = declaration
+                    }
                 }
             }
             i = i + 1
@@ -1262,6 +1304,7 @@ class SemanticDeclarationRegistry {
         if this.findCanonical(canonicalName) >= 0 { return false }
         this.invalidateLifecycleProperties()
         if isPublic { this.publicDeclarations.push(this.names.length()) }
+        if kind == "TypeAlias" { this.typeAliasRows.push(this.names.length()) }
         this.modules.push(moduleName)
         this.names.push(name)
         this.canonicalNames.push(canonicalName)
@@ -2988,6 +3031,12 @@ fun semanticBoundMethodIndex(registry: SemanticDeclarationRegistry,
             let bound = modifier.substring(start, i)
             var traitIndex = registry.findCanonical(bound)
             if traitIndex < 0 { traitIndex = registry.lookupIndex(registry.modules[declaration], bound) }
+            if traitIndex >= 0 and registry.kinds[traitIndex] == "TypeAlias" {
+                // A bound spelled with an alias of a trait is that trait.
+                let traitTarget = semanticTransparentAliasIdentity(registry,
+                    registry.canonicalNames[traitIndex], "")
+                traitIndex = registry.findCanonical(traitTarget)
+            }
             if traitIndex >= 0 and registry.kinds[traitIndex] == "Trait" {
                 let candidate = registry.findCanonical(registry.canonicalNames[traitIndex] + "." + method)
                 if candidate >= 0 and registry.kinds[candidate] == "Method" {
@@ -3015,6 +3064,210 @@ fun semanticLocalTypeShadow(registry: SemanticDeclarationRegistry,
     if kind == "Class" or kind == "Struct" or kind == "Enum" or
         kind == "Union" or kind == "Trait" or kind == "TypeAlias" {
         return local
+    }
+    return -1
+}
+
+// ---- Transparent type aliases ----
+
+///
+The type `identity` names, with every transparent type alias in it replaced by
+its target, or `identity` unchanged when it names none.
+
+A type alias that is not `distinct` is its target in every checker, as it is
+in code generation (moduleTransparentAliasAtImpl): `type HolderAlias = Holder`
+makes `HolderAlias` and `HolderAlias?` the types `Holder` and `Holder?`, and
+`type Boxes<T> = Array<Box<T>>` makes `Boxes<Score>` the type
+`Array<Box<Score>>`. A renamed import (`import m.{Label as L}`) names the alias
+it imports, and a chain of aliases is followed to its end, each target
+resolved in the module that declares its alias. Aliases inside type
+arguments, function types and `dyn` targets resolve too. A `distinct` type is
+its own declaration and stops the chain.
+
+`identity` is a resolved type identity; a name in it that is not canonical is
+looked up in `moduleName` ("" looks up canonical names only). An alias whose
+target cannot be resolved is left as written.
+///
+fun semanticTransparentAliasIdentity(registry: SemanticDeclarationRegistry,
+    identity: String, moduleName: String) r: String {
+    if identity == "" { return identity }
+    let resolved = semanticTransparentAliasAt(registry, identity, moduleName, 0)
+    if resolved == "" { return identity }
+    return resolved
+}
+
+// The declaration a type name denotes, when it is a transparent (not
+// `distinct`) type alias, or -1.
+fun semanticTransparentAliasDeclaration(registry: SemanticDeclarationRegistry,
+    name: String, moduleName: String) r: Int {
+    if name == "" or name.startsWith("generic:") { return -1 }
+    var index = registry.findCanonical(name)
+    if index < 0 and moduleName != "" and not name.contains("::") {
+        index = registry.lookupIndex(moduleName, name)
+    }
+    if index < 0 or registry.kinds[index] != "TypeAlias" { return -1 }
+    if registry.hasDecorator(registry.canonicalNames[index], "distinct") { return -1 }
+    return index
+}
+
+// The resolved identity, or "" when nothing in it is a transparent alias.
+fun semanticTransparentAliasAt(registry: SemanticDeclarationRegistry,
+    identity: String, moduleName: String, depth: Int) r: String {
+    if depth > 64 or identity.length() > 4096 { return "" }
+    let reference = parseTypeRef(identity, 0, 0, "")
+    if not reference.valid { return "" }
+    var changed = false
+    var child = 0
+    while child < reference.arguments.length() {
+        let resolved = semanticTransparentAliasAt(registry,
+            reference.arguments[child].canonicalIdentity(), moduleName, depth + 1)
+        if resolved != "" {
+            reference.arguments[child] = parseTypeRef(resolved, 0, 0, "")
+            changed = true
+        }
+        child = child + 1
+    }
+    if reference.kind == "named" {
+        let index = semanticTransparentAliasDeclaration(registry, reference.base,
+            moduleName)
+        if index >= 0 {
+            let target = semanticTransparentAliasTarget(registry, index,
+                reference, depth)
+            if target != "" { return target }
+        }
+    }
+    if not changed { return "" }
+    return reference.canonicalIdentity()
+}
+
+// The target of the alias declared at `index`, its arguments substituted
+// from `reference` (whose arguments are already resolved), or "".
+fun semanticTransparentAliasTarget(registry: SemanticDeclarationRegistry,
+    index: Int, reference: TypeRef, depth: Int) r: String {
+    let canonical = registry.canonicalNames[index]
+    let spelling = registry.decoratorFirstArgument(canonical, "type_alias").trim()
+    if spelling == "" { return "" }
+    let names = Array<String>()
+    defer { names.free() }
+    var generic = 0
+    while generic < registry.genericOwners.length() {
+        if registry.genericOwners[generic] == canonical {
+            names.push(registry.genericNames[generic])
+        }
+        generic = generic + 1
+    }
+    if names.length() != reference.arguments.length() { return "" }
+    let template = parseTypeRef(spelling, 0, 0, "")
+    defer { template.free() }
+    let aliasModule = registry.modules[index]
+    if not semanticResolveAliasTargetRef(registry, template, names, aliasModule,
+        depth) { return "" }
+    let substituted = typeRefSubstitute(template, names, reference.arguments)
+    defer { substituted.free() }
+    substituted.nullable = substituted.nullable or reference.nullable
+    if reference.ownership != "" { substituted.ownership = reference.ownership }
+    let identity = substituted.canonicalIdentity()
+    // A chain (`type A = B`, `type B = C`), or an alias the target names.
+    let further = semanticTransparentAliasAt(registry, identity, aliasModule,
+        depth + 1)
+    if further != "" { return further }
+    return identity
+}
+
+// Resolve the names of an alias target in the alias's own module, by the
+// rules a declared type follows there (local_types: localResolveTypeRef).
+// The alias's generic parameters stay as written, for substitution.
+fun semanticResolveAliasTargetRef(registry: SemanticDeclarationRegistry,
+    reference: TypeRef, parameters: Array<String>, moduleName: String,
+    depth: Int) r: Bool {
+    if depth > 64 or not reference.valid { return false }
+    var i = 0
+    while i < reference.arguments.length() {
+        if not semanticResolveAliasTargetRef(registry, reference.arguments[i],
+            parameters, moduleName, depth + 1) { return false }
+        i = i + 1
+    }
+    if reference.kind != "named" { return true }
+    let base = reference.base
+    if base == "" or base == "Unknown" { return false }
+    if base.startsWith("generic:") { return true }
+    if reference.arguments.length() == 0 {
+        var p = 0
+        while p < parameters.length() {
+            if parameters[p] == base { return true }
+            p = p + 1
+        }
+    }
+    var declared = semanticLocalTypeShadow(registry, moduleName, base)
+    let declaredWrapper = base == "Option" or base == "Optional" or
+        base == "Result" or base == "Map" or base == "HashMap" or
+        base == "BTreeMap"
+    let intrinsic = base == "Array" or base == "Option" or
+        base == "Optional" or base == "Result"
+    if declared < 0 and not semanticIsBuiltinType(base) and
+        (not intrinsic or declaredWrapper) {
+        if base.contains("::") { declared = registry.findCanonical(base) }
+        if declared < 0 { declared = registry.lookupIndex(moduleName, base) }
+        if declared >= 0 {
+            let kind = registry.kinds[declared]
+            if kind != "Class" and kind != "Struct" and kind != "Enum" and
+                kind != "Trait" and kind != "TypeAlias" and kind != "Union" {
+                declared = -1
+            }
+        }
+    }
+    if declared >= 0 {
+        reference.identityBase = registry.canonicalNames[declared]
+        return true
+    }
+    if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
+        reference.identityBase = base
+        if base == "Future" { reference.identityBase = "__seen_async::Future" }
+        return true
+    }
+    // An import alias of a builtin type whose declaration is not loaded.
+    let imported = registry.importTargetNameOf(moduleName, base)
+    if imported == "" or imported == base or
+        not (semanticIsBuiltinType(imported) or
+            semanticBuiltinGenericArity(imported) >= 0) { return false }
+    reference.identityBase = imported
+    return true
+}
+
+///
+Declaration index of an extension `fun A.method(...)` declared on a
+transparent type alias `A` whose target is the type `receiver`, or -1.
+
+The parser declares the extension as the free function `A_method`. A value
+typed by the alias's target has the alias's extensions: with `type
+HolderAlias = Holder`, `fun HolderAlias.total()` is a method of every Holder,
+as code generation dispatches it (aliasExtensionMethodSymbolImpl). The
+receiver's own methods and extensions come first; callers ask this only
+when the receiver has no method of that name.
+///
+fun semanticAliasExtensionIndex(registry: SemanticDeclarationRegistry,
+    receiver: String, method: String) r: Int {
+    if registry.typeAliasRows.length() == 0 or method == "" { return -1 }
+    var target = receiver
+    if target.endsWith("?") { target = target.substring(0, target.length() - 1) }
+    if target == "" { return -1 }
+    var i = 0
+    while i < registry.typeAliasRows.length() {
+        let alias = registry.typeAliasRows[i]
+        i = i + 1
+        let aliasCanonical = registry.canonicalNames[alias]
+        if registry.hasDecorator(aliasCanonical, "distinct") { continue }
+        let extension = registry.names[alias] + "_" + method
+        var row = registry.firstNamed(extension)
+        while row >= 0 {
+            if registry.kinds[row] == "Function" and
+                semanticTransparentAliasDeclaration(registry,
+                    registry.names[alias], registry.modules[row]) == alias and
+                semanticTransparentAliasIdentity(registry, aliasCanonical, "") == target {
+                return row
+            }
+            row = registry.nextNamed(row, extension)
+        }
     }
     return -1
 }
