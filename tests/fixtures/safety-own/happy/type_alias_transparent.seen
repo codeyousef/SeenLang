@@ -1,0 +1,108 @@
+// OUTPUT: alias shapes 156
+// A transparent type alias is its target in every checker, as in code
+// generation: elements of a generic alias of Array (for, index and an
+// unannotated length), a field read through an own parameter typed by a
+// class alias, an extension declared on an alias called on a value typed as
+// its target, a chain of aliases, a nullable alias, an alias of a function
+// type, a trait implemented for an alias and used through a dyn alias and a
+// generic bound, and a bound spelled with an alias of the trait. Each was
+// rejected (E_OWNERSHIP_TYPE_UNRESOLVED, E_BORROW_IMMUTABLE,
+// E_UNKNOWN_METHOD) while the alias meant its target.
+trait Measured {
+    fun measure(this: Measured) r: Int
+}
+
+class Score {
+    var points: Int
+    fun amount() r: Int { return this.points }
+}
+
+class Box<T> {
+    var value: T
+    fun peek() r: T { return this.value }
+}
+
+class Holder {
+    var value: Score
+    fun get() r: Score { return this.value }
+}
+
+type Boxes<T> = Array<Box<T>>
+type HolderAlias = Holder
+type HolderChain = HolderAlias
+type MaybeHolder = HolderChain?
+type Scorer = (Score) -> Int
+type ScoreAlias = Score
+type MeasuredView = dyn Measured
+type Weighable = Measured
+
+impl Measured for ScoreAlias {
+    fun measure(this: ScoreAlias) r: Int { return this.points * 2 }
+}
+
+fun HolderAlias.total() r: Int { return this.get().amount() + 1 }
+
+fun sumBoxes(list: Boxes<Score>) r: Int {
+    var sum = list.length()
+    for b in list {
+        sum = sum + b.peek().amount()
+    }
+    var i = 0
+    while i < list.length() {
+        sum = sum + list[i].peek().amount()
+        i = i + 1
+    }
+    return sum
+}
+
+fun points(own h: HolderAlias) r: Int {
+    return h.value.points
+}
+
+fun viaChain(h: HolderChain) r: Int {
+    return h.get().amount() + h.total()
+}
+
+fun viaMaybe(h: MaybeHolder) r: Int {
+    if h == null { return 0 }
+    return h.get().amount()
+}
+
+fun triple(score: Score) r: Int { return score.amount() * 3 }
+
+fun applyScorer(score: Score, scorer: Scorer) r: Int {
+    return scorer(score)
+}
+
+fun viaView(view: MeasuredView) r: Int {
+    return view.measure()
+}
+
+fun viaBound<T: Measured>(item: T) r: Int {
+    return item.measure()
+}
+
+fun viaAliasBound<T: Weighable>(item: T) r: Int {
+    return item.measure()
+}
+
+fun main() r: Int {
+    var list: Boxes<Score> = Array<Box<Score>>()
+    list.push(Box<Score>{ value: Score{ points: 3 } })
+    list.push(Box<Score>{ value: Score{ points: 4 } })
+    var total = sumBoxes(list)
+    total = total + points(Holder{ value: Score{ points: 5 } })
+    let h: Holder = Holder{ value: Score{ points: 6 } }
+    total = total + h.total()
+    total = total + viaChain(h)
+    let m: MaybeHolder = Holder{ value: Score{ points: 7 } }
+    total = total + viaMaybe(m)
+    total = total + applyScorer(Score{ points: 8 }, triple)
+    let s: ScoreAlias = Score{ points: 9 }
+    total = total + s.measure()
+    total = total + viaView(Score{ points: 10 })
+    total = total + viaBound(Score{ points: 11 })
+    total = total + viaAliasBound(Score{ points: 12 })
+    println("alias shapes " + total.toString())
+    return 0
+}
