@@ -250,6 +250,12 @@ int64_t seen_str_compare(SeenString a, SeenString b);
 bool seen_str_ne_ss(SeenString a, SeenString b);
 bool seen_arr_contains_str(SeenArray* arr, SeenString needle);
 bool seen_arr_contains_i64(SeenArray* arr, int64_t needle);
+int64_t seen_arr_index_of_i64(SeenArray* arr, int64_t needle);
+int64_t seen_arr_index_of_f64(SeenArray* arr, double needle);
+int64_t seen_arr_index_of_str(SeenArray* arr, SeenString needle);
+void seen_arr_sort_i64(SeenArray* arr);
+void seen_arr_sort_f64(SeenArray* arr);
+void seen_arr_sort_str(SeenArray* arr);
 
 // Check if string ends with suffix
 static inline bool seen_ends_with(SeenString s, const char* suffix) {
@@ -373,6 +379,10 @@ double  String_toFloat(SeenString s);
 SeenString String_reverse(SeenString s);
 int64_t String_isEmpty(SeenString s);
 int64_t String_count(SeenString s, SeenString needle);
+SeenString seen_str_repeat(SeenString text, int64_t times);
+int64_t seen_vec_try_with_capacity(int64_t capacity);
+int64_t seen_vec_try_with_capacity_str(int64_t capacity);
+int64_t seen_vec_try_with_capacity_float(int64_t capacity);
 
 // Unwrap functions for optional types
 int64_t Int_unwrap(int64_t val);

@@ -8,7 +8,8 @@ import codegen.ir_array_scalar_emit.{emitArrayTypedPopImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
 import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl, coerceValueForLlvmTargetImpl}
+import codegen.ir_method_builtin_type_infer.{builtinValueMethodResultImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
 import str.string.{StringBuilder}
@@ -657,4 +658,293 @@ fun emitTransmuteImpl(output: StringBuilder, regBox: Array<Int>, srcReg: String,
     let tmResultReg = getNextRegFn(regBox)
     output.append("  " + tmResultReg + " = load " + dstLlvmType + ", ptr " + tmSlot + "\n")
     return tmResultReg
+}
+
+///
+emitBuiltinValueMethodImpl — the builtin value methods of
+builtinValueMethodResultImpl (ir_method_builtin_type_infer): clone and equals
+on scalars and String, the numeric methods and conversions of the
+fixed-width integers and Float32/Float64, Float.clamp, String.repeat, and
+Array isEmpty/first/last/contains/indexOf/sort. argRegs/argLlvmTypes are the
+lowered arguments with their LLVM types. Returns "" when not handled.
+///
+fun emitBuiltinValueMethodImpl(output: StringBuilder, methodName: String,
+    receiverReg: String, receiverType: String, argRegs: Array<String>,
+    argLlvmTypes: Array<String>) r: String {
+
+    let resultType = builtinValueMethodResultImpl(receiverType, methodName)
+    if resultType == "" { return "" }
+    let element = moduleNativeArrayElementImpl(receiverType)
+    if element != "" {
+        return emitBuiltinArrayValueMethodImpl(output, methodName,
+            receiverReg, receiverType, element, argRegs, argLlvmTypes)
+    }
+    let llvm = mapTypeState(receiverType)
+    var receiver = receiverReg
+    if llvm == "double" { receiver = normalizeDoubleLiteralForLlvmImpl(receiverReg) }
+    if methodName == "clone" { return receiver }
+    // Arguments have the receiver's type, except repeat's Int count.
+    var argumentLlvm = llvm
+    var argumentType = receiverType
+    if methodName == "repeat" {
+        argumentLlvm = "i64"
+        argumentType = "Int"
+    }
+    var arg0 = ""
+    var arg1 = ""
+    if argRegs.length() > 0 {
+        arg0 = builtinValueArgumentImpl(output, argumentLlvm, argumentType,
+            argRegs[0], argLlvmTypes[0])
+    }
+    if argRegs.length() > 1 {
+        arg1 = builtinValueArgumentImpl(output, argumentLlvm, argumentType,
+            argRegs[1], argLlvmTypes[1])
+    }
+    if methodName == "equals" {
+        if arg0 == "" { return "" }
+        let resultReg = getNextRegFn(codegenRegBox())
+        if receiverType == "String" {
+            output.append("  " + resultReg + " = call i1 @seen_str_eq_ss(%SeenString " +
+                receiver + ", %SeenString " + arg0 + ")\n")
+        } else if llvm == "double" or llvm == "float" {
+            // IEEE equality, as `==`: never `fast` (NaN != NaN).
+            output.append("  " + resultReg + " = fcmp oeq " + llvm + " " +
+                receiver + ", " + arg0 + "\n")
+        } else {
+            output.append("  " + resultReg + " = icmp eq " + llvm + " " +
+                receiver + ", " + arg0 + "\n")
+        }
+        return resultReg
+    }
+    if methodName == "repeat" {
+        if arg0 == "" { return "" }
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = call %SeenString @seen_str_repeat(%SeenString " +
+            receiver + ", i64 " + arg0 + ")\n")
+        return resultReg
+    }
+    if llvm == "double" or llvm == "float" {
+        return emitBuiltinFloatValueMethodImpl(output, methodName, receiver,
+            llvm, arg0, arg1)
+    }
+    return emitBuiltinIntegerValueMethodImpl(output, methodName, receiver,
+        llvm, receiverType.startsWith("UInt"), arg0, arg1)
+}
+
+// An argument converted to the receiver's LLVM type (`n.min(2)` on an
+// Int32 passes the literal as i64; a String argument stays as it is).
+fun builtinValueArgumentImpl(output: StringBuilder, llvm: String,
+    receiverType: String, argReg: String, argLlvm: String) r: String {
+    var value = argReg
+    if argLlvm == "double" { value = normalizeDoubleLiteralForLlvmImpl(argReg) }
+    let coerced = coerceValueForLlvmTargetImpl(output, llvm, receiverType,
+        argLlvm, value)
+    if llvm == "double" { return normalizeDoubleLiteralForLlvmImpl(coerced) }
+    return coerced
+}
+
+fun emitBuiltinIntegerValueMethodImpl(output: StringBuilder, methodName: String,
+    receiver: String, llvm: String, isUnsigned: Bool, arg0: String, arg1: String)
+    r: String {
+
+    if methodName == "toInt" {
+        if llvm == "i64" { return receiver }
+        let resultReg = getNextRegFn(codegenRegBox())
+        let extension = if isUnsigned { "zext" } else { "sext" }
+        output.append("  " + resultReg + " = " + extension + " " + llvm + " " +
+            receiver + " to i64\n")
+        return resultReg
+    }
+    if methodName == "toFloat" {
+        let resultReg = getNextRegFn(codegenRegBox())
+        let conversion = if isUnsigned { "uitofp" } else { "sitofp" }
+        output.append("  " + resultReg + " = " + conversion + " " + llvm + " " +
+            receiver + " to double\n")
+        return resultReg
+    }
+    if methodName == "abs" {
+        if isUnsigned { return receiver }
+        if safetyPanicOnOverflowImpl() {
+            var minimum = "-9223372036854775808"
+            if llvm == "i8" { minimum = "-128" }
+            if llvm == "i16" { minimum = "-32768" }
+            if llvm == "i32" { minimum = "-2147483648" }
+            let badReg = getNextRegFn(codegenRegBox())
+            output.append("  " + badReg + " = icmp eq " + llvm + " " + receiver +
+                ", " + minimum + "\n")
+            var wide = receiver
+            if llvm != "i64" {
+                wide = getNextRegFn(codegenRegBox())
+                output.append("  " + wide + " = sext " + llvm + " " + receiver +
+                    " to i64\n")
+            }
+            emitOverflowTrapImpl(output, badReg, 5, wide, "0")
+        }
+        let negativeReg = getNextRegFn(codegenRegBox())
+        output.append("  " + negativeReg + " = icmp slt " + llvm + " " + receiver +
+            ", 0\n")
+        let negatedReg = getNextRegFn(codegenRegBox())
+        output.append("  " + negatedReg + " = sub " + llvm + " 0, " + receiver + "\n")
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = select i1 " + negativeReg + ", " +
+            llvm + " " + negatedReg + ", " + llvm + " " + receiver + "\n")
+        return resultReg
+    }
+    let less = if isUnsigned { "ult" } else { "slt" }
+    let greater = if isUnsigned { "ugt" } else { "sgt" }
+    if methodName == "min" or methodName == "max" {
+        if arg0 == "" { return "" }
+        var predicate = less
+        if methodName == "max" { predicate = greater }
+        let cmpReg = getNextRegFn(codegenRegBox())
+        output.append("  " + cmpReg + " = icmp " + predicate + " " + llvm + " " +
+            receiver + ", " + arg0 + "\n")
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = select i1 " + cmpReg + ", " + llvm +
+            " " + receiver + ", " + llvm + " " + arg0 + "\n")
+        return resultReg
+    }
+    if methodName == "clamp" {
+        if arg0 == "" or arg1 == "" { return "" }
+        let aboveLowReg = getNextRegFn(codegenRegBox())
+        output.append("  " + aboveLowReg + " = icmp " + greater + " " + llvm + " " +
+            receiver + ", " + arg0 + "\n")
+        let raisedReg = getNextRegFn(codegenRegBox())
+        output.append("  " + raisedReg + " = select i1 " + aboveLowReg + ", " +
+            llvm + " " + receiver + ", " + llvm + " " + arg0 + "\n")
+        let belowHighReg = getNextRegFn(codegenRegBox())
+        output.append("  " + belowHighReg + " = icmp " + less + " " + llvm + " " +
+            raisedReg + ", " + arg1 + "\n")
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = select i1 " + belowHighReg + ", " +
+            llvm + " " + raisedReg + ", " + llvm + " " + arg1 + "\n")
+        return resultReg
+    }
+    return ""
+}
+
+// Float32 computes in double and rounds back: exact for abs, min, max,
+// floor, ceil, round and clamp, and correctly rounded for sqrt.
+fun emitBuiltinFloatValueMethodImpl(output: StringBuilder, methodName: String,
+    receiver: String, llvm: String, arg0: String, arg1: String) r: String {
+
+    var value = receiver
+    var low = arg0
+    var high = arg1
+    if llvm == "float" {
+        value = getNextRegFn(codegenRegBox())
+        output.append("  " + value + " = fpext float " + receiver + " to double\n")
+        if arg0 != "" {
+            low = getNextRegFn(codegenRegBox())
+            output.append("  " + low + " = fpext float " + arg0 + " to double\n")
+        }
+        if arg1 != "" {
+            high = getNextRegFn(codegenRegBox())
+            output.append("  " + high + " = fpext float " + arg1 + " to double\n")
+        }
+    }
+    if methodName == "toInt" {
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = fptosi double " + value + " to i64\n")
+        return resultReg
+    }
+    if methodName == "toFloat" { return value }
+    if methodName == "isNaN" {
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = fcmp une double " + value + ", " +
+            value + "\n")
+        return resultReg
+    }
+    if methodName == "isInfinite" {
+        let magnitudeReg = getNextRegFn(codegenRegBox())
+        output.append("  " + magnitudeReg + " = call double @llvm.fabs.f64(double " +
+            value + ")\n")
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = fcmp oeq double " + magnitudeReg +
+            ", 0x7FF0000000000000\n")
+        return resultReg
+    }
+    var computed = ""
+    if methodName == "abs" or methodName == "floor" or methodName == "ceil" or
+        methodName == "round" or methodName == "sqrt" {
+        var intrinsic = methodName
+        if methodName == "abs" { intrinsic = "fabs" }
+        computed = getNextRegFn(codegenRegBox())
+        output.append("  " + computed + " = call " + fpFlagsImpl() + "double @llvm." +
+            intrinsic + ".f64(double " + value + ")\n")
+    } else if methodName == "min" or methodName == "max" {
+        if low == "" { return "" }
+        computed = getNextRegFn(codegenRegBox())
+        output.append("  " + computed + " = call " + fpFlagsImpl() + "double @llvm." +
+            methodName + "num.f64(double " + value + ", double " + low + ")\n")
+    } else if methodName == "clamp" {
+        if low == "" or high == "" { return "" }
+        let raisedReg = getNextRegFn(codegenRegBox())
+        output.append("  " + raisedReg + " = call " + fpFlagsImpl() +
+            "double @llvm.maxnum.f64(double " + value + ", double " + low + ")\n")
+        computed = getNextRegFn(codegenRegBox())
+        output.append("  " + computed + " = call " + fpFlagsImpl() +
+            "double @llvm.minnum.f64(double " + raisedReg + ", double " + high + ")\n")
+    } else {
+        return ""
+    }
+    if llvm == "double" { return computed }
+    let resultReg = getNextRegFn(codegenRegBox())
+    output.append("  " + resultReg + " = fptrunc double " + computed + " to float\n")
+    return resultReg
+}
+
+fun emitBuiltinArrayValueMethodImpl(output: StringBuilder, methodName: String,
+    receiverReg: String, receiverType: String, element: String,
+    argRegs: Array<String>, argLlvmTypes: Array<String>) r: String {
+
+    if methodName == "isEmpty" {
+        let lengthReg = getNextRegFn(codegenRegBox())
+        output.append("  " + lengthReg + " = call i64 @seen_arr_length_ptr(ptr " +
+            receiverReg + ")\n")
+        let resultReg = getNextRegFn(codegenRegBox())
+        output.append("  " + resultReg + " = icmp eq i64 " + lengthReg + ", 0\n")
+        return resultReg
+    }
+    // first/last read like get(0)/get(length - 1): the always-on bounds
+    // check stops on an empty array.
+    if methodName == "first" {
+        return emitArrayBasicMethodImpl(output, "get", receiverReg,
+            receiverType, "0", "", "Int", "")
+    }
+    if methodName == "last" {
+        let lengthReg = getNextRegFn(codegenRegBox())
+        output.append("  " + lengthReg + " = call i64 @seen_arr_length_ptr(ptr " +
+            receiverReg + ")\n")
+        let indexReg = getNextRegFn(codegenRegBox())
+        output.append("  " + indexReg + " = sub i64 " + lengthReg + ", 1\n")
+        return emitArrayBasicMethodImpl(output, "get", receiverReg,
+            receiverType, indexReg, "", "Int", "")
+    }
+    var suffix = "i64"
+    var elementLlvm = "i64"
+    if element == "Float" {
+        suffix = "f64"
+        elementLlvm = "double"
+    }
+    if element == "String" {
+        suffix = "str"
+        elementLlvm = "%SeenString"
+    }
+    if methodName == "sort" {
+        output.append("  call void @seen_arr_sort_" + suffix + "(ptr " +
+            receiverReg + ")\n")
+        return "0"
+    }
+    if argRegs.length() != 1 { return "" }
+    var needle = coerceValueForLlvmTargetImpl(output, elementLlvm, element,
+        argLlvmTypes[0], argRegs[0])
+    if elementLlvm == "double" { needle = normalizeDoubleLiteralForLlvmImpl(needle) }
+    let indexReg = getNextRegFn(codegenRegBox())
+    output.append("  " + indexReg + " = call i64 @seen_arr_index_of_" + suffix +
+        "(ptr " + receiverReg + ", " + elementLlvm + " " + needle + ")\n")
+    if methodName == "indexOf" { return indexReg }
+    let resultReg = getNextRegFn(codegenRegBox())
+    output.append("  " + resultReg + " = icmp sge i64 " + indexReg + ", 0\n")
+    return resultReg
 }

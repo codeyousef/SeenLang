@@ -2683,6 +2683,9 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
                 methodName == "tryWithCapacity" {
                 return localBuiltinMethodType(env, receiverIdentity, methodName)
             }
+            if staticBase == "Vec" and methodName == "tryWithCapacity" {
+                return semanticNativeMapAllocationResult(receiverIdentity)
+            }
             if semanticBuiltinGenericArity(staticBase) >= 0 and
                 (methodName == "new" or methodName == "withCapacity") {
                 return receiverIdentity
@@ -6024,7 +6027,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
         // Only the builtin fallback lacks its source import. Declared native
         // classes already import allocation themselves. Nominal and extension
         // method declarations keep their own dependencies.
-        if ((family == "Vec" and expression.callee == "tryToArray") or
+        if ((family == "Vec" and localVecAllocationMethod(expression.callee)) or
             semanticNativeMapAllocationPayload(family, receiver, expression.callee) != "") and
             localCalleeIndex(resolver.env, registry, expression) == -1 {
             resolver.needsNativeAllocation = true
@@ -7912,6 +7915,14 @@ fun resolveLocalTypesWithConsumingExtractions(program: ProgramNode,
     g_localConsumingExtractions = saved
     localResetLastUses()
     return table
+}
+
+// The native Vec operations whose Result<_, AllocError> needs
+// memory.allocation (and through it core.result) in the program.
+fun localVecAllocationMethod(callee: String) r: Bool {
+    return callee == "tryToArray" or callee == "tryPush" or
+        callee == "tryReserve" or callee == "tryEnsureCapacity" or
+        callee == "tryWithCapacity"
 }
 
 fun localModuleNeedsNativeMapAllocation(program: ProgramNode, moduleName: String,

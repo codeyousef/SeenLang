@@ -6579,6 +6579,27 @@ SeenString String_replace(SeenString s, SeenString old, SeenString replacement) 
     return result;
 }
 
+/* text.repeat(times): `times` copies of text; times <= 0 gives "". */
+SeenString seen_str_repeat(SeenString text, int64_t times) {
+    if (times <= 0 || text.len <= 0) {
+        char* empty = seen_string_alloc_chars(0, "String.repeat");
+        empty[0] = '\0';
+        SeenString result = { 0, empty };
+        return result;
+    }
+    if (times > INT64_MAX / text.len) {
+        seen_oom_abort("String.repeat size overflow", times);
+    }
+    int64_t newLen = text.len * times;
+    char* buf = seen_string_alloc_chars(newLen, "String.repeat");
+    for (int64_t i = 0; i < times; i++) {
+        memcpy(buf + i * text.len, text.data, (size_t)text.len);
+    }
+    buf[newLen] = '\0';
+    SeenString result = { newLen, buf };
+    return result;
+}
+
 int64_t Int_unwrap(int64_t val) {
     // Unwrap for Int - just identity since Int is non-optional
     return val;
@@ -6840,6 +6861,94 @@ bool seen_arr_contains_i64(SeenArray* arr, int64_t needle) {
         if (current == needle) return true;
     }
     return false;
+}
+
+/* Array<T>.indexOf / contains / sort for the element layouts the compiler
+ * lowers them for (typechecker contract: Int-word, Float, String). The
+ * element width is read from the descriptor; any other width is a compiler
+ * bug and stops instead of reading the wrong bytes. */
+static void seen_arr_require_width(SeenArray* arr, int64_t width,
+    const char* operation) {
+    if (arr && arr->element_size != width) {
+        fprintf(stderr, "panic: %s: Array element width %lld, expected %lld\n",
+            operation, (long long)arr->element_size, (long long)width);
+        abort();
+    }
+}
+
+int64_t seen_arr_index_of_i64(SeenArray* arr, int64_t needle) {
+    if (!arr) return -1;
+    seen_arr_require_width(arr, (int64_t)sizeof(int64_t), "indexOf");
+    const int64_t* data = (const int64_t*)arr->data;
+    for (int64_t i = 0; i < arr->len; i++) {
+        if (data[i] == needle) return i;
+    }
+    return -1;
+}
+
+int64_t seen_arr_index_of_f64(SeenArray* arr, double needle) {
+    if (!arr) return -1;
+    seen_arr_require_width(arr, (int64_t)sizeof(double), "indexOf");
+    const double* data = (const double*)arr->data;
+    for (int64_t i = 0; i < arr->len; i++) {
+        if (data[i] == needle) return i;
+    }
+    return -1;
+}
+
+int64_t seen_arr_index_of_str(SeenArray* arr, SeenString needle) {
+    if (!arr) return -1;
+    seen_arr_require_width(arr, (int64_t)sizeof(SeenString), "indexOf");
+    const SeenString* data = (const SeenString*)arr->data;
+    for (int64_t i = 0; i < arr->len; i++) {
+        if (seen_str_eq_ss(data[i], needle)) return i;
+    }
+    return -1;
+}
+
+static int seen_arr_compare_i64(const void* left, const void* right) {
+    int64_t a = *(const int64_t*)left;
+    int64_t b = *(const int64_t*)right;
+    return (a > b) - (a < b);
+}
+
+/* Ascending; NaN sorts after every number so the order is total. */
+static int seen_arr_compare_f64(const void* left, const void* right) {
+    double a = *(const double*)left;
+    double b = *(const double*)right;
+    int aNaN = a != a;
+    int bNaN = b != b;
+    if (aNaN || bNaN) return aNaN - bNaN;
+    return (a > b) - (a < b);
+}
+
+/* Byte-wise (UTF-8 code point) order; a proper prefix sorts first. */
+static int seen_arr_compare_str(const void* left, const void* right) {
+    const SeenString* a = (const SeenString*)left;
+    const SeenString* b = (const SeenString*)right;
+    int64_t shorter = a->len < b->len ? a->len : b->len;
+    int order = shorter > 0 ? memcmp(a->data, b->data, (size_t)shorter) : 0;
+    if (order != 0) return order;
+    return (a->len > b->len) - (a->len < b->len);
+}
+
+void seen_arr_sort_i64(SeenArray* arr) {
+    if (!arr || arr->len < 2) return;
+    seen_arr_require_width(arr, (int64_t)sizeof(int64_t), "sort");
+    qsort(arr->data, (size_t)arr->len, sizeof(int64_t), seen_arr_compare_i64);
+}
+
+void seen_arr_sort_f64(SeenArray* arr) {
+    if (!arr || arr->len < 2) return;
+    seen_arr_require_width(arr, (int64_t)sizeof(double), "sort");
+    qsort(arr->data, (size_t)arr->len, sizeof(double), seen_arr_compare_f64);
+}
+
+/* Moves the String descriptors only; no count changes hands. */
+void seen_arr_sort_str(SeenArray* arr) {
+    if (!arr || arr->len < 2) return;
+    seen_arr_require_width(arr, (int64_t)sizeof(SeenString), "sort");
+    qsort(arr->data, (size_t)arr->len, sizeof(SeenString), seen_arr_compare_str);
 }
 
 // ============================================================================
@@ -9148,6 +9257,33 @@ int64_t Vec_tryEnsureCapacity(void* vecPtr, int64_t capacity) {
     return vec_result_success(envelope, &seen_unit_singleton);
 }
 
+/* Vec<T>.tryWithCapacity(n): a new Vec with room for n elements, or the
+ * AllocError when the header or storage exceeds the allocation budget. The
+ * String and Float layouts keep their constructors' minimum of 8 slots. */
+static int64_t vec_try_with_capacity(void* vec, void** data, int64_t* capacity,
+    int64_t required, int64_t elem_size, void (*release)(void*)) {
+    int64_t envelope = seen_result_err_alloc(1);
+    int64_t requested = required > 0 && required <= INT64_MAX / elem_size
+        ? required * elem_size : INT64_MAX;
+    if (!vec) return vec_result_error(envelope, (int64_t)sizeof(SeenVec));
+    if (!Vec_try_reserve_raw(vec, data, capacity, required, elem_size,
+        &requested)) {
+        release(vec);
+        return vec_result_error(envelope, requested);
+    }
+    return vec_result_success(envelope, vec);
+}
+
+int64_t seen_vec_try_with_capacity(int64_t capacity) {
+    SeenVec* vec = (SeenVec*)seen_container_try_alloc(NULL, sizeof(SeenVec));
+    if (!vec) return vec_try_with_capacity(NULL, NULL, NULL, 0, 1, Vec_free);
+    vec->data = NULL;
+    vec->length = 0;
+    vec->capacity = 0;
+    return vec_try_with_capacity(vec, (void**)&vec->data, &vec->capacity,
+        capacity, (int64_t)sizeof(int64_t), Vec_free);
+}
+
 int64_t Vec_tryPush(void* vecPtr, int64_t value) {
     SeenVec* vec = (SeenVec*)vecPtr;
     int64_t envelope = seen_result_err_alloc(1);
@@ -9767,6 +9903,16 @@ int64_t Vec_tryEnsureCapacity_str(void* vecPtr, int64_t capacity) {
     return vec_result_success(envelope, &seen_unit_singleton);
 }
 
+int64_t seen_vec_try_with_capacity_str(int64_t capacity) {
+    SeenVecStr* vec = (SeenVecStr*)seen_container_try_alloc(NULL, sizeof(SeenVecStr));
+    if (!vec) return vec_try_with_capacity(NULL, NULL, NULL, 0, 1, Vec_free_str);
+    vec->data = NULL;
+    vec->length = 0;
+    vec->capacity = 0;
+    return vec_try_with_capacity(vec, (void**)&vec->data, &vec->capacity,
+        capacity > 8 ? capacity : 8, (int64_t)sizeof(SeenString), Vec_free_str);
+}
+
 int64_t Vec_tryPush_str(void* vecPtr, SeenString value) {
     SeenVecStr* vec = (SeenVecStr*)vecPtr;
     int64_t envelope = seen_result_err_alloc(1);
@@ -9996,6 +10142,16 @@ int64_t Vec_tryEnsureCapacity_float(void* vecPtr, int64_t capacity) {
         return vec_result_error(envelope, requested);
     }
     return vec_result_success(envelope, &seen_unit_singleton);
+}
+
+int64_t seen_vec_try_with_capacity_float(int64_t capacity) {
+    SeenVecFloat* vec = (SeenVecFloat*)seen_container_try_alloc(NULL, sizeof(SeenVecFloat));
+    if (!vec) return vec_try_with_capacity(NULL, NULL, NULL, 0, 1, Vec_free_float);
+    vec->data = NULL;
+    vec->length = 0;
+    vec->capacity = 0;
+    return vec_try_with_capacity(vec, (void**)&vec->data, &vec->capacity,
+        capacity > 8 ? capacity : 8, (int64_t)sizeof(double), Vec_free_float);
 }
 
 int64_t Vec_tryPush_float(void* vecPtr, double value) {
