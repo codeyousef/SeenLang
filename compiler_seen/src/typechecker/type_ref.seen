@@ -220,6 +220,58 @@ fun typeRefNameContinues(text: String, cursor: Int, start: Int,
     return typeRefStartsAt(text, start, "generic:")
 }
 
+// A type identity as a diagnostic shows it: every `module::` qualifier is
+// dropped, so `seenlang.app-1.units::Meters?` reads `Meters?` and
+// `Array<m::Seconds>` reads `Array<Seconds>`. A module name may contain
+// hyphens (it comes from a filename), so only `->` ends a name at `-`.
+fun typeRefDisplayText(text: String) r: String {
+    let out = StringBuilder.new()
+    var i = 0
+    while i < text.length() {
+        if typeRefDisplayBreaks(text, i) {
+            out.append(text.substring(i, i + 1))
+            i = i + 1
+            continue
+        }
+        var nameStart = i
+        var cursor = i
+        while cursor < text.length() and not typeRefDisplayBreaks(text, cursor) {
+            if text.byteAt(cursor) == ':' {
+                nameStart = cursor + 2
+                cursor = cursor + 2
+            } else {
+                cursor = cursor + 1
+            }
+        }
+        if nameStart > cursor { nameStart = cursor }
+        out.append(text.substring(nameStart, cursor))
+        i = cursor
+    }
+    return out.toString()
+}
+
+// `text` shown against the other type of the same message: qualified only
+// when the two would otherwise read as the same name.
+fun typeRefDisplayAgainst(text: String, other: String) r: String {
+    let shown = typeRefDisplayText(text)
+    if text != other and shown == typeRefDisplayText(other) { return text }
+    return shown
+}
+
+// True when the byte at `cursor` separates names in a type identity. A
+// `::` qualifier separator and a hyphen not starting `->` stay in the name;
+// pointer marks (`*`, `&`) separate like the other type punctuation.
+fun typeRefDisplayBreaks(text: String, cursor: Int) r: Bool {
+    let ch = text.byteAt(cursor)
+    if ch == ':' {
+        return not (cursor + 1 < text.length() and text.byteAt(cursor + 1) == ':')
+    }
+    if ch == '-' {
+        return cursor + 1 < text.length() and text.byteAt(cursor + 1) == '>'
+    }
+    return ch == '*' or ch == '&' or typeRefIsDelimiter(ch)
+}
+
 fun typeRefIsDigits(text: String) r: Bool {
     if text == "" { return false }
     var i = 0

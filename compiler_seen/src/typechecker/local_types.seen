@@ -32,6 +32,7 @@ import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHas
 import parser.real_parser.{cloneParserExpression, getUiCallArgName, parserClosureIsTrailingLambda}
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
+import typechecker.type_ref.{typeRefDisplayText, typeRefDisplayAgainst}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticLocalTypeShadow}
@@ -2842,7 +2843,8 @@ fun localCheckWhenTypeTest(resolver: LocalTypeResolver, registry: SemanticDeclar
         tested == "String" or tested == "Char"
     if testedKind == "" and not builtin { return }
     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_WHEN_IS_UNCHECKABLE",
-        "`is " + name + "` can never be decided for a subject of type `" + subjectIdentity +
+        "`is " + name + "` can never be decided for a subject of type `" +
+        typeRefDisplayText(subjectIdentity) +
         "`: Seen keeps no run-time class information, so `is` tests an enum variant, " +
         "the subject's own type, or that a nullable subject holds a value",
         resolver.env.file, line, column))
@@ -4469,9 +4471,11 @@ fun localCheckClosedArgumentTypes(resolver: LocalTypeResolver, registry: Semanti
                             typeRefSubstitute(actual, emptyNames, emptyValues), 0, remaining)
                         if not localClosedTypeArgumentsAgree(registry, semanticFormal, semanticActual, 0) {
                             resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_ARGUMENT_MISMATCH",
-                                "argument " + (i + 1).toString() + " of '" + canonical + "' has type '" +
-                                    semanticActual.canonicalIdentity() + "', but the parameter is '" +
-                                    semanticFormal.canonicalIdentity() +
+                                "argument " + (i + 1).toString() + " of '" + typeRefDisplayText(canonical) +
+                                    "' has type '" + typeRefDisplayAgainst(semanticActual.canonicalIdentity(),
+                                    semanticFormal.canonicalIdentity()) + "', but the parameter is '" +
+                                    typeRefDisplayAgainst(semanticFormal.canonicalIdentity(),
+                                    semanticActual.canonicalIdentity()) +
                                     "': the type arguments of a generic type must be the same types",
                                 resolver.env.file, line, column))
                         }
@@ -4605,7 +4609,7 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
                 hint = "; give the lambda " + localPlural(declared, "parameter")
             }
             return label + " is a lambda taking " + localPlural(written, "parameter") +
-                ", but the parameter is '" + functionFormal.canonicalIdentity() + "'" + hint
+                ", but the parameter is '" + typeRefDisplayText(functionFormal.canonicalIdentity()) + "'" + hint
         }
         // A trailing lambda for a value parameter is the arity rule's.
         if parserClosureIsTrailingLambda(argument) { return "" }
@@ -4618,7 +4622,7 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
         let formalKind = localArgumentKind(registry, valueFormal, formalClass)
         if formalKind == "" { return "" }
         return label + " is a lambda, but the parameter is '" +
-            valueFormal.canonicalIdentity() + "'"
+            typeRefDisplayText(valueFormal.canonicalIdentity()) + "'"
     }
     let actualSpelling = localTypeOfExpression(resolver.env, registry, argument)
     if actualSpelling == "" or actualSpelling.contains("generic:") or
@@ -4635,8 +4639,8 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
     if functionFormal.valid {
         // A number, Bool, String or object is not a function.
         if actualKind == "" { return "" }
-        return label + " has type '" + semanticActual.canonicalIdentity() +
-            "', but the parameter is '" + functionFormal.canonicalIdentity() + "'"
+        return label + " has type '" + typeRefDisplayText(semanticActual.canonicalIdentity()) +
+            "', but the parameter is '" + typeRefDisplayText(functionFormal.canonicalIdentity()) + "'"
     }
     let formal = parseTypeRef(formalSpelling, 0, 0, "")
     if not formal.valid or formal.kind != "named" or
@@ -4652,8 +4656,8 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
         if distinctActual.valid and
             localDistinctDisagrees(registry, semanticFormal, distinctActual, 16) {
             g_localArgumentDiagnosticCode = "E_DISTINCT_TYPE"
-            return label + " has type '" + localDistinctShown(distinctActual) +
-                "', but the parameter is '" + localDistinctShown(semanticFormal) + "'; " +
+            return label + " has type '" + localTypeShownAgainst(distinctActual, semanticFormal) +
+                "', but the parameter is '" + localTypeShownAgainst(semanticFormal, distinctActual) + "'; " +
                 localDistinctAdvice(registry, semanticFormal, distinctActual)
         }
     }
@@ -4664,8 +4668,8 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
         agrees = localClassDescendsFrom(registry, actualClass[0], formalClass[0])
     }
     if agrees { return "" }
-    return label + " has type '" + semanticActual.canonicalIdentity() +
-        "', but the parameter is '" + semanticFormal.canonicalIdentity() + "'"
+    return label + " has type '" + localTypeShownAgainst(semanticActual, semanticFormal) +
+        "', but the parameter is '" + localTypeShownAgainst(semanticFormal, semanticActual) + "'"
 }
 
 fun localReportArgumentType(resolver: LocalTypeResolver, message: String,
@@ -4867,27 +4871,13 @@ fun localDistinctValueType(env: LocalTypeEnv, registry: SemanticDeclarationRegis
 
 // A type as the diagnostic names it: module qualifiers dropped.
 fun localDistinctShown(reference: TypeRef) r: String {
-    let text = reference.canonicalIdentity()
-    let out = StringBuilder.new()
-    var start = 0
-    var i = 0
-    while i < text.length() {
-        let ch = text.byteAt(i)
-        if ch == 58 and i + 1 < text.length() and text.byteAt(i + 1) == 58 {
-            start = i + 2
-            i = i + 2
-            continue
-        }
-        let word = (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 90) or
-            (ch >= 97 and ch <= 122) or ch == 95 or ch == 46 or ch >= 128
-        if not word {
-            out.append(text.substring(start, i + 1))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    if start < text.length() { out.append(text.substring(start, text.length())) }
-    return out.toString()
+    return typeRefDisplayText(reference.canonicalIdentity())
+}
+
+// `reference` named against the other type of the same message, qualified
+// only when both would read as the same name.
+fun localTypeShownAgainst(reference: TypeRef, other: TypeRef) r: String {
+    return typeRefDisplayAgainst(reference.canonicalIdentity(), other.canonicalIdentity())
 }
 
 // How to convert, for a mismatch of `actual` used as `formal`.
@@ -4926,8 +4916,8 @@ fun localCheckDistinctFlow(resolver: LocalTypeResolver, registry: SemanticDeclar
         typeRefSubstitute(declared, emptyNames, emptyValues), 0, remaining)
     if not localDistinctDisagrees(registry, formal, actual, 0) { return }
     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_DISTINCT_TYPE",
-        "a value of type '" + localDistinctShown(actual) + "' is used where '" +
-            localDistinctShown(formal) + "' is expected; " +
+        "a value of type '" + localTypeShownAgainst(actual, formal) + "' is used where '" +
+            localTypeShownAgainst(formal, actual) + "' is expected; " +
             localDistinctAdvice(registry, formal, actual),
         resolver.env.file, line, column))
 }
@@ -4948,8 +4938,8 @@ fun localCheckDistinctOperands(resolver: LocalTypeResolver, registry: SemanticDe
     if not left.valid { return }
     let right = localDistinctValueType(resolver.env, registry, expression.operands[1])
     if not right.valid or not localDistinctDisagrees(registry, left, right, 0) { return }
-    let leftShown = localDistinctShown(left)
-    let rightShown = localDistinctShown(right)
+    let leftShown = localTypeShownAgainst(left, right)
+    let rightShown = localTypeShownAgainst(right, left)
     var distinctShown = leftShown
     if localDistinctIndex(registry, left) < 0 { distinctShown = rightShown }
     if ordering {
@@ -4985,9 +4975,9 @@ fun localCheckDistinctElements(resolver: LocalTypeResolver, registry: SemanticDe
                 if localDistinctDisagrees(registry, firstType, element, 0) {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_DISTINCT_TYPE",
                         "array element " + (i + 1).toString() + " has type '" +
-                            localDistinctShown(element) + "', but element " +
+                            localTypeShownAgainst(element, firstType) + "', but element " +
                             (first + 1).toString() + " has type '" +
-                            localDistinctShown(firstType) + "'; " +
+                            localTypeShownAgainst(firstType, element) + "'; " +
                             localDistinctAdvice(registry, firstType, element),
                         resolver.env.file, line, column))
                     return
@@ -5124,8 +5114,8 @@ fun localEqualityOperandMismatch(env: LocalTypeEnv, registry: SemanticDeclaratio
             localClassDescendsFrom(registry, rightBase[0], leftBase[0])
     }
     if comparable { return "" }
-    return "cannot compare `" + left.canonicalIdentity() + "` and `" +
-        right.canonicalIdentity() + "` with `" + expression.operator +
+    return "cannot compare `" + localTypeShownAgainst(left, right) + "` and `" +
+        localTypeShownAgainst(right, left) + "` with `" + expression.operator +
         "`: values of these types are never equal; convert one operand " +
         "explicitly or compare values of matching types"
 }
@@ -5153,7 +5143,7 @@ fun localCheckMembershipOperands(resolver: LocalTypeResolver, registry: Semantic
     let base = localLeafName(localTypeBaseName(spelling))
     if base == "" or base == "Array" or base == "List" { return }
     resolver.table.diagnostics.push(SemanticDiagnostic.new("E012",
-        "`in` needs an Array or a `lo..hi` range on its right, not `" + spelling +
+        "`in` needs an Array or a `lo..hi` range on its right, not `" + typeRefDisplayText(spelling) +
         "`; use contains(...) for a String or set, or containsKey(...) for a map",
         resolver.env.file, line, column))
 }
@@ -5238,8 +5228,8 @@ fun localElvisArmMismatch(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     var operator = "?:"
     if expression.kind == "NullCoalesce" { operator = "??" }
     return "the arms of `" + operator + "` have different types: the left yields '" +
-        left.canonicalIdentity() + "' (from '" + leftSpelling + "') but the fallback is '" +
-        right.canonicalIdentity() + "'; give the fallback the left's payload type " +
+        localTypeShownAgainst(left, right) + "' (from '" + typeRefDisplayText(leftSpelling) +
+        "') but the fallback is '" + localTypeShownAgainst(right, left) + "'; give the fallback the left's payload type " +
         "(convert it explicitly), or parenthesize if the fallback was meant to be " +
         "only part of the expression (`(a ?: 0) > 0`)"
 }
@@ -5270,9 +5260,7 @@ fun localCheckArgumentTypes(resolver: LocalTypeResolver, registry: SemanticDecla
     let parameterNames = registry.callableParameterNameList(index)
     var offset = registry.callableReceiverOffset(index)
     if kind == "Function" and receiver != "" { offset = 1 }
-    var shown = canonical
-    let qualifier = shown.lastIndexOf("::")
-    if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+    let shown = typeRefDisplayText(canonical)
     var i = 0
     while i < expression.arguments.length() {
         let argument = expression.arguments[i]
@@ -5469,7 +5457,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
         let formal = parseTypeRef(localParameterSpelling(list, 0), 0, 0, "")
         if localResolveTypeRef(resolver.env, registry, formal, declaredModule, canonical, classOwner) {
             if not localUnifyCallArgument(resolver.env, registry, formal, receiverRef, names, boundNames, boundValues, 0) {
-                if bindingsValid { disagreement = "receiver " + receiverRef.canonicalIdentity() + " for " + formal.canonicalIdentity() }
+                if bindingsValid { disagreement = "receiver " + localTypeShownAgainst(receiverRef, formal) + " for " + localTypeShownAgainst(formal, receiverRef) }
                 bindingsValid = false
             }
         }
@@ -5488,7 +5476,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
                 if localResolveTypeRef(resolver.env, registry, actual, currentModule, currentFunction, currentClass) {
                     let formal = parseTypeRef(names[i], 0, 0, "")
                     if not localUnifyCallArgument(resolver.env, registry, formal, actual, names, boundNames, boundValues, 0) {
-                        if bindingsValid { disagreement = "type argument " + actual.canonicalIdentity() + " for " + names[i] }
+                        if bindingsValid { disagreement = "type argument " + localDistinctShown(actual) + " for " + names[i] }
                         bindingsValid = false
                     }
                 }
@@ -5506,7 +5494,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             let actualResult = localCallResultExpectation(formalResult,
                 resolver.expectedType, names, boundNames, boundValues)
             if not localUnifyCallArgument(resolver.env, registry, formalResult, actualResult, names, boundNames, boundValues, 0) {
-                if bindingsValid { disagreement = "expected result " + actualResult.canonicalIdentity() + " for " + formalResult.canonicalIdentity() }
+                if bindingsValid { disagreement = "expected result " + localTypeShownAgainst(actualResult, formalResult) + " for " + localTypeShownAgainst(formalResult, actualResult) }
                 bindingsValid = false
             }
         }
@@ -5532,7 +5520,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             }
             let actual = parseTypeRef(actualSpelling, 0, 0, "")
             if not localUnifyCallValueArgument(resolver.env, registry, formal, actual, names, boundNames, boundValues) {
-                if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + actual.canonicalIdentity() + " for " + formal.canonicalIdentity() }
+                if bindingsValid { disagreement = "argument " + (i + 1).toString() + " of type " + localTypeShownAgainst(actual, formal) + " for " + localTypeShownAgainst(formal, actual) }
                 bindingsValid = false
             }
         }
@@ -5553,7 +5541,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
                 if not localUnifyCallArgument(resolver.env, registry, formal, actual, names,
                     boundNames, boundValues, 0) {
                     disagreement = "lambda argument " + (i + 1).toString() + " of type " +
-                        actual.canonicalIdentity() + " for " + formal.canonicalIdentity()
+                        localTypeShownAgainst(actual, formal) + " for " + localTypeShownAgainst(formal, actual)
                     bindingsValid = false
                 }
             }
@@ -5562,7 +5550,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
     }
     if not bindingsValid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-            "type arguments disagree with the generic call '" + canonical + "': " + disagreement,
+            "type arguments disagree with the generic call '" + typeRefDisplayText(canonical) + "': " + disagreement,
             resolver.env.file, line, column))
         return
     }
@@ -5611,7 +5599,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             if binding < 0 {
                 if forced {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                        "cannot infer concrete generic call '" + canonical + "'",
+                        "cannot infer concrete generic call '" + typeRefDisplayText(canonical) + "'",
                         resolver.env.file, line, column))
                 }
                 return
@@ -5642,7 +5630,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             if binding < 0 {
                 if localDeclarationTakesOpenFunction(registry, index) {
                     resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                        "cannot infer concrete generic call '" + canonical + "'",
+                        "cannot infer concrete generic call '" + typeRefDisplayText(canonical) + "'",
                         resolver.env.file, line, column))
                 }
                 return
@@ -5673,7 +5661,7 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             }
             if binding < 0 {
                 resolver.table.diagnostics.push(SemanticDiagnostic.new("E_GENERIC_AGGREGATE",
-                    "cannot infer concrete generic call '" + canonical + "'",
+                    "cannot infer concrete generic call '" + typeRefDisplayText(canonical) + "'",
                     resolver.env.file, line, column))
                 return
             }
@@ -5769,7 +5757,7 @@ fun localCheckFunctionItem(resolver: LocalTypeResolver, registry: SemanticDeclar
     }
     if not valid {
         resolver.table.diagnostics.push(SemanticDiagnostic.new("E_TYPE_BOUND",
-            "constrained function item '" + canonical +
+            "constrained function item '" + typeRefDisplayText(canonical) +
             "' requires a compatible concrete function signature", resolver.env.file, line, column))
         return
     }
