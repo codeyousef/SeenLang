@@ -1,0 +1,26 @@
+// EXPECT: E_OWNERSHIP_MOVE_FROM_PLACE
+// EXPECT-TEXT: a field of a temporary whose class declares its own drop
+// An owning `?:` takes whichever arm runs: the found arm moves the payload
+// out of a field of the fresh temporary. When the temporary's class
+// declares drop(), that destructor would run on an object with a missing
+// field, so the move is rejected exactly as the plain field move is
+// (temporary_field_user_drop.seen). Reading the field within the statement
+// stays allowed.
+class Logged {
+    var maybeItems: Array<Int>?
+    fun drop() r: Void { }
+}
+class Holder { var items: Array<Int> }
+fun makeLogged(k: Int) r: Logged {
+    let items = Array<Int>()
+    items.push(k)
+    return Logged{maybeItems: items}
+}
+fun fallback() r: Array<Int> { return Array<Int>() }
+fun consume(own values: Array<Int>) r: Int { return values.length() }
+fun count(values: Array<Int>) r: Int { return values.length() }
+fun returned(k: Int) r: Array<Int> { return makeLogged(k).maybeItems ?: fallback() }
+fun passed(k: Int) r: Int { return consume(makeLogged(k).maybeItems ?: fallback()) }
+fun stored(k: Int) r: Holder { return Holder{items: makeLogged(k).maybeItems ?: fallback()} }
+fun borrowed(k: Int) r: Int { return count(makeLogged(k).maybeItems ?: fallback()) }
+fun main() r: Int { return borrowed(1) }

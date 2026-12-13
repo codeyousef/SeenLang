@@ -1,0 +1,143 @@
+// Kotlin `?.` chains in the parser: `x?.m(args)` is a safe method call
+// (a MethodCall marked as the chain's `?.` link), the links after a `?.`
+// (`.c`, `.m()`, `[i]`) are marked as part of the same chain, and every
+// receiver stays an expression tree (`a?.b.c` used to drop `a?.b` and keep
+// only the name `b`). `!!`, `as` and a parenthesized chain end it.
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat, ParserExpressionNode, resetParserRecoveryErrors, getParserRecoveryErrorCount}
+
+fun expectChain(condition: Bool, message: String) r: Void {
+    if not condition { abort("parser safe chain: " + message) }
+}
+
+// The value of `let v = <source>` in a function body.
+fun valueOf(source: String) r: ParserExpressionNode {
+    expectChain(parsesCleanly(source), source + ": parses without errors")
+    let text = "fun f(a: Int) r: Int {\n let v = " + source + "\n return 0\n}"
+    let lexer = newSeenLexerCompat(text, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    let body = replace(program.items[0].function.body.statements[0].initializer,
+        ParserExpressionNode.new())
+    return body
+}
+
+fun parsesCleanly(source: String) r: Bool {
+    resetParserRecoveryErrors()
+    let text = "fun f(a: Int) r: Int {\n let v = " + source + "\n return 0\n}"
+    let lexer = newSeenLexerCompat(text, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    let program = parser.parse()
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "SyntaxError" { return false }
+        i = i + 1
+    }
+    return getParserRecoveryErrorCount() == 0 and program.items.length() == 1 and
+        program.items[0].function.body.statements.length() == 2
+}
+
+fun isName(node: ParserExpressionNode, name: String) r: Bool {
+    return (node.kind == "VarExpr" or node.kind == "Variable") and node.variableName == name
+}
+
+fun main() r: Int {
+    // x?.m(): a safe call on a named receiver.
+    expectChain(parsesCleanly("name?.length()"), "name?.length() parses")
+    let call = valueOf("name?.length()")
+    expectChain(call.kind == "MethodCall" and call.callee == "length", "safe call kind")
+    expectChain(call.safeCall, "safe call is the chain's ?. link")
+    expectChain(call.literalValue == "name" and call.operands.length() == 0,
+        "named receiver kept by name")
+    expectChain(call.arguments.length() == 0, "no arguments")
+
+    // obj?.compute(x, 2): arguments are kept.
+    let withArgs = valueOf("obj?.compute(a, 2)")
+    expectChain(withArgs.kind == "MethodCall" and withArgs.safeCall and
+        withArgs.arguments.length() == 2, "safe call keeps its arguments")
+
+    // make()?.size(): an expression receiver stays a tree.
+    let exprReceiver = valueOf("make()?.size()")
+    expectChain(exprReceiver.kind == "MethodCall" and exprReceiver.safeCall and
+        exprReceiver.literalValue == "" and exprReceiver.operands.length() == 1 and
+        exprReceiver.operands[0].kind == "Call" and exprReceiver.operands[0].callee == "make",
+        "call receiver kept as an operand")
+
+    // a?.b.c: `.c` is a later link whose receiver is the `a?.b` link.
+    let chain = valueOf("a?.b.c")
+    expectChain(chain.kind == "SafeNavigation" and chain.variableName == "c" and
+        chain.safeLink, "a?.b.c: .c continues the chain")
+    expectChain(chain.operands.length() == 1, "a?.b.c keeps its receiver")
+    let head = chain.operands[0]
+    expectChain(head.kind == "SafeNavigation" and head.variableName == "b" and
+        head.safeCall and isName(head.operands[0], "a"), "a?.b.c: receiver is a?.b")
+
+    // a?.b?.c: two `?.` links.
+    let twice = valueOf("a?.b?.c")
+    expectChain(twice.kind == "SafeNavigation" and twice.safeCall and
+        twice.operands[0].kind == "SafeNavigation" and
+        twice.operands[0].safeCall, "a?.b?.c: two ?. links")
+
+    // a?.f()?.g() and a?.f().g(): calls in a chain.
+    let calls = valueOf("a?.f()?.g()")
+    expectChain(calls.kind == "MethodCall" and calls.callee == "g" and
+        calls.safeCall and calls.operands.length() == 1 and
+        calls.operands[0].kind == "MethodCall" and calls.operands[0].callee == "f" and
+        calls.operands[0].safeCall, "a?.f()?.g()")
+    let continued = valueOf("a?.f().g(1)")
+    expectChain(continued.kind == "MethodCall" and continued.callee == "g" and
+        continued.safeLink and continued.arguments.length() == 1 and
+        continued.operands.length() == 1 and continued.operands[0].callee == "f",
+        "a?.f().g(1): .g continues the chain")
+    let fieldThenCall = valueOf("a?.b.len()")
+    expectChain(fieldThenCall.kind == "MethodCall" and fieldThenCall.safeLink and
+        fieldThenCall.operands.length() == 1 and
+        fieldThenCall.operands[0].kind == "SafeNavigation", "a?.b.len()")
+
+    // a?.items[0]: an index continues the chain.
+    let indexed = valueOf("a?.items[0]")
+    expectChain(indexed.kind == "IndexAccess" and indexed.safeLink and
+        indexed.operands[0].kind == "SafeNavigation", "a?.items[0]")
+
+    // a?.b!!.c: `!!` applies to the whole chain and ends it.
+    let forced = valueOf("a?.b!!.c")
+    expectChain(forced.kind == "MemberAccess" and not forced.safeCall and not forced.safeLink and
+        forced.variableName == "c", "a?.b!!.c: .c is a plain member access")
+    let unwrap = forced.operands[0]
+    expectChain(unwrap.kind == "MethodCall" and unwrap.callee == "unwrap" and
+        unwrap.operands.length() == 1 and unwrap.operands[0].kind == "SafeNavigation",
+        "a?.b!! unwraps the chain, not the name b")
+    let forcedCall = valueOf("a?.f()!!")
+    expectChain(forcedCall.kind == "MethodCall" and forcedCall.callee == "unwrap" and
+        forcedCall.operands[0].kind == "MethodCall" and forcedCall.operands[0].safeCall,
+        "a?.f()!!")
+
+    // make(1)!!.length(): `!!` on a call result, then a call on the payload.
+    let bangCall = valueOf("make(1)!!.length()")
+    expectChain(bangCall.kind == "MethodCall" and bangCall.callee == "length" and
+        bangCall.operands.length() == 1 and bangCall.operands[0].callee == "unwrap" and
+        bangCall.operands[0].operands.length() == 1 and
+        bangCall.operands[0].operands[0].kind == "Call", "make(1)!!.length()")
+
+    // a?.b ?: 0 and a?.f() ?: 0: `?:` takes the whole chain.
+    let elvis = valueOf("a?.b.c ?: 0")
+    expectChain((elvis.kind == "Elvis" or elvis.kind == "NullCoalesce") and
+        elvis.operands[0].kind == "SafeNavigation" and elvis.operands[0].safeLink,
+        "?: takes the chain")
+    let elvisCall = valueOf("name?.length() ?: 0")
+    expectChain((elvisCall.kind == "Elvis" or elvisCall.kind == "NullCoalesce") and
+        elvisCall.operands[0].kind == "MethodCall" and elvisCall.operands[0].safeCall,
+        "?: takes a safe call")
+
+    // (a?.b).c: the parentheses end the chain; the receiver tree is kept.
+    let paren = valueOf("(a?.b).c")
+    expectChain(paren.kind == "MemberAccess" and not paren.safeCall and not paren.safeLink and
+        paren.operands.length() == 1 and paren.operands[0].kind == "SafeNavigation",
+        "(a?.b).c keeps the parenthesized chain")
+
+    // `a.b` outside a chain is unchanged.
+    let plain = valueOf("a.b.c")
+    expectChain(plain.kind == "MemberAccess" and not plain.safeCall and not plain.safeLink, "a.b.c unchanged")
+    println("PASS: ?. calls and chains parse with their receivers")
+    return 0
+}

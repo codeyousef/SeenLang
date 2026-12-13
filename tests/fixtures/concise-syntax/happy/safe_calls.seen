@@ -1,0 +1,92 @@
+// Kotlin `?.` calls and chains: `x?.m(args)` calls m only when x is present
+// and is null otherwise; the receiver is evaluated once; after `?.` the rest
+// of the chain (`a?.b.c`, `a?.f().g()`) is skipped when the receiver is null;
+// `?.`, `!!` and `?:` combine as in Kotlin.
+var calls: Int = 0
+var finds: Int = 0
+
+class Inner {
+    var v: Int
+    var name: String
+    fun twice() r: Int {
+        calls = calls + 1
+        return this.v * 2
+    }
+    fun label(prefix: String) r: String {
+        calls = calls + 1
+        return prefix + this.name
+    }
+}
+
+class Outer {
+    var inner: Inner
+    var spare: Inner?
+    fun compute(x: Int) r: Int {
+        calls = calls + 1
+        return this.inner.v + x
+    }
+    fun spareOrNull() r: Inner? { return this.spare }
+    fun copyInner() r: Inner { return Inner{v: this.inner.v + 1, name: this.inner.name} }
+}
+
+fun find(k: Int) r: Outer? {
+    finds = finds + 1
+    if k < 0 { return null }
+    var spare: Inner? = null
+    if k > 5 { spare = Inner{v: k * 10, name: "spare"} }
+    return Outer{inner: Inner{v: k, name: "n" + k.toString()}, spare: spare}
+}
+
+fun text(k: Int) r: String? {
+    if k < 0 { return null }
+    return "word-" + k.toString()
+}
+
+fun main() r: Int {
+    let some = find(3)
+    let none = find(-1)
+    // x?.m(args): the call runs only on a present receiver.
+    calls = 0
+    let a = some?.compute(4) ?: -1
+    let b = none?.compute(4) ?: -1
+    println("call " + a.toString() + " " + b.toString() + " calls=" + calls.toString())
+    // A method of a String? payload.
+    let t = text(12)?.length() ?: -1
+    let u = text(-1)?.length() ?: -1
+    println("string " + t.toString() + " " + u.toString())
+    // The receiver is evaluated once, whatever the chain does with it.
+    finds = 0
+    let once = find(5)?.compute(1) ?: -1
+    let onceNull = find(-5)?.compute(1) ?: -1
+    println("once " + once.toString() + " " + onceNull.toString() + " finds=" + finds.toString())
+    // a?.b.c and a?.b.m(): the rest of the chain is skipped on null.
+    calls = 0
+    let d = some?.inner.v ?: -1
+    let e = none?.inner.v ?: -1
+    let f = some?.inner.twice() ?: -1
+    let g = none?.inner.twice() ?: -1
+    println("chain " + d.toString() + " " + e.toString() + " " + f.toString() + " " +
+        g.toString() + " calls=" + calls.toString())
+    // a?.f().g() and a?.f()?.g(): calls inside a chain.
+    let h = some?.copyInner().twice() ?: -1
+    let i = none?.copyInner().twice() ?: -1
+    let big = find(7)
+    let j = big?.spareOrNull()?.twice() ?: -1
+    let k = some?.spareOrNull()?.twice() ?: -1
+    println("calls " + h.toString() + " " + i.toString() + " " + j.toString() + " " + k.toString())
+    // a?.b?.c with a nullable middle link.
+    let m = big?.spare?.v ?: -1
+    let n = some?.spare?.v ?: -1
+    let o = none?.spare?.v ?: -1
+    println("nested " + m.toString() + " " + n.toString() + " " + o.toString())
+    // String results and arguments.
+    let p = some?.inner.label("<") ?: "none"
+    let q = none?.inner.label("<") ?: "none"
+    println("label " + p + " " + q)
+    // `!!` asserts the whole chain; `?:` supplies a default for it.
+    let r = some?.inner!!.v
+    let s = (big?.spare ?: Inner{v: -9, name: "x"}).v
+    let w = (some?.spare ?: Inner{v: -9, name: "x"}).v
+    println("assert " + r.toString() + " " + s.toString() + " " + w.toString())
+    return 0
+}

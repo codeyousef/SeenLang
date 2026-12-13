@@ -156,6 +156,19 @@ main exit"
 expect_output defer_closure en "$defer_closure_expected"
 expect_asan_clean defer_closure "$defer_closure_expected"
 
+# Kotlin `?.` calls and chains: no call on a null receiver, the receiver
+# evaluated once, the rest of a chain skipped, `!!` and `?:` on a chain.
+safe_calls_expected="call 7 -1 calls=1
+string 7 -1
+once 6 -1 finds=2
+chain 3 -1 6 -1 calls=1
+calls 8 -1 140 -1
+nested 70 -1 -1
+label <n3 none
+assert 3 70 -9"
+expect_output safe_calls en "$safe_calls_expected"
+expect_asan_clean safe_calls "$safe_calls_expected"
+
 expect_output inherited_fields en "inherit c 4 2 d 4 7 4 3"
 
 expect_output block_lambda en "lambda 17 15 15 10 calls=2 plain=6 base=5"
