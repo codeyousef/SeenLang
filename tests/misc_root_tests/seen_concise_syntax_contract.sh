@@ -157,7 +157,9 @@ expect_output defer_closure en "$defer_closure_expected"
 expect_asan_clean defer_closure "$defer_closure_expected"
 
 # Kotlin `?.` calls and chains: no call on a null receiver, the receiver
-# evaluated once, the rest of a chain skipped, `!!` and `?:` on a chain.
+# evaluated once, the rest of a chain skipped, `!!` and `?:` on a chain. A
+# `?.` value is a real `T?`: present zero values (0, false, "") stay present
+# through `?:`, `!!`, `== null`, bindings, arguments, returns and text.
 safe_calls_expected="call 7 -1 calls=1
 string 7 -1
 once 6 -1 finds=2
@@ -166,7 +168,14 @@ calls 8 -1 140 -1
 nested 70 -1 -1
 label <n3 none
 assert 3 70 -9
-bang 10 4"
+bang 10 4
+zero 0 0 [] false true
+null false true true false true false
+bang0 0 2 0
+kept 0 null [] 0 null 0
+either 0 null
+pass 0 7 0 take 2 5
+ext 1 -1"
 expect_output safe_calls en "$safe_calls_expected"
 expect_asan_clean safe_calls "$safe_calls_expected"
 

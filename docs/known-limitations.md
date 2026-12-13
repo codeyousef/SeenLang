@@ -128,11 +128,7 @@ the nondeterministic usage where allowed.
   `if`/`while` regions and after an early exit. Checks inside a condition do
   not narrow the rest of the same condition (`x != null and x.value > 0`
   must be split), `T?` values of value types (`Int?`, `String?`) are not
-  smart-cast (use `?:` or `unwrap()`), and `x?.field` and `x?.method()` yield
-  the member's zero value rather than a nullable result when the member's
-  type is not itself nullable (the checker types them `T?`): `x?.count ?: -1`
-  is `-1` when `count` is 0, and `(x?.flag)!!` cannot detect a null `x` for a
-  scalar or String member (it does for class and Array members). `if let` parses, but it compiles only
+  smart-cast (use `?:` or `unwrap()`). `if let` parses, but it compiles only
   for `Link<T>?` values. Code generation does not support it on other `T?`
   values yet, so use an `!= null` check there.
 - A smart-cast `T?` is accepted as a `T` in member access, arguments of user

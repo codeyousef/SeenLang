@@ -25,6 +25,8 @@ import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, getNextRegFn, getNextBlockFn, emitNullPointerCheckImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl}
+import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState}
+import codegen.ir_expr_type_driver.{isSafeValueNodeState}
 
 class BinaryDriverResult {
     var resultReg: String
@@ -117,6 +119,16 @@ fun lowerComparisonOperandState(ctx: CodegenLoweringContext,
     return lowerBinaryOperandState(ctx, expr)
 }
 
+// A comparison only reads its operands: a `?.` chain boxed with its
+// payload (`a?.n == 3`) is dropped when the statement ends.
+fun parkFreshNullableComparisonOperandState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, valueReg: String, valueType: String) r: Void {
+    if not valueReg.startsWith("%") or not isSafeValueNodeState(expr) { return }
+    if dropFreshNullableBoxState(ctx, expr, valueType) {
+        dropParkTemporaryReceiverState(valueReg, valueType)
+    }
+}
+
 // `==`, `!=` and ordering with a nullable operand (emitNullableComparisonState),
 // or a result with an empty register when neither operand is nullable.
 fun generateNullableComparisonState(ctx: CodegenLoweringContext,
@@ -132,7 +144,9 @@ fun generateNullableComparisonState(ctx: CodegenLoweringContext,
         return BinaryDriverResult.new("", boundsCheckLabelCount, 0, 0)
     }
     let leftReg = lowerComparisonOperandState(ctx, leftExpr, leftOperandType)
+    parkFreshNullableComparisonOperandState(ctx, leftExpr, leftReg, leftOperandType)
     let rightReg = lowerComparisonOperandState(ctx, rightExpr, rightOperandType)
+    parkFreshNullableComparisonOperandState(ctx, rightExpr, rightReg, rightOperandType)
     let countBox = Array<Int>()
     countBox.push(boundsCheckLabelCount)
     let resultReg = emitNullableComparisonState(ctx,

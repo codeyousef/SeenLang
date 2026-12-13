@@ -17,7 +17,7 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot, dropRegisterBorrowBindingSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
-import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState, isSafeChainLinkState, safeChainPlainState, safeChainReceiverExprState, safeChainPayloadTypeState}
+import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState, safeChainPlainState, safeChainReceiverExprState, safeChainPayloadTypeState, isSafeValueNodeState, safeLiftNullableTypeState, isSafeChainUnwrapState}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
@@ -2350,6 +2350,8 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
         }
     }
 
+    // `x?.inner`: a fresh header around the borrowed field (box kind 2).
+    if isSafeValueNodeState(expr) { return dropSafeValueBoxKindState(ctx, expr) == 2 }
     let owner = dropOwnerEntryOfExprState(expr, getSharedCodegenState().varNames)
     if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() or
         ownershipNullableHeaderPayload(dropOwnerType(owner)) != "" }
@@ -2551,7 +2553,9 @@ fun dropNullableHeaderProducedState(ctx: CodegenLoweringContext,
     if expr.kind == "VarExpr" or expr.kind == "Variable" { return value }
     let descriptor = dropNullableHeaderDescriptorState(ctx, expr)
     var fresh = value
-    if expr.kind != "Call" and expr.kind != "MethodCall" {
+    // A `?.` chain built its header itself (generateSafeValueState).
+    if expr.kind != "Call" and expr.kind != "MethodCall" and
+        not isSafeValueNodeState(expr) {
         fresh = dropSnapshotNullableHeaderState(getSharedCodegenState().output, descriptor, value)
     }
     dropEnsureGlueState(descriptor)
@@ -2662,6 +2666,28 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
         return dropInitializerShapeTypedState(ctx,
             operatorMethodCallState(ctx, expr, operatorNegate), bindingTypes)
     }
+    // `x?.n`, `x?.m()`, `a?.b.c`: a fresh `T?` box owning its payload is a
+    // fresh owner; a header around a borrowed payload is a view (its own
+    // protocol, dropOwnsNullableViewHeaderState); a chain whose plain value is
+    // already nullable owns what the plain chain owns (null is the zero
+    // handle, which every drop treats as empty).
+    if isSafeValueNodeState(expr) {
+        let plain = dropSafeValuePlainViewState(ctx, expr)
+        let boxKind = dropSafeValueBoxKindForState(ctx, plain,
+            inferLoweredExpressionType(ctx, plain))
+        if boxKind == 1 { return 1 }
+        if boxKind == 2 { return 0 }
+        return dropInitializerShapeTypedState(ctx, plain, bindingTypes)
+    }
+    // `(a?.make())!!` yields the plain value itself (generateSafeChainUnwrapState):
+    // a fresh owner when the plain chain makes one. A payload read out of a
+    // nullable plain value is a borrow, as for `found!!`.
+    if isSafeChainUnwrapState(expr) {
+        let unwrapped = dropSafeValuePlainViewState(ctx, expr.operands[0])
+        let unwrappedType = inferLoweredExpressionType(ctx, unwrapped)
+        if unwrappedType.endsWith("?") { return 0 }
+        return dropInitializerShapeTypedState(ctx, unwrapped, bindingTypes)
+    }
     if kind == "Call" {
         if bindingTypes and dropFunctionValueReturnsBorrowState(expr,
             getSharedCodegenState().varNames, getSharedCodegenState().varTypes) { return 0 }
@@ -2677,16 +2703,6 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     // `var x: T? = null` owns its (empty) nullable: a later explicit free
     // of the local is a no-op, not a free of a borrow.
     if narrowIsNullLiteralImpl(expr) { return 1 }
-    // `x?.m()`, `a?.b.c`: the result of the plain chain over the payload
-    // (zero when the receiver is null, which every drop treats as empty).
-    if isSafeChainLinkState(expr) {
-        let payload = ParserExpressionNode.new()
-        payload.kind = "PrecomputedValue"
-        payload.literalType = safeChainPayloadTypeState(inferLoweredExpressionType(ctx,
-            safeChainReceiverExprState(expr)))
-        return dropInitializerShapeTypedState(ctx, safeChainPlainState(expr, payload),
-            bindingTypes)
-    }
     if kind == "MethodCall" {
         if dropMethodCallReturnsOwnerState(ctx, expr, true) {
             return 1
@@ -2695,6 +2711,40 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     }
     if dropOwnerEntryOfExprState(expr, getSharedCodegenState().varNames) >= 0 { return 2 }
     return 0
+}
+
+// The plain form of a `?.` chain value (isSafeValueNodeState) over its
+// payload, for type and ownership queries only (the payload is not lowered).
+fun dropSafeValuePlainViewState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: ParserExpressionNode {
+    let payload = ParserExpressionNode.new()
+    payload.kind = "PrecomputedValue"
+    payload.literalType = safeChainPayloadTypeState(inferLoweredExpressionType(ctx,
+        safeChainReceiverExprState(expr)))
+    return safeChainPlainState(expr, payload)
+}
+
+// How a `?.` chain value is represented when a consumer needs it as a value
+// (generateSafeValueState), from its plain form and that form's type:
+//   0 the plain value as is: its type is already nullable, or its nullable
+//     form is the same word with zero for null (safeLiftNullableTypeState)
+//   1 a fresh `T?` box that owns its payload: a scalar, a String (the box
+//     takes its own count), a Value the store copies, or a fresh owner
+//   2 a fresh header around a borrowed payload (a field read, a borrowed
+//     result): a nullable view header that owns only itself
+fun dropSafeValueBoxKindForState(ctx: CodegenLoweringContext,
+    plain: ParserExpressionNode, plainType: String) r: Int {
+    if plainType == "" or safeLiftNullableTypeState(plainType) == plainType { return 0 }
+    if plainType == "String" or dropResultCannotBorrowState(plainType) { return 1 }
+    if dropUsesMemberwiseCopyState(plainType) or isInlineDataStructState(plainType) { return 1 }
+    if dropInitializerShapeTypedState(ctx, plain, true) == 1 { return 1 }
+    return 2
+}
+
+fun dropSafeValueBoxKindState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Int {
+    let plain = dropSafeValuePlainViewState(ctx, expr)
+    return dropSafeValueBoxKindForState(ctx, plain, inferLoweredExpressionType(ctx, plain))
 }
 
 // A non-Copy branch result owns only when every value-producing arm
@@ -4282,7 +4332,10 @@ fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
 fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or not receiverType.endsWith("?") { return false }
-    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" { return false }
+    // A `?.` chain value boxed with its payload (dropSafeValueBoxKindState 1)
+    // is such a box too.
+    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
+        not isSafeValueNodeState(receiverExpr) { return false }
     if receiverExpr.callee.startsWith("__") { return false }
     if dropOwnsNullableViewHeaderState(ctx, receiverExpr) { return false }
     if dropKindOfTypeState(receiverType) != 4 { return false }
@@ -5054,6 +5107,7 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
     if not dropGlueActive() or terminated { return }
     if expr.kind != "Call" and expr.kind != "MethodCall" and
         expr.kind != "StructLiteral" and expr.kind != "ArrayLiteral" and
+        not isSafeValueNodeState(expr) and
         not dropIsOperatorCallState(ctx, expr) {
         return
     }

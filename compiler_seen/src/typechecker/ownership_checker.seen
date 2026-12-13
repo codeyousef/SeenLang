@@ -63,7 +63,7 @@ import typechecker.ownership_rules.{functionTypeDisplay}
 import typechecker.local_types.{LocalTypeTable, LocalTypeEnv, localTypeIsResult}
 import typechecker.local_types.{localPropagatedType}
 import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
-import typechecker.local_types.{localTypeOfExpression, localReceiverType}
+import typechecker.local_types.{localTypeOfExpression, localReceiverType, localSafeChainPlainType}
 import typechecker.local_types.{localCalleeIndex, localBeginFunction}
 import typechecker.local_types.{localCallableReturnsBorrow, localExtractionLaterUse}
 import typechecker.local_types.{localCallableConsumesReceiver}
@@ -1803,6 +1803,16 @@ fun ownArgumentsTyped(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeT
             if i == 0 and declarationIndex >= 0 and
                 ownershipIsNullableConstructor(registry.canonicalNames[declarationIndex]) and
                 ownOwnsNullableViewHeader(c, registry, call) { transfers = false }
+            // `x?.f()` with an imported receiver function `f(own x: T)`:
+            // the payload stays inside the nullable, which '?.' only borrows.
+            if transfers and i == 0 and (call.safeCall or call.safeLink) {
+                ownReport(c, "E_OWNERSHIP_MOVE_FROM_PLACE", "place", calleeText,
+                    "cannot call '" + calleeText + "' through '?.': it takes ownership of " +
+                    "its receiver, and '?.' only borrows the value inside the nullable; " +
+                    "check it first (`if x != null { x." + calleeText + "() }`) or take " +
+                    "the value out with `?:` or `!!`")
+                transfers = false
+            }
             if transfers {
                 // An inferred `own`: say which line of the callee keeps it.
                 if declarationIndex >= 0 {
@@ -3046,6 +3056,16 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         ownConsumeName(c, rootBody, localTypes, registry, name, identity, context)
         return
     }
+    // `x?.n` with a Copy or String `n` is a new `T?` holding its own copy
+    // (code generation boxes it): consuming it moves nothing out of x.
+    if kind == "SafeNavigation" or expression.safeCall or expression.safeLink {
+        let plainIdentity = localSafeChainPlainType(c.env, registry, expression)
+        if plainIdentity != "" and not localTypeIsRawNullable(plainIdentity) and
+            (plainIdentity == "String" or ownCopyState(c, registry, plainIdentity) == 1) {
+            ownRead(c, rootBody, localTypes, registry, expression)
+            return
+        }
+    }
     if kind == "MemberAccess" or kind == "IndexAccess" or
         kind == "SafeNavigation" {
 
@@ -3079,7 +3099,15 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     if (kind == "Elvis" or kind == "NullCoalesce") and
         expression.operands.length() > 1 {
 
-        ownConsume(c, rootBody, localTypes, registry, expression.operands[0], context)
+        // A Copy result (`x ?: 7` on an `Int?`, `name ?: "none"`) is copied
+        // out of the found box: the left operand is only read, so a
+        // borrowed `T?` parameter may supply it.
+        let resultIdentity = localTypeOfExpression(c.env, registry, expression)
+        if ownCopyState(c, registry, resultIdentity) == 1 {
+            ownRead(c, rootBody, localTypes, registry, expression.operands[0])
+        } else {
+            ownConsume(c, rootBody, localTypes, registry, expression.operands[0], context)
+        }
         let before = ownSnapshot(c)
         ownConsume(c, rootBody, localTypes, registry, expression.operands[1], context)
         ownJoin(c, before)

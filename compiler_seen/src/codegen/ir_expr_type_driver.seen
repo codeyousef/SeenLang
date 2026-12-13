@@ -3,7 +3,7 @@ import codegen.ir_when_expr_plan.{currentWhenSubjectTypeImpl}
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
-import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl}
+import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentAliasImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl}
@@ -733,14 +733,18 @@ fun safeNavigationPayloadTypeState(receiverType: String) r: String {
 // followed by later links (safeLink: `.c`, `.m(...)`, `[i]`). When the
 // `?.` receiver is null the whole rest of the chain is skipped. A chain is
 // lowered as its plain form (`x.m(...).c`) over the receiver's payload,
-// inside the branch where the receiver is present, and yields the plain
-// form's own type: its zero value when the receiver is null, as `?.` on a
-// field does (docs/known-limitations.md).
+// inside the branch where the receiver is present. Its value is the plain
+// form's type made nullable (safeLiftNullableTypeState): `x?.count` is an
+// `Int?` that is null when x is, never the zero value of Int.
 
-// A node lowered as a whole chain by generateSafeChainState: a safe method
-// call, or a later link. A SafeNavigation that is itself the `?.` link
-// keeps its own lowering (generateSafeNavigationState).
+// A chain node other than a `?.` field read: a safe method call, or a
+// later link (isSafeValueNodeState covers both). A `?.` call of an imported
+// receiver function is normalised to a Call whose first argument is the
+// receiver (localNormalizeImportedReceiver).
 fun isSafeChainLinkState(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "Call" {
+        return (expr.safeCall or expr.safeLink) and expr.arguments.length() > 0
+    }
     if expr.safeLink {
         return expr.kind == "SafeNavigation" or expr.kind == "MethodCall" or
             expr.kind == "IndexAccess"
@@ -748,9 +752,45 @@ fun isSafeChainLinkState(expr: ParserExpressionNode) r: Bool {
     return expr.safeCall and expr.kind == "MethodCall"
 }
 
-// `(a?.b)!!` (or unwrap/expect on a `?.` chain): the chain's own value,
-// checked against null (generateSafeChainUnwrapState) when that value is
-// not itself a `T?` box (whose unwrap is the ordinary one).
+// A node whose value is a `?.` chain (lowered by lowerSafeChainPlainValueState):
+// a SafeNavigation (`x?.f`, or a later `.f` link) or a chain link.
+fun isSafeValueNodeState(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "SafeNavigation" or isSafeChainLinkState(expr)
+}
+
+// The type of a `?.` chain whose plain form has type `plainType`: `T?` for
+// a plain T, which a null receiver makes null (Kotlin). A type that is
+// already nullable stays as it is, and so do Void and the types whose
+// nullable form is the same word with zero for null (a Link, a function
+// value, a raw pointer) or that have no boxed form here (a `dyn` object).
+fun safeLiftNullableTypeState(plainType: String) r: String {
+    if plainType == "" or plainType == "Void" or plainType == "Unit" or
+        plainType == "Unknown" { return plainType }
+    if plainType.startsWith("(") or plainType.startsWith("fn(") { return plainType }
+    if plainType.endsWith("?") { return plainType }
+    if isLinkTypeName(plainType) or plainType.startsWith("*") or
+        plainType.startsWith("dyn ") { return plainType }
+    return plainType + "?"
+}
+
+// The type a `?.` link reads its member from, given its receiver's type: a
+// `T?` box's payload T, a `Link<T>?` itself (its member access dereferences
+// the link), or a receiver that is not nullable as it is.
+fun safeValuePayloadTypeState(receiverType: String) r: String {
+    if receiverType == "" { return "" }
+    let boxed = safeNavigationPayloadTypeState(receiverType)
+    if boxed != "" { return boxed }
+    if isLinkTypeName(receiverType) { return receiverType }
+    if receiverType.startsWith("(") or receiverType.startsWith("fn(") { return receiverType }
+    if receiverType.length() > 1 and receiverType.endsWith("?") {
+        return receiverType.substring(0, receiverType.length() - 1)
+    }
+    return receiverType
+}
+
+// `(a?.b)!!` (or unwrap/expect on a `?.` chain): lowered without a box
+// (generateSafeChainUnwrapState): a null chain stops with the unwrap
+// failure, a present one yields its plain value.
 fun isSafeChainUnwrapState(expr: ParserExpressionNode) r: Bool {
     if expr.kind != "MethodCall" or (expr.safeCall or expr.safeLink) or
         expr.operands.length() != 1 or expr.literalValue != "" { return false }
@@ -761,8 +801,12 @@ fun isSafeChainUnwrapState(expr: ParserExpressionNode) r: Bool {
 
 // What the chain's `?.` link reads from (the receiver of the nearest link
 // that is not a later link): a copy of its receiver tree, or the receiver
-// named by `x?.m()`. Lowered once (generateSafeChainState).
+// named by `x?.m()`. Lowered once (lowerSafeChainPlainValueState).
 fun safeChainReceiverExprState(expr: ParserExpressionNode) r: ParserExpressionNode {
+    if expr.kind == "Call" and expr.arguments.length() > 0 {
+        if expr.safeLink { return safeChainReceiverExprState(expr.arguments[0]) }
+        return disjointCopyExpression(expr.arguments[0])
+    }
     if expr.safeLink and expr.operands.length() > 0 {
         return safeChainReceiverExprState(expr.operands[0])
     }
@@ -786,11 +830,17 @@ fun safeChainPlainLinkState(link: ParserExpressionNode,
     plain.operator = link.operator
     plain.literalType = link.literalType
     plain.unsafeContext = link.unsafeContext
-    plain.operands.push(receiver)
+    var i = 0
+    if link.kind == "Call" {
+        // `f(receiver, args)`: the receiver replaces the first argument.
+        plain.arguments.push(receiver)
+        i = 1
+    } else {
+        plain.operands.push(receiver)
+    }
     if link.kind == "IndexAccess" and link.operands.length() > 1 {
         plain.operands.push(disjointCopyExpression(link.operands[1]))
     }
-    var i = 0
     while i < link.arguments.length() {
         plain.arguments.push(disjointCopyExpression(link.arguments[i]))
         i = i + 1
@@ -802,6 +852,10 @@ fun safeChainPlainLinkState(link: ParserExpressionNode,
 // payload from `payload` (a PrecomputedValue).
 fun safeChainPlainState(expr: ParserExpressionNode,
     own payload: ParserExpressionNode) r: ParserExpressionNode {
+    if expr.kind == "Call" and expr.safeLink and expr.arguments.length() > 0 {
+        let innerCall = safeChainPlainState(expr.arguments[0], payload)
+        return safeChainPlainLinkState(expr, innerCall)
+    }
     if expr.safeLink and expr.operands.length() > 0 {
         let inner = safeChainPlainState(expr.operands[0], payload)
         return safeChainPlainLinkState(expr, inner)
@@ -812,12 +866,11 @@ fun safeChainPlainState(expr: ParserExpressionNode,
 // The type a `?.` link reads its member from: a `T?` Option box's payload,
 // else the receiver's own type (a `Link<T>?`, or a value already plain).
 fun safeChainPayloadTypeState(receiverType: String) r: String {
-    let payload = safeNavigationPayloadTypeState(receiverType)
-    if payload != "" { return payload }
-    return receiverType
+    return safeValuePayloadTypeState(receiverType)
 }
 
-// The type of a chain node: its plain form's type over the payload.
+// The type of a chain node: its plain form's type over the payload, made
+// nullable (safeLiftNullableTypeState).
 fun inferSafeChainTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
@@ -832,19 +885,18 @@ fun inferSafeChainTypeState(expr: ParserExpressionNode,
     let plainType = inferExpressionTypeState(plain, varNames, varTypes,
         stringConstants)
     if plainType == "Unknown" { return "" }
-    return plainType
+    return safeLiftNullableTypeState(plainType)
 }
 
-// `x?.member` yields the member's own type (its zero value when x is null):
-// the member read off the payload, or off the receiver itself.
+// `x?.member` yields the member's type made nullable: the member read off
+// the payload, or off the receiver itself.
 fun inferSafeNavigationTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
     if expr.operands.length() == 0 { return "" }
     let receiverType = inferExpressionTypeState(expr.operands[0], varNames,
         varTypes, stringConstants)
-    var viewType = safeNavigationPayloadTypeState(receiverType)
-    if viewType == "" { viewType = receiverType }
+    let viewType = safeValuePayloadTypeState(receiverType)
     if viewType == "" or viewType == "Unknown" { return "" }
     let view = ParserExpressionNode.new()
     view.kind = "PrecomputedValue"
@@ -856,7 +908,7 @@ fun inferSafeNavigationTypeState(expr: ParserExpressionNode,
     let memberType = inferExpressionTypeState(member, varNames, varTypes,
         stringConstants)
     if memberType == "Unknown" { return "" }
-    return memberType
+    return safeLiftNullableTypeState(memberType)
 }
 
 fun tryInferNullishSpecialExprTypeState(expr: ParserExpressionNode,
@@ -872,6 +924,13 @@ fun tryInferNullishSpecialExprTypeState(expr: ParserExpressionNode,
         expr.operands.length() > 0 {
         operandType = inferExpressionTypeState(expr.operands[0], varNames,
             varTypes, stringConstants)
+        // `a ?: b` with a nullable fallback is nullable (Kotlin): the found
+        // value itself, or the fallback (generateNullableElvisState).
+        if expr.operands.length() > 1 and isTopLevelNullableTypeImpl(operandType) and
+            isTopLevelNullableTypeImpl(inferExpressionTypeState(expr.operands[1],
+                varNames, varTypes, stringConstants)) {
+            return operandType
+        }
     }
     return inferNullishSpecialExprTypeImpl(expr.kind, operandType)
 }
@@ -1131,7 +1190,7 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
     if expr.kind == "WhenSubject" { return currentWhenSubjectTypeImpl() }
     if expr.kind == "PrecomputedValue" { return expr.literalType }
     if expr.kind == "Closure" { return moduleFunctionValueExpressionSignatureImpl(expr) }
-    if isSafeChainLinkState(expr) {
+    if isSafeValueNodeState(expr) {
         return inferSafeChainTypeState(expr, varNames, varTypes, stringConstants)
     }
     if isSafeChainUnwrapState(expr) {

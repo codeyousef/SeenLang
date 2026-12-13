@@ -126,6 +126,12 @@ a safe call such as `find(k)?.size()` and a chain such as
 `find(k)?.make().count`: the box, its payload and each fresh value inside
 the chain are dropped when the statement ends. A String payload kept by a
 binding is copied first.
+A `?.` value kept as a `T?` is a fresh box: for a scalar or String member it
+owns its own copy, for a fresh result (`a?.make()`) it owns that result, and
+for a class or Array field (`a?.inner`) it is a header around the borrowed
+field that frees only itself. `find(k)!!` and `find(k).expect(..)` kept by a
+binding or an `own` parameter move the payload out of the fresh box, which is
+then dropped.
 [Safe call temporaries](../tests/memory/test_safe_call_temporaries.seen)
 
 A class can declare a destructor. It runs first; then the owned fields are

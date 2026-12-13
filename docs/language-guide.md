@@ -755,12 +755,19 @@ receiver is null, so `user?.address.city` is null when `user` is, and
 `!!` and `?:` apply to the whole chain (`user?.address!!.city`,
 `user?.name() ?: "guest"`). A method that takes ownership of its receiver
 (`own this`) cannot be called through `?.` (`E_OWNERSHIP_MOVE_FROM_PLACE`):
-check the value with `!= null` first.
+check the value with `!= null` first. An imported receiver function
+(`import str.string.{lines}`, then `text?.lines()`) works through `?.` too.
 
-The checker types a `?.` result as `T?`. Code generation currently reads a
-plain field or method result as its own type with its zero value when the
-receiver is null, so `?.` on an `Int` member followed by `?:` cannot tell a
-null receiver from a zero member. See [Known Limitations](known-limitations.md#language-and-code-generation).
+A `?.` result is a real `T?`: null exactly when a receiver was null, so a
+present member equal to its type's zero value stays present
+(`counter?.count ?: -1` is `0` for a count of 0, and `counter?.count ==
+null` is false). Kept in a binding, passed as an argument or returned it is
+a `T?` like any other; as text it reads `null` when null. `?:`, `!!` and
+`== null` test the chain directly, without making a `T?` first.
+
+After `a?.b`, a plain `.c` is read only when `a` is present. When `b` is
+itself nullable, `a?.b.c` is rejected (`E_NULLABLE_UNCHECKED`), as in
+Kotlin: write `a?.b?.c`.
 
 ### Null coalescing with `??`
 

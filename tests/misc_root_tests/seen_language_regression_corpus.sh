@@ -283,4 +283,19 @@ for case in "when-condition|E_WHEN_CONDITION_NOT_BOOL|fun main() r: Int {|    le
         exit 1
     }
 done
-echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators data struct equality ?. results and when expressions"
+# `a?.b.c` with a nullable `b` is rejected (Kotlin: write `a?.b?.c`), for a
+# nullable field and a nullable method result, with the `?.` suggestion.
+SAFE_LINK="$ROOT_DIR/tests/fixtures/safe-calls/nullable_link_in_safe_chain.seen"
+if run_compiler compile "$SAFE_LINK" "$TMP_DIR/safe-link" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/safe-link.log" 2>&1; then
+    echo "FAIL: a plain link after a nullable ?. link compiled" >&2
+    exit 1
+fi
+safe_link_count=$(sed -E 's/\x1b\[[0-9;]*m//g' "$TMP_DIR/safe-link.log" |
+    grep -c 'error\[E_NULLABLE_UNCHECKED\]' || true)
+[ "$safe_link_count" -eq 2 ] && grep -Fq "write '?.v' to skip the rest of the chain" "$TMP_DIR/safe-link.log" || {
+    echo "FAIL: a plain link after a nullable ?. link must report E_NULLABLE_UNCHECKED twice, suggesting '?.v'" >&2
+    tail -c 4096 "$TMP_DIR/safe-link.log" >&2
+    exit 1
+}
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators data struct equality ?. results nullable chain links and when expressions"
