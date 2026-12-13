@@ -2322,15 +2322,17 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
 }
 
-// A program may use HashMap and BTreeMap without importing their modules;
-// code generation then lowers only the native method set those standard
-// declarations own. Before this check `check` accepted any method on such a
-// receiver (HashMap.put) and the program failed to link with an undefined
-// HashMap_put. The compatibility Map keeps further lowered spellings
-// (insert on String keys), so it is not checked here.
+// A program may use HashMap, BTreeMap and the compatibility Map without
+// importing their modules; code generation then lowers only the native
+// method set those standard declarations own (ownership_rules'
+// nativeMapMethodContract, which for Map also lists the spellings codegen
+// lowers beyond the declaration: set, len, length). Before this check `check`
+// accepted any method on such a receiver (HashMap.put, Map.insert) and the
+// program failed to link with an undefined HashMap_put or Map_insert.
 fun semanticImplicitNativeMapOwner(base: String) r: String {
     if base == "HashMap" { return "seen_std.src.collections.hash_map::HashMap" }
     if base == "BTreeMap" { return "seen_std.src.collections.btree_map::BTreeMap" }
+    if base == "Map" { return "seen_std.src.collections.map::Map" }
     return ""
 }
 
@@ -2341,10 +2343,21 @@ fun semanticCheckImplicitNativeMapMethod(result: LexicalSemanticResult,
     if owner == "" { return }
     if nativeMapMethodContract(owner + "." + method) != "" { return }
     if semanticMethodProvidedOutside(result, registry, moduleName, target, base, method) { return }
-    if method == "put" or method == "set" {
+    // Each map family spells its store differently: HashMap and BTreeMap
+    // insert, Map put.
+    var store = ""
+    if base == "Map" {
+        if method == "insert" { store = "put" }
+        if method == "tryInsert" { store = "tryPut" }
+    } else if method == "put" or method == "set" {
+        store = "insert"
+    } else if method == "tryPut" and base == "HashMap" {
+        store = "tryInsert"
+    }
+    if store != "" {
         result.addError("E_UNKNOWN_METHOD", "'" + base + "' has no method '" +
-            method + "'; use insert(key, value), which stores both into " +
-            "the map", file, line, column)
+            method + "'; use " + store + "(key, value), which stores both " +
+            "into the map", file, line, column)
         return
     }
     semanticReportUnknownMethod(result, base, method, file, line, column)
