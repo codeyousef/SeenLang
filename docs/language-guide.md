@@ -1406,6 +1406,28 @@ distinct Seconds = Float
 // Meters and Seconds are incompatible even though both are Float
 ```
 
+A distinct type is a new type with its target's representation. A Meters
+value is not a Float, a Float value is not a Meters, and a Seconds is not a
+Meters, wherever a value meets a declared type: arguments, returns,
+`let`/`var` initializers, assignments (compound ones too), struct fields,
+array elements and type arguments (`Array<Seconds>` is not `Array<Meters>`)
+are `E_DISTINCT_TYPE`; arithmetic mixing two of them (or one and a plain
+Float value) is `E_DISTINCT_TYPE`, and comparing them (`==`, `!=`, `<`,
+...) is `E012`. Conversions are explicit, with `as`:
+
+```seen
+fun pace(d: Meters, t: Seconds) r: Float { return (d as Float) / (t as Float) }
+
+let d: Meters = 100.0          // a literal is a value of any distinct type of its kind
+let t = 9.58 as Seconds
+let longer = d * 2.0 + d       // arithmetic of one distinct type stays Meters
+let fromSeconds = (t as Float) as Meters
+```
+
+A distinct type of a class works the same way (`distinct Ledger = Holder`:
+`h as Ledger`, `l as Holder`); it does not take the class's extensions or
+trait implementations.
+
 ## Extension Methods
 
 ```seen

@@ -3103,6 +3103,37 @@ fun semanticTransparentAliasIdentity(registry: SemanticDeclarationRegistry,
     return resolved
 }
 
+// The declaration of the `distinct` type a resolved type name denotes, or
+// -1. A `distinct` type is its own type: it is not its target and no other
+// type is it (local_types: E_DISTINCT_TYPE).
+fun semanticDistinctDeclaration(registry: SemanticDeclarationRegistry,
+    name: String) r: Int {
+    if name == "" or name.startsWith("generic:") { return -1 }
+    let index = registry.findCanonical(name)
+    if index < 0 or registry.kinds[index] != "TypeAlias" { return -1 }
+    if not registry.hasDecorator(registry.canonicalNames[index], "distinct") { return -1 }
+    return index
+}
+
+// The resolved type the `distinct` type declared at `index` is represented
+// as (its target, with transparent aliases resolved), or "".
+fun semanticDistinctTargetIdentity(registry: SemanticDeclarationRegistry,
+    index: Int) r: String {
+    let canonical = registry.canonicalNames[index]
+    var spelling = registry.decoratorFirstArgument(canonical, "distinct").trim()
+    if spelling == "" {
+        spelling = registry.decoratorFirstArgument(canonical, "type_alias").trim()
+    }
+    if spelling == "" { return "" }
+    let template = parseTypeRef(spelling, 0, 0, "")
+    defer { template.free() }
+    let names = Array<String>()
+    defer { names.free() }
+    if not template.valid or not semanticResolveAliasTargetRef(registry, template, names,
+        registry.modules[index], 0) { return "" }
+    return semanticTransparentAliasIdentity(registry, template.canonicalIdentity(), "")
+}
+
 // The declaration a type name denotes, when it is a transparent (not
 // `distinct`) type alias, or -1.
 fun semanticTransparentAliasDeclaration(registry: SemanticDeclarationRegistry,
