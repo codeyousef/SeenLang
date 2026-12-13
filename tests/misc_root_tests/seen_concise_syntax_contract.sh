@@ -165,7 +165,8 @@ chain 3 -1 6 -1 calls=1
 calls 8 -1 140 -1
 nested 70 -1 -1
 label <n3 none
-assert 3 70 -9"
+assert 3 70 -9
+bang 10 4"
 expect_output safe_calls en "$safe_calls_expected"
 expect_asan_clean safe_calls "$safe_calls_expected"
 

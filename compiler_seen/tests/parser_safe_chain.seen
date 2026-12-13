@@ -119,6 +119,16 @@ fun main() r: Int {
         bangCall.operands[0].operands.length() == 1 and
         bangCall.operands[0].operands[0].kind == "Call", "make(1)!!.length()")
 
+    // m!!.get().amount(): calls on the asserted value keep `m!!` (the
+    // unwrap of the name m) as their receiver tree.
+    let bangChain = valueOf("m!!.get().amount()")
+    expectChain(bangChain.kind == "MethodCall" and bangChain.callee == "amount" and
+        bangChain.operands.length() == 1, "m!!.get().amount()")
+    let bangGet = bangChain.operands[0]
+    expectChain(bangGet.kind == "MethodCall" and bangGet.callee == "get" and
+        bangGet.operands.length() == 1 and bangGet.operands[0].callee == "unwrap" and
+        bangGet.operands[0].literalValue == "m", "m!!.get(): receiver is m.unwrap()")
+
     // a?.b ?: 0 and a?.f() ?: 0: `?:` takes the whole chain.
     let elvis = valueOf("a?.b.c ?: 0")
     expectChain((elvis.kind == "Elvis" or elvis.kind == "NullCoalesce") and

@@ -48,7 +48,7 @@ import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypePar
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localStringBuilderMethodResult, localTypeIsRawNullable}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -1799,7 +1799,14 @@ fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRe
         if receiver == "" { return "" }
         let signature = semNullMethodSignature(result, registry, moduleName,
             receiver, expression.callee)
-        if signature < 0 { return "" }
+        if signature < 0 {
+            // `name?.length()`: a builtin String method.
+            if semNullPayload(receiver) == "String" and
+                localBuiltinStringMethodKnown(expression.callee) {
+                return semNullSafeChainSpelled(localBuiltinStringMethodType(expression.callee))
+            }
+            return ""
+        }
         return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, signature))
     }
     if kind == "SafeNavigation" and expression.operands.length() > 0 {
@@ -3112,8 +3119,15 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult, registry: S
             moduleName)
     }
     if expression.kind == "MethodCall" {
-        return semanticCallResultIdentity(result, registry, expression, bindings,
+        let called = semanticCallResultIdentity(result, registry, expression, bindings,
             moduleName)
+        // `x?.m()` and a later link of a `?.` chain are null when the
+        // receiver is (`x?.m()!!` asserts a nullable value).
+        if (expression.safeCall or expression.safeLink) and called != "" and
+            called != "Unknown" and called != "Void" and not semNullIsNullable(called) {
+            return called + "?"
+        }
+        return called
     }
     if expression.literalType != "" and
         expression.literalType != "Unknown" {
