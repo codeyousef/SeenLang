@@ -7,7 +7,11 @@
 //   receivers release the receiver box and every fresh value inside the
 //   chain, whichever way the null test went;
 // - `for x in make(k).bag` (the iterator protocol) borrows the temporary for
-//   the whole loop and drops it after the loop.
+//   the whole loop and drops it after the loop;
+// - a `?.` value kept as a `T?` (a let binding, an argument, a return, a
+//   comparison, text) is a box owning a copy of a scalar or String or a
+//   fresh owner, or a header around a borrowed field; each is dropped once,
+//   and a present zero value is never mistaken for null.
 // Every round returns the allocator to its baseline and drops every Box it
 // made exactly once; AddressSanitizer catches a double drop.
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -89,6 +93,10 @@ fun mkHolder(k: Int) r: Holder {
 }
 
 fun size(text: String) r: Int { return text.length() }
+
+fun valueOf(b: Box?) r: Int? { return b?.value }
+fun countOf(n: Int?) r: Int { return n ?: -1 }
+fun nameLength(s: String?) r: Int { return s?.length() ?: -1 }
 
 // `fresh.unwrap()`, `.expect(..)`, `!!` read within the statement.
 fun extractions(rounds: Int) r: Int {
@@ -197,15 +205,62 @@ fun iteratorLoopsReference(rounds: Int) r: Int {
     return sum
 }
 
+// `?.` values kept as `T?`. `named` holds the value i % 3, so every third
+// round reads a present 0; `none` is always null.
+fun safeValues(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        let named = presentBox(i % 3)
+        let none = boxMaybe(2 * i)
+        let v = named?.value
+        let w = none?.value
+        if v == null or named?.value == null { abort("a present value read as null") }
+        if w != null or none?.value != null { abort("a null value read as present") }
+        sum = sum + (v ?: -100) + (w ?: 1)
+        sum = sum + countOf(named?.value) + countOf(none?.value)
+        sum = sum + valueOf(named)!! + (valueOf(none) ?: 2)
+        sum = sum + (named?.value)!! + (named?.tag.id ?: -5)
+        let d = named?.describe()
+        sum = sum + nameLength(d) + nameLength(none?.describe())
+        let t = named?.tag
+        sum = sum + (t?.id ?: -7) + (none?.tag?.id ?: 3)
+        let f = named?.freshBox()
+        sum = sum + (f?.value ?: -9)
+        if named?.value == i % 3 { sum = sum + 1 }
+        if none?.value == 0 { abort("null equals 0") }
+        sum = sum + "{named?.value}/{none?.value}".length()
+        sum = sum + (named?.value).toString().length() + (none?.value).toString().length()
+        i = i + 1
+    }
+    return sum
+}
+
+fun safeValuesReference(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        let k = i % 3
+        // v, w; countOf; valueOf; `!!` and the tag; describe; tag; fresh
+        // Box; the comparison; "k/null"; "k" and "null".
+        sum = sum + (k + 1) + (k - 1) + (k + 2) + (k + k) + (22 - 1) +
+            (k + 3) + (k + 1) + 1 + 6 + 5
+        i = i + 1
+    }
+    return sum
+}
+
 fun run(which: Int, rounds: Int) r: Int {
     if which == 0 { return extractions(rounds) }
     if which == 1 { return safeCalls(rounds) }
+    if which == 2 { return safeValues(rounds) }
     return iteratorLoops(rounds)
 }
 
 fun reference(which: Int, rounds: Int) r: Int {
     if which == 0 { return extractionsReference(rounds) }
     if which == 1 { return safeCallsReference(rounds) }
+    if which == 2 { return safeValuesReference(rounds) }
     return iteratorLoopsReference(rounds)
 }
 
@@ -233,7 +288,8 @@ fun main() r: Int {
     let rounds = 40
     check("extractions", 0, rounds)
     check("safe calls", 1, rounds)
-    check("iterator loops", 2, rounds)
-    println("PASS: extractions, safe calls and iterator loops drop their temporaries exactly once")
+    check("safe values", 2, rounds)
+    check("iterator loops", 3, rounds)
+    println("PASS: extractions, safe calls, safe values and iterator loops drop their temporaries exactly once")
     return 0
 }

@@ -1,0 +1,24 @@
+// `a?.b.c` is a plain `.c` on `b`, read only when `a` is present. When `b`
+// is itself nullable it may be null even then, so Kotlin rejects the plain
+// link and asks for `a?.b?.c`: E_NULLABLE_UNCHECKED, once per site, for a
+// nullable field and for a nullable method result. `a?.b.c` on a non-null
+// `b` and `a?.b?.c` are accepted.
+class Leaf { var v: Int }
+class Mid {
+    var leaf: Leaf
+    var spare: Leaf?
+    fun spareOrNull() r: borrow Leaf? { return this.spare }
+}
+class Top { var mid: Mid }
+fun find(k: Int) r: Top? {
+    if k < 0 { return null }
+    return Top{mid: Mid{leaf: Leaf{v: k}, spare: null}}
+}
+fun main() r: Int {
+    let top = find(1)
+    let fine = top?.mid.leaf.v ?: 0
+    let nested = top?.mid.spare?.v ?: 0
+    let field = top?.mid.spare.v ?: 0
+    let result = top?.mid.spareOrNull().v ?: 0
+    return fine + nested + field + result
+}

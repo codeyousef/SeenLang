@@ -1,7 +1,11 @@
 // Kotlin `?.` calls and chains: `x?.m(args)` calls m only when x is present
 // and is null otherwise; the receiver is evaluated once; after `?.` the rest
 // of the chain (`a?.b.c`, `a?.f().g()`) is skipped when the receiver is null;
-// `?.`, `!!` and `?:` combine as in Kotlin.
+// `?.`, `!!` and `?:` combine as in Kotlin. A `?.` value is a real `T?`: a
+// present member equal to its type's zero value (0, false, "") is not null,
+// through `?:`, `!!`, `== null`, bindings, arguments, returns and text.
+import str.string.{lines}
+
 var calls: Int = 0
 var finds: Int = 0
 
@@ -16,6 +20,7 @@ class Inner {
         calls = calls + 1
         return prefix + this.name
     }
+    fun isZero() r: Bool { return this.v == 0 }
 }
 
 class Outer {
@@ -41,6 +46,10 @@ fun text(k: Int) r: String? {
     if k < 0 { return null }
     return "word-" + k.toString()
 }
+
+fun maybeV(o: Outer?) r: Int? { return o?.inner.v }
+fun orSeven(x: Int?) r: Int { return x ?: 7 }
+fun takeOuter(own o: Outer) r: Int { return o.inner.v }
 
 fun main() r: Int {
     let some = find(3)
@@ -91,5 +100,34 @@ fun main() r: Int {
     // Calls on `x!!` take the payload as their receiver.
     let held = find(4)
     println("bang " + held!!.copyInner().twice().toString() + " " + held!!.inner.v.toString())
+    // Present zero values stay present; only a null receiver gives null.
+    let zero = find(0)
+    let blank: Inner? = Inner{v: 0, name: ""}
+    println("zero " + (zero?.inner.v ?: -1).toString() + " " +
+        (zero?.compute(0) ?: -1).toString() + " [" + (blank?.name ?: "none") + "] " +
+        (some?.inner.isZero() ?: true).toString() + " " +
+        (zero?.inner.isZero() ?: false).toString())
+    println("null " + (zero?.inner.v == null).toString() + " " +
+        (none?.inner.v == null).toString() + " " + (zero?.inner.v != null).toString() + " " +
+        (blank?.name == null).toString() + " " + (zero?.compute(0) == 0).toString() + " " +
+        (none?.compute(0) == 0).toString())
+    println("bang0 " + (zero?.inner.v)!!.toString() + " " +
+        zero?.inner.name!!.length().toString() + " " + (blank?.name)!!.length().toString())
+    // Kept as `T?` values, and shown as text ("null" when null).
+    let kept = zero?.inner.v
+    let gone = none?.inner.v
+    let keptName = blank?.name
+    println("kept " + kept.toString() + " " + gone.toString() + " [" + keptName.toString() +
+        "] {zero?.inner.v} {none?.inner.name} " + (zero?.inner.v?.toString() ?: "none"))
+    // `?:` with a nullable fallback stays nullable.
+    println("either " + (gone ?: kept).toString() + " " + (gone ?: gone).toString())
+    // Through parameters and returns; `find(k)!!` hands its payload over.
+    let taken = find(2)!!
+    println("pass " + orSeven(maybeV(zero)).toString() + " " +
+        orSeven(maybeV(none)).toString() + " " + orSeven(zero?.inner.v).toString() +
+        " take " + taken.inner.v.toString() + " " + takeOuter(find(5)!!).toString())
+    // `?.` on an imported receiver function.
+    println("ext " + (text(12)?.lines()?.length() ?: -1).toString() + " " +
+        (text(-1)?.lines()?.length() ?: -1).toString())
     return 0
 }
