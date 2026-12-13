@@ -1,4 +1,4 @@
-import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord}
+import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord, functionResultHasBorrowedNullablePayload}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
 import typechecker.ownership_rules.{ownershipTypeIsCopy}
@@ -1529,6 +1529,21 @@ fun moduleReceiverHasDeclaredMethodImpl(receiverType: String, method: String) r:
     if canonical == "" { return false }
     let index = g_moduleFunctionBindingRegistry.findCanonical(canonical)
     return index >= 0 and g_moduleFunctionBindingRegistry.kinds[index] == "Method"
+}
+
+// True when the method `identity` (a trait method or a class method) lends
+// its result: written `r: borrow T` / `r: ref T`, or inferred
+// (conventionForResult). A result whose fresh nullable header owns only the
+// header and borrows the payload counts as lent when payloadLent.
+fun moduleMethodResultLentImpl(identity: String, payloadLent: Bool) r: Bool {
+    if identity == "" or g_moduleFunctionBindingsActive == 0 { return false }
+    let index = g_moduleFunctionBindingRegistry.findCanonical(identity)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Method" { return false }
+    if not payloadLent and functionResultHasBorrowedNullablePayload(identity) { return false }
+    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(index)
+    if spelling.startsWith("borrow:") or spelling.startsWith("ref:") { return true }
+    let convention = conventionForResult(identity, "")
+    return convention == "borrow" or convention == "ref"
 }
 
 fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
