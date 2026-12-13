@@ -16,7 +16,7 @@ import codegen.ir_call_regular_plan.{stripGenericCalleeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl, getEnumVariantCountWithFeatureStateImpl, isEnumVariantWithFeatureStateImpl, lookupEnumParentWithFeatureStateImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantParentImpl}
 import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
-import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantSymbolImpl}
 import codegen.ir_codegen_metrics_state.{inferStringInterpolationExprTypeWithMetricsStateImpl}
 import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue}
@@ -702,9 +702,55 @@ fun inferTryPropagateExprTypeLocalState(expr: ParserExpressionNode,
     return inferTryPropagateExprTypeImpl(expr.operands.length(),
         tryResultType, tryInnerType)
 }
+// The payload type a `?.` reads its member from when the receiver is a `T?`
+// Option box: a word payload (Int, class handle), a String stored in the
+// box, or an Array whose pointer is the box's word. "" for any other
+// receiver (a `Link<T>?`, whose member access dereferences the link itself).
+// Shared by inference and lowering (generateSafeNavigationState).
+fun safeNavigationPayloadTypeState(receiverType: String) r: String {
+    if isLinkTypeName(receiverType) { return "" }
+    let payload = narrowPayloadTypeImpl(receiverType)
+    if payload == "" or mapTypeState(receiverType) != "i64" { return "" }
+    let payloadLlvm = mapTypeState(payload)
+    if payloadLlvm == "i64" or payloadLlvm == "%SeenString" or
+        (payloadLlvm == "ptr" and payload.startsWith("Array<")) {
+        return payload
+    }
+    return ""
+}
+
+// `x?.member` yields the member's own type (its zero value when x is null):
+// the member read off the payload, or off the receiver itself.
+fun inferSafeNavigationTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+    if expr.operands.length() == 0 { return "" }
+    let receiverType = inferExpressionTypeState(expr.operands[0], varNames,
+        varTypes, stringConstants)
+    var viewType = safeNavigationPayloadTypeState(receiverType)
+    if viewType == "" { viewType = receiverType }
+    if viewType == "" or viewType == "Unknown" { return "" }
+    let view = ParserExpressionNode.new()
+    view.kind = "PrecomputedValue"
+    view.literalType = viewType
+    let member = ParserExpressionNode.new()
+    member.kind = "MemberAccess"
+    member.variableName = expr.variableName
+    member.operands.push(view)
+    let memberType = inferExpressionTypeState(member, varNames, varTypes,
+        stringConstants)
+    if memberType == "Unknown" { return "" }
+    return memberType
+}
+
 fun tryInferNullishSpecialExprTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
+    if expr.kind == "SafeNavigation" {
+        let memberType = inferSafeNavigationTypeState(expr, varNames,
+            varTypes, stringConstants)
+        if memberType != "" { return memberType }
+    }
     var operandType: String = ""
     if (expr.kind == "Elvis" or expr.kind == "NullCoalesce") and
         expr.operands.length() > 0 {

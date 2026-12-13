@@ -3781,6 +3781,7 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
     if valueExpr.kind == "Literal" or valueExpr.kind == "IfExpression" or
         valueExpr.kind == "WhenExpression" { return true }
     if dropExprIsOwnerFieldPathState(valueExpr, getSharedCodegenState().varNames) { return true }
+    if dropElvisOwnsResultState(ctx, valueExpr) { return true }
     return dropInitializerShapeState(ctx, valueExpr) != 0
 }
 
@@ -4224,6 +4225,19 @@ fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
 // (dropNullableHeaderProducedState).
 fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
+    if not dropFreshNullableBoxState(ctx, receiverExpr, receiverType) { return false }
+    let payload = receiverType.substring(0, receiverType.length() - 1)
+    return dropKindOfTypeState(payload) == 1
+}
+
+// A fresh owned `T?` Option box returned by a call (`find(k)`, `m.lookup(k)`)
+// whose payload is a heap class, an Array or a String: the box glue releases
+// the payload it still holds. Read only within its statement (`find(k)?.n`,
+// `find(k) ?: other` for a borrowing or String consumer), it is a statement
+// temporary. A nullable view header is parked by its producer
+// (dropNullableHeaderProducedState).
+fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or not receiverType.endsWith("?") { return false }
     if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" { return false }
     if receiverExpr.callee.startsWith("__") { return false }
@@ -4231,8 +4245,65 @@ fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
     if dropKindOfTypeState(receiverType) != 4 { return false }
     let payload = receiverType.substring(0, receiverType.length() - 1)
     if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
-    if dropKindOfTypeState(payload) != 1 { return false }
+    let payloadKind = dropKindOfTypeState(payload)
+    if payload != "String" and payloadKind != 1 and payloadKind != 2 { return false }
     return dropInitializerShapeState(ctx, receiverExpr) == 1
+}
+
+// The payload of a `?:` operand box moves to an owning consumer
+// (`return found ?: fallback`, an owning argument or store): the payload is
+// a heap owner (class or Array, not a String, which consumers copy), and the
+// box belongs to an owner local (the checker moves it, ownConsumePlace), a
+// fresh call result (dropFreshNullableBoxState), or a field of a fresh
+// temporary that may move (dropTemporaryFieldMovePlanState 1; a user drop on
+// its path keeps the temporary alive instead). The lowering then marks the
+// box empty after reading the payload, so the box's own drop (scope exit,
+// statement end, the temporary's glue) releases only the box.
+fun dropElvisMovesPayloadState(ctx: CodegenLoweringContext,
+    operand: ParserExpressionNode, operandType: String) r: Bool {
+    if not dropGlueActive() or not operandType.endsWith("?") { return false }
+    if dropKindOfTypeState(operandType) != 4 { return false }
+    if dropOwnsNullableViewHeaderState(ctx, operand) { return false }
+    let payload = operandType.substring(0, operandType.length() - 1)
+    if not dropElvisPayloadIsOwnerState(payload) { return false }
+    if operand.kind == "Variable" or operand.kind == "VarExpr" {
+        let entry = dropOwnerEntryOfExprState(operand, getSharedCodegenState().varNames)
+        return entry >= 0 and dropKindOfTypeState(dropOwnerType(entry)) == 4
+    }
+    if operand.kind == "Call" or operand.kind == "MethodCall" {
+        return dropFreshNullableBoxState(ctx, operand, operandType)
+    }
+    if operand.kind == "MemberAccess" {
+        return dropTemporaryFieldMovePlanState(ctx, operand) == 1
+    }
+    return false
+}
+
+// An owning `?:` whose every arm hands over an owner (both moves above):
+// storing it replaces the place's old value, as a fresh value does.
+fun dropElvisOwnsResultState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Elvis" and expr.kind != "NullCoalesce" { return false }
+    if expr.operands.length() != 2 { return false }
+    return dropElvisMovesPayloadState(ctx, expr.operands[0],
+        inferLoweredExpressionType(ctx, expr.operands[0]))
+}
+
+// A `?:` payload an owning consumer takes over: a heap class or an Array.
+// A String is copied by its consumer (it keeps its own count) and scalars
+// own nothing.
+fun dropElvisPayloadIsOwnerState(payload: String) r: Bool {
+    if payload == "" or payload == "String" { return false }
+    if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
+    let payloadKind = dropKindOfTypeState(payload)
+    return payloadKind == 1 or payloadKind == 2
+}
+
+// The found arm of an owning `?:` took the payload: the box keeps no value.
+fun dropElvisPayloadMovedState(output: StringBuilder, boxWord: String) r: Void {
+    let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + boxPtr + " = inttoptr i64 " + boxWord + " to ptr\n")
+    output.append("  store i1 false, ptr " + boxPtr + " ; payload moved out of the box\n")
 }
 
 // A consumer that only reads its operand within the statement marks it
