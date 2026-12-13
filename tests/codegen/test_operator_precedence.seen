@@ -1,0 +1,128 @@
+///
+Binary operator precedence follows Kotlin (bitwise and shift operators,
+which Kotlin spells as infix functions, stay Seen's own and bind tighter
+than `*`). Each check compares an unparenthesized expression with its
+parenthesized reading at run time, on values where another grouping would
+give a different result or would not type-check:
+  elvis `?:`/`??` binds tighter than the named checks (`in`, `!in`, `is`,
+  `!is`), which bind tighter than comparison, then equality, `and`, `or`;
+  range binds tighter than elvis; `a ?: b ?: c` tries each in turn.
+`Bool?` and `Float?` elvis payloads are read in their own type (they used to
+be phi'd as the box word, which the optimizer rejected).
+///
+
+class Box(let v: Int)
+
+var g_failures = 0
+var g_checks = 0
+var g_calls = 0
+
+fun check(label: String, got: Bool, expected: Bool) r: Void {
+    g_checks = g_checks + 1
+    if got != expected {
+        g_failures = g_failures + 1
+        println("FAIL " + label)
+    }
+}
+
+fun intMaybe(k: Int) r: Int? {
+    g_calls = g_calls + 1
+    if k == 0 { return null }
+    return k
+}
+
+fun boxMaybe(k: Int) r: Box? {
+    if k == 0 { return null }
+    return Box(k)
+}
+
+fun flagMaybe(k: Int) r: Bool? {
+    if k == 0 { return null }
+    return k > 0
+}
+
+fun ratioMaybe(k: Int) r: Float? {
+    if k == 0 { return null }
+    return 2.5
+}
+
+fun main() r: Int {
+    let present = intMaybe(5)
+    let absent = intMaybe(0)
+    let negative = intMaybe(-3)
+
+    // elvis vs comparison and equality: `(a ?: 0) > 0`.
+    check("elvis > present", present ?: 0 > 0, true)
+    check("elvis > absent", absent ?: 0 > 0, false)
+    check("elvis > negative", negative ?: 0 > 0, false)
+    check("elvis < fallback", absent ?: -1 < 0, true)
+    check("elvis == present", present ?: 0 == 5, true)
+    check("elvis == absent", absent ?: 7 == 7, true)
+    check("elvis != absent", absent ?: 7 != 7, false)
+    check("elvis == on the right", 5 == present ?: 0, true)
+    check("fresh elvis in a condition", intMaybe(4) ?: 0 > 3, true)
+    check("fresh elvis null in a condition", intMaybe(0) ?: 0 > 3, false)
+    check("coalesce >", absent ?? 2 >= 2, true)
+
+    // elvis vs arithmetic and range: arithmetic binds tighter.
+    check("elvis + fallback", (absent ?: 1 + 2) == 3, true)
+    check("elvis + present", (present ?: 1 + 2) == 5, true)
+    check("elvis * then compare", absent ?: 2 * 3 > 5, true)
+
+    // chained elvis.
+    check("chain first", (present ?: absent ?: 9) == 5, true)
+    check("chain last", (absent ?: intMaybe(0) ?: 9) == 9, true)
+    check("chain middle", (absent ?: negative ?: 9) == -3, true)
+    g_calls = 0
+    let chained = intMaybe(1) ?: intMaybe(2) ?: 3
+    check("chain stops at the first value", chained == 1 and g_calls == 1, true)
+
+    // elvis vs named checks: `x in (a ?: b)`, `(a ?: b) is T`.
+    let small = [1, 2, 3]
+    let none: Array<Int>? = null
+    check("in elvis array", 2 in none ?: small, true)
+    check("!in elvis array", 9 !in none ?: small, true)
+    check("elvis in range", absent ?: 4 in 0..5, true)
+    check("elvis !in range", present ?: 0 !in 0..5, true)
+    let noBox = boxMaybe(0)
+    let oneBox = Box(1)
+    check("elvis is", noBox ?: oneBox is Box, true)
+    check("not is nullable", boxMaybe(0) !is Box, true)
+    check("is nullable", boxMaybe(2) is Box, true)
+
+    // named checks vs comparison and equality.
+    check("in then ==", 2 in small == true, true)
+    check("== then in", false == 9 in small, true)
+    check("!in then ==", 9 !in small == true, true)
+    check("is then ==", true == boxMaybe(3) is Box, true)
+    check("in then and", 1 in small and 4 !in small, true)
+    check("in then or", 7 in small or 3 in small, true)
+
+    // elvis vs logical operators.
+    let unknown = flagMaybe(0)
+    check("elvis or", unknown ?: false or true, true)
+    check("elvis and", unknown ?: true and false, false)
+    check("not elvis", !(unknown ?: false), true)
+    check("elvis bool present", flagMaybe(-1) ?: true == false, true)
+
+    // Bool? and Float? payloads are read in their own type.
+    check("elvis float absent", ratioMaybe(0) ?: 1.5 < 2.0, true)
+    check("elvis float present", ratioMaybe(1) ?: 0.5 == 2.5, true)
+
+    // arithmetic, bitwise and comparison (Seen's bitwise rule).
+    check("mul before add", 2 + 3 * 4 == 14, true)
+    check("bitwise before ==", 6 & 1 == 0, true)
+    check("shift before add", 1 + 1 << 2 == 5, true)
+    check("bitwise before mul", 2 * 3 & 1 == 2, true)
+    check("prefix before mul", -2 * 3 == -6, true)
+    check("range then in", 3 in 1 + 1..2 * 2, true)
+    check("comparison chain with and", 1 < 2 and 2 < 3 == true, true)
+
+    if g_failures > 0 {
+        println("FAIL: operator precedence " + g_failures.toString() + " of " +
+            g_checks.toString())
+        return 1
+    }
+    println("PASS: operator precedence " + g_checks.toString())
+    return 0
+}

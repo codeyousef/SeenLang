@@ -9446,48 +9446,37 @@ class RealParser {
         return expr
     }
 
+    ///
+    Binary operator precedence, loosest first (Kotlin's order; the bitwise
+    and shift operators, which Kotlin spells as infix functions, are Seen's
+    own and bind tighter than `*`):
+      assignment          = += -= ... (parseAssignment, right-associative)
+      disjunction         or ||       (parseOr)
+      conjunction         and &&      (parseAnd)
+      equality            == !=       (parseEquality)
+      comparison          < > <= >=   (parseComparison)
+      named checks        in !in is !is (parseNamedCheck)
+      elvis               ?: ??       (parseElvis, right-associative)
+      range               ..          (parseRange)
+      additive            + -         (parseTerm)
+      multiplicative      * / %       (parseFactor)
+      shift               << >>       (parseShift)
+      bitwise             & | ^       (parseBitwise)
+      prefix, then `as`   - + ! ~ & * await (parseUnary)
+      postfix             calls . ?. [] !! ? (parsePostfixTail)
+    So `a ?: 0 > 0` is `(a ?: 0) > 0`, `x in xs == ok` is `(x in xs) == ok`
+    and `a ?: b is T` is `(a ?: b) is T`, as in Kotlin.
+    ///
     fun parseAnd() r: ParserExpressionNode {
-        var expr = parseElvis()
+        var expr = parseEquality()
         while matchTokenStr(SeenTokenType.LogicalAnd) {
-            let right = parseElvis()
+            let right = parseEquality()
             let newExpr = ParserExpressionNode.new()
             newExpr.kind = "Binary"
             newExpr.operands.push(expr)  // [0] = left
             newExpr.operands.push(right) // [1] = right
             newExpr.operator = "and"
             expr = newExpr
-        }
-        return expr
-    }
-
-    ///
-    Parse Elvis operator: left ?: right
-    Parse null-coalescing: left ?? right
-    ///
-    fun parseElvis() r: ParserExpressionNode {
-        var expr = parseEquality()
-        if matchTokenStr(SeenTokenType.Elvis) {
-            let right = parseEquality()
-            let elvisExpr = ParserExpressionNode.new()
-            elvisExpr.kind = "Elvis"
-            elvisExpr.operands.push(expr)   // [0] = left (if not null)
-            elvisExpr.operands.push(right)  // [1] = right (default value)
-            return elvisExpr
-        }
-        ///
-        Bootstrap workaround: DoubleQuestion (value 107) is outside stage1_frozen's
-        0-99 range, so in stage2 it has type 0 (IntegerLiteral collision).
-        Guard with string-value check to prevent integer literals being consumed as ??.
-        ///
-        if peekOperatorText("??") {
-            if matchTokenStr(SeenTokenType.DoubleQuestion) {
-                let right = parseEquality()
-                let qqExpr = ParserExpressionNode.new()
-                qqExpr.kind = "NullCoalesce"
-                qqExpr.operands.push(expr)   // [0] = left (if not null)
-                qqExpr.operands.push(right)  // [1] = right (default value)
-                return qqExpr
-            }
         }
         return expr
     }
@@ -9529,39 +9518,11 @@ class RealParser {
                 expr = newExpr
             }
         }
-        ///
-        'is' type test: expr is TypeName
-        Skip if this looks like a when/match pattern arm (is Ident -> or is Ident . or is Ident =>)
-        ///
-        if checkToken(SeenTokenType.KeywordIs) {
-            let isP2 = peekAt(2)
-            let isP2v = isP2.getValue()
-            var skipIsExpr = false
-            if g_whenConditionDepth == 0 {
-                if isP2v == "->" { skipIsExpr = true }
-                if isP2v == "=" { skipIsExpr = true }
-                if isP2v == "." { skipIsExpr = true }
-            }
-            // A `when` arm opening with `is` on its own line.
-            if g_whenArmDepth > 0 and g_whenConditionDepth == 0 and
-                peek().getLine() > previous().getLine() {
-                skipIsExpr = true
-            }
-            if not skipIsExpr {
-                advance() // consume 'is'
-                let typeName = consume(SeenTokenType.Identifier, "Expected type name after 'is'").getValue()
-                let isExpr = ParserExpressionNode.new()
-                isExpr.kind = "IsExpression"
-                isExpr.literalValue = typeName
-                isExpr.operands.push(expr) // [0] = subject
-                expr = isExpr
-            }
-        }
         return expr
     }
 
     fun parseComparison() r: ParserExpressionNode {
-        var expr = parseRange()
+        var expr = parseNamedCheck()
         var matched = true
         var operator = ""
         while matched {
@@ -9589,23 +9550,121 @@ class RealParser {
                     operator = "<="
                 }
             }
-            // A `when` arm opening with `in` on its own line is not a
-            // continuation of the previous arm's value.
-            if not matched and not (g_whenArmDepth > 0 and g_whenConditionDepth == 0 and
-                checkToken(SeenTokenType.KeywordIn) and peek().getLine() > previous().getLine()) {
-                if matchTokenStr(SeenTokenType.KeywordIn) {
-                    matched = true
-                    operator = "in"
-                }
-            }
             if matched {
-                let right = parseRange()
+                let right = parseNamedCheck()
                 let newExpr = ParserExpressionNode.new()
                 newExpr.kind = "Binary"
                 newExpr.operands.push(expr)  // [0] = left
                 newExpr.operands.push(right) // [1] = right
                 newExpr.operator = operator
                 expr = newExpr
+            }
+        }
+        return expr
+    }
+
+    // A `when` arm opening on its own line with `in`, `is`, `!in` or `!is`
+    // is the next arm's condition, never a continuation of this arm's value.
+    fun startsNextWhenArmCheck() r: Bool {
+        return g_whenArmDepth > 0 and g_whenConditionDepth == 0 and
+            peek().getLine() > previous().getLine()
+    }
+
+    // `!in` / `!is` (also `not in`, `not is`) continuing an expression: the
+    // `!` must be on the same line, since `!` may open the next statement.
+    fun atNegatedNamedCheck() r: Bool {
+        if not checkToken(SeenTokenType.LogicalNot) { return false }
+        let next = peekAt(1).getType()
+        if next != SeenTokenType.KeywordIn and next != SeenTokenType.KeywordIs { return false }
+        return peek().getLine() == previous().getLine()
+    }
+
+    ///
+    Named checks, left-associative: `x in r`, `x !in r`, `x is T`, `x !is T`.
+    `!in`/`!is` are the negation of the positive test, as in a `when` arm.
+    `is` is skipped where it opens a `when` pattern arm (`is Name ->`,
+    `is Name.Variant`, `is Name =>`, or `is` on its own line in an arm).
+    ///
+    fun parseNamedCheck() r: ParserExpressionNode {
+        var expr = parseElvis()
+        var matched = true
+        while matched {
+            matched = false
+            var negated = false
+            if atNegatedNamedCheck() and not startsNextWhenArmCheck() {
+                negated = true
+            }
+            var testIndex = 0
+            if negated { testIndex = 1 }
+            let testType = peekAt(testIndex).getType()
+            if testType == SeenTokenType.KeywordIn and
+                not (testIndex == 0 and startsNextWhenArmCheck()) {
+                if negated { advance() }
+                advance() // consume 'in'
+                let right = parseElvis()
+                let newExpr = ParserExpressionNode.new()
+                newExpr.kind = "Binary"
+                newExpr.operands.push(expr)  // [0] = left
+                newExpr.operands.push(right) // [1] = right
+                newExpr.operator = "in"
+                expr = newExpr
+                if negated { expr = parserWhenNot(expr) }
+                matched = true
+            } else if testType == SeenTokenType.KeywordIs and
+                not parserIsOpensWhenArm(testIndex) {
+                if negated { advance() }
+                advance() // consume 'is'
+                let typeName = consume(SeenTokenType.Identifier, "Expected type name after 'is'").getValue()
+                let isExpr = ParserExpressionNode.new()
+                isExpr.kind = "IsExpression"
+                isExpr.literalValue = typeName
+                isExpr.operands.push(expr) // [0] = subject
+                expr = isExpr
+                if negated { expr = parserWhenNot(expr) }
+                matched = true
+            }
+        }
+        return expr
+    }
+
+    // Whether the `is` at `offset` opens a `when` pattern arm rather than
+    // testing the expression before it.
+    fun parserIsOpensWhenArm(offset: Int) r: Bool {
+        if g_whenConditionDepth == 0 {
+            let after = peekAt(offset + 2).getValue()
+            if after == "->" or after == "=" or after == "." { return true }
+        }
+        return offset == 0 and startsNextWhenArmCheck()
+    }
+
+    ///
+    Elvis `left ?: right` and null-coalescing `left ?? right`, between the
+    named checks and range (Kotlin), right-associative: `a ?: b ?: c` is
+    `a ?: (b ?: c)`, the same value as Kotlin's grouping.
+    ///
+    fun parseElvis() r: ParserExpressionNode {
+        let expr = parseRange()
+        if matchTokenStr(SeenTokenType.Elvis) {
+            let right = parseElvis()
+            let elvisExpr = ParserExpressionNode.new()
+            elvisExpr.kind = "Elvis"
+            elvisExpr.operands.push(expr)   // [0] = left (if not null)
+            elvisExpr.operands.push(right)  // [1] = right (default value)
+            return elvisExpr
+        }
+        ///
+        Bootstrap workaround: DoubleQuestion (value 107) is outside stage1_frozen's
+        0-99 range, so in stage2 it has type 0 (IntegerLiteral collision).
+        Guard with string-value check to prevent integer literals being consumed as ??.
+        ///
+        if peekOperatorText("??") {
+            if matchTokenStr(SeenTokenType.DoubleQuestion) {
+                let right = parseElvis()
+                let qqExpr = ParserExpressionNode.new()
+                qqExpr.kind = "NullCoalesce"
+                qqExpr.operands.push(expr)   // [0] = left (if not null)
+                qqExpr.operands.push(right)  // [1] = right (default value)
+                return qqExpr
             }
         }
         return expr

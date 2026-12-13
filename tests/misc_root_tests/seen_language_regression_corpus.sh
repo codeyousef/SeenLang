@@ -171,7 +171,9 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
     diff "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" >&2 || true
     exit 1
 }
-# Nullable comparisons (==, !=, ordering on checked locals, !!, in, when
+# Kotlin operator precedence (`a ?: 0 > 0` is `(a ?: 0) > 0`, named checks
+# `in`/`!in`/`is`/`!is` between elvis and comparison, chained `?:`, Bool?
+# and Float? elvis payloads), nullable comparisons (==, !=, ordering on checked locals, !!, in, when
 # literal arms in every number spelling), declared operators (operator+ ...
 # operator==, unary operator- and operator!, on T? operands, in `in` and
 # `when` guards), data struct equality (field by field, Kotlin data-class
@@ -181,7 +183,8 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
 for case in "test_nullable_comparisons|nullable comparisons" \
     "test_declared_operators|declared operators" \
     "test_data_struct_equality|data struct equality" \
-    "test_when_expressions|when expressions"; do
+    "test_when_expressions|when expressions" \
+    "test_operator_precedence|operator precedence"; do
     fixture="${case%%|*}"
     expected="${case#*|}"
     source="$ROOT_DIR/tests/codegen/$fixture.seen"

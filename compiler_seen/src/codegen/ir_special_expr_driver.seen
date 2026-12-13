@@ -8,7 +8,7 @@ import parser.real_parser.{ParserExpressionNode, cloneParserExpression, parserVa
 import codegen.ir_binary_driver.{comparisonOperandTypeState}
 import codegen.ir_binary_tail_driver.{nullableComparisonLayerState}
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
-import codegen.ir_autofree_state.{dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState, dropEnsureGlueState, dropBorrowedRequestReachesState}
+import codegen.ir_autofree_state.{dropDiscardedStatementValueState, dropReturnEdgeState, dropMoveOutOfExprCtxState, dropStringNoteFreshPieceState, dropEnsureGlueState, dropBorrowedRequestReachesState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureErrdeferCountImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -94,6 +94,9 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
         let isCmpReg = getNextRegFn(getFeatureRegBoxImpl())
         getSharedCodegenState().output.append("  " + isCmpReg + " = icmp eq i64 " + isTag +
             ", " + isTagIdx.toString() + "\n")
+        // The tag is read: a fresh subject (`make() is A`) is dropped now.
+        dropDiscardedStatementValueState(ctx, expr.operands[0], isSubjectReg,
+            isLoweringBlockTerminated(ctx))
         return isCmpReg
     }
     // `when (x) { A.Max, ... }`: a capitalized name that is no enum variant
@@ -119,7 +122,11 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
         holds.operands.push(parserVariableExpression("null"))
         return lowerExpression(ctx, holds)
     }
-    let _ = lowerExpression(ctx, expr.operands[0])
+    // The test is decided statically, but the subject is still evaluated
+    // (Kotlin); a fresh owner (`make() is Box`) is dropped right away.
+    let discardedReg = lowerExpression(ctx, expr.operands[0])
+    dropDiscardedStatementValueState(ctx, expr.operands[0], discardedReg,
+        isLoweringBlockTerminated(ctx))
     if isTypeNameMatchState(isSubjectType, isTypeName) {
         return "1"
     }

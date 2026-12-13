@@ -798,6 +798,14 @@ Kotlin: write `a?.b?.c`.
 let displayName = name ?? "Anonymous"
 ```
 
+`a ?: b` and `a ?? b` are the same operator. The fallback must be a value of
+`a`'s payload type: `intMaybe() ?: 0` is an `Int`, but `intMaybe() ?: false`
+is rejected (`E_ELVIS_TYPE`), as is a number of another width or an
+unrelated class (a numeric literal takes the payload's type). `a ?: b ?: c`
+tries each in turn. `?:` binds tighter than comparisons, so
+`intMaybe() ?: 0 > 0` is `(intMaybe() ?: 0) > 0` (see
+[Precedence](#precedence)).
+
 ### if-let pattern
 
 ```seen
@@ -1132,6 +1140,14 @@ first (`E_NULLABLE_UNCHECKED`), see [Nullable Types](#nullable-types).
 needles included). `x in lo..hi` is `lo <= x and x < hi`. Any other right
 operand is a compile error (`E012`): use `contains(...)` for a String or a
 set and `containsKey(...)` for a map.
+`x !in r` is `not (x in r)`.
+
+### Type tests
+
+`x is T` and `x !is T` (also `not is`) test a value's type. Seen keeps no
+run-time class information, so `x is T` is true when a `T?` value holds a
+value (T is its payload), when x's static type is T, or when an enum value is
+the variant T. `x` is evaluated either way.
 
 ### Logical
 
@@ -1149,6 +1165,35 @@ width, so every integer count has deterministic behavior.
 ### Compound assignment
 
 `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
+
+### Precedence
+
+From tightest to loosest. Apart from the bitwise operators, which Kotlin
+spells as infix functions (`shl`, `and`), this is Kotlin's order:
+
+| Level | Operators | Associativity |
+|-------|-----------|---------------|
+| postfix | `f(x)` `a.b` `a?.b` `a[i]` `x!!` `r?` | left |
+| prefix | `-x` `+x` `!x` `not x` `~x` `&x` `*p` `await x` | right |
+| cast | `x as T` | left |
+| bitwise | `&` `\|` `^` | left |
+| shift | `<<` `>>` | left |
+| multiplicative | `*` `/` `%` | left |
+| additive | `+` `-` | left |
+| range | `..` | none |
+| elvis | `?:` `??` | right |
+| named checks | `in` `!in` `is` `!is` | left |
+| comparison | `<` `>` `<=` `>=` | left |
+| equality | `==` `!=` | left |
+| conjunction | `and` `&&` | left |
+| disjunction | `or` `\|\|` | left |
+| assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | right |
+
+So `a ?: 0 > 0` is `(a ?: 0) > 0`, `a ?: b is T` is `(a ?: b) is T`,
+`x in xs == found` is `(x in xs) == found`, `a < b in r` is `a < (b in r)`,
+`n & 1 == 0` is `(n & 1) == 0` and `a + b << 2` is `a + (b << 2)`. Seen
+keeps its bitwise operators tighter than arithmetic: parenthesize
+`(a + b) << 2` when the sum is meant.
 
 ## Type Casting
 
