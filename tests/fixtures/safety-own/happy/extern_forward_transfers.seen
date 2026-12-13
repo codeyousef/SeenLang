@@ -1,0 +1,37 @@
+// OUTPUT: total=55 drops=10
+// CHECK-ONLY: an extern and its definition in one module define one symbol twice; safety-own/extern-forward runs the two-module form
+// An extern forward declaration without a written word takes the
+// conventions of the Seen definition its symbol links to. Ledger.settle
+// frees its entry (inferred `own`), so every caller of Ledger_settle hands
+// the entry over and never drops it again: each entry is dropped once.
+var drops = 0
+
+class Entry {
+    var amount: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Ledger {
+    var name: String
+    fun settle(entry: Entry) r: Int {
+        let amount = entry.amount
+        entry.free()
+        return amount
+    }
+}
+
+@safe
+extern fun Ledger_settle(ledger: Ledger, entry: Entry) r: Int
+
+fun main() r: Int {
+    let ledger = Ledger{name: "main"}
+    var total = 0
+    var index = 1
+    while index <= 10 {
+        let entry = Entry{amount: index}
+        total = total + Ledger_settle(ledger, entry)
+        index = index + 1
+    }
+    println("total={total} drops={drops}")
+    return 0
+}

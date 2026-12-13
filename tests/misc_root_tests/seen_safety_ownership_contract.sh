@@ -304,6 +304,17 @@ grep -Fxq "text=a-b taken=9 swapped=5 old=2" "$WORK_DIR/stdlib-coexist.out" ||
 log="$WORK_DIR/check-crossmodule.log"
 run_strict check "$ROOT_DIR/tests/fixtures/safety-own/crossmodule/main.seen" \
     >"$log" 2>&1 || { show "$log"; fail "cross-module factories rejected"; }
+# An extern forward declaration of a Seen method in another module takes the
+# definition's ownership: callers hand the entry over, so it drops once.
+EXTERN_FORWARD="$ROOT_DIR/tests/fixtures/safety-own/extern-forward"
+run_strict compile "$EXTERN_FORWARD/main.seen" "$WORK_DIR/extern-forward" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --jobs 1 --opt-jobs 1 >"$WORK_DIR/extern-forward.compile.log" 2>&1 ||
+    { show "$WORK_DIR/extern-forward.compile.log"; fail "extern forward fixture did not compile"; }
+timeout --foreground --kill-after=5s 60s "$WORK_DIR/extern-forward" \
+    >"$WORK_DIR/extern-forward.out" 2>&1 ||
+    { show "$WORK_DIR/extern-forward.out"; fail "extern forward fixture failed at run time"; }
+grep -Fxq "total=55 drops=10" "$WORK_DIR/extern-forward.out" ||
+    { show "$WORK_DIR/extern-forward.out"; fail "extern forward fixture output"; }
 RAW_OWNER="$ROOT_DIR/tests/fixtures/safety-own/raw-owner-instance"
 log="$WORK_DIR/check-raw-owner-instance.log"
 run_strict check "$RAW_OWNER/main.seen" >"$log" 2>&1 ||
