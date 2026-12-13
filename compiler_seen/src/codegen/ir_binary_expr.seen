@@ -5,23 +5,14 @@ Extracted from llvm_ir_gen.seen to reduce expression-lowering sprawl.
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFastEnabledImpl}
-import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
-
-class OverloadedBinaryPlan {
-    var funcName: String
-    var retLlvmType: String
-
-    static fun new() r: OverloadedBinaryPlan {
-        return OverloadedBinaryPlan{
-            funcName: "",
-            retLlvmType: ""
-        }
-    }
-}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_lowering_context.{CodegenLoweringContext, inferLoweredExpressionType}
+import parser.real_parser.{ParserExpressionNode}
+import typechecker.ownership_rules.{disjointCopyExpression}
 
 ///
 emitPointerArithmeticBinaryImpl — lower pointer +/- integer and pointer - pointer.
@@ -149,24 +140,133 @@ fun binaryOperatorMethodSuffixImpl(operator: String) r: String {
     return ""
 }
 
-fun planOverloadedBinaryState(operator: String, leftType: String,
-    funcNames: Array<String>, funcRetTypes: Array<String>)
-    r: OverloadedBinaryPlan {
+// ---------------------------------------------------------------------------
+// Declared operators. A class or struct declares an operator as a method
+// (`fun operator+(other: T) r: T` is parsed as operator_add, `fun
+// operator-()` as operator_neg). `a + b` on such a value is the call
+// `a.operator_add(b)`, lowered, typed and owned exactly like that written
+// call. `!=` without operator!= is the negation of operator==, and `==`
+// without operator== the negation of operator!=. `x == null` never calls
+// an operator.
+// ---------------------------------------------------------------------------
 
-    let plan = OverloadedBinaryPlan.new()
-    let opMethodSuffix = binaryOperatorMethodSuffixImpl(operator)
-    if opMethodSuffix == "" {
-        return plan
+fun unaryOperatorMethodNameImpl(operator: String) r: String {
+    if operator == "-" { return "operator_neg" }
+    if operator == "not" or operator == "!" { return "operator_not" }
+    return ""
+}
+
+// Whether a value of `seenType` may carry an operator method: a declared
+// class or struct. Scalars, String, pointers, function values, type
+// parameters and nullable operands (compared through their box) do not.
+fun isOperatorMethodReceiverTypeImpl(seenType: String) r: Bool {
+    if seenType == "" or seenType.endsWith("?") { return false }
+    if seenType.startsWith("*") or seenType.startsWith("(") or
+        seenType.startsWith("fn(") or seenType.startsWith("generic:") or
+        seenType.startsWith("Array<") or seenType.startsWith("[") { return false }
+    if seenType == "Int" or seenType == "Float" or seenType == "Bool" or
+        seenType == "Char" or seenType == "String" or seenType == "Unknown" or
+        seenType == "Void" or seenType == "Any" or seenType == "Null" or
+        seenType == "Int8" or seenType == "Int16" or seenType == "Int32" or
+        seenType == "Int64" or seenType == "UInt8" or seenType == "UInt16" or
+        seenType == "UInt32" or seenType == "UInt64" or
+        seenType == "Float32" or seenType == "Float64" { return false }
+    return true
+}
+
+// The method `left operator right` calls on a value of `leftType`, or "".
+// A leading "!" means the call's Bool result is negated.
+fun operatorMethodForBinaryState(operator: String, leftType: String) r: String {
+    let method = binaryOperatorMethodSuffixImpl(operator)
+    if method == "" or not isOperatorMethodReceiverTypeImpl(leftType) { return "" }
+    if getMethodReturnTypeState(leftType, method) != "" { return method }
+    if operator == "!=" and getMethodReturnTypeState(leftType, "operator_eq") != "" {
+        return "!operator_eq"
     }
-    let opFuncName = leftType + "_" + opMethodSuffix
-    let opRetType = getFunctionReturnTypeStateImpl(opFuncName,
-        funcNames, funcRetTypes)
-    if opRetType == "" {
-        return plan
+    if operator == "==" and getMethodReturnTypeState(leftType, "operator_neq") != "" {
+        return "!operator_neq"
     }
-    plan.funcName = opFuncName
-    plan.retLlvmType = mapTypeState(opRetType)
-    return plan
+    return ""
+}
+
+// The type of `left operator right` through a declared operator, or "".
+fun operatorMethodResultTypeState(operator: String, leftType: String) r: String {
+    let method = operatorMethodForBinaryState(operator, leftType)
+    if method == "" { return "" }
+    if method.startsWith("!") { return "Bool" }
+    return getMethodReturnTypeState(leftType, method)
+}
+
+// A value already lowered into `reg`, as an expression of type `seenType`.
+fun loweredValueNodeImpl(reg: String, seenType: String) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "__seen_reg"
+    node.literalValue = reg
+    node.literalType = seenType
+    return node
+}
+
+// `receiver.method(argument)` (no argument when `hasArgument` is false),
+// shaped as the parser shapes a written call: a named receiver by name.
+fun operatorMethodCallNodeImpl(method: String, receiver: ParserExpressionNode,
+    argument: ParserExpressionNode, hasArgument: Bool) r: ParserExpressionNode {
+    let call = ParserExpressionNode.new()
+    call.kind = "MethodCall"
+    call.callee = method
+    call.variableName = method
+    if (receiver.kind == "Variable" or receiver.kind == "VarExpr") and
+        receiver.variableName != "" {
+        call.literalValue = receiver.variableName
+    } else {
+        call.operands.push(receiver)
+    }
+    if hasArgument { call.arguments.push(argument) }
+    return call
+}
+
+fun isNullLiteralOperandImpl(expr: ParserExpressionNode) r: Bool {
+    if expr.kind == "Literal" and expr.literalType == "Null" { return true }
+    return (expr.kind == "Variable" or expr.kind == "VarExpr") and
+        expr.variableName == "null"
+}
+
+// The method call a Binary or Unary expression stands for when its (left)
+// operand's class declares the operator, else a node of kind "None".
+// `negate[0]` is set to 1 when the call's Bool result must be negated.
+fun operatorMethodCallState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, negate: Array<Int>) r: ParserExpressionNode {
+    let none = ParserExpressionNode.new()
+    if expr.kind == "Binary" {
+        if expr.operands.length() != 2 { return none }
+        let leftExpr = expr.operands[0]
+        let rightExpr = expr.operands[1]
+        if isNullLiteralOperandImpl(leftExpr) or isNullLiteralOperandImpl(rightExpr) {
+            return none
+        }
+        if binaryOperatorMethodSuffixImpl(expr.operator) == "" { return none }
+        let method = operatorMethodForBinaryState(expr.operator,
+            inferLoweredExpressionType(ctx, leftExpr))
+        if method == "" { return none }
+        // The call receives its own copies of the operand trees.
+        if method.startsWith("!") {
+            negate[0] = 1
+            return operatorMethodCallNodeImpl(method.substring(1, method.length()),
+                disjointCopyExpression(leftExpr), disjointCopyExpression(rightExpr), true)
+        }
+        return operatorMethodCallNodeImpl(method, disjointCopyExpression(leftExpr),
+            disjointCopyExpression(rightExpr), true)
+    }
+    if expr.kind == "Unary" {
+        if expr.operands.length() != 1 { return none }
+        let method = unaryOperatorMethodNameImpl(expr.operator)
+        if method == "" { return none }
+        let operandType = inferLoweredExpressionType(ctx, expr.operands[0])
+        if not isOperatorMethodReceiverTypeImpl(operandType) or
+            getMethodReturnTypeState(operandType, method) == "" { return none }
+        return operatorMethodCallNodeImpl(method,
+            disjointCopyExpression(expr.operands[0]), none, false)
+    }
+    return none
 }
 
 fun isSimdBinaryOperatorImpl(operator: String) r: Bool {
@@ -348,19 +448,6 @@ fun buildBinaryFoldLogValueImpl(leftValue: String, operator: String,
     rightValue: String, foldedValue: String) r: String {
 
     return leftValue + operator + rightValue + "=" + foldedValue
-}
-
-// emitOverloadedBinaryCallImpl — lower user-defined operator overload calls.
-fun emitOverloadedBinaryCallImpl(output: StringBuilder, regBox: Array<Int>,
-    quotedFuncName: String, retLlvmType: String, leftReg: String, rightReg: String) r: String {
-
-    let thisPtrReg = getNextRegFn(regBox)
-    output.append("  " + thisPtrReg + " = inttoptr i64 " + leftReg + " to ptr\n")
-    let argPtrReg = getNextRegFn(regBox)
-    output.append("  " + argPtrReg + " = inttoptr i64 " + rightReg + " to ptr\n")
-    let resultReg = getNextRegFn(regBox)
-    output.append("  " + resultReg + " = call " + retLlvmType + " @" + quotedFuncName + "(ptr " + thisPtrReg + ", ptr " + argPtrReg + ")\n")
-    return resultReg
 }
 
 fun exprProducesBoolImpl(exprType: String, operator: String) r: Int {

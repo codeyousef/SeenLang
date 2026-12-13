@@ -349,6 +349,9 @@ fun describe(name: String?) r: String {
 }
 ```
 
+Number arms take every spelling a number literal takes: `1_000`, `0x10`,
+`0b101` and `1.5e3`, each optionally negative (`-0x10 ->`).
+
 An arm pattern that is none of these, an enum variant, `is Type`, `_`,
 `else` or a binding name is a compile error (`E_PATTERN_UNSUPPORTED`).
 
@@ -503,6 +506,19 @@ data struct Color(r: Int, g: Int, b: Int)
 
 This is a compact value type declaration. The header accepts `let`/`var`,
 defaults and an optional body like a class header.
+
+Two values of one data struct are `==` when every field is `==`, in field
+order (Kotlin's data-class equality): String fields by content, Float fields
+by IEEE 754 (a NaN field makes the values unequal), nested data structs field
+by field, nullable fields by the nullable rule, enums by variant, classes by
+identity or their `operator==`, and arrays by identity. A data struct that
+declares `operator==` uses it instead. `!=` is the negation, and the same
+equality is used for `D?` operands, `x in array` and `when` arms.
+
+```seen
+data struct Point(x: Int, y: Int)
+let same = Point(1, 2) == Point(1, 2)     // true
+```
 
 ### Regular struct (alias for class)
 
@@ -744,8 +760,11 @@ let weight = holder.spare?.weight ?: 0
 let node = maybeNode ?: fallbackNode
 ```
 
-`x!!` is the value of a `T?`, as in Kotlin: it stops the program when `x`
-is null, like `x.unwrap()`. Comparisons accept `T?`
+`x!!` is the value of a `T?` or `Option<T>`, as in Kotlin: it stops the
+program when `x` is null, like `x.unwrap()`. On a value whose type can never
+be null (`Int`, `String`, a class) the assertion is dead code, and where
+Kotlin warns it is a compile error (`E_UNNECESSARY_NON_NULL_ASSERTION`):
+remove the `!!` or declare the type as `T?`. Comparisons accept `T?`
 operands directly (`name == "Alice"` is false when `name` is null), and a
 checked local compares like its `T`:
 
@@ -998,8 +1017,10 @@ memory safety; both change numeric results.
 `==`, `!=`, `<`, `<=`, `>`, `>=`
 
 `==` compares values: String contents, Float by IEEE 754 (`NaN != NaN`),
-Bool, Char, enum variants, and class instances by identity unless the class
-declares `operator==`. A `T?` operand follows Kotlin: `a == b` is true when
+Bool, Char, enum variants, class instances by identity unless the class
+declares `operator==`, and `data struct` values field by field (see
+[Data struct](#data-struct-value-type)). Arrays compare by identity, as in
+Kotlin. A `T?` operand follows Kotlin: `a == b` is true when
 both are null, or both hold values that are equal as `T`; `!=` is its
 negation. The ordering operators need values: a `T?` operand must be checked
 first (`E_NULLABLE_UNCHECKED`), see [Nullable Types](#nullable-types).
@@ -1154,8 +1175,24 @@ class Vec2 {
 }
 ```
 
-The operator symbol is part of the method name (`operator+`, `operator-`,
-`operator*`, and so on); `operator fun +` is not the active grammar.
+The operator symbol is part of the method name; `operator fun +` is not the
+active grammar. A class, struct or data struct can declare:
+
+| Method | Used by |
+| --- | --- |
+| `operator+`, `operator-`, `operator*`, `operator/`, `operator%` (one parameter) | `a + b` ... `a % b`, and the compound assignments |
+| `operator==`, `operator!=` | `a == b`, `a != b` |
+| `operator<`, `operator<=`, `operator>`, `operator>=` | ordering |
+| `operator-()` (no parameter) | `-a` |
+| `operator!()` | `!a` / `not a` |
+| `operator[](index: Int)` | `a[i]` (reading) |
+
+`a + b` is the call `a.operator+(b)` with the left operand as receiver, so
+the result has the method's return type (`v * 2.0` above is a `Vec2`) and is
+owned like any call result. A class that declares only `operator==` gets
+`!=` as its negation. `x == null` never calls `operator==`, and a `T?`
+operand is compared by the nullable rule, calling `operator==` only when
+both sides hold a value.
 
 ## Ownership and References
 

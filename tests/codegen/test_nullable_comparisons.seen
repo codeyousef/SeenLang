@@ -1,9 +1,10 @@
 ///
 Comparisons with nullable operands follow Kotlin: `a == b` holds when both
 are null, or both hold values equal by the base type's equality; `!=` is its
-negation. A smart-cast local compares like its base type, `x!!` unwraps,
-`in` scans arrays and ranges, and a `when` literal arm (`null ->` included)
-matches by the same equality. No comparison folds to a constant.
+negation. A smart-cast local compares like its base type, `x!!` unwraps a
+`T?` or an Option<T>, `in` scans arrays and ranges, and a `when` literal arm
+(`null ->` and every number spelling included) matches by the same equality.
+No comparison folds to a constant.
 ///
 import core.option.{Option, Some, None}
 
@@ -218,6 +219,7 @@ fun options() r: Void {
     check("Option<Int> == Option<Int>", o == p, true)
     check("None == value", none == 4, false)
     check("None == Option<Int>", none == o, false)
+    check("Option<Int>!! == value", o!! == 4, true)
 }
 
 fun memberships() r: Void {
@@ -271,7 +273,38 @@ fun whenChar(v: Char?) r: Int {
     }
 }
 
+// Number arms in every literal spelling, negative ones included.
+fun whenSpelled(v: Int) r: Int {
+    return when v {
+        -0x10 -> 1
+        0x10 -> 2
+        -0b11 -> 3
+        0b11 -> 4
+        -1_000 -> 5
+        1_000 -> 6
+        else -> 7
+    }
+}
+
+fun whenExponent(v: Float) r: Int {
+    return when v {
+        -1.5e3 -> 1
+        2e3 -> 2
+        else -> 3
+    }
+}
+
 fun arms() r: Void {
+    check("when -0x10 arm", whenSpelled(-16) == 1, true)
+    check("when 0x10 arm", whenSpelled(16) == 2, true)
+    check("when -0b11 arm", whenSpelled(-3) == 3, true)
+    check("when 0b11 arm", whenSpelled(3) == 4, true)
+    check("when -1_000 arm", whenSpelled(-1000) == 5, true)
+    check("when 1_000 arm", whenSpelled(1000) == 6, true)
+    check("when spelled else arm", whenSpelled(10) == 7, true)
+    check("when -1.5e3 arm", whenExponent(-1500.0) == 1, true)
+    check("when 2e3 arm", whenExponent(2000.0) == 2, true)
+    check("when exponent else arm", whenExponent(1e3) == 3, true)
     check("when String? value arm", whenText(someText("c")) == 1, true)
     check("when String? null arm", whenText(noText()) == 2, true)
     check("when String? else arm", whenText(someText("z")) == 3, true)

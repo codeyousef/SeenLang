@@ -1,0 +1,161 @@
+///
+Operators declared in a class body (`fun operator+(other: T) r: T`) are the
+method calls they name: `a + b` is `a.operator+(b)` with the method's result
+type; `-a`, `!a` and `g[i]` call operator-, operator! and operator[];
+`==`/`!=` call operator== (`!=` negates it when only operator== is
+declared), also for a `T?` operand, in `in` and in a `when` guard.
+`x == null` never calls operator==. Results come from calls so no operand
+is a literal.
+///
+
+class Vec2 {
+    var x: Float
+    var y: Float
+
+    fun operator+(other: Vec2) r: Vec2 { return Vec2{x: this.x + other.x, y: this.y + other.y} }
+    fun operator-(other: Vec2) r: Vec2 { return Vec2{x: this.x - other.x, y: this.y - other.y} }
+    fun operator*(scalar: Float) r: Vec2 { return Vec2{x: this.x * scalar, y: this.y * scalar} }
+    fun operator-() r: Vec2 { return Vec2{x: 0.0 - this.x, y: 0.0 - this.y} }
+    fun operator==(other: Vec2) r: Bool { return this.x == other.x and this.y == other.y }
+}
+
+// Integer arithmetic and ordering by amount.
+class Money {
+    var cents: Int
+
+    fun operator/(parts: Int) r: Money { return Money{cents: this.cents / parts} }
+    fun operator%(parts: Int) r: Money { return Money{cents: this.cents % parts} }
+    fun operator<(other: Money) r: Bool { return this.cents < other.cents }
+    fun operator<=(other: Money) r: Bool { return this.cents <= other.cents }
+    fun operator>(other: Money) r: Bool { return this.cents > other.cents }
+    fun operator>=(other: Money) r: Bool { return this.cents >= other.cents }
+    fun operator!() r: Bool { return this.cents == 0 }
+}
+
+// operator!= declared on its own.
+class Tag {
+    var name: String
+
+    fun operator!=(other: Tag) r: Bool { return this.name.toLowerCase() != other.name.toLowerCase() }
+}
+
+// Index access through operator[].
+class Grid {
+    var width: Int
+
+    fun operator[](i: Int) r: Int { return i * this.width }
+}
+
+var g_failures = 0
+var g_checks = 0
+
+fun check(label: String, got: Bool, expected: Bool) r: Void {
+    g_checks = g_checks + 1
+    if got != expected {
+        g_failures = g_failures + 1
+        println("FAIL " + label)
+    }
+}
+
+fun vec(x: Float, y: Float) r: Vec2 { return Vec2{x: x, y: y} }
+fun someVec(x: Float, y: Float) r: Vec2? { return Vec2{x: x, y: y} }
+fun noVec() r: Vec2? { return null }
+fun money(cents: Int) r: Money { return Money{cents: cents} }
+fun tag(name: String) r: Tag { return Tag{name: name} }
+
+fun arithmetic() r: Void {
+    let a = vec(1.0, 2.0)
+    let b = vec(3.0, 5.0)
+    let sum = a + b
+    check("operator+", sum.x == 4.0 and sum.y == 7.0, true)
+    let difference = b - a
+    check("operator-", difference.x == 2.0 and difference.y == 3.0, true)
+    let scaled = a * 2.5
+    check("operator* takes its declared parameter", scaled.x == 2.5 and scaled.y == 5.0, true)
+    let negated = -a
+    check("unary operator-", negated.x == -1.0 and negated.y == -2.0, true)
+    let chained = a + b + a
+    check("chained operator+", chained.x == 5.0 and chained.y == 9.0, true)
+    check("operator result read directly", (a + b).y == 7.0, true)
+    var total = vec(0.0, 0.0)
+    total += a
+    total += b
+    check("compound operator+", total == vec(4.0, 7.0), true)
+    let m = money(1001)
+    let third = m / 3
+    check("operator/", third.cents == 333, true)
+    let rest = m % 3
+    check("operator%", rest.cents == 2, true)
+    let grid = Grid{width: 7}
+    let cell = grid[3]
+    check("operator[]", cell == 21, true)
+}
+
+fun comparisons() r: Void {
+    let a = vec(1.0, 2.0)
+    let same = vec(1.0, 2.0)
+    let other = vec(1.0, 3.0)
+    check("operator== equal", a == same, true)
+    check("operator== unequal", a == other, false)
+    check("!= negates operator==", a != same, false)
+    check("!= negates operator== (unequal)", a != other, true)
+    check("== null never calls operator==", a == null, false)
+    check("!= null never calls operator==", a != null, true)
+    let small = money(5)
+    let large = money(9)
+    check("operator<", small < large, true)
+    check("operator<=", large <= small, false)
+    check("operator>", large > small, true)
+    check("operator>=", small >= small, true)
+    check("unary operator!", !money(0), true)
+    check("unary operator! false", !small, false)
+    check("== negates operator!=", tag("Seen") == tag("SEEN"), true)
+    check("operator!=", tag("Seen") != tag("Kotlin"), true)
+}
+
+fun nullables() r: Void {
+    let a = someVec(1.0, 2.0)
+    let b = someVec(1.0, 2.0)
+    let c = someVec(5.0, 2.0)
+    let n = noVec()
+    let m = noVec()
+    check("T? == T calls operator==", a == vec(1.0, 2.0), true)
+    check("T == T? calls operator==", vec(1.0, 2.0) == a, true)
+    check("T? == T? calls operator==", a == b, true)
+    check("T? == T? unequal", a == c, false)
+    check("T? != T? negates operator==", a != b, false)
+    check("null T? == T", n == vec(1.0, 2.0), false)
+    check("null T? == T?", n == a, false)
+    check("null T? == null T?", n == m, true)
+    check("null T? != T", n != vec(1.0, 2.0), true)
+}
+
+fun classify(v: Vec2) r: Int {
+    return when v {
+        _ if v == vec(0.0, 0.0) -> 0
+        _ if v == vec(1.0, 2.0) -> 1
+        else -> 2
+    }
+}
+
+fun collections() r: Void {
+    let points = [vec(1.0, 2.0), vec(3.0, 4.0)]
+    check("in calls operator==", vec(3.0, 4.0) in points, true)
+    check("not in", vec(4.0, 3.0) in points, false)
+    check("when guard calls operator==", classify(vec(1.0, 2.0)) == 1, true)
+    check("when guard else", classify(vec(9.0, 2.0)) == 2, true)
+}
+
+fun main() r: Int {
+    arithmetic()
+    comparisons()
+    nullables()
+    collections()
+    if g_failures > 0 {
+        println("FAIL: declared operators " + g_failures.toString() + " of " +
+            g_checks.toString())
+        return 1
+    }
+    println("PASS: declared operators " + g_checks.toString())
+    return 0
+}

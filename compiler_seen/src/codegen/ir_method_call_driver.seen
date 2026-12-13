@@ -16,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
+import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -268,7 +268,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             dropInitializerShapeState(ctx, expr.operands[0]) == 1 {
             dropParkTemporaryReceiverState(receiverReg, receiverType)
         } else if dropGlueActive() and
-            (expr.operands[0].kind == "Call" or expr.operands[0].kind == "MethodCall") and
+            (expr.operands[0].kind == "Call" or expr.operands[0].kind == "MethodCall" or
+                dropIsOperatorCallState(ctx, expr.operands[0])) and
             // A link dereference (`__seen_link_deref`) and other internal
             // calls yield a borrowed view of an existing owner. A method
             // call's fresh result (`maker.list(k).length()`, through a class
