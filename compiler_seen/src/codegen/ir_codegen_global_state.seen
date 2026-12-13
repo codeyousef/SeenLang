@@ -454,10 +454,14 @@ fun getGlobalFuncNamesImpl() r: Array<String> {
 // (`import m.{Holder as HA}` or `{HolderAlias as HA}`, then `fun HA.total()`):
 // the renamed class's physical row, or the renamed alias's target, is the
 // receiver (semanticAliasExtensionIndex is the checkers' rule).
+// The receiver itself may be spelled by a renamed import or an alias
+// (`let d: Dial` with `Gauge as Dial`, calling `fun GA.boosted()`): both
+// sides are compared as the class row they name.
 fun aliasExtensionMethodSymbolImpl(receiverType: String, methodName: String) r: String {
     var receiver = receiverType
     if receiver.endsWith("?") { receiver = receiver.substring(0, receiver.length() - 1) }
     if receiver == "" { return "" }
+    let receiverRow = aliasExtensionClassRowImpl(receiver)
     let suffix = "_" + methodName
     var i = 0
     while i < funcNames.length() {
@@ -465,13 +469,31 @@ fun aliasExtensionMethodSymbolImpl(receiverType: String, methodName: String) r: 
         if name.length() > suffix.length() and name.endsWith(suffix) {
             let owner = name.substring(0, name.length() - suffix.length())
             if owner != receiver and (moduleTransparentAliasImpl(owner) == receiver or
-                moduleRenamedImportTypeRowQueryImpl(owner, structNames) == receiver) {
+                moduleRenamedImportTypeRowQueryImpl(owner, structNames) == receiver or
+                aliasExtensionClassRowImpl(owner) == receiverRow) {
                 return name
             }
         }
         i = i + 1
     }
     return ""
+}
+
+// The class row a type spelling names here: a transparent alias's target,
+// then a renamed import's physical row (the spelling itself otherwise).
+fun aliasExtensionClassRowImpl(spelling: String) r: String {
+    return moduleRenamedImportTypeRowQueryImpl(moduleTransparentAliasImpl(spelling),
+        structNames)
+}
+
+// A receiver that may call an extension of an alias or renamed import of
+// its class: a class, spelled directly or through such a name.
+fun aliasExtensionReceiverIsClassImpl(receiverType: String) r: Bool {
+    var receiver = receiverType
+    if receiver.endsWith("?") { receiver = receiver.substring(0, receiver.length() - 1) }
+    if receiver == "" { return false }
+    if findStructReg(receiver, structNames) >= 0 { return true }
+    return findStructReg(aliasExtensionClassRowImpl(receiver), structNames) >= 0
 }
 
 fun getGlobalFuncRetTypesImpl() r: Array<String> {
