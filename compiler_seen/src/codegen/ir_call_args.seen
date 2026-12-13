@@ -248,9 +248,18 @@ fun appendPreparedCallArgImpl(output: StringBuilder,
     }
 
     if isDataTypeImpl(argType) == 1 {
+        // A data parameter receives a pointer to the caller's copy. A struct
+        // literal not already materialized as a value (a legacy `data` class
+        // without drop protocol) is still its temporary storage address:
+        // copy its value into the argument slot and release that storage.
+        var valueReg = argReg
+        if argKind == "StructLiteral" {
+            valueReg = loadOwnedLiteralValueImpl(output,
+                argLlvmType, argReg, literalBytes)
+        }
         let allocaReg = getNextRegFn(codegenRegBox())
         output.append("  " + allocaReg + " = alloca " + argLlvmType + "\n")
-        output.append("  store " + argLlvmType + " " + argReg + ", ptr " + allocaReg + "\n")
+        output.append("  store " + argLlvmType + " " + valueReg + ", ptr " + allocaReg + "\n")
         argRegs.push(allocaReg)
         argTypeStrs.push("ptr")
         return

@@ -17,7 +17,7 @@ import typechecker.lexical_semantic.{collectLexicalSemanticModule}
 import bootstrap.frontend.{run_frontend}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, coerceOptionStoreValueCoreImpl}
 import str.string.{StringBuilder}
-import codegen.ir_codegen_state.{beginCodegenGlueRegisters, codegenNextReg}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters, beginCodegenBlockLabels, endCodegenBlockLabels, codegenNextReg}
 fun requireNullableConstruction(condition: Bool, message: String) r: Void {
     if not condition { abort(message) }
 }
@@ -241,6 +241,11 @@ fun nullableSyntaxIdentityForms() r: Void {
 fun rawNullableExplicitStorageFree() r: Void {
     initBootstrapFragileGlobalArrays()
     resetModuleFunctionIdentitiesImpl()
+    // The bootstrap reset leaves no function being emitted. A real call is
+    // lowered inside a function whose register and label counters the module
+    // reset seeds (%1, label 0), so install the same counters here.
+    let savedRegisters = beginCodegenGlueRegisters(1)
+    let savedLabels = beginCodegenBlockLabels(0)
     let parsed = run_frontend("class Custom { fun free() r: Void {} }",
         "nullable-free.seen", "en")
     requireNullableConstruction(parsed.success, "custom payload free control parses")
@@ -275,6 +280,8 @@ fun rawNullableExplicitStorageFree() r: Void {
     requireNullableConstruction(not definitions.contains("%SeenString") and
         not definitions.contains("String_free") and not definitions.contains("Custom_free"),
         "mixed nullable cleanup does not load or drop borrowed payloads")
+    endCodegenBlockLabels(savedLabels)
+    endCodegenGlueRegisters(savedRegisters)
     resetModuleFunctionIdentitiesImpl()
 }
 
