@@ -295,6 +295,7 @@ check_rejected unknown_method_inherited "E_UNKNOWN_METHOD]: 'Square' has no meth
 check_rejected unknown_method_bound "E_UNKNOWN_METHOD]: type parameter 'T' has no method 'label'"
 check_rejected unknown_method_native_map "E_UNKNOWN_METHOD]: 'HashMap' has no method 'put'; use insert(key, value)"
 check_rejected unknown_method_ordered_map "E_UNKNOWN_METHOD]: 'BTreeMap' has no method 'firstKey'"
+check_rejected unknown_method_compat_map "E_UNKNOWN_METHOD]: 'Map' has no method 'insert'; use put(key, value)"
 check_rejected unknown_chain_root "E_BINDING_UNKNOWN]: unknown binding 'info'"
 check_rejected positional_after_named E_CONSTRUCTOR_ARGUMENT
 check_rejected too_many_arguments E_CONSTRUCTOR_ARGUMENT
