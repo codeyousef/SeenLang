@@ -174,11 +174,14 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
 # Nullable comparisons (==, !=, ordering on checked locals, !!, in, when
 # literal arms in every number spelling), declared operators (operator+ ...
 # operator==, unary operator- and operator!, on T? operands, in `in` and
-# `when` guards) and data struct equality (field by field, Kotlin data-class
-# semantics) give the same results in every profile, never a constant.
+# `when` guards), data struct equality (field by field, Kotlin data-class
+# semantics) and Kotlin `when` forms (subject-less, expression values, several
+# values per arm, in/!in, is/!is with smart casts, guards, a subject
+# evaluated once) give the same results in every profile, never a constant.
 for case in "test_nullable_comparisons|nullable comparisons" \
     "test_declared_operators|declared operators" \
-    "test_data_struct_equality|data struct equality"; do
+    "test_data_struct_equality|data struct equality" \
+    "test_when_expressions|when expressions"; do
     fixture="${case%%|*}"
     expected="${case#*|}"
     source="$ROOT_DIR/tests/codegen/$fixture.seen"
@@ -242,4 +245,27 @@ grep -Fq 'E_UNNECESSARY_NON_NULL_ASSERTION' "$TMP_DIR/non-null-assertion.log" ||
     tail -c 4096 "$TMP_DIR/non-null-assertion.log" >&2
     exit 1
 }
-echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators and data struct equality"
+# `when` rejections: a non-Bool condition, a `when` value with no `else`,
+# and an `is` test that no run-time information could decide.
+for case in "when-condition|E_WHEN_CONDITION_NOT_BOOL|fun main() r: Int {|    let n = 3|    return when {|        n -> 1|        else -> 0|    }|}" \
+    "when-exhaustive|E_WHEN_NOT_EXHAUSTIVE|fun main() r: Int {|    let n = 3|    let v = when {|        n > 1 -> 1|    }|    return v|}" \
+    "when-subject-exhaustive|E_WHEN_NOT_EXHAUSTIVE|fun pick(s: String) r: Int {|    return when (s) {|        \"a\", \"b\" -> 1|    }|}|fun main() r: Int { return pick(\"a\") }" \
+    "when-is|E_WHEN_IS_UNCHECKABLE|fun pick(n: Int) r: Int {|    return when (n) {|        is String -> 1|        else -> 0|    }|}|fun main() r: Int { return pick(1) }"; do
+    name="${case%%|*}"
+    rest="${case#*|}"
+    code="${rest%%|*}"
+    source_text="${rest#*|}"
+    source="$TMP_DIR/$name.seen"
+    printf '%s\n' "$source_text" | tr '|' '\n' >"$source"
+    if run_compiler compile "$source" "$TMP_DIR/$name" --fast \
+        ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/$name.log" 2>&1; then
+        echo "FAIL: $name compiled; it must report $code" >&2
+        exit 1
+    fi
+    grep -Fq "$code" "$TMP_DIR/$name.log" || {
+        echo "FAIL: $name must report $code" >&2
+        tail -c 4096 "$TMP_DIR/$name.log" >&2
+        exit 1
+    }
+done
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators data struct equality and when expressions"
