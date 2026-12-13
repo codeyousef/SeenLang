@@ -4363,22 +4363,38 @@ fun inferredSnapshotText(moduleName: String) r: String {
     return text.toString()
 }
 
-// Word recorded for a key in a "key=word;" snapshot, "" when absent.
-fun conventionSnapshotWord(snapshot: String, key: String) r: String {
-    let marker = key + "="
-    var start = 0
-    while start < snapshot.length() {
-        var end = start
-        while end < snapshot.length() and snapshot.byteAt(end) != 59 {
-            end = end + 1
-        }
-        let entry = snapshot.substring(start, end)
-        if entry.startsWith(marker) {
-            return entry.substring(marker.length(), entry.length())
-        }
-        start = end + 1
+// Offset of the entry spelled `marker` (key + "=") at or after `from`, or -1.
+// An entry starts the snapshot or follows a ';'.
+fun conventionSnapshotEntryAt(snapshot: String, marker: String, from: Int) r: Int {
+    var at = snapshot.indexOf(marker, from)
+    while at >= 0 {
+        if at == 0 or snapshot.byteAt(at - 1) == 59 { return at }
+        at = snapshot.indexOf(marker, at + 1)
     }
-    return ""
+    return -1
+}
+
+// Word recorded for a key in a "key=word;" snapshot, "" when absent. The
+// search starts at cursor[0] and leaves the cursor after the entry found.
+// Both snapshots list one table's keys (each once) in the same module order,
+// so a drift pass over every key reads the previous snapshot about once.
+// Scanning it from the start for each of some 20,000 compiler keys, one
+// substring per entry, retained about 9.7 GB in every compile of a compiler
+// test after the first (the snapshot exists from then on).
+fun conventionSnapshotWordFrom(snapshot: String, key: String,
+    cursor: Array<Int>) r: String {
+    let marker = key + "="
+    var at = -1
+    if cursor[0] > 0 and cursor[0] < snapshot.length() {
+        at = conventionSnapshotEntryAt(snapshot, marker, cursor[0])
+    }
+    if at < 0 { at = conventionSnapshotEntryAt(snapshot, marker, 0) }
+    if at < 0 { return "" }
+    let wordStart = at + marker.length()
+    var wordEnd = snapshot.indexOf(";", wordStart)
+    if wordEnd < 0 { wordEnd = snapshot.length() }
+    cursor[0] = wordEnd
+    return snapshot.substring(wordStart, wordEnd)
 }
 
 // W_CONVENTION_CHANGED for every slot that the previous snapshot had and
@@ -4386,6 +4402,7 @@ fun conventionSnapshotWord(snapshot: String, key: String) r: String {
 // slots that did not exist before are new API, not drift.
 fun conventionDriftText(previous: String, current: String) r: String {
     let text = StringBuilder.new()
+    let cursor = [0]
     var start = 0
     while start < current.length() {
         var end = start
@@ -4397,7 +4414,7 @@ fun conventionDriftText(previous: String, current: String) r: String {
         if equals > 0 {
             let key = entry.substring(0, equals)
             let word = entry.substring(equals + 1, entry.length())
-            let before = conventionSnapshotWord(previous, key)
+            let before = conventionSnapshotWordFrom(previous, key, cursor)
             let hash = conventionKeySplit(key)
             let slot = conventionParseInt(key.substring(hash + 1,
                 key.length()))

@@ -8576,6 +8576,12 @@ var g_genericDiscoveryMode: String = "in-process"
 // only those. A module whose visit has no effect leaves the state unchanged,
 // so skipping it is exact. Returns one 0/1 flag per module (all 1 when the scan
 // is unavailable), or an empty array after the worker reported an error.
+//
+// Only a compiler self-build keeps the in-process path, so bootstrap stages
+// are unchanged. A compiler test that imports a codegen facade is a graph of
+// some 360 compiler modules: in-process discovery and its revisit round
+// reparsed every one of them, about 2.6 GB of ASTs the parent then kept and
+// every IR worker forked from.
 fun genericAggregateDiscoveryModules(inputFile: String,
     modulePaths: Array<String>, language: String) r: Array<Int> {
     g_genericDiscoveryMode = "in-process"
@@ -8586,7 +8592,7 @@ fun genericAggregateDiscoveryModules(inputFile: String,
         i = i + 1
     }
     if modulePaths.length() <= 48 or
-        moduleGraphContainsCompilerSources(modulePaths) { return flags }
+        inputFile.contains("main_compiler.seen") { return flags }
     let resultPath = compilerArtifactPath("seen_generic_discovery_" +
         getPid().toString() + ".flags")
     if resultPath == "" {
@@ -9474,6 +9480,66 @@ fun loadWrittenConventionTransfer(text: String, graph: String, count: Int) r: Bo
     return true
 }
 
+///
+Convention-summary and semantic-check workers are independent forks of this
+process, one per module, each reading only state that exists before any of
+them starts. A compile keeps up to its --jobs count of them running (a large
+compiler-test graph spent some 330 s in two such passes one worker at a time);
+`seen check`, --no-fork and convention traces run one at a time. Workers that
+run side by side print nothing: the parent consumes results in module order,
+and a failed module is run again alone, so diagnostics print in the order and
+form a one-at-a-time run prints them.
+///
+var g_frontendWorkerLimit: Int = 1
+var g_frontendWorkerQuiet: Bool = false
+
+fun frontendWorkerCount() r: Int {
+    if g_noFork != 0 or g_frontendWorkerLimit <= 1 { return 1 }
+    if getOrDefault("SEEN_TRACE_CONVENTIONS", "") != "" { return 1 }
+    return g_frontendWorkerLimit
+}
+
+// Reaps every worker still recorded in `pids` (-1 marks a reaped slot).
+fun waitFrontendWorkers(pids: Array<Int>) r: Void {
+    var i = 0
+    while i < pids.length() {
+        if pids[i] >= 0 {
+            let _ = waitPid(pids[i])
+            pids[i] = -1
+        }
+        i = i + 1
+    }
+}
+
+fun conventionSummaryWorkerPath(summaryDir: String, moduleIndex: Int) r: String {
+    return summaryDir + "/" + moduleIndex.toString() + ".summary"
+}
+
+fun conventionSummaryWorkerProducer(moduleIndex: Int) r: String {
+    return getPid().toString() + "\t" + moduleIndex.toString() + "\n"
+}
+
+// Forks one convention worker; the child writes its record and exits.
+fun forkConventionWorker(modulePath: String, moduleIndex: Int,
+    registry: SemanticDeclarationRegistry, language: String, prepared: Bool,
+    previous: String, summaryDir: String, quiet: Bool) r: Int {
+    let summaryPath = conventionSummaryWorkerPath(summaryDir, moduleIndex)
+    let producer = conventionSummaryWorkerProducer(moduleIndex)
+    let pid = processFork()
+    if pid != 0 { return pid }
+    g_frontendWorkerQuiet = quiet
+    let result = conventionModuleRecord(modulePath,
+        lexicalSemanticModuleIdentity(modulePath), registry, language,
+        prepared, previous)
+    if result == "" { processExit(1) }
+    if not writeText(summaryPath, producer + result) {
+        println("    Error: could not write convention summary for: " + modulePath)
+        processExit(1)
+    }
+    processExit(0)
+    return 0
+}
+
 // A reusable worker record is <byte length> LF <exact source><raw rows>.
 // Other records have an empty source and carry only a trace tag and rows.
 // Source comes from the very read parsed below, including alias normalization.
@@ -9482,11 +9548,16 @@ fun conventionModuleRecord(modulePath: String, identity: String,
     previous: String) r: String {
     let source = readTextChecked(modulePath)
     if not source.success {
-        printFrontendDiagnostics(unreadableModule(modulePath))
+        if not g_frontendWorkerQuiet {
+            printFrontendDiagnostics(unreadableModule(modulePath))
+        }
         return ""
     }
     let frontend = parseModuleSource(source.content, modulePath, language)
-    if not frontend.success { printFrontendDiagnostics(frontend); return "" }
+    if not frontend.success {
+        if not g_frontendWorkerQuiet { printFrontendDiagnostics(frontend) }
+        return ""
+    }
     let program = frontend.program
     let consuming = safetyModuleGetsAllRules(modulePath)
     var independent = false
@@ -9642,6 +9713,18 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
     let summaries = Array<String>()
     var reused = 0
     var unchanged = 0
+    // Workers run ahead of the module consumed next (see g_frontendWorkerLimit).
+    var workers = 1
+    if isolate { workers = frontendWorkerCount() }
+    let workerPids = Array<Int>()
+    i = 0
+    while i < modulePaths.length() {
+        workerPids.push(-1)
+        i = i + 1
+    }
+    // Runs before the summary directory's removal above (reverse order).
+    defer { waitFrontendWorkers(workerPids) }
+    var launched = 0
     i = 0
     while i < modulePaths.length() {
         let modulePath = modulePaths[i]
@@ -9654,23 +9737,34 @@ fun inferConventionsForGraph(inputFile: String, modulePaths: Array<String>,
         let previous = g_writtenConventionRecords[i]
         var record = ""
         if isolate {
-            let summaryPath = summaryDir + "/" + i.toString() + ".summary"
-            let producer = getPid().toString() + "\t" + i.toString() + "\n"
-            let pid = processFork()
-            if pid < 0 {
-                println("    Error: convention worker fork failed for: " + modulePath)
-                return 1
-            }
-            if pid == 0 {
-                let result = conventionModuleRecord(modulePath, identity, registry, language, prepared, previous)
-                if result == "" { processExit(1) }
-                if not writeText(summaryPath, producer + result) {
-                    println("    Error: could not write convention summary for: " + modulePath)
-                    processExit(1)
+            let summaryPath = conventionSummaryWorkerPath(summaryDir, i)
+            let producer = conventionSummaryWorkerProducer(i)
+            if launched < i { launched = i }
+            while launched < modulePaths.length() and launched < i + workers {
+                let aheadPath = modulePaths[launched]
+                if not isPrebuiltPackageModulePathForInput(inputFile, aheadPath) {
+                    let aheadPrevious = g_writtenConventionRecords[launched]
+                    let aheadPid = forkConventionWorker(aheadPath, launched,
+                        registry, language, prepared, aheadPrevious, summaryDir,
+                        workers > 1)
+                    if aheadPid < 0 {
+                        println("    Error: convention worker fork failed for: " + aheadPath)
+                        return 1
+                    }
+                    workerPids[launched] = aheadPid
                 }
-                processExit(0)
+                launched = launched + 1
             }
-            if waitPid(pid) != 0 {
+            let workerStatus = waitPid(workerPids[i])
+            workerPids[i] = -1
+            if workerStatus != 0 {
+                if workers > 1 {
+                    // Alone and audible: the diagnostics of a serial run.
+                    waitFrontendWorkers(workerPids)
+                    let rerun = forkConventionWorker(modulePath, i, registry,
+                        language, prepared, previous, summaryDir, false)
+                    if rerun >= 0 { let _ = waitPid(rerun) }
+                }
                 println("    Error: convention worker failed for: " + modulePath)
                 return 1
             }
@@ -9821,6 +9915,36 @@ fun checkConventionDrift(inputFile: String, modulePaths: Array<String>)
     }
 }
 
+// Forks one module's read-only semantic check; the child exits 0 or 1.
+fun forkSemanticCheckWorker(modulePath: String, language: String,
+    registry: SemanticDeclarationRegistry, prepared: Bool, quiet: Bool) r: Int {
+    let pid = processFork()
+    if pid != 0 { return pid }
+    var semanticExit = 0
+    let frontend = parseModule(modulePath, language)
+    if not frontend.success {
+        if not quiet {
+            printFrontendDiagnostics(frontend)
+            println("    Error: Failed to parse " + modulePath)
+        }
+        semanticExit = 1
+    } else {
+        if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
+        let semanticChecked = checkGraphSemanticModule(frontend,
+            modulePath, registry, prepared)
+        if not semanticChecked.success {
+            if not quiet {
+                println("  Semantic validation failed for: " +
+                    modulePath)
+                printLexicalSemanticDiagnostics(semanticChecked)
+            }
+            semanticExit = 1
+        }
+    }
+    processExit(semanticExit)
+    return 0
+}
+
 ///
 Run the full-body half of the lexical semantic gate over a complete module
 graph. No LLVM generator or codegen state is created here, so the check command can
@@ -9836,11 +9960,23 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
     // The bootstrap runtime deliberately does not collect arbitrary object
     // graphs. Re-parsing a large project in this parent after declaration
     // collection would therefore retain every Pass 1b AST until process exit.
-    // Isolate one read-only semantic check at a time: fork preserves the
+    // Isolate each read-only semantic check in a worker: fork preserves the
     // complete declaration registry through copy-on-write, waitPid keeps the
-    // worker count bounded, and process exit releases the module AST.
+    // worker count bounded (frontendWorkerCount), and process exit releases
+    // the module AST.
     let isolateLargeGraphChecks = modulePaths.length() > 48 and
         processForkAvailable()
+    // Workers run ahead of the module consumed next (see g_frontendWorkerLimit).
+    var workers = 1
+    if isolateLargeGraphChecks { workers = frontendWorkerCount() }
+    let workerPids = Array<Int>()
+    var slot = 0
+    while slot < modulePaths.length() {
+        workerPids.push(-1)
+        slot = slot + 1
+    }
+    defer { waitFrontendWorkers(workerPids) }
+    var launched = 0
     var failedModules = 0
     var moduleIndex = 0
     while moduleIndex < modulePaths.length() {
@@ -9849,37 +9985,29 @@ fun validateLexicalSemanticModulePaths(modulePaths: Array<String>,
             printCompileProgress("Pass 1b", "checking semantics",
                 moduleIndex + 1, modulePaths.length(), modulePath)
         }
-        var semanticPid = -1
         if isolateLargeGraphChecks {
-            semanticPid = processFork()
-        }
-        if isolateLargeGraphChecks {
-            if semanticPid < 0 {
-                println("    Error: semantic worker fork failed for: " +
-                    modulePath)
-                return 1
-            }
-            if semanticPid == 0 {
-                var semanticExit = 0
-                let frontend = parseModule(modulePath, language)
-                if not frontend.success {
-                    printFrontendDiagnostics(frontend)
-                    println("    Error: Failed to parse " + modulePath)
-                    semanticExit = 1
-                } else {
-                    if prepared { prepareGenericAggregateModuleForLowering(frontend.program, modulePath, language) }
-                    let semanticChecked = checkGraphSemanticModule(frontend,
-                        modulePath, registry, prepared)
-                    if not semanticChecked.success {
-                        println("  Semantic validation failed for: " +
-                            modulePath)
-                        printLexicalSemanticDiagnostics(semanticChecked)
-                        semanticExit = 1
-                    }
+            while launched < modulePaths.length() and
+                launched < moduleIndex + workers {
+                let aheadPath = modulePaths[launched]
+                let aheadPid = forkSemanticCheckWorker(aheadPath, language,
+                    registry, prepared, workers > 1)
+                if aheadPid < 0 {
+                    println("    Error: semantic worker fork failed for: " +
+                        aheadPath)
+                    return 1
                 }
-                processExit(semanticExit)
+                workerPids[launched] = aheadPid
+                launched = launched + 1
             }
-            let semanticWorkerStatus = waitPid(semanticPid)
+            var semanticWorkerStatus = waitPid(workerPids[moduleIndex])
+            workerPids[moduleIndex] = -1
+            if semanticWorkerStatus != 0 and workers > 1 {
+                // Alone and audible: the diagnostics of a serial run. The
+                // workers still running ahead print nothing.
+                let rerun = forkSemanticCheckWorker(modulePath, language,
+                    registry, prepared, false)
+                if rerun >= 0 { semanticWorkerStatus = waitPid(rerun) }
+            }
             if semanticWorkerStatus != 0 {
                 println("    Error: semantic worker failed for: " +
                     modulePath)
@@ -16337,6 +16465,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_largeProjectOptWorkerLimit < 1 {
         g_largeProjectOptWorkerLimit = 1
     }
+    // Frontend workers share the IR workers' budget (frontendWorkerCount).
+    g_frontendWorkerLimit = g_largeProjectWorkerLimit
     // --panic-on-overflow reaches codegen through g_panicOnOverflowCli; key
     // objects by the setting codegen actually uses.
     var cacheSignature = buildCacheSignature(profile, language, targetCpu,
