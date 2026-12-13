@@ -256,18 +256,24 @@ fun owners(rounds: Int) r: Int {
     var sum = 0
     let kept = Array<Inner>()
     var holder = Holder{items: items(0), inner: Inner{v: 0, items: items(0), tag: Tag{id: 0}}}
+    var local = items(0)
+    let slots = Array<Inner>()
+    slots.push(Inner{v: 0, items: items(0), tag: Tag{id: 0}})
     var i = 0
     while i < rounds {
         sum = sum + consume(mk(i).items)
         let built = Holder{items: mk(i).items, inner: mk(i).inner}
         sum = sum + built.items.length() + built.inner.v
         kept.push(mk(i).inner)
+        // Each assignment replaces (drops) the place's old value.
         holder.items = mk(i).items
         holder.inner = mk(i).inner
+        local = mk(i).items
+        slots[0] = mk(i).inner
         sum = sum + mkWrap(i).opener.open()
         i = i + 1
     }
-    return sum + kept.length() + holder.items.length()
+    return sum + kept.length() + holder.items.length() + local.length() + slots[0].v
 }
 
 // Lent results are not temporaries: reading their fields drops nothing.
@@ -406,9 +412,9 @@ fun main() r: Int {
     check("arguments", 4, rounds, 2 * 3 * rounds)
     check("returns", 5, rounds, 2 * 5 * rounds)
     check("interpolation", 6, rounds, 2 * 2 * rounds)
-    // consume, two in the literal, push, two assignments and mkWrap; the
-    // holder's first inner Tag is dropped when it is replaced.
-    check("owners", 7, rounds, 2 * 7 * rounds + 1)
+    // consume, two in the literal, push, four assignments and mkWrap; the
+    // first Tags of holder.inner and slots[0] are dropped when replaced.
+    check("owners", 7, rounds, 2 * 9 * rounds + 2)
     // Only the maker's own value: dropped with the maker.
     check("lent results", 8, rounds, 2)
     // mkMaybe makes a value for odd i only.
