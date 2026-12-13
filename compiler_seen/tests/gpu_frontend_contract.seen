@@ -29,14 +29,16 @@ fun gpuFixtureIndex(borrow frontend: OwnedFrontend) r: Int {
 fun gpuFixtureFunction(borrow frontend: OwnedFrontend) r: borrow FunctionNode {
     return frontend.result.program.items[gpuFixtureIndex(frontend)].function
 }
-// Synthetic nodes and array growth belong to the same test AST owner.
+// The synthetic nodes are owned by the AST they are pushed into, not recorded
+// by the frontend allocation owner: release() drops the result, which frees
+// them. Recording them would not fit: each StatementNode is 35 allocations,
+// and 65537 of them exceed the owner's 262144-record table.
 fun gpuGrowStatements(ref frontend: OwnedFrontend, count: Int) r: Void {
-    let index = gpuFixtureIndex(frontend); frontend.allocations.recording = true; var round = 0
+    let index = gpuFixtureIndex(frontend); var round = 0
     while round < count {
         let statement = StatementNode.new(); statement.kind = "Return"
         frontend.result.program.items[index].function.body.statements.push(statement); round = round + 1
     }
-    frontend.allocations.pause()
 }
 fun gpuReleaseDiagnostics(diagnostics: Array<SemanticDiagnostic>) r: Void {
     while diagnostics.length() > 0 { let diagnostic = diagnostics.pop(); diagnostic.location.free(); diagnostic.free() }; diagnostics.free()
