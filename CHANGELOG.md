@@ -18,8 +18,9 @@ memory-safety work is complete.
   `E_TASK_GLOBAL_WRITE` (FEL-3122). Each thread has its own copy of such a
   global, so the worker's write was silently lost; naming the global in the
   body was already `E_CAPTURE_MUTABLE`. Deliberate per-thread state is
-  written inside `unsafe { }`; synchronised globals (`AtomicInt`, `Mutex`)
-  stay allowed.
+  written inside `unsafe { }` or an `unsafe fun`, in any write form and
+  including a function whose whole body is one `unsafe` block; synchronised
+  globals (`AtomicInt`, `Mutex`) stay allowed.
   The rule is sound for calls the checker cannot follow: a call through a
   function value, or into code whose effects are opaque, is rejected when
   any code in the program writes such a global outside `unsafe` (a
