@@ -111,7 +111,7 @@ let map = HashMap<String, Int>.withCapacity(100)
 
 | Method | Return | Description |
 |--------|--------|-------------|
-| `insert(key: K, value: V)` | `Void` | Insert or update |
+| `insert(key: K, value: V)` | `Bool` | Insert or update; true when the key was new, false when it replaced a value |
 | `get(key: K)` | `Option<V>` | Lookup by key |
 | `getOrDefault(key: K, defaultValue: V)` | `V` | Lookup without allocating an `Option` result |
 | `containsKey(key: K)` | `Bool` | Probe without allocating an `Option` result |
