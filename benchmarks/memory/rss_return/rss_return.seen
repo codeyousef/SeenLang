@@ -13,9 +13,9 @@ behaviour. RSS is read without allocating, so the measurement itself cannot
 change what the allocator does.
 
 Seen facilities used: `class Node` instances (runtime size-class pool
-allocator, 32-byte slots carved from 1 MiB slabs) released with `node.free()`;
-the pointers live in an `Array<Node>` grown by push and released with
-`nodes.free()`. The pool allocator recycles freed slots through a free list
+allocator, 32-byte slots carved from 1 MiB slabs); the pointers live in an
+`Array<Node>` grown by push, and `nodes.free()` drops the array, which drops
+every node in index order. The pool allocator recycles freed slots through a free list
 but never releases its slabs, so freed objects are not returned to the OS.
 RSS is read from /proc/self/statm through libc open/read/close FFI.
 ///
@@ -37,15 +37,16 @@ class Prime {
 }
 
 // Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+// The libc calls are extern, so they run inside `unsafe`.
 fun rssKb(path: Int, buf: Int) r: Int {
-    let fd = open(path, 0)
-    if fd < 0 {
-        return 0 - 1
-    }
-    let n = read(fd, buf, 255)
-    close(fd)
     var pages = 0
     unsafe {
+        let fd = open(path, 0)
+        if fd < 0 {
+            return 0 - 1
+        }
+        let n = read(fd, buf, 255)
+        close(fd)
         var i = 0
         while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
             i = i + 1
@@ -65,8 +66,11 @@ fun rssKb(path: Int, buf: Int) r: Int {
 }
 
 fun main() {
-    let statmPath = str_to_cstr("/proc/self/statm")
-    let statmBuf = calloc(1, 256)
+    let statmPath: Int = str_to_cstr("/proc/self/statm")
+    var statmBuf = 0
+    unsafe {
+        statmBuf = calloc(1, 256)
+    }
     let n = 4000000
     let modulus = 1000000007
 
@@ -99,12 +103,7 @@ fun main() {
         i = i + 1
     }
 
-    i = 0
-    while i < n {
-        let node = nodes[i]
-        node.free()
-        i = i + 1
-    }
+    // Dropping the array drops every node in index order, then its storage.
     nodes.free()
     let after = rssKb(statmPath, statmBuf)
     println("Metric rss_after_free_kb: " + after.toString())

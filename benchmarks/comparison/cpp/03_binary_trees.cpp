@@ -3,10 +3,11 @@
 // Real binary trees: every node is one individual heap allocation (global
 // operator new) and owns two nullable child pointers; nodes hold nothing but
 // the two child links. Every tree is freed by walking it (free_tree), one
-// delete per node. Parameters: min_depth = 4, max_depth = 18.
+// delete per node (Seen and Rust drop the same nodes automatically).
+// Parameters: min_depth = 4, max_depth = 18.
 // Checksum = total number of nodes counted by walking every tree.
 // Single-shot protocol: one `Checksum:` line, no timing, no warmup.
-// Differences from Seen: Seen's Option<TreeNode> is a nullable owning
+// Differences from Seen: Seen's TreeNode? is a nullable owning
 // reference; here it is a plain pointer that is nullptr for "None".
 #include <cstdint>
 #include <cstdio>

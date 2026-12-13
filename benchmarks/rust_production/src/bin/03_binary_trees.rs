@@ -7,9 +7,8 @@
 // every tree.
 // Protocol: the workload runs exactly once and prints one `Checksum:` line;
 // the external runner measures process wall time and peak RSS.
-// Differences from Seen: trees are freed by Drop of Option<Box<TreeNode>>
-// (the compiler-generated recursive drop glue) at the point where Seen calls
-// its explicit recursive free_tree; the walk and the frees are the same.
+// Both languages free each tree by automatic drop when its owner goes out of
+// scope (Rust: Drop of Option<Box<TreeNode>>; Seen: drop of TreeNode? fields).
 
 struct TreeNode {
     left: Option<Box<TreeNode>>,

@@ -3,20 +3,23 @@ arena (Seen) - arena / region (bump) allocation with bulk reset.
 
 Workload (identical in the Seen, Rust, C++ and Zig versions):
   * ROUNDS = 200 rounds; in each round allocate PER_ROUND = 250,000 nodes of
-    32 bytes (id, val, w: f64, prev pointer) from one arena, linking every
+    32 bytes (id, val, w: f64, prev link) from one arena, linking every
     node to the previously allocated one;
   * walk the list from the last node back to the first, folding the fields
     into the checksum;
   * reset the arena (bulk free) and start the next round.
 50,000,000 arena allocations in total; 8 MB live per round.
 
-Seen facilities used: the runtime arena API (seen_arena_new / seen_arena_alloc
-/ seen_arena_get / seen_arena_reset / seen_arena_free, docs/memory-model.md
-"Runtime Arena API"), a fixed-capacity bump arena (8 MiB here) that hands out
-32-bit offsets; fields are written and read with the ptr_store_* / ptr_deref_*
-builtins inside an `unsafe` block. The language-level `region` / `arena` blocks were NOT used because
-they do not compile with Seen 0.23.0-dev (`region bump { ... }` fails to
-link: "undefined symbol: bump"; this also affects tests/test_region_lifetime_ok.seen).
+Seen facilities used: one `region` block per round. Every allocation inside
+the block (the 250,000 `ANode` objects and the growing `Array<ANode>` that
+owns them) is a bump allocation in the region, and the whole region is
+released at once when the block ends. Safe code only: the link to the previous
+node is its index in the array (`prev: Int`, 8 bytes, like the other
+versions' pointer), because a Link<T> to an object that is dropped with the
+region at the same time adds nothing here. Differences from the other
+versions: the owning array is an extra 2 MB per round (pointer storage plus
+growth copies, all inside the region), and the region's capacity is managed
+by the runtime instead of being fixed at 8 MiB up front.
 RSS is read from /proc/self/statm through libc open/read/close FFI.
 ///
 
@@ -24,26 +27,24 @@ extern fun open(path: Int, flags: Int) r: Int
 extern fun read(fd: Int, buf: Int, n: Int) r: Int
 extern fun close(fd: Int) r: Int
 extern fun calloc(n: Int, sz: Int) r: Int
-extern fun seen_arena_new(capacity: Int) r: Int
-extern fun seen_arena_alloc(arena: Int, size: Int) r: Int
-extern fun seen_arena_get(arena: Int, index: Int) r: Int
-extern fun seen_arena_reset(arena: Int)
-extern fun seen_arena_free(arena: Int)
+
+class ANode(let id: Int, let val: Int, let w: Float, let prev: Int)
 
 class Prime {
     var v: Int
 }
 
 // Resident set size in kB: second field of /proc/self/statm times 4 (4 kB pages).
+// The libc calls are extern, so they run inside `unsafe`.
 fun rssKb(path: Int, buf: Int) r: Int {
-    let fd = open(path, 0)
-    if fd < 0 {
-        return 0 - 1
-    }
-    let n = read(fd, buf, 255)
-    close(fd)
     var pages = 0
     unsafe {
+        let fd = open(path, 0)
+        if fd < 0 {
+            return 0 - 1
+        }
+        let n = read(fd, buf, 255)
+        close(fd)
         var i = 0
         while i < n and (ptr_deref_i8(buf + i) as Int) != 32 {
             i = i + 1
@@ -63,11 +64,13 @@ fun rssKb(path: Int, buf: Int) r: Int {
 }
 
 fun main() {
-    let statmPath = str_to_cstr("/proc/self/statm")
-    let statmBuf = calloc(1, 256)
+    let statmPath: Int = str_to_cstr("/proc/self/statm")
+    var statmBuf = 0
+    unsafe {
+        statmBuf = calloc(1, 256)
+    }
     let rounds = 200
     let perRound = 250000
-    let arenaBytes = 8388608
     let modulus = 1000000007
 
     // Prime the allocator: allocate and free one small heap object before
@@ -80,42 +83,30 @@ fun main() {
 
     println("Metric rss_before_kb: " + rssKb(statmPath, statmBuf).toString())
 
-    // Node layout: +0 id: Int, +8 val: Int, +16 w: Float, +24 prev: pointer
-    let arena = seen_arena_new(arenaBytes)
     var rng = 42
     var checksum = 0
     var round = 0
     while round < rounds {
-        unsafe {
-            var prev = 0
+        region bump {
+            let nodes = Array<ANode>()
             var k = 0
             while k < perRound {
                 rng = (rng * 48271) % 2147483647
-                let node = seen_arena_get(arena, seen_arena_alloc(arena, 32))
-                ptr_store_i64(node, k)
-                ptr_store_i64(node + 8, rng)
-                ptr_store_f64(node + 16, (rng % 1000).toFloat() * 0.5)
-                ptr_store_i64(node + 24, prev)
-                prev = node
+                nodes.push(ANode(k, rng, (rng % 1000).toFloat() * 0.5, k - 1))
                 k = k + 1
             }
-            var cur = prev
-            while cur != 0 {
-                // The Float field is read as raw bits + transmute because
-                // ptr_deref_f64 is mistyped as Int by Seen 0.23.0-dev (the
-                // compiler emits invalid IR for any Float use of its result).
-                let w: Float = transmute<Float>(ptr_deref_i64(cur + 16))
-                checksum = (checksum * 31 + ptr_deref_i64(cur) + ptr_deref_i64(cur + 8) % 1000 + (w * 2.0).toInt()) % modulus
-                cur = ptr_deref_i64(cur + 24)
+            var cur = perRound - 1
+            while cur >= 0 {
+                let node = nodes[cur]
+                checksum = (checksum * 31 + node.id + node.val % 1000 + (node.w * 2.0).toInt()) % modulus
+                cur = node.prev
+            }
+            if round == rounds - 1 {
+                println("Metric rss_arena_kb: " + rssKb(statmPath, statmBuf).toString())
             }
         }
-        if round == rounds - 1 {
-            println("Metric rss_arena_kb: " + rssKb(statmPath, statmBuf).toString())
-        }
-        seen_arena_reset(arena)
         round = round + 1
     }
-    seen_arena_free(arena)
     println("Metric rss_after_free_kb: " + rssKb(statmPath, statmBuf).toString())
     println("Checksum: " + checksum.toString())
 }

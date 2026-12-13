@@ -3,45 +3,29 @@ Binary Trees Benchmark
 Allocation stress test: builds and frees real binary trees (each node owns
 two heap-allocated children), as in the Computer Language Benchmarks Game.
 Checksum = total number of nodes counted by walking every tree.
-Child links are plain `TreeNode` references plus a leaf flag. The more obvious
-`Option<TreeNode>` fields are not used: in 0.23.0-dev each `Some(...)` is a
-separate heap box that is never released, which made this program peak at
-3.4 GB and run about 8x slower (see benchmarks/results/language_comparison_notes.md).
+Children are owned nullable links (`TreeNode?`, null in a leaf); a tree is
+released by automatic drop when its owner goes out of scope, as Rust drops
+its Option<Box<TreeNode>> tree.
 Protocol (benchmarks/run_language_comparison.sh): the workload runs exactly once,
 prints one `Checksum:` line; the runner measures process wall time and peak RSS.
 ///
 
-class TreeNode {
-    var left: TreeNode
-    var right: TreeNode
-    var leaf: Int
-}
+class TreeNode(var left: TreeNode? = null, var right: TreeNode? = null)
 
 fun bottom_up_tree(depth: Int) -> TreeNode {
-    let node = TreeNode()
     if depth > 0 {
-        node.left = bottom_up_tree(depth - 1)
-        node.right = bottom_up_tree(depth - 1)
-        node.leaf = 0
-    } else {
-        node.leaf = 1
+        return TreeNode(bottom_up_tree(depth - 1), bottom_up_tree(depth - 1))
     }
-    return node
+    return TreeNode()
 }
 
 fun item_check(node: TreeNode) -> Int {
-    if node.leaf != 0 {
-        return 1
+    let left = node.left
+    let right = node.right
+    if left != null and right != null {
+        return 1 + item_check(left) + item_check(right)
     }
-    return 1 + item_check(node.left) + item_check(node.right)
-}
-
-fun free_tree(node: TreeNode) -> Void {
-    if node.leaf == 0 {
-        free_tree(node.left)
-        free_tree(node.right)
-    }
-    node.free()
+    return 1
 }
 
 fun power_of_two(n: Int) -> Int {
@@ -57,7 +41,6 @@ fun power_of_two(n: Int) -> Int {
 fun run_binary_trees(min_depth: Int, max_depth: Int) -> Int {
     let stretch_tree = bottom_up_tree(max_depth + 1)
     var total_check = item_check(stretch_tree)
-    free_tree(stretch_tree)
 
     let long_lived_tree = bottom_up_tree(max_depth)
 
@@ -69,7 +52,6 @@ fun run_binary_trees(min_depth: Int, max_depth: Int) -> Int {
         while i < iterations {
             let temp_tree = bottom_up_tree(depth)
             check = check + item_check(temp_tree)
-            free_tree(temp_tree)
             i = i + 1
         }
         total_check = total_check + check
@@ -77,7 +59,6 @@ fun run_binary_trees(min_depth: Int, max_depth: Int) -> Int {
     }
 
     total_check = total_check + item_check(long_lived_tree)
-    free_tree(long_lived_tree)
     return total_check
 }
 

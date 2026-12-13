@@ -5,7 +5,8 @@
 // (nullable owning pointers) and holds nothing but the two child links.
 // Parameters: min_depth = 4, max_depth = 18 (stretch tree of depth 19).
 // Checksum = total number of nodes counted by walking every tree.
-// Every tree is freed by walking it, one free per node, like Seen's free_tree.
+// Every tree is freed by walking it, one free per node (Seen and Rust free the
+// same nodes in the same order through automatic drop).
 //
 // Protocol: the workload runs exactly once and prints one `Checksum:` line;
 // the external runner measures process wall time and peak RSS.
