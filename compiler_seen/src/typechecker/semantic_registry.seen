@@ -2002,6 +2002,19 @@ class SemanticDeclarationRegistry {
         return this.lifecycleValueDeclarationState(index, depth + 1)
     }
 
+    // A declaration that can never be a Value (E6), whatever its fields: a
+    // user destructor (`drop`/`free`) must run once per owner, so its
+    // values cannot be shared copies; a C resource, an explicit `@move`,
+    // `@value_ineligible` or a link target is a unique owner too. The
+    // checkers (ownershipTypeIsValue) and codegen decide with this one rule.
+    fun lifecycleValueIneligible(owner: String) r: Bool {
+        return this.hasDecorator(owner, "c_resource") or
+            this.hasDecorator(owner, "value_ineligible") or
+            this.hasDecorator(owner, "move") or this.isLinkableDeclaration(owner) or
+            this.findCanonical(owner + ".drop") >= 0 or
+            this.findCanonical(owner + ".free") >= 0
+    }
+
     fun lifecycleValueDeclarationState(index: Int, depth: Int) r: Int {
         if depth > 64 { return -2 }
         if index < 0 or index >= this.canonicalNames.length() { return -3 }
@@ -2020,11 +2033,7 @@ class SemanticDeclarationRegistry {
             if this.genericOwners[genericIndex] == owner { return -3 }
             genericIndex = genericIndex + 1
         }
-        if this.hasDecorator(owner, "c_resource") or
-            this.hasDecorator(owner, "value_ineligible") or
-            this.hasDecorator(owner, "move") or this.isLinkableDeclaration(owner) or
-            this.findCanonical(owner + ".drop") >= 0 or
-            this.findCanonical(owner + ".free") >= 0 { return 0 }
+        if this.lifecycleValueIneligible(owner) { return 0 }
         var fields = 0
         var i = 0
         while i < this.lifecycleFieldOwners.length() {
