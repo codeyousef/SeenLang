@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl, moduleTransparentAliasImpl}
+import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl, modulePhysicalClassNameForIdentityImpl, moduleMethodReceiverAliasImpl, moduleTransparentAliasImpl, moduleRenamedImportTypeRowQueryImpl}
 import parser.real_parser.{parameterConvention}
 import codegen.ir_module_function_identity.{resetModulePhysicalClassIdentitiesImpl, moduleMethodResultLentImpl, moduleReceiverMethodIdentityImpl}
 import codegen.ir_infer_type.{inferMethodCallBoolSuffixImpl}
@@ -450,6 +450,10 @@ fun getGlobalFuncNamesImpl() r: Array<String> {
 // function HolderAlias_total. A receiver whose type resolves to the alias's
 // target (a binding typed HolderAlias is a Holder) calls it: the alias's
 // extension, found by the alias spelling resolving to the receiver's type.
+// The same holds for a name the module imports under a new name
+// (`import m.{Holder as HA}` or `{HolderAlias as HA}`, then `fun HA.total()`):
+// the renamed class's physical row, or the renamed alias's target, is the
+// receiver (semanticAliasExtensionIndex is the checkers' rule).
 fun aliasExtensionMethodSymbolImpl(receiverType: String, methodName: String) r: String {
     var receiver = receiverType
     if receiver.endsWith("?") { receiver = receiver.substring(0, receiver.length() - 1) }
@@ -460,7 +464,8 @@ fun aliasExtensionMethodSymbolImpl(receiverType: String, methodName: String) r: 
         let name = funcNames[i]
         if name.length() > suffix.length() and name.endsWith(suffix) {
             let owner = name.substring(0, name.length() - suffix.length())
-            if owner != receiver and moduleTransparentAliasImpl(owner) == receiver {
+            if owner != receiver and (moduleTransparentAliasImpl(owner) == receiver or
+                moduleRenamedImportTypeRowQueryImpl(owner, structNames) == receiver) {
                 return name
             }
         }
