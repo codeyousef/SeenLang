@@ -44,7 +44,14 @@ fun parseGpuReflectCli(argv: Array<String>) r: CliArguments { return parseGpuArt
 class OwnedGpuCli {
     var result: CliArguments
     var allocations: FrontendAllocationOwner
-    fun release() r: Void { this.allocations.release(); this.free() }
+    fun release() r: Void {
+        // The parse result is made of the detached owner's records. Observe
+        // releases again while it drops, so each record it frees leaves the
+        // owner's table; dropped after the owner's release, it would free the
+        // owner's storage a second time.
+        this.allocations.attach(); this.allocations.pause()
+        this.result.free(); this.allocations.release(); this.free()
+    }
 }
 fun parseOwnedGpuArtifactCli(argv: Array<String>, binary: Bool) r: OwnedGpuCli {
     let allocations = FrontendAllocationOwner.create(); allocations.attach()
