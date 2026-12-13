@@ -27,7 +27,7 @@ import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeNa
 import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareValueReferenceCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl, commitStringCallArgumentCoreImpl}
 import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl, getFeatureRegBoxImpl, setDefaultFillArgsImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureDynParamFuncsImpl, getFeatureFloatParamFuncNamesImpl, getFeatureFloatParamParamIdxsImpl, getFeatureMoveOnlyClassesImpl, getFeatureFuncParamCountArrImpl, getFeatureFuncDefaultsArrImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, dynTraitPhysicalNameImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getStringConstantPrefixWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, dynTraitPhysicalNameImpl, dynBoxTargetTypeImpl}
 import codegen.ir_codegen_global_state.{getModuleConstantNamesWithGlobalStateImpl, getModuleConstantValuesWithGlobalStateImpl, getModuleConstantTypesWithGlobalStateImpl}
 import codegen.ir_codegen_type_state.{isInlineDataStructState, isReprCDataTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl, recordMovedVariableImpl}
@@ -653,7 +653,13 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         }
         var boxTraitName: String = ""
         var viewTraitName: String = ""
-        if enableDynBoxing and not argType.startsWith("dyn ") {
+        // A value already a trait object, spelled `dyn T` or by an alias of
+        // it (`type View = dyn T`), is passed as is: never boxed again.
+        let argIsDynValue = argType.startsWith("dyn ") or
+            (enableDynBoxing and
+                lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
+                dynBoxTargetTypeImpl(argType) != "")
+        if enableDynBoxing and not argIsDynValue {
             let traitName = lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl())
             if traitName != "" {
                 // The box, its vtable and the trait table name the class by
@@ -695,10 +701,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             appendPreparedCallArgImpl(getSharedCodegenState().output, funcName,
                 argReg, argType, argLlvmType, preparedKind,
                 reprCArgument, literalBytes, argIdx, argRegs, argTypeStrs,
-                getFeatureDynParamFuncsImpl(), enableDynBoxing, enableFloatPromotion,
+                getFeatureDynParamFuncsImpl(), enableDynBoxing and not argIsDynValue,
+                enableFloatPromotion,
                 getFeatureFloatParamFuncNamesImpl(), getFeatureFloatParamParamIdxsImpl())
         }
-        if viewTraitName == "" and enableDynBoxing and not argType.startsWith("dyn ") and
+        if viewTraitName == "" and enableDynBoxing and not argIsDynValue and
             dropGlueActive() and argRegs.length() == argCountBefore + 1 and
             lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
             not dropCalleeOwnsArgumentState(funcName, argIdx) and

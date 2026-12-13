@@ -3,6 +3,7 @@
 /// mutable feature-state drivers into declaration helpers.
 import parser.real_parser.{FunctionNode}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl}
 var g_dynParameterMetadata: String = ""
 fun getDynParameterMetadataImpl() r: String { return g_dynParameterMetadata }
 fun setDynParameterMetadataImpl(metadata: String) r: Void { g_dynParameterMetadata = metadata }
@@ -24,8 +25,17 @@ fun recordPreRegisteredDynParameterImpl(implFuncName: String, paramIdx: Int,
 
     if dynParamFuncsBox.length() == 0 { dynParamFuncsBox.push("") }
 
-    if preTypeName.startsWith("dyn ") {
-        let dynTraitParam = preTypeName.substring(4, preTypeName.length())
+    // A parameter typed by an alias of a trait object (`type View = dyn T`)
+    // takes a `dyn T`: its callers box a class argument as for `dyn T`.
+    var parameterType = preTypeName
+    if not parameterType.startsWith("dyn ") and not parameterType.endsWith("?") {
+        let resolved = moduleMethodReceiverAliasImpl(parameterType).trim()
+        if resolved.startsWith("dyn ") and not resolved.endsWith("?") {
+            parameterType = resolved
+        }
+    }
+    if parameterType.startsWith("dyn ") {
+        let dynTraitParam = parameterType.substring(4, parameterType.length())
         let entry = implFuncName + ":" + paramIdx.toString() + ":" + dynTraitParam + "|"
         // Pass 1 and streamed function lowering may register the same slot.
         if ("|" + dynParamFuncsBox[0]).contains("|" + entry) { return }
