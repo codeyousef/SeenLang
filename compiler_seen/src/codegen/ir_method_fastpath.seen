@@ -13,7 +13,7 @@ import codegen.ir_value_coercion.{emitLlvmTypeSizeImpl, emitLlvmTypeAlignmentImp
 import codegen.ir_receiver_method_emit.{emitOptionMethodImpl, emitJsonValueMethodImpl, emitStringMethodImpl}
 import codegen.ir_string_builder_cast_emit.{emitStringBuilderMethodImpl}
 import codegen.ir_method_gen.{emitToStringMethodImpl, emitToIntMethodImpl, emitToFloatMethodImpl, emitNumericMethodImpl, emitLengthSizeMethodImpl}
-import codegen.ir_call_dispatch.{emitCStrConversionImpl, emitDynTraitVtableCallImpl, emitGenericStaticCallImpl, emitStringBuilderNewCallImpl, emitStringFromCharCodeCallImpl, emitSimdReductionVarImpl}
+import codegen.ir_call_dispatch.{simpleMapType, emitCStrConversionImpl, emitDynTraitVtableCallImpl, emitGenericStaticCallImpl, emitStringBuilderNewCallImpl, emitStringFromCharCodeCallImpl, emitSimdReductionVarImpl}
 import codegen.ir_call_constructors.{emitStaticCollectionNewImpl, emitArrayWithLengthImpl}
 import codegen.ir_collection_dispatch.{dispatchCollectionMethodImpl}
 import codegen.ir_variable_gen.{emitModuleConstantLoadImpl}
@@ -44,8 +44,31 @@ fun emitPreparedDynTraitMethodCallImpl(output: StringBuilder,
     }
 
     return emitDynTraitVtableCallImpl(output, receiverReg, dynTraitName,
-        methodName, dynMethodNames, dynRetTypes, argRegs, argTypes,
-        receiverLoadKind)
+        methodName, dynMethodNames, dynTraitLlvmReturnTypesImpl(dynRetTypes),
+        argRegs, argTypes, receiverLoadKind)
+}
+
+// The vtable slot is the implementation's own function, so the indirect call
+// returns the LLVM type that function is defined with: an Array result is a
+// `ptr`, a value struct its aggregate. simpleMapType alone fell back to i64
+// for every type it does not know (`call i64` stored as `ptr`, rejected by
+// opt), so those go through the full type mapping.
+fun dynTraitLlvmReturnTypesImpl(retTypes: String) r: String {
+    var mapped = ""
+    var start = 0
+    var first = true
+    while start <= retTypes.length() {
+        var end = retTypes.indexOf("|", start)
+        if end < 0 { end = retTypes.length() }
+        let name = retTypes.substring(start, end)
+        var llvmType = simpleMapType(name)
+        if llvmType == "i64" and name != "" { llvmType = mapTypeState(name) }
+        if not first { mapped = mapped + "|" }
+        mapped = mapped + llvmType
+        first = false
+        start = end + 1
+    }
+    return mapped
 }
 
 fun tryGeneratePreparedExplicitReceiverFastPathImpl(output: StringBuilder,
