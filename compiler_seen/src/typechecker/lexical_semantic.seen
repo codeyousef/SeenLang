@@ -1963,6 +1963,31 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
     }
 }
 
+fun semNullOrderingOperator(operator: String) r: Bool {
+    return operator == "<" or operator == "<=" or operator == ">" or
+        operator == ">="
+}
+
+// `<`, `<=`, `>`, `>=` order values: a `T?` operand must be checked first
+// (a narrowed local reads as its payload), as in Kotlin.
+fun semNullCheckOrderingOperand(result: LexicalSemanticResult,
+    registry: SemanticDeclarationRegistry, operand: ParserExpressionNode,
+    operator: String, bindings: ScopedBindings, moduleName: String,
+    file: String, line: Int, column: Int) r: Void {
+
+    let spelled = semNullTypeOf(result, registry, operand, bindings, moduleName)
+    if not semNullIsNullable(spelled) { return }
+    let name = semanticSimpleVariableName(operand)
+    var hint = "check it with 'if x != null' first, use '?:' to supply a default, or write x!!"
+    if name != "" {
+        hint = "check it with 'if " + name + " != null' first, use '?:' to supply a default, or write " +
+            name + "!!"
+    }
+    result.addError("E_NULLABLE_UNCHECKED", semNullDescribe(operand) + " has type " +
+        semNullShow(spelled) + " and may be null where `" + operator +
+        "` needs a value; " + hint, file, line, column)
+}
+
 fun semNullReportReceiver(result: LexicalSemanticResult, described: String,
     spelled: String, file: String, line: Int, column: Int) r: Void {
 
@@ -4515,6 +4540,14 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
 
         result.addError("E_BINDING_UNKNOWN", "unknown binding 'this'", file,
             line, column)
+    }
+    if g_semanticSafetyChecks == 1 and expression.kind == "Binary" and
+        expression.operands.length() == 2 and
+        semNullOrderingOperator(expression.operator) {
+        semNullCheckOrderingOperand(result, registry, expression.operands[0],
+            expression.operator, bindings, moduleName, file, line, column)
+        semNullCheckOrderingOperand(result, registry, expression.operands[1],
+            expression.operator, bindings, moduleName, file, line, column)
     }
     if g_semanticSafetyChecks == 1 and expression.kind == "Binary" and
         (expression.operator == "and" or expression.operator == "or") and

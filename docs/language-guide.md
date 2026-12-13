@@ -333,6 +333,25 @@ let result = when value {
 }
 ```
 
+A literal arm (a number, negative numbers included, a String, a Char, a
+Float, `true`/`false`, or `null`) matches when the subject `==` the literal,
+with the same equality as the `==` operator. A nullable subject matches a
+value arm only when it holds an equal value, and `null ->` only when it holds
+none:
+
+```seen
+fun describe(name: String?) r: String {
+    return when name {
+        "" -> "empty"
+        null -> "absent"
+        else -> "named"
+    }
+}
+```
+
+An arm pattern that is none of these, an enum variant, `is Type`, `_`,
+`else` or a binding name is a compile error (`E_PATTERN_UNSUPPORTED`).
+
 ### match on enums
 
 ```seen
@@ -725,6 +744,20 @@ let weight = holder.spare?.weight ?: 0
 let node = maybeNode ?: fallbackNode
 ```
 
+`x!!` is the value of a `T?`, as in Kotlin: it stops the program when `x`
+is null, like `x.unwrap()`. Comparisons accept `T?`
+operands directly (`name == "Alice"` is false when `name` is null), and a
+checked local compares like its `T`:
+
+```seen
+fun greet(name: String?) r: String {
+    if name == "Alice" { return "hi Alice" }   // false when name is null
+    if name != null and name < "M" { return "early" }
+    if name == null { return "hello" }
+    return "hello " + name!!
+}
+```
+
 A `T` is accepted wherever a `T?` is expected. The `Option` methods
 (`isSome()`, `isNone()`, `unwrap()`, `unwrapOr(...)`, `expect(...)`) remain
 available on a `T?`.
@@ -963,6 +996,20 @@ memory safety; both change numeric results.
 ### Comparison
 
 `==`, `!=`, `<`, `<=`, `>`, `>=`
+
+`==` compares values: String contents, Float by IEEE 754 (`NaN != NaN`),
+Bool, Char, enum variants, and class instances by identity unless the class
+declares `operator==`. A `T?` operand follows Kotlin: `a == b` is true when
+both are null, or both hold values that are equal as `T`; `!=` is its
+negation. The ordering operators need values: a `T?` operand must be checked
+first (`E_NULLABLE_UNCHECKED`), see [Nullable Types](#nullable-types).
+
+### Membership
+
+`x in array` is true when an element `==` x (any element type, nullable
+needles included). `x in lo..hi` is `lo <= x and x < hi`. Any other right
+operand is a compile error (`E012`): use `contains(...)` for a String or a
+set and `containsKey(...)` for a map.
 
 ### Logical
 

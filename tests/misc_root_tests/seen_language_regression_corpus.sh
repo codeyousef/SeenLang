@@ -57,6 +57,7 @@ PROGRAMS=(
     tests/codegen/test_module_and_array_regressions.seen
     tests/codegen/test_native_map_bool_lookup.seen
     tests/codegen/test_nullable_field_member_write.seen
+    tests/codegen/test_nullable_comparisons.seen
     tests/codegen/test_static_class_return_regression.seen
     tests/codegen/test_string_interpolation_edges.seen
     tests/codegen/test_string_literal_escape_codegen.seen
@@ -170,4 +171,52 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
     diff "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" >&2 || true
     exit 1
 }
-echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection and @cfg features"
+# Nullable comparisons (==, !=, ordering on checked locals, !!, in, when
+# literal arms) give Kotlin's results in every profile, never a constant.
+NULLCMP_SOURCE="$ROOT_DIR/tests/codegen/test_nullable_comparisons.seen"
+for flags in "--fast" "--release" "--fast --sanitize address" "--fast --sanitize undefined"; do
+    label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
+    binary="$TMP_DIR/nullable-comparisons$label"
+    # shellcheck disable=SC2086
+    if ! (cd "$(dirname "$NULLCMP_SOURCE")" && run_compiler compile "$NULLCMP_SOURCE" \
+        "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}) \
+        >"$TMP_DIR/nullable-comparisons$label.compile.log" 2>&1; then
+        echo "FAIL: test_nullable_comparisons did not compile ($flags)" >&2
+        tail -c 8192 "$TMP_DIR/nullable-comparisons$label.compile.log" >&2
+        exit 1
+    fi
+    if ! timeout --foreground 120s "$binary" >"$TMP_DIR/nullable-comparisons$label.out" 2>&1 ||
+        ! grep -Eq '^PASS: nullable comparisons [0-9]+$' "$TMP_DIR/nullable-comparisons$label.out"; then
+        echo "FAIL: nullable comparison results differ ($flags)" >&2
+        cat "$TMP_DIR/nullable-comparisons$label.out" >&2
+        exit 1
+    fi
+done
+# An unchecked nullable ordering operand and `in` on a String are rejected.
+NULLCMP_ORDER="$TMP_DIR/nullable-order.seen"
+printf '%s\n' 'fun maybe() r: Int? { return 3 }' 'fun main() r: Int {' \
+    '    let i = maybe()' '    if i > 2 { return 1 }' '    return 0' '}' >"$NULLCMP_ORDER"
+if run_compiler compile "$NULLCMP_ORDER" "$TMP_DIR/nullable-order" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/nullable-order.log" 2>&1; then
+    echo "FAIL: ordering an unchecked Int? compiled" >&2
+    exit 1
+fi
+grep -Fq 'E_NULLABLE_UNCHECKED' "$TMP_DIR/nullable-order.log" || {
+    echo "FAIL: ordering an unchecked Int? must report E_NULLABLE_UNCHECKED" >&2
+    tail -c 4096 "$TMP_DIR/nullable-order.log" >&2
+    exit 1
+}
+NULLCMP_IN="$TMP_DIR/membership-string.seen"
+printf '%s\n' 'fun main() r: Int {' '    let s = "abc"' '    if "b" in s { return 1 }' \
+    '    return 0' '}' >"$NULLCMP_IN"
+if run_compiler compile "$NULLCMP_IN" "$TMP_DIR/membership-string" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/membership-string.log" 2>&1; then
+    echo "FAIL: \`in\` on a String compiled (it would never match)" >&2
+    exit 1
+fi
+grep -Fq '`in` needs an Array' "$TMP_DIR/membership-string.log" || {
+    echo "FAIL: \`in\` on a String must report E012" >&2
+    tail -c 4096 "$TMP_DIR/membership-string.log" >&2
+    exit 1
+}
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features and nullable comparisons"

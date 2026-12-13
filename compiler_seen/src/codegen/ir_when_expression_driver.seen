@@ -13,6 +13,9 @@ import codegen.ir_optimization.{getNextBlockFn}
 import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, prepareBranchResultValueState}
 import codegen.ir_when_expr_plan.{planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl}
 import codegen.ir_when_pattern_gen.{emitWhenPatternBranchState}
+import codegen.ir_binary_driver.{comparisonOperandTypeState}
+import codegen.ir_binary_tail_driver.{emitValueEqualityState}
+import codegen.source_coverage_state.{coverSourceBranch}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_when_result_gen.{finalizeWhenResultImpl}
@@ -116,6 +119,34 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
     return ""
 }
 
+// A literal arm (`"c" ->`, `'x' ->`, `1.5 ->`, `null ->`) matches when the
+// subject `==` the literal, by the same equality as the `==` operator: a
+// nullable subject matches a value only when it holds an equal one, and
+// matches `null` only when it holds none.
+fun emitWhenLiteralArmTestState(ctx: CodegenLoweringContext, subjectReg: String,
+    subjectType: String, patternExpr: ParserExpressionNode, armBodyLabel: String,
+    nextCheckLabel: String) r: Void {
+
+    var literalReg: String = "0"
+    var literalType: String = "Null"
+    if patternExpr.literalType != "Null" {
+        let literal = ParserExpressionNode.new()
+        literal.kind = "Literal"
+        literal.literalType = patternExpr.literalType
+        literal.literalValue = patternExpr.literalValue
+        literalReg = lowerExpression(ctx, literal)
+        literalType = patternExpr.literalType
+    }
+    let countBox = Array<Int>()
+    countBox.push(0)
+    let matched = emitValueEqualityState(getSharedCodegenState().output, subjectReg,
+        subjectType, "", "", literalReg, literalType, "Literal",
+        patternExpr.literalValue, countBox, false)
+    coverSourceBranch(getSharedCodegenState().output, matched)
+    getSharedCodegenState().output.append("  br i1 " + matched + ", label %" +
+        armBodyLabel + ", label %" + nextCheckLabel + "\n")
+}
+
 fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     enumVariantNames: String,
@@ -146,10 +177,16 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         let armBodyLabel = getNextBlockFn(getFeatureBlockBoxImpl())
         let nextCheckLabel = getNextBlockFn(getFeatureBlockBoxImpl())
 
-        emitWhenPatternBranchState(getSharedCodegenState().output, getFeatureRegBoxImpl(),
-            getSharedCodegenState().stringConstants, subjectReg, subjectLlvm, patternExpr,
-            armBodyLabel, nextCheckLabel, enumVariantNames, enumVariantTags,
-            enumVariantCount)
+        if patternExpr.variableName == "Literal" and subjectPlan.shouldEvaluateSubject {
+            emitWhenLiteralArmTestState(ctx, subjectReg,
+                comparisonOperandTypeState(expr.operands[0], subjectType),
+                patternExpr, armBodyLabel, nextCheckLabel)
+        } else {
+            emitWhenPatternBranchState(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+                getSharedCodegenState().stringConstants, subjectReg, subjectLlvm, patternExpr,
+                armBodyLabel, nextCheckLabel, enumVariantNames, enumVariantTags,
+                enumVariantCount)
+        }
 
         getSharedCodegenState().output.append(armBodyLabel + ":\n")
         cseClear()

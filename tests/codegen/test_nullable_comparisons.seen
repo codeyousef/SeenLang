@@ -1,0 +1,305 @@
+///
+Comparisons with nullable operands follow Kotlin: `a == b` holds when both
+are null, or both hold values equal by the base type's equality; `!=` is its
+negation. A smart-cast local compares like its base type, `x!!` unwraps,
+`in` scans arrays and ranges, and a `when` literal arm (`null ->` included)
+matches by the same equality. No comparison folds to a constant.
+///
+import core.option.{Option, Some, None}
+
+enum Shade { Light, Dark }
+
+class Box {
+    var v: Int
+}
+
+var g_failures = 0
+var g_checks = 0
+
+fun check(label: String, got: Bool, expected: Bool) r: Void {
+    g_checks = g_checks + 1
+    if got != expected {
+        g_failures = g_failures + 1
+        println("FAIL " + label)
+    }
+}
+
+// Values come from calls so no comparison sees a literal operand.
+fun someText(v: String) r: String? { return v }
+fun noText() r: String? { return null }
+fun someBool(v: Bool) r: Bool? { return v }
+fun noBool() r: Bool? { return null }
+fun someFloat(v: Float) r: Float? { return v }
+fun noFloat() r: Float? { return null }
+fun someInt(v: Int) r: Int? { return v }
+fun noInt() r: Int? { return null }
+fun someInt32(v: Int32) r: Int32? { return v }
+fun noInt32() r: Int32? { return null }
+fun someChar(v: Char) r: Char? { return v }
+fun noChar() r: Char? { return null }
+fun someShade(v: Shade) r: Shade? { return v }
+fun noShade() r: Shade? { return null }
+fun someOption(v: Int) r: Option<Int> { return Some(v) }
+fun noOption() r: Option<Int> { return None<Int>() }
+
+fun sameBox(a: Box?, b: Box) r: Bool { return a == b }
+fun differentBox(a: Box?, b: Box) r: Bool { return a != b }
+fun bothBoxes(a: Box?, b: Box?) r: Bool { return a == b }
+fun nullBox(a: Box?) r: Bool { return a == null }
+
+fun texts() r: Void {
+    let s = someText("c")
+    let t = someText("c")
+    let u = someText("d")
+    let n = noText()
+    let m = noText()
+    check("String? == value", s == "c", true)
+    check("String? == other value", s == "d", false)
+    check("String? != value", s != "c", false)
+    check("String? != other value", s != "d", true)
+    check("value == String?", "c" == s, true)
+    check("value != String?", "c" != s, false)
+    check("null String? == value", n == "c", false)
+    check("null String? != value", n != "c", true)
+    check("String? == String? equal", s == t, true)
+    check("String? == String? different", s == u, false)
+    check("String? != String? different", s != u, true)
+    check("String? == null String?", s == n, false)
+    check("null String? == String?", n == s, false)
+    check("null String? == null String?", n == m, true)
+    check("null String? != null String?", n != m, false)
+    check("String? == null", s == null, false)
+    check("null == String?", null == s, false)
+    check("null String? == null", n == null, true)
+    check("null String? != null", n != null, false)
+    if s != null {
+        check("smart-cast String == value", s == "c", true)
+        check("smart-cast String != value", s != "c", false)
+        check("smart-cast String == String?", s == t, true)
+        check("smart-cast String == null", s == null, false)
+        check("smart-cast String < value", s < "d", true)
+        check("smart-cast String > value", s > "d", false)
+    }
+    check("String?!! == value", s!! == "c", true)
+    check("String?!! != value", s!! != "c", false)
+}
+
+fun bools() r: Void {
+    let b = someBool(true)
+    let c = someBool(true)
+    let f = someBool(false)
+    let n = noBool()
+    check("Bool? == true", b == true, true)
+    check("Bool? == false", b == false, false)
+    check("false Bool? == false", f == false, true)
+    check("null Bool? == false", n == false, false)
+    check("null Bool? != false", n != false, true)
+    check("Bool? == Bool?", b == c, true)
+    check("Bool? == Bool? different", b == f, false)
+    check("Bool? == null Bool?", f == n, false)
+    if b != null {
+        check("smart-cast Bool == true", b == true, true)
+    }
+    check("Bool?!! == true", b!! == true, true)
+}
+
+fun floats() r: Void {
+    let f = someFloat(1.5)
+    let g = someFloat(1.5)
+    let h = someFloat(2.5)
+    let nan = someFloat(0.0 / 0.0)
+    let n = noFloat()
+    check("Float? == value", f == 1.5, true)
+    check("Float? == other value", f == 2.5, false)
+    check("value == Float?", 1.5 == f, true)
+    check("null Float? == value", n == 1.5, false)
+    check("Float? == Float?", f == g, true)
+    check("Float? == Float? different", f == h, false)
+    check("NaN Float? == NaN Float?", nan == nan, false)
+    check("NaN Float? != NaN Float?", nan != nan, true)
+    check("null Float? == null", n == null, true)
+    if f != null {
+        check("smart-cast Float == value", f == 1.5, true)
+        check("smart-cast Float < value", f < 2.0, true)
+        check("smart-cast Float >= value", f >= 2.0, false)
+    }
+    check("Float?!! == value", f!! == 1.5, true)
+}
+
+fun ints() r: Void {
+    let i = someInt(7)
+    let j = someInt(7)
+    let k = someInt(8)
+    let n = noInt()
+    let m = noInt()
+    check("Int? == value", i == 7, true)
+    check("Int? == other value", i == 8, false)
+    check("value == Int?", 7 == i, true)
+    check("null Int? == value", n == 0, false)
+    check("Int? == Int?", i == j, true)
+    check("Int? == Int? different", i == k, false)
+    check("Int? != Int? different", i != k, true)
+    check("null Int? == null Int?", n == m, true)
+    check("Int? == null Int?", i == n, false)
+    if i != null {
+        check("smart-cast Int == value", i == 7, true)
+        check("smart-cast Int > value", i > 3, true)
+        check("smart-cast Int <= value", i <= 6, false)
+    }
+    check("Int?!! > value", i!! > 3, true)
+    let w = someInt32(7 as Int32)
+    let x = someInt32(7 as Int32)
+    let y = noInt32()
+    check("Int32? == value", w == (7 as Int32), true)
+    check("Int32? == other value", w == (9 as Int32), false)
+    check("Int32? == Int32?", w == x, true)
+    check("Int32? == null Int32?", w == y, false)
+    check("null Int32? == null", y == null, true)
+    if w != null {
+        check("smart-cast Int32 < value", w < (8 as Int32), true)
+    }
+}
+
+fun chars() r: Void {
+    let c = someChar('x')
+    let d = someChar('x')
+    let e = someChar('y')
+    let n = noChar()
+    check("Char? == value", c == 'x', true)
+    check("Char? == other value", c == 'y', false)
+    check("Char? == Char?", c == d, true)
+    check("Char? == Char? different", c == e, false)
+    check("null Char? == value", n == 'x', false)
+    if c != null {
+        check("smart-cast Char == value", c == 'x', true)
+        check("smart-cast Char < value", c < 'y', true)
+    }
+    let letter = 'b'
+    let word = someText("b")
+    check("Char == one-character String", letter == word!!, true)
+    check("Char != one-character String", letter != word!!, false)
+}
+
+fun shades() r: Void {
+    let e = someShade(Shade.Dark)
+    let f = someShade(Shade.Dark)
+    let g = someShade(Shade.Light)
+    let n = noShade()
+    check("enum? == variant", e == Shade.Dark, true)
+    check("enum? == other variant", e == Shade.Light, false)
+    check("enum? == enum?", e == f, true)
+    check("enum? == enum? different", e == g, false)
+    check("null enum? == variant", n == Shade.Dark, false)
+    check("null enum? == null", n == null, true)
+    if e != null {
+        check("smart-cast enum == variant", e == Shade.Dark, true)
+    }
+}
+
+fun boxes() r: Void {
+    let a = Box{v: 1}
+    let b = Box{v: 1}
+    check("class? == same object", sameBox(a, a), true)
+    check("class? == equal fields, other object", sameBox(a, b), false)
+    check("class? != other object", differentBox(a, b), true)
+    check("class? == class? same object", bothBoxes(a, a), true)
+    check("class? == null class?", bothBoxes(a, null), false)
+    check("null class? == null class?", bothBoxes(null, null), true)
+    check("class? == null", nullBox(a), false)
+    check("null class? == null", nullBox(null), true)
+}
+
+fun options() r: Void {
+    let o = someOption(4)
+    let p = someOption(4)
+    let none = noOption()
+    check("Option<Int> == value", o == 4, true)
+    check("Option<Int> == other value", o == 5, false)
+    check("Option<Int> == Option<Int>", o == p, true)
+    check("None == value", none == 4, false)
+    check("None == Option<Int>", none == o, false)
+}
+
+fun memberships() r: Void {
+    let s = someText("c")
+    let n = noText()
+    let i = someInt(7)
+    let k = noInt()
+    check("String? in Array<String>", s in ["a", "c"], true)
+    check("null String? in Array<String>", n in ["a", "c"], false)
+    check("Int? in Array<Int>", i in [1, 7], true)
+    check("null Int? in Array<Int>", k in [1, 7], false)
+    check("Float in Array<Float>", 2.5 in [1.5, 2.5], true)
+    check("Float not in Array<Float>", 3.5 in [1.5, 2.5], false)
+    check("Char in Array<Char>", 'b' in ['a', 'b'], true)
+    check("enum in Array<enum>", Shade.Dark in [Shade.Light, Shade.Dark], true)
+    check("Int in range", 5 in 0..10, true)
+    check("range end is exclusive", 10 in 0..10, false)
+    check("Int? in range", i in 0..10, true)
+    check("null Int? in range", k in 0..10, false)
+}
+
+fun whenText(v: String?) r: Int {
+    return when v {
+        "c" -> 1
+        null -> 2
+        else -> 3
+    }
+}
+
+fun whenNumber(v: Int?) r: Int {
+    return when v {
+        -1 -> 10
+        7 -> 11
+        null -> 12
+        else -> 13
+    }
+}
+
+fun whenFloat(v: Float) r: Int {
+    return when v {
+        1.5 -> 1
+        else -> 2
+    }
+}
+
+fun whenChar(v: Char?) r: Int {
+    return when v {
+        'x' -> 1
+        null -> 2
+        else -> 3
+    }
+}
+
+fun arms() r: Void {
+    check("when String? value arm", whenText(someText("c")) == 1, true)
+    check("when String? null arm", whenText(noText()) == 2, true)
+    check("when String? else arm", whenText(someText("z")) == 3, true)
+    check("when Int? negative arm", whenNumber(someInt(-1)) == 10, true)
+    check("when Int? value arm", whenNumber(someInt(7)) == 11, true)
+    check("when Int? null arm", whenNumber(noInt()) == 12, true)
+    check("when Float arm", whenFloat(1.5) == 1, true)
+    check("when Float else arm", whenFloat(2.0) == 2, true)
+    check("when Char? arm", whenChar(someChar('x')) == 1, true)
+    check("when Char? null arm", whenChar(noChar()) == 2, true)
+}
+
+fun main() r: Int {
+    texts()
+    bools()
+    floats()
+    ints()
+    chars()
+    shades()
+    boxes()
+    options()
+    memberships()
+    arms()
+    if g_failures > 0 {
+        println("FAIL: nullable comparisons " + g_failures.toString() + " of " +
+            g_checks.toString())
+        return 1
+    }
+    println("PASS: nullable comparisons " + g_checks.toString())
+    return 0
+}

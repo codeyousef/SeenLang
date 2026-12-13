@@ -4,10 +4,18 @@ import str.string.{StringBuilder}
 import codegen.ir_binary_emit.{emitPreparedOverloadedBinaryCallImpl, emitPreparedCoreBinaryOpState, tryLookupPreparedBinaryCseImpl, recordPreparedBinaryCseImpl}
 import codegen.ir_binary_expr.{planOverloadedBinaryState}
 import codegen.ir_binary_fold_plan.{planBinaryFoldCseImpl}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
+import codegen.ir_autofree_state.{dropFunctionValueTypeState}
+import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
+import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropSourceOptionPayload}
+import codegen.ir_link_gen.{isLinkTypeName}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl, emitBoxedOptionNullComparisonImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl}
 
 class BinaryTailResult {
     var resultReg: String
@@ -65,4 +73,265 @@ fun emitPreparedBinaryTailState(output: StringBuilder, operator: String,
     }
 
     return BinaryTailResult.new(resultReg, nextBoundsCount)
+}
+
+// ---------------------------------------------------------------------------
+// Comparisons with a nullable operand (`T?`, Option<T>) follow Kotlin:
+// `a == b` holds when both are null, or both hold values that are equal by
+// their base type's own equality (String content, IEEE Float, Bool, Char,
+// enum tag, class identity or a declared operator). `!=` is its negation.
+// A nullable operand is always lowered as its Option box (a narrowed local
+// included); the payload is read only on the edge where the box holds one.
+// ---------------------------------------------------------------------------
+
+// Seen type of the value one nullable layer of `seenType` holds, or "" when
+// `seenType` is not a boxed nullable. A Source Option<T> class holds a `T?`
+// (its `value` field); a raw box holds the payload itself.
+fun nullableComparisonLayerState(seenType: String) r: String {
+    // Function values and nullable Links are direct words compared as such.
+    if seenType.startsWith("(") or seenType.startsWith("fn(") { return "" }
+    if not isBoxedOptionSeenTypeImpl(seenType) { return "" }
+    if dropSourceOptionIdentity(seenType) != "" {
+        let inner = dropSourceOptionPayload(seenType)
+        if inner == "" { return "" }
+        if inner.endsWith("?") or isLinkTypeName(inner) or
+            dropFunctionValueTypeState(inner) { return inner }
+        return inner + "?"
+    }
+    var payload: String = ""
+    if seenType.endsWith("?") {
+        payload = seenType.substring(0, seenType.length() - 1)
+    } else if seenType.startsWith("Option<") and seenType.endsWith(">") {
+        payload = seenType.substring(7, seenType.length() - 1)
+    } else if seenType.startsWith("Optional<") and seenType.endsWith(">") {
+        payload = seenType.substring(9, seenType.length() - 1)
+    }
+    if payload == "" or payload == "Unknown" or payload.startsWith("generic:") { return "" }
+    if dropFunctionValueTypeState(payload) { return "" }
+    return payload
+}
+
+// The value one nullable layer holds, read from a box known to hold one.
+// Layouts match the Some constructor and the unwrap helpers: String at
+// { i1, %SeenString }, Bool at { i1, i1 }, Float at { i1, double }, data
+// payloads behind the word, every other payload in the erased word.
+fun emitNullableLayerLoadState(output: StringBuilder, boxReg: String,
+    seenType: String, layerType: String) r: String {
+
+    let boxPtr = getNextRegFn(codegenRegBox())
+    output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+    if dropSourceOptionIdentity(seenType) != "" {
+        let slot = getNextRegFn(codegenRegBox())
+        output.append("  " + slot + " = getelementptr inbounds { i1, i64 }, ptr " +
+            boxPtr + ", i32 0, i32 1\n")
+        let word = getNextRegFn(codegenRegBox())
+        output.append("  " + word + " = load i64, ptr " + slot + "\n")
+        return word
+    }
+    let llvmType = mapTypeState(layerType)
+    if llvmType == "%SeenString" or llvmType == "i1" or llvmType == "double" {
+        let slot = getNextRegFn(codegenRegBox())
+        output.append("  " + slot + " = getelementptr inbounds { i1, " + llvmType +
+            " }, ptr " + boxPtr + ", i32 0, i32 1\n")
+        let value = getNextRegFn(codegenRegBox())
+        output.append("  " + value + " = load " + llvmType + ", ptr " + slot + "\n")
+        return value
+    }
+    let slot = getNextRegFn(codegenRegBox())
+    output.append("  " + slot + " = getelementptr inbounds { i1, i64 }, ptr " +
+        boxPtr + ", i32 0, i32 1\n")
+    let word = getNextRegFn(codegenRegBox())
+    output.append("  " + word + " = load i64, ptr " + slot + "\n")
+    if isDataTypeState(layerType) {
+        let storage = getNextRegFn(codegenRegBox())
+        output.append("  " + storage + " = inttoptr i64 " + word + " to ptr\n")
+        let value = getNextRegFn(codegenRegBox())
+        output.append("  " + value + " = load " + llvmType + ", ptr " + storage + "\n")
+        return value
+    }
+    return reifyErasedWordImpl(output, llvmType, word)
+}
+
+// A guarded region: the current block falls into `pre`, whose condition
+// selects `some`; `join` merges the guarded value with `elseValue`.
+fun openNullableGuardState(output: StringBuilder) r: Array<String> {
+    let labels = Array<String>()
+    labels.push(getNextBlockFn(getFeatureBlockBoxImpl()))
+    labels.push(getNextBlockFn(getFeatureBlockBoxImpl()))
+    labels.push(getNextBlockFn(getFeatureBlockBoxImpl()))
+    labels.push(getNextBlockFn(getFeatureBlockBoxImpl()))
+    output.append("  br label %" + labels[0] + "\n" + labels[0] + ":\n")
+    return labels
+}
+
+fun enterNullableGuardState(output: StringBuilder, labels: Array<String>,
+    conditionReg: String) r: Void {
+
+    output.append("  br i1 " + conditionReg + ", label %" + labels[1] +
+        ", label %" + labels[3] + "\n" + labels[1] + ":\n")
+}
+
+fun closeNullableGuardState(output: StringBuilder, labels: Array<String>,
+    valueReg: String, elseValue: String) r: String {
+
+    // The guarded value may open blocks of its own: name the block that
+    // reaches the join in the phi.
+    output.append("  br label %" + labels[2] + "\n" + labels[2] + ":\n")
+    output.append("  br label %" + labels[3] + "\n" + labels[3] + ":\n")
+    let merged = getNextRegFn(codegenRegBox())
+    output.append("  " + merged + " = phi i1 [ " + elseValue + ", %" +
+        labels[0] + " ], [ " + valueReg + ", %" + labels[2] + " ]\n")
+    // Values computed on the guarded edge do not dominate the join.
+    cseClear()
+    return merged
+}
+
+fun emitBoolNotState(output: StringBuilder, valueReg: String) r: String {
+    let resultReg = getNextRegFn(codegenRegBox())
+    output.append("  " + resultReg + " = xor i1 " + valueReg + ", true\n")
+    return resultReg
+}
+
+fun isOrderingOperatorState(operator: String) r: Bool {
+    return operator == "<" or operator == "<=" or operator == ">" or
+        operator == ">="
+}
+
+// The payload of a nullable ordering operand. The checker admits only an
+// operand proven non-null (E_NULLABLE_UNCHECKED); a None box still stops the
+// program instead of comparing its handle.
+fun emitOrderedNullableOperandState(output: StringBuilder, boxReg: String,
+    seenType: String, layerType: String) r: String {
+
+    let boxPtr = getNextRegFn(codegenRegBox())
+    output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+    let checked = getNextRegFn(codegenRegBox())
+    output.append("  " + checked + " = call i64 @__seen_nullable_unwrap(ptr " +
+        boxPtr + ")\n")
+    return emitNullableLayerLoadState(output, boxReg, seenType, layerType)
+}
+
+// `left operator right` where either side may be a nullable box. A side of
+// type "Null" is the null literal. Returns the i1 result, or "" when neither
+// side is a boxed nullable (the caller lowers the ordinary comparison).
+// `countBox[0]` carries the bounds-check label count through the tail.
+fun emitNullableComparisonState(output: StringBuilder, operator: String,
+    leftReg: String, leftType: String, leftKind: String, leftLiteral: String,
+    rightReg: String, rightType: String, rightKind: String,
+    rightLiteral: String, countBox: Array<Int>, panicOnOverflow: Bool)
+    r: String {
+
+    let leftLayer = nullableComparisonLayerState(leftType)
+    let rightLayer = nullableComparisonLayerState(rightType)
+    if leftLayer == "" and rightLayer == "" { return "" }
+    if isOrderingOperatorState(operator) {
+        var orderedLeft = leftReg
+        var orderedLeftType = leftType
+        if leftLayer != "" {
+            orderedLeft = emitOrderedNullableOperandState(output, leftReg,
+                leftType, leftLayer)
+            orderedLeftType = leftLayer
+        }
+        var orderedRight = rightReg
+        var orderedRightType = rightType
+        if rightLayer != "" {
+            orderedRight = emitOrderedNullableOperandState(output, rightReg,
+                rightType, rightLayer)
+            orderedRightType = rightLayer
+        }
+        let nested = emitNullableComparisonState(output, operator, orderedLeft,
+            orderedLeftType, "", "", orderedRight, orderedRightType, rightKind,
+            rightLiteral, countBox, panicOnOverflow)
+        if nested != "" { return nested }
+        let ordered = emitPreparedBinaryTailState(output, operator, orderedLeft,
+            orderedRight, orderedLeftType, orderedRightType, "", "", "",
+            rightKind, rightLiteral, countBox[0], panicOnOverflow, "")
+        countBox[0] = ordered.boundsCheckLabelCount
+        return ordered.resultReg
+    }
+    if operator != "==" and operator != "!=" { return "" }
+
+    var equal: String = ""
+    if leftType == "Null" or rightType == "Null" {
+        // `x == null`: no box, or a box without a value.
+        var boxReg = leftReg
+        if leftLayer == "" { boxReg = rightReg }
+        equal = emitBoxedOptionNullComparisonImpl(output, boxReg, true)
+    } else if leftLayer != "" and rightLayer != "" {
+        let labels = openNullableGuardState(output)
+        let leftHas = getNextRegFn(codegenRegBox())
+        output.append("  " + leftHas + " = call i1 @__seen_opt_has(i64 " +
+            leftReg + ")\n")
+        let rightHas = getNextRegFn(codegenRegBox())
+        output.append("  " + rightHas + " = call i1 @__seen_opt_has(i64 " +
+            rightReg + ")\n")
+        let both = getNextRegFn(codegenRegBox())
+        output.append("  " + both + " = and i1 " + leftHas + ", " + rightHas + "\n")
+        let either = getNextRegFn(codegenRegBox())
+        output.append("  " + either + " = or i1 " + leftHas + ", " + rightHas + "\n")
+        let neither = emitBoolNotState(output, either)
+        enterNullableGuardState(output, labels, both)
+        let leftValue = emitNullableLayerLoadState(output, leftReg, leftType,
+            leftLayer)
+        let rightValue = emitNullableLayerLoadState(output, rightReg, rightType,
+            rightLayer)
+        let payloadEqual = emitValueEqualityState(output, leftValue, leftLayer,
+            "", "", rightValue, rightLayer, "", "", countBox, panicOnOverflow)
+        equal = closeNullableGuardState(output, labels, payloadEqual, neither)
+    } else {
+        // One box against a plain value: equal only when the box holds a
+        // value equal to it.
+        var boxReg = leftReg
+        var boxType = leftType
+        var layer = leftLayer
+        var plainReg = rightReg
+        var plainType = rightType
+        var plainKind = rightKind
+        var plainLiteral = rightLiteral
+        if leftLayer == "" {
+            boxReg = rightReg
+            boxType = rightType
+            layer = rightLayer
+            plainReg = leftReg
+            plainType = leftType
+            plainKind = leftKind
+            plainLiteral = leftLiteral
+        }
+        let labels = openNullableGuardState(output)
+        let has = getNextRegFn(codegenRegBox())
+        output.append("  " + has + " = call i1 @__seen_opt_has(i64 " + boxReg +
+            ")\n")
+        enterNullableGuardState(output, labels, has)
+        let value = emitNullableLayerLoadState(output, boxReg, boxType, layer)
+        var payloadEqual: String = ""
+        if leftLayer != "" {
+            payloadEqual = emitValueEqualityState(output, value, layer, "", "",
+                plainReg, plainType, plainKind, plainLiteral, countBox,
+                panicOnOverflow)
+        } else {
+            payloadEqual = emitValueEqualityState(output, plainReg, plainType,
+                plainKind, plainLiteral, value, layer, "", "", countBox,
+                panicOnOverflow)
+        }
+        equal = closeNullableGuardState(output, labels, payloadEqual, "false")
+    }
+    if operator == "!=" { return emitBoolNotState(output, equal) }
+    return equal
+}
+
+// `left == right` by the operands' equality, nullable layers included.
+fun emitValueEqualityState(output: StringBuilder, leftReg: String,
+    leftType: String, leftKind: String, leftLiteral: String, rightReg: String,
+    rightType: String, rightKind: String, rightLiteral: String,
+    countBox: Array<Int>, panicOnOverflow: Bool) r: String {
+
+    let nullable = emitNullableComparisonState(output, "==", leftReg, leftType,
+        leftKind, leftLiteral, rightReg, rightType, rightKind, rightLiteral,
+        countBox, panicOnOverflow)
+    if nullable != "" { return nullable }
+    let tail = emitPreparedBinaryTailState(output, "==", leftReg, rightReg,
+        leftType, rightType, leftKind, leftLiteral, "", rightKind,
+        rightLiteral, countBox[0], panicOnOverflow, "")
+    countBox[0] = tail.boundsCheckLabelCount
+    return tail.resultReg
 }
