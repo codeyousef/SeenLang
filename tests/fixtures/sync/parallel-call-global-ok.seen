@@ -2,12 +2,25 @@
 // object shared by every thread, so updating it through a call is the way
 // to combine worker results; reading a per-thread global sees the worker's
 // own copy; a per-thread write inside `unsafe` is deliberate per-thread
-// state. None of them is E_TASK_GLOBAL_WRITE.
+// state. None of them is E_TASK_GLOBAL_WRITE. The unsafe writes cover every
+// form: assignment, compound assignment, field and element writes and a
+// mutating method call; in a body that is exactly one `unsafe` block (which
+// the parser adopts as the body), in a block between other statements, in a
+// block nested in a branch, with and without `return` inside, and in an
+// `unsafe fun`. parallel-call-global-unsafe-outside.seen is the same
+// program with each write just outside its `unsafe` block.
 import sync.atomic.{AtomicInt, MemoryOrder}
+
+class Stats {
+    var count: Int
+}
 
 let total: AtomicInt = AtomicInt.create(0 as Int64).unwrap()
 var limit: Int = 1000
 var scratch: Int = 0
+var bumps: Int = 0
+var slots: Array<Int> = Array<Int>()
+var stats: Stats = Stats{count: 0}
 
 fun add(value: Int) r: Void {
     let previous = total.fetchAdd(value as Int64, MemoryOrder.SeqCst)
@@ -19,6 +32,7 @@ fun clamp(value: Int) r: Int {
     return value
 }
 
+// The whole body is one `unsafe` block, returning from inside it.
 fun remember(value: Int) r: Int {
     unsafe {
         scratch = scratch + value
@@ -26,10 +40,40 @@ fun remember(value: Int) r: Int {
     }
 }
 
+// A compound assignment in a block between other statements.
+fun bump(value: Int) r: Int {
+    let step = value + 1
+    unsafe { bumps += step }
+    return step
+}
+
+// Field write, mutating method call and element write in a block nested in
+// a branch, returning from inside it.
+fun keep(value: Int) r: Int {
+    if value >= 0 {
+        unsafe {
+            stats.count = stats.count + 1
+            slots.push(value)
+            slots[0] = value
+            return slots.length()
+        }
+    }
+    return 0
+}
+
+// The body of an `unsafe fun` is unsafe throughout.
+unsafe fun stamp(value: Int) r: Void {
+    scratch -= value
+    slots.push(value)
+}
+
 fun main() r: Int {
     parallel_for index in 0..4 {
         add(clamp(index + 1))
         if remember(index) < 0 { println("unreachable") }
+        if bump(index) < 1 { println("unreachable") }
+        if keep(index) < 1 { println("unreachable") }
+        unsafe { stamp(index) }
     }
     println(total.load(MemoryOrder.SeqCst).unwrap())
     return 0

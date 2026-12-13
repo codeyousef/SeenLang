@@ -1,0 +1,63 @@
+// FEL-3122: parallel-call-global-ok.seen with each per-thread global write
+// moved just outside its `unsafe` block. Only writes lexically inside
+// `unsafe` are deliberate, so every call below is E_TASK_GLOBAL_WRITE:
+// assignment, compound assignment, field write, mutating method call and
+// element write.
+class Stats {
+    var count: Int
+}
+
+var scratch: Int = 0
+var bumps: Int = 0
+var slots: Array<Int> = Array<Int>()
+var stats: Stats = Stats{count: 0}
+
+fun remember(value: Int) r: Int {
+    scratch = scratch + value
+    unsafe {
+        return scratch
+    }
+}
+
+fun bump(value: Int) r: Int {
+    let step = value + 1
+    bumps += step
+    unsafe { return step }
+}
+
+fun keep(value: Int) r: Int {
+    if value >= 0 {
+        stats.count = stats.count + 1
+        unsafe {
+            return stats.count
+        }
+    }
+    return 0
+}
+
+fun log(value: Int) r: Int {
+    slots.push(value)
+    unsafe {
+        return slots.length()
+    }
+}
+
+fun place(value: Int) r: Int {
+    if slots.length() > 0 {
+        slots[0] = value
+        unsafe { return value }
+    }
+    return 0
+}
+
+fun main() r: Int {
+    parallel_for index in 0..4 {
+        if remember(index) < 0 { println("unreachable") }
+        if bump(index) < 1 { println("unreachable") }
+        if keep(index) < 1 { println("unreachable") }
+        if log(index) < 1 { println("unreachable") }
+        if place(index) < 0 { println("unreachable") }
+    }
+    println(scratch + bumps + stats.count + slots.length())
+    return 0
+}

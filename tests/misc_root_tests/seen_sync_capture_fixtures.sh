@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Share/parallel_for capture rules: four programs the compiler must reject with
-# a specific error code, and two accepted controls that must compile and run.
+# Share/parallel_for capture rules: programs the compiler must reject with
+# a specific error code, and accepted controls that must compile and run.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,10 +56,21 @@ expect_rejection closure-task-function-value E_CAPTURE_SEND
 # through calls (an assignment two calls away, a method's receiver write).
 expect_rejection parallel-call-global-write E_TASK_GLOBAL_WRITE
 for callee in record note; do
-    grep -Fq "calls '$callee', which writes the mutable global" \
+    grep -Fq "calls \`$callee\`, which writes the mutable global" \
         "$TMP_DIR/parallel-call-global-write.log" || {
         echo "FAIL: the call to $callee in parallel_for was not reported" >&2
         cat "$TMP_DIR/parallel-call-global-write.log" >&2
+        exit 1
+    }
+done
+# The same per-thread writes as parallel-call-global-ok, each just outside
+# its `unsafe` block: only writes lexically inside `unsafe` are deliberate.
+expect_rejection parallel-call-global-unsafe-outside E_TASK_GLOBAL_WRITE
+for callee in remember bump keep log place; do
+    grep -Fq "calls \`$callee\`, which writes the mutable global" \
+        "$TMP_DIR/parallel-call-global-unsafe-outside.log" || {
+        echo "FAIL: the write outside unsafe in $callee was not reported" >&2
+        cat "$TMP_DIR/parallel-call-global-unsafe-outside.log" >&2
         exit 1
     }
 done
@@ -67,16 +78,16 @@ done
 # of a program with a per-thread global writer, and executor-task closures
 # stored in a @send job: written directly, through a call, as a named function.
 expect_rejection parallel-unknown-effects-global-write E_TASK_GLOBAL_WRITE
-grep -Fq "calls 'apply', whose effects cannot be worked out" \
+grep -Fq "calls \`apply\`, whose effects cannot be worked out" \
     "$TMP_DIR/parallel-unknown-effects-global-write.log" || {
     echo "FAIL: the opaque call in parallel_for was not reported" >&2
     cat "$TMP_DIR/parallel-unknown-effects-global-write.log" >&2
     exit 1
 }
 expect_rejection task-closure-global-write E_TASK_GLOBAL_WRITE
-for expected in "'Job.run' (run by an executor task on a worker thread) writes the mutable global 'completed'" \
-    "'Job.run' (run by an executor task on a worker thread) calls 'markDone', which writes" \
-    "function value stored in 'Job.run' (run by an executor task on a worker thread), which writes"; do
+for expected in "\`Job.run\` (run by an executor task on a worker thread) writes the mutable global \`completed\`" \
+    "\`Job.run\` (run by an executor task on a worker thread) calls \`markDone\`, which writes" \
+    "function value stored in \`Job.run\` (run by an executor task on a worker thread), which writes"; do
     grep -Fq "$expected" "$TMP_DIR/task-closure-global-write.log" || {
         echo "FAIL: task closure write not reported: $expected" >&2
         cat "$TMP_DIR/task-closure-global-write.log" >&2
@@ -124,7 +135,7 @@ run_compiler compile "$FIXTURES/closure-task-capture-send.seen" \
 run_compiler compile "$FIXTURES/parallel-call-global-ok.seen" \
     "$TMP_DIR/call-global-ok" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/call-global-ok.log" 2>&1 || {
     cat "$TMP_DIR/call-global-ok.log" >&2
-    echo "FAIL: parallel_for calls to synchronised, read-only or unsafe per-thread globals were rejected" >&2
+    echo "FAIL: parallel_for calls to synchronised, read-only or unsafe per-thread globals were rejected (every write form, unsafe body, unsafe fun)" >&2
     exit 1
 }
 [ "$("$TMP_DIR/call-global-ok")" = 10 ] || {
@@ -141,4 +152,4 @@ run_compiler compile "$FIXTURES/parallel-unknown-effects-ok.seen" \
     echo "FAIL: parallel-unknown-effects-ok printed the wrong values" >&2
     exit 1
 }
-echo "PASS: Share, Send and parallel_for capture rules reject ten programs by code and accept six controls"
+echo "PASS: Share, Send and parallel_for capture rules reject eleven programs by code and accept six controls"
