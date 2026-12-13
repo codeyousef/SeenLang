@@ -233,6 +233,18 @@ fun emitOptionTypedPayloadState(output: StringBuilder, boxReg: String,
         output.append("  " + textReg + " = load %SeenString, ptr " + textPtr + "\n")
         return textReg
     }
+    if payloadLlvm == "i1" or payloadLlvm == "double" {
+        // Bool and Float payloads are stored in their own type ({ i1, i1 },
+        // { i1, double }), not in the erased word.
+        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+        let slot = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slot + " = getelementptr inbounds { i1, " + payloadLlvm +
+            " }, ptr " + boxPtr + ", i32 0, i32 1\n")
+        let value = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + value + " = load " + payloadLlvm + ", ptr " + slot + "\n")
+        return value
+    }
     let word = emitOptionPayloadState(output, boxReg)
     if payloadLlvm == "ptr" {
         let pointer = getNextRegFn(getFeatureRegBoxImpl())
@@ -389,6 +401,17 @@ fun lowerElvisOperandState(ctx: CodegenLoweringContext,
     return reg
 }
 
+// A `Bool?` or `Float?` Option box: its payload has its own LLVM type in the
+// box, so `?:` reads it typed (the word path phi'd the box itself).
+fun elvisTypedScalarPayloadState(leftType: String) r: String {
+    if isLinkTypeName(leftType) or mapTypeState(leftType) != "i64" { return "" }
+    let payload = narrowPayloadTypeImpl(leftType)
+    if payload == "" { return "" }
+    let payloadLlvm = mapTypeState(payload)
+    if payloadLlvm == "i1" or payloadLlvm == "double" { return payload }
+    return ""
+}
+
 fun generateElvisState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, owningResult: Bool, borrowedResult: Bool) r: String {
 
@@ -413,7 +436,8 @@ fun generateElvisState(ctx: CodegenLoweringContext,
             (borrowedResult and not flaggedOwner)
     }
     let leftType = inferLoweredExpressionType(ctx, expr.operands[0])
-    let optionPayload = safeNavigationPayloadTypeState(leftType)
+    var optionPayload = safeNavigationPayloadTypeState(leftType)
+    if optionPayload == "" { optionPayload = elvisTypedScalarPayloadState(leftType) }
     // An owning consumer (`return found ?: fallback`, an owning argument or
     // store) of a heap-owner payload owns whichever arm ran: the fallback
     // moves, and the found payload moves out of its box when the box's owner

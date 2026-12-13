@@ -5158,6 +5158,92 @@ fun localCheckMembershipOperands(resolver: LocalTypeResolver, registry: Semantic
         resolver.env.file, line, column))
 }
 
+// `a ?: b` (and `a ?? b`) yields a's payload when a holds a value and b
+// otherwise, so b must be a value of that payload type: a fallback of
+// another kind (number, Bool, String, class), a number of another width, or
+// an unrelated class is rejected. (Kotlin would type the result as a common
+// supertype; Seen's result has the payload's representation.) A numeric
+// literal fallback takes the payload's type. Types this check does not judge
+// (generic, enum, function, unresolved) are left alone.
+fun localCheckElvisArms(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, line: Int, column: Int) r: Void {
+    if expression.operands.length() != 2 { return }
+    let message = localElvisArmMismatch(resolver.env, registry, expression)
+    if message == "" { return }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_ELVIS_TYPE", message,
+        resolver.env.file, line, column))
+}
+
+// The payload type of an elvis arm resolved for the kind check, or an
+// invalid TypeRef when the arm has no judged type.
+fun localElvisArmType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    spelling: String) r: TypeRef {
+    if spelling == "" or spelling == "Null" or spelling.contains("generic:") or
+        spelling.contains("Unknown") { return parseTypeRef("", 0, 0, "") }
+    let payload = localStripNullable(spelling)
+    let reference = parseTypeRef(payload, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return parseTypeRef("", 0, 0, "") }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let remaining = [1048576]
+    return localCallUnificationType(env, registry,
+        typeRefSubstitute(reference, emptyNames, emptyValues), 0, remaining)
+}
+
+// A numeric literal, possibly negated: it takes the other arm's type.
+fun localElvisNumericLiteral(expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "Unary" and expression.operands.length() == 1 and
+        (expression.operator == "-" or expression.operator == "+") {
+        return localElvisNumericLiteral(expression.operands[0])
+    }
+    return expression.kind == "Literal" and
+        (expression.literalType == "Int" or expression.literalType == "Float")
+}
+
+fun localElvisScalarName(reference: TypeRef) r: String {
+    var name = reference.base
+    if reference.identityBase != "" { name = reference.identityBase }
+    return localLeafName(name)
+}
+
+// Why the arms of `expression` (an Elvis or NullCoalesce) do not unify, or "".
+fun localElvisArmMismatch(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: String {
+    let leftSpelling = localTypeOfExpression(env, registry, expression.operands[0])
+    let left = localElvisArmType(env, registry, leftSpelling)
+    if not left.valid { return "" }
+    let rightSpelling = localTypeOfExpression(env, registry, expression.operands[1])
+    let right = localElvisArmType(env, registry, rightSpelling)
+    if not right.valid { return "" }
+    let leftClass = Array<String>()
+    let rightClass = Array<String>()
+    let leftKind = localArgumentKind(registry, left, leftClass)
+    let rightKind = localArgumentKind(registry, right, rightClass)
+    if leftKind == "" or rightKind == "" { return "" }
+    var agrees = leftKind == rightKind
+    if agrees and leftKind == "class" {
+        agrees = localClassDescendsFrom(registry, rightClass[0], leftClass[0]) or
+            localClassDescendsFrom(registry, leftClass[0], rightClass[0])
+    }
+    if agrees and leftKind == "number" and not localElvisNumericLiteral(expression.operands[1]) {
+        let leftName = localElvisScalarName(left)
+        let rightName = localElvisScalarName(right)
+        var leftFamily = localScalarArgumentFamily(leftName)
+        var rightFamily = localScalarArgumentFamily(rightName)
+        if leftFamily == "" { leftFamily = leftName }
+        if rightFamily == "" { rightFamily = rightName }
+        agrees = leftFamily == rightFamily
+    }
+    if agrees { return "" }
+    var operator = "?:"
+    if expression.kind == "NullCoalesce" { operator = "??" }
+    return "the arms of `" + operator + "` have different types: the left yields '" +
+        left.canonicalIdentity() + "' (from '" + leftSpelling + "') but the fallback is '" +
+        right.canonicalIdentity() + "'; give the fallback the left's payload type " +
+        "(convert it explicitly), or parenthesize if the fallback was meant to be " +
+        "only part of the expression (`(a ?: 0) > 0`)"
+}
+
 // The declared position of named argument `name`, or -1.
 fun localNamedParameterIndex(parameterNames: String, name: String, offset: Int) r: Int {
     var j = offset
@@ -5963,6 +6049,9 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
         localCheckEqualityOperands(resolver, registry, expression, line, column)
         localCheckMembershipOperands(resolver, registry, expression, line, column)
         localCheckDistinctOperands(resolver, registry, expression, line, column)
+    }
+    if not resolver.replaying and (kind == "Elvis" or kind == "NullCoalesce") {
+        localCheckElvisArms(resolver, registry, expression, line, column)
     }
     if not resolver.replaying and kind == "ArrayLiteral" {
         localCheckDistinctElements(resolver, registry, expression, line, column)
