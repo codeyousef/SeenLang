@@ -45,6 +45,27 @@ OPT_BIN="$(command -v opt)" || {
     echo "LLVM opt is required for the independent class layout check" >&2
     exit 1
 }
+# Print one function of an LLVM module; opt drops the quotes of a symbol
+# that needs none, so match both spellings.
+extract_function() {
+    local module=$1
+    local name=$2
+    awk -v plain="@$name(" -v quoted="@\"$name\"(" '
+        /^define / && (index($0, plain) || index($0, quoted)) { inside = 1 }
+        inside { print }
+        inside && /^}/ { exit }
+    ' "$module"
+}
+assert_exact_frees() {
+    local profile=$1
+    local body=$2
+    local what=$3
+    if grep -F '@seen_inline_storage_free(' "$body" |
+        grep -Ev 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)'; then
+        echo "FAIL: $what free changed requested size/alignment ($profile)" >&2
+        exit 1
+    fi
+}
 assert_ordinary_layout() {
     local profile=$1
     local ir_dir=$2
@@ -69,17 +90,46 @@ assert_ordinary_layout() {
     # size and alignment are what this contract checks.
     sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$folded" >"$body"
     grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)' "$body"
-    grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' "$body"
     # Check every warmup/loop allocation and free, not merely one matching call.
     if grep -F '@seen_inline_storage_alloc(' "$body" |
         grep -Ev 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)'; then
         echo "FAIL: ordinary class allocation changed requested size/alignment ($profile)" >&2
         exit 1
     fi
-    if grep -F '@seen_inline_storage_free(' "$body" |
-        grep -Ev 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)'; then
-        echo "FAIL: ordinary class free changed requested size/alignment ($profile)" >&2
+    assert_exact_frees "$profile" "$body" "ordinary class"
+    # Under drop mode an explicit free() releases the owner through the
+    # class's own drop glue (region-aware: __drop defers a regional object,
+    # __region_drop releases heap storage). Follow that route: the caller
+    # either frees the storage itself or calls the class glue, and the glue
+    # releases exactly the 88-byte/alignment-8 request.
+    local glue_calls=0
+    if grep -Eq 'call void @"?LargeAccountedValue\.__drop"?\(' "$body"; then
+        glue_calls=1
+    fi
+    if [ "$glue_calls" -eq 0 ] &&
+        ! grep -Eq 'call void @seen_inline_storage_free\(' "$body"; then
+        echo "FAIL: ordinary class owner is never released ($profile)" >&2
         exit 1
+    fi
+    if [ "$glue_calls" -eq 1 ]; then
+        local drop_body="$WORK_DIR/ordinary-drop-$profile.ll"
+        local storage_body="$WORK_DIR/ordinary-storage-$profile.ll"
+        extract_function "$folded" 'LargeAccountedValue.__drop' >"$drop_body"
+        extract_function "$folded" 'LargeAccountedValue.__region_drop' >"$storage_body"
+        grep -Eq 'call void @"?LargeAccountedValue\.__region_drop"?\(' "$drop_body"
+        if grep -F '@seen_inline_storage_free(' "$drop_body"; then
+            echo "FAIL: ordinary class glue frees outside its storage release ($profile)" >&2
+            exit 1
+        fi
+        if grep -F '@seen_inline_storage_alloc(' "$storage_body"; then
+            echo "FAIL: ordinary class storage release allocates ($profile)" >&2
+            exit 1
+        fi
+        grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' \
+            "$storage_body"
+        assert_exact_frees "$profile" "$storage_body" "ordinary class glue"
+    else
+        grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' "$body"
     fi
 }
 
@@ -115,6 +165,8 @@ find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
 ORDINARY_IR="$WORK_DIR/ordinary-class.ll"
 sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$RELEASE_IR" >"$ORDINARY_IR"
 grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
+# The storage free is the caller's own, or the class glue's storage release.
+extract_function "$RELEASE_IR" 'LargeAccountedValue.__region_drop' >>"$ORDINARY_IR"
 grep -Eq 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
 if grep -Eq 'call void @free\(ptr %[^)]+\)' "$RELEASE_IR"; then
     echo "FAIL: compiler-generated class destruction still calls libc free" >&2
