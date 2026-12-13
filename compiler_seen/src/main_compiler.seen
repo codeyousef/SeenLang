@@ -8576,6 +8576,12 @@ var g_genericDiscoveryMode: String = "in-process"
 // only those. A module whose visit has no effect leaves the state unchanged,
 // so skipping it is exact. Returns one 0/1 flag per module (all 1 when the scan
 // is unavailable), or an empty array after the worker reported an error.
+//
+// Only a compiler self-build keeps the in-process path, so bootstrap stages
+// are unchanged. A compiler test that imports a codegen facade is a graph of
+// some 360 compiler modules: in-process discovery and its revisit round
+// reparsed every one of them, about 2.6 GB of ASTs the parent then kept and
+// every IR worker forked from.
 fun genericAggregateDiscoveryModules(inputFile: String,
     modulePaths: Array<String>, language: String) r: Array<Int> {
     g_genericDiscoveryMode = "in-process"
@@ -8586,7 +8592,7 @@ fun genericAggregateDiscoveryModules(inputFile: String,
         i = i + 1
     }
     if modulePaths.length() <= 48 or
-        moduleGraphContainsCompilerSources(modulePaths) { return flags }
+        inputFile.contains("main_compiler.seen") { return flags }
     let resultPath = compilerArtifactPath("seen_generic_discovery_" +
         getPid().toString() + ".flags")
     if resultPath == "" {
