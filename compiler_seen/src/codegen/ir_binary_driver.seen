@@ -3,7 +3,7 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_binary_emit.{emitPreparedPointerArithmeticBinaryImpl, emitPreparedSimdBinaryExprImpl, emitPreparedSelfComparisonConstResultImpl, emitPreparedIntPeepholeBinaryActionImpl, emitPreparedAssociativeIntFoldResultImpl, emitPreparedFoldedBoolLiteralBinaryResultImpl, emitPreparedFoldedIntLiteralBinaryResultImpl, emitPreparedFloatPeepholeBinaryActionImpl, emitPreparedFmaTripleCallImpl}
-import codegen.ir_binary_expr.{operatorMethodCallState, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
+import codegen.ir_binary_expr.{operatorMethodCallState, operatorMethodForBinaryState, isNullLiteralExpressionImpl, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
 import codegen.ir_binary_fold_plan.{planBinaryOperandLiteralFactsImpl, isBinaryIntLiteralOperandImpl, planBinaryFoldActionImpl, shouldTryBinaryAssociativeIntFoldImpl, binaryAssociativeIntFoldRewriteCostImpl, shouldApplyBinaryAssociativeIntFoldImpl, planBinaryLiteralComparisonFoldImpl, planBinaryLiteralConstantFoldImpl, planBinaryFloatPeepholeImpl, planBinaryFoldFmaImpl}
 import codegen.ir_binary_membership.{inferDeclaredMembershipElementTypeImpl, shouldInferMembershipArrayLiteralElementImpl, membershipPendingArrayLiteralTypeImpl, membershipNeedleWarningImpl, membershipUnsupportedSetWarningImpl, emitPreparedMembershipContainsImpl}
 import codegen.ir_binary_operand_driver.{lowerBinaryOperandState, generateFlattenedStringConcatState}
@@ -22,10 +22,12 @@ import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_egraph_rules.{egraphLookup, egraphLookupFloat, egraphSelfComparison}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
+import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl}
 import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, getNextRegFn, getNextBlockFn, emitNullPointerCheckImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl}
 import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState}
+import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_expr_type_driver.{isSafeValueNodeState}
 
 class BinaryDriverResult {
@@ -277,9 +279,11 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
     // A plain String or Int needle keeps the runtime scan of those arrays.
     if membershipNeedleWarningImpl(elementType, needleType) == "" and
         membershipUnsupportedSetWarningImpl(elementType, rightType) == "" {
-        return BinaryDriverResult.new(emitPreparedMembershipContainsImpl(
+        let contained = emitPreparedMembershipContainsImpl(
             getSharedCodegenState().output, getFeatureRegBoxImpl(), elementType,
-            leftReg, rightReg), boundsCheckLabelCount, 0, 0)
+            leftReg, rightReg)
+        parkMembershipArrayLiteralState(rightExpr, rightReg, "Array<" + elementType + ">")
+        return BinaryDriverResult.new(contained, boundsCheckLabelCount, 0, 0)
     }
     var arrayType = rightType
     var arrayElementType = inferDeclaredMembershipElementTypeImpl(rightType)
@@ -290,7 +294,50 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
     let found = emitArrayMembershipScanState(ctx,
         arrayType, arrayElementType, rightReg, leftReg, needleType,
         leftExpr.kind, leftExpr.literalValue, countBox, panicOnOverflow)
+    parkMembershipArrayLiteralState(rightExpr, rightReg, arrayType)
     return BinaryDriverResult.new(found, countBox[0], 0, 0)
+}
+
+// `x in [a, b]` only reads its array literal: the fresh array is a
+// statement temporary, dropped when the statement ends (it leaked before).
+fun parkMembershipArrayLiteralState(arrayExpr: ParserExpressionNode,
+    arrayReg: String, arrayType: String) r: Void {
+    if not dropGlueActive() or arrayExpr.kind != "ArrayLiteral" or
+        not arrayReg.startsWith("%") { return }
+    dropParkTemporaryReceiverState(arrayReg, arrayType)
+}
+
+// `x == null` / `x != null` on a value whose class declares operator== or
+// operator!=: a null test of x, never the operator (the tail would otherwise
+// call `x.operator==(null)` because the null literal is not typed "Null"
+// there). A non-word value (a data struct) is never null. Returns "" when
+// this is not such a comparison.
+fun generateDeclaredOperatorNullTestState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, leftType: String, rightType: String) r: String {
+
+    if expr.operator != "==" and expr.operator != "!=" { return "" }
+    var valueExpr = expr.operands[0]
+    var valueType = leftType
+    if isNullLiteralExpressionImpl(expr.operands[0]) {
+        valueExpr = expr.operands[1]
+        valueType = rightType
+    } else if not isNullLiteralExpressionImpl(expr.operands[1]) {
+        return ""
+    }
+    if isNullLiteralExpressionImpl(valueExpr) { return "" }
+    if operatorMethodForBinaryState(expr.operator, valueType) == "" { return "" }
+    let valueReg = lowerBinaryOperandState(ctx, valueExpr)
+    let llvmType = mapTypeState(valueType)
+    var isNull: String = ""
+    if llvmType == "ptr" or llvmType == "i64" {
+        isNull = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), valueReg, llvmType)
+    } else {
+        isNull = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + isNull + " = icmp eq i1 false, true\n")
+    }
+    if expr.operator == "!=" { return emitBoolNotState(getSharedCodegenState().output, isNull) }
+    return isNull
 }
 
 fun generateBinaryState(ctx: CodegenLoweringContext,
@@ -333,6 +380,12 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
             operatorReg = emitBoolNotState(getSharedCodegenState().output, operatorReg)
         }
         return BinaryDriverResult.new(operatorReg, boundsCheckLabelCount, 0, 0)
+    }
+    let declaredOperatorNullTest = generateDeclaredOperatorNullTestState(ctx,
+        expr, leftType, rightType)
+    if declaredOperatorNullTest != "" {
+        return BinaryDriverResult.new(declaredOperatorNullTest,
+            boundsCheckLabelCount, 0, 0)
     }
 
     if expr.operator == "+" and isStringConcatTypePairImpl(leftType,

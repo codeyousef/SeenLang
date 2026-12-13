@@ -9,18 +9,23 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_string_concat_emit.{exprHasStringConcatMarkerImpl, coerceStringConcatPieceRegImpl}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_autofree_state.{dropStringNoteFreshPieceState}
-import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowDataPayloadLlvmTypeImpl}
 
 fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
     if expr.kind == "Variable" or expr.kind == "VarExpr" {
-        // A narrowed `String?` local is a String operand: read its typed
-        // payload slot, not the Option box word (string_literal_null_text).
-        if narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, expr) == "String" {
+        // A narrowed `T?` local is a T operand: read its typed payload slot,
+        // not the Option box word (`i + 1` after `i != null` or a `null ->`
+        // arm; string_literal_null_text for String). Comparisons read the
+        // box through lowerComparisonOperandState. A data payload keeps its
+        // own lowering.
+        let narrowedType = narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames,
+            getSharedCodegenState().varTypes, expr)
+        if narrowedType != "" and narrowDataPayloadLlvmTypeImpl(narrowedType) == "" {
             let narrowedReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
-                narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames, getSharedCodegenState().varTypes, expr), expr)
+                narrowedType, expr)
             if narrowedReg != "" { return narrowedReg }
         }
         return generateVariableState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
