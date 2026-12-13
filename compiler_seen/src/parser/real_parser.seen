@@ -5509,17 +5509,7 @@ class RealParser {
                             methodColumn2 = methodNameTok2.getColumn()
                         }
                         if methodNameStr2 == "operator" {
-                            if matchTokenStr(SeenTokenType.Plus) { methodNameStr2 = "operator_add" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.Minus) { methodNameStr2 = "operator_sub" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.Multiply) { methodNameStr2 = "operator_mul" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.Divide) { methodNameStr2 = "operator_div" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.Modulo) { methodNameStr2 = "operator_mod" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.EqualEqual) { methodNameStr2 = "operator_eq" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.NotEqual) { methodNameStr2 = "operator_neq" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.LessThan) { methodNameStr2 = "operator_lt" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.GreaterThan) { methodNameStr2 = "operator_gt" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.LessEqual) { methodNameStr2 = "operator_lte" }
-                            if methodNameStr2 == "operator" and matchTokenStr(SeenTokenType.GreaterEqual) { methodNameStr2 = "operator_gte" }
+                            methodNameStr2 = parseOperatorMethodSymbol()
                         }
                         this.lastFunction = FunctionNode.new()
                         clearPendingFunctionReturnType()
@@ -5531,6 +5521,8 @@ class RealParser {
                         parseCurrentFunctionGenericParameters()
                         applyDecoratorsToFunction()
                         parseParameterListField()
+                        this.lastFunction.name = operatorMethodArityName(methodNameStr2,
+                            this.lastFunction.params.length())
                         var resolvedReturnTypeName2 = this.pendingFunctionReturnTypeName
                         var resolvedReturnTypeNullable2 = this.pendingFunctionReturnTypeNullable
                         parseOptionalReturnTypeIntoScratch()
@@ -5812,17 +5804,7 @@ class RealParser {
                             methodColumn = methodNameTokInto2.getColumn()
                         }
                         if methodNameStr == "operator" {
-                            if matchTokenStr(SeenTokenType.Plus) { methodNameStr = "operator_add" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.Minus) { methodNameStr = "operator_sub" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.Multiply) { methodNameStr = "operator_mul" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.Divide) { methodNameStr = "operator_div" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.Modulo) { methodNameStr = "operator_mod" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.EqualEqual) { methodNameStr = "operator_eq" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.NotEqual) { methodNameStr = "operator_neq" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.LessThan) { methodNameStr = "operator_lt" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.GreaterThan) { methodNameStr = "operator_gt" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.LessEqual) { methodNameStr = "operator_lte" }
-                            if methodNameStr == "operator" and matchTokenStr(SeenTokenType.GreaterEqual) { methodNameStr = "operator_gte" }
+                            methodNameStr = parseOperatorMethodSymbol()
                         }
                         this.lastFunction = FunctionNode.new()
                         clearPendingFunctionReturnType()
@@ -5834,6 +5816,8 @@ class RealParser {
                         parseCurrentFunctionGenericParameters()
                         applyDecoratorsToFunction()
                         parseParameterListField()
+                        this.lastFunction.name = operatorMethodArityName(methodNameStr,
+                            this.lastFunction.params.length())
                         var resolvedReturnTypeNameInto2 = this.pendingFunctionReturnTypeName
                         var resolvedReturnTypeNullableInto2 = this.pendingFunctionReturnTypeNullable
                         parseOptionalReturnTypeIntoScratch()
@@ -6402,7 +6386,16 @@ class RealParser {
         return skipFunctionBodyAndMarkDeclaration()
     }
 
-    fun parseOperatorMethodNameDeclarationOnly() r: String {
+    ///
+    The method name of `fun operator<symbol>(...)` after the word `operator`
+    (an identifier: KeywordOperator is not activated): operator_add,
+    operator_eq, operator_index (`operator[]`), operator_not (`operator!`).
+    `operator-` with no parameter is renamed operator_neg once its
+    parameters are known (operatorMethodArityName). Every class-body path,
+    the declaration-only pass included, reads the symbol here; "operator"
+    alone means no symbol followed.
+    ///
+    fun parseOperatorMethodSymbol() r: String {
         var methodName = "operator"
         if matchTokenStr(SeenTokenType.Plus) { methodName = "operator_add" }
         if methodName == "operator" and matchTokenStr(SeenTokenType.Minus) { methodName = "operator_sub" }
@@ -6415,6 +6408,19 @@ class RealParser {
         if methodName == "operator" and matchTokenStr(SeenTokenType.GreaterThan) { methodName = "operator_gt" }
         if methodName == "operator" and matchTokenStr(SeenTokenType.LessEqual) { methodName = "operator_lte" }
         if methodName == "operator" and matchTokenStr(SeenTokenType.GreaterEqual) { methodName = "operator_gte" }
+        if methodName == "operator" and matchTokenStr(SeenTokenType.LogicalNot) { methodName = "operator_not" }
+        if methodName == "operator" and checkToken(SeenTokenType.LeftBracket) and
+            peekAt(1).getType() == SeenTokenType.RightBracket {
+            advance()
+            advance()
+            methodName = "operator_index"
+        }
+        return methodName
+    }
+
+    // `operator-` without a parameter is unary minus (`-value`).
+    fun operatorMethodArityName(methodName: String, paramCount: Int) r: String {
+        if methodName == "operator_sub" and paramCount == 0 { return "operator_neg" }
         return methodName
     }
 
@@ -6432,6 +6438,8 @@ class RealParser {
         parseCurrentFunctionGenericParameters()
         applyDecoratorsToFunction()
         parseParameterListField()
+        this.lastFunction.name = operatorMethodArityName(methodName,
+            this.lastFunction.params.length())
 
         var resolvedReturnTypeName = this.pendingFunctionReturnTypeName
         var resolvedReturnTypeNullable = this.pendingFunctionReturnTypeNullable
@@ -6567,7 +6575,7 @@ class RealParser {
                         var methodColumn3 = 0
                         if checkToken(SeenTokenType.KeywordOperator) {
                             let opTok3 = advance()
-                            methodName = parseOperatorMethodNameDeclarationOnly()
+                            methodName = parseOperatorMethodSymbol()
                             methodLine3 = opTok3.getLine()
                             methodColumn3 = opTok3.getColumn()
                         } else {
@@ -6575,6 +6583,10 @@ class RealParser {
                             methodName = methodNameTok2.getValue()
                             methodLine3 = methodNameTok2.getLine()
                             methodColumn3 = methodNameTok2.getColumn()
+                            // `operator` is an identifier (see parseOperatorMethodSymbol).
+                            if methodName == "operator" {
+                                methodName = parseOperatorMethodSymbol()
+                            }
                         }
                         parseClassMethodDeclarationInto(classNode, methodName,
                             false, sawOverride, sawAsync, methodLine3,
@@ -9307,6 +9319,24 @@ class RealParser {
         return expr
     }
 
+    ///
+    `- <number> ->` (or `=>`) opening a line is the negative literal pattern
+    of the next `when` arm, never a subtraction continuing the previous
+    arm's value: `0x10 -> 2` followed by `-0b11 -> 3`. No expression can
+    continue with `->` after a number, so nothing else is affected.
+    ///
+    fun startsNegativeArmPattern() r: Bool {
+        if not checkToken(SeenTokenType.Minus) { return false }
+        if peek().getLine() <= previous().getLine() { return false }
+        let number = peekAt(1).getType()
+        if number != SeenTokenType.IntegerLiteral and
+            number != SeenTokenType.FloatLiteral { return false }
+        let arrow = peekAt(2)
+        if arrow.getType() == SeenTokenType.Arrow { return true }
+        return arrow.getType() == SeenTokenType.Equal and
+            peekAt(3).getValue() == ">"
+    }
+
     fun parseTerm() r: ParserExpressionNode {
         var expr = parseFactor()
         var matched = true
@@ -9315,7 +9345,7 @@ class RealParser {
             if matchTokenStr(SeenTokenType.Plus) {
                 matched = true
             }
-            if not matched {
+            if not matched and not startsNegativeArmPattern() {
                 if matchTokenStr(SeenTokenType.Minus) {
                     matched = true
                 }
@@ -10242,6 +10272,9 @@ class RealParser {
                 unwrapExpr.variableName = "unwrap"
                 unwrapExpr.kind = "MethodCall"
                 unwrapExpr.callee = "unwrap"
+                // Marks the call as written `!!`: the checker rejects it on
+                // a value that is never null (E_UNNECESSARY_NON_NULL_ASSERTION).
+                unwrapExpr.operator = "!!"
                 expr = unwrapExpr
                 callTokenHandled = true
             }
