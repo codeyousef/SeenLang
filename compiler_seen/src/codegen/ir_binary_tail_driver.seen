@@ -175,7 +175,9 @@ fun emitDataStructuralEqualityState(ctx: CodegenLoweringContext,
 fun nullableComparisonLayerState(seenType: String) r: String {
     // Function values and nullable Links are direct words compared as such.
     if seenType.startsWith("(") or seenType.startsWith("fn(") { return "" }
-    if not isBoxedOptionSeenTypeImpl(seenType) { return "" }
+    // A Source Option<T> is usually typed by its resolved spelling
+    // (`seen_std.src.core.option::Option<Int>` or a hosted name), which the
+    // spelling test below does not recognise: test the identity first.
     if dropSourceOptionIdentity(seenType) != "" {
         let inner = dropSourceOptionPayload(seenType)
         if inner == "" { return "" }
@@ -183,6 +185,7 @@ fun nullableComparisonLayerState(seenType: String) r: String {
             dropFunctionValueTypeState(inner) { return inner }
         return inner + "?"
     }
+    if not isBoxedOptionSeenTypeImpl(seenType) { return "" }
     var payload: String = ""
     if seenType.endsWith("?") {
         payload = seenType.substring(0, seenType.length() - 1)
