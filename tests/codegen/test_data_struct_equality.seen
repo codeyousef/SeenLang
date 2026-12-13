@@ -1,0 +1,120 @@
+///
+Two values of one `data struct` are `==` when every field is `==` (Kotlin
+data-class equality): String by content, Float by IEEE 754, nested data
+field by field, nullable fields by the nullable rule, enums by variant,
+classes by identity and arrays by identity. A declared operator== wins.
+`!=` negates it, and `D?` operands, `in` and `when` guards use the same
+equality. Values come from calls so no operand is a literal.
+///
+
+enum Unit { Metre, Foot }
+
+class Owner {
+    var id: Int
+}
+
+data struct Inner(k: Int, f: Float)
+data struct Sample(n: Int, label: String, inner: Inner, unit: Unit, note: String?, flag: Bool)
+data struct Held(owner: Owner, values: Array<Int>)
+
+// A declared operator== replaces the field-by-field comparison.
+data struct Word(text: String) {
+    fun operator==(other: Word) r: Bool { return this.text.toLowerCase() == other.text.toLowerCase() }
+}
+
+var g_failures = 0
+var g_checks = 0
+
+fun check(label: String, got: Bool, expected: Bool) r: Void {
+    g_checks = g_checks + 1
+    if got != expected {
+        g_failures = g_failures + 1
+        println("FAIL " + label)
+    }
+}
+
+fun noteFor(noted: Bool) r: String? {
+    if noted { return "x" }
+    return null
+}
+
+fun sample(n: Int, label: String, f: Float, noted: Bool) r: Sample {
+    return Sample(n, label, Inner(2, f), Unit.Metre, noteFor(noted), true)
+}
+
+fun someSample(n: Int) r: Sample? { return sample(n, "a", 0.5, false) }
+fun noSample() r: Sample? { return null }
+fun nan() r: Float { return 0.0 / 0.0 }
+
+fun fields() r: Void {
+    let a = sample(1, "a", 0.5, true)
+    let b = sample(1, "a", 0.5, true)
+    check("equal fields", a == b, true)
+    check("!= on equal fields", a != b, false)
+    check("Int field differs", a == sample(2, "a", 0.5, true), false)
+    check("String field compares content", a == sample(1, "a" + "", 0.5, true), true)
+    check("String field differs", a == sample(1, "b", 0.5, true), false)
+    check("nested data field differs", a == sample(1, "a", 0.75, true), false)
+    check("nested NaN field is unequal", sample(1, "a", nan(), true) == sample(1, "a", nan(), true), false)
+    check("nullable field null vs value", a == sample(1, "a", 0.5, false), false)
+    check("nullable fields both null", sample(1, "a", 0.5, false) == sample(1, "a", 0.5, false), true)
+    check("enum field differs", a == Sample(1, "a", Inner(2, 0.5), Unit.Foot, noteFor(true), true), false)
+    check("Bool field differs", a == Sample(1, "a", Inner(2, 0.5), Unit.Metre, noteFor(true), false), false)
+    check("!= on a differing field", a != sample(1, "b", 0.5, true), true)
+}
+
+fun references() r: Void {
+    let a = Held(Owner{id: 1}, [1, 2])
+    check("the same instance and array", a == a, true)
+    check("class and array fields by identity", Held(Owner{id: 1}, [1, 2]) == a, false)
+}
+
+fun declared() r: Void {
+    check("declared operator== wins", Word("Seen") == Word("SEEN"), true)
+    check("declared operator== unequal", Word("Seen") == Word("Kotlin"), false)
+    check("!= negates the declared operator==", Word("Seen") != Word("seen"), false)
+}
+
+fun nullables() r: Void {
+    let a = someSample(1)
+    let b = someSample(1)
+    let n = noSample()
+    let m = noSample()
+    check("D? == D", a == sample(1, "a", 0.5, false), true)
+    check("D? == D?", a == b, true)
+    check("D? == other D?", a == someSample(2), false)
+    check("null D? == D", n == sample(1, "a", 0.5, false), false)
+    check("null D? == null D?", n == m, true)
+    check("D? != D", a != sample(1, "a", 0.5, false), false)
+}
+
+fun pick(s: Sample) r: Int {
+    return when s {
+        _ if s == sample(1, "a", 0.5, false) -> 1
+        _ if s == sample(2, "a", 0.5, false) -> 2
+        else -> 3
+    }
+}
+
+fun collections() r: Void {
+    let all = [sample(1, "a", 0.5, false), sample(2, "b", 0.5, false)]
+    check("in compares fields", sample(2, "b", 0.5, false) in all, true)
+    check("not in", sample(2, "c", 0.5, false) in all, false)
+    check("when guard", pick(sample(2, "a", 0.5, false)) == 2, true)
+    check("when else", pick(sample(3, "a", 0.5, false)) == 3, true)
+}
+
+fun main() r: Int {
+    fields()
+    references()
+    declared()
+    nullables()
+    collections()
+    if g_failures > 0 {
+        println("FAIL: data struct equality " + g_failures.toString() + " of " +
+            g_checks.toString())
+        return 1
+    }
+    println("PASS: data struct equality " + g_checks.toString())
+    return 0
+}

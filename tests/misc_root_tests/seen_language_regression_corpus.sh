@@ -172,25 +172,34 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
     exit 1
 }
 # Nullable comparisons (==, !=, ordering on checked locals, !!, in, when
-# literal arms) give Kotlin's results in every profile, never a constant.
-NULLCMP_SOURCE="$ROOT_DIR/tests/codegen/test_nullable_comparisons.seen"
-for flags in "--fast" "--release" "--fast --sanitize address" "--fast --sanitize undefined"; do
-    label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
-    binary="$TMP_DIR/nullable-comparisons$label"
-    # shellcheck disable=SC2086
-    if ! (cd "$(dirname "$NULLCMP_SOURCE")" && run_compiler compile "$NULLCMP_SOURCE" \
-        "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}) \
-        >"$TMP_DIR/nullable-comparisons$label.compile.log" 2>&1; then
-        echo "FAIL: test_nullable_comparisons did not compile ($flags)" >&2
-        tail -c 8192 "$TMP_DIR/nullable-comparisons$label.compile.log" >&2
-        exit 1
-    fi
-    if ! timeout --foreground 120s "$binary" >"$TMP_DIR/nullable-comparisons$label.out" 2>&1 ||
-        ! grep -Eq '^PASS: nullable comparisons [0-9]+$' "$TMP_DIR/nullable-comparisons$label.out"; then
-        echo "FAIL: nullable comparison results differ ($flags)" >&2
-        cat "$TMP_DIR/nullable-comparisons$label.out" >&2
-        exit 1
-    fi
+# literal arms in every number spelling), declared operators (operator+ ...
+# operator==, unary operator- and operator!, on T? operands, in `in` and
+# `when` guards) and data struct equality (field by field, Kotlin data-class
+# semantics) give the same results in every profile, never a constant.
+for case in "test_nullable_comparisons|nullable comparisons" \
+    "test_declared_operators|declared operators" \
+    "test_data_struct_equality|data struct equality"; do
+    fixture="${case%%|*}"
+    expected="${case#*|}"
+    source="$ROOT_DIR/tests/codegen/$fixture.seen"
+    for flags in "--fast" "--release" "--fast --sanitize address" "--fast --sanitize undefined"; do
+        label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
+        binary="$TMP_DIR/$fixture$label"
+        # shellcheck disable=SC2086
+        if ! (cd "$(dirname "$source")" && run_compiler compile "$source" \
+            "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}) \
+            >"$TMP_DIR/$fixture$label.compile.log" 2>&1; then
+            echo "FAIL: $fixture did not compile ($flags)" >&2
+            tail -c 8192 "$TMP_DIR/$fixture$label.compile.log" >&2
+            exit 1
+        fi
+        if ! timeout --foreground 120s "$binary" >"$TMP_DIR/$fixture$label.out" 2>&1 ||
+            ! grep -Eq "^PASS: $expected [0-9]+\$" "$TMP_DIR/$fixture$label.out"; then
+            echo "FAIL: $expected results differ ($flags)" >&2
+            cat "$TMP_DIR/$fixture$label.out" >&2
+            exit 1
+        fi
+    done
 done
 # An unchecked nullable ordering operand and `in` on a String are rejected.
 NULLCMP_ORDER="$TMP_DIR/nullable-order.seen"
@@ -219,4 +228,18 @@ grep -Fq '`in` needs an Array' "$TMP_DIR/membership-string.log" || {
     tail -c 4096 "$TMP_DIR/membership-string.log" >&2
     exit 1
 }
-echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features and nullable comparisons"
+# `x!!` on a value that is never null is dead code: an error, where Kotlin
+# warns.
+NONNULL_ASSERT="$TMP_DIR/non-null-assertion.seen"
+printf '%s\n' 'fun main() r: Int {' '    let n = 3' '    return n!!' '}' >"$NONNULL_ASSERT"
+if run_compiler compile "$NONNULL_ASSERT" "$TMP_DIR/non-null-assertion" --fast \
+    ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >"$TMP_DIR/non-null-assertion.log" 2>&1; then
+    echo "FAIL: \`n!!\` on an Int compiled" >&2
+    exit 1
+fi
+grep -Fq 'E_UNNECESSARY_NON_NULL_ASSERTION' "$TMP_DIR/non-null-assertion.log" || {
+    echo "FAIL: \`n!!\` on an Int must report E_UNNECESSARY_NON_NULL_ASSERTION" >&2
+    tail -c 4096 "$TMP_DIR/non-null-assertion.log" >&2
+    exit 1
+}
+echo "PASS: ${#PROGRAMS[@]} language regression programs @syscall rejection @cfg features nullable comparisons declared operators and data struct equality"
