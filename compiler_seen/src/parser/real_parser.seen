@@ -1181,6 +1181,76 @@ fun cloneParserParam(param: ParamNode) r: ParamNode {
     return copy
 }
 
+// ---- `when` arm conditions ------------------------------------------------
+// Inside an arm's conditions (1) `x is T` is a type test even when `->`
+// follows; arms are being parsed (>0) so a line opening with `in` starts
+// the next arm instead of continuing the previous arm's value.
+var g_whenConditionDepth: Int = 0
+var g_whenArmDepth: Int = 0
+
+// The value of the enclosing `when` subject, evaluated once.
+fun parserWhenSubjectExpression() r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "WhenSubject"
+    return node
+}
+
+fun parserWhenBinary(operator: String, left: ParserExpressionNode,
+    right: ParserExpressionNode) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Binary"
+    node.operator = operator
+    node.operands.push(left)
+    node.operands.push(right)
+    return node
+}
+
+fun parserWhenNot(operand: ParserExpressionNode) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Unary"
+    node.operator = "!"
+    node.operands.push(operand)
+    return node
+}
+
+fun parserNameHasLowercase(name: String) r: Bool {
+    var i = 0
+    while i < name.length() {
+        let b = name.byteAt(i)
+        if b >= 97 and b <= 122 { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// One arm condition as a Bool expression over the subject. A literal
+// pattern is `subject == literal`; `is Name` is an IsExpression whose
+// operands[1], when present, is the value a non-variant name denotes
+// (literalType "when" marks it).
+fun parserWhenItemCondition(item: ParserExpressionNode) r: ParserExpressionNode {
+    if item.kind != "Pattern" { return cloneParserExpression(item) }
+    if item.variableName == "Literal" {
+        if item.literalType == "Null" {
+            return parserWhenBinary("==", parserWhenSubjectExpression(),
+                parserVariableExpression("null"))
+        }
+        return parserWhenBinary("==", parserWhenSubjectExpression(),
+            parserLiteralExpression(item.literalValue, item.literalType))
+    }
+    if item.variableName == "Is" {
+        let test = ParserExpressionNode.new()
+        test.kind = "IsExpression"
+        test.literalValue = item.literalValue
+        test.literalType = "when"
+        test.operands.push(parserWhenSubjectExpression())
+        if item.arguments.length() > 0 {
+            test.operands.push(cloneParserExpression(item.arguments[0]))
+        }
+        return test
+    }
+    return parserLiteralExpression("true", "Bool")
+}
+
 fun cloneParserExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
     let copy = ParserExpressionNode.new()
     copy.kind = expr.kind
@@ -9249,9 +9319,16 @@ class RealParser {
             let isP2 = peekAt(2)
             let isP2v = isP2.getValue()
             var skipIsExpr = false
-            if isP2v == "->" { skipIsExpr = true }
-            if isP2v == "=" { skipIsExpr = true }
-            if isP2v == "." { skipIsExpr = true }
+            if g_whenConditionDepth == 0 {
+                if isP2v == "->" { skipIsExpr = true }
+                if isP2v == "=" { skipIsExpr = true }
+                if isP2v == "." { skipIsExpr = true }
+            }
+            // A `when` arm opening with `is` on its own line.
+            if g_whenArmDepth > 0 and g_whenConditionDepth == 0 and
+                peek().getLine() > previous().getLine() {
+                skipIsExpr = true
+            }
             if not skipIsExpr {
                 advance() // consume 'is'
                 let typeName = consume(SeenTokenType.Identifier, "Expected type name after 'is'").getValue()
@@ -9294,7 +9371,10 @@ class RealParser {
                     operator = "<="
                 }
             }
-            if not matched {
+            // A `when` arm opening with `in` on its own line is not a
+            // continuation of the previous arm's value.
+            if not matched and not (g_whenArmDepth > 0 and g_whenConditionDepth == 0 and
+                checkToken(SeenTokenType.KeywordIn) and peek().getLine() > previous().getLine()) {
                 if matchTokenStr(SeenTokenType.KeywordIn) {
                     matched = true
                     operator = "in"
@@ -11300,14 +11380,16 @@ class RealParser {
     // -- When / Match expression parsing ------------------------------------
 
     ///
-    Parse a when expression: `when (subject) { is Pattern -> expr, ... }`.
-    The subject is optional and wrapped in parentheses.
-    Returns a WhenExpression node with operands[0] = subject (if present)
-    and arguments[] = array of PatternArm nodes.
+    Parse a when expression: `when (subject) { arms }` or `when { arms }`.
+    The subject is optional, parenthesized or bare. Returns a WhenExpression
+    node with operands[0] = subject (if present) and arguments[] = PatternArm
+    nodes (parsePatternArmExpr).
     ///
     fun parseWhenExpression() r: ParserExpressionNode {
         // Consume 'when' keyword
         advance()
+        let savedConditionDepth = g_whenConditionDepth
+        g_whenConditionDepth = 0
 
         // Parse optional subject expression — parenthesized or bare
         var hasSubject = false
@@ -11338,65 +11420,245 @@ class RealParser {
         if hasSubject {
             whenExpr.operands.push(subjectExpr)
         }
-        // arguments holds the pattern arms
-
-        // Parse pattern arms until closing brace
-        while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-            let armExpr = parsePatternArmExpr()
-            whenExpr.arguments.push(armExpr)
-
-            // Optional comma between arms
-            if matchTokenStr(SeenTokenType.Comma) {
-                // continue
-            }
-        }
-
+        parseWhenArmsInto(whenExpr, not hasSubject)
         consume(SeenTokenType.RightBrace, "Expected '}' after when expression")
+        g_whenConditionDepth = savedConditionDepth
         return whenExpr
     }
 
     ///
     Parse `match subject { Pattern -> result, ... }`.
     Identical to when-expression semantics but the subject is NOT
-    parenthesized.  Both produce the same WhenExpression AST node.
+    parenthesized.  Both produce the same WhenExpression AST node; like
+    `when`, `match { cond -> ... }` has no subject.
     ///
     fun parseMatchExpression() r: ParserExpressionNode {
         advance() // consume 'match' keyword
-
-        // Parse subject expression without parentheses
-        g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
-        let subjectExpr = parseExpression()
-        g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth - 1
-
-        consume(SeenTokenType.LeftBrace, "Expected '{' after match subject")
+        let savedConditionDepth = g_whenConditionDepth
+        g_whenConditionDepth = 0
 
         let matchExpr = ParserExpressionNode.new()
         matchExpr.kind = "WhenExpression"
-        matchExpr.operands.push(subjectExpr)
+        var hasSubject = false
+        if not checkToken(SeenTokenType.LeftBrace) {
+            // Parse subject expression without parentheses
+            g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth + 1
+            let subjectExpr = parseExpression()
+            g_uiTrailingBlockSuppressionDepth = g_uiTrailingBlockSuppressionDepth - 1
+            matchExpr.operands.push(subjectExpr)
+            hasSubject = true
+        }
 
+        consume(SeenTokenType.LeftBrace, "Expected '{' after match subject")
+        parseWhenArmsInto(matchExpr, not hasSubject)
+        consume(SeenTokenType.RightBrace, "Expected '}' after match expression")
+        g_whenConditionDepth = savedConditionDepth
+        return matchExpr
+    }
+
+    // The arms up to the closing brace, each optionally followed by a comma.
+    fun parseWhenArmsInto(whenExpr: ParserExpressionNode, subjectless: Bool) r: Void {
+        g_whenArmDepth = g_whenArmDepth + 1
         while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
-            let armExpr = parsePatternArmExpr()
-            matchExpr.arguments.push(armExpr)
+            let armExpr = parsePatternArmExpr(subjectless)
+            whenExpr.arguments.push(armExpr)
             if matchTokenStr(SeenTokenType.Comma) {
                 // continue
             }
         }
+        g_whenArmDepth = g_whenArmDepth - 1
+    }
 
-        consume(SeenTokenType.RightBrace, "Expected '}' after match expression")
-        return matchExpr
+    // True when the token at `offset` ends an arm's condition list: `->`,
+    // `=>`, `,` (another condition follows) or `if` (a guard follows).
+    fun isWhenArmTerminatorAt(offset: Int) r: Bool {
+        let token = peekAt(offset)
+        let tokenType = token.getType()
+        if tokenType == SeenTokenType.Arrow or tokenType == SeenTokenType.Comma or
+            tokenType == SeenTokenType.KeywordIf {
+            return true
+        }
+        return tokenType == SeenTokenType.Equal and peekAt(offset + 1).getValue() == ">"
+    }
+
+    fun isWhenLiteralTokenAt(offset: Int) r: Bool {
+        let tokenType = peekAt(offset).getType()
+        return tokenType == SeenTokenType.IntegerLiteral or
+            tokenType == SeenTokenType.StringLiteral or
+            tokenType == SeenTokenType.KeywordTrue or
+            tokenType == SeenTokenType.KeywordFalse or
+            tokenType == SeenTokenType.CharLiteral or
+            tokenType == SeenTokenType.FloatLiteral or
+            tokenType == SeenTokenType.KeywordNull
+    }
+
+    // One value of an arm: any expression except an assignment (`=` and `=>`
+    // must stay arm syntax). Inside it, `x is T` is always a type test.
+    fun parseWhenItemValue() r: ParserExpressionNode {
+        let saved = g_whenConditionDepth
+        g_whenConditionDepth = 1
+        let value = parseOr()
+        g_whenConditionDepth = saved
+        return value
+    }
+
+    ///
+    Parse one condition of an arm with a subject. The result is either a
+    classic Pattern node (a literal followed by the end of the condition,
+    `is Name`, `is Name(fields)`, a bare variant name, `else`, `_`) or a Bool
+    expression over the subject, whose value is the node kind
+    "WhenSubject":
+      `in r` / `!in r`  -> subject in r / !(subject in r)
+      `!is T`           -> !(subject is T)
+      any expression e  -> subject == e (the `==` operator's equality)
+    ///
+    fun parseWhenArmItem() r: ParserExpressionNode {
+        if checkToken(SeenTokenType.KeywordElse) {
+            return parsePatternExpr()
+        }
+        if checkToken(SeenTokenType.Identifier) and peek().getValue() == "_" and
+            isWhenArmTerminatorAt(1) {
+            return parsePatternExpr()
+        }
+        // `!in r`, `!is T` (also `not in`, `not is`).
+        if checkToken(SeenTokenType.LogicalNot) and
+            (peekAt(1).getType() == SeenTokenType.KeywordIn or
+                peekAt(1).getType() == SeenTokenType.KeywordIs) {
+            advance()
+            let positive = parseWhenArmItem()
+            return parserWhenNot(parserWhenItemCondition(positive))
+        }
+        if checkToken(SeenTokenType.KeywordIn) {
+            advance()
+            let container = parseWhenItemValue()
+            return parserWhenBinary("in", parserWhenSubjectExpression(), container)
+        }
+        if checkToken(SeenTokenType.KeywordIs) {
+            return parsePatternExpr()
+        }
+        if isWhenLiteralTokenAt(0) and isWhenArmTerminatorAt(1) {
+            return parsePatternExpr()
+        }
+        if checkToken(SeenTokenType.Minus) and
+            (peekAt(1).getType() == SeenTokenType.IntegerLiteral or
+                peekAt(1).getType() == SeenTokenType.FloatLiteral) and
+            isWhenArmTerminatorAt(2) {
+            return parsePatternExpr()
+        }
+        // `Type.Variant` or a bare capitalized `Variant`: an enum variant
+        // (as `is Variant`), or, when the name is not a variant of the
+        // subject's enum, the value it names (`Limits.Max`).
+        if checkToken(SeenTokenType.Identifier) {
+            let first = peek().getValue()
+            let firstByte = first.byteAt(0)
+            let capitalized = firstByte >= 65 and firstByte <= 90
+            if capitalized and peekAt(1).getValue() == "." and
+                peekAt(2).getType() == SeenTokenType.Identifier and
+                isWhenArmTerminatorAt(3) {
+                let variant = peekAt(2).getValue()
+                let value = parseWhenItemValue()
+                let pattern = ParserExpressionNode.new()
+                pattern.kind = "Pattern"
+                pattern.variableName = "Is"
+                pattern.literalValue = variant
+                pattern.arguments.push(value)
+                return pattern
+            }
+            if capitalized and parserNameHasLowercase(first) and isWhenArmTerminatorAt(1) {
+                let value = parseWhenItemValue()
+                let pattern = ParserExpressionNode.new()
+                pattern.kind = "Pattern"
+                pattern.variableName = "Is"
+                pattern.literalValue = first
+                pattern.arguments.push(value)
+                return pattern
+            }
+        }
+        let value = parseWhenItemValue()
+        return parserWhenBinary("==", parserWhenSubjectExpression(), value)
     }
 
     ///
     Parse a single pattern arm directly into ParserExpressionNode
     Returns: kind="PatternArm", variableName=pattern kind, literalValue=type/literal value,
-             operands[0]=pattern expr, operands[1]=arm result expr
+             operands[0]=pattern expr, operands[1]=arm result expr,
+             operands[2]=guard (optional).
+    An arm of several conditions (`1, 2 ->`), an `in`/`!in`/`!is` test, an
+    expression value, and every arm of a subject-less `when { c -> }` has the
+    pattern kind "Condition": operands[2] is then the arm's Bool condition
+    (`and` its guard), and the pattern's literalValue lists the enum variants
+    the conditions name, tab-separated, for exhaustiveness.
     ///
-    fun parsePatternArmExpr() r: ParserExpressionNode {
+    fun parsePatternArmExpr(subjectless: Bool) r: ParserExpressionNode {
         let armExpr = ParserExpressionNode.new()
         armExpr.kind = "PatternArm"
 
-        // Parse pattern into a Pattern expression node
-        let patternExpr = parsePatternExpr()
+        var patternExpr = ParserExpressionNode.new()
+        var conditionExpr = ParserExpressionNode.new()
+        var hasCondition = false
+        if subjectless {
+            let wildcard = checkToken(SeenTokenType.KeywordElse) or
+                (checkToken(SeenTokenType.Identifier) and peek().getValue() == "_" and
+                    isWhenArmTerminatorAt(1))
+            if wildcard {
+                patternExpr = parsePatternExpr()
+            } else {
+                if checkToken(SeenTokenType.KeywordIn) or checkToken(SeenTokenType.KeywordIs) {
+                    reportSafetySyntaxAtCurrent("E_PATTERN_UNSUPPORTED",
+                        "a `when` without a subject takes Bool conditions; `in`/`is` " +
+                        "arms need a subject (`when (x) { in 1..9 -> ... }`)")
+                    advance()
+                }
+                conditionExpr = parseWhenItemValue()
+                while checkToken(SeenTokenType.Comma) and not isAtEnd() {
+                    advance()
+                    if checkToken(SeenTokenType.Arrow) { break }
+                    let next = parseWhenItemValue()
+                    conditionExpr = parserWhenBinary("or", conditionExpr, next)
+                }
+                patternExpr.kind = "Pattern"
+                patternExpr.variableName = "Condition"
+                hasCondition = true
+            }
+        } else {
+            let items = Array<ParserExpressionNode>()
+            items.push(parseWhenArmItem())
+            while checkToken(SeenTokenType.Comma) and not isAtEnd() {
+                advance()
+                if checkToken(SeenTokenType.Arrow) { break }
+                items.push(parseWhenArmItem())
+            }
+            if items.length() == 1 and items[0].kind == "Pattern" {
+                patternExpr = items.pop()
+            } else {
+                var variants = ""
+                var k = 0
+                while k < items.length() {
+                    let item = items[k]
+                    if item.kind == "Pattern" and item.variableName == "Is" {
+                        if variants != "" { variants = variants + "\t" }
+                        variants = variants + item.literalValue
+                    }
+                    if item.kind == "Pattern" and (item.variableName == "Wildcard" or
+                        (item.variableName == "Is" and item.operands.length() > 0)) {
+                        reportSafetySyntaxAtCurrent("E_PATTERN_UNSUPPORTED",
+                            "`else`, `_` and a destructuring `is Name(...)` must be the " +
+                            "only condition of their `when` arm")
+                    }
+                    k = k + 1
+                }
+                // Built back to front so the conditions test left to right.
+                conditionExpr = parserWhenItemCondition(items.pop())
+                while items.length() > 0 {
+                    conditionExpr = parserWhenBinary("or",
+                        parserWhenItemCondition(items.pop()), conditionExpr)
+                }
+                patternExpr.kind = "Pattern"
+                patternExpr.variableName = "Condition"
+                patternExpr.literalValue = variants
+                hasCondition = true
+            }
+        }
         armExpr.variableName = patternExpr.variableName  // pattern kind
         armExpr.literalValue = patternExpr.literalValue   // type name or literal value
 
@@ -11406,6 +11668,15 @@ class RealParser {
         if checkToken(SeenTokenType.KeywordIf) {
             advance() // consume 'if'
             guardExpr = parseExpression()
+            hasGuard = true
+        }
+        if hasCondition {
+            if hasGuard {
+                patternExpr.operator = "guarded"
+                conditionExpr = parserWhenBinary("and", conditionExpr, guardExpr)
+                guardExpr = ParserExpressionNode.new()
+            }
+            guardExpr = conditionExpr
             hasGuard = true
         }
 
@@ -11632,8 +11903,8 @@ class RealParser {
         // Unknown pattern: an arm that could never match is an error, not
         // a silently skipped arm. Advance to avoid an infinite loop.
         reportSafetySyntaxAtCurrent("E_PATTERN_UNSUPPORTED",
-            "this `when`/`match` arm pattern is not supported; use a literal, " +
-            "`null`, an enum variant, `is Type`, `_`, `else` or a binding name")
+            "this `when`/`match` arm pattern is not supported; use a value, " +
+            "`in`/`!in`, `is`/`!is`, an enum variant, `_` or `else`")
         advance()
         expr.variableName = "Unknown"
         return expr

@@ -324,36 +324,93 @@ for i in 0..100 {
 
 ### when expression
 
-```seen
-let result = when value {
-    is 1 => "one"
-    is 2 => "two"
-    is 3 => "three"
-    else => "other"
-}
-```
-
-A literal arm (a number, negative numbers included, a String, a Char, a
-Float, `true`/`false`, or `null`) matches when the subject `==` the literal,
-with the same equality as the `==` operator. A nullable subject matches a
-value arm only when it holds an equal value, and `null ->` only when it holds
-none:
+`when` takes Kotlin's forms. With a subject, the subject is evaluated once
+and each arm lists one or more conditions, separated by commas; the first arm
+with a matching condition is taken:
 
 ```seen
-fun describe(name: String?) r: String {
-    return when name {
-        "" -> "empty"
-        null -> "absent"
-        else -> "named"
+fun describe(x: Int, limit: Int) r: String {
+    return when (x) {
+        0 -> "zero"
+        1, 2 -> "one or two"          // several values
+        limit -> "at the limit"       // any expression: x == limit
+        limit * 2 -> "twice"
+        in 3..10 -> "small"           // x in 3..10 (`..` excludes the end)
+        !in 0..1000 -> "out of range"
+        else -> "other"
     }
 }
 ```
 
-Number arms take every spelling a number literal takes: `1_000`, `0x10`,
-`0b101` and `1.5e3`, each optionally negative (`-0x10 ->`).
+The parentheses around the subject are optional (`when x { ... }`). A
+condition is:
 
-An arm pattern that is none of these, an enum variant, `is Type`, `_`,
-`else` or a binding name is a compile error (`E_PATTERN_UNSUPPORTED`).
+- a value: any expression, compared with the subject by the `==` operator's
+  equality (String content, Kotlin's nullable rule, data structs field by
+  field, a declared `operator==`). A literal, negative numbers included
+  (`-0x10`), a String, a Char, a Float, `true`/`false` and `null` are values
+  too. A nullable subject matches a value only when it holds an equal one,
+  and `null` only when it holds none;
+- `in r` / `!in r`: membership in an array or a `lo..hi` range;
+- `is Variant` / `!is Variant` on an enum subject, also written `Variant`
+  or `Enum.Variant`; `is Variant(a, b)` binds the variant's fields;
+- `is T` / `!is T` on any other subject. Seen keeps no run-time class
+  information, so `is T` can only test that a `T?` subject holds a value
+  (T is its payload) or the subject's own static type; any other `is` test
+  is `E_WHEN_IS_UNCHECKABLE`;
+- `else` or `_`: every value (alone in its arm).
+
+`Owner.Name` with a capitalized owner, and a bare capitalized `Name` that is
+not all upper case (`North`), is an enum variant when Name is one, and
+otherwise the value it names (`Limits.Max ->` compares with that constant).
+Every other name is a value, as in Kotlin: `limit ->` and `MAX ->` compare
+with `limit` and `MAX`.
+
+`when` without a subject takes Bool conditions, like an `if`/`else if`
+chain; commas mean "or":
+
+```seen
+fun classify(n: Int) r: String {
+    return when {
+        n < 0 -> "negative"
+        n == 0 -> "zero"
+        n < 10, n == 100 -> "small"
+        else -> "large"
+    }
+}
+```
+
+An arm may add a guard, `1, 2 if enabled -> ...`; the arm is taken when one
+of its conditions matches and the guard holds. Conditions and guards must be
+Bool (`E_WHEN_CONDITION_NOT_BOOL`).
+
+Smart casts follow the arms, as in the branches of `if`: in an `is T` arm on
+a `T?` local or field subject, and in every arm after an unguarded `null ->`
+arm, the subject reads as T; a null test in a condition or guard
+(`when { b != null -> b.v }`) narrows in that arm's value, and after a
+subject-less arm `x == null ->` the later arms read x as its payload.
+
+```seen
+fun size(s: String?) r: Int {
+    return when (s) {
+        null -> 0
+        "", " " -> 1
+        is String -> s.length()
+    }
+}
+```
+
+A `when` whose value is used (`let`, `return`, an argument, an operand)
+must cover every case, or it is `E_WHEN_NOT_EXHAUSTIVE`: it needs an
+unguarded `else`/`_` arm, or `true` and `false` arms on a Bool subject, or
+`is T` on a subject of type T (plus `null` for a `T?`); an enum subject needs
+every variant (`E008`). A `when` used as a statement needs no `else`.
+
+`=>` may replace `->`. An arm pattern that is none of these forms is a
+compile error (`E_PATTERN_UNSUPPORTED`), and so is `else`, `_` or a
+destructuring `is Name(...)` listed with other conditions. All forms are
+written with the keywords of the source's language pack (`when`, `else`,
+`in`, `is`, `not`, `null`); `!` is `not`.
 
 ### match on enums
 

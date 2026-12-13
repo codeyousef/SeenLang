@@ -2754,6 +2754,130 @@ fun localPatternBindingType(env: LocalTypeEnv, registry: SemanticDeclarationRegi
     return subjectIdentity
 }
 
+// ---- When conditions and exhaustiveness ----
+
+// Types of the subjects of the `when` expressions being walked, innermost
+// last: an arm condition reads its subject as a "WhenSubject" node.
+var g_localWhenSubjectTypes: Array<String> = Array<String>()
+// Ordinal of the expression an expression statement walks: a `when` there
+// (or an arm of such a `when`) is a statement, so it need not be exhaustive.
+var g_localWhenStatementOrdinal: Int = -1
+
+fun localWhenSubjectType() r: String {
+    let count = g_localWhenSubjectTypes.length()
+    if count == 0 { return "" }
+    return g_localWhenSubjectTypes[count - 1]
+}
+
+fun localTypeIsJudged(identity: String) r: Bool {
+    return identity != "" and identity != "Null" and identity != "Unknown" and
+        not identity.contains("Unknown") and not identity.contains("generic:")
+}
+
+// The declaration kind of a type identity ("Class", "Enum", ...) or "".
+fun localDeclarationKindOf(registry: SemanticDeclarationRegistry, identity: String) r: String {
+    if identity == "" { return "" }
+    let index = registry.findCanonical(identity)
+    if index < 0 { return "" }
+    return registry.kinds[index]
+}
+
+// `is Name` on a subject of static type S can be decided only when Name is
+// S itself (always true) or the payload of a nullable S (a value is held):
+// Seen keeps no run-time class information, so a test for a subclass, a
+// trait implementor or an unrelated type could never be answered.
+fun localCheckWhenTypeTest(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    name: String, subjectIdentity: String, line: Int, column: Int) r: Void {
+    if name == "" or not localTypeIsJudged(subjectIdentity) or subjectIdentity.contains("<") {
+        return
+    }
+    let base = localStripNullable(subjectIdentity)
+    if localDeclarationKindOf(registry, base) == "Enum" { return }
+    let tested = localResolveLocalSpelling(resolver.env, registry, name, false)
+    if not localTypeIsJudged(tested) or tested == base { return }
+    let testedKind = localDeclarationKindOf(registry, tested)
+    let builtin = tested == "Int" or tested == "Float" or tested == "Bool" or
+        tested == "String" or tested == "Char"
+    if testedKind == "" and not builtin { return }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_WHEN_IS_UNCHECKABLE",
+        "`is " + name + "` can never be decided for a subject of type `" + subjectIdentity +
+        "`: Seen keeps no run-time class information, so `is` tests an enum variant, " +
+        "the subject's own type, or that a nullable subject holds a value",
+        resolver.env.file, line, column))
+}
+
+// `is` tests inside an arm condition (`is A, is B ->`, `!is T ->`).
+fun localCheckWhenConditionTypeTests(resolver: LocalTypeResolver,
+    registry: SemanticDeclarationRegistry, condition: ParserExpressionNode,
+    subjectIdentity: String, line: Int, column: Int) r: Void {
+    if condition.kind == "IsExpression" and condition.literalType == "when" {
+        if condition.operands.length() == 1 {
+            localCheckWhenTypeTest(resolver, registry, condition.literalValue,
+                subjectIdentity, line, column)
+        }
+        return
+    }
+    if condition.kind == "Binary" or condition.kind == "Unary" {
+        var i = 0
+        while i < condition.operands.length() {
+            localCheckWhenConditionTypeTests(resolver, registry, condition.operands[i],
+                subjectIdentity, line, column)
+            i = i + 1
+        }
+    }
+}
+
+fun localWhenArmIsUnguarded(arm: ParserExpressionNode) r: Bool {
+    return arm.kind == "PatternArm" and arm.operands.length() == 2
+}
+
+// A `when` whose value is used must produce one on every path: an
+// unguarded `else`/`_` arm; `is T` with T the subject's own type (and a
+// `null` arm when the subject is `T?`); or `true` and `false` arms (and
+// `null` for a `Bool?`) on a Bool subject. Enum subjects are judged by the
+// enum exhaustiveness check (E008); a subject of unknown type is not judged.
+fun localWhenIsExhaustive(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, subjectIdentity: String) r: Bool {
+    let judged = expression.operands.length() > 0 and localTypeIsJudged(subjectIdentity) and
+        not subjectIdentity.contains("<")
+    var base = ""
+    if judged { base = localStripNullable(subjectIdentity) }
+    var sawTrue = false
+    var sawFalse = false
+    var sawNull = false
+    var sawValue = false
+    var i = 0
+    while i < expression.arguments.length() {
+        let arm = expression.arguments[i]
+        if localWhenArmIsUnguarded(arm) {
+            let pattern = arm.operands[0]
+            if pattern.variableName == "Wildcard" or pattern.variableName == "Variable" {
+                return true
+            }
+            if pattern.variableName == "Literal" {
+                if pattern.literalValue == "true" { sawTrue = true }
+                if pattern.literalValue == "false" { sawFalse = true }
+                if pattern.literalType == "Null" { sawNull = true }
+            }
+            if judged and pattern.variableName == "Is" and pattern.operands.length() == 0 and
+                pattern.arguments.length() == 0 and
+                localResolveLocalSpelling(env, registry, pattern.literalValue, false) == base {
+                sawValue = true
+            }
+        }
+        i = i + 1
+    }
+    if expression.operands.length() == 0 { return false }
+    if not judged { return true }
+    let nullCovered = sawNull or base == subjectIdentity
+    if sawValue and nullCovered { return true }
+    if localDeclarationKindOf(registry, base) == "Enum" { return true }
+    if base == "Bool" {
+        return sawTrue and sawFalse and nullCovered
+    }
+    return false
+}
+
 // ---- Expression types ----
 
 // The method a class declares for a binary operator (`fun operator+`).
@@ -2977,6 +3101,7 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
         return "Array<" + element + ">"
     }
     if kind == "StringInterpolation" { return "String" }
+    if kind == "WhenSubject" { return localWhenSubjectType() }
     if kind == "IsExpression" { return "Bool" }
     if kind == "Range" { return "Range" }
     if kind == "Binary" {
@@ -5419,6 +5544,8 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
         return
     }
     if kind == "WhenExpression" {
+        let statementPosition = resolver.expressionOrdinal == g_localWhenStatementOrdinal
+        g_localWhenStatementOrdinal = -1
         var subjectIdentity = ""
         if expression.operands.length() > 0 {
             localWalkExpression(resolver, registry, expression.operands[0], line,
@@ -5428,6 +5555,19 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
                     expression.operands[0])
             }
         }
+        if not resolver.replaying and not statementPosition and
+            not localWhenIsExhaustive(resolver.env, registry, expression, subjectIdentity) {
+            var message = "a `when` used as a value needs an `else` arm"
+            if expression.operands.length() > 0 {
+                message = message + ": its arms do not cover every value of `" +
+                    subjectIdentity + "`"
+            } else {
+                message = message + ": when no condition holds there is no value"
+            }
+            resolver.table.diagnostics.push(SemanticDiagnostic.new("E_WHEN_NOT_EXHAUSTIVE",
+                message, resolver.env.file, line, column))
+        }
+        g_localWhenSubjectTypes.push(subjectIdentity)
         var armIndex = 0
         while armIndex < expression.arguments.length() {
             let arm = expression.arguments[armIndex]
@@ -5455,15 +5595,38 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
                         line, column)
                     bindingIndex = bindingIndex + 1
                 }
+                if not resolver.replaying and pattern.variableName == "Is" and
+                    pattern.operands.length() == 0 and pattern.arguments.length() == 0 {
+                    localCheckWhenTypeTest(resolver, registry, pattern.literalValue,
+                        subjectIdentity, line, column)
+                }
                 if arm.operands.length() > 2 {
                     localWalkExpression(resolver, registry, arm.operands[2], line,
                         column)
+                    if not resolver.replaying {
+                        // Each arm condition (and guard) is a Bool, as in an `if`.
+                        let conditionType = localTypeOfExpression(resolver.env, registry,
+                            arm.operands[2])
+                        if localTypeIsJudged(conditionType) and conditionType != "Bool" {
+                            resolver.table.diagnostics.push(SemanticDiagnostic.new(
+                                "E_WHEN_CONDITION_NOT_BOOL",
+                                "a `when` arm condition must be a Bool, not `" +
+                                conditionType + "`", resolver.env.file, line, column))
+                        }
+                        localCheckWhenConditionTypeTests(resolver, registry, arm.operands[2],
+                            subjectIdentity, line, column)
+                    }
+                }
+                if statementPosition {
+                    g_localWhenStatementOrdinal = resolver.table.expressionCount
                 }
                 localWalkExpression(resolver, registry, arm.operands[1], line, column)
+                g_localWhenStatementOrdinal = -1
                 resolver.env.endScope()
             }
             armIndex = armIndex + 1
         }
+        let _ = g_localWhenSubjectTypes.pop()
         return
     }
     var i = 0
@@ -5704,7 +5867,11 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, registry: SemanticDecl
             localWalkBlockResult(resolver, registry, statement.elseBranch, returnType)
             resolver.env.endScope()
         } else {
+            if kind == "Expression" {
+                g_localWhenStatementOrdinal = resolver.table.expressionCount
+            }
             localWalkExpression(resolver, registry, statement.expression, line, column)
+            g_localWhenStatementOrdinal = -1
             localWalkExpression(resolver, registry, statement.condition, line, column)
             localWalkBlockResult(resolver, registry, statement.thenBranch, returnType)
             localWalkBlockResult(resolver, registry, statement.elseBranch, returnType)

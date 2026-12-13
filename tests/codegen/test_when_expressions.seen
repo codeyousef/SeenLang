@@ -1,0 +1,234 @@
+///
+`when` with Kotlin's arm forms: subject-less `when { cond -> }`, any
+expression as an arm value compared with the subject's `==` (String
+content, nullable, data struct field by field, declared operator==),
+several values per arm, `in`/`!in`, `is T` / `!is T` (enum variants, a
+nullable subject holding a value, with a smart cast in the arm), `null`
+arms, guards, and statement-position `when` without `else`. Subjects come
+from calls where the evaluation count matters: a subject is evaluated once.
+///
+
+enum Dir { North, South, East, West }
+
+data struct Pt(x: Int, y: Int)
+
+class Name(let text: String) {
+    fun operator==(other: Name) r: Bool { return this.text.toLowerCase() == other.text.toLowerCase() }
+}
+
+class Box(let v: Int)
+
+class Limits { static let Max: Int = 99 }
+
+var g_failures = 0
+var g_checks = 0
+var g_subjectCalls = 0
+
+fun check(label: String, got: Bool, expected: Bool) r: Void {
+    g_checks = g_checks + 1
+    if got != expected {
+        g_failures = g_failures + 1
+        println("FAIL " + label)
+    }
+}
+
+fun counted(v: Int) r: Int {
+    g_subjectCalls = g_subjectCalls + 1
+    return v
+}
+
+fun classify(n: Int) r: String {
+    return when {
+        n < 0 -> "negative"
+        n == 0 -> "zero"
+        n < 10, n == 100 -> "small"
+        else -> "large"
+    }
+}
+
+fun values(x: Int, limit: Int) r: Int {
+    return when (x) {
+        1, 2 -> 10
+        limit -> 20
+        in 3..6 -> 30
+        !in 0..1000 -> 40
+        limit * 2 + 1 -> 50
+        -1 -> 60
+        else -> 0
+    }
+}
+
+fun dirs(d: Dir) r: Int {
+    return when (d) {
+        North, South -> 1
+        Dir.East -> 2
+        is West -> 3
+    }
+}
+
+fun notVertical(d: Dir) r: Bool {
+    return when (d) {
+        !is North -> when (d) {
+            !is South -> true
+            else -> false
+        }
+        else -> false
+    }
+}
+
+fun text(s: String?) r: Int {
+    return when (s) {
+        null -> 0
+        "a", "b" -> 1
+        is String -> s.length()
+    }
+}
+
+fun word(s: String) r: Int {
+    let prefix = "ab"
+    return when (s) {
+        prefix + "c" -> 1
+        "x" + prefix -> 2
+        else -> 3
+    }
+}
+
+fun point(p: Pt) r: Int {
+    return when (p) {
+        Pt(0, 0) -> 1
+        Pt(1, 2), Pt(2, 1) -> 2
+        else -> 3
+    }
+}
+
+fun named(n: Name) r: Int {
+    return when (n) {
+        Name("ALICE") -> 1
+        else -> 2
+    }
+}
+
+fun boxed(b: Box?) r: Int {
+    return when (b) {
+        is Box -> b.v
+        else -> -1
+    }
+}
+
+fun afterNull(i: Int?) r: Int {
+    return when (i) {
+        null -> -1
+        else -> i + 1
+    }
+}
+
+fun subjectlessNull(b: Box?) r: Int {
+    return when {
+        b != null -> b.v * 2
+        else -> 0
+    }
+}
+
+fun guarded(x: Int, enabled: Bool) r: Int {
+    return when (x) {
+        1, 2 if enabled -> 1
+        in 0..10 if x % 2 == 0 -> 2
+        else -> 3
+    }
+}
+
+fun constant(x: Int) r: Int {
+    return when (x) {
+        Limits.Max -> 1
+        else -> 2
+    }
+}
+
+fun flag(b: Bool) r: Int {
+    return when (b) {
+        true -> 1
+        false -> 0
+    }
+}
+
+fun statements(x: Int) r: Int {
+    var hits = 0
+    when {
+        x > 0 -> hits = hits + 1
+        x < 0 -> hits = hits + 10
+    }
+    when (x) {
+        5 -> hits = hits + 100
+    }
+    return hits
+}
+
+fun main() r: Int {
+    check("subject-less negative", classify(-3) == "negative", true)
+    check("subject-less zero", classify(0) == "zero", true)
+    check("subject-less comma first", classify(7) == "small", true)
+    check("subject-less comma second", classify(100) == "small", true)
+    check("subject-less else", classify(50) == "large", true)
+
+    check("multi value", values(2, 9) == 10, true)
+    check("variable value", values(9, 9) == 20, true)
+    check("in range", values(4, 9) == 30, true)
+    check("range end exclusive", values(6, 9) == 0, true)
+    check("not in range", values(5000, 9) == 40, true)
+    check("expression value", values(19, 9) == 50, true)
+    check("negative literal", values(-1, 9) == 60, true)
+    check("no arm", values(500, 9) == 0, true)
+
+    check("bare variants", dirs(Dir.South) == 1, true)
+    check("qualified variant", dirs(Dir.East) == 2, true)
+    check("is variant", dirs(Dir.West) == 3, true)
+    check("!is variant", notVertical(Dir.East), true)
+    check("!is variant false", notVertical(Dir.South), false)
+
+    check("null arm", text(null) == 0, true)
+    check("String values", text("b") == 1, true)
+    check("is String smart cast", text("hello") == 5, true)
+    check("String content value", word("abc") == 1, true)
+    check("String concatenated value", word("xab") == 2, true)
+    check("String no match", word("ab") == 3, true)
+
+    check("data struct value", point(Pt(0, 0)) == 1, true)
+    check("data struct values", point(Pt(2, 1)) == 2, true)
+    check("data struct no match", point(Pt(2, 2)) == 3, true)
+    check("operator== value", named(Name("alice")) == 1, true)
+    check("operator== no match", named(Name("bob")) == 2, true)
+
+    check("is class smart cast", boxed(Box(7)) == 7, true)
+    check("is class on null", boxed(null) == -1, true)
+    check("else after null arm", afterNull(4) == 5, true)
+    check("null arm first", afterNull(null) == -1, true)
+    check("subject-less null test", subjectlessNull(Box(4)) == 8, true)
+    check("subject-less null test else", subjectlessNull(null) == 0, true)
+
+    check("guarded multi value", guarded(2, true) == 1, true)
+    check("guard false falls through", guarded(2, false) == 2, true)
+    check("guarded in", guarded(3, true) == 3, true)
+    check("qualified constant", constant(99) == 1, true)
+    check("qualified constant no match", constant(98) == 2, true)
+    check("Bool exhaustive", flag(false) == 0, true)
+
+    check("statement when", statements(5) == 101, true)
+    check("statement when no arm", statements(-2) == 10, true)
+
+    g_subjectCalls = 0
+    let once = when (counted(4)) {
+        1, 2, 3 -> 1
+        in 4..9 -> 2
+        else -> 3
+    }
+    check("subject value", once == 2, true)
+    check("subject evaluated once", g_subjectCalls == 1, true)
+
+    if g_failures > 0 {
+        println("FAIL: when expressions " + g_failures.toString() + " of " +
+            g_checks.toString())
+        return 1
+    }
+    println("PASS: when expressions " + g_checks.toString())
+    return 0
+}
