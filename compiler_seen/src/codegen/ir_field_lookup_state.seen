@@ -17,6 +17,7 @@ import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatu
 import codegen.ir_codegen_module_state.{findCachedIrgenFieldIndex, cacheIrgenFieldIndex}
 import codegen.ir_string_collect.{trimSpacesImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
+import codegen.ir_decl_registry.{hasConventionMarkImpl}
 
 
 // Values of the fields of the object being constructed, for defaults that
@@ -279,5 +280,16 @@ fun getMethodReturnTypeDirectState(structName: String, methodName: String)
     // A trait implementation method, keyed by (target, trait, name).
     let keyed = implMethodSymbolBoundImpl(receiverType, methodName)
     if keyed != "" and keyed != "?" { return getFunctionReturnTypeWithGlobalStateImpl(keyed) }
+    // An extension function on a declared class (`fun Pair.swap() r: Pair`,
+    // lowered as Pair_swap with its typed receiver first) is not a row of
+    // the class's method table; dispatch calls it by that symbol, so its
+    // declared result is the call's type. Without this a receiver chained
+    // on the result (`p.swap().first`) read as the erased word Int.
+    if receiverIndex >= 0 {
+        let extension = getGlobalStructNamesImpl()[receiverIndex] + "_" + methodName
+        if hasConventionMarkImpl("typedrecv!" + extension) {
+            return getFunctionReturnTypeWithGlobalStateImpl(extension)
+        }
+    }
     return receiverDeclared
 }

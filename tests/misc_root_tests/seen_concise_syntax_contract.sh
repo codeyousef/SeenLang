@@ -215,7 +215,7 @@ expect_output arabic_concise ar "arabic 11 5 42 16 33 6 17"
 expect_output immutable_field_controls en "fields 7 3 2"
 
 expect_output call_arity en "arity 103 6 103 12 17 5 8 12"
-expect_output call_argument_types en "types 7 3 42 2 102"
+expect_output call_argument_types en "types 7 3 42 2 102 3"
 
 # Trailing lambdas: a block after a call's parentheses or a name is the
 # last argument, for functions, methods, extensions and constructors; the
@@ -298,6 +298,9 @@ check_rejected call_argument_type_method "E_ARGUMENT_TYPE]: argument 'amount' of
 check_rejected call_argument_type_constructor "E_ARGUMENT_TYPE]: argument '2' of 'Point' has type 'String', but the parameter is 'Int'"
 check_rejected call_argument_type_named "E_ARGUMENT_TYPE]: argument 'factor' of 'scaled' has type 'String', but the parameter is 'Int'"
 check_rejected call_argument_type_function_value "E_ARGUMENT_TYPE]: argument 1 of function value 'inc' has type 'Bool', but the parameter is 'Int'"
+# `==`/`!=` operands must have an equality relation (E012).
+check_rejected equality_unrelated_result "E012]: cannot compare"
+check_rejected equality_unrelated_enum "E012]: cannot compare"
 check_rejected call_argument_type_function_parameter "E_ARGUMENT_TYPE]: argument 'f' of 'apply' has type 'Int', but the parameter is '(Int) -> Int'"
 
 # A default that names a later field is reported once.
