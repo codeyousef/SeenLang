@@ -9,8 +9,13 @@ var perThread: Int = 0
 var perThreadLog: Array<Int> = Array<Int>()
 
 fun visit(index: Int) r: Int {
-    perThread = perThread + 1
-    perThreadLog.push(index)
+    // Called from parallel_for: the writes only change this worker's copy.
+    // `unsafe` marks that as intended (FEL-3122); without it the call in
+    // the loop body is E_TASK_GLOBAL_WRITE.
+    unsafe {
+        perThread = perThread + 1
+        perThreadLog.push(index)
+    }
     if perThread >= 100 {
         println("SHARED: worker saw the main thread's copy")
     }

@@ -1,0 +1,36 @@
+// FEL-3122: every thread has its own copy of a mutable global, so a
+// parallel_for worker that writes one through a call changes only its own
+// copy and the loop's result is silently lost (Rust rejects the same code:
+// a `static mut` needs `unsafe`). Naming the global in the body is
+// E_CAPTURE_MUTABLE; reaching it through calls is E_TASK_GLOBAL_WRITE, for
+// a plain value written by assignment two calls away and for a collection
+// written through a method receiver.
+var hits: Int = 0
+var visited: Array<Int> = Array<Int>()
+
+fun bump() r: Void {
+    hits = hits + 1
+}
+
+fun record(index: Int) r: Int {
+    bump()
+    return index
+}
+
+class Recorder {
+    var label: Int
+
+    fun note(index: Int) r: Void {
+        visited.push(index + this.label)
+    }
+}
+
+fun main() r: Int {
+    parallel_for index in 0..4 {
+        record(index)
+        let recorder = Recorder{label: 0}
+        recorder.note(index)
+    }
+    println(hits + visited.length())
+    return 0
+}

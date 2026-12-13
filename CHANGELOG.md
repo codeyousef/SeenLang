@@ -13,6 +13,13 @@ memory-safety work is complete.
 
 ### Added
 
+- A `parallel_for` body that calls a function writing a mutable global of an
+  ordinary type, directly or through further calls in any module, is
+  `E_TASK_GLOBAL_WRITE` (FEL-3122). Each thread has its own copy of such a
+  global, so the worker's write was silently lost; naming the global in the
+  body was already `E_CAPTURE_MUTABLE`. Deliberate per-thread state is
+  written inside `unsafe { }`; synchronised globals (`AtomicInt`, `Mutex`)
+  stay allowed.
 - `when` takes Kotlin's forms: no subject (`when { cond -> ... }`), several
   values per arm (`1, 2 ->`), any expression compared with the subject's
   equality, `in`/`!in` ranges, `is`/`!is` with smart casts, `null` arms,
