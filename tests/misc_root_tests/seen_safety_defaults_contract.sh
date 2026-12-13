@@ -239,6 +239,38 @@ refuse_out audit_overflow_trap "Result after overflow"
 expect_trap audit_overflow_trap "PANIC: integer overflow in add: 9223372036854775807 + 1"
 expect_out audit_overflow_wrap "Result after overflow: -9223372036854775808"
 
+# --- Wrapping-by-design code never traps ---------------------------------
+# Hashes, random generators and wrapping*/saturating* use the runtime
+# wrapping primitives, so the checked build prints exactly the default
+# build's values (pinned against an independent model of 64-bit wrapping).
+compile wrapping_checked wrapping_checked_default
+compile wrapping_checked wrapping_checked_checked --checked
+for tag in wrapping_checked_default wrapping_checked_checked; do
+    status=0
+    timeout --foreground --kill-after=5s 60s "$WORK_DIR/$tag" \
+        "$WORK_DIR/$tag.hash-input" >"$WORK_DIR/$tag.out" \
+        2>"$WORK_DIR/$tag.err" || status=$?
+    [ "$status" -eq 0 ] ||
+        { cat "$WORK_DIR/$tag.out" "$WORK_DIR/$tag.err" >&2
+          fail "$tag exited $status"; }
+done
+cmp -s "$WORK_DIR/wrapping_checked_default.out" \
+    "$WORK_DIR/wrapping_checked_checked.out" ||
+    { diff "$WORK_DIR/wrapping_checked_default.out" \
+        "$WORK_DIR/wrapping_checked_checked.out" >&2 || true
+      fail "checked build changed wrapping-by-design results"; }
+expect_out wrapping_checked_checked "wrappingMul: 2859235813007982803"
+expect_out wrapping_checked_checked "wrappingNeg: -9223372036854775808"
+expect_out wrapping_checked_checked "saturatingSub: 9223372036854775807"
+expect_out wrapping_checked_checked "hashInt: 7974579925684584448"
+expect_out wrapping_checked_checked "hashString: -5158029265088547939"
+expect_out wrapping_checked_checked "combineHashes: 1172065857891757398"
+expect_out wrapping_checked_checked "pcg 3: 1933899226229937945"
+expect_out wrapping_checked_checked "lcg 3: -596853068"
+expect_out wrapping_checked_checked "xorshift 3: -7739807504440814400"
+expect_out wrapping_checked_checked "file hash: -5428274291685864053"
+expect_out wrapping_checked_checked "done"
+
 # --- Division by zero traps ----------------------------------------------
 compile div_zero div_zero
 run div_zero

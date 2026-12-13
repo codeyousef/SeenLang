@@ -67,8 +67,16 @@ parallel_for i in 0..1000 {
 
 Combine worker results through a synchronised global (`AtomicInt`, `Mutex`,
 `AsyncIntReduction`) or return them and combine after the loop. A function
-that keeps deliberate per-thread state writes it inside `unsafe { }`. A call
-through a function value is not followed.
+that keeps deliberate per-thread state writes it inside `unsafe { }`.
+
+A call whose effects the checker cannot work out (a call through a function
+value, or into code that calls one) is `E_TASK_GLOBAL_WRITE` when the program
+has any code, in any module, that writes such a global outside `unsafe`:
+that code could be what the call runs. Programs without such writes are not
+affected. Executor tasks run on worker threads too: a closure stored in a
+field of a `@send` or `@share` class is checked like a `parallel_for` body,
+including writes it makes itself, and a named function stored there by its
+effects.
 
 ## Synchronization
 

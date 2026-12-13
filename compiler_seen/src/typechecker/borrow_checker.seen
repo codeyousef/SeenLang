@@ -59,7 +59,7 @@ import typechecker.gpu_types.{gpuParseType, gpuTypeStorage}
 import typechecker.local_types.{LocalTypeTable, localUnifyGenericArgument}
 import typechecker.liveness.{FunctionLiveness, computeFunctionLiveness, computeFunctionParameterLiveness, livenessParameterId, computeClosureLiveness, releaseFunctionLiveness, livenessEnsureStrict}
 import typechecker.ownership_rules.{ownershipStatementSuspends, ownershipValueNeedsCount}
-import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals}
+import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionGlobalEffects, conventionResultOnlyGlobals, conventionThreadWriteCensus}
 import typechecker.ownership_rules.{conventionForParameter}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate, ownershipImplicitMethodCaptures, ownershipOperationDecorator}
 import typechecker.ownership_rules.{conventionForReceiver}
@@ -6283,6 +6283,10 @@ fun bcGlobalIsTracked(bc: BorrowCheck, registry: SemanticDeclarationRegistry, na
 // is not recorded.
 // ---------------------------------------------------------------------------
 var g_bcFootprintUnsafeDepth: Int = 0
+// "declaration<TAB>global" for each body (closures included) that writes a
+// per-thread global outside unsafe, collected by bcGlobalEffectRecords for
+// the graph-wide census (conventionThreadWriteCensus).
+var g_bcThreadWriters: Array<String> = Array<String>()
 
 // Registry index of the per-thread mutable global `name` names, or -1.
 fun bcThreadGlobalIndex(bc: BorrowCheck, registry: SemanticDeclarationRegistry, name: String) r: Int {
@@ -7189,7 +7193,15 @@ fun bcScanFootprintExpression(bc: BorrowCheck, registry: SemanticDeclarationRegi
             false)
         acc[1] = bcListUnion(acc[1], bcModuleDropEffects(bc, registry, literalType))
     }
-    if kind == "Closure" { acc[1] = "*" }
+    if kind == "Closure" {
+        acc[1] = "*"
+        // The body runs wherever the closure is called, so its writes count
+        // for the per-thread global census (the summary is opaque anyway).
+        if closureHasBlock(expression) {
+            bcScanFootprintClosure(bc, registry, program, expression, insideClass,
+                acc, names, roots, generation)
+        }
+    }
     // Pattern-bound aliases need their own provenance walk. Until that
     // exists, a match involving a global cannot prove read-only effects.
     if kind == "WhenExpression" and ownRoots != "" {
@@ -7218,6 +7230,95 @@ fun bcScanFootprintExpression(bc: BorrowCheck, registry: SemanticDeclarationRegi
         childSlot = childSlot + sizes[childSlot]
         i = i + 1
     }
+}
+
+// A name the footprint scan treats as local from here on. A name that is
+// also a tracked global keeps the global as a possible root, as a `let`
+// shadowing one does in bcScanFootprintBlock.
+fun bcFootprintDeclareName(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    name: String, aliasRoots: String, names: Array<String>, roots: Array<String>,
+    generation: Array<Int>) r: Void {
+
+    var n = 0
+    while n < names.length() {
+        if names[n] == name {
+            let merged = bcListUnion(roots[n], aliasRoots)
+            if merged != roots[n] {
+                roots[n] = merged
+                generation[0] += 1
+            }
+            return
+        }
+        n = n + 1
+    }
+    names.push(name)
+    var possible = aliasRoots
+    if bcGlobalIsTracked(bc, registry, name) {
+        possible = bcListAdd(possible, bcGlobalCanonical(bc, registry, name))
+    }
+    roots.push(possible)
+    generation[0] += 1
+}
+
+// The statements of a closure body, for global effects only: parameters and
+// locals become names (no types are declared), nested blocks and `unsafe`
+// are followed as in bcScanFootprintBlock.
+fun bcScanFootprintClosureBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, block: BlockNode, insideClass: String,
+    acc: Array<String>, names: Array<String>, roots: Array<String>,
+    generation: Array<Int>) r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let statement = block.statements[i]
+        let aliasRoots = bcScanFootprintRoot(bc, registry, program, statement.initializer,
+            insideClass, acc, names, roots, generation)
+        if statement.variableName != "" and
+            (statement.kind == "Let" or statement.kind == "Var" or
+             statement.kind == "ForIn" or statement.kind == "IfLet") {
+            bcFootprintDeclareName(bc, registry, statement.variableName, aliasRoots,
+                names, roots, generation)
+        }
+        bcScanFootprintRoot(bc, registry, program, statement.returnValue, insideClass, acc,
+            names, roots, generation)
+        bcScanFootprintRoot(bc, registry, program, statement.expression, insideClass, acc,
+            names, roots, generation)
+        bcScanFootprintRoot(bc, registry, program, statement.condition, insideClass, acc,
+            names, roots, generation)
+        bcScanFootprintRoot(bc, registry, program, statement.loopCondition, insideClass,
+            acc, names, roots, generation)
+        if statement.kind == "Unsafe" { g_bcFootprintUnsafeDepth = g_bcFootprintUnsafeDepth + 1 }
+        bcScanFootprintClosureBlock(bc, registry, program, statement.thenBranch, insideClass,
+            acc, names, roots, generation)
+        if statement.kind == "Unsafe" { g_bcFootprintUnsafeDepth = g_bcFootprintUnsafeDepth - 1 }
+        bcScanFootprintClosureBlock(bc, registry, program, statement.elseBranch, insideClass,
+            acc, names, roots, generation)
+        bcScanFootprintClosureBlock(bc, registry, program, statement.loopBody, insideClass,
+            acc, names, roots, generation)
+        i = i + 1
+    }
+}
+
+// The walk owns the closure body while it scans it (taken out of the
+// parser's registry and restored afterwards).
+fun bcScanFootprintClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, closure: ParserExpressionNode, insideClass: String,
+    acc: Array<String>, names: Array<String>, roots: Array<String>,
+    generation: Array<Int>) r: Void {
+
+    var p = 0
+    while p < closure.arguments.length() {
+        let name = closure.arguments[p].literalValue
+        if name != "" and name != "_" {
+            bcFootprintDeclareName(bc, registry, name, "", names, roots, generation)
+        }
+        p = p + 1
+    }
+    let bodyId = parserClosureBlockId(closure)
+    let body = takeParserClosureBlockAt(bodyId)
+    bcScanFootprintClosureBlock(bc, registry, program, body, insideClass, acc, names,
+        roots, generation)
+    restoreParserClosureBlockAt(bodyId, body)
 }
 
 fun bcScanFootprintBlock(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, block: BlockNode,
@@ -7402,6 +7503,11 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, registry: SemanticDeclarationRegistr
         aliasesChanged = before != generation[0]
     }
     g_bcFootprintUnsafeDepth = outerUnsafeDepth
+    let threadWrite = bcListThreadWrite(acc[0])
+    if not useSolved and threadWrite != "" and
+        not function.name.startsWith("__seen_internal_") {
+        g_bcThreadWriters.push(canonical + "\t" + threadWrite)
+    }
     // A call through a local binding (a function value) may run anything;
     // a name that is no local is a runtime builtin.
     var calledNames = acc[2]
@@ -7437,6 +7543,7 @@ fun bcAddFunctionFootprint(bc: BorrowCheck, registry: SemanticDeclarationRegistr
 fun bcGlobalEffectRecords(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode,
     out: Array<String>) r: Void {
     let callees = Array<String>()
+    while g_bcThreadWriters.length() > 0 { g_bcThreadWriters.pop() }
     var itemIndex = 0
     while itemIndex < program.items.length() {
         let item = program.items[itemIndex]
@@ -7487,6 +7594,9 @@ fun bcGlobalEffectRecords(bc: BorrowCheck, registry: SemanticDeclarationRegistry
         out.push("W\t" + canonical + "\t" + bc.footprintGlobals[index] +
             "\t" + canonicalCalls)
         index = index + 1
+    }
+    while g_bcThreadWriters.length() > 0 {
+        out.push("T\t" + g_bcThreadWriters.pop())
     }
 }
 
@@ -7727,41 +7837,68 @@ fun bcCallMayTouchGlobal(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
 
 // The per-thread global a call may write, transitively, or "". Imported
 // callees use the graph-wide summaries (extern declarations of Seen
-// functions link to their definitions there). An opaque callee (a function
-// value, an unsolved summary) is not reported.
+// functions link to their definitions there). "?" when the effects cannot
+// be worked out: a call through a function value (a binding in scope or
+// one of `valueNames`, the locals of the task body), an opaque or missing
+// summary, a method no declaration resolves.
 fun bcCallThreadGlobalWrite(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
-    program: ProgramNode, call: ParserExpressionNode) r: String {
+    program: ProgramNode, call: ParserExpressionNode, valueNames: Array<String>)
+    r: String {
 
     let callee = bcResolveCall(bc, registry, program, call)
     defer { bcReleaseResolvedCallee(callee) }
     var keys = bcCallFootprintKeys(bc, registry, program, call, bc.ownerClass, callee)
-    if keys == "" or keys == "*" or keys.startsWith("builtin-or-value:") {
+    if keys == "" { return "" }
+    if keys == "*" and call.kind == "MethodCall" and call.literalValue != "" {
+        // An enum variant constructor runs no user code.
+        let typeIndex = registry.lookupIndex(bc.moduleName, call.literalValue)
+        if typeIndex >= 0 and registry.kinds[typeIndex] == "Enum" { return "" }
+    }
+    if keys == "*" { return "?" }
+    if keys.startsWith("builtin-or-value:") {
+        let name = keys.substring(17, keys.length())
+        if bcNameListContains(valueNames, name, valueNames.length()) or
+            bcNameType(bc, registry, name) != "" {
+            return "?"
+        }
+        // A runtime builtin (println, abort): no Seen code runs.
         return ""
     }
     if keys.startsWith("c:") {
         let canonical = keys.substring(2, keys.length())
         let known = conventionGlobalEffects(canonical)
         if known.startsWith("=") {
-            return bcListThreadWrite(known.substring(1, known.length()))
+            let effects = known.substring(1, known.length())
+            if effects == "*" { return "?" }
+            return bcListThreadWrite(effects)
         }
         // Without the graph solve, a local declaration has its module
         // summary.
         var local = canonical
         if bc.moduleName != "" {
             let prefix = bc.moduleName + "::"
-            if not canonical.startsWith(prefix) { return "" }
+            if not canonical.startsWith(prefix) { return "?" }
             local = canonical.substring(prefix.length(), canonical.length())
         }
-        if local.contains("::") { return "" }
+        if local.contains("::") { return "?" }
         if local.contains(".") { keys = "m:" + local } else { keys = "f:" + local }
     }
+    return bcFootprintKeysThreadWrite(bc, keys)
+}
+
+// The per-thread global a list of module-local footprint keys may write,
+// "?" when one has an opaque or no summary, or "".
+fun bcFootprintKeysThreadWrite(bc: BorrowCheck, keys: String) r: String {
+    var unknown = false
     var start = 0
     var i = 0
     while i <= keys.length() {
         if i == keys.length() or keys.byteAt(i) == 44 {
             if i > start {
                 let index = bcFootprintIndex(bc, keys.substring(start, i))
-                if index >= 0 {
+                if index < 0 or bc.footprintGlobals[index] == "*" {
+                    unknown = true
+                } else {
                     let written = bcListThreadWrite(bc.footprintGlobals[index])
                     if written != "" { return written }
                 }
@@ -7770,71 +7907,243 @@ fun bcCallThreadGlobalWrite(bc: BorrowCheck, registry: SemanticDeclarationRegist
         }
         i = i + 1
     }
+    if unknown { return "?" }
     return ""
 }
 
-// A parallel_for body runs on worker threads. Naming a mutable global in it
-// is already E_CAPTURE_MUTABLE; a call that writes one is the same lost
-// update one call away (Rust rejects both: a `static mut` needs `unsafe`).
+// The per-thread global the function a value names may write when a task
+// runs it: a named function as `bcCallThreadGlobalWrite`, "?" for any other
+// function value (its body is not visible here), "" for a non-function.
+fun bcFunctionValueThreadWrite(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    value: ParserExpressionNode) r: String {
+
+    let name = bcRootName(value)
+    if name == "" or (value.kind != "Variable" and value.kind != "VarExpr") {
+        return "?"
+    }
+    if bcLookup(bc, name) >= 0 { return "?" }
+    if bcFindFunction(bc, name) >= 0 {
+        return bcFootprintKeysThreadWrite(bc, "f:" + name)
+    }
+    let index = registry.lookupIndex(bc.moduleName, name)
+    if index < 0 or registry.kinds[index] == "Global" { return "?" }
+    let known = conventionGlobalEffects(registry.canonicalNames[index])
+    if not known.startsWith("=") { return "?" }
+    let effects = known.substring(1, known.length())
+    if effects == "*" { return "?" }
+    return bcListThreadWrite(effects)
+}
+
+fun bcThreadGlobalShortName(written: String) r: String {
+    var shown = written
+    let cut = shown.lastIndexOf("::")
+    if cut >= 0 { shown = shown.substring(cut + 2, shown.length()) }
+    return shown
+}
+
+fun bcThreadWriteHelp(place: String) r: String {
+    return bcHelp("return the value and combine it after " + place +
+        ", make the global a synchronised type (AtomicInt, Mutex), or put " +
+        "a deliberate per-thread write in `unsafe`")
+}
+
+// Report what `task` ("the parallel_for body", "the task closure stored
+// in 'Job.run'") reaches through `what` ("calls 'f'"): `written` is a
+// per-thread global, or "?" for unknown effects. Unknown effects are
+// rejected only when the program has code that writes a per-thread global
+// outside `unsafe` (the graph census): otherwise no such write is reachable.
+fun bcReportTaskThreadWrite(bc: BorrowCheck, task: String, what: String,
+    written: String, place: String, line: Int, column: Int) r: Void {
+
+    if written == "" { return }
+    var subject = task
+    if what != "" { subject = task + " " + what }
+    if written != "?" {
+        bcReport(bc, "E_TASK_GLOBAL_WRITE", subject +
+            ", which writes the mutable global " +
+            bcQuote(bcThreadGlobalShortName(written)) + "; every thread " +
+            "has its own copy of a mutable global, so the write is lost " +
+            "when the worker finishes" + bcThreadWriteHelp(place),
+            line, column)
+        return
+    }
+    let census = conventionThreadWriteCensus()
+    if not census.startsWith("=") or census.length() == 1 { return }
+    let example = census.substring(1, census.length())
+    let bar = example.lastIndexOf("|")
+    var writer = example
+    var global = ""
+    if bar > 0 {
+        writer = bcThreadGlobalShortName(example.substring(0, bar))
+        global = bcThreadGlobalShortName(example.substring(bar + 1, example.length()))
+    }
+    bcReport(bc, "E_TASK_GLOBAL_WRITE", subject +
+        ", whose effects cannot be worked out here (a function value or a " +
+        "call the checker cannot resolve); this program writes mutable " +
+        "globals that every thread has its own copy of (" + bcQuote(writer) +
+        " writes " + bcQuote(global) + "), so such a call could lose a " +
+        "write when the worker finishes" + bcHelp("call a named function, " +
+        "or move per-thread global writes into `unsafe` or onto a " +
+        "synchronised type (AtomicInt, Mutex)"), line, column)
+}
+
+fun bcCalleeDisplayName(call: ParserExpressionNode) r: String {
+    var callee = call.callee
+    let typeArguments = callee.indexOf("<", 0)
+    if typeArguments > 0 { callee = callee.substring(0, typeArguments) }
+    return callee
+}
+
+// A parallel_for body runs on worker threads, and so does a closure an
+// executor task runs. Naming a mutable global in a parallel_for body is
+// already E_CAPTURE_MUTABLE; a call that writes one is the same lost update
+// one call away (Rust rejects both: a `static mut` needs `unsafe`).
+// `directWrites` also reports writes the task code makes itself (closure
+// bodies, which E_CAPTURE_MUTABLE does not cover), skipping `unsafe`.
 // Expressions carry no position: report at the enclosing statement.
 fun bcCheckParallelCallsIn(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
     program: ProgramNode, expression: ParserExpressionNode, line: Int,
-    column: Int) r: Void {
+    column: Int, task: String, valueNames: Array<String>, directWrites: Bool)
+    r: Void {
 
     let kind = expression.kind
     if kind == "None" or kind == "Literal" { return }
+    var place = "the loop"
+    if directWrites { place = "the task" }
+    if kind == "Closure" {
+        // Its parameters are function values or plain values, never globals.
+        var p = 0
+        while p < expression.arguments.length() {
+            valueNames.push(expression.arguments[p].literalValue)
+            p = p + 1
+        }
+    }
     if kind == "Call" or kind == "MethodCall" {
-        let written = bcCallThreadGlobalWrite(bc, registry, program, expression)
-        if written != "" {
-            var shown = written
-            let cut = shown.lastIndexOf("::")
-            if cut >= 0 { shown = shown.substring(cut + 2, shown.length()) }
-            var callee = expression.callee
-            let typeArguments = callee.indexOf("<", 0)
-            if typeArguments > 0 { callee = callee.substring(0, typeArguments) }
-            bcReport(bc, "E_TASK_GLOBAL_WRITE", "the parallel_for body calls " +
-                bcQuote(callee) + ", which writes the mutable global " +
-                bcQuote(shown) + "; every thread has its own copy of a " +
-                "mutable global, so the write is lost when the worker " +
-                "finishes" + bcHelp("return the value and combine it after " +
-                "the loop, make the global a synchronised type (AtomicInt, " +
-                "Mutex), or put a deliberate per-thread write in `unsafe`"),
-                line, column)
+        let written = bcCallThreadGlobalWrite(bc, registry, program, expression,
+            valueNames)
+        bcReportTaskThreadWrite(bc, task, "calls " +
+            bcQuote(bcCalleeDisplayName(expression)), written, place, line, column)
+    }
+    if directWrites and (kind == "Assignment" or kind == "MemberAssignment" or
+        kind == "IndexAssignment" or kind == "MethodCall") {
+        var name = ""
+        if kind == "Assignment" {
+            name = expression.variableName
+        } else if kind == "MethodCall" {
+            if bcBuiltinMethodMutates(expression.callee) or
+                not bcMethodNameReadsOnly(expression.callee) {
+                name = bcRootName(expression)
+            }
+        } else if expression.operands.length() > 0 {
+            name = bcRootName(expression.operands[0])
+        }
+        if name != "" and not bcNameListContains(valueNames, name, valueNames.length()) and
+            bcLookup(bc, name) < 0 and
+            not (bc.hasReceiver and registry.hasVisibleInstanceField(bc.ownerCanonical, name)) and
+            bcThreadGlobalIndex(bc, registry, name) >= 0 {
+            bcReport(bc, "E_TASK_GLOBAL_WRITE", task + " writes the mutable " +
+                "global " + bcQuote(name) + "; every thread has its own copy " +
+                "of a mutable global, so the write is lost when the worker " +
+                "finishes" + bcThreadWriteHelp(place), line, column)
         }
     }
     var i = 0
     while i < expression.operands.length() {
-        bcCheckParallelCallsIn(bc, registry, program, expression.operands[i], line, column)
+        bcCheckParallelCallsIn(bc, registry, program, expression.operands[i], line, column,
+            task, valueNames, directWrites)
         i = i + 1
     }
     i = 0
     while i < expression.arguments.length() {
-        bcCheckParallelCallsIn(bc, registry, program, expression.arguments[i], line, column)
+        bcCheckParallelCallsIn(bc, registry, program, expression.arguments[i], line, column,
+            task, valueNames, directWrites)
         i = i + 1
     }
 }
 
+// `valueNames` collects the body's own bindings as they are declared, so a
+// call through one is a call through a function value, and a write to one
+// is no global write. Direct writes inside `unsafe` are deliberate.
 fun bcCheckParallelBlockCalls(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
-    program: ProgramNode, block: BlockNode) r: Void {
+    program: ProgramNode, block: BlockNode, task: String,
+    valueNames: Array<String>, directWrites: Bool) r: Void {
 
     var i = 0
     while i < block.statements.length() {
         let statement = block.statements[i]
+        if statement.variableName != "" and
+            (statement.kind == "Let" or statement.kind == "Var" or
+             statement.kind == "ForIn" or statement.kind == "IfLet") {
+            valueNames.push(statement.variableName)
+        }
         bcCheckParallelCallsIn(bc, registry, program, statement.initializer,
-            statement.line, statement.column)
+            statement.line, statement.column, task, valueNames, directWrites)
         bcCheckParallelCallsIn(bc, registry, program, statement.returnValue,
-            statement.line, statement.column)
+            statement.line, statement.column, task, valueNames, directWrites)
         bcCheckParallelCallsIn(bc, registry, program, statement.expression,
-            statement.line, statement.column)
+            statement.line, statement.column, task, valueNames, directWrites)
         bcCheckParallelCallsIn(bc, registry, program, statement.condition,
-            statement.line, statement.column)
+            statement.line, statement.column, task, valueNames, directWrites)
         bcCheckParallelCallsIn(bc, registry, program, statement.loopCondition,
-            statement.line, statement.column)
-        bcCheckParallelBlockCalls(bc, registry, program, statement.thenBranch)
-        bcCheckParallelBlockCalls(bc, registry, program, statement.elseBranch)
-        bcCheckParallelBlockCalls(bc, registry, program, statement.loopBody)
+            statement.line, statement.column, task, valueNames, directWrites)
+        bcCheckParallelBlockCalls(bc, registry, program, statement.thenBranch, task,
+            valueNames, directWrites and statement.kind != "Unsafe")
+        bcCheckParallelBlockCalls(bc, registry, program, statement.elseBranch, task,
+            valueNames, directWrites)
+        bcCheckParallelBlockCalls(bc, registry, program, statement.loopBody, task,
+            valueNames, directWrites)
         i = i + 1
     }
+}
+
+// FEL-3165 C3 / FEL-3122: a function value stored in a field of a `@send`
+// or `@share` declaration is run by an executor task on a worker thread.
+// A closure written there is checked as task code (its calls and its own
+// writes); a named function by its summary; any other function value has
+// effects that cannot be seen here.
+fun bcCheckTaskFunctionValue(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, value: ParserExpressionNode, ownerType: String,
+    fieldName: String, fieldText: String) r: Void {
+
+    if ownerType == "" { return }
+    var owner = bcTypeCore(ownerType)
+    let genericStart = owner.indexOf("<", 0)
+    if genericStart > 0 { owner = owner.substring(0, genericStart) }
+    let canonical = bcTypeDeclarationCanonical(bc, registry, owner)
+    if canonical == "" or not registry.functionFieldOwnerIsThreadDeclared(canonical) {
+        return
+    }
+    let task = "the closure stored in " + bcQuote(fieldText) +
+        " (run by an executor task on a worker thread)"
+    let line = bc.currentLine
+    let column = bc.currentColumn
+    if value.kind == "Closure" {
+        let names = Array<String>()
+        defer { names.free() }
+        var p = 0
+        while p < value.arguments.length() {
+            names.push(value.arguments[p].literalValue)
+            p = p + 1
+        }
+        // A block body is registered apart; its value expression, or an
+        // expression body, is the first operand.
+        if closureHasBlock(value) {
+            let bodyId = parserClosureBlockId(value)
+            let body = takeParserClosureBlockAt(bodyId)
+            bcCheckParallelBlockCalls(bc, registry, program, body, task, names, true)
+            restoreParserClosureBlockAt(bodyId, body)
+        }
+        if value.operands.length() > 0 {
+            bcCheckParallelCallsIn(bc, registry, program, value.operands[0], line,
+                column, task, names, true)
+        }
+        return
+    }
+    if not bcFieldType(bc, registry, ownerType, fieldName).contains("->") { return }
+    let written = bcFunctionValueThreadWrite(bc, registry, value)
+    bcReportTaskThreadWrite(bc, "the function value stored in " + bcQuote(fieldText) +
+        " (run by an executor task on a worker thread)", "", written, "the task",
+        line, column)
 }
 
 fun bcReportGlobalAcrossCall(bc: BorrowCheck, name: String, held: String,
@@ -8954,6 +9263,18 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         return
     }
     if kind == "MemberAssignment" and expression.operands.length() > 1 {
+        let target = expression.operands[0]
+        if target.kind == "MemberAccess" {
+            var receiverType = ""
+            if target.literalValue != "" {
+                receiverType = bcNameType(bc, registry, target.literalValue)
+            } else if target.operands.length() > 0 {
+                receiverType = bcTypeOf(bc, registry, program, target.operands[0])
+            }
+            let targetText = bcText(bc, target, 0)
+            bcCheckTaskFunctionValue(bc, registry, program, expression.operands[1],
+                receiverType, target.variableName, targetText)
+        }
         let home = "stored in field " +
             bcQuote(bcText(bc, expression.operands[0], 0))
         bcEvalStore(bc, registry, localTypes, program, rootBody, expression.operands[0], expression.operands[1], home,
@@ -8973,6 +9294,9 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         while i < expression.arguments.length() {
             let field = expression.arguments[i]
             if field.operands.length() > 0 {
+                bcCheckTaskFunctionValue(bc, registry, program, field.operands[0],
+                    expression.literalType, field.variableName,
+                    expression.literalType + "." + field.variableName)
                 let help = bcEscapeHelp(bc, registry, program, field.operands[0])
                 bcCheckEscape(bc, registry, localTypes, program, rootBody, field.operands[0], "stored in field " +
                     bcQuote(field.variableName) + " of a new " +
@@ -10970,7 +11294,11 @@ fun bcStatement(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bcBeginScope(bc)
     } else if kind == "ForIn" or kind == "ParallelFor" {
         if kind == "ParallelFor" {
-            bcCheckParallelBlockCalls(bc, registry, program, statement.loopBody)
+            let bodyNames = Array<String>()
+            bodyNames.push(statement.variableName)
+            bcCheckParallelBlockCalls(bc, registry, program, statement.loopBody,
+                "the parallel_for body", bodyNames, false)
+            bodyNames.free()
         }
         bcBeginScope(bc)
         bcEnterForLoop(bc, registry, localTypes, program, rootBody, statement)

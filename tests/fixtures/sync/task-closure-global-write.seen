@@ -1,0 +1,29 @@
+// FEL-3122: a closure stored in a `@send` job runs on an executor worker
+// thread, where every mutable global of an ordinary type has its own copy.
+// Writing one in the closure, directly or through a call, loses the write:
+// E_TASK_GLOBAL_WRITE, as for a parallel_for body.
+var completed: Int = 0
+
+fun markDone(value: Int) r: Int {
+    completed = completed + 1
+    return value
+}
+
+@send
+class Job {
+    var run: (Int) -> Int
+}
+
+fun main() r: Int {
+    let direct = Job{run: |value| {
+        completed = completed + value
+        return value
+    }}
+    let viaCall = Job{run: |value| markDone(value)}
+    let named = Job{run: markDone}
+    let runDirect: (Int) -> Int = direct.run
+    let runViaCall: (Int) -> Int = viaCall.run
+    let runNamed: (Int) -> Int = named.run
+    println(runDirect(1) + runViaCall(2) + runNamed(3))
+    return 0
+}

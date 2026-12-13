@@ -287,6 +287,11 @@ int64_t seen_error_message_len(void);
 void seen_error_set_cstr(int64_t subsystem, int64_t code, const char* message);
 double seen_ptr_deref_f64(int64_t ptr);
 
+// Wrapping integer arithmetic (never traps); the compiler lowers these inline.
+int64_t seen_int_wrapping_add(int64_t a, int64_t b);
+int64_t seen_int_wrapping_sub(int64_t a, int64_t b);
+int64_t seen_int_wrapping_mul(int64_t a, int64_t b);
+
 // Math helpers used by the stdlib wrappers.
 double seen_math_positive_infinity(void);
 double seen_math_negative_infinity(void);

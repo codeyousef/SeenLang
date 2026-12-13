@@ -3,6 +3,13 @@ seen_std.random.rng
 Fast deterministic random number generators for benchmarks and simulations.
 ///
 
+// The generators wrap modulo 2^64 by design; the runtime wrapping primitives
+// never trap, so sequences are identical under --checked.
+@safe
+extern "C" fun seen_int_wrapping_add(a: Int, b: Int) r: Int
+@safe
+extern "C" fun seen_int_wrapping_mul(a: Int, b: Int) r: Int
+
 ///
 Linear Congruential Generator (LCG) - fast and simple
 Used in FASTA benchmark with IM=139968, IA=3877
@@ -22,7 +29,7 @@ class LCG {
         }
     }
 
-    fun withParams(seed: Int, modulus: Int, multiplier: Int, increment: Int) -> LCG {
+    static fun withParams(seed: Int, modulus: Int, multiplier: Int, increment: Int) -> LCG {
         return LCG {
             seed: seed,
             modulus: modulus,
@@ -32,7 +39,8 @@ class LCG {
     }
 
     fun next(this: LCG) -> Int {
-        this.seed = (this.seed * this.multiplier + this.increment) % this.modulus
+        this.seed = seen_int_wrapping_add(seen_int_wrapping_mul(this.seed,
+            this.multiplier), this.increment) % this.modulus
         return this.seed
     }
 
@@ -59,7 +67,7 @@ class PCG {
         }
     }
 
-    fun withStreams(seed: Int, stream: Int) -> PCG {
+    static fun withStreams(seed: Int, stream: Int) -> PCG {
         return PCG {
             state: seed,
             inc: (stream << 1) | 1
@@ -68,10 +76,13 @@ class PCG {
 
     fun next(this: PCG) -> Int {
         let oldState = this.state
-        this.state = oldState * 6364136223846793005 + this.inc
+        this.state = seen_int_wrapping_add(
+            seen_int_wrapping_mul(oldState, 6364136223846793005), this.inc)
         let xorshifted = ((oldState >> 18) ^ oldState) >> 27
+        // The count is masked to the operand width, as the default build
+        // does implicitly; --checked would trap on the negative count.
         let rot = oldState >> 59
-        return (xorshifted >> rot) | (xorshifted << ((-rot) & 31))
+        return (xorshifted >> (rot & 63)) | (xorshifted << ((-rot) & 31))
     }
 
     fun nextFloat(this: PCG) -> Float {

@@ -192,17 +192,25 @@ fun initializeStates(capacity: Int) r: Vec<Int> {
     return vec
 }
 
+// djb2 wraps modulo 2^64 by design; the runtime wrapping primitives never
+// trap, so the hash is identical under --checked.
+@safe
+extern "C" fun seen_int_wrapping_add(a: Int, b: Int) r: Int
+@safe
+extern "C" fun seen_int_wrapping_sub(a: Int, b: Int) r: Int
+
 fun hashString(text: String) r: Int {
     var hash = 5381
     let len = text.length()
     var index = 0
     while index < len {
         let code = text.byteAt(index)
-        hash = ((hash << 5) + hash) + code
+        hash = seen_int_wrapping_add(seen_int_wrapping_add(hash << 5, hash),
+            code)
         index = index + 1
     }
     if hash < 0 {
-        hash = -hash
+        hash = seen_int_wrapping_sub(0, hash)
     }
     return hash
 }

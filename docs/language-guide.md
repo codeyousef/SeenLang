@@ -1098,6 +1098,12 @@ Compile with `--checked` (the checked build for development and tests) or
 including the fixed-width ones (`Int8` ... `UInt64`), and shift counts outside
 `0` up to the operand width minus one.
 
+Code that wraps on purpose (hashes, checksums, random generators) uses
+`wrappingAdd`, `wrappingSub`, `wrappingMul` and `wrappingNeg` from
+`math.math`: they wrap in every build, including `--checked`, and compile to
+the plain machine instruction. The standard library's hashes and generators
+use them, so they give the same results in every build.
+
 Floating-point arithmetic is strict IEEE 754 in every build profile, the same
 as Rust: operations are evaluated in source order, NaN, infinities and signed
 zero behave as the standard says, and `a * b + c` is rounded twice (it is not
