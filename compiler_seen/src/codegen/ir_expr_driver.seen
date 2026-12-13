@@ -20,7 +20,7 @@ import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwn
 import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
-import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest}
+import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest, takeBorrowedExpressionRequest}
 import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
@@ -138,8 +138,10 @@ fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
     let owningResult = takeOwningExpressionRequest()
+    let borrowedResult = takeBorrowedExpressionRequest()
     let state = loadExpressionDriverStateFromGlobals()
-    var result = generateExpressionState(ctx, expr, state, owningResult)
+    var result = generateExpressionState(ctx, expr, state, owningResult,
+        borrowedResult)
     storeExpressionDriverStateToGlobals(state)
     result = dropNullableHeaderProducedState(ctx, expr, result)
     result = dropStringAcquireBorrowedResultState(ctx, expr, result)
@@ -179,7 +181,7 @@ fun generateStringInterpolationState(ctx: CodegenLoweringContext,
             let interpExpr = expr.operands[i]
             exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
             let interpReg = generateExpressionState(ctx, interpExpr,
-                state, false)
+                state, false, false)
             dropStringNoteProducedState(ctx, interpExpr, interpReg)
             exprRegs.push(interpReg)
         }
@@ -550,7 +552,8 @@ fun generateLinkAwareMethodCallState(ctx: CodegenLoweringContext,
 
 fun generateExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
-    state: ExpressionDriverState, owningResult: Bool) r: String {
+    state: ExpressionDriverState, owningResult: Bool,
+    borrowedResult: Bool) r: String {
 
     if expr.kind == "Literal" {
         return generateLiteralExpressionState(ctx, expr, state)
@@ -635,7 +638,8 @@ fun generateExpressionState(ctx: CodegenLoweringContext,
     if expr.kind == "MemberAccess" {
         return generateMemberAccessState(ctx, expr, state.enumVariantNames,
             state.enumVariantParent, state.enumVariantTags,
-            state.enumVariantFieldCounts, state.enumVariantCount)
+            state.enumVariantFieldCounts, state.enumVariantCount,
+            owningResult, borrowedResult)
     }
     if expr.kind == "IndexAccess" {
         let indexResult = generateIndexAccessState(ctx, expr,

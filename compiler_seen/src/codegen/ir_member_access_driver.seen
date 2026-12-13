@@ -1,6 +1,8 @@
 // ir_member_access_driver.seen - acyclic member/field access lowering leaves.
 
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
+import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovableState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState}
+import codegen.ir_drop_glue.{dropGlueActive}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureRegBoxImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl, getFeatureBitfieldCountImpl}
@@ -436,11 +438,32 @@ fun tryGenerateEnumMemberAccessState(output: StringBuilder,
     return ""
 }
 
+// How a field read off a fresh temporary (`make(k).n`, `make(k).a.b`)
+// uses it: 0 not a temporary read (the object is lowered as before), 1 the
+// value is read within the statement (a scalar or String field, or a
+// borrowing consumer), so the temporary is dropped when the statement ends,
+// 2 an owning consumer takes the field, which moves out of the temporary
+// before the rest is dropped. An owned field read for an unknown consumer
+// keeps the temporary alive (0): an owner derived from it must not dangle.
+fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, owningResult: Bool, borrowedResult: Bool)
+    r: Int {
+    if not dropGlueActive() or expr.operands.length() == 0 { return 0 }
+    let receiverKind = expr.operands[0].kind
+    if receiverKind != "Call" and receiverKind != "MethodCall" and
+        receiverKind != "MemberAccess" { return 0 }
+    if borrowedResult or
+        dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr)) { return 1 }
+    if owningResult and dropTemporaryFieldMovableState(ctx, expr) { return 2 }
+    return 0
+}
+
 fun generateMemberAccessState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     enumVariantNames: String,
     enumVariantParent: String, enumVariantTags: String,
-    enumVariantFieldCounts: String, enumVariantCount: Int) r: String {
+    enumVariantFieldCounts: String, enumVariantCount: Int,
+    owningResult: Bool, borrowedResult: Bool) r: String {
 
     if linkLoweringActive() {
         // Inference rewrites a link receiver into its checked dereference
@@ -501,7 +524,7 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
             return generateMemberAccessState(ctx, rebuiltExpr,
                 enumVariantNames,
                 enumVariantParent, enumVariantTags, enumVariantFieldCounts,
-                enumVariantCount)
+                enumVariantCount, owningResult, borrowedResult)
         }
     }
 
@@ -516,8 +539,16 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
 
     if memberRoute.shouldUseExpressionReceiver {
         let receiverExpr = expr.operands[0]
+        let temporaryUse = planTemporaryFieldUseState(ctx, expr,
+            owningResult, borrowedResult)
+        // The object of a field read is only read within this statement.
+        let savedBorrow = setBorrowedExpressionRequest(temporaryUse != 0 and
+            receiverExpr.kind == "MemberAccess")
         var receiverReg = lowerExpression(ctx, receiverExpr)
+        setBorrowedExpressionRequest(savedBorrow)
         var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+        let freshReceiver = temporaryUse != 0 and
+            dropFreshFieldReceiverState(ctx, receiverExpr, receiverType)
         // A field read through a `T?` receiver (this.outcome.progress) lives
         // in the payload of its Some box, as for member writes: never read
         // the box's own words with the payload's layout.
@@ -531,8 +562,16 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
                 receiverType = payloadType
             }
         }
-        return generateExpressionReceiverMemberAccessState(getSharedCodegenState().output,
+        let fieldValue = generateExpressionReceiverMemberAccessState(getSharedCodegenState().output,
             receiverReg, receiverType, fieldName)
+        if temporaryUse == 2 and not dropMoveFieldOutOfTemporaryState(receiverReg,
+            receiverType, fieldName, inferLoweredExpressionType(ctx, expr)) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot move a field out of its temporary")
+        }
+        // Parked after the read: the statement's end drops the temporary
+        // (and, after a move, only its remaining fields).
+        if freshReceiver { dropParkTemporaryReceiverState(receiverReg, receiverType) }
+        return fieldValue
     }
 
     let tailResult = tryGeneratePlannedMemberAccessTailState(getSharedCodegenState().output,

@@ -8,7 +8,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBo
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_member_access_driver.{generateMemberAccessState, generateExpressionReceiverMemberAccessState}
-import codegen.ir_field_lookup_state.{getFieldTypeState}
+import codegen.ir_field_lookup_state.{getFieldTypeState, getSeenFieldTypeState}
 import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl, setBlockTerminatedWithGlobalStateImpl}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_codegen_feature_state.{getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
@@ -17,6 +17,7 @@ import codegen.ir_optimization.{splitPipe, getNextRegFn}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import typechecker.ownership_rules.{disjointCopyExpression}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNoteBorrowedSelectionResultState}
+import codegen.ir_autofree_state.{dropFieldReadDetachedState, dropFreshNullableFieldReceiverState, dropParkTemporaryReceiverState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
@@ -311,9 +312,16 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
             enterNullishElseBranchImpl(getSharedCodegenState().output, optLabels[1])
             let fieldDefault = defaultValueForLlvmTypeImpl(fieldLlvm)
             emitNullishBranchToEndImpl(getSharedCodegenState().output, optLabels[2])
-            return finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
+            let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
                 optLabels[2], fieldLlvm, fieldReg, optLabels[0], fieldDefault,
                 optLabels[1])
+            // `make(k)?.n`: the fresh `T?` is a statement temporary, dropped
+            // after the merge whichever arm ran (planTemporaryFieldUseState).
+            if dropFieldReadDetachedState(getSeenFieldTypeState(optionPayload, expr.variableName)) and
+                dropFreshNullableFieldReceiverState(ctx, expr.operands[0], recvType) {
+                dropParkTemporaryReceiverState(recvReg, recvType)
+            }
+            return merged
         }
     }
     let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
@@ -330,7 +338,7 @@ fun generateSafeNavigationState(ctx: CodegenLoweringContext,
         disjointCopyExpression(expr.operands[0]))
     let memberReg = generateMemberAccessState(ctx, memberExpr,
         enumVariantNames, enumVariantParent,
-        enumVariantTags, enumVariantFieldCounts, enumVariantCount)
+        enumVariantTags, enumVariantFieldCounts, enumVariantCount, false, false)
     let memberType = inferLoweredExpressionType(ctx, memberExpr)
     let memberLlvm = mapTypeState(memberType)
     // The member access may open blocks of its own (a link's generation

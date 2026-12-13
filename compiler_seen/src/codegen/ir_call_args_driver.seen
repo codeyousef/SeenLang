@@ -1,4 +1,4 @@
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, moduleFunctionBindingRegistryImpl, moduleFunctionLookupCallableIndexImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
@@ -435,7 +435,14 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 let previousAllowed = allowCapturingClosureArgumentImpl(closureArgument)
                 borrowedPlaceSelection = ifExpressionSelectsLocalsImpl(argExpr)
                 let previousSelection = setIfBorrowedPlaceSelectionImpl(borrowedPlaceSelection)
+                // A borrowing parameter reads a field of a fresh temporary
+                // (`count(make(k).items)`) within the statement; the checker
+                // rejects a result that would outlive it (E_BORROW_ESCAPES).
+                // An implicit `T?` box may take the value instead.
+                let previousBorrow = setBorrowedExpressionRequest(
+                    argExpr.kind == "MemberAccess" and not paramIsOption)
                 argReg = lowerExpression(ctx, argExpr)
+                setBorrowedExpressionRequest(previousBorrow)
                 setIfBorrowedPlaceSelectionImpl(previousSelection)
                 allowCapturingClosureArgumentImpl(previousAllowed)
             }

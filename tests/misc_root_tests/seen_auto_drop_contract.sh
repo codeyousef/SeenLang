@@ -91,6 +91,7 @@ POSITIVE=(
     "coalesce-flag|$ROOT_DIR/tests/memory/test_drop_coalesce_flag.seen|PASS: coalesce bindings drop their fallback exactly when that arm ran"
     "native-builder|$ROOT_DIR/compiler_seen/tests/native_builder_owner.seen|PASS: native StringBuilder owners are dropped without str.string in the graph"
     "temporary-free|$ROOT_DIR/tests/memory/test_temporary_free.seen|PASS: explicit free of a temporary frees the whole value"
+    "temporary-field-reads|$ROOT_DIR/tests/memory/test_temporary_field_reads.seen|PASS: field reads drop fresh temporaries exactly once"
     "native-map|$ROOT_DIR/compiler_seen/tests/native_map_owner.seen|PASS: native Map factory owners are dropped without collections.map in the graph"
 )
 
