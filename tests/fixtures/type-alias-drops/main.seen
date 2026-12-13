@@ -1,0 +1,117 @@
+// A transparent type alias is its target for allocation, method dispatch,
+// result conventions and drops. Each value below is reached through an
+// alias spelling: a class alias, a generic alias of a class, an alias used
+// as an extension receiver, an own parameter typed by an alias, a nullable
+// alias, a struct literal written with the alias name, a nullable String
+// alias and renamed alias imports. Borrowed method results must never be
+// dropped (a double free aborted with "Seen pool release size class
+// mismatch"), owned ones must be, and every round returns the allocator to
+// its baseline, also under AddressSanitizer.
+import alias_shapes.{Caption as Cap, GaugeAlias as GA, Gauge, caption, gauge}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+class Score {
+    var points: Int
+    fun amount() r: Int { return this.points }
+}
+
+class Holder {
+    var value: Score
+    var label: String
+    // Lends the field: the caller must not drop it.
+    fun get() r: Score { return this.value }
+    // A fresh Score: the caller drops it.
+    fun make() r: Score { return Score{ points: this.value.points + 1 } }
+}
+
+class Reading<T> {
+    var value: T
+    fun get() r: T { return this.value }
+}
+
+type HolderAlias = Holder
+type FrozenScore = Reading<Score>
+type Label = String
+
+fun fresh(seed: Int) r: Holder {
+    return Holder{ value: Score{ points: seed }, label: "label " + seed.toString() }
+}
+
+fun HolderAlias.total() r: Int {
+    return this.get().amount() + this.make().amount() + this.label.length()
+}
+
+fun viaAlias(view: HolderAlias) r: Int {
+    return view.get().amount() + view.make().amount()
+}
+
+fun viaGeneric(view: FrozenScore) r: Int {
+    return view.get().amount()
+}
+
+fun consume(own h: HolderAlias) r: Int {
+    return h.get().amount() + h.label.length()
+}
+
+fun maybe(flag: Bool, seed: Int) r: HolderAlias? {
+    if flag { return fresh(seed) }
+    return null
+}
+
+fun viaImport(view: GA) r: Int {
+    return view.current() + view.tag.length()
+}
+
+// The renamed alias and its target are one type.
+fun viaTarget(view: Gauge) r: Int {
+    return view.current()
+}
+
+fun round(seed: Int) r: Int {
+    let h: HolderAlias = fresh(seed)
+    var sum = viaAlias(h) + h.get().amount() + h.make().amount() + h.total()
+    let built: HolderAlias = HolderAlias{ value: Score{ points: 2 }, label: "built through alias" }
+    sum = sum + built.get().amount() + built.label.length()
+    sum = sum + consume(fresh(seed))
+    let reading: FrozenScore = Reading<Score>{ value: Score{ points: 5 } }
+    sum = sum + viaGeneric(reading) + reading.get().amount()
+    let k: HolderAlias? = maybe(true, seed)
+    if k != null { sum = sum + k.get().amount() }
+    let none = maybe(false, seed)
+    if none != null { return -1 }
+    let text: Label? = "nullable label " + seed.toString()
+    if text != null { sum = sum + text.length() }
+    let cap: Cap = caption(seed)
+    if cap == "nope" { return -2 }
+    sum = sum + cap.length()
+    let g: GA = gauge(seed)
+    sum = sum + viaImport(g) + viaTarget(g) + g.current()
+    return sum
+}
+
+fun main() r: Int {
+    let first = round(1)
+    if round(1) != first {
+        println("FAIL: alias rounds disagree: {first}")
+        return 1
+    }
+    let baseline = usedBytes()
+    var i = 0
+    while i < 200 {
+        if round(1) != first { return 2 }
+        if usedBytes() != baseline {
+            println("FAIL: a round through type aliases leaked or freed twice")
+            return 3
+        }
+        i = i + 1
+    }
+    println("PASS: type aliases allocate, dispatch and drop as their targets")
+    return 0
+}
