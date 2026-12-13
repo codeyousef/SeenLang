@@ -10,7 +10,7 @@ import codegen.ir_codegen_global_state.{registerNarrowDataPayloadImpl, findStruc
 import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState, isDataTypeState}
 import codegen.ir_optimization.{narrowRewriteExprImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl, resetNarrowPayloadRewritesImpl, narrowPayloadRewritesImpl, narrowIsNullLiteralImpl, narrowSimpleNameImpl, narrowOptionMemberImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
-import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState, nullableSourceOptionLayerTypeImpl}
+import codegen.ir_expr_type_driver.{inferExpressionTypeState, resolveLiteralMethodReceiverTypeState, nullableSourceOptionLayerTypeImpl, isSafeValueNodeState}
 import codegen.ir_field_lookup_state.{getMethodReturnTypeState, getSeenFieldTypeState}
 import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_infer_method_leaf_driver.{inferStaticFactoryTypeForReceiver}
@@ -26,7 +26,10 @@ fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
 
-    if expr.kind == "MethodCall" {
+    // `x?.m()` is a `?.` chain: its value is the method's result made
+    // nullable (inferSafeChainTypeState), a `String?` box for a String
+    // method, never the plain receiver method's return type.
+    if expr.kind == "MethodCall" and not isSafeValueNodeState(expr) {
         var receiverName = expr.literalValue
         var receiverType: String = ""
         if receiverName != "" {
