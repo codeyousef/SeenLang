@@ -1,6 +1,6 @@
 // ir_binary_driver.seen - recursive binary expression lowering.
 
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_binary_emit.{emitPreparedPointerArithmeticBinaryImpl, emitPreparedSimdBinaryExprImpl, emitPreparedSelfComparisonConstResultImpl, emitPreparedIntPeepholeBinaryActionImpl, emitPreparedAssociativeIntFoldResultImpl, emitPreparedFoldedBoolLiteralBinaryResultImpl, emitPreparedFoldedIntLiteralBinaryResultImpl, emitPreparedFloatPeepholeBinaryActionImpl, emitPreparedFmaTripleCallImpl}
 import codegen.ir_binary_expr.{operatorMethodCallState, operatorMethodForBinaryState, isNullLiteralExpressionImpl, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
@@ -26,9 +26,8 @@ import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl}
 import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, getNextRegFn, getNextBlockFn, emitNullPointerCheckImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl}
-import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState, dropNullableElvisMixedState}
 import codegen.ir_drop_glue.{dropGlueActive}
-import codegen.ir_expr_type_driver.{isSafeValueNodeState}
 
 class BinaryDriverResult {
     var resultReg: String
@@ -121,14 +120,27 @@ fun lowerComparisonOperandState(ctx: CodegenLoweringContext,
     return lowerBinaryOperandState(ctx, expr)
 }
 
-// A comparison only reads its operands: a `?.` chain boxed with its
-// payload (`a?.n == 3`) is dropped when the statement ends.
+// A comparison, a membership test or a `when` subject only reads its
+// operand: a fresh `T?` box (`find(k) == null`, `a?.n == 3`,
+// `(find(a) ?: find(b)) == x`) is dropped when the statement ends.
 fun parkFreshNullableComparisonOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, valueReg: String, valueType: String) r: Void {
-    if not valueReg.startsWith("%") or not isSafeValueNodeState(expr) { return }
+    if not valueReg.startsWith("%") { return }
     if dropFreshNullableBoxState(ctx, expr, valueType) {
         dropParkTemporaryReceiverState(valueReg, valueType)
     }
+}
+
+// lowerComparisonOperandState for an operand read only within the
+// statement; a nullable `?:` with one fresh arm parks that arm itself
+// (dropLowerReadOnlyOperandState), any other fresh `T?` is parked here.
+fun lowerReadOnlyComparisonOperandState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, operandType: String) r: String {
+    let saved = setBorrowedExpressionRequest(dropNullableElvisMixedState(ctx, expr))
+    let reg = lowerComparisonOperandState(ctx, expr, operandType)
+    setBorrowedExpressionRequest(saved)
+    parkFreshNullableComparisonOperandState(ctx, expr, reg, operandType)
+    return reg
 }
 
 // `==`, `!=` and ordering with a nullable operand (emitNullableComparisonState),
@@ -145,10 +157,8 @@ fun generateNullableComparisonState(ctx: CodegenLoweringContext,
         nullableComparisonLayerState(rightOperandType) == "" {
         return BinaryDriverResult.new("", boundsCheckLabelCount, 0, 0)
     }
-    let leftReg = lowerComparisonOperandState(ctx, leftExpr, leftOperandType)
-    parkFreshNullableComparisonOperandState(ctx, leftExpr, leftReg, leftOperandType)
-    let rightReg = lowerComparisonOperandState(ctx, rightExpr, rightOperandType)
-    parkFreshNullableComparisonOperandState(ctx, rightExpr, rightReg, rightOperandType)
+    let leftReg = lowerReadOnlyComparisonOperandState(ctx, leftExpr, leftOperandType)
+    let rightReg = lowerReadOnlyComparisonOperandState(ctx, rightExpr, rightOperandType)
     let countBox = Array<Int>()
     countBox.push(boundsCheckLabelCount)
     let resultReg = emitNullableComparisonState(ctx,
@@ -165,7 +175,7 @@ fun generateRangeMembershipState(ctx: CodegenLoweringContext,
     leftType: String, countBox: Array<Int>, panicOnOverflow: Bool) r: String {
 
     let needleType = comparisonOperandTypeState(leftExpr, leftType)
-    let needleReg = lowerComparisonOperandState(ctx, leftExpr, needleType)
+    let needleReg = lowerReadOnlyComparisonOperandState(ctx, leftExpr, needleType)
     let lowExpr = rangeExpr.operands[0]
     let highExpr = rangeExpr.operands[1]
     let lowType = inferLoweredExpressionType(ctx, lowExpr)
@@ -273,7 +283,7 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
             rightType + "`; use contains(...) or containsKey(...)")
     }
     let needleType = comparisonOperandTypeState(leftExpr, leftType)
-    let leftReg = lowerComparisonOperandState(ctx, leftExpr, needleType)
+    let leftReg = lowerReadOnlyComparisonOperandState(ctx, leftExpr, needleType)
     let rightReg = generateMembershipArrayRegState(ctx, rightExpr,
         elementType)
     // A plain String or Int needle keeps the runtime scan of those arrays.

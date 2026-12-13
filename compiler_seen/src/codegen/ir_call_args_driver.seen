@@ -19,7 +19,7 @@ import codegen.ir_drop_glue.{dropGlueActive, dropCanonicalType, dropSourceOption
 import codegen.ir_dyn_parameter_metadata.{lookupDynParameterResultImpl, dynViewsPossibleImpl}
 import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropBorrowedRequestReachesState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropFunctionValueTypeState, dropEnsureDynBoxReleaseState, dropCalleeReturnsBorrowState, dropDynViewTypeMayHoldState, dropEnsureDynViewHelpersState, emitDynViewBoxState}
+import codegen.ir_autofree_state.{dropNoteCallArgumentState, dropBorrowedRequestReachesState, dropUsesMemberwiseCopyState, dropCalleeOwnsArgumentState, dropCalleeIsConstructorState, dropInitializerShapeState, dropKindOfTypeState, dropMoveOutOfExprCtxState, dropMoveNarrowedPayloadState, dropStringNoteCallArgumentState, dropStringTakeValueState, dropStringTransferLastUseState, dropMarkCallArgumentsPreparedState, ifBorrowedSelectionResultImpl, dropFunctionValueTypeState, dropEnsureDynBoxReleaseState, dropCalleeReturnsBorrowState, dropDynViewTypeMayHoldState, dropEnsureDynViewHelpersState, emitDynViewBoxState, dropNullableElvisMixedState}
 import codegen.ir_call_args.{fillDefaultParamsImpl, appendPreparedCallArgImpl, lookupDynParamTraitImpl, trimGenericTypeNameImpl, emitDynTraitBoxImpl}
 import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, getGlobalStructNamesImpl}
 import codegen.ir_optimization.{paramSeenTypeImpl, paramClosedTypeImpl}
@@ -438,9 +438,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 // A borrowing parameter reads a field of a fresh temporary
                 // (`count(make(k).items)`) within the statement; the checker
                 // rejects a result that would outlive it (E_BORROW_ESCAPES).
-                // An implicit `T?` box may take the value instead.
+                // An implicit `T?` box may take the value instead. A
+                // nullable `?:` with one fresh arm parks that arm.
                 let previousBorrow = setBorrowedExpressionRequest(
-                    dropBorrowedRequestReachesState(argExpr) and not paramIsOption)
+                    (dropBorrowedRequestReachesState(argExpr) and not paramIsOption) or
+                    dropNullableElvisMixedState(ctx, argExpr))
                 argReg = lowerExpression(ctx, argExpr)
                 setBorrowedExpressionRequest(previousBorrow)
                 setIfBorrowedPlaceSelectionImpl(previousSelection)

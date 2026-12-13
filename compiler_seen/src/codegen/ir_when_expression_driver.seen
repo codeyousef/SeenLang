@@ -2,8 +2,8 @@
 
 import parser.real_parser.{ParserExpressionNode, StatementNode, cloneParserExpression}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState}
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNullableElvisMixedState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -13,7 +13,7 @@ import codegen.ir_optimization.{getNextBlockFn}
 import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, prepareBranchResultValueState}
 import codegen.ir_when_expr_plan.{pushWhenSubjectImpl, popWhenSubjectImpl, planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl}
 import codegen.ir_when_pattern_gen.{emitWhenPatternBranchState}
-import codegen.ir_binary_driver.{comparisonOperandTypeState}
+import codegen.ir_binary_driver.{comparisonOperandTypeState, parkFreshNullableComparisonOperandState}
 import codegen.ir_binary_tail_driver.{emitValueEqualityState}
 import codegen.source_coverage_state.{coverSourceBranch}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
@@ -222,8 +222,14 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     var subjectReg = subjectPlan.defaultSubjectReg
     var subjectType = subjectPlan.defaultSubjectType
     if subjectPlan.shouldEvaluateSubject {
-        subjectReg = lowerExpression(ctx, expr.operands[0])
-        subjectType = inferLoweredExpressionType(ctx, expr.operands[0])
+        // The arms only read the subject (none can name it): a fresh `T?`
+        // subject (`when find(k)`, `when a?.n`) is a statement temporary.
+        let subject = expr.operands[0]
+        let savedBorrow = setBorrowedExpressionRequest(dropNullableElvisMixedState(ctx, subject))
+        subjectReg = lowerExpression(ctx, subject)
+        setBorrowedExpressionRequest(savedBorrow)
+        subjectType = inferLoweredExpressionType(ctx, subject)
+        parkFreshNullableComparisonOperandState(ctx, subject, subjectReg, subjectType)
     }
     let subjectLlvm = mapTypeState(subjectType)
     var subjectCompareType = subjectType
