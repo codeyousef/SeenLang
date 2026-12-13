@@ -5,6 +5,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_type_state.{mapTypeState}
 
 fun isBoxedOptionSeenTypeImpl(seenType: String) r: Bool {
     // `Link<T>?` is a raw 64-bit link compared with 0, never a box.
@@ -79,6 +80,74 @@ fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
     return resultReg
 }
 
+// The null literal lowers to the bare word "0" without being a Literal.
+fun isNullLiteralOperandImpl(reg: String, exprKind: String) r: Bool {
+    return reg == "0" and exprKind != "Literal"
+}
+
+// Both operands are String values: String itself or a type that lowers to
+// %SeenString (a transparent alias). The null literal is not one.
+fun stringEqualityOperandsImpl(leftType: String, rightType: String,
+    leftReg: String, rightReg: String, leftExprKind: String,
+    rightExprKind: String) r: Bool {
+
+    if isNullLiteralOperandImpl(leftReg, leftExprKind) or
+        isNullLiteralOperandImpl(rightReg, rightExprKind) { return false }
+    return mapTypeState(leftType) == "%SeenString" and
+        mapTypeState(rightType) == "%SeenString"
+}
+
+// A String compared with something that is not a String. Only the null
+// literal is accepted: a String value is never null, so `==` is false and
+// `!=` true. Any other pair is a compiler bug, never a silent constant.
+fun emitStringNullLiteralComparisonImpl(output: StringBuilder,
+    resultReg: String, leftType: String, rightType: String, leftReg: String,
+    rightReg: String, leftExprKind: String, rightExprKind: String,
+    equality: Bool) r: String {
+
+    if isNullLiteralOperandImpl(leftReg, leftExprKind) or
+        isNullLiteralOperandImpl(rightReg, rightExprKind) {
+        var predicate: String = "ne"
+        if equality { predicate = "eq" }
+        output.append("  " + resultReg + " = icmp " + predicate +
+            " i64 1, 0 ; a String value is never null\n")
+        return resultReg
+    }
+    abort("error[E_CODEGEN_COMPARISON]: cannot lower a comparison of `" +
+        leftType + "` with `" + rightType + "`")
+    return resultReg
+}
+
+// A Char equals a String when the String is exactly that one character.
+fun emitCharStringEqualityImpl(output: StringBuilder, leftReg: String,
+    rightReg: String, leftIsChar: Bool, equality: Bool) r: String {
+
+    var charReg = rightReg
+    var textReg = leftReg
+    if leftIsChar {
+        charReg = leftReg
+        textReg = rightReg
+    }
+    if textReg == "0" { textReg = "zeroinitializer" }
+    let lengthReg = getNextRegFn(codegenRegBox())
+    output.append("  " + lengthReg +
+        " = call i64 @seen_string_length_codepoints(%SeenString " + textReg + ")\n")
+    let singleReg = getNextRegFn(codegenRegBox())
+    output.append("  " + singleReg + " = icmp eq i64 " + lengthReg + ", 1\n")
+    let firstReg = getNextRegFn(codegenRegBox())
+    output.append("  " + firstReg + " = call i64 @seen_char_at(%SeenString " +
+        textReg + ", i64 0)\n")
+    let sameReg = getNextRegFn(codegenRegBox())
+    output.append("  " + sameReg + " = icmp eq i64 " + firstReg + ", " +
+        charReg + "\n")
+    let equalReg = getNextRegFn(codegenRegBox())
+    output.append("  " + equalReg + " = and i1 " + singleReg + ", " + sameReg + "\n")
+    if equality { return equalReg }
+    let resultReg = getNextRegFn(codegenRegBox())
+    output.append("  " + resultReg + " = xor i1 " + equalReg + ", true\n")
+    return resultReg
+}
+
 fun emitComparisonBinaryOpImpl(output: StringBuilder,
     operator: String, resultReg: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String,
@@ -141,10 +210,10 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             if charComparable {
                 output.append("  " + resultReg + " = icmp eq i64 " + leftVal +
                     ", " + rightVal + "\n")
-            } else {
-                output.append("  " + resultReg + " = icmp eq i64 0, 1 ; incompatible string/char equality\n")
+                return resultReg
             }
-            return resultReg
+            return emitCharStringEqualityImpl(output, leftReg, rightReg,
+                leftType == "Char", true)
         }
         var eqIsChar = leftType == "Char" or rightType == "Char"
         if not eqIsChar and (leftType == "String" or rightType == "String") {
@@ -152,12 +221,14 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             var rightStrReg = rightReg
             if leftReg == "0" { leftStrReg = "zeroinitializer" }
             if rightReg == "0" { rightStrReg = "zeroinitializer" }
-            if leftType == "String" and rightType == "String" {
+            if stringEqualityOperandsImpl(leftType, rightType, leftReg,
+                rightReg, leftExprKind, rightExprKind) {
                 output.append("  " + resultReg + " = call i1 @seen_str_eq_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
-            } else {
-                output.append("  " + resultReg + " = icmp eq i64 0, 1 ; incompatible string equality operand\n")
+                return resultReg
             }
-            return resultReg
+            return emitStringNullLiteralComparisonImpl(output, resultReg,
+                leftType, rightType, leftReg, rightReg, leftExprKind,
+                rightExprKind, true)
         }
         if not eqIsChar and not (leftType == "String" or rightType == "String") {
             if leftType == "Float" or rightType == "Float" {
@@ -252,10 +323,10 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             if charComparable {
                 output.append("  " + resultReg + " = icmp ne i64 " + leftVal +
                     ", " + rightVal + "\n")
-            } else {
-                output.append("  " + resultReg + " = icmp eq i64 0, 0 ; incompatible string/char inequality\n")
+                return resultReg
             }
-            return resultReg
+            return emitCharStringEqualityImpl(output, leftReg, rightReg,
+                leftType == "Char", false)
         }
         var neIsChar = leftType == "Char" or rightType == "Char"
         if not neIsChar and (leftType == "String" or rightType == "String") {
@@ -263,12 +334,14 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             var rightStrReg = rightReg
             if leftReg == "0" { leftStrReg = "zeroinitializer" }
             if rightReg == "0" { rightStrReg = "zeroinitializer" }
-            if leftType == "String" and rightType == "String" {
+            if stringEqualityOperandsImpl(leftType, rightType, leftReg,
+                rightReg, leftExprKind, rightExprKind) {
                 output.append("  " + resultReg + " = call i1 @seen_str_ne_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
-            } else {
-                output.append("  " + resultReg + " = icmp eq i64 0, 0 ; incompatible string inequality operand\n")
+                return resultReg
             }
-            return resultReg
+            return emitStringNullLiteralComparisonImpl(output, resultReg,
+                leftType, rightType, leftReg, rightReg, leftExprKind,
+                rightExprKind, false)
         }
         if not neIsChar and not (leftType == "String" or rightType == "String") {
             if leftType == "Float" or rightType == "Float" {
