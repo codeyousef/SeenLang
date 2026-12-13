@@ -4200,6 +4200,106 @@ fun dropParkTemporaryReceiverState(receiverReg: String, receiverType: String)
     dropRegisterOwnedHandleTemp(getSharedCodegenState().output, handle, receiverType)
 }
 
+// A fresh owned class value whose field is read (`make(k).n`,
+// `maker.make(k).items`) is a statement temporary, as a fresh receiver is
+// (dropTemporaryReceiverDropsState): the checker already rejects a binding
+// that would outlive it (E_BORROW_ESCAPES). Restricted to heap classes, so
+// the temporary's glue is the class glue a let-bound owner would get.
+fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
+    if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
+    if receiverType.startsWith("dyn ") { return false }
+    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" { return false }
+    // A link dereference (`__seen_link_deref`) and other internal calls
+    // yield a borrowed view of an existing owner.
+    if receiverExpr.callee.startsWith("__") { return false }
+    // A fresh Value result is already parked by its producer.
+    if dropUsesMemberwiseCopyState(receiverType) or isInlineDataStructState(receiverType) { return false }
+    if dropKindOfTypeState(receiverType) != 1 { return false }
+    return dropInitializerShapeState(ctx, receiverExpr) == 1
+}
+
+// `make(k)?.n`: a fresh owned `T?` (an Option box of a heap class) whose
+// payload field is read. A nullable view header is parked by its producer
+// (dropNullableHeaderProducedState).
+fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
+    receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
+    if not dropGlueActive() or not receiverType.endsWith("?") { return false }
+    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" { return false }
+    if receiverExpr.callee.startsWith("__") { return false }
+    if dropOwnsNullableViewHeaderState(ctx, receiverExpr) { return false }
+    if dropKindOfTypeState(receiverType) != 4 { return false }
+    let payload = receiverType.substring(0, receiverType.length() - 1)
+    if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
+    if dropKindOfTypeState(payload) != 1 { return false }
+    return dropInitializerShapeState(ctx, receiverExpr) == 1
+}
+
+// A field value that never refers into its object: a scalar is copied out
+// and a String consumer takes its own count (dropStringTakeValueState).
+fun dropFieldReadDetachedState(fieldType: String) r: Bool {
+    if fieldType == "" or fieldType == "Void" or fieldType == "Unit" { return false }
+    return fieldType == "String" or dropResultCannotBorrowState(fieldType)
+}
+
+fun dropTypeHasUserDropState(typeName: String) r: Bool {
+    let classIdx = dropClassIndex(typeName)
+    if classIdx >= 0 and dropClassHasMethod(classIdx, "drop") { return true }
+    return dropHasCanonicalUserDestructorState(typeName)
+}
+
+// `return make(k).items`, `Holder{inner: make(k).inner}`, `make(k).a.b`
+// handed to an owner: the field moves out of the temporary, which then
+// releases only the rest (O7, as for an owner local). Every object on the
+// path is a heap class without a user drop (a user destructor must see its
+// fields intact) and the root is a fresh temporary
+// (dropFreshFieldReceiverState).
+fun dropTemporaryFieldMovableState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if not dropGlueActive() or expr.kind != "MemberAccess" { return false }
+    let fieldType = inferLoweredExpressionType(ctx, expr)
+    if dropUsesMemberwiseCopyState(fieldType) { return false }
+    let fieldKind = dropKindOfTypeState(fieldType)
+    if fieldKind == 0 or fieldKind == 9 { return false }
+    if expr.literalValue != "" or expr.operands.length() == 0 { return false }
+    if dropFieldSlotInfoState(inferLoweredExpressionType(ctx, expr.operands[0]),
+        expr.variableName) == "" { return false }
+    var node = expr
+    var depth = 0
+    while node.kind == "MemberAccess" and node.literalValue == "" and
+        node.operands.length() > 0 {
+        if depth > 128 { return false }
+        let objectType = inferLoweredExpressionType(ctx, node.operands[0])
+        if objectType == "" or objectType.endsWith("?") or
+            isInlineDataStructState(objectType) or
+            dropKindOfTypeState(objectType) != 1 or
+            dropTypeHasUserDropState(objectType) { return false }
+        node = node.operands[0]
+        depth = depth + 1
+    }
+    return dropFreshFieldReceiverState(ctx, node, inferLoweredExpressionType(ctx, node))
+}
+
+// Empty the field slot of a temporary's object after its value was read
+// (dropTemporaryFieldMovableState): the moved value has one owner.
+fun dropMoveFieldOutOfTemporaryState(objectReg: String, objectType: String,
+    fieldName: String, fieldType: String) r: Bool {
+    if not objectReg.startsWith("%") { return false }
+    let info = dropFieldSlotInfoState(objectType, fieldName)
+    if info == "" { return false }
+    let offset = info.substring(0, info.indexOf("|"))
+    var object = objectReg
+    if mapTypeState(objectType) != "ptr" {
+        object = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + object + " = inttoptr i64 " + objectReg + " to ptr\n")
+    }
+    let address = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + address + " = getelementptr inbounds i8, ptr " + object +
+        ", i64 " + offset + "\n")
+    dropMoveOwnerSlotState(getSharedCodegenState().output, dropKindOfTypeState(fieldType), address, fieldType)
+    return true
+}
+
 // A scalar result, or a Result/Option whose arguments are all scalar
 // (`Result<Int, Int>`): it cannot keep an argument's box alive.
 fun dropScalarWrapperResultState(resultType: String) r: Bool {

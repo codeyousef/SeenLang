@@ -1,4 +1,4 @@
-import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
@@ -16,7 +16,7 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
+import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.ir_decl_registry.{hasConventionMarkImpl, getFunctionReturnTypeStateImpl}
@@ -234,7 +234,24 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             previousSelection = setIfBorrowedPlaceSelectionImpl(true)
             restoreSelection = true
         }
-        receiverReg = lowerExpression(ctx, expr.operands[0])
+        // A field read off a fresh temporary (`make(k).items.length()`):
+        // a consuming method takes the field out of the temporary; a scalar
+        // result only reads it within the statement. Either way the
+        // temporary is dropped when the statement ends (planTemporaryFieldUseState).
+        if dropGlueActive() and expr.operands[0].kind == "MemberAccess" and
+            dropMethodMayConsumeReceiverState(receiverType, methodName) {
+            receiverReg = lowerOwningExpression(ctx, expr.operands[0])
+        } else {
+            var readsReceiverOnly = false
+            if dropGlueActive() and expr.operands[0].kind == "MemberAccess" {
+                let callResultType = inferLoweredExpressionType(ctx, expr)
+                readsReceiverOnly = callResultType != "" and
+                    dropResultCannotBorrowState(callResultType)
+            }
+            let savedBorrow = setBorrowedExpressionRequest(readsReceiverOnly)
+            receiverReg = lowerExpression(ctx, expr.operands[0])
+            setBorrowedExpressionRequest(savedBorrow)
+        }
         if restoreSelection { setIfBorrowedPlaceSelectionImpl(previousSelection) }
         if dropGlueActive() and
             (methodName == "isErr" or methodName == "isOk" or methodName == "isOkay") and
