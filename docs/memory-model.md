@@ -100,6 +100,14 @@ value that contains it is dropped. Every way out of a scope runs the drops:
 falling through, `break`, `continue`, `return`, `?` and `throw`. `defer` and
 `errdefer` blocks run first. Locals drop in reverse order of declaration.
 
+A new value that is not bound to a name is a temporary. It is dropped at
+the end of its statement, for example in `make(k).count` or
+`make(k).items.length()`. A binding that would outlive the temporary is
+rejected with `E_BORROW_ESCAPES`. If an owned field of a temporary is handed
+to an owner, as in `return make(k).items`, the field moves out and the rest
+of the temporary is dropped.
+[Temporary field reads](../tests/memory/test_temporary_field_reads.seen)
+
 A class can declare a destructor. It runs first; then the owned fields are
 dropped in declaration order:
 
