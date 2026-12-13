@@ -43,6 +43,17 @@ let byte = s.byteAt(0)         // 0xE2, byte index
 let marker = substringByCodepoints(s, 0, 1) // "▁"
 ```
 
+### Methods
+
+`length()`/`len()`/`size()`, `isEmpty()`, `charAt(i)`, `byteAt(i)`,
+`charCodeAt(i)`, `substring(start, end)`, `indexOf(needle[, start])`,
+`lastIndexOf(needle[, start])`, `count(needle)`, `contains`, `startsWith`,
+`endsWith`, `split(delimiter)`, `replace(old, new)`, `trim()`,
+`toUpperCase()`, `toLowerCase()`, `reverse()`, `repeat(times)` (`""` when
+`times <= 0`), `toInt()`, `toFloat()`, `equals(other)` (as `==`), `clone()`
+and `toString()`. `seen check` rejects any other method and a wrong argument
+count.
+
 ### String Functions
 
 Prefix, suffix, search, count, split, and replace helpers scan byte indexes

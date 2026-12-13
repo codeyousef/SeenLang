@@ -2041,7 +2041,7 @@ fun localBuiltinStringMethodType(methodName: String) r: String {
         methodName == "len" or methodName == "count" or
         methodName == "indexOf" or methodName == "lastIndexOf" or
         methodName == "byteAt" or methodName == "charCodeAt" or
-        methodName == "toInt" or methodName == "lengthCodepoints" {
+        methodName == "toInt" {
         return "Int"
     }
     if methodName == "toFloat" { return "Float" }
@@ -2051,10 +2051,12 @@ fun localBuiltinStringMethodType(methodName: String) r: String {
         methodName == "toUpperCase" or methodName == "repeat" or
         methodName == "reverse" or methodName == "toString" { return "String" }
     if methodName == "startsWith" or methodName == "endsWith" or
-        methodName == "contains" or methodName == "isEmpty" {
+        methodName == "contains" or methodName == "isEmpty" or
+        methodName == "equals" {
         return "Bool"
     }
     if methodName == "split" { return "Array<String>" }
+    if methodName == "clone" { return "String" }
     return ""
 }
 
@@ -2063,13 +2065,102 @@ fun localBuiltinStringMethodType(methodName: String) r: String {
 // Type inference and the unknown-method check share this one table.
 fun localStringBuilderMethodResult(methodName: String) r: String {
     if methodName == "length" or methodName == "capacity" { return "Int" }
-    if methodName == "view" or methodName == "build" or
-        methodName == "toString" { return "String" }
+    if methodName == "view" or methodName == "toString" { return "String" }
     if methodName == "isEmpty" { return "Bool" }
     if methodName == "append" or methodName == "appendChar" or
         methodName == "appendInt" or methodName == "appendFloat" or
         methodName == "appendLine" or methodName == "clear" { return "Void" }
     return ""
+}
+
+///
+The methods code generation lowers on a builtin value receiver, with their
+argument counts: min * 100 + max, or -1 when the receiver has no such method.
+-2 when this table does not own the receiver (a class, a generic, an alias
+spelling such as u8 or Byte). The unknown-method check (lexical_semantic
+semanticCheckBuiltinValueMethod) rejects every other call, so `check` never
+accepts a call that then fails to link or lower. The result types are
+localBuiltinMethodTypeUncached's. `native` is false for a receiver whose
+Vec or StringBuilder declaration is imported (its class is checked
+instead); Array and String are always native.
+///
+fun localBuiltinMethodArity(receiverIdentity: String, methodName: String,
+    native: Bool) r: Int {
+    let typeRef = parseTypeRef(receiverIdentity, 0, 0, "")
+    if not typeRef.valid or typeRef.kind != "named" or typeRef.nullable { return -2 }
+    let base = typeRef.base
+    let method = "|" + methodName + "|"
+    if base == "String" and typeRef.arguments.length() == 0 {
+        if "|length|size|len|toInt|toFloat|trim|toLowerCase|toUpperCase|reverse|toString|isEmpty|unwrap|toCString|clone|free|drop|".contains(method) { return 0 }
+        if "|count|byteAt|charCodeAt|charAt|repeat|startsWith|endsWith|contains|split|equals|".contains(method) { return 101 }
+        if methodName == "indexOf" or methodName == "lastIndexOf" { return 102 }
+        if methodName == "substring" or methodName == "replace" { return 202 }
+        return -1
+    }
+    if typeRef.arguments.length() == 0 {
+        let scalar = localBuiltinScalarMethodArity(base, method)
+        if scalar != -2 { return scalar }
+    }
+    if base == "Array" and typeRef.arguments.length() == 1 {
+        if "|length|len|size|pop|clear|drain|data|dataPtr|reverse|clone|free|isEmpty|first|last|".contains(method) { return 0 }
+        if "|get|push|remove|removeAt|truncate|reserve|tryReserve|".contains(method) { return 101 }
+        if "|set|insert|swap|".contains(method) { return 202 }
+        // The runtime search and sort read Int, Float and String elements.
+        let element = typeRef.arguments[0].canonical()
+        if element == "Int" or element == "Float" or element == "String" {
+            if methodName == "contains" or methodName == "indexOf" { return 101 }
+            if methodName == "sort" { return 0 }
+        }
+        return -1
+    }
+    if not native { return -2 }
+    if base == "Vec" and typeRef.arguments.length() == 1 {
+        // ir_method_call_plan.nativeVecMethodNameImpl.
+        if "|capacity|clear|drain|isEmpty|first|last|len|length|pop|reverse|toArray|tryToArray|free|".contains(method) { return 0 }
+        if "|ensureCapacity|get|push|remove|reserve|tryEnsureCapacity|tryPush|tryReserve|".contains(method) { return 101 }
+        if methodName == "set" or methodName == "insert" { return 202 }
+        let element = typeRef.arguments[0].canonical()
+        if element == "Int" or element == "Float" or element == "String" {
+            if methodName == "contains" or methodName == "indexOf" { return 101 }
+        }
+        // Vec_sort / Vec_sort_float: String elements have no native sort.
+        if methodName == "sort" and (element == "Int" or element == "Float") { return 0 }
+        return -1
+    }
+    if base == "StringBuilder" and typeRef.arguments.length() == 0 {
+        // The runtime-backed builder methods (ir_string_builder_cast_emit);
+        // the rest of str.string's StringBuilder needs its import.
+        if "|clear|length|toString|view|free|".contains(method) { return 0 }
+        if "|append|appendInt|appendFloat|appendChar|writeToFile|".contains(method) { return 101 }
+        return -1
+    }
+    return -2
+}
+
+// Int, the fixed-width integers, Float/Float32/Float64, Char and Bool.
+fun localBuiltinScalarMethodArity(base: String, method: String) r: Int {
+    let integer = base == "Int" or base == "Int8" or base == "Int16" or
+        base == "Int32" or base == "Int64" or base == "UInt" or
+        base == "UInt8" or base == "UInt16" or base == "UInt32" or
+        base == "UInt64"
+    let floating = base == "Float" or base == "Float32" or base == "Float64"
+    if not integer and not floating and base != "Char" and base != "Bool" { return -2 }
+    if method == "|toString|" or method == "|clone|" { return 0 }
+    if method == "|equals|" { return 101 }
+    if base == "Bool" { return -1 }
+    if method == "|toInt|" { return 0 }
+    if base == "Char" {
+        if "|isDigit|isAlpha|isAlphanumeric|isUpperCase|isLowerCase|isWhitespace|toUpperCase|toLowerCase|".contains(method) { return 0 }
+        return -1
+    }
+    if "|toFloat|abs|".contains(method) { return 0 }
+    // The C string pointer's text (codegen cstr_to_str), String.toCString's
+    // inverse.
+    if base == "Int" and method == "|toSeenString|" { return 0 }
+    if method == "|min|" or method == "|max|" { return 101 }
+    if method == "|clamp|" { return 202 }
+    if floating and "|floor|ceil|round|sqrt|isNaN|isInfinite|".contains(method) { return 0 }
+    return -1
 }
 
 fun localBuiltinStringMethodKnown(methodName: String) r: Bool {
@@ -2236,11 +2327,19 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
         }
         return ""
     }
-    if localIsNumericIdentity(receiverIdentity) or receiverIdentity == "Char" {
+    if localIsNumericIdentity(receiverIdentity) or receiverIdentity == "Char" or
+        receiverIdentity == "Bool" {
+        // Every scalar copies and compares (emitBuiltinValueMethodImpl).
+        if methodName == "clone" { return receiverIdentity }
+        if methodName == "equals" { return "Bool" }
+        if receiverIdentity == "Bool" { return "" }
         if methodName == "toInt" { return "Int" }
-        if methodName == "toFloat" { return "Float" }
-        if methodName == "abs" or methodName == "min" or
-            methodName == "max" { return receiverIdentity }
+        if receiverIdentity == "Int" and methodName == "toSeenString" { return "String" }
+        if receiverIdentity != "Char" {
+            if methodName == "toFloat" { return "Float" }
+            if methodName == "abs" or methodName == "min" or
+                methodName == "max" or methodName == "clamp" { return receiverIdentity }
+        }
         // Code generation's Char, Int and Float intrinsics
         // (ir_receiver_method_emit, ir_method_gen), with the receiver
         // types they are lowered for.
@@ -2254,10 +2353,10 @@ fun localBuiltinMethodTypeUncached(env: LocalTypeEnv,
                 return "Char"
             }
         }
-        if receiverIdentity == "Int" and methodName == "clamp" { return "Int" }
-        if receiverIdentity == "Float" {
+        if receiverIdentity == "Float" or receiverIdentity == "Float32" or
+            receiverIdentity == "Float64" {
             if methodName == "floor" or methodName == "ceil" or
-                methodName == "round" or methodName == "sqrt" { return "Float" }
+                methodName == "round" or methodName == "sqrt" { return receiverIdentity }
             if methodName == "isNaN" or methodName == "isInfinite" { return "Bool" }
         }
         return ""

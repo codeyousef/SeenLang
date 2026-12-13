@@ -180,7 +180,11 @@ cmp -s "$TMP_DIR/when-arms.expected" "$TMP_DIR/when-arms.out" || {
 # semantics) and Kotlin `when` forms (subject-less, expression values, several
 # values per arm, in/!in, is/!is with smart casts, guards, a subject
 # evaluated once) give the same results in every profile, never a constant.
+# Every method `seen check` accepts on a builtin value (String, Char, the
+# integer and float types, Bool, Array, Vec, StringBuilder, map insert)
+# links and returns the right value.
 for case in "test_nullable_comparisons|nullable comparisons" \
+    "test_builtin_method_contract|builtin methods" \
     "test_declared_operators|declared operators" \
     "test_data_struct_equality|data struct equality" \
     "test_when_expressions|when expressions" \
