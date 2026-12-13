@@ -305,6 +305,9 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
         }
         if sites != "" { expr.callee = tag + sites }
     }
+    if expr.kind == "WhenExpression" {
+        reserveWhenArmNarrowingState(expr, varNames, varTypes, callables)
+    }
     var i = 0
     while i < expr.operands.length() {
         reserveShortCircuitNarrowingState(expr.operands[i], varNames, varTypes, callables)
@@ -314,6 +317,140 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
     while i < expr.arguments.length() {
         reserveShortCircuitNarrowingState(expr.arguments[i], varNames, varTypes, callables)
         i = i + 1
+    }
+}
+
+// A narrowable `T?` local or field path: its payload, else "".
+fun whenNarrowablePayloadState(name: String, varNames: Array<String>,
+    varTypes: Array<String>) r: String {
+    if name == "" { return "" }
+    let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
+    if payload == "" { return "" }
+    if isClassTypeState(payload) or mapTypeState(payload) == "i64" or
+        ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0) {
+        return payload
+    }
+    return ""
+}
+
+// Reserve the slot of one smart cast and read `name` as its payload in
+// `target` from here on.
+fun reserveWhenNarrowedNameState(target: ParserExpressionNode, name: String,
+    payload: String, tag: String) r: Void {
+    appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag),
+        narrowSlotTypeState(payload))
+    appendCollectedDeclarationWithGlobalStateImpl(narrowReceiverNameImpl(name), payload)
+    narrowRewriteExprImpl(target, name, narrowReceiverNameImpl(name),
+        narrowPayloadMembersState(payload))
+}
+
+// Smart casts in `when` arms, bound by the when lowering
+// (bindWhenArmNarrowingState), as in the branches of `if`:
+// - before the guard (the arm's callee records "<tag>\t<path>..."): on a
+//   nullable local or field path subject, an `is T` arm whose T is the
+//   payload and every arm after an unguarded `null ->` arm read the subject
+//   as its payload; after a condition arm `x == null ->` (subject-less
+//   `when`), every later arm reads x as its payload;
+// - after the guard (the arm's literalType records the sites): a null test
+//   in an arm condition or guard (`when { x != null -> x.f }`,
+//   `1 if x != null -> x.f`) narrows x in the arm's value.
+fun reserveWhenArmNarrowingState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>, callables: Array<String>) r: Void {
+    var name: String = ""
+    var payload: String = ""
+    if expr.operands.length() > 0 {
+        name = narrowSimpleNameImpl(expr.operands[0])
+        payload = whenNarrowablePayloadState(name, varNames, varTypes)
+    }
+    let afterNames = Array<String>()
+    var a = 0
+    while a < expr.arguments.length() {
+        let preNames = Array<String>()
+        let postNames = Array<String>()
+        var guarded = false
+        if expr.arguments[a].kind == "PatternArm" and expr.arguments[a].operands.length() >= 2 {
+            let arm = expr.arguments[a]
+            let pattern = arm.operands[0]
+            guarded = arm.operands.length() > 2
+            let candidates = Array<String>()
+            var k = 0
+            while k < afterNames.length() {
+                candidates.push(afterNames[k])
+                k = k + 1
+            }
+            if payload != "" and pattern.variableName == "Is" and pattern.operands.length() == 0 and
+                pattern.arguments.length() == 0 and
+                (pattern.literalValue == payload or payload.endsWith("::" + pattern.literalValue)) {
+                candidates.push(name)
+            }
+            k = 0
+            while k < candidates.length() {
+                var interrupted = nullableGuardInterrupted(arm.operands[1], candidates[k], callables)
+                if guarded and nullableGuardInterrupted(arm.operands[2], candidates[k], callables) {
+                    interrupted = true
+                }
+                if not interrupted { preNames.push(candidates[k]) }
+                k = k + 1
+            }
+            if guarded {
+                let tested = nullableGuardNames(arm.operands[2], true, callables)
+                k = 0
+                while k < tested.length() {
+                    if whenNarrowablePayloadState(tested[k], varNames, varTypes) != "" and
+                        not nullableGuardInterrupted(arm.operands[1], tested[k], callables) {
+                        postNames.push(tested[k])
+                    }
+                    k = k + 1
+                }
+            }
+            // Later arms run only when this one did not match.
+            if payload != "" and pattern.variableName == "Literal" and
+                pattern.literalType == "Null" and not guarded {
+                afterNames.push(name)
+            }
+            if pattern.variableName == "Condition" and guarded {
+                let failed = nullableGuardNames(arm.operands[2], false, callables)
+                k = 0
+                while k < failed.length() {
+                    if whenNarrowablePayloadState(failed[k], varNames, varTypes) != "" {
+                        afterNames.push(failed[k])
+                    }
+                    k = k + 1
+                }
+            }
+        }
+        if preNames.length() > 0 {
+            let tag = "when" + getPreAllocatedVarsWithGlobalStateImpl().length().toString()
+            var sites: String = ""
+            var k = preNames.length() - 1
+            while k >= 0 {
+                let preName = preNames[k]
+                let prePayload = whenNarrowablePayloadState(preName, varNames, varTypes)
+                reserveWhenNarrowedNameState(expr.arguments[a].operands[1], preName, prePayload, tag)
+                if guarded {
+                    narrowRewriteExprImpl(expr.arguments[a].operands[2], preName,
+                        narrowReceiverNameImpl(preName), narrowPayloadMembersState(prePayload))
+                }
+                sites = sites + "\t" + preName
+                k = k - 1
+            }
+            expr.arguments[a].callee = tag + sites
+        }
+        if postNames.length() > 0 {
+            let tag = "whenc" + getPreAllocatedVarsWithGlobalStateImpl().length().toString()
+            var sites: String = ""
+            // A tested subfield before its nullable prefix (as for `and`).
+            var k = postNames.length() - 1
+            while k >= 0 {
+                let postName = postNames[k]
+                reserveWhenNarrowedNameState(expr.arguments[a].operands[1], postName,
+                    whenNarrowablePayloadState(postName, varNames, varTypes), tag)
+                sites = sites + "\t" + postName
+                k = k - 1
+            }
+            expr.arguments[a].literalType = tag + sites
+        }
+        a = a + 1
     }
 }
 
