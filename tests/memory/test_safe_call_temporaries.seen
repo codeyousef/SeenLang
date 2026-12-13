@@ -18,6 +18,9 @@
 //   the result is handed to (all of them used to leak; returning
 //   `named ?: find(k)`, directly or through a binding, dropped the box it
 //   returned).
+// - `make(k) is T` / `make(k) !is T` on a fresh non-nullable value is
+//   decided statically, but the value is still evaluated and then dropped
+//   (it used to be discarded without its drop).
 // Every round returns the allocator to its baseline and drops every Box it
 // made exactly once; AddressSanitizer catches a double drop.
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -279,7 +282,7 @@ fun heldOf(k: Int) r: Int {
 }
 
 // Fresh `T?` values consumed by a nullable `?:`, a comparison, a `when`
-// subject, an `in` test and text. Each round, v is the first odd of i, i + 1.
+// subject, an `in` test and text; fresh values tested with `is`/`!is`. Each round, v is the first odd of i, i + 1.
 fun nullableConsumers(rounds: Int) r: Int {
     var sum = 0
     var i = 0
@@ -318,6 +321,9 @@ fun nullableConsumers(rounds: Int) r: Int {
         }
         sum = sum + boxed + texted + counted
         if intMaybe(i) in 0..1000 { sum = sum + 1024 }
+        if mkBox(i) is Box { sum = sum + 2048 }
+        if mkHolder(i) !is Holder { abort("a Holder is not a Holder") }
+        if intMaybe(i) ?: 0 > 0 { sum = sum + 4096 }
         sum = sum + "{textMaybe(i)}".length() + "{intMaybe(i)}".length()
         i = i + 1
     }
@@ -330,10 +336,10 @@ fun nullableConsumersReference(rounds: Int) r: Int {
     while i < rounds {
         if i % 2 == 0 {
             let v = i + 1
-            sum = sum + 6 * v + 3 * word(v).length() + 1 + 8 + 16 + 64 + 4 + 4
+            sum = sum + 6 * v + 3 * word(v).length() + 1 + 8 + 16 + 64 + 4 + 4 + 2048
         } else {
             sum = sum + 6 * i + 3 * word(i).length() + 2 + 4 + 8 + 32 + 128 + 1024 +
-                word(i).length() + i.toString().length()
+                word(i).length() + i.toString().length() + 2048 + 4096
             if i == 1 { sum = sum + 256 } else { sum = sum + 512 }
         }
         i = i + 1
