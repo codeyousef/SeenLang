@@ -84,7 +84,7 @@ import typechecker.region_checker.{RegionBindingTable, resolveRegionBindings}
 import typechecker.ownership_checker.{ownBuiltinMethodConsumesReceiver, ownBuiltinMethodBorrowsPayload}
 import typechecker.ownership_rules.{DisjointBindingCheck, disjointBindingChecks}
 import typechecker.ownership_rules.{placePathOf, placeRoot}
-import typechecker.local_types.{localParameterSpelling, localImplicitNullableConstruction}
+import typechecker.local_types.{localParameterSpelling, localImplicitNullableConstruction, localTypeIsRawNullable, localRawNullablePayload}
 import typechecker.safety_mode.{dropModeEnabled, moduleOnUnmigratedList}
 import typechecker.ownership_rules.{ownershipScalarNullableReturn, ownershipExpressionName}
 
@@ -1741,7 +1741,13 @@ fun bcTypeOf(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: Pr
     if (kind == "NullCoalesce" or kind == "Elvis") and
         expression.operands.length() > 0 {
 
-        return bcTypeOf(bc, registry, program, expression.operands[0])
+        // `found ?: fallback` is the found payload or the fallback: a `T?`
+        // only when the fallback is one (Kotlin).
+        let found = bcTypeOf(bc, registry, program, expression.operands[0])
+        if expression.operands.length() < 2 or not localTypeIsRawNullable(found) { return found }
+        let fallback = bcTypeOf(bc, registry, program, expression.operands[1])
+        if localTypeIsRawNullable(fallback) { return found }
+        return localRawNullablePayload(found)
     }
     if kind == "ArrayLiteral" and expression.arguments.length() > 0 {
         let element = bcTypeOf(bc, registry, program, expression.arguments[0])

@@ -1,4 +1,4 @@
-import codegen.ir_autofree_state.{dropNullableHeaderProducedState, dropStringAcquireBorrowedResultState}
+import codegen.ir_autofree_state.{dropNullableHeaderProducedState, dropStringAcquireBorrowedResultState, dropStringNoteFreshPieceState}
 // ir_expr_driver.seen - recursive expression lowering dispatch.
 
 import codegen.ir_field_lookup_state.{lookupConstructionFieldRefState}
@@ -21,7 +21,7 @@ import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatu
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
 import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest, takeBorrowedExpressionRequest, setBorrowedMethodCallNode}
-import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState, generateSafeChainState, generateSafeChainUnwrapState}
+import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeValueState, generateSafeChainUnwrapState, generateSafeNullComparisonState, generateNullableToStringCallState, generateNullableTextState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
 import codegen.ir_literal_gen.{generateLiteralFree}
@@ -36,7 +36,7 @@ import codegen.ir_unary_driver.{generateUnaryState}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_when_expression_driver.{generateWhenExpressionState}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState, isSafeChainLinkState, isSafeChainUnwrapState}
+import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState, isSafeValueNodeState, isSafeChainUnwrapState}
 import codegen.ir_link_gen.{linkFieldTypeIsCopy, linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_decl_registry.{hasConventionMarkImpl}
@@ -139,14 +139,27 @@ fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
 
     let owningResult = takeOwningExpressionRequest()
     let borrowedResult = takeBorrowedExpressionRequest()
-    // `x?.m()`, `a?.b.c`: the plain chain is lowered (with its own result
-    // tracking) inside the branch where the receiver is present.
-    if isSafeChainLinkState(expr) {
-        return generateSafeChainState(ctx, expr)
+    // `x?.f`, `x?.m()`, `a?.b.c`: the plain chain is lowered (with its own
+    // result tracking) inside the branch where every receiver is present,
+    // and the value is the nullable `T?` of it. A header around a borrowed
+    // payload is a statement temporary its keepers claim.
+    if isSafeValueNodeState(expr) {
+        let safeValue = generateSafeValueState(ctx, expr)
+        return dropNullableHeaderProducedState(ctx, expr, safeValue)
     }
+    // `(a?.b)!!`, `a?.b == null`: the chain is tested with no box.
     if isSafeChainUnwrapState(expr) {
-        let unwrapped = generateSafeChainUnwrapState(ctx, expr)
-        if unwrapped != "" { return unwrapped }
+        return generateSafeChainUnwrapState(ctx, expr, borrowedResult)
+    }
+    if expr.kind == "Binary" {
+        let safeNull = generateSafeNullComparisonState(ctx, expr)
+        if safeNull != "" { return safeNull }
+    }
+    // `x.toString()` on a `T?`: "null" or the payload's text, a fresh String.
+    let nullableText = generateNullableToStringCallState(ctx, expr)
+    if nullableText != "" {
+        dropStringNoteFreshPieceState(getSharedCodegenState().output, nullableText)
+        return nullableText
     }
     let state = loadExpressionDriverStateFromGlobals()
     var result = generateExpressionState(ctx, expr, state, owningResult,
@@ -188,11 +201,25 @@ fun generateStringInterpolationState(ctx: CodegenLoweringContext,
             state))
         if i < numExprs {
             let interpExpr = expr.operands[i]
-            exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
-            let interpReg = generateExpressionState(ctx, interpExpr,
-                state, false, false)
-            dropStringNoteProducedState(ctx, interpExpr, interpReg)
-            exprRegs.push(interpReg)
+            // A `T?` reads as "null" or its payload's text (Kotlin).
+            let nullableText = generateNullableTextState(ctx, interpExpr)
+            if nullableText != "" {
+                dropStringNoteFreshPieceState(getSharedCodegenState().output, nullableText)
+                exprTypes.push("String")
+                exprRegs.push(nullableText)
+            } else {
+                exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
+                var interpReg: String = ""
+                // A `?.` chain is lowered by its own entry point.
+                if isSafeValueNodeState(interpExpr) {
+                    interpReg = generateExpressionFromCodegenState(ctx, interpExpr)
+                } else {
+                    interpReg = generateExpressionState(ctx, interpExpr,
+                        state, false, false)
+                    dropStringNoteProducedState(ctx, interpExpr, interpReg)
+                }
+                exprRegs.push(interpReg)
+            }
         }
         i = i + 1
     }
@@ -234,9 +261,8 @@ fun generateConditionalExpressionState(ctx: CodegenLoweringContext,
         return generateElvisState(ctx, expr, owningResult, borrowedResult)
     }
     if expr.kind == "SafeNavigation" {
-        return generateSafeNavigationState(ctx, expr, state.enumVariantNames,
-            state.enumVariantParent, state.enumVariantTags,
-            state.enumVariantFieldCounts, state.enumVariantCount)
+        let safeValue = generateSafeValueState(ctx, expr)
+        return dropNullableHeaderProducedState(ctx, expr, safeValue)
     }
     if expr.kind == "WhenExpression" {
         return generateWhenExpressionState(ctx, expr, state.enumVariantNames,

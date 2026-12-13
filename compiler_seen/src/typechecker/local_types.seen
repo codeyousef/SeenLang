@@ -2304,6 +2304,37 @@ fun localReceiverType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, 
     return receiver
 }
 
+// The type a `?.` chain node reads on a present receiver, before the chain
+// makes it nullable: the field of `a?.f` or `a?.b.f`, the result of
+// `a?.m()`, an element of `a?.items[i]`. "" when the node is not a chain
+// link or the type is unknown.
+fun localSafeChainPlainType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: String {
+    let kind = expression.kind
+    if kind == "SafeNavigation" and expression.operands.length() > 0 {
+        let receiver = localTypeOfExpression(env, registry, expression.operands[0])
+        if receiver == "" { return "" }
+        return localFieldType(env, registry, localStripNullable(receiver),
+            expression.variableName)
+    }
+    if not expression.safeCall and not expression.safeLink { return "" }
+    if kind == "MethodCall" {
+        let callType = localTypeOfCall(env, registry, expression)
+        if callType == "Unknown" { return "" }
+        return callType
+    }
+    if kind == "Call" and expression.arguments.length() > 0 {
+        let safeType = localSafeReceiverCallType(env, registry, expression)
+        if safeType == "Unknown" { return "" }
+        return safeType
+    }
+    if kind == "IndexAccess" and expression.operands.length() > 0 {
+        let collection = localTypeOfExpression(env, registry, expression.operands[0])
+        return localElementType(env, localStripNullable(collection), false)
+    }
+    return ""
+}
+
 // The type of `a?.x` from the type of `x` read off a present `a`: `T?`
 // (a nullable `x` stays as it is), "" when unknown or Void.
 fun localSafeChainResult(identity: String) r: String {
@@ -2827,9 +2858,6 @@ fun localPropagatedType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry
 // (normalizeImportedReceiverCalls) rewrites the tree.
 fun localImportedReceiverTarget(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode) r: Int {
-    // A `?.` link calls on a present receiver only; it stays a method call
-    // (generateSafeMethodCallState tests the receiver first).
-    if (expression.safeCall or expression.safeLink) { return -1 }
     let name = expression.callee
     var i = 0
     while i < env.importedReceiverNames.length() {
@@ -2876,6 +2904,9 @@ fun localNormalizeImportedReceiver(env: LocalTypeEnv, registry: SemanticDeclarat
     let target = localImportedReceiverTarget(env, registry, expression)
     if target < 0 { return }
     let callee = localImportedReceiverCallee(env, registry, expression, target)
+    // A `?.` link (`x?.f()`, `a?.b.f()`) keeps its safeCall/safeLink mark:
+    // the call runs on the payload of a present receiver, its first
+    // argument (localSafeReceiverCallType, codegen safeChainPlainLinkState).
     if expression.operands.length() == 1 {
         let receiverArgument = expression.operands.pop()
         prependCallArgument(expression, receiverArgument)
@@ -2902,6 +2933,8 @@ fun localImportedReceiverCallType(env: LocalTypeEnv, registry: SemanticDeclarati
     call.literalType = expression.literalType
     call.unsafeContext = expression.unsafeContext
     call.callee = localImportedReceiverCallee(env, registry, expression, target)
+    call.safeCall = expression.safeCall
+    call.safeLink = expression.safeLink
     if expression.operands.length() == 1 {
         call.arguments.push(cloneParserExpression(expression.operands[0]))
     } else {
@@ -2916,6 +2949,36 @@ fun localImportedReceiverCallType(env: LocalTypeEnv, registry: SemanticDeclarati
         i = i + 1
     }
     return localTypeOfExpression(env, registry, call)
+}
+
+// The result type of a normalised `?.` call `f(receiver, args)` on the
+// payload of a present receiver: the call typed with its first argument
+// unwrapped. "Unknown" when it does not resolve.
+fun localSafeReceiverCallType(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: String {
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.operator = expression.operator
+    call.literalType = expression.literalType
+    call.unsafeContext = expression.unsafeContext
+    call.callee = expression.callee
+    let receiver = cloneParserExpression(expression.arguments[0])
+    if localTypeIsRawNullable(localTypeOfExpression(env, registry, receiver)) {
+        let unwrapped = ParserExpressionNode.new()
+        unwrapped.kind = "MethodCall"
+        unwrapped.callee = "unwrap"
+        unwrapped.variableName = "unwrap"
+        unwrapped.operands.push(receiver)
+        call.arguments.push(unwrapped)
+    } else {
+        call.arguments.push(receiver)
+    }
+    var i = 1
+    while i < expression.arguments.length() {
+        call.arguments.push(cloneParserExpression(expression.arguments[i]))
+        i = i + 1
+    }
+    return localTypeOfCall(env, registry, call)
 }
 
 // Type identity of an expression, or "" when it cannot be resolved. The
@@ -3017,6 +3080,14 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     }
     if kind == "Cast" {
         return localResolveLocalSpelling(env, registry, expression.literalValue, false)
+    }
+    // `x?.f()` of an imported receiver function, normalised to `f(x)`.
+    if kind == "Call" and (expression.safeCall or expression.safeLink) and
+        expression.arguments.length() > 0 {
+        let safeType = localSafeReceiverCallType(env, registry, expression)
+        if safeType == "Unknown" or safeType == "" { return "" }
+        if safeType == "Void" { return "Void" }
+        return localSafeChainResult(safeType)
     }
     if kind == "Call" or kind == "MethodCall" {
         let callType = localTypeOfCall(env, registry, expression)
@@ -3144,7 +3215,12 @@ fun localTypeOfExpression(env: LocalTypeEnv, registry: SemanticDeclarationRegist
     if kind == "Elvis" or kind == "NullCoalesce" {
         if expression.operands.length() < 2 { return "" }
         let left = localTypeOfExpression(env, registry, expression.operands[0])
-        if left != "" and left != "Null" { return localStripNullable(left) }
+        if left != "" and left != "Null" {
+            // `a ?: b` with a nullable fallback is nullable (Kotlin).
+            if localTypeIsRawNullable(left) and localTypeIsRawNullable(
+                localTypeOfExpression(env, registry, expression.operands[1])) { return left }
+            return localStripNullable(left)
+        }
         let right = localTypeOfExpression(env, registry, expression.operands[1])
         if right == "Null" { return "" }
         return right
@@ -7084,6 +7160,19 @@ fun localFieldRootArmValueOwns(env: LocalTypeEnv, registry: SemanticDeclarationR
     return 0
 }
 
+// A payload extraction on a fresh raw `T?` call result moves the payload
+// out when the payload is an owner: not Copy, not a Link (a Copy handle),
+// not a generic parameter (no concrete layout to move), and the call is not
+// a `?.` chain link (`(a?.f())!!` is lowered from the chain itself).
+fun localRawNullableExtractionMoves(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    source: ParserExpressionNode, receiver: String) r: Bool {
+    if source.safeCall or source.safeLink or source.kind == "SafeNavigation" { return false }
+    if not localTypeIsRawNullable(receiver) or receiver.contains("generic:") { return false }
+    let payload = localRawNullablePayload(receiver)
+    if payload == "" or localTypeBaseName(payload) == "Link" { return false }
+    return ownershipTypeIsCopy(registry, env.functionOwner, payload) == 0
+}
+
 // Rename a payload extraction to its consuming form when the shared
 // decision above allows it. Runs before the call's own operands are walked.
 fun localRewriteConsumingExtraction(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
@@ -7111,6 +7200,15 @@ fun localRewriteConsumingExtraction(resolver: LocalTypeResolver, registry: Seman
         let source = expression.operands[0]
         if not localCallResultIsOwned(env, registry, source) { return }
         receiver = localTypeOfExpression(env, registry, source)
+        // `find(k)!!` on a fresh `T?`: nothing else sees the box, so the
+        // payload moves out (Kotlin `val b = find(k)!!` keeps it) and the
+        // box is dropped. A Copy payload is only read.
+        if localRawNullableExtractionMoves(env, registry, source, receiver) {
+            resolver.table.rewroteConsumingExtraction = true
+            expression.callee = "intoSome"
+            expression.variableName = "intoSome"
+            return
+        }
     } else {
         let name = expression.literalValue
         if expression.operands.length() > 0 or name.contains(".") { return }

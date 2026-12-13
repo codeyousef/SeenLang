@@ -1840,8 +1840,12 @@ fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRe
     if kind == "Call" {
         let signature = semNullCallSignature(result, registry, moduleName,
             expression.callee)
-        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
-        return ""
+        if signature < 0 { return "" }
+        // `x?.f()` of an imported receiver function: null when x is.
+        if expression.safeCall or expression.safeLink {
+            return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, signature))
+        }
+        return semNullSignatureReturnSpelled(result, registry, signature)
     }
     if kind == "StructLiteral" {
         return semNullDeclaredWrapperSpelling(registry, moduleName,
@@ -1851,9 +1855,12 @@ fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRe
         expression.operands.length() > 1 {
         let left = semNullTypeOf(result, registry, expression.operands[0], bindings,
             moduleName)
-        if semNullIsNullable(left) { return semNullPayload(left) }
-        return semNullTypeOf(result, registry, expression.operands[1], bindings,
+        let fallback = semNullTypeOf(result, registry, expression.operands[1], bindings,
             moduleName)
+        // `a ?: b` with a nullable fallback is nullable (Kotlin).
+        if semNullIsNullable(left) and semNullIsNullable(fallback) { return left }
+        if semNullIsNullable(left) { return semNullPayload(left) }
+        return fallback
     }
     return ""
 }
@@ -1997,6 +2004,82 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
         }
         segmentStart = dot + 1
     }
+}
+
+// The type a link of a `?.` chain reads on a present receiver, before the
+// chain makes it nullable: the field `b` of `a?.b`, the result of `m()` in
+// `a?.m()` or `a?.x.m()`. "" when unknown.
+fun semNullSafeLinkPlainSpelled(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+    if expression.kind == "SafeNavigation" and expression.operands.length() > 0 {
+        let receiver = semNullTypeOf(result, registry, expression.operands[0], bindings,
+            moduleName)
+        if receiver == "" { return "" }
+        return semNullFieldSpelled(result, registry, moduleName, receiver,
+            expression.variableName)
+    }
+    if expression.kind == "MethodCall" {
+        let receiver = semNullReceiverSpelled(result, registry, expression, bindings,
+            moduleName)
+        if receiver == "" { return "" }
+        let signature = semNullMethodSignature(result, registry, moduleName,
+            receiver, expression.callee)
+        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
+        if semNullPayload(receiver) == "String" and
+            localBuiltinStringMethodKnown(expression.callee) {
+            return localBuiltinStringMethodType(expression.callee)
+        }
+    }
+    // `x?.f()` of an imported receiver function, normalised to `f(x)`.
+    if expression.kind == "Call" {
+        let signature = semNullCallSignature(result, registry, moduleName,
+            expression.callee)
+        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
+    }
+    return ""
+}
+
+// The name a call is written with: `f` of a canonical `module::f`.
+fun semNullCallShownName(callee: String) r: String {
+    let qualified = callee.lastIndexOf("::")
+    if qualified >= 0 { return callee.substring(qualified + 2, callee.length()) }
+    return callee
+}
+
+// `a?.b.c` where `b` is itself nullable: Kotlin rejects the plain `.c` on a
+// value that may be null even when `a` is present. `a?.b?.c` skips the
+// rest of the chain on either null.
+fun semNullCheckSafeLink(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    if not expression.safeLink or expression.operands.length() == 0 { return }
+    let previous = expression.operands[0]
+    if not previous.safeCall and not previous.safeLink { return }
+    let plain = semNullSafeLinkPlainSpelled(result, registry, previous, bindings,
+        moduleName)
+    if not semNullIsNullable(plain) { return }
+    var member = expression.variableName
+    if expression.kind == "MethodCall" or expression.kind == "Call" {
+        member = semNullCallShownName(expression.callee) + "(...)"
+    }
+    var written = "'?." + member + "'"
+    if expression.kind == "IndexAccess" { written = "'?.get(...)'" }
+    var link = "'." + member + "'"
+    if expression.kind == "IndexAccess" { link = "'[...]'" }
+    var described = "the value before " + link
+    if previous.kind == "SafeNavigation" and previous.safeLink {
+        described = "'." + previous.variableName + "'"
+    } else if previous.kind == "SafeNavigation" {
+        described = "'?." + previous.variableName + "'"
+    }
+    if previous.kind == "MethodCall" or previous.kind == "Call" {
+        described = "the result of '" + semNullCallShownName(previous.callee) + "'"
+    }
+    result.addError("E_NULLABLE_UNCHECKED", described + " has type " +
+        semNullShow(plain) + " and may be null even when the receiver before '?.' is present, so " +
+        link + " cannot follow it; write " + written +
+        " to skip the rest of the chain when it is null", file, line, column)
 }
 
 fun semNullOrderingOperator(operator: String) r: Bool {
@@ -2324,10 +2407,17 @@ fun semNullCheckExpression(result: LexicalSemanticResult, registry: SemanticDecl
         semNullCheckReceiver(result, registry, expression, bindings, moduleName, file,
             line, column)
     }
+    if expression.safeLink {
+        semNullCheckSafeLink(result, registry, expression, bindings, moduleName, file,
+            line, column)
+    }
     if kind == "Call" {
         let signature = semNullCallSignature(result, registry, moduleName,
             expression.callee)
+        // A `?.` call passes the payload of its present receiver (the first
+        // argument), never the nullable itself.
         var i = 0
+        if expression.safeCall or expression.safeLink { i = 1 }
         while signature >= 0 and i < expression.arguments.length() {
             semNullCheckValueInto(result, registry,
                 semNullSignatureParam(signature, i), expression.arguments[i],
