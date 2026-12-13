@@ -261,8 +261,11 @@ safe_unchecked_count=$(sed -E 's/\x1b\[[0-9;]*m//g' "$TMP_DIR/safe-unchecked.log
     exit 1
 }
 # `when` rejections: a non-Bool condition, a `when` value with no `else`,
-# and an `is` test that no run-time information could decide.
-for case in "when-condition|E_WHEN_CONDITION_NOT_BOOL|fun main() r: Int {|    let n = 3|    return when {|        n -> 1|        else -> 0|    }|}" \
+# an `is` test that no run-time information could decide, and a subject
+# binding (`when (let x = e)`) inside an operand, where hoisting it would
+# change evaluation order.
+for case in "when-binding-position|E_WHEN_SUBJECT_BINDING|fun f(n: Int) r: Int { return n }|fun main() r: Int {|    let total = 1 + when (let x = f(2)) {|        2 -> x|        else -> 0|    }|    return total|}" \
+    "when-condition|E_WHEN_CONDITION_NOT_BOOL|fun main() r: Int {|    let n = 3|    return when {|        n -> 1|        else -> 0|    }|}" \
     "when-exhaustive|E_WHEN_NOT_EXHAUSTIVE|fun main() r: Int {|    let n = 3|    let v = when {|        n > 1 -> 1|    }|    return v|}" \
     "when-subject-exhaustive|E_WHEN_NOT_EXHAUSTIVE|fun pick(s: String) r: Int {|    return when (s) {|        \"a\", \"b\" -> 1|    }|}|fun main() r: Int { return pick(\"a\") }" \
     "when-is|E_WHEN_IS_UNCHECKABLE|fun pick(n: Int) r: Int {|    return when (n) {|        is String -> 1|        else -> 0|    }|}|fun main() r: Int { return pick(1) }"; do

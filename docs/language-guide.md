@@ -362,9 +362,32 @@ condition is:
 
 `Owner.Name` with a capitalized owner, and a bare capitalized `Name` that is
 not all upper case (`North`), is an enum variant when Name is one, and
-otherwise the value it names (`Limits.Max ->` compares with that constant).
-Every other name is a value, as in Kotlin: `limit ->` and `MAX ->` compare
-with `limit` and `MAX`.
+otherwise the value it names (`Limits.Max ->` compares with that constant,
+and `Threshold ->` with a local `Threshold`, which the arm reads: a moved or
+exclusively borrowed local is rejected there as anywhere else). Every other
+name is a value, as in Kotlin: `limit ->` and `MAX ->` compare with `limit`
+and `MAX`.
+
+The subject may be bound to a name, Kotlin's `when (val x = ...)` written
+with the binding keywords `let` or `var` (`when (let x: T = ...)` with a
+type). The name is the subject's value in the arms' conditions, guards and
+values, and is not visible after the `when`; the subject is still evaluated
+once, where the `when` is:
+
+```seen
+fun label(n: Int) r: String {
+    return when (let doubled = n * 2) {
+        0 -> "zero"
+        in 1..9 -> "small " + doubled.toString()
+        else -> "large " + doubled.toString()
+    }
+}
+```
+
+A bound `when` is a statement, a `let`/`var` initializer, an assigned value
+or a returned value; written inside an operand, an argument or a condition
+it is `E_WHEN_SUBJECT_BINDING` (bind the value with `let` before that
+statement instead).
 
 `when` without a subject takes Bool conditions, like an `if`/`else if`
 chain; commas mean "or":

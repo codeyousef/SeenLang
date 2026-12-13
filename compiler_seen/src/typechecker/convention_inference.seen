@@ -77,6 +77,7 @@ import parser.real_parser.{AnnotationNode}
 import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention}
 import parser.real_parser.{functionImplMethodName}
+import parser.real_parser.{parserWhenPatternHasValue}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
 import typechecker.semantic_registry.{semanticCanonicalDeclaration, semanticLinkTargetObstacleIn}
 import typechecker.local_types.{LocalTypeTable, localImplicitNullableConstruction}
@@ -584,6 +585,9 @@ fun cwMoveValue(w: ConventionWalk, registry: SemanticDeclarationRegistry, localT
         var arm = 0
         while arm < value.arguments.length() {
             let armNode = value.arguments[arm]
+            if armNode.operands.length() > 0 and parserWhenPatternHasValue(armNode.operands[0]) {
+                cwEval(w, registry, localTypes, program, armNode.operands[0].arguments[0])
+            }
             if armNode.operands.length() > 2 { cwEval(w, registry, localTypes, program, armNode.operands[2]) }
             if armNode.operands.length() > 1 {
                 cwMoveValue(w, registry, localTypes, program, armNode.operands[1], reason)
@@ -1266,6 +1270,10 @@ fun cwEval(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTypes:
         cwNoteLinkableArguments(w, registry, expression.literalType)
     }
     let kind = expression.kind
+    if parserWhenPatternHasValue(expression) {
+        cwEval(w, registry, localTypes, program, expression.arguments[0])
+        return
+    }
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
 

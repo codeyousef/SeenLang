@@ -46,6 +46,7 @@ import parser.real_parser.{parameterConvention, functionReceiverConvention}
 import parser.real_parser.{functionReturnConvention, seenGlobalIsThreadLocal}
 import parser.real_parser.{getUiSlotCount, getUiSlotBlock, parserClosureCaptureNames, parserClosureAssignedNames, parserClosureBlockId, closureHasBlock, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{getUiCallArgName, genericParameterCount}
+import parser.real_parser.{parserWhenPatternHasValue}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticClosedTypeIdentity, semanticFutureType, semanticFuturePayload, semanticResolveClosedTypeArgument}
 import typechecker.semantic_registry.{semanticIsBuiltinType}
@@ -1043,6 +1044,10 @@ fun bcConsumeAllUses(bc: BorrowCheck, expression: ParserExpressionNode)
         return
     }
 
+    if parserWhenPatternHasValue(expression) {
+        bcConsumeAllUses(bc, expression.arguments[0])
+        return
+    }
     if kind == "None" or kind == "Literal" or kind == "Sentinel" or
         kind == "Pattern" or kind == "PatternField" {
 
@@ -4375,6 +4380,10 @@ fun bcCollectNames(expression: ParserExpressionNode, names: Array<String>)
         return
     }
 
+    if parserWhenPatternHasValue(expression) {
+        bcCollectNames(expression.arguments[0], names)
+        return
+    }
     if kind == "None" or kind == "Literal" or kind == "Pattern" { return }
     if expression.literalType.startsWith("__ui_slots:") {
         var slot = 0
@@ -8794,6 +8803,11 @@ fun bcEval(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: L
         var arm = 0
         while arm < expression.arguments.length() {
             let armNode = expression.arguments[arm]
+            // The value the arm compares with (`Limit ->`) is read first.
+            if armNode.operands.length() > 0 and parserWhenPatternHasValue(armNode.operands[0]) {
+                bcEval(bc, registry, localTypes, program, rootBody,
+                    armNode.operands[0].arguments[0], 0)
+            }
             if armNode.operands.length() > 2 {
                 bcEval(bc, registry, localTypes, program, rootBody, armNode.operands[2], 0)
             }
