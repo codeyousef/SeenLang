@@ -132,6 +132,13 @@ for a class or Array field (`a?.inner`) it is a header around the borrowed
 field that frees only itself. `find(k)!!` and `find(k).expect(..)` kept by a
 binding or an `own` parameter move the payload out of the fresh box, which is
 then dropped.
+A fresh `T?` that is only read is a temporary as well: compared
+(`find(k) == null`, `find(a) == find(b)`), tested with `in`, used as a
+`when` subject or as text. When both arms of `a ?: b` are nullable, the
+result is the box of the arm that ran. The box of a fresh arm belongs to the
+binding, to the statement, or to the owner the result is handed to. A named
+arm handed to an owner moves, as in `return named ?: find(k)` or
+`let x = find(k) ?: named`.
 [Safe call temporaries](../tests/memory/test_safe_call_temporaries.seen)
 
 A class can declare a destructor. It runs first; then the owned fields are

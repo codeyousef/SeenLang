@@ -23,13 +23,14 @@ import codegen.ir_codegen_type_state.{isInlineDataStructState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, coerceBorrowedNullableTargetCoreImpl, prepareBorrowedNullablePayloadCoreImpl, prepareOwnedValueStoreCoreImpl}
 import codegen.ir_binary_tail_driver.{emitNullableLayerLoadState, nullableComparisonLayerState}
-import codegen.ir_binary_driver.{comparisonOperandTypeState, lowerComparisonOperandState}
+import codegen.ir_binary_driver.{comparisonOperandTypeState, lowerComparisonOperandState, lowerReadOnlyComparisonOperandState}
 import codegen.ir_string_interp_gen.{convertInterpolatedValueToStringImpl}
 import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_optimization.{narrowIsNullLiteralImpl}
 import codegen.ir_autofree_state.{dropBorrowedRequestReachesState, dropResultCannotBorrowState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
+import codegen.ir_autofree_state.{dropNullableElvisFreshState, dropNullableElvisMixedState, dropNullableElvisArmFreshState}
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
@@ -243,12 +244,37 @@ fun emitOptionTypedPayloadState(output: StringBuilder, boxReg: String,
 
 // `found ?: fallback` whose fallback is nullable (`a?.n ?: b?.n`, `x ?: y`
 // on two `T?`): the found `T?` itself when it holds a value, else the
-// fallback, as a `T?` (Kotlin). The result is read as a borrow of whichever
-// arm ran; a fresh found box is not parked, so a binding never outlives it.
+// fallback, as a `T?` (Kotlin). Who owns the result's box:
+// - every arm fresh (dropNullableElvisFreshState): the result is a fresh
+//   box its consumer owns or parks, as for a call result;
+// - an owning consumer (`return`, a store, an own argument, a let whose
+//   arms all hand their box over, dropNullableElvisOwnsArmsState) takes
+//   the box of a named arm too: that owner moves on its edge, as the
+//   checker consumes it;
+// - otherwise, with one fresh arm (dropNullableElvisMixedState), the result
+//   borrows the other arm on its edge, so the fresh arm's box gets its own
+//   owner, the word phi(fresh arm, 0): the let's hidden slot (flaggedOwner,
+//   `let x = holder.b ?: find(k)`), or a statement temporary when the
+//   consumer only reads the result (borrowedResult).
+// A null found box owns nothing (null is the zero word).
 fun generateNullableElvisState(ctx: CodegenLoweringContext,
-    expr: ParserExpressionNode) r: String {
+    expr: ParserExpressionNode, owningResult: Bool, borrowedResult: Bool) r: String {
     let flaggedOwner = dropTakeElvisOwnerRequestState()
     let left = expr.operands[0]
+    let right = expr.operands[1]
+    let allFresh = dropNullableElvisFreshState(ctx, expr)
+    let mixed = dropNullableElvisMixedState(ctx, expr)
+    var leftOwned = false
+    var rightOwned = false
+    if mixed {
+        leftOwned = not narrowIsNullLiteralImpl(left) and dropNullableElvisArmFreshState(ctx, left)
+        rightOwned = not leftOwned
+    }
+    // The pre-existing flagged form (`let x = header ?: fresh`): the
+    // fallback, fresh or a named owner moved into the slot.
+    if flaggedOwner and not mixed { rightOwned = true }
+    let movesNamed = owningResult and not flaggedOwner and not allFresh
+    let parksOwner = mixed and not flaggedOwner and not owningResult and borrowedResult
     var leftReg: String = ""
     if isSafeValueNodeState(left) { leftReg = generateSafeValueState(ctx, left) }
     else { leftReg = lowerExpression(ctx, left) }
@@ -265,11 +291,15 @@ fun generateNullableElvisState(ctx: CodegenLoweringContext,
     let foundLabel = branchLabels[0]
     let fallbackLabel = branchLabels[1]
     let endLabel = branchLabels[2]
+    if movesNamed {
+        dropElvisMoveFallbackState(getSharedCodegenState().output, left,
+            getSharedCodegenState().varNames)
+    }
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     enterNullishElseBranchImpl(getSharedCodegenState().output, fallbackLabel)
-    let rightReg = lowerExpression(ctx, expr.operands[1])
-    if flaggedOwner {
-        dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1],
+    let rightReg = lowerExpression(ctx, right)
+    if (flaggedOwner and rightOwned) or movesNamed {
+        dropElvisMoveFallbackState(getSharedCodegenState().output, right,
             getSharedCodegenState().varNames)
     }
     let elseJoinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
@@ -277,13 +307,20 @@ fun generateNullableElvisState(ctx: CodegenLoweringContext,
     getSharedCodegenState().output.append(elseJoinLabel + ":\n")
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     cseClear()
-    let resultLlvm = mapTypeState(inferLoweredExpressionType(ctx, expr))
+    let resultType = inferLoweredExpressionType(ctx, expr)
+    let resultLlvm = mapTypeState(resultType)
     let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         endLabel, resultLlvm, leftReg, foundLabel, rightReg, elseJoinLabel)
-    if flaggedOwner and resultLlvm == "i64" {
-        dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), "i64", "0", foundLabel, rightReg,
-            elseJoinLabel))
+    if (flaggedOwner or parksOwner) and resultLlvm == "i64" {
+        var foundOwner: String = "0"
+        if leftOwned { foundOwner = leftReg }
+        var fallbackOwner: String = "0"
+        if rightOwned { fallbackOwner = rightReg }
+        let ownerReg = emitPhiMergeValueImpl(getSharedCodegenState().output,
+            getFeatureRegBoxImpl(), "i64", foundOwner, foundLabel, fallbackOwner,
+            elseJoinLabel)
+        if flaggedOwner { dropNoteElvisOwnerRegState(ownerReg) }
+        else { dropParkTemporaryReceiverState(ownerReg, resultType) }
     }
     return merged
 }
@@ -357,7 +394,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
 
     // `a ?: b` with a nullable fallback is itself nullable.
     if expr.operands.length() == 2 and isTopLevelNullableTypeImpl(inferLoweredExpressionType(ctx, expr)) {
-        return generateNullableElvisState(ctx, expr)
+        return generateNullableElvisState(ctx, expr, owningResult, borrowedResult)
     }
     // `a?.b ?: fallback` tests the chain itself, with no box in between.
     if expr.operands.length() == 2 and isSafeValueNodeState(expr.operands[0]) {
@@ -519,6 +556,20 @@ fun parkFreshSafeReceiverSourceState(ctx: CodegenLoweringContext,
     }
 }
 
+// Whether the value of the `?.` link `expr` over a receiver of
+// receiverType keeps nothing of that receiver: a scalar, a String (its
+// consumers take their own count), Void, or a fresh owner.
+fun safeChainValueKeepsNothingState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, receiverType: String) r: Bool {
+    let view = ParserExpressionNode.new()
+    view.kind = "PrecomputedValue"
+    view.literalType = safeValuePayloadTypeState(receiverType)
+    let plainView = safeChainPlainState(expr, view)
+    let plainType = inferLoweredExpressionType(ctx, plainView)
+    return plainType == "Void" or dropFieldReadDetachedState(plainType) or
+        dropInitializerShapeState(ctx, plainView) == 1
+}
+
 // Lower the `?.` chain `expr` up to its plain value. Every `?.` receiver is
 // lowered once and tested; a null one branches to nullLabel. Returns the
 // plain value on the edge where all of them were present (the current
@@ -538,18 +589,20 @@ fun lowerSafeChainPlainValueState(ctx: CodegenLoweringContext,
         // a comparison reads it.
         receiverType = comparisonOperandTypeState(receiverExpr,
             inferLoweredExpressionType(ctx, receiverExpr))
+        // A receiver the value keeps nothing of is only read: a nullable
+        // `?:` with one fresh arm parks that arm itself.
+        let savedBorrow = setBorrowedExpressionRequest(
+            safeChainValueKeepsNothingState(ctx, expr, receiverType) and
+            dropNullableElvisMixedState(ctx, receiverExpr))
         receiverReg = lowerComparisonOperandState(ctx, receiverExpr, receiverType)
+        setBorrowedExpressionRequest(savedBorrow)
     }
     let payloadType = safeValuePayloadTypeState(receiverType)
     let view = ParserExpressionNode.new()
     view.kind = "PrecomputedValue"
     view.literalType = payloadType
-    let plainView = safeChainPlainState(expr, view)
-    let plainType = inferLoweredExpressionType(ctx, plainView)
-    // Whether the value keeps nothing of the receiver: a scalar, a String
-    // (its consumers take their own count), Void, or a fresh owner.
-    if plainType == "Void" or dropFieldReadDetachedState(plainType) or
-        dropInitializerShapeState(ctx, plainView) == 1 {
+    let plainType = inferLoweredExpressionType(ctx, safeChainPlainState(expr, view))
+    if safeChainValueKeepsNothingState(ctx, expr, receiverType) {
         parkFreshSafeReceiverState(ctx, receiverExpr, receiverType, receiverReg)
     }
     let payload = ParserExpressionNode.new()
@@ -823,10 +876,7 @@ fun generateNullableTextState(ctx: CodegenLoweringContext,
     if boxType == "Null" or not boxType.endsWith("?") or isLinkTypeName(boxType) or
         boxType.startsWith("(") or boxType.startsWith("fn(") or
         nullableComparisonLayerState(boxType) == "" { return "" }
-    let boxReg = lowerComparisonOperandState(ctx, operand, boxType)
-    if dropFreshNullableBoxState(ctx, operand, boxType) {
-        dropParkTemporaryReceiverState(boxReg, boxType)
-    }
+    let boxReg = lowerReadOnlyComparisonOperandState(ctx, operand, boxType)
     let nullLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     let endLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     let payload = emitSafeReceiverTestState(boxReg, boxType, nullLabel)

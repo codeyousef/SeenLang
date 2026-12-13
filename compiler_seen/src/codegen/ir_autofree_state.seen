@@ -1165,6 +1165,17 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
         return false
     }
     if initializer.operands.length() != 2 { return false }
+    // A nullable `?:`: when every arm hands its box over the let owns the
+    // result outright (dropNullableElvisOwnsArmsState); fresh on one arm and
+    // borrowed on the other (`holder.b ?: find(k)`) the slot owns the fresh
+    // box and the binding borrows the other arm.
+    if dropNullableElvisOwnsArmsState(ctx, initializer) { return false }
+    if dropNullableElvisMixedState(ctx, initializer) {
+        let resultType = inferLoweredExpressionType(ctx, initializer)
+        let resultKind = dropKindOfTypeState(resultType)
+        return resultKind != 0 and dropSlotLlvmType(resultKind, resultType) == "i64" and
+            mapTypeState(resultType) == "i64"
+    }
     let foundOwner = dropOwnerEntryOfExprState(initializer.operands[0], getSharedCodegenState().varNames)
     // A header binding or a header temporary yields only its borrowed
     // payload here; its box is released by its own owner.
@@ -1213,7 +1224,11 @@ fun dropNoteElvisOwnerState(ctx: CodegenLoweringContext, stmt: StatementNode, ow
     let reg = g_dropElvisOwnerReg
     g_dropElvisOwnerReg = ""
     if reg == "" or ownerSlot == "" { return }
-    let fallbackType = inferLoweredExpressionType(ctx, stmt.initializer.operands[1])
+    var fallbackType = inferLoweredExpressionType(ctx, stmt.initializer.operands[1])
+    // The owned arm of a mixed nullable `?:` may be the found one.
+    if dropNullableElvisMixedState(ctx, stmt.initializer) {
+        fallbackType = inferLoweredExpressionType(ctx, stmt.initializer)
+    }
     getSharedCodegenState().output.append("  store i64 " + reg + ", ptr " + ownerSlot + "\n")
     let activeIndex = findActiveVariableIndexWithGlobalStateImpl(getSharedCodegenState().varNames,
         stmt.variableName)
@@ -2671,6 +2686,10 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     // protocol, dropOwnsNullableViewHeaderState); a chain whose plain value is
     // already nullable owns what the plain chain owns (null is the zero
     // handle, which every drop treats as empty).
+    // `find(a) ?: find(b)`: a nullable `?:` of fresh boxes is a fresh box.
+    if (kind == "Elvis" or kind == "NullCoalesce") and dropNullableElvisFreshState(ctx, expr) {
+        return 1
+    }
     if isSafeValueNodeState(expr) {
         let plain = dropSafeValuePlainViewState(ctx, expr)
         let boxKind = dropSafeValueBoxKindForState(ctx, plain,
@@ -2905,6 +2924,9 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if dropStatementDeclaredWithVarState(stmt) {
         shape = dropOwningInitializerShapeState(ctx, stmt.initializer, 0)
     }
+    // `let x = named ?: find(k)`: lowered as an owning consumer, a named arm
+    // moved into the binding (emitLetStatementInitializerState).
+    if shape == 0 and dropNullableElvisOwnsArmsState(ctx, stmt.initializer) { shape = 1 }
     // A plain value or a String stored into a `T?` slot is boxed by the
     // store (coerceOptionStoreValueCoreImpl); the let driver gave a String
     // its own count first. The binding owns that fresh box and its payload.
@@ -4333,9 +4355,11 @@ fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or not receiverType.endsWith("?") { return false }
     // A `?.` chain value boxed with its payload (dropSafeValueBoxKindState 1)
-    // is such a box too.
+    // is such a box too, and so is a nullable `?:` whose every arm is one
+    // (dropNullableElvisFreshState).
     if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
-        not isSafeValueNodeState(receiverExpr) { return false }
+        not isSafeValueNodeState(receiverExpr) and
+        not dropNullableElvisResultState(ctx, receiverExpr) { return false }
     if receiverExpr.callee.startsWith("__") { return false }
     if dropOwnsNullableViewHeaderState(ctx, receiverExpr) { return false }
     if dropKindOfTypeState(receiverType) != 4 { return false }
@@ -4346,6 +4370,76 @@ fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     if payload != "String" and payloadKind != 1 and payloadKind != 2 and
         not (payload != "" and dropResultCannotBorrowState(payload)) { return false }
     return dropInitializerShapeState(ctx, receiverExpr) == 1
+}
+
+// `found ?: fallback` whose result is itself nullable (generateNullableElvisState):
+// the result is whichever arm's `T?` ran.
+fun dropNullableElvisResultState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Elvis" and expr.kind != "NullCoalesce" { return false }
+    if expr.operands.length() != 2 { return false }
+    return isTopLevelNullableTypeImpl(inferLoweredExpressionType(ctx, expr))
+}
+
+// An arm of a nullable `?:` that hands over a box nobody else owns: a fresh
+// `T?` (dropFreshNullableBoxState) or a null literal (no box at all).
+fun dropNullableElvisArmFreshState(ctx: CodegenLoweringContext,
+    arm: ParserExpressionNode) r: Bool {
+    if narrowIsNullLiteralImpl(arm) { return true }
+    return dropFreshNullableBoxState(ctx, arm, inferLoweredExpressionType(ctx, arm))
+}
+
+// A nullable `?:` whose every arm is fresh (`find(a) ?: find(b)`) is itself a
+// fresh owned `T?`: its consumers own or park it exactly as a call result.
+fun dropNullableElvisFreshState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if not dropGlueActive() or not dropNullableElvisResultState(ctx, expr) { return false }
+    if narrowIsNullLiteralImpl(expr.operands[0]) and narrowIsNullLiteralImpl(expr.operands[1]) { return false }
+    return dropNullableElvisArmFreshState(ctx, expr.operands[0]) and
+        dropNullableElvisArmFreshState(ctx, expr.operands[1])
+}
+
+// An arm of a nullable `?:` that can hand its box to an owner of the
+// result: a fresh one, or a named `T?` owner, which then moves on its edge
+// (the ownership checker consumes it).
+fun dropNullableElvisArmHandsOverState(ctx: CodegenLoweringContext,
+    arm: ParserExpressionNode) r: Bool {
+    if dropNullableElvisArmFreshState(ctx, arm) { return true }
+    let entry = dropOwnerEntryOfExprState(arm, getSharedCodegenState().varNames)
+    if entry < 0 { return false }
+    let ownerType = dropOwnerType(entry)
+    return dropKindOfTypeState(ownerType) == 4 and
+        ownershipNullableHeaderPayload(ownerType) == "" and
+        not dropUsesMemberwiseCopyState(ownerType)
+}
+
+// `let x = a ?: b` on two `T?` whose every arm hands its box over
+// (`named ?: find(k)`, `find(a) ?: find(b)`): the binding owns the result,
+// as the checker merges the arms' ownership; the let lowers the `?:` as an
+// owning consumer, so a named arm moves on its edge.
+fun dropNullableElvisOwnsArmsState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if not dropGlueActive() or not dropNullableElvisResultState(ctx, expr) { return false }
+    return dropNullableElvisArmHandsOverState(ctx, expr.operands[0]) and
+        dropNullableElvisArmHandsOverState(ctx, expr.operands[1])
+}
+
+// A nullable `?:` with one fresh arm and one borrowed or named arm
+// (`named ?: find(k)`): the result is a borrow on one edge, so the fresh
+// box gets an owner of its own (generateNullableElvisState). A consumer that
+// only reads the result within its statement asks for that owner to be a
+// statement temporary by lowering the operand under the borrowed request
+// (lowerReadOnlyComparisonOperandState).
+fun dropNullableElvisMixedState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if not dropGlueActive() or not dropNullableElvisResultState(ctx, expr) { return false }
+    let left = expr.operands[0]
+    let right = expr.operands[1]
+    let leftFresh = dropNullableElvisArmFreshState(ctx, left)
+    let rightFresh = dropNullableElvisArmFreshState(ctx, right)
+    // A null literal arm owns no box.
+    return (leftFresh and not rightFresh and not narrowIsNullLiteralImpl(left)) or
+        (rightFresh and not leftFresh and not narrowIsNullLiteralImpl(right))
 }
 
 // The payload of a `?:` operand box moves to an owning consumer

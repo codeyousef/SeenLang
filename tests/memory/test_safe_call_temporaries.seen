@@ -11,7 +11,13 @@
 // - a `?.` value kept as a `T?` (a let binding, an argument, a return, a
 //   comparison, text) is a box owning a copy of a scalar or String or a
 //   fresh owner, or a header around a borrowed field; each is dropped once,
-//   and a present zero value is never mistaken for null.
+//   and a present zero value is never mistaken for null;
+// - a fresh `T?` only read (compared, a `when` subject, an `in` needle,
+//   text) is dropped when the statement ends, and the box of a fresh arm of
+//   a nullable `a ?: b` is owned by the binding, the statement or the owner
+//   the result is handed to (all of them used to leak; returning
+//   `named ?: find(k)`, directly or through a binding, dropped the box it
+//   returned).
 // Every round returns the allocator to its baseline and drops every Box it
 // made exactly once; AddressSanitizer catches a double drop.
 extern "C" fun seen_memory_used_bytes() r: Int64
@@ -250,10 +256,96 @@ fun safeValuesReference(rounds: Int) r: Int {
     return sum
 }
 
+// A named arm handed to an owner moves out of its binding.
+fun firstOf(k: Int) r: Box? {
+    let named = boxMaybe(k)
+    return named ?: boxMaybe(k + 1)
+}
+
+fun keptOf(k: Int) r: Box? {
+    let named = boxMaybe(k)
+    let kept = boxMaybe(k + 1) ?: named
+    return kept
+}
+
+class Slot {
+    var b: Box?
+}
+
+fun heldOf(k: Int) r: Int {
+    let named = boxMaybe(k)
+    let held = Slot{b: named ?: boxMaybe(k + 1)}
+    return held.b?.value ?: -1
+}
+
+// Fresh `T?` values consumed by a nullable `?:`, a comparison, a `when`
+// subject, an `in` test and text. Each round, v is the first odd of i, i + 1.
+fun nullableConsumers(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        let text = textMaybe(i + 1)
+        let both = boxMaybe(i) ?: boxMaybe(i + 1)
+        // A named arm of a let's `?:` moves into the binding.
+        let named = boxMaybe(i)
+        let foundFresh = boxMaybe(i + 1) ?: named
+        let other = boxMaybe(i)
+        let fallbackFresh = other ?: boxMaybe(i + 1)
+        let read = boxMaybe(i)
+        sum = sum + (both?.value ?: -1) + (foundFresh?.value ?: -1) +
+            (fallbackFresh?.value ?: -1) + (firstOf(i)?.value ?: -1) + (keptOf(i)?.value ?: -1) + heldOf(i)
+        sum = sum + ((textMaybe(i) ?: textMaybe(i + 1))?.length() ?: -1)
+        sum = sum + nameLength(textMaybe(i) ?: textMaybe(i + 1)) + nameLength(text ?: textMaybe(i))
+        if (intMaybe(i) ?: intMaybe(i + 1)) == null { abort("a present ?: read as null") }
+        if (read ?: boxMaybe(i + 1)) == null { abort("a present mixed ?: read as null") }
+        if boxMaybe(i) == null { sum = sum + 1 }
+        if textMaybe(i) != null { sum = sum + 2 }
+        if intMaybe(i) == i { sum = sum + 4 }
+        if textMaybe(i) == textMaybe(i) { sum = sum + 8 }
+        if textMaybe(i) == text { abort("a null text equals a present one") }
+        let boxed = when boxMaybe(i)?.value {
+            null -> 16
+            else -> 32
+        }
+        let texted = when textMaybe(i) {
+            null -> 64
+            else -> 128
+        }
+        let counted = when intMaybe(i) {
+            null -> 0
+            1 -> 256
+            else -> 512
+        }
+        sum = sum + boxed + texted + counted
+        if intMaybe(i) in 0..1000 { sum = sum + 1024 }
+        sum = sum + "{textMaybe(i)}".length() + "{intMaybe(i)}".length()
+        i = i + 1
+    }
+    return sum
+}
+
+fun nullableConsumersReference(rounds: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < rounds {
+        if i % 2 == 0 {
+            let v = i + 1
+            sum = sum + 6 * v + 3 * word(v).length() + 1 + 8 + 16 + 64 + 4 + 4
+        } else {
+            sum = sum + 6 * i + 3 * word(i).length() + 2 + 4 + 8 + 32 + 128 + 1024 +
+                word(i).length() + i.toString().length()
+            if i == 1 { sum = sum + 256 } else { sum = sum + 512 }
+        }
+        i = i + 1
+    }
+    return sum
+}
+
 fun run(which: Int, rounds: Int) r: Int {
     if which == 0 { return extractions(rounds) }
     if which == 1 { return safeCalls(rounds) }
     if which == 2 { return safeValues(rounds) }
+    if which == 4 { return nullableConsumers(rounds) }
     return iteratorLoops(rounds)
 }
 
@@ -261,6 +353,7 @@ fun reference(which: Int, rounds: Int) r: Int {
     if which == 0 { return extractionsReference(rounds) }
     if which == 1 { return safeCallsReference(rounds) }
     if which == 2 { return safeValuesReference(rounds) }
+    if which == 4 { return nullableConsumersReference(rounds) }
     return iteratorLoopsReference(rounds)
 }
 
@@ -290,6 +383,7 @@ fun main() r: Int {
     check("safe calls", 1, rounds)
     check("safe values", 2, rounds)
     check("iterator loops", 3, rounds)
-    println("PASS: extractions, safe calls, safe values and iterator loops drop their temporaries exactly once")
+    check("nullable consumers", 4, rounds)
+    println("PASS: extractions, safe calls, safe values, iterator loops and nullable consumers drop their temporaries exactly once")
     return 0
 }
