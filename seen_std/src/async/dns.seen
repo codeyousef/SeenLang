@@ -95,9 +95,9 @@ class AsyncDnsQuery {
         var closeFailed = false
         let closed = this.descriptor.close()
         if closed.isErr() { closed.intoErr().free(); closeFailed = true } else { closed.releaseContainer() }
-        if this.notifications.release() != (0 as Int32) {
-            abort("DNS query notification counter could not be retired")
-        }
+        let retired = this.notifications.release()
+        if retired.isErr() { abort("DNS query notification counter could not be retired") }
+        retired.releaseContainer()
         this.quota.release()
         this.question.release()
         this.response.release()
@@ -213,9 +213,9 @@ class AsyncDnsResolver {
 
     // Ends the resolver. Its queries must be released first; close() checks.
     fun release() r: Void {
-        if this.quota.release() != (0 as Int32) {
-            abort("DNS resolver released with outstanding queries")
-        }
+        let retired = this.quota.release()
+        if retired.isErr() { abort("DNS resolver released with outstanding queries") }
+        retired.releaseContainer()
         this.server.release(); this.free()
     }
 }

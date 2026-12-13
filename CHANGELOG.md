@@ -776,6 +776,20 @@ memory-safety work is complete.
 
 ### Changed
 
+- `AsyncEventLoop.register(task, descriptor, interest, timerDeadline, ctx)`
+  takes the callback job alone. The old form also took a borrowed witness
+  view of the same job, so a matching registration aliased one owner as two
+  arguments and the 0.23 ownership checker rejected it
+  (`E_OWNERSHIP_USE_AFTER_MOVE`): only a mismatched witness could reach the
+  call. `T` is closed, so no witness is needed; the unusable
+  `OwnedAsyncIoJob.bind` is removed (use `own`). A rejection still returns
+  the exact job and descriptor.
+- `AsyncIoLeaseCounter.release()` returns
+  `Result<Bool, Refused<AsyncIoLeaseCounter, AsyncError>>`. It returned a
+  status while consuming the counter, so a release refused for outstanding
+  leases could not be retried and leaked the counter; the refusal now hands
+  the live counter back (`async.unavailable`, operation `io.lease.release`).
+
 - `&local` is the address of the local's slot for every type, a class local
   included, so `*(&c)` is `c`. A class local had yielded its handle, so
   `*(&c)` loaded the object's first word. The object's own address is the
@@ -996,6 +1010,10 @@ memory-safety work is complete.
   freed at statement end; a static method returning `borrow dyn` no longer
   drops the caller's object. Boxes for `Array<dyn T>.push` use the trait's
   declared (quoted) vtable name, so they link.
+- The event loop accepted deregistration status 6, which the readiness
+  runtime never returns (an unwatched descriptor, ENOENT, is already 0); the
+  dead condition is gone and every nonzero status keeps the registration
+  for retry.
 - Executor job witnesses are plain data (`ExecutorJobWitness`) that own
   nothing; `executorCaptureWitness` borrowed a trait box nobody could free.
   `ExecutorOwnedJob.bind` and `OwnedAsyncIoJob.bind` no longer free the
