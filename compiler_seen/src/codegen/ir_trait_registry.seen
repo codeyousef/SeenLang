@@ -1,19 +1,56 @@
 // Trait registry helpers extracted from llvm_ir_gen.seen.
 
 import codegen.ir_method_return_type_lookup.{getMethodReturnTypeImpl}
-import parser.real_parser.{FunctionNode}
+import parser.real_parser.{FunctionNode, functionDecoratorArgument, functionImplMethodName}
+import codegen.ir_module_function_identity.{moduleTransparentAliasAtImpl, g_moduleFunctionOwner}
 
 // Native symbols of trait implementation methods, keyed by (target, trait,
 // name) as Target__Trait__name (parser keyLastImplMethod).
 var g_implMethodSymbols: Array<String> = Array<String>()
+// The key each symbol is found by, parallel to g_implMethodSymbols: the
+// symbol itself, or for an impl declared for a transparent alias
+// (`impl Measured for ScoreAlias`) the alias target's keyed name
+// (Score__Measured__measure), so a call on the target reaches the one
+// definition, which keeps its written name.
+var g_implMethodKeys: Array<String> = Array<String>()
 
 fun registerImplMethodSymbolImpl(symbol: String) r: Void {
+    registerImplMethodSymbolKeyedImpl(symbol, symbol)
+}
+
+fun registerImplMethodSymbolKeyedImpl(symbol: String, key: String) r: Void {
     var i = 0
     while i < g_implMethodSymbols.length() {
         if g_implMethodSymbols[i] == symbol { return }
         i = i + 1
     }
     g_implMethodSymbols.push(symbol)
+    g_implMethodKeys.push(key)
+}
+
+// The type an impl method's receiver means: the target of a transparent
+// (non-distinct) alias the impl was declared for, else the written target.
+// Only the type leaf matters (the impl registry and vtables name it so).
+fun implTargetTypeLeafImpl(fn: FunctionNode) r: String {
+    let written = functionDecoratorArgument(fn, "impl_target")
+    if written == "" { return "" }
+    let resolved = moduleTransparentAliasAtImpl(written, g_moduleFunctionOwner)
+    if resolved == "" or resolved.endsWith("?") { return implTypeLeafImpl(written) }
+    return implTypeLeafImpl(resolved)
+}
+
+// Register an `impl Trait for Target` method: found by Target's keyed name,
+// with an alias target resolved (implTargetTypeLeafImpl).
+fun registerImplMethodFunctionImpl(fn: FunctionNode, symbol: String) r: Void {
+    let traitName = functionDecoratorArgument(fn, "impl_trait")
+    let written = functionDecoratorArgument(fn, "impl_target")
+    let leaf = implTargetTypeLeafImpl(fn)
+    if traitName == "" or written == "" or leaf == implTypeLeafImpl(written) {
+        registerImplMethodSymbolImpl(symbol)
+        return
+    }
+    registerImplMethodSymbolKeyedImpl(symbol,
+        implMethodSymbolImpl(leaf, traitName, functionImplMethodName(fn)))
 }
 
 // Native symbol of the trait implementation method a call `value.method()`
@@ -29,18 +66,24 @@ fun implMethodSymbolCandidateImpl(typeSpelling: String, method: String) r: Strin
     var i = 0
     while i < g_implMethodSymbols.length() {
         let symbol = g_implMethodSymbols[i]
-        if symbol.length() > prefix.length() + suffix.length() and
-            symbol.startsWith(prefix) and symbol.endsWith(suffix) {
-            let traitName = symbol.substring(prefix.length(),
-                symbol.length() - suffix.length())
-            if not traitName.contains("__") {
-                if found != "" and found != symbol { return "?" }
-                found = symbol
-            }
+        // Found by its key (an alias target's name) or by its written name
+        // (a receiver spelled by the alias itself).
+        if implMethodNameMatchesImpl(g_implMethodKeys[i], prefix, suffix) or
+            implMethodNameMatchesImpl(symbol, prefix, suffix) {
+            if found != "" and found != symbol { return "?" }
+            found = symbol
         }
         i = i + 1
     }
     return found
+}
+
+// Whether `name` is Type__Trait__method for the given "Type__" prefix and
+// "__method" suffix, with a single trait name between them.
+fun implMethodNameMatchesImpl(name: String, prefix: String, suffix: String) r: Bool {
+    if name.length() <= prefix.length() + suffix.length() or
+        not name.startsWith(prefix) or not name.endsWith(suffix) { return false }
+    return not name.substring(prefix.length(), name.length() - suffix.length()).contains("__")
 }
 
 // Traits the type arguments of the function being generated were bound by
@@ -100,9 +143,10 @@ fun implMethodSymbolBoundImpl(typeSpelling: String, method: String) r: String {
                 let keyed = implMethodSymbolImpl(typeName, g_implBoundTraits[b], method)
                 var k = 0
                 while k < g_implMethodSymbols.length() {
-                    if g_implMethodSymbols[k] == keyed {
-                        if bound != "" and bound != keyed { bound = "?" }
-                        else if bound == "" { bound = keyed }
+                    if g_implMethodKeys[k] == keyed or g_implMethodSymbols[k] == keyed {
+                        let symbol = g_implMethodSymbols[k]
+                        if bound != "" and bound != symbol { bound = "?" }
+                        else if bound == "" { bound = symbol }
                     }
                     k = k + 1
                 }

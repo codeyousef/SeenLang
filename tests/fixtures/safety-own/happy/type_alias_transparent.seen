@@ -1,4 +1,4 @@
-// OUTPUT: alias shapes 156
+// OUTPUT: alias shapes 182
 // A transparent type alias is its target in every checker, as in code
 // generation: elements of a generic alias of Array (for, index and an
 // unannotated length), a field read through an own parameter typed by a
@@ -7,7 +7,10 @@
 // type, a trait implemented for an alias and used through a dyn alias and a
 // generic bound, and a bound spelled with an alias of the trait. Each was
 // rejected (E_OWNERSHIP_TYPE_UNRESOLVED, E_BORROW_IMMUTABLE,
-// E_UNKNOWN_METHOD) while the alias meant its target.
+// E_UNKNOWN_METHOD) while the alias meant its target. Code generation agrees:
+// the impl for ScoreAlias is Score's (direct, bound and dyn calls on a Score
+// reach it), a class passed for a dyn-alias parameter is boxed, and a value
+// already typed by the dyn alias is passed on unboxed.
 trait Measured {
     fun measure(this: Measured) r: Int
 }
@@ -78,6 +81,10 @@ fun viaView(view: MeasuredView) r: Int {
     return view.measure()
 }
 
+fun forwardView(view: MeasuredView) r: Int {
+    return viaView(view)
+}
+
 fun viaBound<T: Measured>(item: T) r: Int {
     return item.measure()
 }
@@ -101,6 +108,7 @@ fun main() r: Int {
     let s: ScoreAlias = Score{ points: 9 }
     total = total + s.measure()
     total = total + viaView(Score{ points: 10 })
+    total = total + forwardView(Score{ points: 13 })
     total = total + viaBound(Score{ points: 11 })
     total = total + viaAliasBound(Score{ points: 12 })
     println("alias shapes " + total.toString())
