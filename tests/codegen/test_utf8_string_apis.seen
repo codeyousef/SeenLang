@@ -1,0 +1,126 @@
+// String APIs on non-ASCII text. length(), byteAt(), substring() and
+// indexOf() count UTF-8 bytes; charAt() counts code points. Each API below
+// once ran a byte index up to length() through charAt(): wrong results on
+// Arabic, emoji and accented Latin text, and a bounds panic where charAt()
+// is checked. Every call here must give the exact UTF-8-correct result.
+import str.string.{split, padStart, padEnd, String_toUpperCase,
+    String_toLowerCase, String_reverse, String_toInt, String_toFloat}
+import str.escape.{StringEscape}
+import io.buffered.{BufferedReader}
+import json.parser.{JsonParser_new, parseJson, destroyJsonParseResult}
+import framework.routing.{isStaticPath, isValidPattern, splitPath, matchPath}
+import time.time.{parseTimestamp}
+import formats.safetensors.{safeTensorShardNameAllowed}
+
+var failures = 0
+
+fun check(condition: Bool, label: String) r: Void {
+    if not condition {
+        println("FAIL: " + label)
+        failures = failures + 1
+    }
+}
+
+fun checkEscape() r: Void {
+    let esc = StringEscape{}
+    check(esc.escapeJson("مرحبا \"😀\" é\n") == "مرحبا \\\"😀\\\" é\\n",
+        "escapeJson")
+    check(not esc.needsEscaping("مرحبا😀é"), "needsEscaping plain")
+    check(esc.needsEscaping("😀é\""), "needsEscaping quote after emoji")
+    // Percent-encoding works on UTF-8 bytes (RFC 3986).
+    check(esc.urlEncode("é 😀/ع") == "%C3%A9+%F0%9F%98%80%2F%D8%B9",
+        "urlEncode")
+    check(esc.escapeHtml("<ع>é&😀'") == "&lt;ع&gt;é&amp;😀&#39;", "escapeHtml")
+    check(esc.unescapeJson("مرحبا\\n😀\\\"é") == "مرحبا\n😀\"é",
+        "unescapeJson")
+}
+
+fun checkString() r: Void {
+    let pieces = split("aé😀ع", "")
+    check(pieces.length() == 4, "split empty delimiter count")
+    if pieces.length() == 4 {
+        check(pieces[0] == "a" and pieces[1] == "é" and pieces[2] == "😀" and
+            pieces[3] == "ع", "split empty delimiter pieces")
+    }
+    // Pad widths count characters, not bytes.
+    check(padStart("é😀", 4, '_') == "__é😀", "padStart")
+    check(padEnd("عا", 3, '.') == "عا.", "padEnd")
+    check(padStart("مرحبا", 5, '_') == "مرحبا", "padStart at width")
+    check(String_toUpperCase("héllo ع😀") == "HéLLO ع😀", "String_toUpperCase")
+    check(String_toLowerCase("HÉLLO😀") == "hÉllo😀", "String_toLowerCase")
+    check(String_reverse("aé😀ع") == "ع😀éa", "String_reverse")
+    check("aé😀ع".reverse() == "ع😀éa", "String.reverse()")
+    check("مرحبا".reverse() == "ابحرم", "String.reverse() Arabic")
+    check(String_toInt("-42é") == -42, "String_toInt trailing accent")
+    check(String_toInt("😀") == 0, "String_toInt emoji")
+    check(String_toFloat("3.5😀") == 3.5, "String_toFloat trailing emoji")
+}
+
+fun checkBuffered() r: Void {
+    let reader = BufferedReader.new("مرحبا\r\nhé😀\nend")
+    check(reader.readLine() == "مرحبا", "BufferedReader Arabic line")
+    check(reader.readChar() == 104, "BufferedReader readChar ASCII")
+    check(reader.readChar() == 233, "BufferedReader readChar é")
+    check(reader.readChar() == 128512, "BufferedReader readChar emoji")
+    check(reader.readLine() == "", "BufferedReader rest of line")
+    check(reader.remaining() == 3, "BufferedReader remaining bytes")
+    check(reader.readAll() == "end", "BufferedReader readAll")
+    check(reader.readChar() == -1, "BufferedReader end")
+}
+
+fun checkJson() r: Void {
+    let parser = JsonParser_new("")
+    check(parser.parseHex("00e9") == 233, "parseHex ASCII")
+    // Four bytes, three code points: not four hex digits.
+    check(parser.parseHex("é12") == -1, "parseHex accent")
+    let parsed = parseJson("\"é\\u00e9😀\"")
+    check(parsed.success == 1, "parseJson non-ASCII string")
+    if parsed.success == 1 {
+        check(parsed.value.unwrap().getString() == "éé😀", "parseJson value")
+    }
+    destroyJsonParseResult(parsed, true)
+}
+
+fun checkRouting() r: Void {
+    check(isStaticPath("/مرحبا/é😀"), "isStaticPath non-ASCII")
+    check(not isStaticPath("/é😀/:id"), "isStaticPath dynamic after emoji")
+    check(isValidPattern("/مرحبا/:id"), "isValidPattern Arabic")
+    check(not isValidPattern("/é//x"), "isValidPattern double slash")
+    check(not isValidPattern("/😀/"), "isValidPattern trailing slash")
+    let segments = splitPath("/مرحبا/é😀/x")
+    check(segments.length() == 3, "splitPath count")
+    if segments.length() == 3 {
+        check(segments[0] == "مرحبا" and segments[1] == "é😀" and
+            segments[2] == "x", "splitPath segments")
+    }
+    let params = matchPath("/users/:name", "/users/ميسي😀")
+    check(params.length() == 2, "matchPath count")
+    if params.length() == 2 {
+        check(params[0] == "name" and params[1] == "ميسي😀", "matchPath value")
+    }
+}
+
+fun checkMisc() r: Void {
+    check(parseTimestamp("-1700é") == 0, "parseTimestamp accent")
+    check(parseTimestamp("١٧") == 0, "parseTimestamp Arabic digits")
+    check(parseTimestamp("-17") == -17, "parseTimestamp ASCII")
+    check(not safeTensorShardNameAllowed("مرحبا-0001.safetensors"),
+        "safetensors shard name Arabic")
+    check(safeTensorShardNameAllowed("model-0001.safetensors"),
+        "safetensors shard name ASCII")
+}
+
+fun main() r: Int {
+    checkEscape()
+    checkString()
+    checkBuffered()
+    checkJson()
+    checkRouting()
+    checkMisc()
+    if failures != 0 {
+        println("FAIL: " + failures.toString() + " UTF-8 string API checks")
+        return 1
+    }
+    println("PASS: string APIs give UTF-8-correct results on non-ASCII text")
+    return 0
+}
