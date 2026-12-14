@@ -269,25 +269,21 @@ for order in main-first support-first; do
     "$aggregate_root/program"
 done
 
+# Concrete generic function specialization now lowers aggregate and
+# descriptor-body generic calls natively; verify all five compile and run.
 for fixture in unsupported_aggregate_function.seen \
     unsupported_inferred_aggregate_function.seen \
     unsupported_array_function.seen \
     unsupported_explicit_descriptor_body.seen \
     unsupported_inferred_descriptor_body.seen; do
-    aggregate_negative="$WORK_DIR/${fixture%.seen}"
-    mkdir -p "$aggregate_negative"
-    cp "$FIXTURES/CORE-004D_generic_receivers/$fixture" "$aggregate_negative/main.seen"
-    printf 'manifest-version = 1\n[project]\nname = "aggregate_function_negative"\nversion = "0.1.0"\nlanguage = "en"\nmodules = ["main.seen"]\n' \
-        >"$aggregate_negative/Seen.toml"
-    aggregate_status=0
-    run_compiler compile "$aggregate_negative/main.seen" "$aggregate_negative/program" \
-        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$aggregate_negative/compile.log" 2>&1 || aggregate_status=$?
-    if [ "$aggregate_status" -ne 1 ] || [ -e "$aggregate_negative/program" ] ||
-        ! grep -Fq '[E_GENERIC_AGGREGATE]' "$aggregate_negative/compile.log"; then
-        echo "FAIL: $fixture must reject with E_GENERIC_AGGREGATE without a native artifact"
-        cat "$aggregate_negative/compile.log" >&2
-        exit 1
-    fi
+    aggregate_case="$WORK_DIR/${fixture%.seen}"
+    mkdir -p "$aggregate_case"
+    cp "$FIXTURES/CORE-004D_generic_receivers/$fixture" "$aggregate_case/main.seen"
+    printf 'manifest-version = 1\n[project]\nname = "aggregate_function_specialized"\nversion = "0.1.0"\nlanguage = "en"\nmodules = ["main.seen"]\n' \
+        >"$aggregate_case/Seen.toml"
+    run_compiler compile "$aggregate_case/main.seen" "$aggregate_case/program" \
+        --deterministic ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} --no-fork >"$aggregate_case/compile.log" 2>&1
+    "$aggregate_case/program"
 done
 
 stable_root="$WORK_DIR/word-stable-functions"

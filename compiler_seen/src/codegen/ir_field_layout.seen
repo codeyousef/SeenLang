@@ -202,20 +202,23 @@ fun emitSimpleFieldAccessLoadImpl(output: StringBuilder,
     var llvmFieldType = mapTypeImpl(fieldSeenType, codegenStructNames(),
         typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
     if fieldSeenType.startsWith("*") { llvmFieldType = "i64" }
-    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
-        let fieldIdx = getFieldInfoReg(structType, fieldName, codegenStructNames(),
-            codegenStructFieldNames())
-        if fieldIdx >= 0 {
-            let resultReg = getNextRegFn(codegenRegBox())
-            output.append("  " + resultReg + " = extractvalue %" + structType +
-                " " + ptrReg + ", " + fieldIdx.toString() + "\n")
-            if fieldSeenType.startsWith("*") {
-                let handleReg = getNextRegFn(codegenRegBox())
-                output.append("  " + handleReg + " = ptrtoint ptr " +
-                    resultReg + " to i64 ; repr(C) pointer field\n")
-                return handleReg
+    if reprCClassNames != "" and not structType.endsWith("?") {
+        let reprCStructBase = getBaseTypeNameImpl(structType)
+        if typeNameListContainsImpl(reprCClassNames, reprCStructBase) {
+            let fieldIdx = getFieldInfoReg(reprCStructBase, fieldName, codegenStructNames(),
+                codegenStructFieldNames())
+            if fieldIdx >= 0 {
+                let resultReg = getNextRegFn(codegenRegBox())
+                output.append("  " + resultReg + " = extractvalue %" + reprCStructBase +
+                    " " + ptrReg + ", " + fieldIdx.toString() + "\n")
+                if fieldSeenType.startsWith("*") {
+                    let handleReg = getNextRegFn(codegenRegBox())
+                    output.append("  " + handleReg + " = ptrtoint ptr " +
+                        resultReg + " to i64 ; repr(C) pointer field\n")
+                    return handleReg
+                }
+                return resultReg
             }
-            return resultReg
         }
     }
     if unionTypes != "" and unionTypes.contains(structType + "|") {
@@ -236,20 +239,23 @@ fun emitDirectFieldAccessLoadImpl(output: StringBuilder,
     unionTypes: String, bitfieldCount: Int, bitfieldKeys: String,
     bitfieldWidths: String, pointerValue: Bool) r: String {
 
-    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
-        let fieldIdx = getFieldInfoReg(structType, fieldName, codegenStructNames(),
-            codegenStructFieldNames())
-        if fieldIdx >= 0 {
-            let resultReg = getNextRegFn(codegenRegBox())
-            output.append("  " + resultReg + " = extractvalue %" + structType +
-                " " + ptrReg + ", " + fieldIdx.toString() + "\n")
-            if llvmFieldType == "ptr" and not pointerValue {
-                let handleReg = getNextRegFn(codegenRegBox())
-                output.append("  " + handleReg + " = ptrtoint ptr " +
-                    resultReg + " to i64 ; repr(C) pointer field\n")
-                return handleReg
+    if reprCClassNames != "" and not structType.endsWith("?") {
+        let reprCStructBase = getBaseTypeNameImpl(structType)
+        if typeNameListContainsImpl(reprCClassNames, reprCStructBase) {
+            let fieldIdx = getFieldInfoReg(reprCStructBase, fieldName, codegenStructNames(),
+                codegenStructFieldNames())
+            if fieldIdx >= 0 {
+                let resultReg = getNextRegFn(codegenRegBox())
+                output.append("  " + resultReg + " = extractvalue %" + reprCStructBase +
+                    " " + ptrReg + ", " + fieldIdx.toString() + "\n")
+                if llvmFieldType == "ptr" and not pointerValue {
+                    let handleReg = getNextRegFn(codegenRegBox())
+                    output.append("  " + handleReg + " = ptrtoint ptr " +
+                        resultReg + " to i64 ; repr(C) pointer field\n")
+                    return handleReg
+                }
+                return resultReg
             }
-            return resultReg
         }
     }
     if unionTypes != "" and unionTypes.contains(structType + "|") {
@@ -268,13 +274,16 @@ fun emitSimpleFieldAccessPtrImpl(output: StringBuilder,
     if unionTypes != "" and unionTypes.contains(structType + "|") {
         return ptrReg
     }
-    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, structType) {
-        let tempPtrReg = getNextRegFn(codegenRegBox())
-        output.append("  " + tempPtrReg + " = alloca %" + structType + "\n")
-        output.append("  store %" + structType + " " + ptrReg + ", ptr " +
-            tempPtrReg + "\n")
-        return emitResolvedFieldAccessPtrImpl(output, tempPtrReg,
-            structType, fieldName)
+    if reprCClassNames != "" and not structType.endsWith("?") {
+        let reprCStructBase = getBaseTypeNameImpl(structType)
+        if typeNameListContainsImpl(reprCClassNames, reprCStructBase) {
+            let tempPtrReg = getNextRegFn(codegenRegBox())
+            output.append("  " + tempPtrReg + " = alloca %" + reprCStructBase + "\n")
+            output.append("  store %" + reprCStructBase + " " + ptrReg + ", ptr " +
+                tempPtrReg + "\n")
+            return emitResolvedFieldAccessPtrImpl(output, tempPtrReg,
+                reprCStructBase, fieldName)
+        }
     }
     return emitResolvedFieldAccessPtrImpl(output, ptrReg, structType,
         fieldName)

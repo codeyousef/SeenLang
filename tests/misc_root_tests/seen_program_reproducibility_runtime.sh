@@ -39,7 +39,7 @@ cleanup() {
     if [ "$status" -eq 0 ] && [ -z "${SEEN_KEEP_TMP:-}" ]; then
         case "$SESSION" in
             "$ARTIFACT_ROOT"/core-004fg-runtime.*)
-                chmod -R u+w "$SESSION/installed-b" 2>/dev/null || true
+                chmod -R u+w "$SESSION" 2>/dev/null || true
                 rm -rf -- "$SESSION"
                 ;;
             *) return 1 ;;

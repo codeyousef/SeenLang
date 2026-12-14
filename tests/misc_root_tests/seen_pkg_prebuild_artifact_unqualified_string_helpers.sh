@@ -137,12 +137,10 @@ consumer_repro = { artifact = "$TMP_DIR/build/consumer" }
 EOF
 cat >"$TMP_DIR/client/src/main.seen" <<'EOF'
 import consumer_repro.use_dependency.{reproConsumerJoin}
-extern "C" fun seen_string_release_owned(value: String)
 fun main() r: Int {
     let values = ["first", "second", "third"]
     let joined = reproConsumerJoin(values)
     if joined != "first,second,third" { return 1 }
-    seen_string_release_owned(joined)
     values.free()
     let empty = Array<String>()
     if reproConsumerJoin(empty) != "" { return 2 }

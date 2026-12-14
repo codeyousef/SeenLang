@@ -1,4 +1,4 @@
-import codegen.ir_string_collect.{typeNameListContainsImpl}
+import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 // Pass 1 declaration-scan helpers.
 // Shared registry mutation helpers extracted from llvm_ir_gen.seen.
 
@@ -10,7 +10,7 @@ import codegen.ir_decl_return_types.{resolveMethodReturnTypeImpl}
 import codegen.ir_module_emit.{mapGlobalVarLlvmTypeImpl, isValidCrossModuleConstantEntryImpl}
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl}
 import codegen.ir_type_mapping.{isDataTypeImpl, mapTypeImpl,
-    normalizeDeclaredTypeNodeImpl}
+    normalizeDeclaredTypeNodeImpl, isTopLevelNullableTypeImpl}
 import codegen.type_registry_core.{getTypeSizeReg}
 import codegen.ir_decl_late_declares.{quoteDeclScanIdentIfNeededCore, pipeContainsValueCoreImpl, buildLateUserDeclareStringCoreImpl, recordLateUserDeclareCoreImpl, emitLateUserDeclaresCoreImpl}
 import codegen.symbol_interner.{internSymbol, newSymbolIdSet, symbolIdSetAdd, symbolIdSetContains, SymbolIdSet}
@@ -181,10 +181,11 @@ fun appendInheritedStructLayoutPrefixImpl(parentFieldNames: String,
         let parentFieldType: String = pipeGet(parentFieldTypes, parentFieldIdx)
         var parentLlvmType = mapTypeImpl(parentFieldType, structNames,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames)
-        if reprCClassNames != "" and
-            typeNameListContainsImpl(reprCClassNames, parentFieldType) {
-
-            parentLlvmType = "%" + parentFieldType
+        if reprCClassNames != "" and not isTopLevelNullableTypeImpl(parentFieldType) {
+            let parentBaseType = getBaseTypeNameImpl(parentFieldType)
+            if typeNameListContainsImpl(reprCClassNames, parentBaseType) {
+                parentLlvmType = "%" + parentBaseType
+            }
         }
         if parentFieldIdx > 0 {
             layoutBox[0] = layoutBox[0] + ", "
@@ -259,8 +260,11 @@ fun appendOwnStructLayoutFieldImpl(fieldName: String, fieldType: String,
 
     var llvmType = mapTypeImpl(fieldType, structNames, typeAliasNames,
         typeAliasTargets, typeAliasCount, enumTypeNames)
-    if reprCClassNames != "" and typeNameListContainsImpl(reprCClassNames, fieldType) {
-        llvmType = "%" + fieldType
+    if reprCClassNames != "" and not isTopLevelNullableTypeImpl(fieldType) {
+        let fieldBaseType = getBaseTypeNameImpl(fieldType)
+        if typeNameListContainsImpl(reprCClassNames, fieldBaseType) {
+            llvmType = "%" + fieldBaseType
+        }
     }
     layoutBox[0] = layoutBox[0] + llvmType
     fieldNamesBox[0] = fieldNamesBox[0] + fieldName
