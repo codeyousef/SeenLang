@@ -2123,9 +2123,10 @@ fun dropMethodNamedReceiverExpr(expr: ParserExpressionNode)
 // recognised by the native drop kind, never by a row that may be missing.
 fun dropNativeFactoryState(receiver: String, methodName: String) r: Bool {
     let kind = dropTypeKind(receiver)
-    // Map<K, V>.tryWithCapacity hands back a Result that owns the new native
-    // map (or its AllocError); like new/withCapacity it needs no class row.
-    if methodName == "tryWithCapacity" { return kind == 5 }
+    // Map<K, V>.tryWithCapacity and Vec<T>.tryWithCapacity hand back a Result
+    // that owns the new native collection (or its AllocError); like
+    // new/withCapacity they need no class row.
+    if methodName == "tryWithCapacity" { return kind == 5 or kind == 6 }
     if methodName != "new" and methodName != "withCapacity" { return false }
     return kind == 11 or kind == 5 or kind == 6 or kind == 7 or kind == 8
 }
@@ -2253,6 +2254,13 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     // decides: an owned result is the caller's, a borrowed one never is.
     let dynTrait = dropDynReceiverTraitState(receiverType)
     if dynTrait != "" { return not dropDynMethodReturnsBorrowState(dynTrait, methodName) }
+    // StringHashMap.tryInsert/tryReserve lower to the HashMap<String, _>
+    // runtime calls (emitStringHashMapFallibleMethodImpl), which hand the
+    // caller a fresh Result envelope, as HashMap's fallible mutations do.
+    if (methodName == "tryInsert" or methodName == "tryReserve") and
+        genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "StringHashMap" {
+        return true
+    }
     let receiverBase = dropGenericBase(receiverType)
     if receiverBase == "HashMap" or receiverBase == "BTreeMap" or
         receiverBase == "Vec" or receiverBase == "Map" or
