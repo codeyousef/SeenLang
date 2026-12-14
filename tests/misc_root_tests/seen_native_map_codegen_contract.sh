@@ -30,4 +30,16 @@ for profile in fast release undefined address; do
 done
 compile_case fast factory "$ROOT/tests/fixtures/native-map-fallibility/factory.seen"
 grep -Fxq 'PASS: native Map factory returns its closed Result without an import' "$TMP_DIR/factory-fast.log"
-echo 'PASS: normal native Map fallibility and ownership in fast/release/UBSan/ASan'
+for profile in fast release undefined address; do
+    compile_case "$profile" shm-vec "$ROOT/tests/fixtures/native-map-fallibility/string_map_vec_factory.seen"
+    ir_modules=("$TMP_DIR/shm-vec-$profile-ir"/*.ll)
+    rg -q 'call i64 @HashMap_tryReserve_str\(' "${ir_modules[@]}"
+    rg -q 'call i64 @seen_vec_try_with_capacity\(' "${ir_modules[@]}"
+    if rg -q 'call i64 @Ok\(|call i1 @Result_isOk\(' "${ir_modules[@]}"; then
+        echo "FAIL: StringHashMap/Vec fallible results lowered to an erased Result" >&2
+        exit 1
+    fi
+    grep -Fxq 'PASS: StringHashMap fallible mutations and Vec factories return real Results' \
+        "$TMP_DIR/shm-vec-$profile.log"
+done
+echo 'PASS: normal native Map, StringHashMap and Vec factory fallibility and ownership in fast/release/UBSan/ASan'

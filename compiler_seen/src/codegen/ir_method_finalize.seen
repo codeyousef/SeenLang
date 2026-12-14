@@ -22,7 +22,7 @@ import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
 import codegen.ir_drop_glue.{dropTypeKind}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropFunctionValueTypeState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
-import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapMethodImpl}
+import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapFallibleMethodImpl}
 import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -553,13 +553,16 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
     if instanceTypeName == "StringHashMap" and
         genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "StringHashMap" and
         (methodName == "tryInsert" or methodName == "tryReserve") {
-        let hasStringValue = receiverType.contains("<String>")
         var arg0 = "0"
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
-        return emitStringHashMapMethodImpl(output, methodName,
-            receiverReg, arg0, arg1, hasStringValue)
+        var arg0Type = ""
+        var arg1Type = ""
+        if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
+        if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
+        return emitStringHashMapFallibleMethodImpl(output, methodName,
+            receiverReg, arg0, arg1, receiverType, arg0Type, arg1Type)
     }
 
     if instanceTypeName == "Result" and
@@ -753,16 +756,16 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
 
     if (funcName == "StringHashMap_tryInsert" or funcName == "StringHashMap_tryReserve") and
         genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner) == "StringHashMap" {
-        var hasStringValueFromArgs = receiverType.contains("<String>")
-        if argTypeStrs.length() > 1 and argTypeStrs[1] == "%SeenString" {
-            hasStringValueFromArgs = true
-        }
         var arg0 = "0"
         var arg1 = "0"
         if argRegs.length() > 0 { arg0 = argRegs[0] }
         if argRegs.length() > 1 { arg1 = argRegs[1] }
-        return emitStringHashMapMethodImpl(output, methodName,
-            normalizedReceiverReg, arg0, arg1, hasStringValueFromArgs)
+        var arg0Type = ""
+        var arg1Type = ""
+        if argTypeStrs.length() > 0 { arg0Type = argTypeStrs[0] }
+        if argTypeStrs.length() > 1 { arg1Type = argTypeStrs[1] }
+        return emitStringHashMapFallibleMethodImpl(output, methodName,
+            normalizedReceiverReg, arg0, arg1, receiverType, arg0Type, arg1Type)
     }
 
     let rawNullableQuery = receiverType.endsWith("?") and

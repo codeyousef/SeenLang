@@ -1,0 +1,61 @@
+// StringHashMap.tryInsert/tryReserve report real allocation failure through
+// the runtime's Result envelope (they once called the infallible insert and an
+// undefined @Ok), and Vec<T>.tryWithCapacity returns the closed standard
+// Result<Vec<T>, AllocError> (it once called the undefined Result_isOk,
+// Result_unwrap and Result_releaseContainer). Results left unconsumed are
+// dropped at scope end, so ASan sees no leak.
+import collections.string_hash_map.{StringHashMap}
+
+extern "C" fun seen_memory_used_bytes() r: Int
+extern "C" fun seen_memory_reserved_bytes() r: Int
+extern "C" fun seen_memory_limit_bytes() r: Int
+extern "C" fun seen_memory_set_limit_bytes(limit: Int) r: Void
+fun memoryUsed() r: Int { unsafe { return seen_memory_used_bytes() } }
+fun memoryReserved() r: Int { unsafe { return seen_memory_reserved_bytes() } }
+fun memoryLimit() r: Int { unsafe { return seen_memory_limit_bytes() } }
+fun setMemoryLimit(limit: Int) r: Void { unsafe { seen_memory_set_limit_bytes(limit) } }
+
+fun stringMaps() r: Void {
+    var counts = StringHashMap<Int>.new()
+    var names = StringHashMap<String>.new()
+    let key = "key-" + (7).toString()
+    if counts.tryInsert(key, 7).isErr() or names.tryInsert(key, "seven").isErr() {
+        abort("StringHashMap.tryInsert failed with memory available")
+    }
+    let grown = counts.tryReserve(32)
+    if not grown.isOk() { abort("StringHashMap.tryReserve failed with memory available") }
+    let oldLimit = memoryLimit()
+    setMemoryLimit(memoryUsed() + memoryReserved() + 8192)
+    let refused = counts.tryReserve(100000)
+    let refusedNames = names.tryReserve(100000)
+    setMemoryLimit(oldLimit)
+    if not refused.isErr() or not refusedNames.isErr() {
+        abort("StringHashMap.tryReserve fabricated success")
+    }
+    if counts.len() != 1 or names.len() != 1 {
+        abort("failed StringHashMap reserve changed its contents")
+    }
+    let made = StringHashMap<Int>.tryWithCapacity(8)
+    if made.isErr() { abort("StringHashMap.tryWithCapacity failed") }
+}
+
+fun vecFactories() r: Void {
+    let refused = Vec<Int>.tryWithCapacity(9223372036854775807)
+    if not refused.isErr() { abort("invalid Vec capacity succeeded") }
+    let ints = Vec<Int>.tryWithCapacity(5)
+    if not ints.isOk() { abort("Vec<Int>.tryWithCapacity failed") }
+    let owned = ints.intoOk()
+    if owned.capacity() < 5 or owned.len() != 0 { abort("Vec<Int>.tryWithCapacity capacity") }
+    let texts = Vec<String>.tryWithCapacity(3)
+    if texts.isErr() { abort("Vec<String>.tryWithCapacity failed") }
+    let floats = Vec<Float>.tryWithCapacity(3)
+    if floats.isErr() { abort("Vec<Float>.tryWithCapacity failed") }
+    if not Vec<Int>.tryWithCapacity(2).isOk() { abort("temporary Vec factory failed") }
+}
+
+fun main() r: Int {
+    stringMaps()
+    vecFactories()
+    println("PASS: StringHashMap fallible mutations and Vec factories return real Results")
+    return 0
+}

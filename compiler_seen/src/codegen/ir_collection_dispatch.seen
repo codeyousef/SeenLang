@@ -6,7 +6,7 @@ import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, g
 import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl}
+import codegen.ir_type_dispatch.{emitVecMethodImpl, emitBTreeMapMethodImpl, emitMapMethodImpl, emitHashMapMethodImpl, emitStringHashMapMethodImpl, emitStringHashMapFallibleMethodImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import typechecker.ownership_rules.{builtinMethodStoresArguments}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -153,6 +153,10 @@ fun dispatchCollectionMethodImpl(output: StringBuilder,
     if isStringHashMapType {
         let mapPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + mapPtrReg + " = inttoptr i64 " + receiverReg + " to ptr\n")
+        if methodName == "tryInsert" or methodName == "tryReserve" {
+            return emitStringHashMapFallibleMethodImpl(output, methodName, mapPtrReg,
+                arg0, arg1, receiverType, arg0LlvmType, arg1LlvmType)
+        }
         let hasStringValue = receiverType.contains("<String>")
         let shmResult = emitStringHashMapMethodImpl(output, methodName, mapPtrReg, arg0, arg1, hasStringValue)
         if shmResult != "" {
