@@ -80,6 +80,7 @@ POSITIVE=(
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
     "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"
+    "global-overwrite|$ROOT_DIR/tests/memory/test_drop_global_overwrite.seen|PASS: overwriting a global drops the value it replaces exactly once"
     "owned-receiver|$ROOT_DIR/tests/memory/test_owned_receiver_drop.seen|PASS: methods that consume their receiver own it; callers give it up"
     "link-tree|$ROOT_DIR/tests/memory/test_link_tree.seen|PASS"
     "explicit-free|$ROOT_DIR/tests/memory/test_explicit_free_consumes.seen|PASS: explicit frees consume the owner; drop frees what is left"
@@ -228,8 +229,9 @@ for fixture in closure_capture_extern closure_capture_cast; do
 done
 
 # Reading or writing a field the class does not declare is E_UNKNOWN_FIELD
-# (it used to compile to a read of an unrelated slot).
-for fixture in unknown_field unknown_field_write; do
+# (it used to compile to a read of an unrelated slot), also when the class
+# comes from a function of another package and is not imported by name.
+for fixture in unknown_field unknown_field_write unknown_field_cross_package; do
     log="$WORK_DIR/invalid-$fixture.log"
     if run_compiler compile "$ACCEPT/invalid/$fixture.seen" \
         "$WORK_DIR/invalid-$fixture" --fast "${COMMON_FLAGS[@]}" \

@@ -224,6 +224,33 @@ low-level code behind a safe signature, make its body one `unsafe` block; the
 compiler treats that exactly like the unwrapped statements, so it costs
 nothing at run time.
 
+### Classes whose fields carry a safety invariant
+
+Seen has no member visibility: every field is reachable wherever the class
+is (`pub` on a member is accepted and has no effect). When a class's methods
+rely on its fields for memory safety (an owner that frees the addresses it
+recorded, a buffer whose length bounds raw reads), declare the class
+`@unsafe`. Its own methods, static ones included, use the fields freely.
+Everywhere else, reading or writing one of its fields, or building it with a
+struct literal, is an unsafe operation (`E_UNSAFE_REQUIRED`); calling its
+methods is not, unless the method itself is `@unsafe`.
+
+```seen
+@unsafe
+class Ledger {
+    var count: Int
+    var slots: Array<Int>
+
+    static fun create() r: Ledger { return Ledger{count: 0, slots: Array<Int>()} }
+    fun record(value: Int) r: Void { this.slots.push(value); this.count = this.count + 1 }
+}
+
+fun forge(ledger: Ledger) r: Void {
+    ledger.count = 7            // error[E_UNSAFE_REQUIRED]
+    unsafe { ledger.count = 7 } // allowed: the caller vouches for it
+}
+```
+
 ## Migrating existing code
 
 `seen check <entry.seen>` reports each site as `error[E_UNSAFE_REQUIRED]`

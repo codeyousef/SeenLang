@@ -4022,6 +4022,41 @@ fun dropFinishOwnerOverwriteState(output: StringBuilder, slotReg: String,
         dropSlotLlvmType(kind, dropOwnerType(entry)), oldValueReg, newValueReg)
 }
 
+// A global owns its value: the checker rejects moving out of one, and a
+// store into it moves the stored owner in. Replacing an owned handle (an
+// Array, a class object, a collection) therefore releases the old one, as
+// overwriting an owning local does (D1(b)); before, every reset of such a
+// global leaked the value it replaced (the module-init value first).
+// Strings, nullable boxes, function values and Values keep their own paths
+// in the global store. Returns the old handle register, or "".
+fun dropBeginGlobalOwnerOverwriteState(ctx: CodegenLoweringContext,
+    globalSlot: String, typeName: String, valueExpr: ParserExpressionNode)
+    r: String {
+
+    if not dropGlueActive() or dropOverwriteSuppressed() { return "" }
+    if dropUsesMemberwiseCopyState(typeName) { return "" }
+    dropBindCurrentModuleState()
+    let kind = dropTypeKind(typeName)
+    if kind == 0 or kind == 4 or kind == 9 or kind == 12 { return "" }
+    if not dropValueReplacesOwnerState(ctx, valueExpr, 0) { return "" }
+    return emitDropLoadSlot(getSharedCodegenState().output, kind, globalSlot,
+        typeName)
+}
+
+// Drop the old handle once the global holds another one (`g = g` keeps it).
+fun dropFinishGlobalOwnerOverwriteState(output: StringBuilder,
+    globalSlot: String, typeName: String, oldValueReg: String) r: Void {
+
+    if oldValueReg == "" { return }
+    dropEnsureGlueState(typeName)
+    dropBindCurrentModuleState()
+    let kind = dropTypeKind(typeName)
+    if kind == 0 { return }
+    let newValueReg = emitDropLoadSlot(output, kind, globalSlot, typeName)
+    emitDropIfReplacedState(output, typeName, dropSlotLlvmType(kind, typeName),
+        oldValueReg, newValueReg)
+}
+
 // True for a place whose evaluation has no side effect: a name or a chain
 // of fields from a name.
 fun dropExprIsPurePlace(expr: ParserExpressionNode) r: Bool {

@@ -1251,6 +1251,12 @@ fun privateFunction() {
 Package-private declarations are visible inside the same package and rejected
 from outside-package imports.
 
+Visibility applies to declarations, not to class members: every field and
+method of a class is reachable wherever the class is. A class whose fields
+carry an invariant that memory safety depends on is declared `@unsafe class`,
+which makes touching those fields outside its own methods an unsafe operation
+([unsafe enforcement](migration/unsafe-enforcement.md#classes-whose-fields-carry-a-safety-invariant)).
+
 ### Package imports
 
 ```seen

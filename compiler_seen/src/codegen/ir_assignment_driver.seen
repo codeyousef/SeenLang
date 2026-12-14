@@ -8,6 +8,7 @@ import parser.real_parser.{ParserExpressionNode, StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropHasPlaceFlags, dropScopedClassOwnerType, dropSuppressOverwriteBegin, dropSuppressOverwriteEnd, dropOverwriteSuppressed, dropValueAliasGroupTemp, emitDropValue}
 import codegen.ir_autofree_state.{dropEnsureGlueState, dropCalleeReturnsBorrowState, dropCallBaseName, dropMethodIdentityReturnsBorrowState}
+import codegen.ir_autofree_state.{dropBeginGlobalOwnerOverwriteState, dropFinishGlobalOwnerOverwriteState}
 import codegen.ir_drop_glue.{emitDropHandle, dropIsBorrowBindingSlot, dropGlueActive, emitDropStringRelease}
 import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedClassSlotState, dropOwnsScopedClassInlineState, dropBeginScopedClassLocalOverwriteState, dropFinishScopedClassLocalOverwriteState, dropSameInlinePlaceState, dropBeginInlinePlaceOverwriteState, dropReviveInlinePlaceState, dropTransparentVariableNameState, dropOwnsInlineUserCleanupState, dropBeginInlineLocalOverwriteState, dropReviveInlineLocalState, dropFinishInlineOverwriteState, dropExprVariableName, dropOwnsInlineDataState, dropSamePlace, dropBeginOwnerOverwriteState, dropFinishOwnerOverwriteState, dropMoveOutOfExprState, dropMoveOutOfExprCtxState, dropStringTakeValueState, dropStringEnsureHelpersState, dropStringBeginLocalAssignState, dropStringFinishLocalAssignState, dropStringFieldOwnedState, dropUsesMemberwiseCopyState, dropTrackValueGlobalState, dropKindOfTypeState, dropTakeValueReferenceState, dropEmitValueReferenceState}
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
@@ -142,11 +143,18 @@ fun tryGenerateModuleConstantAssignmentState(
         oldValue = getNextRegFn(getFeatureRegBoxImpl())
         getSharedCodegenState().output.append("  " + oldValue + " = load " + constType + ", ptr @" + varName + "\n")
     }
+    var oldHandle: String = ""
+    if not rawNullable and stringOldValue == "" and oldValue == "" {
+        oldHandle = dropBeginGlobalOwnerOverwriteState(ctx, "@" + varName,
+            targetType, valueExpr)
+    }
     emitStoreValueToPtrImpl(getSharedCodegenState().output, constType, storedValueReg,
         "@" + varName)
     if stringOldValue != "" {
         emitDropStringRelease(getSharedCodegenState().output, stringOldValue)
     }
+    dropFinishGlobalOwnerOverwriteState(getSharedCodegenState().output,
+        "@" + varName, targetType, oldHandle)
     dropTrackValueGlobalState(getSharedCodegenState().output, targetType, varName, constIdx)
     if oldValue != "" and ownedFunction {
         // The global slot may be a word or a pointer. Self-assignment keeps
