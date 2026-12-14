@@ -58,7 +58,7 @@ done
 for profile in fast release undefined address; do
     compile_case "$profile" copy-ref "$ROOT/tests/fixtures/copy-ref/main.seen"
     grep -Fxq 'PASS: explicit Copy ref preserves caller slots concrete widths and exact counts' "$TMP_DIR/copy-ref-$profile.log"
-    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics region-drop legacy-type-node legacy-name-value; do
+    for fixture in lifecycle overwrite heap-paths destructor-heap-order closure drain positional copy-intrinsics region-drop legacy-type-node legacy-name-value user-bootstrap-names; do
         compile_case "$profile" "$fixture" "$ROOT/tests/fixtures/inline-data-destructors/$fixture.seen"
         case "$fixture" in
             lifecycle) expected='PASS: inline Data lifecycle preserves zero moves returns and exact counts' ;;
@@ -72,6 +72,7 @@ for profile in fast release undefined address; do
             region-drop) expected='PASS: region Data destructors run once at exit in reverse order' ;;
             legacy-type-node) expected='PASS: legacy inline TypeNode overwrites and arguments keep exact counts' ;;
             legacy-name-value) expected='PASS: a data struct named TypeNode keeps the Value ABI and exact counts' ;;
+            user-bootstrap-names) expected='PASS: user types named like compiler AST types keep their own layouts' ;;
         esac
         grep -Fxq "$expected" "$TMP_DIR/$fixture-$profile.log"
     done

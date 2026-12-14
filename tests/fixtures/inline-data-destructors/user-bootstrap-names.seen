@@ -1,0 +1,79 @@
+// The compiler's hard-coded bootstrap tables (field indices, field types,
+// layouts and the legacy inline `data` rows) describe the compiler's own
+// FunctionNode, TypeNode, ParamNode, ... A user program that declares types
+// of those names, with the compiler's field names in another order and with
+// other types, keeps its declared layouts: it used to pick up the compiler's
+// field indices (invalid getelementptr) and built-in type bodies.
+data TypeNode { depth: Int; isNullable: Bool; typeName: String }
+
+class ParamNode {
+    var line: Int
+    var paramType: TypeNode
+    var name: String
+}
+
+class FunctionNode {
+    var isOverride: Int
+    var returnType: TypeNode
+    var params: Array<ParamNode>
+    var name: String
+    var line: Int
+}
+
+class StatementNode {
+    var expr: Int
+    var kind: String
+}
+
+class ImportPathInfo {
+    var segments: Int
+    var text: String
+}
+
+data CommandResult { code: Int; output: String; ok: Bool }
+
+data struct AnnotationNode(weight: Int, label: String, scale: Int)
+
+fun makeType(depth: Int, name: String) r: TypeNode {
+    return TypeNode{ depth: depth, isNullable: depth % 2 == 0, typeName: name }
+}
+
+fun describe(fn: FunctionNode) r: Int {
+    var total = fn.isOverride + fn.line + fn.name.length() + fn.returnType.depth
+    var i = 0
+    while i < fn.params.length() {
+        let p = fn.params[i]
+        total = total + p.line + p.name.length() + p.paramType.depth + p.paramType.typeName.length()
+        i = i + 1
+    }
+    return total
+}
+
+fun main() r: Int {
+    let fn = FunctionNode{ isOverride: 1, returnType: makeType(3, "Int"), params: Array<ParamNode>(),
+        name: "fname", line: 20 }
+    fn.params.push(ParamNode{ line: 2, paramType: makeType(5, "String"), name: "ab" })
+    fn.params.push(ParamNode{ line: 4, paramType: makeType(6, "Bool"), name: "c" })
+    fn.returnType = makeType(7, "Float")
+    let s = StatementNode{ expr: 9, kind: "let" }
+    let ip = ImportPathInfo{ segments: 3, text: "x.y" }
+    let cr = CommandResult{ code: 2, output: "out", ok: true }
+    let a = AnnotationNode(3, "abc", 4)
+    let b = AnnotationNode(a.weight + 1, a.label + "d", a.scale * 2)
+    var total = describe(fn)
+    total = total + s.expr + s.kind.length() + ip.segments + ip.text.length() + cr.code + cr.output.length()
+    if fn.returnType.isNullable { total = total + 1000 }
+    if cr.ok { total = total + 1 }
+    // describe: 1 + 20 + 5 + 7 = 33; params: (2+2+5+6) + (4+1+6+4) = 30
+    // the rest: 9 + 3 + 3 + 3 + 2 + 3 + 1 = 24
+    if total != 33 + 30 + 24 {
+        println("FAIL: user types named like bootstrap rows lost their layout: " + total.toString())
+        return 1
+    }
+    if b.weight != 4 or b.label != "abcd" or b.scale != 8 {
+        println("FAIL: a data struct named AnnotationNode lost its layout")
+        return 1
+    }
+    println("PASS: user types named like compiler AST types keep their own layouts")
+    return 0
+}
