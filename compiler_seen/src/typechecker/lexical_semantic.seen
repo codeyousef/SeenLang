@@ -2196,6 +2196,27 @@ fun semanticClassMemberKnown(result: LexicalSemanticResult, registry: SemanticDe
     return -1
 }
 
+// Seen has no member visibility (`pub` on a member is accepted and ignored),
+// so a class whose fields carry invariants that memory safety depends on is
+// declared `@unsafe class`. Its own methods use its fields freely; anywhere
+// else, reading or writing one of its fields, or building it with a struct
+// literal, is an unsafe operation (E_UNSAFE_REQUIRED outside an unsafe
+// block, `unsafe fun` or @unsafe_body), like calling an @unsafe method.
+fun semanticCheckUnsafeClassAccess(result: LexicalSemanticResult,
+    registry: SemanticDeclarationRegistry, classCanonical: String,
+    operation: String, file: String, line: Int, column: Int) r: Void {
+    // Its own methods, static ones included (and extensions declared in its
+    // module), are the class's safe boundary.
+    if classCanonical == "" or
+        g_semanticCurrentFunction.startsWith(classCanonical + ".") { return }
+    if not registry.hasDecorator(classCanonical, "unsafe") { return }
+    var shown = classCanonical
+    let qualifier = shown.lastIndexOf("::")
+    if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+    semanticReportUnsafeOperation(result, operation + " of @unsafe class '" +
+        shown + "'", file, line, column)
+}
+
 // Reading or writing a field a class does not declare is an error in every
 // mode. Before this check such a read compiled to a load of an unrelated
 // slot. Receivers whose type is not known here are left to later passes.
@@ -2216,6 +2237,8 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult, registry: SemanticDe
             if directOwner != "" and
                 semanticClassMemberKnown(result, registry, directOwner, field) == 1 {
                 memberAccepted = true
+                semanticCheckUnsafeClassAccess(result, registry, directOwner,
+                    "field '" + field + "'", file, line, column)
             }
         }
         if not memberAccepted and semNullBoxMember(result, registry, moduleName, current, field) {
@@ -2227,6 +2250,10 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult, registry: SemanticDe
             if owner == "" { return }
             let known = semanticClassMemberKnown(result, registry, owner, field)
             if known < 0 { return }
+            if known == 1 {
+                semanticCheckUnsafeClassAccess(result, registry, owner,
+                    "field '" + field + "'", file, line, column)
+            }
             if known == 0 {
                 var shown = semNullBase(semNullPayload(current))
                 let qualifier = shown.lastIndexOf("::")
@@ -4601,6 +4628,16 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
         semanticCheckFieldExists(result, registry, expression, bindings, moduleName,
             file, line, column)
     }
+    if expression.kind == "StructLiteral" {
+        let literalIndex = registry.lookupIndex(moduleName,
+            semNullBase(expression.literalType))
+        if literalIndex >= 0 and literalIndex < registry.kinds.length() and
+            registry.kinds[literalIndex] == "Class" {
+            semanticCheckUnsafeClassAccess(result, registry,
+                registry.canonicalNames[literalIndex], "a struct literal",
+                file, line, column)
+        }
+    }
     if expression.kind == "MethodCall" {
         semanticCheckMethodExists(result, registry, expression, bindings, moduleName,
             file, line, column)
@@ -5905,6 +5942,9 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult, registry: SemanticD
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
+        // Global initializers and top-level statements belong to no function
+        // (semanticCheckFunction sets it for each function it checks).
+        g_semanticCurrentFunction = ""
         if item.itemType == "Function" {
             semanticCheckFunction(result, registry, item.function, moduleName, file, "", genericNames)
         } else if item.itemType == "Class" {

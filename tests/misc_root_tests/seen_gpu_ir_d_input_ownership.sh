@@ -28,8 +28,8 @@ for profile in fast release undefined address; do
     rg -Fq 'PASS: Strings kept from frontend and CLI owners outlive release without dangling or leaking' "$TMP_DIR/owner-escape-$profile.log"
 done
 # Safe code cannot keep a frontend node or parse result past release, nor
-# drive the raw allocation owner.
-for specification in node_escape:E_BORROW_CONFLICT cli_escape:E_BORROW_CONFLICT raw_capture:E_UNSAFE_REQUIRED; do
+# drive the raw allocation owner or forge its tables (an @unsafe class).
+for specification in node_escape:E_BORROW_CONFLICT cli_escape:E_BORROW_CONFLICT raw_capture:E_UNSAFE_REQUIRED field_forge:E_UNSAFE_REQUIRED; do
     fixture=${specification%:*}; diagnostic=${specification#*:}; status=0
     run_compiler check "$ROOT_DIR/tests/typed_gpu_compiler/owner_$fixture.seen" --frozen >"$TMP_DIR/owner-$fixture.log" 2>&1 || status=$?
     [ "$status" -eq 1 ] || { echo "FAIL: owner_$fixture returned $status instead of a rejection" >&2; exit 1; }
