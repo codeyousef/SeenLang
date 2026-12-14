@@ -269,9 +269,46 @@ static void test_views(void) {
     CHECK(seen_memory_used_bytes() == base);
 }
 
+// Runtime producers (__ExecuteCommand, seen_json_end_object,
+// seen_json_object_get) must return strings carrying a valid RC header so
+// retain/release never reads or mutates allocator metadata before data.
+extern CommandResult* __ExecuteCommand(SeenString cmd);
+extern int64_t seen_json_start_object(int64_t unused);
+extern void seen_json_key_str(int64_t jb_handle, SeenString key, SeenString val);
+extern SeenString seen_json_end_object(int64_t jb_handle);
+extern SeenString seen_json_object_get(SeenString json, SeenString key);
+
+static void test_command_and_json_strings(void) {
+    CommandResult* cmd = __ExecuteCommand(text("printf hello-rc"));
+    CHECK(cmd != NULL && cmd->success);
+    CHECK(cmd->output.len == 8 && memcmp(cmd->output.data, "hello-rc", 8) == 0);
+    CHECK(seen_str_header(cmd->output) == 1);
+    seen_str_retain(cmd->output);
+    CHECK(seen_str_header(cmd->output) == 2);
+    seen_str_release(cmd->output);
+    seen_str_release(cmd->output);
+    free(cmd);
+
+    int64_t base = seen_memory_used_bytes();
+    int64_t jb = seen_json_start_object(0);
+    seen_json_key_str(jb, text("k"), text("value"));
+    SeenString encoded = seen_json_end_object(jb);
+    CHECK(encoded.len > 0 && seen_str_header(encoded) == 1);
+    SeenString extracted = seen_json_object_get(encoded, text("k"));
+    CHECK(extracted.len == 7 && memcmp(extracted.data, "\"value\"", 7) == 0);
+    CHECK(seen_str_header(extracted) == 1);
+    seen_str_retain(extracted);
+    CHECK(seen_str_header(extracted) == 2);
+    seen_str_release(extracted);
+    seen_str_release(extracted);
+    seen_str_release(encoded);
+    CHECK(seen_memory_used_bytes() == base);
+}
+
 int main(void) {
     CHECK(seen_str_rc_mode_active() == 1);
     test_views();
+    test_command_and_json_strings();
     test_heap_header_and_fast_path();
     test_exact_block_size();
     test_static_and_empty();

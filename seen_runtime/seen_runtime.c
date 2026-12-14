@@ -946,6 +946,10 @@ int32_t seen_deterministic_runtime_status(void) {
     return g_seen_deterministic_inputs.valid ? 1 : -1;
 }
 
+static inline int seen_string_rc_active(void);
+static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
+    const char* context);
+
 SeenString seen_deterministic_argument_view(int64_t index,
                                             int32_t *out_status) {
     SeenString empty = {0, ""};
@@ -961,6 +965,10 @@ SeenString seen_deterministic_argument_view(int64_t index,
     if (!seen_deterministic_bounded_length(value,
             SEEN_DETERMINISTIC_MAX_ARG_BYTES, &length)) return empty;
     *out_status = 0;
+    if (seen_string_rc_active()) {
+        return seen_runtime_copy_string_slice(value, (int64_t)length,
+            "seen_deterministic_argument_view");
+    }
     SeenString result = {(int64_t)length, value};
     return result;
 }
@@ -993,6 +1001,10 @@ SeenString seen_deterministic_environment_view(SeenString name,
             return empty;
         }
         *out_status = 0;
+        if (seen_string_rc_active()) {
+            return seen_runtime_copy_string_slice(value, (int64_t)value_length,
+                "seen_deterministic_environment_view");
+        }
         SeenString result = {(int64_t)value_length, value};
         return result;
     }
@@ -4075,8 +4087,9 @@ SeenCommandResult* __ExecuteCommand(SeenString cmd) {
     if (waited < 0) status = -1;
     result->success = (status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 #endif
-    result->output.len = length;
-    result->output.data = output;
+    result->output = seen_runtime_copy_string_slice(output, (int64_t)length,
+        "__ExecuteCommand output");
+    seen_runtime_free_budgeted(output, (int64_t)capacity);
 
     return result;
 }
@@ -16743,10 +16756,6 @@ static SeenString seen_json_trim_slice(const char* start, const char* end) {
         end--;
     }
     SeenString result = {(int64_t)(end - start), (char*)start};
-    if (seen_string_rc_active()) {
-        return seen_runtime_copy_string_slice(start, result.len,
-            "seen_json_trim_slice");
-    }
     return result;
 }
 
@@ -16880,7 +16889,12 @@ SeenString seen_json_object_get(SeenString json, SeenString key) {
         if (!has_escape &&
             (key_end - key_start) == key.len &&
             memcmp(key_start, key.data, (size_t)key.len) == 0) {
-            return seen_json_trim_slice(value_start, value_end);
+            SeenString slice = seen_json_trim_slice(value_start, value_end);
+            if (seen_string_rc_active() && slice.len > 0 && slice.data) {
+                return seen_runtime_copy_string_slice(slice.data, slice.len,
+                    "seen_json_object_get");
+            }
+            return slice;
         }
 
         p = seen_json_skip_ws_ptr(value_end, end);
@@ -17034,11 +17048,10 @@ void seen_json_key_null(int64_t jb_handle, SeenString key) {
 SeenString seen_json_end_object(int64_t jb_handle) {
     SeenJsonBuilder* jb = (SeenJsonBuilder*)(uintptr_t)jb_handle;
     jb_append_str(jb, "}");
-    SeenString result;
-    result.len = jb->length;
-    result.data = jb->data;
-    // Don't free jb->data — caller owns the string
-    free(jb);
+    SeenString result = seen_runtime_copy_string_slice(jb->data, jb->length,
+        "seen_json_end_object");
+    seen_runtime_free_budgeted(jb->data, jb->capacity);
+    seen_runtime_free_budgeted(jb, (int64_t)sizeof(SeenJsonBuilder));
     return result;
 }
 

@@ -637,7 +637,10 @@ SeenString __seen_seal_string(SeenString plaintext, SeenString additional_data, 
     if (!hex) {
         return seen_cstr_to_str("");
     }
-    return seen_cstr_to_str(hex);
+    SeenString owned = seen_str_owned_cstr(hex, "__seen_seal_string");
+    seen_memory_release_bytes((int64_t)(sealed.sealed_size * 2 + 1));
+    free(hex);
+    return owned;
 }
 
 SeenString __seen_unseal_string_ex(SeenString sealed_hex, SeenString additional_data, int64_t tee_type, int64_t policy) {
@@ -680,7 +683,10 @@ SeenString __seen_unseal_string_ex(SeenString sealed_hex, SeenString additional_
 
     memcpy(result, plaintext, plain_len);
     result[plain_len] = '\0';
-    return seen_cstr_to_str(result);
+    SeenString owned = seen_str_owned_cstr(result, "__seen_unseal_string_ex");
+    seen_memory_release_bytes((int64_t)plain_len + 1);
+    free(result);
+    return owned;
 }
 
 SeenString __seen_unseal_string(SeenString sealed_hex, SeenString additional_data) {
@@ -727,7 +733,10 @@ SeenString __seen_get_attestation_json(SeenString report_data, int64_t attest_ty
         seen_memory_release_bytes((int64_t)report.measurement_size * 2 + 1);
         free(measurement_hex);
     }
-    return seen_cstr_to_str(json);
+    SeenString owned = seen_str_owned_cstr(json, "__seen_get_attestation_json");
+    seen_memory_release_bytes(4096);
+    free(json);
+    return owned;
 }
 
 SeenString __seen_attestation_measurement_json(SeenString report_json) {
