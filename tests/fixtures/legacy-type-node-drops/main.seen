@@ -1,0 +1,95 @@
+// Acceptance fixture for the legacy inline data drop protocol (fix59 items
+// 2-4, fix62). The compiler's `data TypeNode` is a bootstrap row: stored
+// inline and passed by address. In drop mode it takes the inline Value
+// protocol: every copy into owning storage retains its String, every owner
+// releases it (owning class glue, local scope end, a returned value bound
+// to a local, a nested-field overwrite, and a literal assigned to a field
+// frees its temporary storage). Every round must return the allocator to
+// its baseline (fast, release, ASan).
+import parser.real_parser.{TypeNode}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+
+class ParamDecl {
+    var name: String
+    var paramType: TypeNode
+}
+
+class FnDecl {
+    var name: String
+    var returnType: TypeNode
+}
+
+fun heapText(seed: Int) r: String {
+    return "heap-allocated type name " + (seed % 10).toString()
+}
+
+fun cloneType(t: TypeNode) r: TypeNode {
+    return TypeNode{ typeName: t.typeName, isNullable: t.isNullable }
+}
+
+class TypeScanner {
+    var lastParsedTypeName: String
+    var lastFunction: FnDecl
+    fun scratchType() r: TypeNode {
+        return TypeNode{ typeName: this.lastParsedTypeName, isNullable: false }
+    }
+    fun parseType(seed: Int) r: TypeNode {
+        this.lastParsedTypeName = heapText(seed)
+        return scratchType()
+    }
+    // Item 3: a data local of a helper is never dropped.
+    fun parseParam(seed: Int) r: ParamDecl {
+        let parsed = parseType(seed)
+        var typeName = parsed.typeName
+        if seed % 2 == 0 { typeName = "own:" + typeName }
+        return ParamDecl{ name: heapText(seed + 1),
+            paramType: TypeNode{ typeName: typeName, isNullable: parsed.isNullable } }
+    }
+    // Item 4: a whole inline value assigned through a nested field path.
+    fun setReturnType(seed: Int) r: Void {
+        this.lastParsedTypeName = heapText(seed)
+        this.lastFunction.returnType = scratchType()
+    }
+}
+
+fun cloneRound(seed: Int) r: Int {
+    // Item 2: a data value returned by a function and bound to a local.
+    let source = TypeNode{ typeName: heapText(seed), isNullable: true }
+    let copy = cloneType(source)
+    return copy.typeName.length()
+}
+
+fun parserRound(seed: Int) r: Int {
+    let parser = TypeScanner{ lastParsedTypeName: "", lastFunction: FnDecl{
+        name: heapText(seed), returnType: TypeNode{ typeName: heapText(seed + 2), isNullable: false } } }
+    let param = parser.parseParam(seed)
+    parser.setReturnType(seed + 3)
+    parser.lastFunction.returnType = TypeNode{ typeName: heapText(seed + 4), isNullable: true }
+    let other = TypeNode{ typeName: heapText(seed + 5), isNullable: false }
+    param.paramType = other
+    return param.paramType.typeName.length() + parser.lastFunction.returnType.typeName.length()
+}
+
+fun main() r: Int {
+    var total = cloneRound(0) + parserRound(0)
+    let baseline = usedBytes()
+    var round = 0
+    while round < 100 {
+        total = total + cloneRound(round) + parserRound(round)
+        if usedBytes() != baseline {
+            println("FAIL: legacy inline data leaked in round " + round.toString())
+            return 1
+        }
+        round = round + 1
+    }
+    if total <= 0 { return 2 }
+    println("PASS: legacy inline data values release their members exactly once")
+    return 0
+}

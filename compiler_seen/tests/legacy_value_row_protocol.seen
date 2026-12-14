@@ -1,0 +1,105 @@
+// The compiler's legacy `data TypeNode` row keeps its by-address parameter
+// ABI and its inline storage, and in drop mode takes the inline Value
+// protocol: kind 9, memberwise copies retain its String, owners release it.
+// The rows that own Arrays (ImportPathInfo, RemovalResult) and the
+// runtime-filled CommandResult keep no protocol. Without drop mode nothing
+// changes.
+import lexer.lexer.{newSeenLexerCompat}
+import parser.real_parser.{newRealParserCompat}
+import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
+import codegen.ir_type_mapping.{isDataTypeImpl}
+import codegen.ir_codegen_type_state.{legacyInlineValueRowState, isInlineDataStructState,
+    isImmutableValueTypeState, isImmutableValueClassState, isDataTypeState}
+import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl}
+import codegen.ir_codegen_state.{structNames, structLayouts, structFieldNames, structFieldTypes,
+    structLlvmFieldTypes, structSizes, structMethodNames, structMethodRetTypes}
+import codegen.ir_type_tables.{registerKnownDataTypesImpl}
+import codegen.ir_drop_glue.{dropBindRegistry, dropTypeKind, dropValueFieldsDefinitionsFor}
+import codegen.ir_autofree_state.{dropBindValueLayoutMetadataState, dropUsesMemberwiseCopyState}
+import typechecker.safety_mode.{setDropModeEnabled}
+
+fun legacyRowExpect(condition: Bool, message: String) r: Void {
+    if not condition { abort(message) }
+}
+
+fun main() r: Int {
+    let source = "data TypeNode { typeName: String; isNullable: Bool }\n" +
+        "data ImportPathInfo { text: String; segments: Array<String> }\n" +
+        "data RemovalResult { success: Bool; message: String; files: Array<String> }\n" +
+        "data CommandResult { success: Bool; output: String }\n"
+    let lexer = newSeenLexerCompat(source, 1, "en")
+    let parser = newRealParserCompat(lexer.tokenize())
+    resetGenericAggregateSpecializationImpl()
+    registerGenericAggregateDeclarationImpl(parser.parse(), "parser.real_parser",
+        "compiler_seen/src/parser/real_parser.seen")
+    prepareModuleFunctionIdentityImpl("parser.real_parser", "")
+
+    let names = Array<String>()
+    let layouts = Array<String>()
+    let fieldNames = Array<String>()
+    let fieldTypes = Array<String>()
+    let llvmFieldTypes = Array<String>()
+    let sizes = Array<Int>()
+    let methodNames = Array<String>()
+    let methodReturns = Array<String>()
+    registerKnownDataTypesImpl(names, layouts, fieldNames, fieldTypes,
+        llvmFieldTypes, sizes, methodNames, methodReturns)
+    structNames = names
+    structLayouts = layouts
+    structFieldNames = fieldNames
+    structFieldTypes = fieldTypes
+    structLlvmFieldTypes = llvmFieldTypes
+    structSizes = sizes
+    structMethodNames = methodNames
+    structMethodRetTypes = methodReturns
+    dropBindRegistry("")
+
+    setDropModeEnabled(false)
+    legacyRowExpect(isDataTypeImpl("TypeNode") == 1, "TypeNode is the compiler's legacy row")
+    legacyRowExpect(not legacyInlineValueRowState("TypeNode"),
+        "without drop mode TypeNode takes no protocol")
+    legacyRowExpect(not isInlineDataStructState("TypeNode") and
+        not isImmutableValueTypeState("TypeNode"),
+        "without drop mode TypeNode is not an inline Value")
+    legacyRowExpect(dropTypeKind("TypeNode") == 0, "without drop mode nothing drops")
+
+    setDropModeEnabled(true)
+    dropBindValueLayoutMetadataState()
+    legacyRowExpect(legacyInlineValueRowState("TypeNode"), "TypeNode is a legacy Value row")
+    legacyRowExpect(isInlineDataStructState("TypeNode") and
+        isImmutableValueTypeState("TypeNode"), "TypeNode is an inline Value in drop mode")
+    legacyRowExpect(not isImmutableValueClassState("TypeNode"),
+        "TypeNode is never a heap Value class")
+    legacyRowExpect(isDataTypeImpl("TypeNode") == 1 and isDataTypeState("TypeNode"),
+        "TypeNode keeps its legacy inline storage")
+    legacyRowExpect(mapFunctionParameterTypeImpl("TypeNode", Array<String>(), "", "", 0, "", "") ==
+        "ptr noalias nonnull", "TypeNode keeps its by-address parameter ABI")
+    legacyRowExpect(not legacyInlineValueRowState("TypeNode?"),
+        "a nullable TypeNode is a handle, not the inline row")
+    legacyRowExpect(dropTypeKind("TypeNode") == 9, "TypeNode drops as an inline Value (kind 9)")
+    legacyRowExpect(dropUsesMemberwiseCopyState("TypeNode"),
+        "TypeNode copies retain its members")
+    let release = dropValueFieldsDefinitionsFor("TypeNode", false)
+    legacyRowExpect(release.contains("@\"TypeNode.__value_fields_release\"") and
+        release.contains("call void @__seen_str_release(%SeenString %vs0)"),
+        "TypeNode's owners release its typeName: " + release)
+    let retain = dropValueFieldsDefinitionsFor("TypeNode", true)
+    legacyRowExpect(retain.contains("call void @__seen_str_retain(%SeenString %vs0)"),
+        "TypeNode's copies retain its typeName: " + retain)
+
+    var i = 0
+    let others = ["ImportPathInfo", "RemovalResult", "CommandResult"]
+    while i < others.length() {
+        let row = others[i]
+        legacyRowExpect(isDataTypeImpl(row) == 1, row + " keeps its legacy row")
+        legacyRowExpect(not legacyInlineValueRowState(row) and
+            not isInlineDataStructState(row) and not isImmutableValueTypeState(row),
+            row + " owns Arrays or runtime members: no memberwise protocol")
+        legacyRowExpect(dropTypeKind(row) == 0, row + " keeps no drop protocol")
+        legacyRowExpect(not dropUsesMemberwiseCopyState(row), row + " is not copied memberwise")
+        i = i + 1
+    }
+    println("PASS: the legacy TypeNode row takes the inline Value protocol only in drop mode")
+    return 0
+}

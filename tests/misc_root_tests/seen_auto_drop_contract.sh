@@ -98,6 +98,9 @@ POSITIVE=(
     "native-map|$ROOT_DIR/compiler_seen/tests/native_map_owner.seen|PASS: native Map factory owners are dropped without collections.map in the graph"
     "type-aliases|$ROOT_DIR/tests/fixtures/type-alias-drops/main.seen|PASS: type aliases allocate, dispatch and drop as their targets"
     "enum-strings|$ROOT_DIR/tests/fixtures/enum-string-drops/main.seen|PASS: enum toString results are fresh and dropped exactly once"
+    "legacy-type-node|$ROOT_DIR/tests/fixtures/legacy-type-node-drops/main.seen|PASS: legacy inline data values release their members exactly once"
+    "legacy-type-node-shapes|$ROOT_DIR/tests/fixtures/legacy-type-node-drops/shapes.seen|PASS: legacy TypeNode shapes release their members exactly once"
+    "value-field-constructor|$ROOT_DIR/tests/fixtures/value-field-constructor/main.seen|PASS: positional constructors retain inline Value fields exactly once"
 )
 
 PROBE_LOG="$WORK_DIR/probe.log"

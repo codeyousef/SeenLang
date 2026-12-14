@@ -1,0 +1,86 @@
+// Every shape in which the compiler itself uses its legacy inline
+// `data TypeNode` (bootstrap row: inline storage, by-address parameters,
+// mutable fields): literals, call results, owning and borrowing
+// parameters, a returned parameter, copies into and out of fields, String
+// field writes through owners and nested fields, literal temporaries and
+// whole-value reassignment. Each round must return the allocator to its
+// baseline (fast, release, ASan).
+import parser.real_parser.{TypeNode}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+class Holder {
+    var name: String
+    var slot: TypeNode
+    fun current() r: TypeNode { return this.slot }
+    fun replace(t: TypeNode) r: Void { this.slot = t }
+}
+
+fun heapText(seed: Int) r: String {
+    return "heap type " + (seed % 10).toString()
+}
+
+fun makeType(seed: Int) r: TypeNode { return TypeNode{ typeName: heapText(seed), isNullable: true } }
+fun passThrough(t: TypeNode) r: TypeNode { return t }
+fun nameOf(t: TypeNode) r: String { return t.typeName }
+fun makeHolder(t: TypeNode) r: Holder { return Holder{ name: "h", slot: t } }
+
+fun shapesRound(seed: Int) r: Int {
+    // local literal, local field write (release old, take new)
+    let local = TypeNode{ typeName: heapText(seed), isNullable: false }
+    local.typeName = heapText(seed + 1)
+    let localLen = local.typeName.length()
+    // var reassignment of a whole local
+    var other: TypeNode = TypeNode.new()
+    other = makeType(seed + 2)
+    // class from a moved local and through an owning param
+    let h = Holder{ name: heapText(seed), slot: local }
+    let h2 = makeHolder(other)
+    // nested field write and field-to-field copy
+    h.slot.typeName = heapText(seed + 3)
+    h2.slot = TypeNode{ typeName: h.slot.typeName, isNullable: h.slot.isNullable }
+    // literal into a field; owning param stored into a field
+    h.slot = TypeNode{ typeName: heapText(seed + 4), isNullable: false }
+    h2.replace(TypeNode{ typeName: heapText(seed + 7), isNullable: false })
+    // a call result (returned owning param) into a field
+    h.slot = passThrough(TypeNode{ typeName: heapText(seed + 8), isNullable: false })
+    // copy out of a field into a local, then write the copy
+    let copy = h.current()
+    copy.typeName = heapText(seed + 5)
+    let fromField = h2.slot
+    var sel: TypeNode = TypeNode.new()
+    if seed % 2 == 0 { sel = makeType(fromField.typeName.length()) }
+    return localLen + nameOf(copy).length() + sel.typeName.length() + h.slot.typeName.length() +
+        nameOf(TypeNode{ typeName: heapText(seed + 6), isNullable: false }).length() +
+        nameOf(h2.slot).length()
+}
+
+// A literal assigned to a whole local releases the old value and the
+// literal's temporary storage.
+fun reassignRound(seed: Int) r: Int {
+    var t: TypeNode = TypeNode.new()
+    t = TypeNode{ typeName: heapText(seed), isNullable: false }
+    return t.typeName.length()
+}
+
+fun main() r: Int {
+    var total = shapesRound(0) + reassignRound(0)
+    let baseline = usedBytes()
+    var round = 0
+    while round < 100 {
+        total = total + shapesRound(round) + reassignRound(round)
+        if usedBytes() != baseline {
+            println("FAIL: legacy shapes leaked in round " + round.toString())
+            return 1
+        }
+        round = round + 1
+    }
+    if total <= 0 { return 2 }
+    println("PASS: legacy TypeNode shapes release their members exactly once")
+    return 0
+}

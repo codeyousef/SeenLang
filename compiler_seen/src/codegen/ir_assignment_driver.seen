@@ -461,7 +461,15 @@ fun tryAssignMemberwiseValueFieldState(ctx: CodegenLoweringContext,
     place: ParserExpressionNode, value: ParserExpressionNode,
     valueReg: String) r: Bool {
 
-    let fieldType = inferLoweredExpressionType(ctx, place)
+    var fieldType = inferLoweredExpressionType(ctx, place)
+    if (fieldType == "" or fieldType == "Unknown") and place.kind == "MemberAccess" and
+        place.operands.length() > 0 {
+        // The raw store below resolves the field from its receiver's row;
+        // a Value field must take this sink by the same row, or the store
+        // would copy it bitwise into a slot the object's glue releases.
+        fieldType = getSeenFieldTypeOrSlotDefaultState(
+            inferLoweredExpressionType(ctx, place.operands[0]), place.variableName)
+    }
     let physicalOwner = dropOwnsInlineDataState(fieldType)
     let scopedClass = dropScopedClassExprPlaceState(fieldType, place, getSharedCodegenState().varNames)
     if not dropUsesMemberwiseCopyState(fieldType) and not physicalOwner and not scopedClass { return false }

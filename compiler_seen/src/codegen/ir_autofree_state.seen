@@ -71,7 +71,7 @@ import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
 import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, builtinMapMethodTakesDefault, ownershipCastIsHandleView}
-import codegen.ir_codegen_type_state.{isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
+import codegen.ir_codegen_type_state.{legacyInlineValueRowState, isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, dynTraitVtableSymbolImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -280,7 +280,10 @@ fun dropBindValueLayoutMetadataState() r: Void {
                 isImmutableValueTypeState(structName) {
                 activeInlineTypes = activeInlineTypes + "|" + structName
             }
+            // A legacy inline Value row has no methods but new(): it never
+            // runs a user destructor, whatever its table row says.
             if isInlineDataStructState(structName) and
+                not legacyInlineValueRowState(structName) and
                 dropInlineHasUserCleanupState(structName, 0) {
                 userCleanupTypes = userCleanupTypes + "|" + structName
             }
@@ -5921,7 +5924,54 @@ fun dropStringFieldReceiverOwnsState(ctx: CodegenLoweringContext,
 
     if receiverExpr.kind == "None" or receiverExpr.kind == "" { return false }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-    return dropKindOfTypeState(receiverType) == 1
+    let kind = dropKindOfTypeState(receiverType)
+    if kind == 1 { return true }
+    // A legacy inline Value (TypeNode) has mutable String members. It owns
+    // them where it is itself owned: an owner binding, or inline in a field
+    // of an owning object. A borrowed by-address parameter points at the
+    // caller's uncounted argument copy; writing it releases nothing.
+    if kind == 9 and legacyInlineValueRowState(receiverType) {
+        return dropLegacyValuePlaceOwnedState(ctx, receiverExpr, 0)
+    }
+    return false
+}
+
+fun dropLegacyValuePlaceOwnedState(ctx: CodegenLoweringContext,
+    place: ParserExpressionNode, depth: Int) r: Bool {
+
+    if depth > 64 { return false }
+    if place.kind == "Variable" or place.kind == "VarExpr" {
+        var name = place.variableName
+        if name == "" { name = place.literalValue }
+        let index = findActiveVariableIndexWithGlobalStateImpl(
+            getSharedCodegenState().varNames, name)
+        return dropFindOwner(name, index) >= 0
+    }
+    if place.kind != "MemberAccess" { return false }
+    if place.operands.length() > 0 {
+        return dropLegacyValueOwnerOwnsState(ctx, place.operands[0], depth)
+    }
+    if place.literalValue == "" { return false }
+    if place.literalValue.contains(".") {
+        return dropLegacyValueOwnerOwnsState(ctx,
+            buildChainedPathExprImpl(place.literalValue), depth)
+    }
+    return dropLegacyValueOwnerOwnsState(ctx,
+        dropVariableExprNamed(place.literalValue), depth)
+}
+
+// An object owns its inline fields; a legacy Value owns its own members
+// only where it is owned itself.
+fun dropLegacyValueOwnerOwnsState(ctx: CodegenLoweringContext,
+    owner: ParserExpressionNode, depth: Int) r: Bool {
+
+    let ownerType = inferLoweredExpressionType(ctx, owner)
+    let ownerKind = dropKindOfTypeState(ownerType)
+    if ownerKind == 1 { return true }
+    if ownerKind == 9 and legacyInlineValueRowState(ownerType) {
+        return dropLegacyValuePlaceOwnedState(ctx, owner, depth + 1)
+    }
+    return false
 }
 
 // An argument of type String. An owning parameter or a constructor keeps
