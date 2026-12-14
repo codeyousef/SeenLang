@@ -1,0 +1,80 @@
+// Automatic drop of global owners (design 3.2 D1(b)): a global owns its
+// value, so overwriting an Array, a class object or an Array<String> global
+// releases the value it replaces, including the module-init value on the
+// first reset. A local moved into a global is not dropped again, and the
+// replaced value is released exactly once. Run it under AddressSanitizer as
+// well: a leaked module-init value or a double free shows there.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+// The allocator's live byte count (a foreign call, so it needs unsafe).
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+class Part {
+    var value: Int
+}
+
+var g_numbers: Array<Int> = Array<Int>()
+var g_parts: Array<Part> = Array<Part>()
+var g_part: Part = Part{value: 0}
+var g_words: Array<String> = Array<String>()
+
+fun fillGlobals(seed: Int) r: Void {
+    g_numbers.push(seed)
+    g_parts.push(Part{value: seed})
+    g_words.push("word-" + (seed % 10).toString())
+}
+
+fun resetGlobals(seed: Int) r: Void {
+    g_numbers = Array<Int>()
+    g_parts = Array<Part>()
+    g_part = Part{value: seed}
+    g_words = Array<String>()
+}
+
+// The local's array moves into the global; the replaced one is dropped.
+fun installParts(seed: Int) r: Void {
+    let parts = Array<Part>()
+    parts.push(Part{value: seed})
+    parts.push(Part{value: seed + 1})
+    g_parts = parts
+}
+
+fun cycle(seed: Int) r: Void {
+    resetGlobals(seed)
+    fillGlobals(seed)
+    installParts(seed)
+    fillGlobals(seed)
+}
+
+fun main() r: Int {
+    cycle(0)
+    let baseline = usedBytes()
+    var i = 1
+    while i <= 1000 {
+        cycle(i)
+        i = i + 1
+    }
+    let after = usedBytes()
+    if after != baseline {
+        println("FAIL: global overwrite leaked: baseline " + baseline.toString() +
+            ", after " + after.toString())
+        return 1
+    }
+    if g_numbers.length() != 2 or g_parts.length() != 3 or
+        g_parts[0].value != 1000 or g_parts[2].value != 1000 or
+        g_part.value != 1000 or g_words[1] != "word-0" {
+        println("FAIL: global overwrite lost the stored values")
+        return 2
+    }
+    println("PASS: overwriting a global drops the value it replaces exactly once")
+    return 0
+}
+
+main()

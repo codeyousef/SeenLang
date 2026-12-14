@@ -80,6 +80,7 @@ POSITIVE=(
     "linkable|$ROOT_DIR/tests/memory/test_drop_linkable.seen|PASS: @linkable objects drop their fields and release through the link allocator"
     "partial-move-paths|$ROOT_DIR/tests/memory/test_partial_move_paths.seen|PASS: partially moved values drop only the fields still there"
     "self-assignment|$ROOT_DIR/tests/memory/test_self_assignment.seen|PASS: writing a place back into itself keeps the object"
+    "global-overwrite|$ROOT_DIR/tests/memory/test_drop_global_overwrite.seen|PASS: overwriting a global drops the value it replaces exactly once"
     "owned-receiver|$ROOT_DIR/tests/memory/test_owned_receiver_drop.seen|PASS: methods that consume their receiver own it; callers give it up"
     "link-tree|$ROOT_DIR/tests/memory/test_link_tree.seen|PASS"
     "explicit-free|$ROOT_DIR/tests/memory/test_explicit_free_consumes.seen|PASS: explicit frees consume the owner; drop frees what is left"
