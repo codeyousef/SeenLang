@@ -5,7 +5,7 @@ import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentAliasImpl}
-import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl}
+import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl, genericAggregateNativeReceiverSpellingImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import simd.ir_types.{simdComparisonMaskName, simdIsComparisonOperator}
@@ -393,8 +393,11 @@ fun inferMethodCallExprTypeLocalState(expr: ParserExpressionNode,
     }
     var receiverType: String = ""
     if methodInferPlan.shouldResolveReceiverType {
-        receiverType = resolveMethodCallReceiverTypeState(expr, varNames,
-            varTypes, stringConstants)
+        // Native collection result typing reads the bare family, as
+        // lowering dispatches it (generateMethodCallState).
+        receiverType = genericAggregateNativeReceiverSpellingImpl(
+            resolveMethodCallReceiverTypeState(expr, varNames, varTypes,
+            stringConstants), g_moduleFunctionOwner)
     }
     if receiverType != "" {
         let extensionType = inferGenericExtensionCallTypeState(expr,

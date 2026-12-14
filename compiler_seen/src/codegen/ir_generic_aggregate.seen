@@ -7,7 +7,7 @@ import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, res
 /// Runtime-owned containers keep their existing, explicitly implemented ABI.
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, BlockNode, ParserExpressionNode, getUiSlotCount, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.semantic_registry.{semanticNativeMapAllocationResult, SemanticDeclarationRegistry, semanticCanonicalDeclaration, semanticBuiltinGenericArity, semanticIsBuiltinType, semanticClassHasInheritance, semanticIsSimdBuiltinType, SemanticDiagnostic}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
+import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefDisplayText}
 import typechecker.local_types.{localNativeReturnMethod, resolveLocalTypes, rewriteLocalFunctionItems, localParameterSpelling, localDeclarationNeedsConcreteRefAbi, localGenericForeignHandleAbi, localSpecializableGenericMethod, localGenericClassCallbackMethod}
 import typechecker.lexical_semantic.{collectSemanticDeclarationsInto}
 import codegen.ir_module_function_identity.{moduleFunctionNamespaceImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleCanonicalNativeFunctionSymbolImpl}
@@ -517,6 +517,45 @@ fun genericAggregateNativeCollectionBaseAtImpl(spelling: String,
 fun genericAggregateNativeCollectionBaseImpl(spelling: String,
     moduleName: String) r: String {
     return genericAggregateNativeCollectionBaseAtImpl(spelling, moduleName, 0)
+}
+
+///
+`spelling` as native collection dispatch reads it: the trusted stdlib
+declaration of a natively lowered collection (Vec, Map, HashMap, BTreeMap,
+StringHashMap, LinkedList) is spelled by its bare family name.
+
+A binding typed by inference can carry the declaration's module-qualified
+identity (`seen_std.src.collections.string_hash_map::StringHashMap<Int>` from
+a closed Result payload, a function of another module or a generic
+instantiation) where an annotated one reads `StringHashMap<Int>`. Native
+dispatch, its result typing and its argument ownership match the bare
+family, so the qualified spelling fell through to nonexistent class methods
+(StringHashMap_insert) or the wrong key layout (HashMap_insert for String
+keys). Only the receiver's own declaration is renamed: its arguments, an
+alias, a user class of the same name, a source-lowered collection (HashSet,
+StringHashSet) and a wrapper of a collection (a closed Result's identity)
+keep their spelling.
+///
+fun genericAggregateNativeReceiverSpellingImpl(spelling: String,
+    moduleName: String) r: String {
+    // Every method call passes here: only a spelling that may name a
+    // family's qualified declaration pays for the TypeRef parse.
+    if not (spelling.contains("::Vec") or spelling.contains("::Map") or
+        spelling.contains("::HashMap") or spelling.contains("::BTreeMap") or
+        spelling.contains("::StringHashMap") or spelling.contains("::LinkedList")) {
+        return spelling
+    }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" { return spelling }
+    var qualified = reference.base
+    if reference.identityBase != "" { qualified = reference.identityBase }
+    if not qualified.contains("::") { return spelling }
+    let family = genericAggregateNativeCollectionBaseImpl(qualified, moduleName)
+    if family == "" or family != typeRefDisplayText(qualified) { return spelling }
+    reference.base = family
+    reference.identityBase = ""
+    return reference.canonicalIdentity()
 }
 
 // A layout consumes the target declaration's actuals. The alias's own

@@ -1,0 +1,116 @@
+// A binding typed by inference can carry a native collection's module-qualified
+// stdlib identity (seen_std.src.collections.string_hash_map::StringHashMap<Int>)
+// where an annotated one reads StringHashMap<Int>: a closed Result payload
+// (tryWithCapacity + intoOk/unwrap/expect), another module's function result,
+// a generic instantiation, a field. Native dispatch once matched only the bare
+// family: StringHashMap calls named the undefined StringHashMap_insert/_len,
+// HashMap and Map with String keys called the Int-key runtime (HashMap_insert,
+// Map_put: "invalid map pointer"). Every receiver below is unannotated.
+import collections.string_hash_map.{StringHashMap}
+import qualified_receiver_support.{passThrough, makeVec, makeMap, makeHashMap,
+    makeCounts, makeNames, makeTree, makeList, makeSet, makeWords, tryVec, tryMap,
+    tryHashMap, tryCounts, tryNames, makeTables}
+
+fun countsHold(label: String, counts: StringHashMap<Int>, expected: Int) r: Void {
+    if counts.len() != expected or counts.getOrDefault("b", 0) != 2 or
+        not counts.contains("a") {
+        abort("qualified StringHashMap<Int> receiver: " + label)
+    }
+}
+
+fun stringMaps() r: Void {
+    var fromFactory = StringHashMap<Int>.tryWithCapacity(8).intoOk()
+    fromFactory.insert("a", 1)
+    fromFactory.insert("b", 2)
+    countsHold("tryWithCapacity.intoOk", fromFactory, 2)
+    let made = StringHashMap<Int>.tryWithCapacity(8)
+    var unwrapped = made.unwrap()
+    unwrapped.insert("a", 1)
+    unwrapped.insert("b", 2)
+    countsHold("unwrap", unwrapped, 2)
+    let madeAgain = StringHashMap<Int>.tryWithCapacity(8)
+    var expected = madeAgain.expect("StringHashMap factory")
+    expected.insert("a", 1)
+    expected.insert("b", 2)
+    countsHold("expect", expected, 2)
+    var imported = tryCounts().intoOk()
+    imported.insert("a", 1)
+    imported.insert("b", 2)
+    countsHold("imported Result", imported, 2)
+    var returned = makeCounts()
+    returned.insert("a", 1)
+    returned.insert("b", 2)
+    countsHold("imported function", returned, 2)
+    var generic = passThrough(StringHashMap<Int>.new())
+    generic.insert("a", 1)
+    generic.insert("b", 2)
+    countsHold("generic instantiation", generic, 2)
+    var names = passThrough(makeNames())
+    names.insert("a", "first")
+    names.insert("b", "second")
+    names.insert("a", "replaced")
+    if names.len() != 2 or names.getOrDefault("a", "") != "replaced" {
+        abort("qualified StringHashMap<String> receiver")
+    }
+    var tried = tryNames().intoOk()
+    tried.insert("k", "v")
+    if tried.len() != 1 or tried.isEmpty() { abort("qualified StringHashMap<String> Result") }
+    if StringHashMap<Int>.tryWithCapacity(4).intoOk().len() != 0 or
+        not passThrough(makeNames()).isEmpty() {
+        abort("qualified StringHashMap temporary receiver")
+    }
+    let tables = makeTables()
+    var held = tables.counts
+    held.insert("a", 1)
+    held.insert("b", 2)
+    countsHold("field", held, 2)
+}
+
+fun stringKeyedMaps() r: Void {
+    var table = passThrough(makeHashMap())
+    table.insert("x", 10)
+    table.insert("y", 20)
+    if table.len() != 2 or table.getOrDefault("y", 0) != 20 { abort("qualified HashMap receiver") }
+    var triedTable = tryHashMap().intoOk()
+    triedTable.insert("x", 1)
+    if triedTable.len() != 1 { abort("qualified HashMap Result") }
+    var map = passThrough(makeMap())
+    map.put("x", 3)
+    map.put("y", 4)
+    if map.size() != 2 { abort("qualified Map receiver") }
+    var triedMap = tryMap().intoOk()
+    triedMap.put("x", 5)
+    if triedMap.size() != 1 { abort("qualified Map Result") }
+}
+
+fun orderedAndSequences() r: Void {
+    var values = passThrough(makeVec())
+    values.push(1)
+    values.push(2)
+    if values.len() != 2 { abort("qualified Vec receiver") }
+    var triedValues = tryVec().intoOk()
+    triedValues.push(3)
+    if triedValues.len() != 1 { abort("qualified Vec Result") }
+    var tree = passThrough(makeTree())
+    tree.insert(2, 20)
+    tree.insert(1, 10)
+    if tree.len() != 2 { abort("qualified BTreeMap receiver") }
+    var list = passThrough(makeList())
+    list.pushBack(1)
+    list.pushBack(2)
+    if list.length() != 2 { abort("qualified LinkedList receiver") }
+    var set = passThrough(makeSet())
+    set.insert(4)
+    if set.len() != 1 { abort("qualified HashSet receiver") }
+    var words = passThrough(makeWords())
+    words.insert("w")
+    if words.len() != 1 { abort("qualified StringHashSet receiver") }
+}
+
+fun main() r: Int {
+    stringMaps()
+    stringKeyedMaps()
+    orderedAndSequences()
+    println("PASS: module-qualified native collection receivers dispatch natively")
+    return 0
+}
