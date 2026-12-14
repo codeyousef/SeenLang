@@ -256,6 +256,7 @@ int64_t seen_arr_index_of_str(SeenArray* arr, SeenString needle);
 void seen_arr_sort_i64(SeenArray* arr);
 void seen_arr_sort_f64(SeenArray* arr);
 void seen_arr_sort_str(SeenArray* arr);
+void Array_reverse(SeenArray* arr);
 
 // Check if string ends with suffix
 static inline bool seen_ends_with(SeenString s, const char* suffix) {

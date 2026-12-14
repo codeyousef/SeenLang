@@ -102,37 +102,26 @@ fun hexToDecimalImpl(value: String) r: String {
     // Parse hex digits
     var result = 0
     var i = 2
+    // length() counts bytes, so the digits are read by byte index.
     while i < len {
-        let c = value.charAt(i).toString()
+        let c = value.byteAt(i)
         var digit = 0
-        if c == "0" { digit = 0 }
-        if c == "1" { digit = 1 }
-        if c == "2" { digit = 2 }
-        if c == "3" { digit = 3 }
-        if c == "4" { digit = 4 }
-        if c == "5" { digit = 5 }
-        if c == "6" { digit = 6 }
-        if c == "7" { digit = 7 }
-        if c == "8" { digit = 8 }
-        if c == "9" { digit = 9 }
-        if c == "a" or c == "A" { digit = 10 }
-        if c == "b" or c == "B" { digit = 11 }
-        if c == "c" or c == "C" { digit = 12 }
-        if c == "d" or c == "D" { digit = 13 }
-        if c == "e" or c == "E" { digit = 14 }
-        if c == "f" or c == "F" { digit = 15 }
+        if c >= 48 and c <= 57 { digit = c - 48 }
+        if c >= 97 and c <= 102 { digit = c - 87 }
+        if c >= 65 and c <= 70 { digit = c - 55 }
         result = result * 16 + digit
         i = i + 1
     }
     return result.toString()
 }
 
-// Trim leading/trailing whitespace (space, tab, CR)
+// Trim leading/trailing whitespace (space, tab, CR). Indexes are UTF-8 byte
+// offsets, matching length() and substring().
 fun trimSpacesImpl(value: String) r: String {
     var start = 0
     var end = value.length()
     while start < end {
-        let c = value.charAt(start)
+        let c = value.byteAt(start)
         if c == ' ' or c == '\t' or c == '\r' {
             start = start + 1
         } else {
@@ -140,7 +129,7 @@ fun trimSpacesImpl(value: String) r: String {
         }
     }
     while end > start {
-        let c = value.charAt(end - 1)
+        let c = value.byteAt(end - 1)
         if c == ' ' or c == '\t' or c == '\r' {
             end = end - 1
         } else {
@@ -153,16 +142,20 @@ fun trimSpacesImpl(value: String) r: String {
     return value.substring(start, end)
 }
 
+// Byte-indexed: the kept runs are copied whole, so UTF-8 text stays intact.
 fun removeSpacesImpl(value: String) r: String {
     let result = StringBuilder.new()
+    var runStart = 0
     var i = 0
     while i < value.length() {
-        let c = value.charAt(i)
-        if c != ' ' and c != '\t' and c != '\r' {
-            result.appendChar(c)
+        let c = value.byteAt(i)
+        if c == ' ' or c == '\t' or c == '\r' {
+            if i > runStart { result.append(value.substring(runStart, i)) }
+            runStart = i + 1
         }
         i = i + 1
     }
+    if i > runStart { result.append(value.substring(runStart, i)) }
     return result.toString()
 }
 
@@ -179,7 +172,7 @@ fun getBaseTypeNameImpl(typeName: String) r: String {
     var ltIdx = -1
     var i = 0
     while i < trimmed.length() {
-        if trimmed.charAt(i) == '<' {
+        if trimmed.byteAt(i) == '<' {
             ltIdx = i
             break
         }
@@ -191,7 +184,7 @@ fun getBaseTypeNameImpl(typeName: String) r: String {
     var lastSep = -1
     i = 0
     while i < end {
-        let c = trimmed.charAt(i)
+        let c = trimmed.byteAt(i)
         if c == '.' or c == ':' {
             lastSep = i
         }
@@ -254,10 +247,10 @@ fun findLastSeenCharImpl(value: String, needle: String) r: Int {
         return -1
     }
 
-    let target = needle.charAt(0)
+    let target = needle.byteAt(0)
     var idx = value.length() - 1
     while idx >= 0 {
-        if value.charAt(idx) == target {
+        if value.byteAt(idx) == target {
             return idx
         }
         idx = idx - 1
@@ -275,7 +268,7 @@ fun extractStructFieldTypesImpl(layout: String) r: Array<String> {
     // Find first '{'
     var i = 0
     while i < trimmed.length() {
-        if trimmed.charAt(i) == '{' {
+        if trimmed.byteAt(i) == '{' {
             startIdx = i + 1
             break
         }
@@ -285,7 +278,7 @@ fun extractStructFieldTypesImpl(layout: String) r: Array<String> {
     // Find last '}'
     i = trimmed.length() - 1
     while i >= 0 {
-        if trimmed.charAt(i) == '}' {
+        if trimmed.byteAt(i) == '}' {
             endIdx = i
             break
         }
@@ -301,9 +294,9 @@ fun extractStructFieldTypesImpl(layout: String) r: Array<String> {
     var pos = 0
     var nesting = 0
     while pos <= inner.length() {
-        var c = '\0'
+        var c = 0
         if pos < inner.length() {
-            c = inner.charAt(pos)
+            c = inner.byteAt(pos)
         }
         if c == '{' or c == '[' or c == '<' {
             nesting = nesting + 1
@@ -358,7 +351,7 @@ fun parseArrayLengthImpl(typeName: String) r: Int {
     var xIdx = -1
     var i = 0
     while i < trimmed.length() {
-        if trimmed.charAt(i) == 'x' {
+        if trimmed.byteAt(i) == 'x' {
             xIdx = i
             break
         }
@@ -379,7 +372,7 @@ fun parseArrayElementTypeImpl(typeName: String) r: String {
     var xIdx = -1
     var i = 0
     while i < trimmed.length() {
-        if trimmed.charAt(i) == 'x' {
+        if trimmed.byteAt(i) == 'x' {
             xIdx = i
             break
         }
