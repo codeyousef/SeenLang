@@ -2,7 +2,7 @@ import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionReq
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
-import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
+import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl, genericAggregateNativeReceiverSpellingImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl, setOptionIntoSomeFailMessageImpl, optionIntoSomeFailMessageImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
@@ -171,6 +171,15 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
     return ""
 }
 
+// The receiver type method lowering dispatches on: a transparent alias is
+// its target, and a natively lowered collection's module-qualified stdlib
+// declaration (an inferred binding's type) is its bare family, as an
+// annotated binding spells it, before any collection check reads it.
+fun methodCallReceiverSpellingState(spelling: String) r: String {
+    return genericAggregateNativeReceiverSpellingImpl(
+        moduleMethodReceiverAliasImpl(spelling), g_moduleFunctionOwner)
+}
+
 fun generateMethodCallState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
 
@@ -250,7 +259,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     }
 
     if receiverPhasePlan.shouldUseExplicitReceiver {
-        receiverType = moduleMethodReceiverAliasImpl(inferLoweredExpressionType(ctx, expr.operands[0]))
+        receiverType = methodCallReceiverSpellingState(inferLoweredExpressionType(ctx, expr.operands[0]))
         // `(if c { a } else { b }).get()` borrows the selected local, as a
         // borrowing argument does; only a consuming method moves it.
         var restoreSelection = false
@@ -389,7 +398,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                     mapTypeState(varType), varReg,
                     varType)
                 receiverReg = localReceiver.receiverReg
-                receiverType = moduleMethodReceiverAliasImpl(localReceiver.receiverType)
+                receiverType = methodCallReceiverSpellingState(localReceiver.receiverType)
 
                 var svDynArgRegs = Array<String>()
                 var svDynArgTypes = Array<String>()
@@ -453,7 +462,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
         }
     }
 
-    receiverType = moduleMethodReceiverAliasImpl(receiverType)
+    receiverType = methodCallReceiverSpellingState(receiverType)
 
     // A user method with an owning Value receiver consumes an independent
     // count, not the caller's copy. Acquire it before later arguments run,

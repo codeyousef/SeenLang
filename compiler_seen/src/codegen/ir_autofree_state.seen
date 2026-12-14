@@ -69,7 +69,7 @@ import codegen.ir_field_registry.{resolveFieldIndexFromNamesImpl}
 import codegen.ir_stmt_decl.{inlinePlaceFlagSlotNameImpl, findInlinePlaceFlagSlotImpl}
 import codegen.ir_variable_gen.{getExprVariableNameImpl}
 import codegen.ir_module_function_identity.{resolveModuleFreeFunctionSymbolImpl, moduleOwnedGeneratedFunctionSymbolImpl, g_moduleFunctionOwner, moduleReceiverMethodIdentityImpl, moduleClassUsesInheritanceDescriptorImpl, moduleSourceDeclarationOwnerImpl, moduleClassInheritanceOwnerImpl, moduleClassInheritanceDescriptorIdentityImpl, moduleClassInheritanceSourceSpellingImpl, moduleClosedTypeIdentityImpl, moduleNativeArrayElementImpl, moduleNativeArrayDescriptorImpl}
-import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl}
+import codegen.ir_generic_aggregate.{genericAggregateClassCountImpl, genericAggregateClassParameterTableImpl, genericAggregateTypedResultNameImpl, genericAggregateRegistryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl, genericAggregateNativeReceiverSpellingImpl}
 import typechecker.ownership_rules.{builtinMethodYieldsOwner, builtinMethodStoresArguments, builtinMapMethodTakesDefault, ownershipCastIsHandleView}
 import codegen.ir_codegen_type_state.{legacyInlineValueRowState, isClassTypeState, isDataTypeState, isInlineDataStructState, inlineDataHasUserCleanupState, isImmutableValueClassState, isImmutableValueTypeState, mapTypeState, getDataTypeSizeState}
 import codegen.ir_codegen_module_state.{isModuleConstMutableWithModuleStateImpl}
@@ -2183,6 +2183,9 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     // statement dropped the field the object still held.
     let aliasReceiver = moduleMethodReceiverAliasImpl(receiverType)
     if aliasReceiver != "" { receiverType = aliasReceiver }
+    // A qualified native collection follows its bare family's conventions,
+    // as dispatch lowers it (genericAggregateNativeReceiverSpellingImpl).
+    receiverType = genericAggregateNativeReceiverSpellingImpl(receiverType, g_moduleFunctionOwner)
     // The standard consuming extractor releases its wrapper and transfers the
     // selected payload to the caller, including an erased native-map result.
     if (methodName == "intoOk" or methodName == "intoErr") and
@@ -4866,7 +4869,8 @@ fun dropAfterMethodCallOnState(ctx: CodegenLoweringContext,
             // Static call: the class name is the receiver.
             receiverType = receiverName
         } else {
-            receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+            receiverType = genericAggregateNativeReceiverSpellingImpl(
+                inferLoweredExpressionType(ctx, receiverExpr), g_moduleFunctionOwner)
         }
     }
     let dynTrait = dropDynReceiverTraitState(receiverType)
@@ -5415,7 +5419,8 @@ fun dropRemoveReceiverRewritesState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode) r: Bool {
 
     if receiverExpr.kind == "None" { return false }
-    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    let receiverType = genericAggregateNativeReceiverSpellingImpl(
+        inferLoweredExpressionType(ctx, receiverExpr), g_moduleFunctionOwner)
     let base = dropGenericBase(receiverType)
     if base != "HashMap" and base != "Map" { return false }
     let typeArgs = dropGenericArgumentsState(receiverType)
@@ -5618,7 +5623,8 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
         if receiverName == "String" { return methodName == "fromCharCode" }
         if dropStringClassHasSeenMethods(receiverName) { return true }
     }
-    let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
+    let receiverType = genericAggregateNativeReceiverSpellingImpl(
+        inferLoweredExpressionType(ctx, receiverExpr), g_moduleFunctionOwner)
     if methodName == "intoSome" and
         genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) == "String" {
         // Extraction transfers the existing payload count. Treat it as a

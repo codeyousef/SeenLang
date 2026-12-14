@@ -42,4 +42,19 @@ for profile in fast release undefined address; do
     grep -Fxq 'PASS: StringHashMap fallible mutations and Vec factories return real Results' \
         "$TMP_DIR/shm-vec-$profile.log"
 done
-echo 'PASS: normal native Map, StringHashMap and Vec factory fallibility and ownership in fast/release/UBSan/ASan'
+# Inferred bindings typed by the module-qualified stdlib collection identity
+# (closed Result payloads, imported functions, generic instantiations) must
+# dispatch natively like annotated ones: no source-class or Int-key calls.
+for profile in fast address; do
+    compile_case "$profile" qualified "$ROOT/tests/fixtures/native-map-fallibility/qualified_receivers.seen"
+    ir_modules=("$TMP_DIR/qualified-$profile-ir"/*.ll)
+    if rg -q 'call [^(]*@(__seen_w64n\.)?(StringHashMap_[A-Za-z]+|HashMap_(insert|len|getOrDefault)|Map_(put|size))\(ptr %[0-9]' "${ir_modules[@]}"; then
+        echo "FAIL: a module-qualified native collection receiver missed native dispatch" >&2
+        exit 1
+    fi
+    rg -q 'call [^(]*@(__seen_w64n\.)?HashMap_insert_str\(' "${ir_modules[@]}"
+    rg -q 'call [^(]*@(__seen_w64n\.)?HashMap_putOwned_str\(' "${ir_modules[@]}"
+    grep -Fxq 'PASS: module-qualified native collection receivers dispatch natively' \
+        "$TMP_DIR/qualified-$profile.log"
+done
+echo 'PASS: normal native Map, StringHashMap and Vec factory fallibility and ownership in fast/release/UBSan/ASan; qualified receivers in fast/ASan'
