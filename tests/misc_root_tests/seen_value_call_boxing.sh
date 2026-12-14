@@ -39,6 +39,10 @@ grep -Fxq 'PASS: final closure context preserves typed signatures before binding
 compile_case fast closure-regions "$ROOT/compiler_seen/tests/closure_region_consumers.seen"
 grep -Fxq 'PASS: closure blocks preserve region origins and parallel capture constraints' "$TMP_DIR/closure-regions-fast.log"
 grep -Fxq 'PASS: nullable argument construction uses resolved wrapper identity' "$TMP_DIR/nullable-identity-fast.log"
+# Callback aliases spell a nullable result inside the signature, as TypeRef
+# canonicalizes it: `fn(Int32) -> String?` is `(Int32) -> String?`.
+compile_case fast parser-callback-types "$ROOT/compiler_seen/tests/parser_callback_types.seen"
+grep -Fxq 'PASS: callback AST signatures, return nullability, source positions and recovery' "$TMP_DIR/parser-callback-types-fast.log"
 compile_case fast async-captures "$ROOT/compiler_seen/tests/async_capture_inference.seen"
 grep -Fxq 'PASS: async suspension capture inference follows live parameter roots' "$TMP_DIR/async-captures-fast.log"
 compile_case fast future-identity "$ROOT/compiler_seen/tests/future_type_identity.seen"

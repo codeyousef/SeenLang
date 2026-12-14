@@ -26,6 +26,20 @@ fun checkCallbackType(source: String, expected: String, valid: Bool) r: Bool {
     return okay
 }
 
+type NameLookup = fn(Int32) -> String?
+
+fun callbackLookup(key: Int32) r: String? {
+    if key == 1 { return "one" }
+    return null
+}
+
+// The alias's nullable result is a real `String?` at a call through it.
+fun callThroughLookup(lookup: NameLookup, key: Int32) r: String {
+    let found = lookup(key)
+    if found == null { return "none" }
+    return found!!
+}
+
 fun main() r: Int {
     if not checkCallbackType("type Callback = fn(UInt32, *Void) -> Int32",
         "(UInt32,*Void) -> Int32", true) { return 1 }
@@ -35,8 +49,13 @@ fun main() r: Int {
         "() -> Void", true) { return 3 }
     if not checkCallbackType("type Callback = fn(fn(Int32) -> Int32, Ptr) -> Void",
         "((Int32) -> Int32,Ptr) -> Void", true) { return 4 }
+    // A nullable result stays inside the signature in TypeRef's canonical
+    // spelling (`T?`, as nullable_call_construction and type_ref expect);
+    // the callback itself is not nullable.
     if not checkCallbackType("type Callback = fn(Int32) -> String?",
-        "(Int32) -> Option<String>", true) { return 5 }
+        "(Int32) -> String?", true) { return 5 }
+    if not checkCallbackType("type Callback = fn(Int32?, String) -> Int32?",
+        "(Int32?,String) -> Int32?", true) { return 12 }
     if not checkCallbackType("type Callback = fn(UInt32,) -> Int32", "", false) { return 6 }
     if not checkCallbackType("type Callback = fn(UInt32) Int32", "", false) { return 7 }
     if not checkCallbackType("type Callback = fn(UInt32 -> Int32", "", false) { return 8 }
@@ -45,6 +64,8 @@ fun main() r: Int {
     // A rejected parse must not poison the next frontend session.
     if not checkCallbackType("type Callback = fn() -> Void",
         "() -> Void", true) { return 11 }
+    if callThroughLookup(callbackLookup, 1) != "one" or
+        callThroughLookup(callbackLookup, 2) != "none" { return 13 }
     println("PASS: callback AST signatures, return nullability, source positions and recovery")
     return 0
 }
