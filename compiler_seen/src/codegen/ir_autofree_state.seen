@@ -5591,6 +5591,10 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
         getFixedWidthScalarLlvmTypeImpl(receiverType) != "" {
         return methodName == "toString"
     }
+    // An enum value is a tag: toString formats it into a new String, and its
+    // declared methods are compiled Seen code (+1, as for classes). A miss
+    // here took a second count of the fresh result and leaked it.
+    if dropStringTypeIsEnum(receiverType) { return true }
     if receiverType == "Array<String>" or receiverType == "Vec<String>" {
         // Removing an element hands its count to the caller.
         return methodName == "pop" or methodName == "remove" or
@@ -5614,6 +5618,16 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
     let dynTrait = dropDynReceiverTraitState(receiverType)
     if dynTrait != "" { return not dropDynMethodReturnsBorrowState(dynTrait, methodName) }
     return dropStringClassHasSeenMethods(receiverType)
+}
+
+// A declared enum type of the program being lowered.
+fun dropStringTypeIsEnum(typeName: String) r: Bool {
+    if typeName == "" or typeName.contains("<") or typeName.contains("?") {
+        return false
+    }
+    let enums = getFeatureEnumTypeNamesImpl()
+    if enums == "" { return false }
+    return ("|" + enums + "|").contains("|" + typeName + "|")
 }
 
 // A class whose methods are compiled Seen code (and so return +1 Strings).
