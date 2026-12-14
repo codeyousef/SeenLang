@@ -1,0 +1,72 @@
+// `.toString()` on an enum formats the tag into a new String. Codegen took a
+// second count of that fresh result when a consumer kept it (a binding, a
+// return) and never released it when only a comparison or concatenation
+// read it, so every call leaked one String (the parser leaked thousands per
+// session through checkToken/peekTokenTypeStr). Every round must return the
+// allocator to its baseline, also under AddressSanitizer with leak checks.
+import shades.{Shade, Swatch}
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe { used = seen_memory_used_bytes() }
+    return used
+}
+
+enum Mode { Fast, Slow, Idle }
+
+class Gate {
+    var mode: Mode
+    fun current() r: Mode { return this.mode }
+    // Seen methods declared on the class return their String result fresh.
+    fun label() r: String { return this.mode.toString() }
+}
+
+fun modeName(mode: Mode) r: String {
+    return mode.toString()
+}
+
+fun sameMode(left: Mode, right: Mode) r: Bool {
+    return left.toString() == right.toString()
+}
+
+fun stringRound(seed: Int) r: Int {
+    var mode = Mode.Fast
+    if seed % 3 == 1 { mode = Mode.Slow }
+    if seed % 3 == 2 { mode = Mode.Idle }
+    let bound = mode.toString()
+    let returned = modeName(mode)
+    var total = bound.length() + returned.length()
+    if mode.toString() == bound { total = total + 1 }
+    if sameMode(mode, Mode.Idle) { total = total + 1 }
+    let joined = "mode " + mode.toString() + "/" + returned
+    total = total + joined.length()
+    let gate = Gate{ mode: mode }
+    let viaGetter = gate.current().toString()
+    total = total + viaGetter.length() + gate.label().length()
+    let kept = Array<String>()
+    kept.push(mode.toString())
+    total = total + kept[0].length()
+    let swatch = Swatch{ shade: Shade.Muted }
+    let shade = swatch.getShade().toString()
+    if swatch.getShade().toString() == shade { total = total + 1 }
+    return total + shade.length()
+}
+
+fun main() r: Int {
+    var total = stringRound(0)
+    let baseline = usedBytes()
+    var round = 0
+    while round < 200 {
+        total = total + stringRound(round)
+        if usedBytes() != baseline {
+            println("FAIL: enum toString leaked in round " + round.toString())
+            return 1
+        }
+        round = round + 1
+    }
+    if total <= 0 { return 2 }
+    println("PASS: enum toString results are fresh and dropped exactly once")
+    return 0
+}
