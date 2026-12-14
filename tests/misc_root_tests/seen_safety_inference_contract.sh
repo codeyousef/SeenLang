@@ -570,15 +570,16 @@ TOML
         chmod -R u+rwx "$SUMMARY_DIR"
         rm -rf -- "$SUMMARY_DIR"
         # Concurrent solves that share one artifact root must not read,
-        # overwrite or remove each other's summaries.
+        # overwrite or remove each other's summaries. Keep concurrency at 2 so
+        # serial acceptance stays within the verified pids.max=24 scope ceiling.
         for ((summary_round=0; summary_round<3; summary_round++)); do
             summary_pids=()
-            for summary_job in 0 1 2; do
+            for summary_job in 0 1; do
                 run_compiler check "$SUMMARY_PROJECT/src/main.seen" \
                     >"$WORK_DIR/summary-concurrent-$summary_round-$summary_job.log" 2>&1 &
                 summary_pids+=("$!")
             done
-            for summary_job in 0 1 2; do
+            for summary_job in 0 1; do
                 wait "${summary_pids[$summary_job]}" || {
                     cat "$WORK_DIR/summary-concurrent-$summary_round-$summary_job.log" >&2
                     fail "concurrent checks sharing an artifact root corrupted a convention summary"

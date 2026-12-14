@@ -35,7 +35,7 @@ fun main() r: Void {
     let input = readText("tests/fixtures/tokenizers/qwen_utf8_tokenizer.json")
     let parsed = parseTokenizerJson(input, TokenizerLimits.qwen())
     require(not parsed.isErr(), "valid UTF-8 Qwen vocabulary must parse")
-    let spec = parsed.unwrap()
+    let spec = parsed.intoOk()
     require(spec.tokenId("▁hello") == 9,
         "raw UTF-8 vocabulary key must survive JSON parsing")
     require(spec.specialId("<|end|>") == 100,
@@ -48,14 +48,14 @@ fun main() r: Void {
 
     let asciiEncoded = byteBpeEncodePiece(spec, "hi", 16)
     require(not asciiEncoded.isErr(), "ASCII merge fixture must encode")
-    let asciiIds = asciiEncoded.unwrap()
+    let asciiIds = asciiEncoded.intoOk()
     require(asciiIds.length() == 1 and asciiIds[0] == 5,
         "ASCII merge rank must produce its composed token")
     asciiIds.free()
 
     let encoded = byteBpeEncodePiece(spec, "▁hi", 16)
     require(not encoded.isErr(), "byte BPE piece must encode")
-    let ids = encoded.unwrap()
+    let ids = encoded.intoOk()
     if ids.length() != 1 or ids[0] != 8 {
         var detail = ""
         var idIndex = 0
@@ -70,7 +70,7 @@ fun main() r: Void {
         "merge ranks must produce the deterministic token")
     let decoded = byteBpeDecode(spec, ids, 64)
     require(not decoded.isErr(), "byte BPE decoding must succeed")
-    let decodedText = decoded.unwrap()
+    let decodedText = decoded.intoOk()
     require(decodedText == "▁hi",
         "byte BPE must round trip UTF-8")
     unsafe { seen_string_release_owned(decodedText) }
@@ -91,7 +91,7 @@ fun main() r: Void {
     let allowed = byteBpeEncode(spec, "<|end|>",
         SPECIAL_TOKENS_ALLOW_LISTED, 4)
     require(not allowed.isErr(), "listed special token must be allowed explicitly")
-    let specialIds = allowed.unwrap()
+    let specialIds = allowed.intoOk()
     require(specialIds.length() == 1 and specialIds[0] == 100,
         "special token must preserve its pinned identifier")
     specialIds.free()
@@ -121,7 +121,7 @@ fun main() r: Void {
     while soak < 64 {
         let repeated = parseTokenizerJson(input, TokenizerLimits.qwen())
         require(not repeated.isErr(), "repeated tokenizer parsing must succeed")
-        repeated.unwrap().close()
+        repeated.intoOk().close()
         soak = soak + 1
     }
     require(tokenizerUnicodeVersion() == "16.0.0" and

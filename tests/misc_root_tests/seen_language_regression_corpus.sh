@@ -204,7 +204,18 @@ for case in "test_nullable_comparisons|nullable comparisons" \
             tail -c 8192 "$TMP_DIR/$fixture$label.compile.log" >&2
             exit 1
         fi
-        if ! timeout --foreground 120s "$binary" >"$TMP_DIR/$fixture$label.out" 2>&1 ||
+        if [ "$flags" = "--fast --sanitize address" ]; then
+            if ! timeout --foreground --kill-after=5s 120s \
+                bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+                --address-layout default --target-root "$TMP_DIR" \
+                --compile-log "$TMP_DIR/$fixture$label.compile.log" -- \
+                "$binary" >"$TMP_DIR/$fixture$label.out" 2>&1 ||
+                ! grep -Eq "^PASS: $expected [0-9]+\$" "$TMP_DIR/$fixture$label.out"; then
+                echo "FAIL: $expected results differ ($flags)" >&2
+                cat "$TMP_DIR/$fixture$label.out" >&2
+                exit 1
+            fi
+        elif ! timeout --foreground 120s "$binary" >"$TMP_DIR/$fixture$label.out" 2>&1 ||
             ! grep -Eq "^PASS: $expected [0-9]+\$" "$TMP_DIR/$fixture$label.out"; then
             echo "FAIL: $expected results differ ($flags)" >&2
             cat "$TMP_DIR/$fixture$label.out" >&2

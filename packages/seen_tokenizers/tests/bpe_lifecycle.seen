@@ -16,9 +16,8 @@ fun requireBpe(condition: Bool) r: Void {
 fun releaseBpeError(result: Result<Array<Int>, TokenizerError>, code: String,
     position: Int) r: Void {
     requireBpe(result.isErr())
-    let error = result.unwrapErr()
+    let error = result.intoErr()
     requireBpe(error.code == code and error.position == position)
-    result.releaseContainer()
     error.free()
 }
 
@@ -53,34 +52,34 @@ fun exerciseBpeLifecycle() r: Void { unsafe {
     while policy <= SPECIAL_TOKENS_AS_ORDINARY {
         let encoded = byteBpeEncode(spec, "hi", policy, 8)
         requireBpe(not encoded.isErr())
-        let ids = encoded.unwrap(); encoded.releaseContainer()
+        let ids = encoded.intoOk()
         requireBpe(ids.length() == 1 and ids[0] == 2)
         let decoded = byteBpeDecode(spec, ids, 8)
         requireBpe(not decoded.isErr())
-        let text = decoded.unwrap(); decoded.releaseContainer()
+        let text = decoded.intoOk()
         requireBpe(text == "hi"); seen_string_release_owned(text)
         let limited = byteBpeDecode(spec, ids, 1)
         requireBpe(limited.isErr())
-        let error = limited.unwrapErr(); limited.releaseContainer()
+        let error = limited.intoErr()
         requireBpe(error.code == "tokenizer.decode_limit"); error.free()
         ids.free()
         policy = policy + 1
     }
     let special = byteBpeEncode(spec, "hi<|end|>",
         SPECIAL_TOKENS_ALLOW_LISTED, 8)
-    let specialIds = special.unwrap(); special.releaseContainer()
+    let specialIds = special.intoOk()
     let restored = byteBpeDecode(spec, specialIds, 64)
     requireBpe(not restored.isErr())
-    let restoredText = restored.unwrap(); restored.releaseContainer()
+    let restoredText = restored.intoOk()
     requireBpe(restoredText == "hi<|end|>")
     seen_string_release_owned(restoredText); specialIds.free()
     let emptyIds = Array<Int>()
     let empty = byteBpeDecode(spec, emptyIds, 0)
     requireBpe(not empty.isErr())
-    let emptyText = empty.unwrap(); empty.releaseContainer()
+    let emptyText = empty.intoOk()
     requireBpe(emptyText.length() == 0)
     seen_string_release_owned(emptyText); emptyIds.free()
-    spec.close(); spec.free()
+    spec.close()
 } }
 
 fun main() r: Int {

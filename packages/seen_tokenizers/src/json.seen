@@ -113,25 +113,26 @@ class TokenizerSpec {
     }
 
     fun close() r: Void {
-        var index = 0
-        while index < this.tokens.length() {
-            unsafe { seen_string_release_owned(this.tokens[index]) }
-            index = index + 1
+        while this.tokens.length() > 0 {
+            let token = this.tokens.pop()
+            unsafe { seen_string_release_owned(token) }
         }
-        index = 0
-        while index < this.mergeLeft.length() {
-            unsafe { seen_string_release_owned(this.mergeLeft[index]) }
-            unsafe { seen_string_release_owned(this.mergeRight[index]) }
-            index = index + 1
+        while this.mergeLeft.length() > 0 {
+            let left = this.mergeLeft.pop()
+            unsafe { seen_string_release_owned(left) }
         }
-        index = 0
-        while index < this.specialTexts.length() {
-            unsafe { seen_string_release_owned(this.specialTexts[index]) }
-            index = index + 1
+        while this.mergeRight.length() > 0 {
+            let right = this.mergeRight.pop()
+            unsafe { seen_string_release_owned(right) }
+        }
+        while this.specialTexts.length() > 0 {
+            let special = this.specialTexts.pop()
+            unsafe { seen_string_release_owned(special) }
         }
         this.tokens.free(); this.tokenIds.free(); this.ids.free()
         this.idTokens.free(); this.mergeLeft.free(); this.mergeRight.free()
         this.mergeRanks.free(); this.specialTexts.free(); this.specialIds.free()
+        this.free()
     }
 }
 
@@ -144,10 +145,9 @@ fun tokenizerEmptySpec() r: TokenizerSpec {
 }
 
 fun tokenizerReleaseStrings(values: Array<String>) r: Void {
-    var index = 0
-    while index < values.length() {
-        unsafe { seen_string_release_owned(values[index]) }
-        index = index + 1
+    while values.length() > 0 {
+        let value = values.pop()
+        unsafe { seen_string_release_owned(value) }
     }
     values.free()
 }
@@ -349,11 +349,11 @@ fun parseTokenizerJson(input: String, limits: TokenizerLimits)
         maxValues: limits.maxValues, maxStringBytes: limits.maxTokenBytes
     })
     if strict.isErr() {
-        let error = strict.unwrapErr()
+        let error = strict.intoErr()
         return Err<TokenizerSpec, TokenizerError>(tokenizerError(
             "tokenizer.json", error.position, error.message))
     }
-    let parsed = strict.unwrap()
+    let parsed = strict.intoOk()
     let spec = tokenizerEmptySpec()
     let root = parsed.value.unwrap()
     if not root.isObject() {
