@@ -4,8 +4,8 @@
 extern "C" fun seen_allocation_observer_install(context: *Void, entry: UInt64) r: Int64
 extern "C" fun seen_allocation_observer_remove(context: *Void) r: Int64
 extern "C" fun seen_pool_free(value: *Void, bytes: Int64) r: Void
-extern "C" fun seen_pool_free_storage(value: *Void, bytes: Int64) r: Void
 extern "C" fun seen_cstr_free(value: *Void) r: Void
+extern "C" fun seen_str_mark_view_buffer(data: *Void) r: Void
 extern "C" fun seen_memory_release_bytes(bytes: Int64) r: Void
 extern "C" fun seen_aligned_buffer_free(value: *Void, bytes: Int64, alignment: Int64) r: Void
 @safe
@@ -22,23 +22,17 @@ fun compilerMemoryTraceDetail() r: String {
     return "mem_used=" + used.toString() + " mem_peak=" + peak.toString()
 }
 
+/// Record kinds the runtime reports: negative = aligned buffer (alignment),
+/// 0 = budgeted malloc, 1 = pool block, 2 = unbudgeted C string, 3 = counted
+/// String block (header word, bytes, NUL; pool or malloc backed).
 @unsafe_body
 fun allocationOwnerFree(address: UInt64, bytes: Int64, kind: Int) r: Void {
     if kind < 0 { seen_aligned_buffer_free(address as *Void, bytes, (-kind) as Int64) }
-    else if kind == 1 { seen_pool_free(address as *Void, bytes) }
+    else if kind == 1 or kind == 3 { seen_pool_free(address as *Void, bytes) }
     else {
         seen_cstr_free(address as *Void)
         if kind == 0 { seen_memory_release_bytes(bytes) }
     }
-}
-
-/// release() frees each record raw, in table order, without drops: a
-/// recorded HashMap header gives back only its table, because its entries are
-/// records of their own (seen_pool_free_storage).
-@unsafe_body
-fun allocationOwnerReleaseRecord(address: UInt64, bytes: Int64, kind: Int) r: Void {
-    if kind == 1 { seen_pool_free_storage(address as *Void, bytes) }
-    else { allocationOwnerFree(address, bytes, kind) }
 }
 
 class FrontendAllocationOwner {
@@ -72,11 +66,13 @@ class FrontendAllocationOwner {
         }
         return -1
     }
+    @unsafe
     fun erase(slot: Int) r: Void {
         this.bytes = this.bytes - this.sizes[slot]; this.count = this.count - 1
         this.states[slot] = 2; this.addresses[slot] = 0 as UInt64
         this.sizes[slot] = 0 as Int64; this.kinds[slot] = 0
     }
+    @unsafe
     fun insertAt(slot: Int, address: UInt64, bytes: Int64, kind: Int) r: Void {
         if bytes <= (0 as Int64) or bytes > (268435456 as Int64) - this.bytes {
             abort("E_GPU_FRONTEND_LIMIT: temporary frontend allocation budget exceeded")
@@ -84,6 +80,7 @@ class FrontendAllocationOwner {
         this.addresses[slot] = address; this.sizes[slot] = bytes; this.kinds[slot] = kind
         this.states[slot] = 1; this.bytes = this.bytes + bytes; this.count = this.count + 1
     }
+    @unsafe
     fun record(address: UInt64, bytes: Int64, kind: Int) r: Void {
         var slot = this.bucket(address); var probes = 0; var tombstone = -1
         while probes < this.capacity {
@@ -101,7 +98,12 @@ class FrontendAllocationOwner {
         if tombstone >= 0 { this.insertAt(tombstone, address, bytes, kind); return }
         abort("E_GPU_FRONTEND_LIMIT: temporary frontend allocation count exceeded")
     }
-    @unsafe_body
+    /// Capture every allocation until pause/seal/detach. Unsafe: release()
+    /// frees each captured allocation whatever still holds it, so the caller
+    /// must keep captured values from outliving release (OwnedFrontend and
+    /// OwnedGpuCli are the safe forms: their results are borrows and their
+    /// Strings are sealed before safe code can copy one).
+    @unsafe
     fun attach() r: Void {
         if this.attached or seen_allocation_observer_install(this as *Void, frontendAllocationEvent as UInt64) != (1 as Int64) {
             abort("E_GPU_FRONTEND_OWNER: frontend allocation owner is already active")
@@ -111,7 +113,7 @@ class FrontendAllocationOwner {
     fun pause() r: Void { this.recording = false }
     /// Detached records are read-only borrows until release. Their storage must
     /// not be individually freed or reallocated while notifications are absent.
-    @unsafe_body
+    @unsafe
     fun detach() r: Void {
         this.recording = false
         if this.attached {
@@ -119,12 +121,38 @@ class FrontendAllocationOwner {
             this.attached = false
         }
     }
-    fun release() r: Void {
-        this.detach()
+    /// End capture and turn every recorded counted String into a non-owning
+    /// view of the owner's storage (runtime SEEN_RC_HEADER_VIEW). Drops then
+    /// leave them alone, and any copy kept from one (a binding, return,
+    /// field, element or entry) is an owned copy of its own, so nothing that
+    /// outlives release() shares the storage release() frees.
+    @unsafe
+    fun seal() r: Void {
+        this.recording = false
         var index = 0
         while index < this.capacity {
-            if this.states[index] == 1 { allocationOwnerReleaseRecord(this.addresses[index], this.sizes[index], this.kinds[index]) }
+            if this.states[index] == 1 and this.kinds[index] == 3 {
+                seen_str_mark_view_buffer((this.addresses[index] + (8 as UInt64)) as *Void)
+            }
             index = index + 1
+        }
+    }
+    /// Free every record of the session. Sealing first means a recorded map
+    /// releasing its String entries leaves them to the second pass, so each
+    /// record is freed exactly once.
+    @unsafe
+    fun release() r: Void {
+        this.seal(); this.detach()
+        var pass = 0
+        while pass < 2 {
+            var index = 0
+            while index < this.capacity {
+                if this.states[index] == 1 and (this.kinds[index] == 3) == (pass == 1) {
+                    allocationOwnerFree(this.addresses[index], this.sizes[index], this.kinds[index])
+                }
+                index = index + 1
+            }
+            pass = pass + 1
         }
         this.addresses.free(); this.sizes.free(); this.kinds.free(); this.states.free(); this.free()
     }
