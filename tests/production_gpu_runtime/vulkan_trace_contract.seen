@@ -42,7 +42,7 @@ extern "C" fun vkCreateFence(device: UInt64, info: *const HTraceFenceCreateInfo,
 
 fun hTake<T>(result: Result<T, GpuError>) r: T {
     if result.isErr() { println(result.unwrapErr().code); println(result.unwrapErr().operation); abort("native H operation failed; no CPU fallback") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun hGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r: GpuVulkanCommandGraph {
     if result.isErr() {
@@ -54,7 +54,7 @@ fun hGraphTake(result: Result<GpuVulkanCommandGraph, GpuVulkanGraphRejection>) r
 /// Concrete array return avoids generic Result<Array<Int>> payload erasure.
 fun hCacheTake(result: Result<Array<Int>, GpuError>) r: Array<Int> {
     if result.isErr() { println(result.unwrapErr().code); abort("native H cache capture/envelope failed") }
-    let value = result.unwrap(); result.releaseContainer(); return value
+    return result.intoOk()
 }
 fun hPhase(phase: String) r: Void { if not set("SEEN_VULKAN_FIXTURE_TRACE_PHASE", phase) { abort("cannot set in-process H phase marker") } }
 fun hPut(borrow mapping: GpuVulkanMappedRegion, index: Int, word: UInt32) r: Void {
@@ -75,7 +75,7 @@ fun hGraph(borrow stream: GpuVulkanStream, borrow pipeline: GpuVulkanPipeline, b
     nodes.push(hTake<GpuVulkanGraphNode>(GpuVulkanGraphNode.create(pipeline, bindings, Array<Int>(), 5 as UInt64, 1 as UInt64, 1 as UInt64, op)))
     return hGraphTake(GpuVulkanCommandGraph.prepare(stream, regions, nodes, link(clock), op))
 }
-fun hCycle(borrow graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 { unsafe {
+fun hCycle(ref graph: GpuVulkanCommandGraph, op: OperationContext) r: Int64 { unsafe {
     let before = seen_memory_used_bytes(); let started = seen_time_monotonic_nanos()
     let sequence = hTake<UInt64>(graph.submit(op)); var fuel = 0; var ready = false
     while fuel < 1000000 and not ready { ready = hTake<Bool>(graph.poll()); fuel = fuel + 1 }
@@ -102,12 +102,26 @@ fun hProbe(mode: String, device: UInt64) r: Void { unsafe {
     _Exit(91 as Int32)
 } }
 
-fun main() r: Int { unsafe {
-    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
-    // Fixed sample storage is completely admitted before any hot submission.
-    let gpuSamples = Array<Float>(); let cpuSamples = Array<Int64>(); var i = 0
-    while i < 30 { gpuSamples.push(0.0); cpuSamples.push(0 as Int64); i = i + 1 }
-    var retainedEvidenceBytes = seen_memory_used_bytes() - baseline
+class HTraceSummary {
+    var hardware: Bool
+    var deviceName: String
+    var deviceUuid: String
+    var driverVersion: String
+    var payloadSource: String
+    var payloadBytes: Int
+    var envelopeBytes: Int
+    var admitted: Int
+    var succeeded: Int
+    var failed: Int
+    var abandoned: Int
+    var pendingAttempts: Int
+    var liveAttempts: Int
+    var oomSucceeded: Int
+    var lostSucceeded: Int
+}
+
+fun hTraceExecute(ref gpuSamples: Array<Float>, ref cpuSamples: Array<Int64>) r: HTraceSummary { unsafe {
+    var i = 0
     let arguments = args()
     if arguments.length() != 5 { abort("H requires SPIR-V reflection explicit-device and reference/probe mode") }
     if size(arguments[1]) < 20 or size(arguments[1]) > 33554432 or size(arguments[2]) < 1 or size(arguments[2]) > 4194304 { abort("H artifact extent is invalid") }
@@ -125,9 +139,7 @@ fun main() r: Int { unsafe {
     if selected < 0 { abort("explicit H native device unavailable; no fallback") }
     let physical = hTake<GpuVulkanPipelineDevice>(GpuVulkanPipelineDevice.capture(provider, selected))
     let device = hTake<GpuDevice>(openVulkanDevice(provider, selected, op)); let context = hTake<GpuContext>(device.createContext(op))
-    let identityBefore = seen_memory_used_bytes()
     let deviceName = seen_string_clone_owned(device.core.info.name); let deviceUuid = seen_string_clone_owned(device.core.info.identity.uuid); let driverVersion = seen_string_clone_owned(device.core.info.driverVersion)
-    retainedEvidenceBytes = retainedEvidenceBytes + seen_memory_used_bytes() - identityBefore
     let allocator = hTake<GpuAllocator>(GpuAllocator.create(context, GpuMemoryKind.HostCoherent, 4096 as UInt64, 16, op))
     let stream = hTake<GpuVulkanStream>(GpuVulkanStream.open(allocator, 2, op))
     let clock = hTake<GpuVulkanTimestampPool>(GpuVulkanTimestampPool.open(allocator, stream, physical, op))
@@ -184,22 +196,42 @@ fun main() r: Int { unsafe {
     if device.core.resourceBorrowers != 0 or device.core.resourceCommittedBytes != (0 as UInt64) { abort("H resource commitment/lease drain failed") }
     released(context.release(), true); released(device.release(), true); physical.release(); limits.release(); releaseOperation(op)
     seen_string_release_owned(binary); seen_string_release_owned(reflection); releaseArgs(arguments)
-    // Only fixed sample arrays and copied identity strings remain for reporting.
-    // Exact allocation deltas, not an assumed String/Array allocation size.
-    if seen_memory_used_bytes() != baseline + retainedEvidenceBytes or seen_sync_live_atomics() != atomics { abort("H native owner allocation/atomic drain failed") }
+    return HTraceSummary{
+        hardware: hardware, deviceName: deviceName, deviceUuid: deviceUuid, driverVersion: driverVersion,
+        payloadSource: payloadSource, payloadBytes: payloadBytes, envelopeBytes: envelopeBytes,
+        admitted: admitted, succeeded: succeeded, failed: failed, abandoned: abandoned,
+        pendingAttempts: pendingAttempts, liveAttempts: liveAttempts,
+        oomSucceeded: oomSucceeded, lostSucceeded: lostSucceeded
+    }
+} }
+
+fun hTraceContract(baseline: Int64, atomics: UInt64) r: Void { unsafe {
+    // Fixed sample storage is completely admitted before any hot submission.
+    let gpuSamples = Array<Float>(); let cpuSamples = Array<Int64>(); var i = 0
+    while i < 30 { gpuSamples.push(0.0); cpuSamples.push(0 as Int64); i = i + 1 }
+    let summary = hTraceExecute(gpuSamples, cpuSamples)
+    if seen_sync_live_atomics() != atomics { abort("H native owner allocation/atomic drain failed") }
+    let retainedEvidenceBytes = seen_memory_used_bytes() - baseline
     let report = JsonBuilder_new(); report.startObject()
-    if hardware { report.stringProp("target", "rtx4090"); report.stringProp("platform_classification", "physical-device-requested-not-platform-qualified") } else { report.stringProp("target", "software-reference"); report.stringProp("platform_classification", "software-reference-not-physical-qualification") }
-    report.stringProp("backend", "vulkan"); report.boolProp("native_execution", 1); report.stringProp("device_name", deviceName); report.stringProp("device_uuid", deviceUuid); report.stringProp("driver_version", driverVersion)
+    if summary.hardware { report.stringProp("target", "rtx4090"); report.stringProp("platform_classification", "physical-device-requested-not-platform-qualified") } else { report.stringProp("target", "software-reference"); report.stringProp("platform_classification", "software-reference-not-physical-qualification") }
+    report.stringProp("backend", "vulkan"); report.boolProp("native_execution", 1); report.stringProp("device_name", summary.deviceName); report.stringProp("device_uuid", summary.deviceUuid); report.stringProp("driver_version", summary.driverVersion)
     report.nullProp("physical_vram_bytes"); report.stringProp("physical_vram_measurement", "not-measured")
-    report.intProp("cache_payload_bytes", payloadBytes); report.intProp("cache_envelope_bytes", envelopeBytes); report.boolProp("cache_restored", 1); report.stringProp("cache_payload_source", payloadSource)
+    report.intProp("cache_payload_bytes", summary.payloadBytes); report.intProp("cache_envelope_bytes", summary.envelopeBytes); report.boolProp("cache_restored", 1); report.stringProp("cache_payload_source", summary.payloadSource)
     report.intProp("warmup_count", 5); report.intProp("measured_count", 30); report.intProp("soak_count", 1024); report.intProp("successful_hot_cycles", 1054)
     report.key("gpu_nanoseconds"); report.startArray(); i = 0; while i < 30 { report.numberFloat(gpuSamples[i]); i = i + 1 }; report.endArray()
     report.key("cpu_nanoseconds"); report.startArray(); i = 0; while i < 30 { report.number(cpuSamples[i] as Int); i = i + 1 }; report.endArray()
-    report.key("fallback"); report.startObject(); report.intProp("admitted", admitted); report.intProp("succeeded", succeeded); report.intProp("failed", failed); report.intProp("abandoned", abandoned); report.intProp("pending_attempts", pendingAttempts); report.intProp("live_attempts", liveAttempts); report.intProp("out_of_memory_succeeded", oomSucceeded); report.intProp("device_lost_succeeded", lostSucceeded); report.endObject()
+    report.key("fallback"); report.startObject(); report.intProp("admitted", summary.admitted); report.intProp("succeeded", summary.succeeded); report.intProp("failed", summary.failed); report.intProp("abandoned", summary.abandoned); report.intProp("pending_attempts", summary.pendingAttempts); report.intProp("live_attempts", summary.liveAttempts); report.intProp("out_of_memory_succeeded", summary.oomSucceeded); report.intProp("device_lost_succeeded", summary.lostSucceeded); report.endObject()
     report.key("transfer"); report.startObject(); report.intProp("initial_host_upload_bytes", 152); report.intProp("hot_host_upload_bytes", 0); report.intProp("final_readback_bytes", 148); report.intProp("timestamp_query_result_bytes_per_query_read", 32); report.endObject()
     report.boolProp("resource_drain", 1); report.boolProp("per_cycle_allocation_stable", 1); report.boolProp("allocations_drained", 1); report.boolProp("atomics_drained", 1); report.intProp("evidence_retained_bytes", retainedEvidenceBytes as Int); report.endObject()
     let text = report.build(); print("GPU_RUNTIME_H_EVIDENCE "); println(text); seen_string_release_owned(text); destroyJsonBuilder(report)
-    gpuSamples.free(); cpuSamples.free(); seen_string_release_owned(deviceName); seen_string_release_owned(deviceUuid); seen_string_release_owned(driverVersion)
+    gpuSamples.free(); cpuSamples.free()
+} }
+
+/// The contract runs in hTraceContract so every local it creates has dropped
+/// before main compares the allocator and atomic counters.
+fun main() r: Int { unsafe {
+    let baseline = seen_memory_used_bytes(); let atomics = seen_sync_live_atomics()
+    hTraceContract(baseline, atomics)
     if seen_memory_used_bytes() != baseline or seen_sync_live_atomics() != atomics { abort("H evidence retained Seen allocation/atomic owners") }
     println("PASS: native H persistent graph cache timestamps readback and exact owner drain")
     return 0

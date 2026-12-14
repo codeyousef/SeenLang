@@ -206,9 +206,6 @@ import calc.value as math
 import root_alias_provider as local_math
 import env.env as process_env
 
-extern "C" fun seen_cstr_free(value: *Void) r: Void
-extern "C" fun seen_memory_release_bytes(bytes: Int64) r: Void
-
 fun answer() r: Int { return 900 }
 
 class ModuleLike {
@@ -225,11 +222,6 @@ pub fun qualifiedScopedAnswer() r: Int {
     if not process_env.has("SEEN_PKG_IDENTITY_ALIAS_PROBE") { return 0 }
     let probe = process_env.getOrDefault("SEEN_PKG_IDENTITY_ALIAS_PROBE", "")
     let probeMatches = probe == "origin-owned"
-    // Present environment values own a copied C string, as args() values do.
-    let probeBytes = probe.length() + 1
-    let probeRepresentation = (&probe) as *UInt64
-    seen_cstr_free(probeRepresentation[1] as *Void)
-    seen_memory_release_bytes(probeBytes as Int64)
     if not probeMatches { return 0 }
     let math = ModuleLike{}
     if math.answer() != 711 or parameterAliasShadow(math) != 711 { return 0 }

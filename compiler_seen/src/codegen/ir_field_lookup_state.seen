@@ -1,5 +1,5 @@
 import codegen.ir_generic_aggregate.{genericAggregateNativeBTreeEntryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateNativeVecSnapshotImpl}
-import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl, moduleInheritedGenericResultImpl}
+import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl, moduleInheritedGenericResultImpl, moduleSharedClassCanonicalRowImpl}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
 import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl, aliasExtensionMethodSymbolImpl, aliasExtensionReceiverIsClassImpl}
 import codegen.ir_codegen_feature_state.{isAsyncFunctionWithFeatureStateImpl, getAsyncDeclaredRetTypeWithFeatureStateImpl}
@@ -138,21 +138,23 @@ fun classFieldDefaultOwnerState(className: String, fieldName: String)
 }
 
 fun getFieldInfoState(structName: String, fieldName: String) r: Int {
+    let effectiveStructName = moduleSharedClassCanonicalRowImpl(structName,
+        getGlobalStructNamesImpl())
     let cacheKey = getGlobalStructNamesImpl().length().toString() + ":" +
-        structName + "." + fieldName
+        effectiveStructName + "." + fieldName
     let cached = findCachedIrgenFieldIndex(cacheKey)
     if cached >= 0 {
         return cached
     }
-    traceGen("getFieldInfo: " + structName + "." + fieldName)
-    if structName == "FrontendResult" {
-        let idxCheck = findStructReg(structName, getGlobalStructNamesImpl())
+    traceGen("getFieldInfo: " + effectiveStructName + "." + fieldName)
+    if effectiveStructName == "FrontendResult" {
+        let idxCheck = findStructReg(effectiveStructName, getGlobalStructNamesImpl())
         if idxCheck >= 0 {
             traceGen("FrontendResult fields=" +
                 getGlobalStructFieldNamesImpl()[idxCheck])
         }
     }
-    let fieldIdx = resolveFieldIndexImpl(structName, fieldName,
+    let fieldIdx = resolveFieldIndexImpl(effectiveStructName, fieldName,
         getGlobalStructNamesImpl(), getGlobalStructFieldNamesImpl())
     if fieldIdx >= 0 {
         cacheIrgenFieldIndex(cacheKey, fieldIdx)

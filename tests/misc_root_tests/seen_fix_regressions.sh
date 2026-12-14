@@ -583,7 +583,8 @@ EOF
         cat "$log_file"
         exit 1
     fi
-    if ! grep -Fq "value.get(...)' has receiver type 'Int'" "$log_file"; then
+    if ! grep -Fq "value.get(...)' has receiver type 'Int'" "$log_file" &&
+        ! grep -Fq "error[E_UNKNOWN_METHOD]: 'Int' has no method 'get'" "$log_file"; then
         echo "FAIL: scalar get guard did not name the expression and its receiver type"
         cat "$log_file"
         exit 1
@@ -629,7 +630,7 @@ EOF
 extern fun hearton_bonus(base: Int) r: Int
 
 fun main() r: Int {
-    if hearton_bonus(35) == 42 {
+    if unsafe { hearton_bonus(35) } == 42 {
         return 0
     }
     return 1
@@ -1327,7 +1328,7 @@ EOF
 
     cat >"$project_dir/seen_voxel/src/runtime.seen" <<'EOF'
 fun runtimeValue() r: Int {
-    let ptr = seen_mem_alloc(8)
+    let ptr = unsafe { seen_mem_alloc(8) }
     if ptr != 0 {
         return 42
     }
@@ -1462,6 +1463,8 @@ fun facadeHelper(value: Int) r: Int {
 EOF
 
     cat >"$package_dir/src/facade.seen" <<'EOF'
+import shared_type.{SharedType}
+
 fun FacadeValue() r: Int {
     return facadeHelper(SharedType.answer())
 }

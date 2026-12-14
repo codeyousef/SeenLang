@@ -1,5 +1,5 @@
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
-import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl, moduleTransparentAliasImpl}
+import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl, moduleSharedClassCanonicalRowImpl, moduleTransparentAliasImpl}
 import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl, genericAggregateFieldDefaultInputsImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -488,13 +488,15 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     // allocating by it disagreed with every later field store and drop.
     let structName = moduleRenamedImportTypeRowImpl(
         moduleTransparentAliasImpl(expr.literalType), getGlobalStructNamesImpl())
+    let layoutStructName = moduleSharedClassCanonicalRowImpl(structName,
+        getGlobalStructNamesImpl())
     let nativeCollection = genericAggregateNativeCollectionBaseImpl(structName,
         g_moduleFunctionOwner)
     if nativeCollection == "HashMap" or nativeCollection == "BTreeMap" {
         println("error[E_NATIVE_COLLECTION_CONSTRUCTION]: native " + nativeCollection + " requires a factory; raw headers cannot establish table ownership")
         processExit(1)
     }
-    let structIdx = findStructReg(structName, getGlobalStructNamesImpl())
+    let structIdx = findStructReg(layoutStructName, getGlobalStructNamesImpl())
     if structName == "Unit" and expr.arguments.length() == 0 and
         (structIdx < 0 or getGlobalStructFieldNamesImpl()[structIdx] == "") {
         if isClassTypeState(structName) or isClassHandleLikeTypeState(structName) {
@@ -504,10 +506,10 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         }
         return "@seen_unit_singleton"
     }
-    appendStructLiteralFieldDefaultsState(expr, structName, structIdx)
+    appendStructLiteralFieldDefaultsState(expr, layoutStructName, structIdx)
     beginConstructionFieldRefsState()
     let layoutInfo = splitPipe(resolveStructLiteralLayoutInfoState(expr,
-        structName, structIdx, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants))
+        layoutStructName, structIdx, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants))
     let structSize = layoutInfo[0].toInt()
     let structLayout = layoutInfo[1]
     var mallocReg: String = ""
@@ -561,12 +563,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
         let fieldExpr = expr.arguments[fieldIdx]
         let fieldName = fieldExpr.variableName
         let fieldInfo = splitPipe(resolveStructLiteralFieldInfoState(
-            structName, structIdx, fieldName, fieldExpr, fieldIdx,
+            layoutStructName, structIdx, fieldName, fieldExpr, fieldIdx,
             getSharedCodegenState().varNames, getSharedCodegenState().varTypes, getSharedCodegenState().stringConstants))
         let fieldType = fieldInfo[0]
         let gepIndex = fieldInfo[1].toInt()
-        var fieldOwnedType = getSeenFieldTypeOrSlotDefaultState(structName, fieldName)
-        var fieldReg = resolveStructLiteralFieldValueState(ctx, structName,
+        var fieldOwnedType = getSeenFieldTypeOrSlotDefaultState(layoutStructName, fieldName)
+        var fieldReg = resolveStructLiteralFieldValueState(ctx, layoutStructName,
             structIdx, fieldName, fieldExpr)
         if fieldExpr.operands.length() > 0 {
             recordConstructionFieldRefState(fieldName, fieldReg,
@@ -611,7 +613,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     fieldValueExpr)
                 let rawFieldReg = fieldReg
                 let fieldValueLlvmType = mapTypeState(fieldValueSeenType)
-                let fieldSeenType = getSeenFieldTypeOrSlotDefaultState(structName, fieldName)
+                let fieldSeenType = getSeenFieldTypeOrSlotDefaultState(layoutStructName, fieldName)
                 let semanticFieldType = mapTypeState(fieldSeenType)
                 // FEL-3121: one representation rule for `T?` fields, shared
                 // with assignments, arguments and returns: a T is boxed and

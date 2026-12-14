@@ -1758,6 +1758,19 @@ class DeterminismEffectGraph {
 
         // Resolve a receiver before classifying an intrinsic. A user method,
         // alias or unresolved receiver never acquires purity from its spelling.
+        let resolvedTarget = this.transparentAliasReceiver(moduleName, receiverType)
+        if resolvedTarget != "" {
+            let targetRef = parseTypeRef(resolvedTarget, 0, 0, "")
+            if targetRef.valid and targetRef.nullable {
+                if methodName == "unwrap" {
+                    targetRef.nullable = false
+                    return targetRef.canonicalIdentity()
+                }
+                if methodName == "isSome" or methodName == "isNone" {
+                    return "Bool"
+                }
+            }
+        }
         let identity = this.builtinReceiverIdentity(moduleName, receiverType)
         if identity == "builtin::type::String" {
             if methodName == "length" or methodName == "byteAt" or
@@ -1791,15 +1804,29 @@ class DeterminismEffectGraph {
             return "Int"
         }
         if identity == "builtin::type::Array" {
-            if methodName == "length" { return "Int" }
-            if methodName == "get" {
+            if methodName == "length" or methodName == "capacity" { return "Int" }
+            if methodName == "get" or methodName == "pop" or methodName == "remove" {
                 let actual = this.transparentAliasReceiver(moduleName, receiverType)
                 let parsed = parseTypeRef(actual, 0, 0, "")
                 if parsed.valid and parsed.arguments.length() == 1 {
                     return parsed.arguments[0].canonicalIdentity()
                 }
             }
-            if methodName == "push" or methodName == "free" {
+            if methodName == "drain" {
+                let actual = this.transparentAliasReceiver(moduleName, receiverType)
+                let parsed = parseTypeRef(actual, 0, 0, "")
+                if parsed.valid {
+                    return parsed.canonicalIdentity()
+                }
+            }
+            if methodName == "tryReserve" or methodName == "isEmpty" or
+                methodName == "contains" {
+                return "Bool"
+            }
+            if methodName == "push" or methodName == "free" or
+                methodName == "insert" or methodName == "clear" or
+                methodName == "set" or methodName == "reverse" or
+                methodName == "reserve" {
                 return "Void"
             }
         }

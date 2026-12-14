@@ -7,6 +7,7 @@ and final field stores.
 
 import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl, emitNullPointerCheckImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
+import codegen.ir_module_function_identity.{moduleSharedClassCanonicalRowImpl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl, isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl, isTopLevelNullableTypeImpl}
@@ -68,11 +69,12 @@ fun resolveAssignmentFieldTypesImpl(structType: String, fieldName: String,
     let seenFieldType = getSeenFieldTypeOrSlotDefaultImpl(structType, fieldName, codegenStructNames(), codegenStructFieldNames(), codegenStructFieldTypes())
     var llvmFieldType = ""
 
-    let structIdx = findStructIdx(codegenStructNames(), structType)
+    let resolvedStructType = moduleSharedClassCanonicalRowImpl(structType, codegenStructNames())
+    let structIdx = findStructIdx(codegenStructNames(), resolvedStructType)
     if structIdx >= 0 {
         let llvmFieldTypesStr = codegenStructLlvmFieldTypes()[structIdx]
         if llvmFieldTypesStr != "" {
-            let fieldIdx = getFieldInfoReg(structType, fieldName, codegenStructNames(), codegenStructFieldNames())
+            let fieldIdx = getFieldInfoReg(resolvedStructType, fieldName, codegenStructNames(), codegenStructFieldNames())
             if fieldIdx >= 0 {
                 llvmFieldType = getPipeValueAtIndexImpl(llvmFieldTypesStr, fieldIdx)
             }

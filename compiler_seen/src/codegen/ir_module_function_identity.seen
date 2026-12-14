@@ -1175,6 +1175,33 @@ fun moduleClassPhysicalNameSharedImpl(canonical: String) r: Bool {
     return false
 }
 
+// When an unrenamed bare class/struct name is shared by declarations in
+// multiple modules (e.g. `caller_types::Text` and `support::Text`), the bare
+// row in `structNames` can only hold one layout. Resolve `name` in the current
+// lexical module to its exact canonical row (`m::Name`) when registered.
+fun moduleSharedClassCanonicalRowImpl(name: String,
+    structNames: Array<String>) r: String {
+    if g_moduleFunctionBindingsActive == 0 { return name }
+    if name == "" or name.contains("::") or name.contains("<") { return name }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, name)
+    if index < 0 { return name }
+    let kind = g_moduleFunctionBindingRegistry.kinds[index]
+    if kind != "Class" and kind != "Struct" { return name }
+    if g_moduleFunctionBindingRegistry.names[index] != name { return name }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    if canonical == "" or canonical == name or not canonical.contains("::") {
+        return name
+    }
+    if not moduleClassPhysicalNameSharedImpl(canonical) { return name }
+    var i = structNames.length() - 1
+    while i >= 0 {
+        if structNames[i] == canonical { return canonical }
+        i = i - 1
+    }
+    return name
+}
+
 // True when `name` (Some, None, Ok or Err) written in the current module
 // names a user function, a local declaration or a renamed import, rather
 // than the core.option/core.result constructor the prelude provides: a

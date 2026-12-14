@@ -60,15 +60,15 @@ extern fun seen_gpu_shutdown() r: Void
 extern fun seen_gpu_is_available() r: Int
 
 fun gpuInit() r: Bool {
-    return seen_gpu_init() == 1
+    unsafe { return seen_gpu_init() == 1 }
 }
 
 fun gpuShutdown() r: Void {
-    seen_gpu_shutdown()
+    unsafe { seen_gpu_shutdown() }
 }
 
 fun gpuIsAvailable() r: Bool {
-    return seen_gpu_is_available() == 1
+    unsafe { return seen_gpu_is_available() == 1 }
 }
 SEEN
 

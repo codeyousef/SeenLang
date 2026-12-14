@@ -7,6 +7,7 @@ separate from the main IR generation orchestration.
 import parser.real_parser.{FunctionNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{FunctionLoweringOptions, resetFunctionLoweringOptions}
+import codegen.source_coverage_state.{sourceCoverageActive}
 
 fun hasFunctionLoweringDecoratorImpl(fn: FunctionNode, decoratorName: String)
     r: Bool {
@@ -94,6 +95,10 @@ fun configureFunctionLoweringOptionsImpl(fn: FunctionNode,
 }
 
 fun shouldApplyFunctionInlineHeuristicsImpl(fn: FunctionNode) r: Bool {
+    // Source-coverage builds emit atomic counter updates per branch/statement.
+    // Forcing heuristic alwaysinline/inlinehint duplicates those counters across
+    // deep call chains and can explode IR past the bounded clang VMEM cap.
+    if sourceCoverageActive() { return false }
     return not fn.isInline and
         not hasFunctionLoweringDecoratorImpl(fn, "noinline") and
         not hasFunctionLoweringDecoratorImpl(fn, "export")

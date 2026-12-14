@@ -10218,6 +10218,16 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
     } else {
         bcEvalValue(bc, registry, localTypes, program, rootBody, initializer, "move")
         if bcTypeCopy(bc, registry, typeName) == 1 { bindingKind = 4 }
+        // A `let` bound to a call to an `extern` function returning a function
+        // type always receives a plain C function pointer, never a Seen closure
+        // environment.
+        if not isVar and initializer.kind == "Call" and functionTypeIsFunction(typeName) {
+            let initCallee = bcResolveCall(bc, registry, program, initializer)
+            if initCallee.canonical != "" and bcCanonicalIsForeign(registry, initCallee.canonical) {
+                bindingKind = 4
+                flags = flags + bcFlagPlainFunction()
+            }
+        }
     }
     if name == "_" or name == "" { return }
     // The fresh defaults of getOrDefault calls in the initializer, and of

@@ -93,7 +93,7 @@ fi
 
 cat >>"$OUT" <<'EOF'
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let flagsAddr = ptr_alloc_i32()
     ptr_store_i32(flagsAddr, 0 as Int32)
     let flags = flagsAddr as *Flags
@@ -126,7 +126,7 @@ fun main() r: Int {
     if enabled != 1 { return 7 }
 
     return 0
-}
+} }
 EOF
 
 bash "$ATTESTED_SEEN" "$COMPILER" compile \

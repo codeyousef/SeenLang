@@ -4,7 +4,7 @@ Extracted from ir_type_info.seen
 ///
 
 import codegen.ir_type_info.{g_methodReturnCacheTypes, findMethodReturnCacheRecordImpl, cacheMethodReturnTypeImpl, findStructIdx}
-import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowQueryImpl}
+import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowQueryImpl, moduleSharedClassCanonicalRowImpl}
 import codegen.ir_method_return_type_collections.{getCollectionMethodReturnTypeImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl, trimSpacesImpl}
@@ -28,6 +28,18 @@ fun getReceiverMethodReturnTypeImpl(receiverType: String, methodName: String,
     }
     // A registered qualified declaration is authoritative, including a missing
     // method. Never borrow an unrelated same-named owner's method in that case.
+    let sharedOwner = moduleSharedClassCanonicalRowImpl(declarationOwner, structNames)
+    if sharedOwner != declarationOwner {
+        var sharedRet = getMethodReturnTypeImpl(sharedOwner, methodName,
+            structNames, structMethodNames, structMethodRetTypes)
+        if sharedRet != "" {
+            if baseType != ownerType {
+                sharedRet = specializeGenericTypeImpl(ownerType, baseType, sharedRet)
+            }
+            if sharedRet == "Unknown" { return "" }
+            return sharedRet
+        }
+    }
     let declaredOwnerIndex = findStructIdx(structNames, declarationOwner)
     var retType = getMethodReturnTypeImpl(ownerType, methodName,
         structNames, structMethodNames, structMethodRetTypes)

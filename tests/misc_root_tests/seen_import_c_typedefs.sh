@@ -139,7 +139,7 @@ import imported_typedefs.{get_callback, call_callback, widen_i8, widen_u8, widen
 
 fun local_i8(value: Int8) r: Int8 { return value }
 
-fun main() r: Int {
+fun main() r: Int { unsafe {
     let callback = get_callback()
     if call_callback(callback, 41 as Int32) != (42 as Int32) { return 1 }
     if call_callback(callback, -41 as Int32) != (-40 as Int32) { return 2 }
@@ -161,7 +161,7 @@ fun main() r: Int {
     if echo_byte_alias(-101 as Int8) != (-101 as Int8) { return 17 }
     if widen_byte_alias(-101 as Int8) != (-101 as Int32) { return 18 }
     return 0
-}
+} }
 EOF
 sed '1d' "$TMP_DIR/consumer.seen" >> "$OUT"
 

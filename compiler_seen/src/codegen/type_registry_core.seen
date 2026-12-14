@@ -5,7 +5,7 @@ import codegen.ir_type_info.{getKnownLspFieldIndexImpl, findStructDeclarationIdx
 import codegen.ir_type_mapping.{isDataTypeImpl, isClassTypeImpl,
     isFixedWidthScalarTypeImpl, getFixedWidthScalarSizeImpl}
 import codegen.ir_type_tables.{registerKnownDataTypesImpl}
-import codegen.ir_module_function_identity.{moduleBootstrapTableTypeImpl}
+import codegen.ir_module_function_identity.{moduleBootstrapTableTypeImpl, moduleSharedClassCanonicalRowImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl, parseSeenStaticArrayLengthImpl, parseSeenStaticArrayElementTypeImpl, isSeenStaticArrayTypeImpl}
 import codegen.type_registry_cache.{findCachedStructIndex, cacheStructIndex, findCachedFunctionReturnIndex, cacheFunctionReturnIndex, findCachedFieldIndex, cacheFieldIndex, resetFieldInfoCache}
 
@@ -299,26 +299,27 @@ fun getFieldInfoBootstrapRowReg(structName: String, fieldName: String,
 }
 
 fun getFieldInfoReg(structName: String, fieldName: String, structNames: Array<String>, structFieldNames: Array<String>) r: Int {
-    traceGen("getFieldInfo: " + structName + "." + fieldName)
-    let cacheKey = structNames.length().toString() + ":" + structName + "." + fieldName
+    let effectiveStructName = moduleSharedClassCanonicalRowImpl(structName, structNames)
+    traceGen("getFieldInfo: " + effectiveStructName + "." + fieldName)
+    let cacheKey = structNames.length().toString() + ":" + effectiveStructName + "." + fieldName
     let cached = findCachedFieldIndex(cacheKey)
     if cached >= 0 {
         return cached
     }
     // The bootstrap rows describe only the compiler's and standard library's
     // own types; a user type of the same name keeps its declared fields.
-    if moduleBootstrapTableTypeImpl(structName) {
-        let bootstrapIdx = getFieldInfoBootstrapRowReg(structName, fieldName, cacheKey)
+    if moduleBootstrapTableTypeImpl(effectiveStructName) {
+        let bootstrapIdx = getFieldInfoBootstrapRowReg(effectiveStructName, fieldName, cacheKey)
         if bootstrapIdx >= 0 { return bootstrapIdx }
     }
 
-    let lspFieldIdx = getKnownLspFieldIndexImpl(structName, fieldName)
+    let lspFieldIdx = getKnownLspFieldIndexImpl(effectiveStructName, fieldName)
     if lspFieldIdx >= 0 {
         cacheFieldIndex(cacheKey, lspFieldIdx)
         return lspFieldIdx
     }
 
-    let idx = findStructReg(structName, structNames)
+    let idx = findStructReg(effectiveStructName, structNames)
     if idx < 0 { return -1 }
 
     let fieldNamesStr = structFieldNames[idx]

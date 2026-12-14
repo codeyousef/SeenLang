@@ -54,11 +54,13 @@ class ReturnedRecord {
 
 class BoxStore {
     var boxes: Array<ReturnedRecord>
+    var empty: ReturnedRecord
     var count: Int
 
     static fun new() r: BoxStore {
         return BoxStore {
             boxes: Array<ReturnedRecord>(),
+            empty: ReturnedRecord.new("", 0),
             count: 0
         }
     }
@@ -78,7 +80,7 @@ class BoxStore {
     fun get(name: String) r: ReturnedRecord {
         let idx = this.findIndex(name)
         if idx >= 0 { return this.boxes.get(idx) }
-        return ReturnedRecord.new("", 0)
+        return this.empty
     }
 }
 

@@ -13,6 +13,7 @@ fi
 COMPILER="${SEEN_CAPPED_REGRESSION_COMPILER:-$COMPILER}"
 bash "$CAPPED" --verify-active "$SCOPE" --compiler "$COMPILER"
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT"
+unset SEEN_OBJECT_CACHE_DIR
 WORK="$(mktemp -d "$SEEN_ARTIFACT_ROOT/incremental-cli.XXXXXX")"
 cp -- "$ROOT/tests/fixtures/test-002a/incremental_cli.seen" "$WORK/main.seen"
 cd -- "$WORK"
@@ -30,7 +31,8 @@ compile_and_run() {
 }
 
 compile_and_run cold
-test -s .seen_cache/registry.hash
+identities=(.seen_cache/*.o.identity)
+test -s "${identities[0]}"
 objects=(.seen_cache/*.o)
 test -f "${objects[0]}"
 if grep -Fq 'source cache hit' "$WORK/cold.compile.log"; then
