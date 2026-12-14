@@ -51,6 +51,7 @@ import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
 import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable, localBuiltinMethodArity}
+import typechecker.local_types.{localMethodOwner}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
 import typechecker.unsafe_checker.{checkUnsafeModule}
@@ -1782,13 +1783,38 @@ fun semNullMethodSignature(result: LexicalSemanticResult, registry: SemanticDecl
 }
 
 // Signatures are collected before later declarations/imports may exist.
-// Resolve wrapper identity in its declaring module when the signature is read.
+// Every type a signature spells (parameters and result) is resolved in its
+// declaring module when the signature is read, never against the caller's
+// imports: a caller that does not import a parameter's class by name, or
+// declares or imports another type of that name, must still check its
+// arguments against the declared class. A generic parameter of the
+// function or its class stays a type variable even when a class of that
+// name is visible.
+fun semNullSignatureTypeSpelled(registry: SemanticDeclarationRegistry,
+    signature: Int, spelling: String) r: String {
+    if signature < 0 or signature >= g_semSigModules.length() or
+        signature >= g_semSigNames.length() { return spelling }
+    var body = spelling
+    if body.endsWith("?") { body = body.substring(0, body.length() - 1) }
+    let canonical = g_semSigNames[signature]
+    if registry.isGenericParameter(canonical, body) { return spelling }
+    let owner = localMethodOwner(canonical)
+    if owner != "" and registry.isGenericParameter(owner, body) { return spelling }
+    return semNullDeclaredClassSpelling(registry, g_semSigModules[signature],
+        spelling)
+}
+
 fun semNullSignatureReturnSpelled(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     signature: Int) r: String {
-    if signature < 0 or signature >= g_semSigReturns.length() or
-        signature >= g_semSigModules.length() { return "" }
-    return semNullDeclaredClassSpelling(registry,
-        g_semSigModules[signature], g_semSigReturns[signature])
+    if signature < 0 or signature >= g_semSigReturns.length() { return "" }
+    return semNullSignatureTypeSpelled(registry, signature,
+        g_semSigReturns[signature])
+}
+
+fun semNullSignatureParamSpelled(registry: SemanticDeclarationRegistry,
+    signature: Int, index: Int) r: String {
+    return semNullSignatureTypeSpelled(registry, signature,
+        semNullSignatureParam(signature, index))
 }
 
 // Static type of an expression as far as null safety needs it: "null" for
@@ -2625,8 +2651,10 @@ fun semNullCheckExpression(result: LexicalSemanticResult, registry: SemanticDecl
         var i = 0
         if expression.safeCall or expression.safeLink { i = 1 }
         while signature >= 0 and i < expression.arguments.length() {
+            let parameterType = semNullSignatureParamSpelled(registry,
+                signature, i)
             semNullCheckValueInto(result, registry,
-                semNullSignatureParam(signature, i), expression.arguments[i],
+                parameterType, expression.arguments[i],
                 bindings, moduleName, file, line, column, true)
             i = i + 1
         }
@@ -2639,8 +2667,10 @@ fun semNullCheckExpression(result: LexicalSemanticResult, registry: SemanticDecl
             expression.callee)
         var i = 0
         while signature >= 0 and i < expression.arguments.length() {
+            let parameterType = semNullSignatureParamSpelled(registry,
+                signature, i)
             semNullCheckValueInto(result, registry,
-                semNullSignatureParam(signature, i), expression.arguments[i],
+                parameterType, expression.arguments[i],
                 bindings, moduleName, file, line, column, true)
             i = i + 1
         }
