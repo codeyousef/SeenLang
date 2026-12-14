@@ -268,6 +268,9 @@ static inline uint32_t pool_class_slot(unsigned cls) {
 }
 
 static void seen_pool_release_owner(void *object, unsigned kind);
+static void seen_pool_release_owner_storage(void *object, unsigned kind);
+/* Nonzero inside seen_pool_free_storage (an allocation owner's raw release). */
+static _Thread_local unsigned seen_pool_storage_only_tls;
 
 static inline PoolSlab *pool_slab_of(const void *pointer) {
     uint64_t address = (uint64_t)(uintptr_t)pointer;
@@ -636,7 +639,10 @@ static void seen_pool_free_general(void *ptr, int64_t size) {
         abort();
     }
     if (__builtin_expect(cls >= POOL_NUM_CLASSES, 0)) {
-        seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
+        if (__builtin_expect(seen_pool_storage_only_tls != 0, 0))
+            seen_pool_release_owner_storage(ptr, cls - POOL_NUM_CLASSES);
+        else
+            seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
         /* Payload drops may release nested owners from this same slab. */
         live = slab->live;
     }
@@ -13575,6 +13581,43 @@ _Static_assert(sizeof(SeenHashMap) == POOL_OWNER_SLOT &&
                sizeof(SeenHashMapStrStr) == POOL_OWNER_SLOT &&
                sizeof(SeenHashMapIntStr) == POOL_OWNER_SLOT,
                "HashMap headers fill one owner slot");
+
+static const size_t seen_pool_owner_key_sizes[POOL_OWNER_CLASSES] = {
+    sizeof(int64_t), sizeof(SeenString), sizeof(SeenString), sizeof(int64_t)
+};
+static const size_t seen_pool_owner_value_sizes[POOL_OWNER_CLASSES] = {
+    sizeof(int64_t), sizeof(int64_t), sizeof(SeenString), sizeof(SeenString)
+};
+
+/* Give back an owner slot's table without releasing its entries. */
+static void seen_pool_release_owner_storage(void *object, unsigned kind) {
+    SeenHashMap *map = (SeenHashMap *)object;
+    if (kind >= POOL_OWNER_CLASSES || !map->states) return;
+    hashmap_release_storage(map->keys, map->values, map->states,
+        map->capacity, seen_pool_owner_key_sizes[kind],
+        seen_pool_owner_value_sizes[kind]);
+    map->keys = NULL;
+    map->values = NULL;
+    map->states = NULL;
+    map->capacity = 0;
+    map->length = 0;
+    map->tombstones = 0;
+}
+
+/* An allocation owner's raw release (compiler bootstrap.allocation_owner).
+ * The owner records every allocation of its session and releases each one
+ * itself, in table order, without running drops: an array's buffer goes back
+ * without its strings, and those strings are released as their own records.
+ * A HashMap header it releases therefore gives back only its table (which the
+ * observer never records). Releasing the entries as well would release
+ * strings and owners that the owner has already freed or frees next. Entries
+ * from outside the session that a recorded map retained stay retained, as
+ * they do for a recorded array. */
+void seen_pool_free_storage(void *ptr, int64_t size) {
+    ++seen_pool_storage_only_tls;
+    seen_pool_free(ptr, size);
+    --seen_pool_storage_only_tls;
+}
 
 static void seen_pool_release_owner(void *object, unsigned kind) {
     static const size_t key_sizes[POOL_OWNER_CLASSES] = {

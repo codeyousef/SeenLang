@@ -2,15 +2,23 @@ import env.env.{args, releaseArgs}
 import tools.gpu_command.{gpuReadBoundedText}
 import codegen.gpu_source.{lowerGpuSource}
 import codegen.gpu_options.{GpuOptions}
-import json.builder.{releaseJsonText}
+import codegen.gpu_ir_model.{GpuIrModule, GpuIrValidation}
+import core.result.{Result}
 import spirv_contract_support.{require, checkEmission}
 extern "C" fun seen_memory_used_bytes() r: Int64
 
+// The source text drops when this returns. Released in main instead, while
+// the lowered result was alive, it was a retained copy whose count the local
+// kept until main's end, past the exact final allocation check.
+fun splatLowerFile(path: String) r: Result<GpuIrModule, GpuIrValidation> {
+    let loaded = gpuReadBoundedText(path, 1048576); require(loaded.isOkay())
+    let source = loaded.intoOk()
+    return lowerGpuSource(source, "vector-splat.seen")
+}
+
 fun main() r: Int { unsafe {
     let initial = seen_memory_used_bytes(); let arguments = args(); require(arguments.length() == 2)
-    let loaded = gpuReadBoundedText(arguments[1], 1048576); require(loaded.isOkay())
-    let source = loaded.unwrap(); loaded.releaseContainer()
-    let lowered = lowerGpuSource(source, "vector-splat.seen"); releaseJsonText(source); require(lowered.isOkay())
+    let lowered = splatLowerFile(arguments[1]); require(lowered.isOkay())
     let module = lowered.intoOk()
     let options = GpuOptions.create(); options.backend = "spirv"
     let targets = ["vulkan1.2", "vulkan1.3"]; let baseline = seen_memory_used_bytes(); var target = 0

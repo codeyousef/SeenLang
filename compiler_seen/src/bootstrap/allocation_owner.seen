@@ -4,6 +4,7 @@
 extern "C" fun seen_allocation_observer_install(context: *Void, entry: UInt64) r: Int64
 extern "C" fun seen_allocation_observer_remove(context: *Void) r: Int64
 extern "C" fun seen_pool_free(value: *Void, bytes: Int64) r: Void
+extern "C" fun seen_pool_free_storage(value: *Void, bytes: Int64) r: Void
 extern "C" fun seen_cstr_free(value: *Void) r: Void
 extern "C" fun seen_memory_release_bytes(bytes: Int64) r: Void
 extern "C" fun seen_aligned_buffer_free(value: *Void, bytes: Int64, alignment: Int64) r: Void
@@ -29,6 +30,15 @@ fun allocationOwnerFree(address: UInt64, bytes: Int64, kind: Int) r: Void {
         seen_cstr_free(address as *Void)
         if kind == 0 { seen_memory_release_bytes(bytes) }
     }
+}
+
+/// release() frees each record raw, in table order, without drops: a
+/// recorded HashMap header gives back only its table, because its entries are
+/// records of their own (seen_pool_free_storage).
+@unsafe_body
+fun allocationOwnerReleaseRecord(address: UInt64, bytes: Int64, kind: Int) r: Void {
+    if kind == 1 { seen_pool_free_storage(address as *Void, bytes) }
+    else { allocationOwnerFree(address, bytes, kind) }
 }
 
 class FrontendAllocationOwner {
@@ -113,7 +123,7 @@ class FrontendAllocationOwner {
         this.detach()
         var index = 0
         while index < this.capacity {
-            if this.states[index] == 1 { allocationOwnerFree(this.addresses[index], this.sizes[index], this.kinds[index]) }
+            if this.states[index] == 1 { allocationOwnerReleaseRecord(this.addresses[index], this.sizes[index], this.kinds[index]) }
             index = index + 1
         }
         this.addresses.free(); this.sizes.free(); this.kinds.free(); this.states.free(); this.free()

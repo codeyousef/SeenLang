@@ -134,6 +134,10 @@ char* seen_str_to_cstr(SeenString s);
 // Release a C string returned by seen_str_to_cstr. Null is accepted.
 void seen_cstr_free(void* value);
 
+// An allocation owner's raw release of a pool slot: a HashMap header gives
+// back its table but not its entries, which the owner releases itself.
+void seen_pool_free_storage(void* ptr, int64_t size);
+
 // Create SeenString with copy
 // An owned String copied from C memory, in the layout of the active
 // string mode. Use it, not seen_str_copy, for strings handed to Seen code.

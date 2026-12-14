@@ -14,6 +14,12 @@ class OwnedFrontend {
     var keywords: LexerKeywordCacheScope
     fun release() r: Void {
         endLexerKeywordCacheScope(this.keywords)
+        // Drop the result while the paused owner still observes releases:
+        // each recorded node it frees leaves the owner's table, and the
+        // owner's release then frees only what the result no longer reaches
+        // (replaced recovery nodes). Dropped after that release, the result
+        // would free the owner's storage a second time.
+        this.result.free()
         this.parserState.release(); this.allocations.release(); this.free()
     }
 }
