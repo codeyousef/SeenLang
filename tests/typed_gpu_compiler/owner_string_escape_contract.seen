@@ -1,0 +1,72 @@
+// Safe code keeps Strings read from frontend owners past release(): through a
+// binding, a helper's return, a constructor field, a field assignment, an
+// owning parameter, an array element, a map entry and a global. Each holder
+// must own a copy (no use after free under ASan), and dropping the holders
+// must restore the exact allocation baseline (no leak).
+import bootstrap.owned_frontend.{OwnedFrontend, runOwnedFrontendCompat}
+import tools.gpu_command.{parseOwnedGpuArtifactCli}
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+class OwnerEscapeHolder {
+    var text: String
+    var extra: String
+}
+var g_ownerEscapeKept: String = ""
+
+fun ownerEscapeRequire(valid: Bool, message: String) r: Void {
+    if not valid { abort(message) }
+}
+fun ownerEscapeKernelName(borrow frontend: OwnedFrontend) r: String {
+    return frontend.result.program.items[0].function.name
+}
+fun ownerEscapeStore(own text: String, kept: Array<String>) r: Void {
+    kept.push(text)
+}
+// Everything kept here was allocated by the two owners' sessions.
+fun ownerEscapeRound() r: Void {
+    let frontend = runOwnedFrontendCompat("@compute(1) fun escapingKernel(output: WriteBuffer<Int32>) { output[0] = 7 }",
+        "owner-escape.seen", "en")
+    ownerEscapeRequire(frontend.result.success, "owner escape source parses")
+    let name = frontend.result.program.items[0].function.name
+    let returned = ownerEscapeKernelName(frontend)
+    let parameter = frontend.result.program.items[0].function.params[0].name
+    let holder = OwnerEscapeHolder{text: frontend.result.program.items[0].function.params[0].paramType.typeName, extra: ""}
+    holder.extra = frontend.result.program.items[0].function.name
+    let kept = Array<String>(); kept.push(frontend.result.program.items[0].function.params[0].paramType.typeName)
+    ownerEscapeStore(frontend.result.program.items[0].function.params[0].name, kept)
+    let byName = HashMap<String, String>(); byName.insert(frontend.result.program.items[0].function.name, parameter)
+    g_ownerEscapeKept = frontend.result.program.items[0].function.name
+    frontend.release()
+    let arguments = ["seen", "gpu", "reflect", "kernel.seen", "--output=reflection.json", "--gpu-backend=cuda"]
+    let cli = parseOwnedGpuArtifactCli(arguments, false)
+    ownerEscapeRequire(cli.result.ok, "owner escape arguments parse")
+    let output = cli.result.valueOr("--output", "")
+    let backends = cli.result.valuesFor("--gpu-backend")
+    let cliHolder = OwnerEscapeHolder{text: cli.result.valueOr("--gpu-backend", ""), extra: ""}
+    cli.release()
+    // Read after both releases, through every kind of holder.
+    ownerEscapeRequire(name == "escapingKernel" and returned == "escapingKernel", "kept kernel name")
+    ownerEscapeRequire(holder.text.startsWith("WriteBuffer") and holder.extra == "escapingKernel", "kept constructor and field")
+    ownerEscapeRequire(parameter == "output" and byName.getUnchecked("escapingKernel") == "output", "kept parameter name")
+    ownerEscapeRequire(kept[0].startsWith("WriteBuffer") and kept[1] == "output", "kept array elements")
+    ownerEscapeRequire(g_ownerEscapeKept == "escapingKernel", "kept global")
+    ownerEscapeRequire(output == "reflection.json" and cliHolder.text == "cuda", "kept CLI value")
+    ownerEscapeRequire(backends.length() == 1 and backends[0] == "cuda", "kept CLI values")
+    g_ownerEscapeKept = ""
+}
+
+fun main() r: Int { unsafe {
+    // The first round warms one-time caches (keyword tables, registries).
+    ownerEscapeRound()
+    let baseline = seen_memory_used_bytes(); var round = 0
+    while round < 8 {
+        ownerEscapeRound()
+        if seen_memory_used_bytes() != baseline {
+            println((baseline as Int).toString()); println((seen_memory_used_bytes() as Int).toString())
+            abort("owner escape round did not restore its allocation baseline")
+        }
+        round = round + 1
+    }
+    println("PASS: Strings kept from frontend and CLI owners outlive release without dangling or leaking")
+    return 0
+} }

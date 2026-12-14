@@ -268,9 +268,6 @@ static inline uint32_t pool_class_slot(unsigned cls) {
 }
 
 static void seen_pool_release_owner(void *object, unsigned kind);
-static void seen_pool_release_owner_storage(void *object, unsigned kind);
-/* Nonzero inside seen_pool_free_storage (an allocation owner's raw release). */
-static _Thread_local unsigned seen_pool_storage_only_tls;
 
 static inline PoolSlab *pool_slab_of(const void *pointer) {
     uint64_t address = (uint64_t)(uintptr_t)pointer;
@@ -639,10 +636,7 @@ static void seen_pool_free_general(void *ptr, int64_t size) {
         abort();
     }
     if (__builtin_expect(cls >= POOL_NUM_CLASSES, 0)) {
-        if (__builtin_expect(seen_pool_storage_only_tls != 0, 0))
-            seen_pool_release_owner_storage(ptr, cls - POOL_NUM_CLASSES);
-        else
-            seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
+        seen_pool_release_owner(ptr, cls - POOL_NUM_CLASSES);
         /* Payload drops may release nested owners from this same slab. */
         live = slab->live;
     }
@@ -1888,7 +1882,17 @@ static char* seen_string_rc_alloc(int64_t len, const char* context) {
      * unique owners. Their counted buffers therefore have heap lifetimes. */
     SeenRouteRegion* saved = seen_route_target_tls;
     seen_route_target_tls = NULL;
-    char* block = (char*)seen_pool_alloc(len + 9);
+    char* block;
+    if (__builtin_expect(seen_allocation_observer != NULL, 0)) {
+        /* An allocation owner learns that this block is a counted String
+         * (kind 3): it never frees one its release finds still counted. */
+        seen_allocation_observer_nested++;
+        block = (char*)seen_pool_alloc(len + 9);
+        seen_allocation_observer_nested--;
+        if (block) seen_allocation_observe(1, 0, block, len + 9, 3);
+    } else {
+        block = (char*)seen_pool_alloc(len + 9);
+    }
     seen_route_target_tls = saved;
     if (!block) {
         seen_oom_abort(context, len + 9);
@@ -1983,6 +1987,8 @@ static bool seen_container_try_keep_string(const void* owner, SeenString input,
     *requested = input.len + 9;
     char* block = (char*)seen_try_malloc(*requested);
     if (!block) return false;
+    /* Re-reported as a counted String (kind 3), as seen_string_rc_alloc. */
+    seen_allocation_observe(1, 0, block, *requested, 3);
     *(int64_t*)block = 1;
     memcpy(block + 8, input.data, (size_t)input.len);
     block[input.len + 8] = 0;
@@ -13581,43 +13587,6 @@ _Static_assert(sizeof(SeenHashMap) == POOL_OWNER_SLOT &&
                sizeof(SeenHashMapStrStr) == POOL_OWNER_SLOT &&
                sizeof(SeenHashMapIntStr) == POOL_OWNER_SLOT,
                "HashMap headers fill one owner slot");
-
-static const size_t seen_pool_owner_key_sizes[POOL_OWNER_CLASSES] = {
-    sizeof(int64_t), sizeof(SeenString), sizeof(SeenString), sizeof(int64_t)
-};
-static const size_t seen_pool_owner_value_sizes[POOL_OWNER_CLASSES] = {
-    sizeof(int64_t), sizeof(int64_t), sizeof(SeenString), sizeof(SeenString)
-};
-
-/* Give back an owner slot's table without releasing its entries. */
-static void seen_pool_release_owner_storage(void *object, unsigned kind) {
-    SeenHashMap *map = (SeenHashMap *)object;
-    if (kind >= POOL_OWNER_CLASSES || !map->states) return;
-    hashmap_release_storage(map->keys, map->values, map->states,
-        map->capacity, seen_pool_owner_key_sizes[kind],
-        seen_pool_owner_value_sizes[kind]);
-    map->keys = NULL;
-    map->values = NULL;
-    map->states = NULL;
-    map->capacity = 0;
-    map->length = 0;
-    map->tombstones = 0;
-}
-
-/* An allocation owner's raw release (compiler bootstrap.allocation_owner).
- * The owner records every allocation of its session and releases each one
- * itself, in table order, without running drops: an array's buffer goes back
- * without its strings, and those strings are released as their own records.
- * A HashMap header it releases therefore gives back only its table (which the
- * observer never records). Releasing the entries as well would release
- * strings and owners that the owner has already freed or frees next. Entries
- * from outside the session that a recorded map retained stay retained, as
- * they do for a recorded array. */
-void seen_pool_free_storage(void *ptr, int64_t size) {
-    ++seen_pool_storage_only_tls;
-    seen_pool_free(ptr, size);
-    --seen_pool_storage_only_tls;
-}
 
 static void seen_pool_release_owner(void *object, unsigned kind) {
     static const size_t key_sizes[POOL_OWNER_CLASSES] = {

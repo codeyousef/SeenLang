@@ -24,5 +24,15 @@ for profile in fast release undefined address; do
     rg -Fq 'PASS: decoded string literals preserve meaningful quote bytes' "$TMP_DIR/quotes-$profile.log"
     compile_case "$profile" bytes "$ROOT_DIR/tests/typed_gpu_compiler/ir_bytes_contract.seen"
     rg -Fq 'PASS: GPU-001D byte text round trip all octets empty rejection and ownership' "$TMP_DIR/bytes-$profile.log"
+    compile_case "$profile" owner-escape "$ROOT_DIR/tests/typed_gpu_compiler/owner_string_escape_contract.seen"
+    rg -Fq 'PASS: Strings kept from frontend and CLI owners outlive release without dangling or leaking' "$TMP_DIR/owner-escape-$profile.log"
 done
-echo 'PASS: GPU input ownership and byte/text contracts in all four profiles'
+# Safe code cannot keep a frontend node or parse result past release, nor
+# drive the raw allocation owner.
+for specification in node_escape:E_BORROW_CONFLICT cli_escape:E_BORROW_CONFLICT raw_capture:E_UNSAFE_REQUIRED; do
+    fixture=${specification%:*}; diagnostic=${specification#*:}; status=0
+    run_compiler check "$ROOT_DIR/tests/typed_gpu_compiler/owner_$fixture.seen" --frozen >"$TMP_DIR/owner-$fixture.log" 2>&1 || status=$?
+    [ "$status" -eq 1 ] || { echo "FAIL: owner_$fixture returned $status instead of a rejection" >&2; exit 1; }
+    rg -Fq "$diagnostic" "$TMP_DIR/owner-$fixture.log"
+done
+echo 'PASS: GPU input ownership, owner escape and byte/text contracts in all four profiles'

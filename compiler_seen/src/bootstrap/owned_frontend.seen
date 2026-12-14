@@ -1,6 +1,9 @@
 /// Own all frontend temporaries, including replaced recovery nodes. The result
-/// and its AST are borrowed until release; lowered GPU IR must clone its data.
-/// Sessions are exclusive because the parser's scratch registries are global.
+/// and its AST are borrowed until release: the checker rejects a node, array
+/// or map read from `result` that is still used after release(). Its Strings
+/// are sealed as views when the frontend returns, so a String kept from it is
+/// an owned copy that stays valid after release. Sessions are exclusive
+/// because the parser's scratch registries are global.
 import bootstrap.frontend.{FrontendResult, runFrontendCompat}
 import bootstrap.allocation_owner.{FrontendAllocationOwner}
 import parser.real_parser.{ParserFrontendSession, getParserRecoveryErrorCount}
@@ -12,18 +15,21 @@ class OwnedFrontend {
     var parserState: ParserFrontendSession
     // The shared keyword cache as it was before this session.
     var keywords: LexerKeywordCacheScope
+    @unsafe_body
     fun release() r: Void {
         endLexerKeywordCacheScope(this.keywords)
         // Drop the result while the paused owner still observes releases:
         // each recorded node it frees leaves the owner's table, and the
         // owner's release then frees only what the result no longer reaches
         // (replaced recovery nodes). Dropped after that release, the result
-        // would free the owner's storage a second time.
+        // would free the owner's storage a second time. Its sealed Strings
+        // are left to the owner.
         this.result.free()
         this.parserState.release(); this.allocations.release(); this.free()
     }
 }
 
+@unsafe_body
 fun runOwnedFrontendCompat(source: String, identity: String, language: String) r: OwnedFrontend {
     let keywords = beginLexerKeywordCacheScope()
     let parserState = ParserFrontendSession.begin()
@@ -32,7 +38,7 @@ fun runOwnedFrontendCompat(source: String, identity: String, language: String) r
     // Recovery can produce a partial AST without a facade diagnostic. Such a
     // tree cannot authorize artifact emission, even if the legacy flag is true.
     if getParserRecoveryErrorCount() > 0 { result.success = false }
-    allocations.pause()
+    allocations.seal()
     return OwnedFrontend{result: result, allocations: allocations, parserState: parserState,
         keywords: keywords}
 }

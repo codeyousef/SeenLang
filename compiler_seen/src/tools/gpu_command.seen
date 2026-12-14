@@ -41,21 +41,27 @@ fun parseGpuArtifactCli(argv: Array<String>, binary: Bool) r: CliArguments {
 fun parseGpuReflectCli(argv: Array<String>) r: CliArguments { return parseGpuArtifactCli(argv, false) }
 /// The immutable parse result borrows argv and owns all parser temporaries.
 /// Detaching permits an independent source-frontend session during execution.
+/// `result` is borrowed until release; its Strings are sealed as views after
+/// parsing, so one kept from it (valueOr, valuesFor) is an owned copy that
+/// stays valid after release.
 class OwnedGpuCli {
     var result: CliArguments
     var allocations: FrontendAllocationOwner
+    @unsafe_body
     fun release() r: Void {
         // The parse result is made of the detached owner's records. Observe
         // releases again while it drops, so each record it frees leaves the
         // owner's table; dropped after the owner's release, it would free the
         // owner's storage a second time.
-        this.allocations.attach(); this.allocations.pause()
+        if not this.allocations.attached { this.allocations.attach() }
+        this.allocations.pause()
         this.result.free(); this.allocations.release(); this.free()
     }
 }
+@unsafe_body
 fun parseOwnedGpuArtifactCli(argv: Array<String>, binary: Bool) r: OwnedGpuCli {
     let allocations = FrontendAllocationOwner.create(); allocations.attach()
-    let result = parseGpuArtifactCli(argv, binary); allocations.detach()
+    let result = parseGpuArtifactCli(argv, binary); allocations.seal(); allocations.detach()
     return OwnedGpuCli{result: result, allocations: allocations}
 }
 fun gpuApplyCliOptions(options: GpuOptions, parsed: CliArguments) r: GpuIrDiagnostic {
