@@ -1340,6 +1340,31 @@ fun semNullDeclaredWrapperSpelling(registry: SemanticDeclarationRegistry,
         spelling.substring(angle, spelling.length())
 }
 
+// A signature result or field type is spelled in its declaring module. Name
+// a plain class there by its canonical declaration, so a caller that never
+// imported the class (it lives in another package, as compiler or library
+// result types do) still resolves its fields and methods; read against the
+// caller's imports it resolved to nothing and `result.missing` went
+// unchecked, compiling to a load of an unrelated slot.
+fun semNullDeclaredClassSpelling(registry: SemanticDeclarationRegistry,
+    moduleName: String, spelling: String) r: String {
+    let wrapped = semNullDeclaredWrapperSpelling(registry, moduleName, spelling)
+    if moduleName == "" { return wrapped }
+    var body = wrapped
+    var suffix = ""
+    if body.endsWith("?") {
+        body = body.substring(0, body.length() - 1)
+        suffix = "?"
+    }
+    if not semanticPlainIdentifier(body) or semanticIsBuiltinType(body) {
+        return wrapped
+    }
+    let index = registry.lookupIndex(moduleName, body)
+    if index < 0 or index >= registry.kinds.length() or
+        registry.kinds[index] != "Class" { return wrapped }
+    return registry.canonicalNames[index] + suffix
+}
+
 fun semNullRecordSignature(registry: SemanticDeclarationRegistry,
     moduleName: String, canonical: String, declarationIndex: Int,
     function: FunctionNode) r: Void {
@@ -1551,7 +1576,7 @@ fun semNullFieldSpelled(result: LexicalSemanticResult, registry: SemanticDeclara
         while i < registry.lifecycleFieldOwners.length() {
             if registry.lifecycleFieldOwners[i] == owner {
                 if registry.lifecycleFieldNames[i] == field {
-                    return semNullDeclaredWrapperSpelling(registry,
+                    return semNullDeclaredClassSpelling(registry,
                         registry.lifecycleFieldModules[i],
                         registry.lifecycleFieldTypeNames[i])
                 }
@@ -1762,7 +1787,7 @@ fun semNullSignatureReturnSpelled(result: LexicalSemanticResult, registry: Seman
     signature: Int) r: String {
     if signature < 0 or signature >= g_semSigReturns.length() or
         signature >= g_semSigModules.length() { return "" }
-    return semNullDeclaredWrapperSpelling(registry,
+    return semNullDeclaredClassSpelling(registry,
         g_semSigModules[signature], g_semSigReturns[signature])
 }
 
