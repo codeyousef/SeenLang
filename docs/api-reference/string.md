@@ -30,10 +30,51 @@ let codepoints = utf8CodepointLength(s)      // Unicode scalar count: 5
 
 `s.length`, without parentheses, is the same value as `s.length()`.
 
-`String.length()`, `byteAt()`, `substring()`, and `indexOf()` use UTF-8 byte
-offsets. `charAt()` uses a Unicode codepoint index. Never pass a `charAt()` loop
-index directly to `substring()` when the text may be non-ASCII; convert it with
-`utf8ByteIndex()` or use `substringByCodepoints()`.
+### Byte and Code Point Indexes
+
+Seen strings mix two index units. Most methods count UTF-8 bytes; `charAt()`
+and `charCodeAt()` count code points. On ASCII text the two agree, so a mix-up
+only shows on non-ASCII text such as `"é"`, `"مرحبا"` or `"😀"`.
+
+| Counts UTF-8 bytes | Counts code points |
+|--------------------|--------------------|
+| `length()`/`len()`/`size()` | `charAt(i)` |
+| `byteAt(i)` | `charCodeAt(i)` |
+| `substring(start, end)` | `utf8CodepointLength(s)` |
+| `indexOf(needle[, start])`, `lastIndexOf` | `substringByCodepoints(s, start, end)` |
+| `count`, `startsWith`, `endsWith`, `contains` | `utf8ByteIndex(s, i)` (code point in, byte out) |
+| `StringBuilder.length()`, `byteAt`, `appendSlice` | `split(s, "")` (one piece per code point) |
+| | `reverse()` (reverses code points) |
+| | `padStart`/`padEnd` widths |
+
+Never run a byte index (one bounded by `length()`, or returned by `indexOf()`)
+through `charAt()`. Past the code point count it is out of bounds: checked
+builds stop with `PANIC: index out of bounds`; unchecked builds read 0. Before
+that point it reads the wrong character.
+
+- To scan for ASCII delimiters, digits or escapes, loop over bytes with
+  `byteAt()`. Bytes of multi-byte characters are always 128 or above, so they
+  never equal an ASCII byte, and `substring()` between ASCII positions keeps
+  every character whole.
+- To work on characters, keep every index in code points: bound the loop with
+  `utf8CodepointLength()`, read with `charAt()` and slice with
+  `substringByCodepoints()`. `charAt(i)` walks the string from the start, so a
+  code point loop over a long string is quadratic; a byte loop is linear.
+- To convert, use `utf8ByteIndex()`.
+
+```seen
+// Byte loop: split on ':' without breaking "é" or "😀".
+var start = 0
+var i = 0
+while i < text.length() {
+    if text.byteAt(i) == 58 {
+        parts.push(text.substring(start, i))
+        start = i + 1
+    }
+    i = i + 1
+}
+parts.push(text.substring(start, text.length()))
+```
 
 ### Character Access
 
@@ -85,11 +126,11 @@ a single-byte `memchr` path for delimiter-heavy workloads.
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `String_toUpperCase` | `(s: String) r: String` | Uppercase conversion |
-| `String_toLowerCase` | `(s: String) r: String` | Lowercase conversion |
+| `String_toUpperCase` | `(s: String) r: String` | ASCII uppercase; other characters unchanged |
+| `String_toLowerCase` | `(s: String) r: String` | ASCII lowercase; other characters unchanged |
 | `String_toInt` | `(s: String) r: Int` | Parse as integer |
 | `String_toFloat` | `(s: String) r: Float` | Parse as float |
-| `String_reverse` | `(s: String) r: String` | Reverse string |
+| `String_reverse` | `(s: String) r: String` | Reverse the code points |
 | `String_isEmpty` | `(s: String) r: Int` | Check if empty |
 | `String_count` | `(s: String, needle: String) r: Int` | Count occurrences |
 | `String_replace` | `(s: String, old: String, new: String) r: String` | Replace all occurrences |
@@ -113,8 +154,8 @@ a single-byte `memchr` path for delimiter-heavy workloads.
 | `removeSuffix` | `(s: String, suffix: String) r: String` | Remove suffix if present |
 | `ensurePrefix` | `(s: String, prefix: String) r: String` | Add prefix if missing |
 | `ensureSuffix` | `(s: String, suffix: String) r: String` | Add suffix if missing |
-| `padStart` | `(s: String, len: Int, ch: Char) r: String` | Pad start |
-| `padEnd` | `(s: String, len: Int, ch: Char) r: String` | Pad end |
+| `padStart` | `(s: String, len: Int, ch: Char) r: String` | Pad start to `len` code points |
+| `padEnd` | `(s: String, len: Int, ch: Char) r: String` | Pad end to `len` code points |
 | `repeat` | `(s: String, n: Int) r: String` | Repeat N times |
 | `join` | `(arr: Array<String>, sep: String) r: String` | Join with separator |
 

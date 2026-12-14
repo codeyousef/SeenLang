@@ -60,34 +60,73 @@ class BufferedReader {
             length: content.length()}
     }
     
+    // Read one UTF-8 character as its code point, or -1 at the end.
+    // position, length, skip() and remaining() count bytes.
     fun readChar(): Int {
         if this.position >= this.length {
             return -1
         }
-        
-        let ch = this.data.charAt(this.position)
-        this.position = this.position + 1
-        return ch
+
+        let lead = this.data.byteAt(this.position)
+        var count = 1
+        var code = lead
+        if lead >= 240 and lead < 248 {
+            count = 4
+            code = lead - 240
+        } else if lead >= 224 and lead < 240 {
+            count = 3
+            code = lead - 224
+        } else if lead >= 192 and lead < 224 {
+            count = 2
+            code = lead - 192
+        } else if lead >= 128 {
+            // A stray continuation or invalid byte: U+FFFD, one byte.
+            this.position = this.position + 1
+            return 65533
+        }
+        if this.position + count > this.length {
+            this.position = this.length
+            return 65533
+        }
+        var index = 1
+        while index < count {
+            code = code * 64 + (this.data.byteAt(this.position + index) - 128)
+            index = index + 1
+        }
+        this.position = this.position + count
+        return code
     }
-    
+
+    // Read up to the next LF; the LF is consumed and CR bytes are dropped.
+    // Scans bytes and copies runs, so multi-byte characters stay whole.
     fun readLine(): String {
         if this.position >= this.length {
             return ""
         }
-        
+
         let result = StringBuilder.new()
-        var ch = this.readChar()
-        
-        while ch != -1 and ch != 10 {
-            if ch != 13 {
-                result.append(String.fromCharCode(ch))
+        var runStart = this.position
+        while this.position < this.length {
+            let byte = this.data.byteAt(this.position)
+            if byte == 10 or byte == 13 {
+                if runStart < this.position {
+                    result.appendSlice(this.data, runStart, this.position)
+                }
+                this.position = this.position + 1
+                if byte == 10 {
+                    return result.toString()
+                }
+                runStart = this.position
+            } else {
+                this.position = this.position + 1
             }
-            ch = this.readChar()
         }
-        
+        if runStart < this.position {
+            result.appendSlice(this.data, runStart, this.position)
+        }
         return result.toString()
     }
-    
+
     fun readAll(): String {
         if this.position >= this.length {
             return ""

@@ -1041,6 +1041,18 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Standard library string code no longer runs a UTF-8 byte index
+  (`length()`, `indexOf()`) through `charAt()`, which counts code points. On
+  non-ASCII text this gave wrong results and, where `charAt()` is checked,
+  an index-out-of-bounds panic. `StringEscape` (`escapeJson`, `needsEscaping`,
+  `urlEncode`, `escapeHtml`, `unescapeJson`), `BufferedReader.readChar`/
+  `readLine`, routing `isStaticPath`/`isValidPattern`/`splitPath`, and the
+  JSON hex, timestamp and safetensors-name scans read bytes. `urlEncode`
+  percent-encodes each UTF-8 byte (RFC 3986); `readChar()` returns a whole
+  character's code point. `String.reverse()` reverses code points instead of
+  bytes, so it no longer produces invalid UTF-8. `padStart`/`padEnd` widths
+  count characters. `docs/api-reference/string.md` lists which methods count
+  bytes and which count code points.
 - Elvis binds tighter than comparison and the named checks follow it, as in
   Kotlin: `f() ?: 0 > 0` is `(f() ?: 0) > 0`; `a ?: b ?: c` chains. Elvis arms
   of different types are `E_ELVIS_TYPE`; `Bool?`/`Float?` elvis produced

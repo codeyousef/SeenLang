@@ -429,7 +429,10 @@ import io.buffered
 ```
 
 - `BufferedWriter` -- buffered output
-- `BufferedReader` -- buffered input
+- `BufferedReader` -- buffered input. `readChar()` returns the next UTF-8
+  character's code point (-1 at the end, U+FFFD for an invalid byte);
+  `readLine()` returns UTF-8 text up to LF and drops CR. Positions,
+  `skip(n)` and `remaining()` count bytes.
 
 ## Path Operations
 

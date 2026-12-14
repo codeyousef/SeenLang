@@ -193,7 +193,7 @@ Route Pattern Utilities
 fun isStaticPath(path: String) r: Bool {
     var i = 0
     while i < path.length() {
-        if path.charAt(i) == ":" {
+        if path.byteAt(i) == 58 {  // ':'; length() counts bytes
             return false
         }
         i = i + 1
@@ -207,17 +207,17 @@ fun isValidPattern(path: String) r: Bool {
     if path.length() == 0 {
         return false
     }
-    if path.charAt(0) != "/" {
+    if path.byteAt(0) != 47 {  // '/'
         return false
     }
     // Must not end with / (except root "/")
-    if path.length() > 1 and path.charAt(path.length() - 1) == "/" {
+    if path.length() > 1 and path.byteAt(path.length() - 1) == 47 {
         return false
     }
     // Check for empty segments (double slashes)
     var i = 0
     while i < path.length() - 1 {
-        if path.charAt(i) == "/" and path.charAt(i + 1) == "/" {
+        if path.byteAt(i) == 47 and path.byteAt(i + 1) == 47 {
             return false
         }
         i = i + 1
@@ -314,25 +314,24 @@ fun matchPathExact(pattern: String, actual: String) r: Bool {
     return true
 }
 
-// Split a path into segments (splitting on '/')
+// Split a path into segments (splitting on '/'). Scans bytes, since
+// length() and substring() count bytes; '/' is ASCII, so multi-byte
+// characters stay whole.
 fun splitPath(path: String) r: Array<String> {
     var segments = Array<String>()
-    var current = ""
+    var start = 0
     var i = 0
     while i < path.length() {
-        let ch = path.charAt(i)
-        if ch == "/" {
-            if current.length() > 0 {
-                segments.push(current)
-                current = ""
+        if path.byteAt(i) == 47 {
+            if i > start {
+                segments.push(path.substring(start, i))
             }
-        } else {
-            current = current + ch
+            start = i + 1
         }
         i = i + 1
     }
-    if current.length() > 0 {
-        segments.push(current)
+    if start < path.length() {
+        segments.push(path.substring(start, path.length()))
     }
     return segments
 }

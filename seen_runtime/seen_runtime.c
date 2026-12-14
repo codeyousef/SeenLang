@@ -6528,9 +6528,14 @@ double String_toFloat(SeenString s) {
 
 SeenString String_reverse(SeenString s) {
     if (s.len <= 1) return seen_string_return_input(s);
+    // Reverse code points, not bytes: each UTF-8 sequence keeps its order.
     char* buf = seen_string_alloc_chars(s.len, "String_reverse");
-    for (int64_t i = 0; i < s.len; i++) {
-        buf[i] = s.data[s.len - 1 - i];
+    int64_t byte_idx = 0;
+    while (byte_idx < s.len) {
+        int64_t ch_len = seen_utf8_char_len((unsigned char)s.data[byte_idx]);
+        if (ch_len > s.len - byte_idx) ch_len = s.len - byte_idx;
+        memcpy(buf + (s.len - byte_idx - ch_len), s.data + byte_idx, (size_t)ch_len);
+        byte_idx += ch_len;
     }
     buf[s.len] = '\0';
     SeenString result = { s.len, buf };
