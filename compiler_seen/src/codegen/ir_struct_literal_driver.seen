@@ -690,10 +690,17 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                     fieldReg = dropStringTakeValueState(getSharedCodegenState().output,
                         fieldValueExpr, fieldReg)
                 }
+                // The field keeps its own count. A value whose type is not
+                // inferred is still parked and committed as the field's
+                // declared type below, so acquire it as that type too.
+                var keptValueType = fieldValueSeenType
+                if keptValueType == "" or keptValueType == "Unknown" {
+                    keptValueType = fieldSeenType
+                }
                 if not boxedIntoOption and
-                    dropUsesMemberwiseCopyState(fieldValueSeenType) {
-                    if fieldType != mapTypeState(fieldValueSeenType) or
-                        not dropTakeValueReferenceState(getSharedCodegenState().output, fieldValueSeenType,
+                    dropUsesMemberwiseCopyState(keptValueType) {
+                    if fieldType != mapTypeState(keptValueType) or
+                        not dropTakeValueReferenceState(getSharedCodegenState().output, keptValueType,
                             fieldReg, false) {
                         println("error[E_VALUE_REFERENCE_TRACKING]: cannot keep literal field")
                         processExit(1)

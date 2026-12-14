@@ -25,6 +25,10 @@ grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
 # parameter ABI at definitions, declarations and call sites.
 compile_case fast legacy-data-abi "$ROOT/compiler_seen/tests/legacy_data_value_abi.seen"
 grep -Fxq 'PASS: legacy data rows and same-named data structs keep one parameter ABI' "$TMP_DIR/legacy-data-abi-fast.log"
+# The compiler's legacy TypeNode row takes the inline Value protocol (kind 9,
+# memberwise retain/release) only in drop mode; Array-owning rows take none.
+compile_case fast legacy-value-row "$ROOT/compiler_seen/tests/legacy_value_row_protocol.seen"
+grep -Fxq 'PASS: the legacy TypeNode row takes the inline Value protocol only in drop mode' "$TMP_DIR/legacy-value-row-fast.log"
 # The compiler parser's legacy inline TypeNode (nested-field overwrite with a
 # call result, owning arguments) under every safety rule.
 compile_case fast parser-import "$ROOT/tests/fixtures/inline-data-destructors/parser-import.seen"

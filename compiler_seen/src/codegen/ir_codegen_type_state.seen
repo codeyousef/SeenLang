@@ -1,6 +1,6 @@
 // ir_codegen_type_state.seen - state-aware type mapping helpers for LLVM IR.
 
-import codegen.ir_drop_glue.{dropSplitList, dropCanonicalType}
+import codegen.ir_drop_glue.{dropSplitList, dropCanonicalType, dropGlueActive}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isDataTypeImpl,
     isClassHandleLikeTypeImpl, normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl,
@@ -156,12 +156,28 @@ fun valueTypeDeclarationIndexState(typeName: String) r: Int {
     return valueTypeDeclarationIndexImpl(typeName)
 }
 
+// The compiler's legacy `data TypeNode` row (bootstrap tables, by-address
+// parameters, mutable fields) holds only a String and a Bool. In drop mode it
+// takes the inline Value protocol of a data struct: every copy into owning
+// storage retains its String, every owner releases it. Its storage and
+// parameter ABI stay legacy (isDataTypeImpl). ImportPathInfo and
+// RemovalResult own Arrays, which a memberwise copy cannot retain, and
+// CommandResult is filled by the runtime, so those rows keep no protocol.
+// Without drop mode nothing changes.
+fun legacyInlineValueRowState(typeName: String) r: Bool {
+    if not dropGlueActive() { return false }
+    if isDataTypeImpl(typeName) != 1 { return false }
+    return getBaseTypeNameImpl(typeName) == "TypeNode"
+}
+
 fun isInlineDataStructState(typeName: String) r: Bool {
-    return isDeclaredDataStructImpl(typeName)
+    if isDeclaredDataStructImpl(typeName) { return true }
+    return legacyInlineValueRowState(typeName)
 }
 
 fun isImmutableValueTypeState(typeName: String) r: Bool {
     if typeName == "String" { return true }
+    if legacyInlineValueRowState(typeName) { return true }
     let index = valueTypeDeclarationIndexState(typeName)
     if index < 0 { return false }
     let canonical = genericAggregateRegistryImpl().canonicalNames[index]
@@ -170,6 +186,8 @@ fun isImmutableValueTypeState(typeName: String) r: Bool {
 }
 
 fun isImmutableValueClassState(typeName: String) r: Bool {
+    // A legacy row is an inline Value, never a heap Value class.
+    if legacyInlineValueRowState(typeName) { return false }
     let index = valueTypeDeclarationIndexState(typeName)
     if index < 0 { return false }
     let registry = genericAggregateRegistryImpl()
