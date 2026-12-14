@@ -2199,6 +2199,7 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     let collectionBase = dropGenericBase(receiverType)
     if collectionBase == "Array" or collectionBase == "Vec" or
         collectionBase == "HashMap" or collectionBase == "Map" or
+        collectionBase == "StringHashMap" or
         collectionBase == "BTreeMap" or collectionBase == "LinkedList" {
         if collectionBase == "Array" and
             (methodName == "clone" or methodName == "drain") {
@@ -2228,6 +2229,7 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         // (mapSnapshotArrayImpl) whose elements were copied or retained for
         // it; left unowned, every snapshot leaked its buffer.
         if (collectionBase == "HashMap" or collectionBase == "Map" or
+            collectionBase == "StringHashMap" or
             collectionBase == "BTreeMap") and
             (methodName == "keys" or methodName == "values") {
             return dropGenericBase(inferLoweredExpressionType(ctx, expr)) == "Array"
@@ -2240,6 +2242,9 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         }
         if methodName == "removeOrDefault" or methodName == "removeUnchecked" {
             // The value itself, not an Option box.
+            if collectionBase == "StringHashMap" {
+                return typeArgs.length() == 1 and resultType == typeArgs[0]
+            }
             return typeArgs.length() == 2 and resultType == typeArgs[1]
         }
         if resultType.startsWith("Option<") { return true }

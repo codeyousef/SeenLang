@@ -2143,26 +2143,33 @@ fun localBuiltinMethodArity(receiverIdentity: String, methodName: String,
     return -2
 }
 
-// Int, the fixed-width integers, Float/Float32/Float64, Char and Bool.
+// Int, the fixed-width integers, Float/Float32/Float64, Char, Bool and their
+// builtin scalar aliases (Byte, i8..usize, f32/f64, bool, char).
 fun localBuiltinScalarMethodArity(base: String, method: String) r: Int {
     let integer = base == "Int" or base == "Int8" or base == "Int16" or
         base == "Int32" or base == "Int64" or base == "UInt" or
         base == "UInt8" or base == "UInt16" or base == "UInt32" or
-        base == "UInt64"
-    let floating = base == "Float" or base == "Float32" or base == "Float64"
-    if not integer and not floating and base != "Char" and base != "Bool" { return -2 }
+        base == "UInt64" or base == "Byte" or base == "i8" or
+        base == "i16" or base == "i32" or base == "i64" or
+        base == "isize" or base == "u8" or base == "u16" or
+        base == "u32" or base == "u64" or base == "usize"
+    let floating = base == "Float" or base == "Float32" or base == "Float64" or
+        base == "f32" or base == "f64"
+    let isBool = base == "Bool" or base == "bool"
+    let isChar = base == "Char" or base == "char"
+    if not integer and not floating and not isChar and not isBool { return -2 }
     if method == "|toString|" or method == "|clone|" { return 0 }
     if method == "|equals|" { return 101 }
-    if base == "Bool" { return -1 }
+    if isBool { return -1 }
     if method == "|toInt|" { return 0 }
-    if base == "Char" {
+    if isChar {
         if "|isDigit|isAlpha|isAlphanumeric|isUpperCase|isLowerCase|isWhitespace|toUpperCase|toLowerCase|".contains(method) { return 0 }
         return -1
     }
     if "|toFloat|abs|".contains(method) { return 0 }
     // The C string pointer's text (codegen cstr_to_str), String.toCString's
     // inverse.
-    if base == "Int" and method == "|toSeenString|" { return 0 }
+    if (base == "Int" or base == "i64") and method == "|toSeenString|" { return 0 }
     if method == "|min|" or method == "|max|" { return 101 }
     if method == "|clamp|" { return 202 }
     if floating and "|floor|ceil|round|sqrt|isNaN|isInfinite|".contains(method) { return 0 }
@@ -7000,10 +7007,29 @@ fun localCallResultIsOwned(env: LocalTypeEnv, registry: SemanticDeclarationRegis
     r: Bool {
     if call.kind != "Call" and call.kind != "MethodCall" { return false }
     let index = localCalleeIndex(env, registry, call)
-    if index < 0 { return false }
+    if index < 0 {
+        if call.kind == "MethodCall" {
+            let receiver = localReceiverType(env, registry, call)
+            let base = localTypeBaseName(receiver)
+            if semanticNativeMapAllocationPayload(base, receiver, call.callee) != "" {
+                return true
+            }
+            if base == "Vec" and localVecAllocationMethod(call.callee) {
+                return true
+            }
+            if base == "Array" and call.callee == "tryReserve" {
+                return true
+            }
+        }
+        return false
+    }
     let canonical = registry.canonicalNames[index]
-    if auditedPayloadQueryContract(canonical) or
-        nativeMapMethodContract(canonical) != "" { return false }
+    if auditedPayloadQueryContract(canonical) { return false }
+    let mapMethod = nativeMapMethodContract(canonical)
+    if mapMethod == "get" or mapMethod == "getOrDefault" or
+        mapMethod == "getUnchecked" {
+        return false
+    }
     return not localCallableReturnsBorrow(env, registry, index)
 }
 

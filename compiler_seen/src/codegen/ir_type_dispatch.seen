@@ -7,7 +7,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_vec_dispatch.{emitVecMethodCoreImpl}
 import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
-import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState, dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropCalleeOwnsArgumentState}
+import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState, dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropCalleeOwnsArgumentState, dropStringEnsureHelpersState}
 import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments, dropGlueActive, emitDropStringRelease}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl, nativeHashMapHelperMethodNameImpl}
@@ -37,9 +37,16 @@ fun emitVecMethodImpl(output: StringBuilder,
 fun mapSnapshotArrayImpl(output: StringBuilder,
     array: String, receiverType: String, values: Bool) r: String {
     let arguments = dropGenericArguments(receiverType)
-    if arguments.length() != 2 { return array }
-    var element: String = arguments[0]
-    if values { element = arguments[1] }
+    var element: String = ""
+    if arguments.length() == 2 {
+        element = arguments[0]
+        if values { element = arguments[1] }
+    } else if arguments.length() == 1 {
+        element = "String"
+        if values { element = arguments[0] }
+    } else {
+        return array
+    }
     let llvm = mapTypeState(element)
     requireNativeCollectionWordLayoutImpl(element, llvm)
     if dropUsesMemberwiseCopyState(element) {
@@ -963,7 +970,41 @@ Emit LLVM IR for StringHashMap<V> method calls using the string-keyed HashMap ru
 This specialized path covers the currently supported value layouts: i64 ABI slot
 values and SeenString values.
 ///
-fun emitStringHashMapMethodImpl(output: StringBuilder, methodName: String, mapPtrReg: String, arg0: String, arg1: String, hasStrVal: Bool) r: String {
+fun emitStringHashMapMethodImpl(output: StringBuilder, methodName: String,
+    mapPtrReg: String, arg0: String, arg1: String, hasStrVal: Bool,
+    receiverType: String, arg0LlvmType: String, arg1LlvmType: String) r: String {
+
+    let arguments = dropGenericArguments(receiverType)
+    var valueSeen = "Int"
+    var stringValue = hasStrVal
+    if arguments.length() == 1 {
+        valueSeen = arguments[0]
+        stringValue = valueSeen == "String"
+    }
+    let suffix = mapSuffix4Way(true, stringValue)
+    let valType = mapValType(stringValue)
+    requireNativeCollectionWordLayoutImpl(valueSeen, mapTypeState(valueSeen))
+    var nativeArg0 = arg0
+    var nativeArg1 = arg1
+    if methodName == "insert" or methodName == "get" or
+        methodName == "getOrDefault" or methodName == "getUnchecked" or
+        methodName == "contains" or methodName == "remove" or
+        methodName == "removeOrDefault" or methodName == "removeUnchecked" {
+        nativeArg0 = mapNativeArgumentImpl(output, arg0, "String", arg0LlvmType)
+    }
+    if methodName == "insert" or methodName == "getOrDefault" or
+        methodName == "removeOrDefault" {
+        nativeArg1 = mapNativeArgumentImpl(output, arg1, valueSeen, arg1LlvmType)
+    }
+    var valueDrop = "null"
+    if methodName == "insert" or methodName == "remove" or
+        methodName == "removeOrDefault" or methodName == "removeUnchecked" or
+        methodName == "clear" or methodName == "free" {
+        valueDrop = mapOwnedDropCallbackImpl(valueSeen)
+        output.append("  call void @HashMap_setDropCallbacks(ptr " +
+            mapPtrReg + ", ptr null, ptr " + valueDrop + ")\n")
+    }
+
     if methodName == "capacity" or methodName == "loadFactorPercent" {
         // SeenHashMapStr and SeenHashMapStrStr share this header. Source
         // fallback methods instead use Vec fields and cannot read native maps.
@@ -992,21 +1033,13 @@ fun emitStringHashMapMethodImpl(output: StringBuilder, methodName: String, mapPt
 
     if methodName == "len" or methodName == "length" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call i64 @HashMap_size_str_str(ptr " + mapPtrReg + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_size_str(ptr " + mapPtrReg + ")\n")
-        }
+        output.append("  " + resultReg + " = call i64 @HashMap_size" + suffix + "(ptr " + mapPtrReg + ")\n")
         return resultReg
     }
 
     if methodName == "isEmpty" {
         let sizeReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + sizeReg + " = call i64 @HashMap_size_str_str(ptr " + mapPtrReg + ")\n")
-        } else {
-            output.append("  " + sizeReg + " = call i64 @HashMap_size_str(ptr " + mapPtrReg + ")\n")
-        }
+        output.append("  " + sizeReg + " = call i64 @HashMap_size" + suffix + "(ptr " + mapPtrReg + ")\n")
         let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = icmp eq i64 " + sizeReg + ", 0\n")
         return resultReg
@@ -1014,100 +1047,105 @@ fun emitStringHashMapMethodImpl(output: StringBuilder, methodName: String, mapPt
 
     if methodName == "insert" {
         let ignoredReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + ignoredReg + " = call i1 @HashMap_insert_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
-        } else {
-            output.append("  " + ignoredReg + " = call i1 @HashMap_insert_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
-        }
+        output.append("  " + ignoredReg + " = call i1 @HashMap_insert" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
         return "0"
     }
 
     if methodName == "get" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call i64 @HashMap_get_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_get_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        }
+        output.append("  " + resultReg + " = call i64 @HashMap_get" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
         return resultReg
     }
 
     if methodName == "getOrDefault" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call %SeenString @HashMap_getOrDefault_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_getOrDefault_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
-        }
-        return resultReg
+        output.append("  " + resultReg + " = call " + valType + " @HashMap_getOrDefault" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
+        return mapNativeResultImpl(output, resultReg, valueSeen)
     }
 
     if methodName == "getUnchecked" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call %SeenString @HashMap_getUnchecked_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_getUnchecked_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        }
-        return resultReg
+        output.append("  " + resultReg + " = call " + valType + " @HashMap_getUnchecked" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
+        return mapNativeResultImpl(output, resultReg, valueSeen)
     }
 
     if methodName == "contains" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i1 @HashMap_containsKey_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        }
+        output.append("  " + resultReg + " = call i1 @HashMap_containsKey" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
         return resultReg
+    }
+
+    if methodName == "keys" {
+        let rawReg = getNextRegFn(codegenRegBox())
+        output.append("  " + rawReg + " = call ptr @HashMap_keys" + suffix + "(ptr " + mapPtrReg + ")\n")
+        return mapSnapshotArrayImpl(output, rawReg, receiverType, false)
+    }
+
+    if methodName == "values" {
+        let rawReg = getNextRegFn(codegenRegBox())
+        output.append("  " + rawReg + " = call ptr @HashMap_values" + suffix + "(ptr " + mapPtrReg + ")\n")
+        return mapSnapshotArrayImpl(output, rawReg, receiverType, true)
     }
 
     if methodName == "remove" {
         let removedOptReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + removedOptReg + " = call i64 @HashMap_remove_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        } else {
-            output.append("  " + removedOptReg + " = call i64 @HashMap_remove_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        }
+        output.append("  " + removedOptReg + " = call i64 @HashMap_remove" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
         let removedPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + removedPtrReg + " = inttoptr i64 " + removedOptReg + " to ptr\n")
         let hasValuePtrReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
+        if stringValue {
             output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, %SeenString }, ptr " + removedPtrReg + ", i32 0, i32 0\n")
         } else {
             output.append("  " + hasValuePtrReg + " = getelementptr inbounds { i1, i64 }, ptr " + removedPtrReg + ", i32 0, i32 0\n")
         }
         let resultReg = getNextRegFn(codegenRegBox())
         output.append("  " + resultReg + " = load i1, ptr " + hasValuePtrReg + "\n")
+        if dropGlueActive() and (stringValue or valueDrop != "null") {
+            let labelId = codegenRegBox()[0].toString()
+            let dropLabel = "shm.remove.drop." + labelId
+            let doneLabel = "shm.remove.done." + labelId
+            output.append("  br i1 " + resultReg + ", label %" + dropLabel + ", label %" + doneLabel + "\n")
+            output.append(dropLabel + ":\n")
+            if stringValue {
+                let valPtr = getNextRegFn(codegenRegBox())
+                let valReg = getNextRegFn(codegenRegBox())
+                output.append("  " + valPtr + " = getelementptr inbounds { i1, %SeenString }, ptr " + removedPtrReg + ", i32 0, i32 1\n")
+                output.append("  " + valReg + " = load %SeenString, ptr " + valPtr + "\n")
+                dropStringEnsureHelpersState()
+                emitDropStringRelease(output, valReg)
+            } else {
+                let valPtr = getNextRegFn(codegenRegBox())
+                let valReg = getNextRegFn(codegenRegBox())
+                output.append("  " + valPtr + " = getelementptr inbounds { i1, i64 }, ptr " + removedPtrReg + ", i32 0, i32 1\n")
+                output.append("  " + valReg + " = load i64, ptr " + valPtr + "\n")
+                output.append("  call void " + valueDrop + "(i64 " + valReg + ")\n")
+            }
+            output.append("  br label %" + doneLabel + "\n")
+            output.append(doneLabel + ":\n")
+        }
+        output.append("  call void @seen_pool_free(ptr " + removedPtrReg + ", i64 24)\n")
         return resultReg
     }
 
     if methodName == "removeOrDefault" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call %SeenString @HashMap_removeOrDefault_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", %SeenString " + arg1 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_removeOrDefault_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ", i64 " + arg1 + ")\n")
-        }
-        return resultReg
+        output.append("  " + resultReg + " = call " + valType + " @HashMap_removeOrDefault" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ", " + valType + " " + nativeArg1 + ")\n")
+        return mapNativeResultImpl(output, resultReg, valueSeen)
     }
 
     if methodName == "removeUnchecked" {
         let resultReg = getNextRegFn(codegenRegBox())
-        if hasStrVal {
-            output.append("  " + resultReg + " = call %SeenString @HashMap_removeUnchecked_str_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        } else {
-            output.append("  " + resultReg + " = call i64 @HashMap_removeUnchecked_str(ptr " + mapPtrReg + ", %SeenString " + arg0 + ")\n")
-        }
-        return resultReg
+        output.append("  " + resultReg + " = call " + valType + " @HashMap_removeUnchecked" + suffix + "(ptr " + mapPtrReg + ", %SeenString " + nativeArg0 + ")\n")
+        return mapNativeResultImpl(output, resultReg, valueSeen)
     }
 
     if methodName == "clear" {
-        if hasStrVal {
-            output.append("  call void @HashMap_clear_str_str(ptr " + mapPtrReg + ")\n")
-        } else {
-            output.append("  call void @HashMap_clear_str(ptr " + mapPtrReg + ")\n")
-        }
+        output.append("  call void @HashMap_clear" + suffix + "(ptr " + mapPtrReg + ")\n")
+        return "0"
+    }
+
+    if methodName == "free" {
+        output.append("  call void @HashMap_free" + suffix + "(ptr " + mapPtrReg + ")\n")
         return "0"
     }
 
