@@ -17,7 +17,7 @@ FIXTURE_ARTIFACT_PREFIX=inline-data-destructors
 ATTESTED_SEEN="$ATTESTED"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
-export SEEN_PACKAGE_CLIENT="$ROOT/.seen/agent-tools/seen-pkg" GOPROXY=off GOSUMDB=off
+export SEEN_PACKAGE_CLIENT="${SEEN_PACKAGE_CLIENT:-$ROOT/.seen/agent-tools/seen-pkg}" GOPROXY=off GOSUMDB=off
 source "$ROOT/scripts/compiled_fixture_support.sh"
 compile_case fast lowering "$ROOT/compiler_seen/tests/inline_value_fields_codegen.seen"
 grep -Fxq 'PASS: inline value member callbacks' "$TMP_DIR/lowering-fast.log"
