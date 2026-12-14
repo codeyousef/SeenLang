@@ -5,6 +5,7 @@ import codegen.ir_type_info.{getKnownLspFieldIndexImpl, findStructDeclarationIdx
 import codegen.ir_type_mapping.{isDataTypeImpl, isClassTypeImpl,
     isFixedWidthScalarTypeImpl, getFixedWidthScalarSizeImpl}
 import codegen.ir_type_tables.{registerKnownDataTypesImpl}
+import codegen.ir_module_function_identity.{moduleBootstrapTableTypeImpl}
 import codegen.ir_string_collect.{getBaseTypeNameImpl, parseSeenStaticArrayLengthImpl, parseSeenStaticArrayElementTypeImpl, isSeenStaticArrayTypeImpl}
 import codegen.type_registry_cache.{findCachedStructIndex, cacheStructIndex, findCachedFunctionReturnIndex, cacheFunctionReturnIndex, findCachedFieldIndex, cacheFieldIndex, resetFieldInfoCache}
 
@@ -197,14 +198,9 @@ fun getDataTypeSizeReg(seenType: String, structNames: Array<String>, structSizes
     return 8
 }
 
-fun getFieldInfoReg(structName: String, fieldName: String, structNames: Array<String>, structFieldNames: Array<String>) r: Int {
-    traceGen("getFieldInfo: " + structName + "." + fieldName)
-    let cacheKey = structNames.length().toString() + ":" + structName + "." + fieldName
-    let cached = findCachedFieldIndex(cacheKey)
-    if cached >= 0 {
-        return cached
-    }
-
+// Field index of a compiler AST row from the bootstrap tables, or -1.
+fun getFieldInfoBootstrapRowReg(structName: String, fieldName: String,
+    cacheKey: String) r: Int {
     if structName == "FunctionNode" {
         if fieldName == "name" { cacheFieldIndex(cacheKey, 0); return 0 }
         if fieldName == "params" { cacheFieldIndex(cacheKey, 1); return 1 }
@@ -299,6 +295,23 @@ fun getFieldInfoReg(structName: String, fieldName: String, structNames: Array<St
         if fieldName == "safeCall" { cacheFieldIndex(cacheKey, 10); return 10 }
         if fieldName == "safeLink" { cacheFieldIndex(cacheKey, 11); return 11 }
     }
+    return -1
+}
+
+fun getFieldInfoReg(structName: String, fieldName: String, structNames: Array<String>, structFieldNames: Array<String>) r: Int {
+    traceGen("getFieldInfo: " + structName + "." + fieldName)
+    let cacheKey = structNames.length().toString() + ":" + structName + "." + fieldName
+    let cached = findCachedFieldIndex(cacheKey)
+    if cached >= 0 {
+        return cached
+    }
+    // The bootstrap rows describe only the compiler's and standard library's
+    // own types; a user type of the same name keeps its declared fields.
+    if moduleBootstrapTableTypeImpl(structName) {
+        let bootstrapIdx = getFieldInfoBootstrapRowReg(structName, fieldName, cacheKey)
+        if bootstrapIdx >= 0 { return bootstrapIdx }
+    }
+
     let lspFieldIdx = getKnownLspFieldIndexImpl(structName, fieldName)
     if lspFieldIdx >= 0 {
         cacheFieldIndex(cacheKey, lspFieldIdx)
@@ -329,6 +342,7 @@ fun getFieldInfoReg(structName: String, fieldName: String, structNames: Array<St
         pos = pos + 1
     }
 
+    if not moduleBootstrapTableTypeImpl(structName) { return -1 }
     if structName == "FrontendDiagnostic" {
         if fieldName == "file" { cacheFieldIndex(cacheKey, 0); return 0 }
         if fieldName == "line" { cacheFieldIndex(cacheKey, 1); return 1 }

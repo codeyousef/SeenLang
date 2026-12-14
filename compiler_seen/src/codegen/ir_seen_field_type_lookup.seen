@@ -1,4 +1,4 @@
-import codegen.ir_module_function_identity.{moduleNativeStringBuilderFieldTypeImpl}
+import codegen.ir_module_function_identity.{moduleNativeStringBuilderFieldTypeImpl, moduleBootstrapTableTypeImpl}
 import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
 ///
 Seen-level struct field type lookup helpers
@@ -42,7 +42,7 @@ fun getSeenFieldTypeImpl(structName: String, fieldName: String, structNames: Arr
     if cachedFieldType >= 0 {
         return g_seenFieldTypeCacheValues[cachedFieldType]
     }
-    if structName == "LLVMIRGenerator" {
+    if structName == "LLVMIRGenerator" and moduleBootstrapTableTypeImpl(structName) {
         if fieldName == "output" { cacheSeenFieldType(cacheKey, structLen, "StringBuilder"); return "StringBuilder" }
         if fieldName == "stringConstants" { cacheSeenFieldType(cacheKey, structLen, "Array<String>"); return "Array<String>" }
         if fieldName == "nextReg" { cacheSeenFieldType(cacheKey, structLen, "Int"); return "Int" }
@@ -54,6 +54,8 @@ fun getSeenFieldTypeImpl(structName: String, fieldName: String, structNames: Arr
     }
     let idx = findStructDeclarationIdx(structNames, structName)
     if idx < 0 {
+        // A user type that shares a bootstrap name keeps its own declaration.
+        if not moduleBootstrapTableTypeImpl(structName) { return "" }
         // Fallback for well-known types not in registry
         if structName == "FrontendResult" {
             if fieldName == "success" { return "Bool" }
@@ -499,7 +501,7 @@ fun getSeenFieldTypeImpl(structName: String, fieldName: String, structNames: Arr
     let fieldTypesStr = structFieldTypes[idx]
 
     // If struct was loaded from header but has no Seen field types, use hardcoded fallbacks
-    if fieldTypesStr == "" {
+    if fieldTypesStr == "" and moduleBootstrapTableTypeImpl(structName) {
         let emptyFallback = getSeenFieldTypeEmptyRegistryFallbackImpl(
             structName, fieldName)
         if emptyFallback != "" {

@@ -8,6 +8,7 @@ import io.file.{readText, exists}
 import codegen.ir_string_collect.{trimSpacesImpl}
 import codegen.ir_module_constants.{appendParsedHeaderModuleConstantImpl}
 import codegen.ir_type_header_registry.{applyTypeHeaderStructLineReg, computeMissingStructSizesReg}
+import codegen.ir_module_function_identity.{moduleBootstrapTableTypeImpl}
 
 class TypeHeaderLoadResult {
     var loaded: Bool
@@ -121,30 +122,39 @@ fun emitBuiltinTypeHeaderImpl(output: StringBuilder,
     output.append("%SeenString = type { i64, ptr }\n")
     // SeenArray: { len: i64, cap: i64, element_size: i64, data: ptr }
     output.append("%SeenArray = type { i64, i64, i64, ptr }\n")
+    // The compiler's and standard library's inline rows. A user type of the
+    // same name is not one of them: its own declaration emits its layout.
     // TypeNode: { typeName: %SeenString, isNullable: i1 } - inline data type
-    output.append("%TypeNode = type { %SeenString, i1 }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "TypeNode",
+        "{ %SeenString, i1 }")
     // ParamNode: { name: %SeenString, paramType: %TypeNode, isMutable: i1, line: i64, column: i64 } - inline data type
-    output.append("%ParamNode = type { %SeenString, %TypeNode, i1, i64, i64 }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "ParamNode",
+        "{ %SeenString, %TypeNode, i1, i64, i64 }")
     // ImportPathInfo: { text: %SeenString, segments: ptr (to SeenArray) } - inline data type
-    output.append("%ImportPathInfo = type { %SeenString, ptr }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "ImportPathInfo",
+        "{ %SeenString, ptr }")
     // ImportSymbolNode: { name: %SeenString, alias: %SeenString, line: i64, column: i64 } - inline data type
-    output.append("%ImportSymbolNode = type { %SeenString, %SeenString, i64, i64 }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "ImportSymbolNode",
+        "{ %SeenString, %SeenString, i64, i64 }")
     // AnnotationNode: { name: %SeenString, arguments: ptr (to SeenArray) } - inline data type for decorators
-    output.append("%AnnotationNode = type { %SeenString, ptr }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "AnnotationNode",
+        "{ %SeenString, ptr }")
     // ItemNode: { itemType, name, visibility: %SeenString, importPath, importSymbols: ptr, function, classNode, enumNode, line, column: i64 }
-    output.append("%ItemNode = type { %SeenString, %SeenString, %SeenString, ptr, ptr, i64, i64, i64, i64, i64 }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "ItemNode",
+        "{ %SeenString, %SeenString, %SeenString, ptr, ptr, i64, i64, i64, i64, i64 }")
     // CommandResult: { success: Bool, output: String } - from process.seen
-    output.append("%CommandResult = type { i1, %SeenString }\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "CommandResult",
+        "{ i1, %SeenString }")
     // RemovalResult: { success: Bool, message: String, files_removed: Array, directories_removed: Array }
-    output.append("%RemovalResult = type { i1, %SeenString, %SeenArray, %SeenArray }\n\n")
+    emitBuiltinTypeRowImpl(output, generatedClasses, "RemovalResult",
+        "{ i1, %SeenString, %SeenArray, %SeenArray }")
+    output.append("\n")
+}
 
-    // Mark built-in types as generated to prevent re-emission
-    generatedClasses.push("TypeNode")
-    generatedClasses.push("ParamNode")
-    generatedClasses.push("ImportPathInfo")
-    generatedClasses.push("ImportSymbolNode")
-    generatedClasses.push("AnnotationNode")
-    generatedClasses.push("ItemNode")
-    generatedClasses.push("CommandResult")
-    generatedClasses.push("RemovalResult")
+// Emit one built-in row and mark it generated so it is not emitted again.
+fun emitBuiltinTypeRowImpl(output: StringBuilder,
+    generatedClasses: Array<String>, name: String, body: String) r: Void {
+    if not moduleBootstrapTableTypeImpl(name) { return }
+    output.append("%" + name + " = type " + body + "\n")
+    generatedClasses.push(name)
 }

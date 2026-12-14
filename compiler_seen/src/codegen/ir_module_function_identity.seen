@@ -418,6 +418,54 @@ fun moduleSourceDeclarationOwnerImpl(name: String) r: String {
     return g_moduleFunctionBindingRegistry.canonicalNames[index]
 }
 
+// A source file of the compiler or standard library tree (checkout or
+// installed layout). The bootstrap tables describe only types declared there.
+fun moduleBootstrapTrustedFileImpl(file: String) r: Bool {
+    return file.contains("compiler_seen/src/") or file.contains("seen_std/src/") or
+        file.contains("/lib/seen/std/")
+}
+
+fun moduleBootstrapTypeKindImpl(kind: String) r: Bool {
+    return kind == "Class" or kind == "Struct" or kind == "Enum" or
+        kind == "Trait" or kind == "TypeAlias" or kind == "Alias"
+}
+
+// The hard-coded bootstrap tables (field indices, field types, layouts,
+// sizes and the legacy inline `data` rows) describe the compiler's and the
+// standard library's own types. They apply to a type name only when that
+// name is not declared by another module: a user class called FunctionNode,
+// TypeNode or Point keeps its declared layout. The name visible from the
+// current module decides; a name not visible here is a table type unless
+// only non-library modules declare it. A name nothing declares keeps the
+// tables (the bootstrap rows are their only description).
+fun moduleBootstrapTableTypeImpl(name: String) r: Bool {
+    if name == "" { return false }
+    var row = g_moduleFunctionBindingRegistry.firstNamed(name)
+    if row < 0 { return true }
+    var sawTrusted = false
+    var sawOther = false
+    while row >= 0 {
+        if row < g_moduleFunctionBindingRegistry.files.length() and
+            moduleBootstrapTypeKindImpl(g_moduleFunctionBindingRegistry.kinds[row]) {
+            if moduleBootstrapTrustedFileImpl(g_moduleFunctionBindingRegistry.files[row]) {
+                sawTrusted = true
+            } else {
+                sawOther = true
+            }
+        }
+        row = g_moduleFunctionBindingRegistry.nextNamed(row, name)
+    }
+    if not sawOther { return true }
+    if not sawTrusted { return false }
+    let visible = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, name)
+    if visible < 0 or visible >= g_moduleFunctionBindingRegistry.files.length() or
+        not moduleBootstrapTypeKindImpl(g_moduleFunctionBindingRegistry.kinds[visible]) {
+        return true
+    }
+    return moduleBootstrapTrustedFileImpl(g_moduleFunctionBindingRegistry.files[visible])
+}
+
 // The visible free function of this name is not an ownership operation and
 // cannot take a call of this arity, so it does not capture the call.
 fun moduleSourceFunctionArityMismatchImpl(name: String, argumentCount: Int) r: Bool {

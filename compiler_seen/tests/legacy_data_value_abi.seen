@@ -3,10 +3,15 @@
 // `data struct` that shares one of those names is an ordinary Value: its
 // call sites pass it by value, so its definition and its cross-module
 // declaration must take it by value too, and it gets Value drop glue.
+// The rows (and every other bootstrap table) describe only the compiler's
+// and standard library's own declarations: a user module that declares a
+// type of the same name keeps its own class layout and fields.
 import lexer.lexer.{newSeenLexerCompat}
 import parser.real_parser.{newRealParserCompat}
 import codegen.ir_generic_aggregate.{resetGenericAggregateSpecializationImpl, registerGenericAggregateDeclarationImpl}
-import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl}
+import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, moduleBootstrapTableTypeImpl}
+import codegen.ir_type_info.{getKnownFieldIndexPrimaryImpl}
+import codegen.ir_type_tables.{getHardcodedFieldLlvmTypeImpl}
 import codegen.ir_type_mapping.{isDataTypeImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterTypeImpl, mapFunctionParameterStorageTypeImpl}
 import codegen.ir_decl_scan.{buildDeclareParamsImpl}
@@ -37,7 +42,40 @@ fun main() r: Int {
     let parser = newRealParserCompat(lexer.tokenize())
     let program = parser.parse()
     resetGenericAggregateSpecializationImpl()
-    registerGenericAggregateDeclarationImpl(program, "legacy_abi", "legacy_abi.seen")
+    // Registered from a compiler source path: these are the compiler's rows.
+    registerGenericAggregateDeclarationImpl(program, "legacy_abi",
+        "compiler_seen/src/parser/legacy_abi.seen")
+    let userSource = "data RemovalResult { code: Int; note: String }\n" +
+        "class FunctionNode { var isOverride: Int; var name: String }\n" +
+        "class Token { var score: Int }\n"
+    let userLexer = newSeenLexerCompat(userSource, 1, "en")
+    let userParser = newRealParserCompat(userLexer.tokenize())
+    registerGenericAggregateDeclarationImpl(userParser.parse(), "user_rows",
+        "/home/user/project/user_rows.seen")
+    let compilerSource = "class Token { var tokenType: Int; var value: String }\n"
+    let compilerLexer = newSeenLexerCompat(compilerSource, 1, "en")
+    let compilerParser = newRealParserCompat(compilerLexer.tokenize())
+    registerGenericAggregateDeclarationImpl(compilerParser.parse(), "lexer.interfaces",
+        "/opt/seen/compiler_seen/src/lexer/interfaces.seen")
+
+    prepareModuleFunctionIdentityImpl("user_rows", "")
+    legacyAbiExpect(isDataTypeImpl("RemovalResult") == 0,
+        "a user data class named RemovalResult must not take the legacy row")
+    legacyAbiExpect(not moduleBootstrapTableTypeImpl("FunctionNode"),
+        "a user class named FunctionNode must not take the bootstrap tables")
+    legacyAbiExpect(getKnownFieldIndexPrimaryImpl("FunctionNode", "isOverride") == -1,
+        "a user FunctionNode must not take the compiler's field indices")
+    legacyAbiExpect(getHardcodedFieldLlvmTypeImpl("FunctionNode", "name") == "",
+        "a user FunctionNode must not take the compiler's field types")
+    legacyAbiExpect(not moduleBootstrapTableTypeImpl("Token"),
+        "the Token visible in a user module is the user's class")
+    legacyAbiExpect(moduleBootstrapTableTypeImpl("ParserExpressionNode"),
+        "an undeclared bootstrap name keeps its table rows")
+
+    prepareModuleFunctionIdentityImpl("lexer.interfaces", "")
+    legacyAbiExpect(moduleBootstrapTableTypeImpl("Token"),
+        "the Token visible in the compiler's lexer is the compiler's class")
+
     prepareModuleFunctionIdentityImpl("legacy_abi", "")
 
     legacyAbiExpect(isDataTypeImpl("TypeNode") == 0,
