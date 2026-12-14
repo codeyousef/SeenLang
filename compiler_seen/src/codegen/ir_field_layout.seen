@@ -12,7 +12,7 @@ import codegen.ir_member_access.{emitFieldAccessPtrImpl, emitFieldAccessLoadImpl
 import codegen.ir_type_info.{findStructDeclarationIdx, g_resolvedFieldIndex, getLLVMIRGeneratorFieldIndexImpl, getLLVMIRGeneratorStructLayoutImpl}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeImpl, getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isClassHandleLikeTypeImpl}
-import codegen.ir_struct_field_resolution.{resolveKnownStructFieldImpl}
+import codegen.ir_struct_field_resolution.{resolveKnownStructFieldImpl, abortCodegenUnknownFieldImpl}
 import codegen.ir_path_expr.{splitFirstPathDotImpl, splitChainedPathImpl}
 import codegen.type_registry_core.{getFieldInfoReg, isClassTypeReg}
 import codegen.ir_string_collect.{typeNameListContainsImpl, extractStructFieldTypesImpl, getBaseTypeNameImpl}
@@ -36,10 +36,8 @@ fun resolveFieldAccessLayoutImpl(structType: String, fieldName: String) r: Strin
     }
 
     if structType == "LLVMIRGenerator" and moduleBootstrapTableTypeImpl(structType) {
-        var fieldIdx = getLLVMIRGeneratorFieldIndexImpl(fieldName)
-        if fieldIdx < 0 {
-            fieldIdx = 0
-        }
+        let fieldIdx = getLLVMIRGeneratorFieldIndexImpl(fieldName)
+        if fieldIdx < 0 { abortCodegenUnknownFieldImpl(structType, fieldName) }
         return getLLVMIRGeneratorStructLayoutImpl() + "|" + fieldIdx.toString()
     }
 
@@ -57,7 +55,7 @@ fun resolveFieldAccessLayoutImpl(structType: String, fieldName: String) r: Strin
                 return knownRegisteredLayout + "|" +
                     g_resolvedFieldIndex.toString()
             }
-            return registeredLayout + "|0"
+            abortCodegenUnknownFieldImpl(structType, fieldName)
         }
     }
 

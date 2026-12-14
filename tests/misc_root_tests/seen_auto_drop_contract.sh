@@ -154,6 +154,7 @@ ACCEPT_FIXTURES=(
     "take-into-some|$ACCEPT/take_into_some.seen|PASS: take then intoSome returns the stored payload"
     "dyn-return|$ACCEPT/dyn_return.seen|PASS: dyn Trait returns box their concrete class"
     "closure-capture|$ACCEPT/closure_capture.seen|PASS: closures capture enclosing locals by reference"
+    "decl-param-cross-package|$ACCEPT/decl_param_cross_package.seen|PASS: cross-package parameter classes resolve where they are declared"
     "try-error-result|$ROOT_DIR/tests/memory/test_try_error_releases_result.seen|PASS: a failed ? releases the source and the propagated Result exactly once"
 )
 # Also run under AddressSanitizer with leak detection.
@@ -243,6 +244,24 @@ for fixture in unknown_field unknown_field_write unknown_field_cross_package; do
     fi
     grep -Fq 'E_UNKNOWN_FIELD' "$log" ||
         fail "$fixture was rejected without E_UNKNOWN_FIELD (see $log)"
+done
+
+# A parameter's class is resolved in the module that declares the function,
+# not against the caller's imports: renderSeenError takes core.error's
+# SeenError although the caller never imports it (null_ and shadow_: null is
+# E_NULL_NOT_ALLOWED, also when the caller declares its own SeenError enum;
+# both used to pass unchecked), and a local class of that name is not it.
+for entry in decl_param_cross_package_null:E_NULL_NOT_ALLOWED \
+    decl_param_cross_package_shadow:E_NULL_NOT_ALLOWED \
+    decl_param_cross_package_type:E_ARGUMENT_TYPE; do
+    fixture="${entry%%:*}"
+    code="${entry#*:}"
+    log="$WORK_DIR/invalid-$fixture.check.log"
+    if run_compiler check "$ACCEPT/invalid/$fixture.seen" >"$log" 2>&1; then
+        fail "$fixture was accepted by the reference check"
+    fi
+    grep -Fq "$code" "$log" ||
+        fail "$fixture was rejected without $code (see $log)"
 done
 
 # A @move value moves only into a parameter whose convention is own; one
