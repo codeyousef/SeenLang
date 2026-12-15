@@ -17905,6 +17905,1181 @@ fun compileLinkPhase(
     return 1
 }
 
+fun compilePass1FrontendPhase(
+    resolvedInput: String,
+    modulePaths: Array<String>,
+    importGraphIdentities: Array<String>,
+    language: String,
+    isDeterministicProfile: Bool,
+    compileTempDir: String,
+    generator: LLVMIRGenerator,
+    targetCpu: String,
+    simdPolicy: String
+) r: Int {
+    ///
+    =====================================================
+        PASS 1: Collect module paths and register all declarations
+    =====================================================
+        Why a separate declaration pass? The IR generator uses a three-pass approach
+    (signatures -> types -> implementations). Pass 1 here feeds all module ASTs
+    into registerDeclarations() so every function signature, class layout, and
+    enum variant is known before any IR is generated. Without this, cross-module
+    references (e.g., calling a function defined in a different module) would
+    produce "undefined value" errors during IR generation.
+    Each AST is released after registration to bound memory usage.
+    ///
+    println("  [Pass 1] Scanning declarations...")
+
+    let pass1Start = getTraceTimeSeconds()
+    resetModuleFunctionIdentitiesImpl()
+    let semanticRegistry = SemanticDeclarationRegistry.new()
+    registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
+        semanticRegistry)
+    resetGenericAggregateSpecializationImpl()
+    resetGenericTemplateClassCache()
+    registerLexicalSemanticAggregateDomainsInRegistry(resolvedInput, modulePaths)
+    let isolateCompileSemanticGate = modulePaths.length() > 48 and
+        g_noFork == 0 and not isDeterministicProfile and
+        not moduleIdentitiesHaveHostedNativeFunctions(importGraphIdentities)
+    var passIdx = 0
+    // ABI decorators must be known before any enclosing class layout is
+    // registered. Module discovery is root-first, so a consumer can otherwise
+    // register a class containing a transitive @repr(C) field before the field's
+    // defining module is scanned and permanently collapse that field to i64.
+    // Keep the declaration ASTs bounded by doing a lightweight pre-scan rather
+    // than retaining every program until registration completes.
+    // The pre-scan only reads its declaration ASTs, and the runtime frees no
+    // AST, so a second parse of each module for the scan below only added a
+    // second copy (plus all of its lexer garbage) to this process (FEL-3112).
+    // The scan takes over each pre-scan AST, exactly as parsed, instead.
+    let declarationFrontends = Array<FrontendResult>()
+    while passIdx < modulePaths.length() {
+        let abiPath = modulePaths[passIdx]
+        let abiFrontend = parseModuleDeclarations(abiPath, language)
+        if not abiFrontend.success {
+            printFrontendDiagnostics(abiFrontend)
+            println("    Error: Failed to pre-register ABI declarations: " +
+                abiPath)
+            return 1
+        }
+        preRegisterProgramAbiDecoratorsState(abiFrontend.program)
+        declarationFrontends.push(abiFrontend)
+        passIdx = passIdx + 1
+    }
+    passIdx = 0
+    while passIdx < modulePaths.length() {
+        let path = modulePaths[passIdx]
+        if g_generatedTestMainMode == 0 {
+            printCompileProgress("Pass 1", "scanning declarations",
+                passIdx + 1, modulePaths.length(), path)
+        }
+        let frontend: FrontendResult = declarationFrontends[passIdx]
+        if frontend.success {
+            registerResolvedSemanticImportsInRegistry(frontend.program, path,
+                lexicalSemanticModuleIdentity(path))
+            registerGenericAggregateDeclarationImpl(frontend.program,
+                lexicalSemanticModuleIdentity(path), path)
+            if not isolateCompileSemanticGate {
+                let semanticCollected = collectResolvedLexicalSemanticModule(
+                    frontend, path, semanticRegistry)
+                if not semanticCollected.success {
+                    println("  Semantic declaration collection failed for: " +
+                        path)
+                    printLexicalSemanticDiagnostics(semanticCollected)
+                    return 1
+                }
+            }
+
+        } else {
+            printFrontendDiagnostics(frontend)
+            println("    Error: Failed to parse " + path)
+            return 1
+        }
+        passIdx = passIdx + 1
+    }
+    println("  [Pass 1] Complete - declarations registered")
+    buildTraceFinish("declaration scan", pass1Start, "ok",
+        "modules=" + modulePaths.length().toString() + " " +
+        symbolInternerTraceDetail())
+
+    ///
+    PASS 1b: Reparse full bodies and validate every module against the complete
+    declaration registry. This foundation gate reports only semantics it can
+    prove; later inference still refines Unknown locals and resolves calls.
+    ///
+    if checkWholeProjectPreflight(modulePaths, language, semanticRegistry) != 0 { return 1 }
+    println("  [Pass 1b] Checking lexical semantics...")
+    let semanticCheckStart = getTraceTimeSeconds()
+    var semanticValidationStatus = 0
+    var conventionExportPath = ""
+    if isolateCompileSemanticGate {
+        // The coordinator infers conventions; codegen workers fork from
+        // this process, so the table comes back through a file.
+        conventionExportPath = compileTempDir + "/convention-table.tsv"
+        g_conventionTableExportPath = conventionExportPath
+        let semanticCoordinatorPid = processFork()
+        if semanticCoordinatorPid < 0 {
+            g_conventionTableExportPath = ""
+            println("    Error: semantic coordinator fork failed")
+            return 1
+        }
+        if semanticCoordinatorPid == 0 {
+            let isolatedSemanticStatus = validateIsolatedLexicalSemanticGraph(
+                modulePaths, resolvedInput, language, isDeterministicProfile,
+                1, compileTempDir)
+            processExit(isolatedSemanticStatus)
+        }
+        semanticValidationStatus = waitPid(semanticCoordinatorPid)
+        g_conventionTableExportPath = ""
+        conventionTableClear()
+        if semanticValidationStatus == 0 {
+            let table = readTextChecked(conventionExportPath)
+            let written = readTextChecked(conventionExportPath + ".written")
+            let graphKey = conventionGraphKey(resolvedInput, modulePaths, language)
+            defer { unsafe { seen_string_release_owned(graphKey) } }
+            let writtenBytes = replace(written.content, "")
+            if table.success and written.success and loadWrittenConventionTransfer(
+                writtenBytes, graphKey, modulePaths.length()) {
+                conventionTableLoad(table.content)
+            } else {
+                println("    Error: could not read the semantic coordinator's convention results")
+                semanticValidationStatus = 1
+            }
+            if writtenBytes != "" { unsafe { seen_string_release_owned(writtenBytes) } }
+        }
+        deleteFile(conventionExportPath)
+        deleteFile(conventionExportPath + ".written")
+    } else {
+        semanticValidationStatus = inferConventionsForGraph(resolvedInput,
+            modulePaths, language, semanticRegistry, false, compileTempDir)
+        if semanticValidationStatus == 0 {
+            semanticValidationStatus = validateLexicalSemanticModulePaths(
+                modulePaths, language, semanticRegistry, 1, false)
+        }
+    }
+    if semanticValidationStatus == 0 {
+        checkConventionDrift(resolvedInput, modulePaths)
+    }
+    if semanticValidationStatus != 0 {
+        removePathIfExists(compileTempDir + "/convention-summaries")
+        return semanticValidationStatus
+    }
+    println("  [Pass 1b] Complete - lexical semantics validated")
+    buildTraceFinish("lexical semantic check", semanticCheckStart, "ok",
+        "modules=" + modulePaths.length().toString())
+
+    if isDeterministicProfile {
+        println("  [Pass 1d] Checking resolved deterministic effects...")
+        let deterministicSemanticStatus =
+            validateDeterministicSemanticGraph(modulePaths, language,
+                semanticRegistry, 1)
+        if deterministicSemanticStatus != 0 { return 1 }
+        println("  [Pass 1d] Complete - deterministic effect graph validated")
+    }
+
+    let gpuBackendStatus = validateGpuBackendAvailability(modulePaths, language)
+    if gpuBackendStatus != 0 {
+        return gpuBackendStatus
+    }
+    let genericAggregateStart = getTraceTimeSeconds()
+    if not prepareGenericAggregateClasses(resolvedInput, modulePaths, language,
+        generator, compileTempDir) {
+        removePathIfExists(compileTempDir + "/convention-summaries")
+        return 1
+    }
+    // parses= counts whole-module parses so far; a regression test checks it
+    // does not grow with the number of generic demands.
+    buildTraceFinish("generic aggregate preparation", genericAggregateStart,
+        "ok", "modules=" + modulePaths.length().toString() + " parses=" +
+        g_parseModuleCalls.toString())
+
+    // Optimization pipeline status
+    if g_generatedTestMainMode == 0 {
+        println("  Optimization pipeline:")
+        println("    E-graph rewrite rules: 55 (22 integer, 13 self-comparison, 12 float, 8 FMA)")
+        println("    Superoptimizer patterns: 10 (strength reduction in codegen)")
+        println("    ML heuristics: inline/unroll/vectorize thresholds from config")
+        var pipelineTargetCpu = targetCpu
+        if pipelineTargetCpu == "" {
+            pipelineTargetCpu = "native"
+        }
+        if simdPolicy == "none" {
+            pipelineTargetCpu = "x86-64"
+        }
+        println("    Architecture: target-cpu=" + pipelineTargetCpu)
+        println("    Memory: LLVM SROA/mem2reg + pool allocator runtime + symbol interning")
+        println("    Backend: opt -O3 -> llc -O3 -> clang -O3 -flto")
+    }
+    return 0
+}
+
+fun compilePass2IrGenPhase(
+    resolvedInput: String,
+    outputFile: String,
+    language: String,
+    cacheSignature: String,
+    registryHash: String,
+    normalizedCrossTarget: String,
+    compileTempDir: String,
+    llvmLlcTool: String,
+    moduleCacheEnabled: Bool,
+    cacheValid: Bool,
+    boundedLargeProjectWorkers: Int,
+    pass2Start: Int,
+    generator: LLVMIRGenerator,
+    modulePaths: Array<String>,
+    moduleCacheKeys: Array<String>,
+    globalInitializationRanks: Array<Int>,
+    objectFiles: Array<String>,
+    objectSourcePaths: Array<String>,
+    llFiles: Array<String>,
+    uncachedIdxStrs: Array<String>,
+    uncachedSrcPaths: Array<String>,
+    uncachedIrKeys: Array<String>
+) r: Int {
+    var moduleIndex = 0
+    var cachedCount = 0
+
+    ///
+    Fork-parallel IR generation: each uncached module gets its own child process.
+    Why fork instead of threads? Fork gives each child a copy-on-write snapshot of
+    the parent's entire Pass 1 registry (all declaration tables, type info, struct
+    layouts) without any serialization or shared-memory coordination. The child
+    writes a .ll file under the project artifact root and exits. The parent
+    waits for all children, then collects the .ll files for optimization.
+
+    When --no-fork is set, modules compile serially in-process and Pass 2b
+    runs opt/object emission serially too, which lowers bootstrap memory use.
+    Generated test mains are short-lived validation compiles; letting them use
+    the parallel path keeps HeartOn's strict test-run timeout attainable while
+    the outer memory guard still bounds the process tree.
+    ///
+    var pass2IrRunsParallel = g_noFork == 0
+    if boundedLargeProjectWorkers > 0 {
+        pass2IrRunsParallel = true
+    }
+    if g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
+        pass2IrRunsParallel = true
+    }
+    var forkPids = Array<Int>()
+    var forkModuleIdxStrs = Array<String>()
+    var forkIrKeys = Array<String>()
+    var forkSrcPaths = Array<String>()
+    var forkWaitCursor = 0
+    var forkFailed = 0
+
+    while moduleIndex < modulePaths.length() {
+        let path = modulePaths[moduleIndex]
+        if isPrebuiltPackageModulePathForInput(resolvedInput, path) {
+            if g_generatedTestMainMode == 0 {
+                printCompileProgress("Pass 2", "prebuilt declarations",
+                    moduleIndex + 1, modulePaths.length(), path)
+            }
+            moduleIndex = moduleIndex + 1
+            continue
+        }
+        var generatedTestObjectCacheKey = ""
+        if moduleCacheEnabled and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
+            generatedTestObjectCacheKey = generatedTestObjectCacheKeyForModule(path, cacheSignature)
+            if tryCopyGeneratedTestObjectFromCache(generatedTestObjectCacheKey,
+                moduleIndex, compileTempDir) {
+                let cachedTestObj = moduleTempPathInt(compileTempDir,
+                    moduleIndex, ".o")
+                objectFiles.push(cachedTestObj)
+                objectSourcePaths.push(path)
+                moduleIndex = moduleIndex + 1
+                continue
+            }
+        }
+
+        // Check source-level cache first (fastest: just file comparison)
+        if moduleCacheEnabled and cacheValid {
+            let pathHash = sourceObjectCacheKey(cacheSignature,
+                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
+            let cachedObjFile = sourceObjectCacheDir() + "/" + pathHash + ".o"
+            let sourceCacheIdentity = sourceObjectCacheIdentity(
+                cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
+            if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) and
+                (g_emitModuleIrDir == "" or
+                    restoreCachedModuleIr(cachedObjFile, compileTempDir, moduleIndex)) {
+                printCompileProgress("Pass 2", "source cache hit",
+                    moduleIndex + 1, modulePaths.length(), path)
+                objectFiles.push(cachedObjFile)
+                objectSourcePaths.push(path)
+                cachedCount = cachedCount + 1
+                moduleIndex = moduleIndex + 1
+                continue
+            }
+        }
+
+        ///
+        IR content-addressed cache: deterministic codegen means identical source +
+        identical declarations always produce identical optimized .o files. This cache
+        persists across bootstrap stages (stage2 can reuse stage1's cached objects),
+        which is critical for keeping bootstrap verification fast.
+        Key = hash("v5:" + signature + ":" + declarationHash + ":" +
+        stableIdentity + ":" + moduleBodyHash).
+        ///
+        var irCacheKey = ""
+        var irCacheHit = 0
+        if moduleCacheEnabled and registryHash != "" {
+            let irSource = readText(path)
+            irCacheKey = hashString("v6:" + cacheSignature + ":" +
+                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash) + ":" + stableModuleCacheIdentity(path) + ":" +
+                hashString(irSource))
+            ensureIrCacheDir()
+            let irCacheFile = irCacheEntryPath(
+                irCacheKey + ".o")
+            let irCacheIdentity = "seen-ir-cache-record-v1\nkey=" +
+                irCacheKey + "\n" + cacheSignature
+            if cachedObjectIsFresh(irCacheFile, irCacheIdentity) and
+                (g_emitModuleIrDir == "" or
+                    restoreCachedModuleIr(irCacheFile, compileTempDir, moduleIndex)) {
+                irCacheHit = 1
+            }
+        }
+        if irCacheHit == 1 {
+            let irCacheFile = irCacheEntryPath(
+                irCacheKey + ".o")
+            let irCacheObj = moduleTempPathInt(compileTempDir,
+                moduleIndex, ".o")
+            let irCopy: CommandResult = runCommand("cp " +
+                mainCompilerShellQuote(irCacheFile) + " " +
+                mainCompilerShellQuote(irCacheObj))
+            if not commandWasSuccessful(irCopy) {
+                println("    Error: failed to materialize validated IR cache object")
+                return -1
+            }
+            objectFiles.push(irCacheObj)
+            objectSourcePaths.push(path)
+            printCompileProgress("Pass 2", "IR cache hit",
+                moduleIndex + 1, modulePaths.length(), path)
+            // Promote to source-level cache to speed up next build within same stage
+            if moduleCacheEnabled {
+                ensureCacheDir()
+                let srcPathHash = sourceObjectCacheKey(cacheSignature,
+                    moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
+                let sourceCacheObject = sourceObjectCacheDir() + "/" + srcPathHash + ".o"
+                let _ = storeCachedObjectAtomically(irCacheObj,
+                    sourceCacheObject, sourceObjectCacheIdentity(
+                        cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path))
+                storeCachedModuleIr(irCacheFile + ".ll", sourceCacheObject)
+            }
+            moduleIndex = moduleIndex + 1
+            continue
+        }
+
+        if not pass2IrRunsParallel {
+            // Serial: generate IR in-process (no fork)
+            printCompileProgress("Pass 2", "generating IR serial",
+                moduleIndex + 1, modulePaths.length(), path)
+            let llFile = moduleTempPathInt(compileTempDir, moduleIndex,
+                ".ll")
+            let moduleStartTime = getTraceTimeSeconds()
+            if g_compilerVerbose == 1 {
+                println("    [" + moduleIndex.toString() + "] Parse start")
+            }
+            let parseStartTime = getTraceTimeSeconds()
+            let frontend = parseModule(path, language)
+            let parseEndTime = getTraceTimeSeconds()
+            if not frontend.success {
+                printFrontendDiagnostics(frontend)
+                println("[irgen] Parse failed: " + path)
+                return -1
+            }
+            printFrontendWarningsForCompilePath(frontend, path)
+            if g_compilerVerbose == 1 {
+                println("    [" + moduleIndex.toString() + "] Parse done in " + (parseEndTime - parseStartTime).toString() + "s")
+                println("    [" + moduleIndex.toString() + "] Codegen start")
+            }
+            let codegenStartTime = getTraceTimeSeconds()
+            beginSourceCoverageModule(path, g_coverageCli == 1)
+            prepareCompilerModuleFunctionIdentity(resolvedInput, path)
+            // Lowering's declaration registry is populated even when the
+            // large-graph semantic gate runs in its isolated coordinator.
+            installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+            prepareGenericAggregateModuleForLowering(frontend.program, path, language)
+            prepareConsumingExtractionsForLowering(frontend.program, path)
+            let irWritten =
+                generator.generateSingleToFileWithInitializationIndex(
+                    frontend.program, moduleIndex,
+                    globalInitializationRanks[moduleIndex], llFile)
+            let codegenEndTime = getTraceTimeSeconds()
+            if g_compilerVerbose == 1 {
+                println("    [" + moduleIndex.toString() + "] Codegen done in " + (codegenEndTime - codegenStartTime).toString() + "s")
+            }
+            if not irWritten {
+                println("[irgen] Failed to write IR: " + llFile)
+                return -1
+            }
+            if g_emitLlvm {
+                let emitDst = outputFile + ".module" + moduleIndex.toString() + ".ll"
+                let emitCp: CommandResult = runCommand("cp " +
+                    mainCompilerShellQuote(llFile) + " " +
+                    mainCompilerShellQuote(emitDst))
+                if not commandWasSuccessful(emitCp) {
+                    println("[irgen] Failed to emit LLVM IR: " + emitDst)
+                    return -1
+                }
+            }
+            let moduleEndTime = getTraceTimeSeconds()
+            if g_compilerVerbose == 1 {
+                println("    [" + moduleIndex.toString() + "] Module IR ready in " + (moduleEndTime - moduleStartTime).toString() + "s")
+            }
+            llFiles.push(llFile)
+            uncachedIdxStrs.push(moduleIndex.toString())
+            uncachedSrcPaths.push(path)
+            uncachedIrKeys.push(irCacheKey)
+            buildTraceEmit("module ir serial", "ok",
+                moduleEndTime - moduleStartTime,
+                "module=" + moduleIndex.toString())
+        } else {
+            ///
+            Fork a child to generate IR for this module in parallel.
+            Child gets a copy-on-write snapshot of the parent's registry from Pass 1.
+            ///
+            if g_generatedTestMainMode == 0 {
+                printCompileProgress("Pass 2", "queued IR",
+                    moduleIndex + 1, modulePaths.length(), path)
+            }
+            let pid = processFork()
+            if pid < 0 and g_noFork == 1 and
+                forkPids.length() == forkWaitCursor {
+
+                // Nothing is outstanding; redo this module in-process.
+                println("    Note: IR worker fork unavailable; generating in-process")
+                pass2IrRunsParallel = false
+                continue
+            }
+            if pid < 0 {
+                println("    Error: fork() failed for module " + moduleIndex.toString())
+                return -1
+            } else {
+                if pid == 0 {
+                    // === CHILD: generate IR, write .ll file, then exit ===
+                    let llFile = moduleTempPathInt(compileTempDir,
+                        moduleIndex, ".ll")
+                    let statusFile = childStatusTempPath(compileTempDir,
+                        moduleIndex.toString())
+                    if g_generatedTestMainMode == 0 {
+                        writeText(statusFile, "parse_start\n" + path)
+                    }
+                    let frontend = parseModule(path, language)
+                    if not frontend.success {
+                        if g_generatedTestMainMode == 0 {
+                            writeText(statusFile, "parse_failed\n" + path)
+                        }
+                        printFrontendDiagnostics(frontend)
+                        println("[irgen child] Parse failed: " + path)
+                        processExit(1)
+                    }
+                    printFrontendWarningsForCompilePath(frontend, path)
+                    if g_generatedTestMainMode == 0 {
+                        writeText(statusFile, "parse_done\n" + path)
+                        writeText(statusFile, "codegen_start\n" + path)
+                    }
+                    beginSourceCoverageModule(path, g_coverageCli == 1)
+                    prepareCompilerModuleFunctionIdentity(resolvedInput, path)
+                    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+                    prepareGenericAggregateModuleForLowering(frontend.program, path, language)
+                    prepareConsumingExtractionsForLowering(frontend.program, path)
+                    let irWritten =
+                        generator.generateSingleToFileWithInitializationIndex(
+                            frontend.program, moduleIndex,
+                            globalInitializationRanks[moduleIndex], llFile)
+                    if g_generatedTestMainMode == 0 {
+                        writeText(statusFile, "codegen_done\n" + path)
+                    }
+                    if not irWritten {
+                        if g_generatedTestMainMode == 0 {
+                            writeText(statusFile, "write_failed\n" + llFile)
+                        }
+                        println("[irgen child] Failed to write IR: " + llFile)
+                        processExit(1)
+                    }
+                    // --emit-llvm: save IR alongside output for debugging
+                    if g_emitLlvm {
+                        let emitDst = outputFile + ".module" + moduleIndex.toString() + ".ll"
+                        let emitCp: CommandResult = runCommand("cp " +
+                            mainCompilerShellQuote(llFile) + " " +
+                            mainCompilerShellQuote(emitDst))
+                        if not commandWasSuccessful(emitCp) {
+                            if g_generatedTestMainMode == 0 {
+                                writeText(statusFile, "emit_failed\n" + emitDst)
+                            }
+                            println("[irgen child] Failed to emit LLVM IR: " + emitDst)
+                            processExit(1)
+                        }
+                    }
+                    if g_stopAfterIr == 0 and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
+                        let objFile = moduleTempPathInt(compileTempDir,
+                            moduleIndex, ".o")
+                        let childObjCmd = llvmLlcTool +
+                            " -filetype=obj -O0 -relocation-model=pic " +
+                            mainCompilerShellQuote(llFile) + " -o " +
+                            mainCompilerShellQuote(objFile)
+                        let childObjResult: CommandResult = runCommand(childObjCmd)
+                        if not commandWasSuccessful(childObjResult) {
+                            if g_generatedTestMainMode == 0 {
+                                writeText(statusFile, "object_failed\n" + objFile)
+                            }
+                            println("    Error: object emission failed for module " +
+                                moduleIndex.toString() + ": " + path)
+                            println("    IR file: " + llFile)
+                            processExit(1)
+                        }
+                        if moduleCacheEnabled and generatedTestObjectCacheKey != "" {
+                            storeGeneratedTestObjectInCache(generatedTestObjectCacheKey, objFile)
+                        }
+                    }
+                    if g_generatedTestMainMode == 0 {
+                        writeText(statusFile, "wrote_ir\n" + llFile)
+                    }
+                    processExit(0)
+                } else {
+                    // === PARENT: record child PID for later waitpid ===
+                    forkPids.push(pid)
+                    forkModuleIdxStrs.push(moduleIndex.toString())
+                    forkIrKeys.push(irCacheKey)
+                    forkSrcPaths.push(path)
+                    if boundedLargeProjectWorkers > 0 {
+                        var activeChildren = forkPids.length() - forkWaitCursor
+                        while activeChildren >= boundedLargeProjectWorkers {
+
+                            let throttledEc = waitPid(forkPids[forkWaitCursor])
+                            let throttledIdx = forkModuleIdxStrs[
+                                forkWaitCursor]
+                            let throttledStatusFile = childStatusTempPath(
+                                compileTempDir, throttledIdx)
+                            if throttledEc != 0 {
+                                if g_generatedTestMainMode == 0 {
+                                    writeText(throttledStatusFile,
+                                        "exit_failed\n" +
+                                        throttledEc.toString())
+                                }
+                                println("    Error: IR gen failed (exit " +
+                                    throttledEc.toString() + ") for module " +
+                                    throttledIdx + ": " +
+                                    forkSrcPaths[forkWaitCursor])
+                                forkFailed = 1
+                            } else {
+                                if g_generatedTestMainMode == 0 {
+                                    writeText(throttledStatusFile,
+                                        "exit_ok\n" + throttledIdx)
+                                    printCompileProgress("Pass 2",
+                                        "IR complete",
+                                        forkWaitCursor + 1,
+                                        modulePaths.length(),
+                                        forkSrcPaths[forkWaitCursor])
+                                }
+                            }
+                            forkWaitCursor = forkWaitCursor + 1
+                            if forkFailed == 1 {
+                                return -1
+                            }
+                            activeChildren = forkPids.length() - forkWaitCursor
+                        }
+                    }
+                }
+            }
+        }
+
+        moduleIndex = moduleIndex + 1
+    }
+
+    // Wait for all forked children to complete
+    var waitIdx = forkWaitCursor
+    while waitIdx < forkPids.length() {
+        let ec = waitPid(forkPids[waitIdx])
+        let statusFile = childStatusTempPath(compileTempDir,
+            forkModuleIdxStrs[waitIdx])
+        if ec != 0 {
+            if g_generatedTestMainMode == 0 {
+                writeText(statusFile, "exit_failed\n" + ec.toString())
+            }
+            println("    Error: IR gen failed (exit " + ec.toString() +
+                ") for module " + forkModuleIdxStrs[waitIdx] + ": " +
+                forkSrcPaths[waitIdx])
+            forkFailed = 1
+        } else {
+            if g_generatedTestMainMode == 0 {
+                writeText(statusFile, "exit_ok\n" + forkModuleIdxStrs[waitIdx])
+                printCompileProgress("Pass 2", "IR complete",
+                    waitIdx + 1, modulePaths.length(), forkSrcPaths[waitIdx])
+            }
+        }
+        waitIdx = waitIdx + 1
+    }
+    if forkFailed == 1 {
+        return -1
+    }
+
+    // Register all forked modules for Pass 2B parallel optimization
+    var forkReg = 0
+    while forkReg < forkModuleIdxStrs.length() {
+        let midxStr = forkModuleIdxStrs[forkReg]
+        let llFile = moduleTempPath(compileTempDir, midxStr, ".ll")
+        if g_stopAfterIr == 0 and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
+            let objFile = moduleTempPath(compileTempDir, midxStr, ".o")
+            let checkObj: CommandResult = runCommand("test -f " +
+                mainCompilerShellQuote(objFile))
+            if not commandWasSuccessful(checkObj) {
+                println("    Error: generated test main object missing for module " + midxStr)
+                return -1
+            }
+            objectFiles.push(objFile)
+            objectSourcePaths.push(forkSrcPaths[forkReg])
+        } else {
+            llFiles.push(llFile)
+            uncachedIdxStrs.push(midxStr)
+            uncachedSrcPaths.push(forkSrcPaths[forkReg])
+            uncachedIrKeys.push(forkIrKeys[forkReg])
+        }
+        forkReg = forkReg + 1
+    }
+
+    // All serial/forked IR generation has succeeded and children are joined.
+    // Stop before optimizers, generated-main objects, runtime objects or links.
+    if g_stopAfterIr == 1 {
+        if g_emitModuleIrDir == "" {
+            println("    Error: --stop-after-ir requires --emit-module-ir-dir <dir>")
+            return -1
+        }
+        if not publishModuleIrArtifacts(compileTempDir, g_emitModuleIrDir) {
+            println("    Error: failed to emit module IR directory: " + g_emitModuleIrDir)
+            buildTraceEmit("module ir export", "failed", 0,
+                "dir=" + g_emitModuleIrDir)
+            return -1
+        }
+        buildTraceFinish("ir generation", pass2Start, "ok",
+            "modules=" + modulePaths.length().toString())
+        println("  Emitted module IR directory: " + g_emitModuleIrDir)
+        buildTraceEmit("module ir export", "ok", 0,
+            "dir=" + g_emitModuleIrDir + " modules=" + llFiles.length().toString())
+        println("  [3] Stopping after module IR emission")
+        return -2
+    }
+    return cachedCount
+}
+
+fun compileReleaseMergePhase(
+    outputFile: String,
+    cacheSignature: String,
+    registryHash: String,
+    normalizedCrossTarget: String,
+    pgoMode: String,
+    pgoPath: String,
+    llvmOptTool: String,
+    llvmLlcTool: String,
+    llvmLinkTool: String,
+    llvmLlcCpu: String,
+    compileTempDir: String,
+    modulePaths: Array<String>,
+    llFiles: Array<String>,
+    mergedObjectOut: Array<String>
+) r: Int {
+    ///
+    =====================================================
+        RELEASE MODE: Cross-module LTO merge
+    =====================================================
+        Why a separate release path? Full module merging unlocks whole-program
+    optimization and keeps release performance strong, but it loads every
+    module into one LLVM module. Memory-constrained callers select --lto=thin
+    to stay on the bounded per-module ThinLTO path.
+    ///
+    if g_releaseMode {
+        if g_ltoMode == "thin" {
+            buildTraceEmit("release lto mode", "thin", 0,
+                "mode=thin explicit=1")
+        } else {
+            if normalizedCrossTarget != "" or g_objectManifestPath != "" or
+                sourcesContainExportDecorator(modulePaths) {
+
+                println("Error: [core.rel.003.invalid] full LTO is ineligible for cross-target, object-manifest, or exported-module builds")
+                return 1
+            }
+            if modulePaths.length() <= 1 {
+                // This is already a complete program. Emit native code with
+                // the resolved CPU instead of sending post-link profile flags
+                // through ThinLTO a second time. Never link the old bitcode if
+                // native emission fails.
+                if llvmLlcTool == "" {
+                    println("Error: [core.rel.003.platform] full LTO requires llc")
+                    return 1
+                }
+                let completeIr = moduleTempPathInt(compileTempDir, 0, ".opt.ll")
+                let completeObj = compileTempDir + "/seen_single_release.o"
+                let completeCmd = llvmLlcTool +
+                    " -filetype=obj -O3 -relocation-model=pic -mcpu=" +
+                    llvmLlcCpu + " " + mainCompilerShellQuote(completeIr) +
+                    " -o " + mainCompilerShellQuote(completeObj)
+                let completeResult: CommandResult = runCommand(completeCmd)
+                if not commandWasSuccessful(completeResult) or
+                    not exists(completeObj) {
+
+                    println("Error: [core.rel.003.invalid] full LTO native object emission failed")
+                    println(completeResult.output)
+                    return 1
+                }
+                mergedObjectOut.push(completeObj)
+                buildTraceEmit("release lto mode", "merged", 0,
+                    "mode=full single_module=1")
+            }
+        }
+    }
+    if g_releaseMode and g_ltoMode == "full" and
+        modulePaths.length() > 1 and normalizedCrossTarget == "" and
+        g_objectManifestPath == "" and not sourcesContainExportDecorator(modulePaths) {
+
+        if llFiles.length() != modulePaths.length() {
+            println("Error: [core.rel.003.invalid] full LTO requires every raw module IR input")
+            return 1
+        } else {
+            if llvmLinkTool == "" or llvmLlcTool == "" {
+                println("Error: [core.rel.003.platform] full LTO requires llvm-link and llc")
+                return 1
+            } else {
+                println("  [2.5] Release mode: cross-module LTO merge (" + llFiles.length().toString() + " modules)...")
+                let releaseMergeStart = getTraceTimeSeconds()
+                let releaseCacheKey = releaseLtoCacheKey(cacheSignature,
+                    registryHash, llFiles, llvmLlcCpu)
+                let releaseCacheObj = releaseLtoCacheObjectPath(releaseCacheKey)
+                let releaseCacheIdentity =
+                    "seen-release-lto-cache-record-v1\nkey=" +
+                    releaseCacheKey + "\n" + cacheSignature
+                if releaseCacheObj != "" and cachedObjectIsFresh(
+                    releaseCacheObj, releaseCacheIdentity) {
+
+                    let cachedObj = compileTempDir + "/seen_merged_release.cached.o"
+                    let cacheCopy: CommandResult = runCommand("cp " +
+                        mainCompilerShellQuote(releaseCacheObj) + " " +
+                        mainCompilerShellQuote(cachedObj))
+                    if commandWasSuccessful(cacheCopy) {
+                        mergedObjectOut.push(cachedObj)
+                        println("    Cross-module LTO: reused cached merged object")
+                        buildTraceEmit("release lto mode", "merged", 0,
+                            "mode=merged cache=hit modules=" +
+                            llFiles.length().toString())
+                    }
+                }
+                if mergedObjectOut.length() == 0 {
+                    var llLinkCmd = llvmLinkTool + " -S "
+                    var lli = 0
+                    while lli < llFiles.length() {
+                        llLinkCmd = llLinkCmd +
+                            mainCompilerShellQuote(llFiles[lli]) + " "
+                        lli = lli + 1
+                    }
+                    let mergedLl = compileTempDir + "/seen_merged_release.ll"
+                    llLinkCmd = llLinkCmd + "-o " +
+                        mainCompilerShellQuote(mergedLl)
+                    let llLinkResult: CommandResult = runCommand(llLinkCmd)
+                    if commandWasSuccessful(llLinkResult) {
+                        // Try Polly pre-pass for polyhedral loop optimization (best-effort)
+                        let pollyOut = compileTempDir + "/seen_merged_polly.ll"
+                        let pollyCmd = llvmOptTool +
+                            " -passes='polly-canonicalize,polly' -S " +
+                            mainCompilerShellQuote(mergedLl) + " -o " +
+                            mainCompilerShellQuote(pollyOut) +
+                            " 2>/dev/null"
+                        let pollyResult: CommandResult = runCommand(pollyCmd)
+                        var mergedInput = mergedLl
+                        if commandWasSuccessful(pollyResult) {
+                            mergedInput = pollyOut
+                            println("    Polly: polyhedral loop optimization applied")
+                        }
+                        // Run opt with internalize on merged module (enables cross-module inlining)
+                        let mergedOpt = compileTempDir + "/seen_merged_release.opt.ll"
+                        let mergedOptCmd = llvmOptTool +
+                            " -passes='function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," +
+                            buildPgoOptPasses(pgoMode) +
+                            "internalize,default<O3>,function(loop-unroll-and-jam)' -internalize-public-api-list=main -inline-threshold=2000 -S " +
+                            mainCompilerShellQuote(mergedInput) + " -o " +
+                            mainCompilerShellQuote(mergedOpt) +
+                            buildPgoOptFlags(pgoMode, pgoPath)
+                        let mergedOptResult: CommandResult = runCommand(mergedOptCmd)
+                        if commandWasSuccessful(mergedOptResult) {
+                            // Compile merged optimized IR to single object file
+                            let mergedObj = compileTempDir + "/seen_merged_release.o"
+                            let mergedLlcCmd = llvmLlcTool +
+                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap" + fpContractLlcOption() + " -mcpu=" +
+                                llvmLlcCpu + " " +
+                                mainCompilerShellQuote(mergedOpt) + " -o " +
+                                mainCompilerShellQuote(mergedObj)
+                            let mergedLlcResult: CommandResult = runCommand(mergedLlcCmd)
+                            if commandWasSuccessful(mergedLlcResult) {
+                                // Replace all per-module object files with single merged object
+                                mergedObjectOut.push(mergedObj)
+                                if releaseCacheObj != "" {
+                                    let _ = storeCachedObjectAtomically(
+                                        mergedObj, releaseCacheObj,
+                                        releaseCacheIdentity)
+                                }
+                                println("    Cross-module LTO: merged " + llFiles.length().toString() + " modules into 1")
+                                buildTraceEmit("release lto mode", "merged", 0,
+                                    "mode=merged cache=miss modules=" +
+                                    llFiles.length().toString())
+                            } else {
+                                println("Error: [core.rel.003.tool] full LTO object emission failed")
+                                println(mergedLlcResult.output)
+                                return 1
+                            }
+                        } else {
+                            println("Error: [core.rel.003.tool] full LTO optimization failed")
+                            println(mergedOptResult.output)
+                            return 1
+                        }
+                        // --emit-llvm: save merged IR for debugging
+                        if g_emitLlvm {
+                            let emitMerge: CommandResult = runCommand("cp " +
+                                mainCompilerShellQuote(mergedOpt) + " " +
+                                mainCompilerShellQuote(outputFile +
+                                    ".merged.opt.ll"))
+                            println("    Emitted merged IR: " + outputFile + ".merged.opt.ll")
+                        }
+                    } else {
+                        println("Error: [core.rel.003.tool] full LTO module merge failed")
+                        println(llLinkResult.output)
+                        return 1
+                    }
+                }
+                buildTraceFinish("release merge lto", releaseMergeStart,
+                    "ok", "modules=" + llFiles.length().toString())
+            }
+        }
+    }
+    return 0
+}
+
+fun configureCompileCrossTargetTriple(normalizedCrossTarget: String, crossTarget: String) r: Void {
+    if normalizedCrossTarget != "" {
+        if normalizedCrossTarget == "ios-sim-arm64" {
+            overrideTargetTriple("arm64-apple-ios17.0-simulator", "e-m:o-i64:64-i128:128-n32:64-S128")
+            println("  Cross-compiling for iOS Simulator ARM64")
+        } else {
+            if normalizedCrossTarget == "ios-arm64" {
+            overrideTargetTriple("arm64-apple-ios17.0", "e-m:o-i64:64-i128:128-n32:64-S128")
+            println("  Cross-compiling for iOS ARM64")
+        } else {
+            if normalizedCrossTarget == "macos-arm64" {
+                overrideTargetTriple("arm64-apple-macosx14.0", "e-m:o-i64:64-i128:128-n32:64-S128")
+                println("  Cross-compiling for macOS ARM64")
+            } else {
+                if normalizedCrossTarget == "macos-x86_64" {
+                    overrideTargetTriple("x86_64-apple-macosx14.0", "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+                    println("  Cross-compiling for macOS x86_64")
+                } else {
+                    if normalizedCrossTarget == "linux-x86_64" {
+                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+                        println("  Cross-compiling for Linux x86_64")
+                    } else {
+                        if normalizedCrossTarget == "linux-arm64" {
+                            overrideTargetTriple("aarch64-unknown-linux-gnu", "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
+                            println("  Cross-compiling for Linux ARM64")
+                        } else {
+                            if normalizedCrossTarget == "linux-riscv64" {
+                                overrideTargetTriple("riscv64-unknown-linux-gnu", "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128")
+                                println("  Cross-compiling for Linux RISC-V 64")
+                            } else {
+                            if normalizedCrossTarget == "windows-x86_64" {
+                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+                                println("  Cross-compiling for Windows x86_64")
+                            } else {
+                                if normalizedCrossTarget == "android-arm64" {
+                                    let androidTriple = "aarch64-linux-android" + getAndroidApiLevel()
+                                    overrideTargetTriple(androidTriple, "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
+                                    println("  Cross-compiling for Android ARM64")
+                                } else {
+                                    println("  Warning: Unknown cross-target '" + crossTarget + "', using host platform")
+                                }
+                            }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+fun compileReadSeenTomlPhase(
+    resolvedInput: String,
+    effectiveTarget: String,
+    normalizedCrossTarget: String,
+    generator: LLVMIRGenerator,
+    tomlOutputs: Array<String>
+) r: Int {
+    var tomlExtraLinkFlags = ""
+    var tomlAssetShaders = ""
+    var tomlBundledCudaRuntime = false
+    let tomlPath = findNearestSeenTomlForInput(resolvedInput)
+    let tomlContent = loadFileContent(tomlPath)
+    if tomlContent != "" {
+        let projectRoot = getSourceDir(tomlPath)
+        println("  Reading Seen.toml...")
+        var tomlSection = ""
+        var tomlLineStart = 0
+        var tomlPos = 0
+        while tomlPos <= tomlContent.length() {
+            var tomlAtEnd = 0
+            if tomlPos == tomlContent.length() {
+                tomlAtEnd = 1
+            }
+            var tomlIsNewline = 0
+            if tomlAtEnd == 0 {
+                let tomlByte = tomlContent.byteAt(tomlPos)
+                if tomlByte == 10 {
+                    tomlIsNewline = 1
+                }
+            }
+            if tomlIsNewline == 1 or tomlAtEnd == 1 {
+                let tomlLine = tomlContent.substring(tomlLineStart, tomlPos)
+                let tomlLineTrimmed = tomlLine.trim()
+                // Section headers: [dependencies], [native.dependencies], [features], [assets]
+                if tomlLineTrimmed.startsWith("[") and tomlLineTrimmed.endsWith("]") {
+                    tomlSection = tomlLineTrimmed.substring(1, tomlLineTrimmed.length() - 1)
+                } else {
+                    if tomlLineTrimmed != "" and not tomlLineTrimmed.startsWith("#") {
+                        // Parse key = value
+                        var tomlEqPos = tomlLineTrimmed.indexOf("=", 0)
+                        if tomlEqPos > 0 {
+                            let tomlKey = tomlLineTrimmed.substring(0, tomlEqPos).trim()
+                            let tomlVal = tomlLineTrimmed.substring(tomlEqPos + 1, tomlLineTrimmed.length()).trim()
+                            // [native.dependencies] (and legacy [dependencies] system=true) → native link flags
+                            if tomlSection == "native.dependencies" or tomlSection == "dependencies" {
+                                let tomlDepPath = extractTomlInlineQuotedField(tomlVal, "path")
+                                let isLegacySystemDep = tomlSection == "dependencies" and
+                                    packageDependencyInlineFieldsAreKnownAndUnique(tomlVal) and
+                                    extractTomlInlineBooleanField(tomlVal, "system") == 1
+                                let isNativeDepSection = tomlSection == "native.dependencies"
+                                if isLegacySystemDep or isNativeDepSection {
+                                    let isBundled = extractTomlInlineBooleanField(
+                                        tomlVal, "bundled") == 1
+                                    if isBundled and tomlKey != "seen_cuda" {
+                                        println("  Error: unsupported bundled native dependency '" +
+                                            tomlKey + "'")
+                                        return 1
+                                    }
+                                    if isBundled and tomlKey == "seen_cuda" {
+                                        if tomlDepPath != "" {
+                                            println("  Error: bundled seen_cuda cannot also declare path")
+                                            return 1
+                                        }
+                                        tomlBundledCudaRuntime = true
+                                        println("    dep: seen_cuda (bundled runtime)")
+                                    } else {
+                                        tomlExtraLinkFlags = tomlExtraLinkFlags + " -l" + tomlKey
+                                    }
+                                    if not isBundled and tomlDepPath != "" {
+                                        let resolvedDepPath = resolveProjectPath(projectRoot, tomlDepPath)
+                                        tomlExtraLinkFlags = tomlExtraLinkFlags + buildLocalLibrarySearchFlags(resolvedDepPath, effectiveTarget, normalizedCrossTarget)
+                                        println("    dep: " + tomlKey + " (system path: " + resolvedDepPath + ")")
+                                    } else if not isBundled {
+                                        println("    dep: " + tomlKey + " (system)")
+                                    }
+                                }
+                            }
+                            // [features] section: feature flags
+                            if tomlSection == "features" {
+                                g_enabledFeaturesCli = g_enabledFeaturesCli + tomlKey + "|"
+                                println("    feature: " + tomlKey)
+                            }
+                            // [assets] section: shader compilation
+                            if tomlSection == "assets" {
+                                if tomlKey == "shaders" or tomlVal.contains(".glsl") or tomlVal.contains(".vert") or tomlVal.contains(".frag") or tomlVal.contains(".comp") {
+                                    // Strip quotes from value
+                                    var shaderPath = tomlVal
+                                    if shaderPath.startsWith("\"") {
+                                        shaderPath = shaderPath.substring(1, shaderPath.length())
+                                    }
+                                    if shaderPath.endsWith("\"") {
+                                        shaderPath = shaderPath.substring(0, shaderPath.length() - 1)
+                                    }
+                                    let resolvedShaderPath = resolveProjectPath(projectRoot, shaderPath)
+                                    tomlAssetShaders = tomlAssetShaders + resolvedShaderPath + "|"
+                                    println("    asset shader: " + resolvedShaderPath)
+                                }
+                            }
+                        }
+                    }
+                }
+                tomlLineStart = tomlPos + 1
+            }
+            tomlPos = tomlPos + 1
+        }
+        // Apply features from TOML
+        if g_enabledFeaturesCli != "" {
+            generator.setEnabledFeatures(g_enabledFeaturesCli)
+        }
+    }
+
+    // : Compile asset shaders (invoke glslc for each .glsl/.vert/.frag/.comp)
+    if tomlAssetShaders != "" {
+        var shaderSearchPos = 0
+        var shaderPipePos = tomlAssetShaders.indexOf("|", shaderSearchPos)
+        while shaderPipePos >= 0 {
+            let shaderFile = tomlAssetShaders.substring(shaderSearchPos, shaderPipePos)
+            if shaderFile != "" {
+                let spvOut = shaderFile + ".spv"
+                let shaderCmd = "glslc " + shaderFile + " -o " + spvOut
+                println("  Compiling shader: " + shaderFile + " -> " + spvOut)
+                let shaderResult: CommandResult = runCommand(shaderCmd)
+                if not commandWasSuccessful(shaderResult) {
+                    println("  Warning: shader compilation failed for " + shaderFile)
+                }
+            }
+            shaderSearchPos = shaderPipePos + 1
+            shaderPipePos = tomlAssetShaders.indexOf("|", shaderSearchPos)
+        }
+    }
+    tomlOutputs.push(tomlExtraLinkFlags)
+    if tomlBundledCudaRuntime {
+        tomlOutputs.push("1")
+    } else {
+        tomlOutputs.push("0")
+    }
+    return 0
+}
+
+fun compileComputeModuleCachePhase(
+    resolvedInput: String,
+    language: String,
+    cacheSignature: String,
+    modulePaths: Array<String>,
+    nativeAllocationUsers: Array<String>,
+    moduleCacheKeys: Array<String>
+) r: String {
+    let cacheHashStart = getTraceTimeSeconds()
+    var registryHashInput = cacheSignature
+    let moduleDeclHashes = Array<String>()
+    let traceCacheKeys = readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 1
+    var gi = 0
+    while gi < modulePaths.length() {
+        let gpath = modulePaths[gi]
+        let gdeclHash = moduleDeclarationFingerprint(gpath, language)
+        moduleDeclHashes.push(hashString(gdeclHash))
+        if traceCacheKeys and (gpath.endsWith("/core/option.seen") or
+            gpath.endsWith("/core/result.seen")) {
+            println("    cache-decl " + stableModuleCacheIdentity(gpath) + " " + gdeclHash)
+        }
+        registryHashInput = hashString(registryHashInput + "\n" +
+            stableModuleCacheIdentity(gpath) + ":" + gdeclHash)
+        gi = gi + 1
+    }
+    let callbackDemands = genericFunctionItemDemandsImpl()
+    gi = 0
+    while gi < callbackDemands.length() {
+        registryHashInput = hashString(registryHashInput + "\ncallback:" + genericFunctionItemDemandAtImpl(gi).key)
+        gi = gi + 1
+    }
+    let aggregateDemands = genericAggregateDemandsImpl()
+    gi = 0
+    while gi < aggregateDemands.length() {
+        registryHashInput = hashString(registryHashInput +
+            "\naggregate-class-v1:" + aggregateDemands[gi].key)
+        gi = gi + 1
+    }
+    let registryHash = hashString(registryHashInput + "\n" +
+        prebuiltPackageGraphSignatureForInput(resolvedInput))
+    computeModuleCacheKeys(modulePaths, language, nativeAllocationUsers,
+        cacheSignature + "\n" + prebuiltPackageGraphSignatureForInput(resolvedInput),
+        moduleDeclHashes, moduleCacheKeys)
+    ensureCacheDir()
+    // Per-module keys include declaration hashes and every entry is
+    // verified by content identity, so stale objects are bypassed
+    // without deleting useful warm entries. No shared state is written.
+    buildTraceEmit("parse totals", "ok", g_parseModuleMillis,
+        "calls=" + g_parseModuleCalls.toString())
+    buildTraceFinish("cache hashing", cacheHashStart, "ok",
+        "modules=" + modulePaths.length().toString() + " " +
+        symbolInternerTraceDetail())
+    return registryHash
+}
+
+fun compileResolveHostTargetCpuPhase(
+    targetCpu: String,
+    simdPolicy: String,
+    normalizedCrossTarget: String,
+    effectiveTarget: String,
+    hostOut: Array<String>
+) r: Void {
+    let unameS: CommandResult = runCommand("uname -s")
+    var hostOS = "Linux"
+    if commandWasSuccessful(unameS) {
+        if unameS.output.contains("Darwin") {
+            hostOS = "Darwin"
+        }
+    }
+    let unameM: CommandResult = runCommand("uname -m")
+    var hostArch = "x86_64"
+    if commandWasSuccessful(unameM) {
+        if unameM.output.contains("arm64") {
+            hostArch = "arm64"
+        }
+        if unameM.output.contains("aarch64") {
+            hostArch = "arm64"
+        }
+    }
+
+    var clangMarch = "-march=native"
+    var llvmLlcCpu = "native"
+    if hostArch == "arm64" {
+        if targetCpu == "x86-64-v3" or targetCpu == "x86-64-v4" or targetCpu == "x86-64" {
+            clangMarch = "-march=native"
+        } else {
+            if targetCpu != "" and targetCpu != "native" {
+                clangMarch = "-mcpu=" + targetCpu
+                llvmLlcCpu = targetCpu
+            }
+        }
+        if simdPolicy == "none" {
+            clangMarch = "-mcpu=generic"
+            llvmLlcCpu = "generic"
+        }
+    } else {
+        if targetCpu == "x86-64" {
+            clangMarch = "-march=x86-64"
+            llvmLlcCpu = "x86-64"
+        } else {
+            if targetCpu == "x86-64-v3" {
+                clangMarch = "-march=x86-64-v3"
+                llvmLlcCpu = "x86-64-v3"
+            } else {
+                if targetCpu == "x86-64-v4" {
+                    clangMarch = "-march=x86-64-v4"
+                    llvmLlcCpu = "x86-64-v4"
+                } else {
+                    if targetCpu != "" {
+                        if targetCpu != "native" {
+                            clangMarch = "-march=" + targetCpu
+                            llvmLlcCpu = targetCpu
+                        }
+                    }
+                }
+            }
+        }
+        if simdPolicy == "none" {
+            clangMarch = "-march=x86-64"
+            llvmLlcCpu = "x86-64"
+        }
+    }
+    if normalizedCrossTarget != "" {
+        if effectiveTarget == "linux-x86_64" or effectiveTarget == "macos-x86_64" or effectiveTarget == "windows-x86_64" {
+            clangMarch = "-march=x86-64"
+            llvmLlcCpu = "x86-64"
+        } else if effectiveTarget == "linux-riscv64" {
+            clangMarch = ""
+            llvmLlcCpu = "generic-rv64"
+        } else {
+            clangMarch = ""
+        }
+    }
+    hostOut.push(hostOS)
+    hostOut.push(clangMarch)
+    hostOut.push(llvmLlcCpu)
+}
+
 fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile: String, panicOnOverflow: Bool, useCache: Bool, language: String, targetCpu: String, simdPolicy: String, simdReport: Bool, sanitizePolicy: String, pgoMode: String, pgoPath: String, mlLogPath: String, crossTarget: String) r: Int {
     defer { clearWrittenConventionGraph() }
     ///
@@ -18147,55 +19322,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     }
 
     // Cross-compilation: override target triple and data layout
-    if normalizedCrossTarget != "" {
-        if normalizedCrossTarget == "ios-sim-arm64" {
-            overrideTargetTriple("arm64-apple-ios17.0-simulator", "e-m:o-i64:64-i128:128-n32:64-S128")
-            println("  Cross-compiling for iOS Simulator ARM64")
-        } else {
-            if normalizedCrossTarget == "ios-arm64" {
-            overrideTargetTriple("arm64-apple-ios17.0", "e-m:o-i64:64-i128:128-n32:64-S128")
-            println("  Cross-compiling for iOS ARM64")
-        } else {
-            if normalizedCrossTarget == "macos-arm64" {
-                overrideTargetTriple("arm64-apple-macosx14.0", "e-m:o-i64:64-i128:128-n32:64-S128")
-                println("  Cross-compiling for macOS ARM64")
-            } else {
-                if normalizedCrossTarget == "macos-x86_64" {
-                    overrideTargetTriple("x86_64-apple-macosx14.0", "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
-                    println("  Cross-compiling for macOS x86_64")
-                } else {
-                    if normalizedCrossTarget == "linux-x86_64" {
-                        overrideTargetTriple("x86_64-unknown-linux-gnu", "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
-                        println("  Cross-compiling for Linux x86_64")
-                    } else {
-                        if normalizedCrossTarget == "linux-arm64" {
-                            overrideTargetTriple("aarch64-unknown-linux-gnu", "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
-                            println("  Cross-compiling for Linux ARM64")
-                        } else {
-                            if normalizedCrossTarget == "linux-riscv64" {
-                                overrideTargetTriple("riscv64-unknown-linux-gnu", "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128")
-                                println("  Cross-compiling for Linux RISC-V 64")
-                            } else {
-                            if normalizedCrossTarget == "windows-x86_64" {
-                                overrideTargetTriple("x86_64-w64-windows-gnu", "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
-                                println("  Cross-compiling for Windows x86_64")
-                            } else {
-                                if normalizedCrossTarget == "android-arm64" {
-                                    let androidTriple = "aarch64-linux-android" + getAndroidApiLevel()
-                                    overrideTargetTriple(androidTriple, "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
-                                    println("  Cross-compiling for Android ARM64")
-                                } else {
-                                    println("  Warning: Unknown cross-target '" + crossTarget + "', using host platform")
-                                }
-                            }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-    }
+    configureCompileCrossTargetTriple(normalizedCrossTarget, crossTarget)
 
     // Split mlLogPath which may contain "|decisionLogPath" encoded by CLI
     var actualMlLogPath = mlLogPath
@@ -18220,141 +19347,18 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     }
     generator.setTypeHeaderPath(headerArg)
 
-    ///
-    =====================================================
-        : Dependency management -- parse Seen.toml if present
-    =====================================================
-        Reads [native.dependencies] (and legacy system=true entries inside
-    [dependencies]) for native library link flags, [features] for
-    compile-time feature flags, and [assets] for shader files to compile
-    with glslc before linking.
-    ///
-    var tomlExtraLinkFlags = ""
-    var tomlAssetShaders = ""
-    var tomlBundledCudaRuntime = false
-    let tomlPath = findNearestSeenTomlForInput(resolvedInput)
-    let tomlContent = loadFileContent(tomlPath)
-    if tomlContent != "" {
-        let projectRoot = getSourceDir(tomlPath)
-        println("  Reading Seen.toml...")
-        var tomlSection = ""
-        var tomlLineStart = 0
-        var tomlPos = 0
-        while tomlPos <= tomlContent.length() {
-            var tomlAtEnd = 0
-            if tomlPos == tomlContent.length() {
-                tomlAtEnd = 1
-            }
-            var tomlIsNewline = 0
-            if tomlAtEnd == 0 {
-                let tomlByte = tomlContent.byteAt(tomlPos)
-                if tomlByte == 10 {
-                    tomlIsNewline = 1
-                }
-            }
-            if tomlIsNewline == 1 or tomlAtEnd == 1 {
-                let tomlLine = tomlContent.substring(tomlLineStart, tomlPos)
-                let tomlLineTrimmed = tomlLine.trim()
-                // Section headers: [dependencies], [native.dependencies], [features], [assets]
-                if tomlLineTrimmed.startsWith("[") and tomlLineTrimmed.endsWith("]") {
-                    tomlSection = tomlLineTrimmed.substring(1, tomlLineTrimmed.length() - 1)
-                } else {
-                    if tomlLineTrimmed != "" and not tomlLineTrimmed.startsWith("#") {
-                        // Parse key = value
-                        var tomlEqPos = tomlLineTrimmed.indexOf("=", 0)
-                        if tomlEqPos > 0 {
-                            let tomlKey = tomlLineTrimmed.substring(0, tomlEqPos).trim()
-                            let tomlVal = tomlLineTrimmed.substring(tomlEqPos + 1, tomlLineTrimmed.length()).trim()
-                            // [native.dependencies] (and legacy [dependencies] system=true) → native link flags
-                            if tomlSection == "native.dependencies" or tomlSection == "dependencies" {
-                                let tomlDepPath = extractTomlInlineQuotedField(tomlVal, "path")
-                                let isLegacySystemDep = tomlSection == "dependencies" and
-                                    packageDependencyInlineFieldsAreKnownAndUnique(tomlVal) and
-                                    extractTomlInlineBooleanField(tomlVal, "system") == 1
-                                let isNativeDepSection = tomlSection == "native.dependencies"
-                                if isLegacySystemDep or isNativeDepSection {
-                                    let isBundled = extractTomlInlineBooleanField(
-                                        tomlVal, "bundled") == 1
-                                    if isBundled and tomlKey != "seen_cuda" {
-                                        println("  Error: unsupported bundled native dependency '" +
-                                            tomlKey + "'")
-                                        return 1
-                                    }
-                                    if isBundled and tomlKey == "seen_cuda" {
-                                        if tomlDepPath != "" {
-                                            println("  Error: bundled seen_cuda cannot also declare path")
-                                            return 1
-                                        }
-                                        tomlBundledCudaRuntime = true
-                                        println("    dep: seen_cuda (bundled runtime)")
-                                    } else {
-                                        tomlExtraLinkFlags = tomlExtraLinkFlags + " -l" + tomlKey
-                                    }
-                                    if not isBundled and tomlDepPath != "" {
-                                        let resolvedDepPath = resolveProjectPath(projectRoot, tomlDepPath)
-                                        tomlExtraLinkFlags = tomlExtraLinkFlags + buildLocalLibrarySearchFlags(resolvedDepPath, effectiveTarget, normalizedCrossTarget)
-                                        println("    dep: " + tomlKey + " (system path: " + resolvedDepPath + ")")
-                                    } else if not isBundled {
-                                        println("    dep: " + tomlKey + " (system)")
-                                    }
-                                }
-                            }
-                            // [features] section: feature flags
-                            if tomlSection == "features" {
-                                g_enabledFeaturesCli = g_enabledFeaturesCli + tomlKey + "|"
-                                println("    feature: " + tomlKey)
-                            }
-                            // [assets] section: shader compilation
-                            if tomlSection == "assets" {
-                                if tomlKey == "shaders" or tomlVal.contains(".glsl") or tomlVal.contains(".vert") or tomlVal.contains(".frag") or tomlVal.contains(".comp") {
-                                    // Strip quotes from value
-                                    var shaderPath = tomlVal
-                                    if shaderPath.startsWith("\"") {
-                                        shaderPath = shaderPath.substring(1, shaderPath.length())
-                                    }
-                                    if shaderPath.endsWith("\"") {
-                                        shaderPath = shaderPath.substring(0, shaderPath.length() - 1)
-                                    }
-                                    let resolvedShaderPath = resolveProjectPath(projectRoot, shaderPath)
-                                    tomlAssetShaders = tomlAssetShaders + resolvedShaderPath + "|"
-                                    println("    asset shader: " + resolvedShaderPath)
-                                }
-                            }
-                        }
-                    }
-                }
-                tomlLineStart = tomlPos + 1
-            }
-            tomlPos = tomlPos + 1
-        }
-        // Apply features from TOML
-        if g_enabledFeaturesCli != "" {
-            generator.setEnabledFeatures(g_enabledFeaturesCli)
-        }
+    let tomlOutputs = Array<String>()
+    let tomlStatus = compileReadSeenTomlPhase(
+        resolvedInput, effectiveTarget, normalizedCrossTarget, generator,
+        tomlOutputs)
+    if tomlStatus != 0 {
+        return tomlStatus
     }
+    let tomlExtraLinkFlags = tomlOutputs[0]
+    let tomlBundledCudaRuntime = tomlOutputs[1] == "1"
     // Enabled features select code; objects built with other features differ.
     if g_enabledFeaturesCli != "" {
         cacheSignature = cacheSignature + canonicalProgramFeatureIdentity(g_enabledFeaturesCli)
-    }
-
-    // : Compile asset shaders (invoke glslc for each .glsl/.vert/.frag/.comp)
-    if tomlAssetShaders != "" {
-        var shaderSearchPos = 0
-        var shaderPipePos = tomlAssetShaders.indexOf("|", shaderSearchPos)
-        while shaderPipePos >= 0 {
-            let shaderFile = tomlAssetShaders.substring(shaderSearchPos, shaderPipePos)
-            if shaderFile != "" {
-                let spvOut = shaderFile + ".spv"
-                let shaderCmd = "glslc " + shaderFile + " -o " + spvOut
-                println("  Compiling shader: " + shaderFile + " -> " + spvOut)
-                let shaderResult: CommandResult = runCommand(shaderCmd)
-                if not commandWasSuccessful(shaderResult) {
-                    println("  Warning: shader compilation failed for " + shaderFile)
-                }
-            }
-            shaderSearchPos = shaderPipePos + 1
-            shaderPipePos = tomlAssetShaders.indexOf("|", shaderSearchPos)
-        }
     }
 
     ///
@@ -18466,202 +19470,15 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
     }
 
-    ///
-    =====================================================
-        PASS 1: Collect module paths and register all declarations
-    =====================================================
-        Why a separate declaration pass? The IR generator uses a three-pass approach
-    (signatures -> types -> implementations). Pass 1 here feeds all module ASTs
-    into registerDeclarations() so every function signature, class layout, and
-    enum variant is known before any IR is generated. Without this, cross-module
-    references (e.g., calling a function defined in a different module) would
-    produce "undefined value" errors during IR generation.
-    Each AST is released after registration to bound memory usage.
-    ///
-    println("  [Pass 1] Scanning declarations...")
-
-    let pass1Start = getTraceTimeSeconds()
-    resetModuleFunctionIdentitiesImpl()
-    let semanticRegistry = SemanticDeclarationRegistry.new()
-    registerLexicalSemanticAggregateDomains(resolvedInput, modulePaths,
-        semanticRegistry)
-    resetGenericAggregateSpecializationImpl()
-    resetGenericTemplateClassCache()
-    registerLexicalSemanticAggregateDomainsInRegistry(resolvedInput, modulePaths)
     if dropModeEnabled() {
         cacheSignature = cacheSignature + "|drop=1"
     }
-    let isolateCompileSemanticGate = modulePaths.length() > 48 and
-        g_noFork == 0 and not isDeterministicProfile and
-        not moduleIdentitiesHaveHostedNativeFunctions(importGraphIdentities)
-    var passIdx = 0
-    // ABI decorators must be known before any enclosing class layout is
-    // registered. Module discovery is root-first, so a consumer can otherwise
-    // register a class containing a transitive @repr(C) field before the field's
-    // defining module is scanned and permanently collapse that field to i64.
-    // Keep the declaration ASTs bounded by doing a lightweight pre-scan rather
-    // than retaining every program until registration completes.
-    // The pre-scan only reads its declaration ASTs, and the runtime frees no
-    // AST, so a second parse of each module for the scan below only added a
-    // second copy (plus all of its lexer garbage) to this process (FEL-3112).
-    // The scan takes over each pre-scan AST, exactly as parsed, instead.
-    let declarationFrontends = Array<FrontendResult>()
-    while passIdx < modulePaths.length() {
-        let abiPath = modulePaths[passIdx]
-        let abiFrontend = parseModuleDeclarations(abiPath, language)
-        if not abiFrontend.success {
-            printFrontendDiagnostics(abiFrontend)
-            println("    Error: Failed to pre-register ABI declarations: " +
-                abiPath)
-            return 1
-        }
-        preRegisterProgramAbiDecoratorsState(abiFrontend.program)
-        declarationFrontends.push(abiFrontend)
-        passIdx = passIdx + 1
-    }
-    passIdx = 0
-    while passIdx < modulePaths.length() {
-        let path = modulePaths[passIdx]
-        if g_generatedTestMainMode == 0 {
-            printCompileProgress("Pass 1", "scanning declarations",
-                passIdx + 1, modulePaths.length(), path)
-        }
-        let frontend: FrontendResult = declarationFrontends[passIdx]
-        if frontend.success {
-            registerResolvedSemanticImportsInRegistry(frontend.program, path,
-                lexicalSemanticModuleIdentity(path))
-            registerGenericAggregateDeclarationImpl(frontend.program,
-                lexicalSemanticModuleIdentity(path), path)
-            if not isolateCompileSemanticGate {
-                let semanticCollected = collectResolvedLexicalSemanticModule(
-                    frontend, path, semanticRegistry)
-                if not semanticCollected.success {
-                    println("  Semantic declaration collection failed for: " +
-                        path)
-                    printLexicalSemanticDiagnostics(semanticCollected)
-                    return 1
-                }
-            }
-
-        } else {
-            printFrontendDiagnostics(frontend)
-            println("    Error: Failed to parse " + path)
-            return 1
-        }
-        passIdx = passIdx + 1
-    }
-    println("  [Pass 1] Complete - declarations registered")
-    buildTraceFinish("declaration scan", pass1Start, "ok",
-        "modules=" + modulePaths.length().toString() + " " +
-        symbolInternerTraceDetail())
-
-    ///
-    PASS 1b: Reparse full bodies and validate every module against the complete
-    declaration registry. This foundation gate reports only semantics it can
-    prove; later inference still refines Unknown locals and resolves calls.
-    ///
-    if checkWholeProjectPreflight(modulePaths, language, semanticRegistry) != 0 { return 1 }
-    println("  [Pass 1b] Checking lexical semantics...")
-    let semanticCheckStart = getTraceTimeSeconds()
-    var semanticValidationStatus = 0
-    var conventionExportPath = ""
-    if isolateCompileSemanticGate {
-        // The coordinator infers conventions; codegen workers fork from
-        // this process, so the table comes back through a file.
-        conventionExportPath = compileTempDir + "/convention-table.tsv"
-        g_conventionTableExportPath = conventionExportPath
-        let semanticCoordinatorPid = processFork()
-        if semanticCoordinatorPid < 0 {
-            g_conventionTableExportPath = ""
-            println("    Error: semantic coordinator fork failed")
-            return 1
-        }
-        if semanticCoordinatorPid == 0 {
-            let isolatedSemanticStatus = validateIsolatedLexicalSemanticGraph(
-                modulePaths, resolvedInput, language, isDeterministicProfile,
-                1, compileTempDir)
-            processExit(isolatedSemanticStatus)
-        }
-        semanticValidationStatus = waitPid(semanticCoordinatorPid)
-        g_conventionTableExportPath = ""
-        conventionTableClear()
-        if semanticValidationStatus == 0 {
-            let table = readTextChecked(conventionExportPath)
-            let written = readTextChecked(conventionExportPath + ".written")
-            let graphKey = conventionGraphKey(resolvedInput, modulePaths, language)
-            defer { unsafe { seen_string_release_owned(graphKey) } }
-            let writtenBytes = replace(written.content, "")
-            if table.success and written.success and loadWrittenConventionTransfer(
-                writtenBytes, graphKey, modulePaths.length()) {
-                conventionTableLoad(table.content)
-            } else {
-                println("    Error: could not read the semantic coordinator's convention results")
-                semanticValidationStatus = 1
-            }
-            if writtenBytes != "" { unsafe { seen_string_release_owned(writtenBytes) } }
-        }
-        deleteFile(conventionExportPath)
-        deleteFile(conventionExportPath + ".written")
-    } else {
-        semanticValidationStatus = inferConventionsForGraph(resolvedInput,
-            modulePaths, language, semanticRegistry, false, compileTempDir)
-        if semanticValidationStatus == 0 {
-            semanticValidationStatus = validateLexicalSemanticModulePaths(
-                modulePaths, language, semanticRegistry, 1, false)
-        }
-    }
-    if semanticValidationStatus == 0 {
-        checkConventionDrift(resolvedInput, modulePaths)
-    }
-    if semanticValidationStatus != 0 {
-        removePathIfExists(compileTempDir + "/convention-summaries")
-        return semanticValidationStatus
-    }
-    println("  [Pass 1b] Complete - lexical semantics validated")
-    buildTraceFinish("lexical semantic check", semanticCheckStart, "ok",
-        "modules=" + modulePaths.length().toString())
-
-    if isDeterministicProfile {
-        println("  [Pass 1d] Checking resolved deterministic effects...")
-        let deterministicSemanticStatus =
-            validateDeterministicSemanticGraph(modulePaths, language,
-                semanticRegistry, 1)
-        if deterministicSemanticStatus != 0 { return 1 }
-        println("  [Pass 1d] Complete - deterministic effect graph validated")
-    }
-
-    let gpuBackendStatus = validateGpuBackendAvailability(modulePaths, language)
-    if gpuBackendStatus != 0 {
-        return gpuBackendStatus
-    }
-    let genericAggregateStart = getTraceTimeSeconds()
-    if not prepareGenericAggregateClasses(resolvedInput, modulePaths, language,
-        generator, compileTempDir) {
-        removePathIfExists(compileTempDir + "/convention-summaries")
-        return 1
-    }
-    // parses= counts whole-module parses so far; a regression test checks it
-    // does not grow with the number of generic demands.
-    buildTraceFinish("generic aggregate preparation", genericAggregateStart,
-        "ok", "modules=" + modulePaths.length().toString() + " parses=" +
-        g_parseModuleCalls.toString())
-
-    // Optimization pipeline status
-    if g_generatedTestMainMode == 0 {
-        println("  Optimization pipeline:")
-        println("    E-graph rewrite rules: 55 (22 integer, 13 self-comparison, 12 float, 8 FMA)")
-        println("    Superoptimizer patterns: 10 (strength reduction in codegen)")
-        println("    ML heuristics: inline/unroll/vectorize thresholds from config")
-        var pipelineTargetCpu = targetCpu
-        if pipelineTargetCpu == "" {
-            pipelineTargetCpu = "native"
-        }
-        if simdPolicy == "none" {
-            pipelineTargetCpu = "x86-64"
-        }
-        println("    Architecture: target-cpu=" + pipelineTargetCpu)
-        println("    Memory: LLVM SROA/mem2reg + pool allocator runtime + symbol interning")
-        println("    Backend: opt -O3 -> llc -O3 -> clang -O3 -flto")
+    let pass1Status = compilePass1FrontendPhase(
+        resolvedInput, modulePaths, importGraphIdentities, language,
+        isDeterministicProfile, compileTempDir, generator, targetCpu,
+        simdPolicy)
+    if pass1Status != 0 {
+        return pass1Status
     }
 
     ///
@@ -18682,51 +19499,10 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     var cacheValid = false
     let moduleCacheKeys = Array<String>()
     if moduleCacheEnabled {
-        let cacheHashStart = getTraceTimeSeconds()
-        var registryHashInput = cacheSignature
-        let moduleDeclHashes = Array<String>()
-        let traceCacheKeys = readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 1
-        var gi = 0
-        while gi < modulePaths.length() {
-            let gpath = modulePaths[gi]
-            let gdeclHash = moduleDeclarationFingerprint(gpath, language)
-            moduleDeclHashes.push(hashString(gdeclHash))
-            if traceCacheKeys and (gpath.endsWith("/core/option.seen") or
-                gpath.endsWith("/core/result.seen")) {
-                println("    cache-decl " + stableModuleCacheIdentity(gpath) + " " + gdeclHash)
-            }
-            registryHashInput = hashString(registryHashInput + "\n" +
-                stableModuleCacheIdentity(gpath) + ":" + gdeclHash)
-            gi = gi + 1
-        }
-        let callbackDemands = genericFunctionItemDemandsImpl()
-        gi = 0
-        while gi < callbackDemands.length() {
-            registryHashInput = hashString(registryHashInput + "\ncallback:" + genericFunctionItemDemandAtImpl(gi).key)
-            gi = gi + 1
-        }
-        let aggregateDemands = genericAggregateDemandsImpl()
-        gi = 0
-        while gi < aggregateDemands.length() {
-            registryHashInput = hashString(registryHashInput +
-                "\naggregate-class-v1:" + aggregateDemands[gi].key)
-            gi = gi + 1
-        }
-        registryHash = hashString(registryHashInput + "\n" +
-            prebuiltPackageGraphSignatureForInput(resolvedInput))
-        computeModuleCacheKeys(modulePaths, language, nativeAllocationUsers,
-            cacheSignature + "\n" + prebuiltPackageGraphSignatureForInput(resolvedInput),
-            moduleDeclHashes, moduleCacheKeys)
-        ensureCacheDir()
-        // Per-module keys include declaration hashes and every entry is
-        // verified by content identity, so stale objects are bypassed
-        // without deleting useful warm entries. No shared state is written.
+        registryHash = compileComputeModuleCachePhase(
+            resolvedInput, language, cacheSignature, modulePaths,
+            nativeAllocationUsers, moduleCacheKeys)
         cacheValid = true
-        buildTraceEmit("parse totals", "ok", g_parseModuleMillis,
-        "calls=" + g_parseModuleCalls.toString())
-    buildTraceFinish("cache hashing", cacheHashStart, "ok",
-            "modules=" + modulePaths.length().toString() + " " +
-            symbolInternerTraceDetail())
     }
 
     ///
@@ -18759,431 +19535,23 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         resolvedInput, objectFiles, objectSourcePaths)
     var expectedLinkObjects = modulePaths.length() - prebuiltPackageModuleCount +
         prebuiltPackageObjectCount
-    var moduleIndex = 0
-    var cachedCount = 0
     var uncachedIdxStrs = Array<String>()
     var uncachedSrcPaths = Array<String>()
     var uncachedIrKeys = Array<String>()
-
-    ///
-    Fork-parallel IR generation: each uncached module gets its own child process.
-    Why fork instead of threads? Fork gives each child a copy-on-write snapshot of
-    the parent's entire Pass 1 registry (all declaration tables, type info, struct
-    layouts) without any serialization or shared-memory coordination. The child
-    writes a .ll file under the project artifact root and exits. The parent
-    waits for all children, then collects the .ll files for optimization.
-
-    When --no-fork is set, modules compile serially in-process and Pass 2b
-    runs opt/object emission serially too, which lowers bootstrap memory use.
-    Generated test mains are short-lived validation compiles; letting them use
-    the parallel path keeps HeartOn's strict test-run timeout attainable while
-    the outer memory guard still bounds the process tree.
-    ///
-    var pass2IrRunsParallel = g_noFork == 0
-    if boundedLargeProjectWorkers > 0 {
-        pass2IrRunsParallel = true
-    }
-    if g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
-        pass2IrRunsParallel = true
-    }
-    var forkPids = Array<Int>()
-    var forkModuleIdxStrs = Array<String>()
-    var forkIrKeys = Array<String>()
-    var forkSrcPaths = Array<String>()
-    var forkWaitCursor = 0
-    var forkFailed = 0
-
-    while moduleIndex < modulePaths.length() {
-        let path = modulePaths[moduleIndex]
-        if isPrebuiltPackageModulePathForInput(resolvedInput, path) {
-            if g_generatedTestMainMode == 0 {
-                printCompileProgress("Pass 2", "prebuilt declarations",
-                    moduleIndex + 1, modulePaths.length(), path)
-            }
-            moduleIndex = moduleIndex + 1
-            continue
-        }
-        var generatedTestObjectCacheKey = ""
-        if moduleCacheEnabled and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
-            generatedTestObjectCacheKey = generatedTestObjectCacheKeyForModule(path, cacheSignature)
-            if tryCopyGeneratedTestObjectFromCache(generatedTestObjectCacheKey,
-                moduleIndex, compileTempDir) {
-                let cachedTestObj = moduleTempPathInt(compileTempDir,
-                    moduleIndex, ".o")
-                objectFiles.push(cachedTestObj)
-                objectSourcePaths.push(path)
-                moduleIndex = moduleIndex + 1
-                continue
-            }
-        }
-
-        // Check source-level cache first (fastest: just file comparison)
-        if moduleCacheEnabled and cacheValid {
-            let pathHash = sourceObjectCacheKey(cacheSignature,
-                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-            let cachedObjFile = sourceObjectCacheDir() + "/" + pathHash + ".o"
-            let sourceCacheIdentity = sourceObjectCacheIdentity(
-                cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-            if cachedObjectIsFresh(cachedObjFile, sourceCacheIdentity) and
-                (g_emitModuleIrDir == "" or
-                    restoreCachedModuleIr(cachedObjFile, compileTempDir, moduleIndex)) {
-                printCompileProgress("Pass 2", "source cache hit",
-                    moduleIndex + 1, modulePaths.length(), path)
-                objectFiles.push(cachedObjFile)
-                objectSourcePaths.push(path)
-                cachedCount = cachedCount + 1
-                moduleIndex = moduleIndex + 1
-                continue
-            }
-        }
-
-        ///
-        IR content-addressed cache: deterministic codegen means identical source +
-        identical declarations always produce identical optimized .o files. This cache
-        persists across bootstrap stages (stage2 can reuse stage1's cached objects),
-        which is critical for keeping bootstrap verification fast.
-        Key = hash("v5:" + signature + ":" + declarationHash + ":" +
-        stableIdentity + ":" + moduleBodyHash).
-        ///
-        var irCacheKey = ""
-        var irCacheHit = 0
-        if moduleCacheEnabled and registryHash != "" {
-            let irSource = readText(path)
-            irCacheKey = hashString("v6:" + cacheSignature + ":" +
-                moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash) + ":" + stableModuleCacheIdentity(path) + ":" +
-                hashString(irSource))
-            ensureIrCacheDir()
-            let irCacheFile = irCacheEntryPath(
-                irCacheKey + ".o")
-            let irCacheIdentity = "seen-ir-cache-record-v1\nkey=" +
-                irCacheKey + "\n" + cacheSignature
-            if cachedObjectIsFresh(irCacheFile, irCacheIdentity) and
-                (g_emitModuleIrDir == "" or
-                    restoreCachedModuleIr(irCacheFile, compileTempDir, moduleIndex)) {
-                irCacheHit = 1
-            }
-        }
-        if irCacheHit == 1 {
-            let irCacheFile = irCacheEntryPath(
-                irCacheKey + ".o")
-            let irCacheObj = moduleTempPathInt(compileTempDir,
-                moduleIndex, ".o")
-            let irCopy: CommandResult = runCommand("cp " +
-                mainCompilerShellQuote(irCacheFile) + " " +
-                mainCompilerShellQuote(irCacheObj))
-            if not commandWasSuccessful(irCopy) {
-                println("    Error: failed to materialize validated IR cache object")
-                return 1
-            }
-            objectFiles.push(irCacheObj)
-            objectSourcePaths.push(path)
-            printCompileProgress("Pass 2", "IR cache hit",
-                moduleIndex + 1, modulePaths.length(), path)
-            // Promote to source-level cache to speed up next build within same stage
-            if moduleCacheEnabled {
-                ensureCacheDir()
-                let srcPathHash = sourceObjectCacheKey(cacheSignature,
-                    moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path)
-                let sourceCacheObject = sourceObjectCacheDir() + "/" + srcPathHash + ".o"
-                let _ = storeCachedObjectAtomically(irCacheObj,
-                    sourceCacheObject, sourceObjectCacheIdentity(
-                        cacheSignature, moduleCacheKeyFor(modulePaths, moduleCacheKeys, path, registryHash), path))
-                storeCachedModuleIr(irCacheFile + ".ll", sourceCacheObject)
-            }
-            moduleIndex = moduleIndex + 1
-            continue
-        }
-
-        if not pass2IrRunsParallel {
-            // Serial: generate IR in-process (no fork)
-            printCompileProgress("Pass 2", "generating IR serial",
-                moduleIndex + 1, modulePaths.length(), path)
-            let llFile = moduleTempPathInt(compileTempDir, moduleIndex,
-                ".ll")
-            let moduleStartTime = getTraceTimeSeconds()
-            if g_compilerVerbose == 1 {
-                println("    [" + moduleIndex.toString() + "] Parse start")
-            }
-            let parseStartTime = getTraceTimeSeconds()
-            let frontend = parseModule(path, language)
-            let parseEndTime = getTraceTimeSeconds()
-            if not frontend.success {
-                printFrontendDiagnostics(frontend)
-                println("[irgen] Parse failed: " + path)
-                return 1
-            }
-            printFrontendWarningsForCompilePath(frontend, path)
-            if g_compilerVerbose == 1 {
-                println("    [" + moduleIndex.toString() + "] Parse done in " + (parseEndTime - parseStartTime).toString() + "s")
-                println("    [" + moduleIndex.toString() + "] Codegen start")
-            }
-            let codegenStartTime = getTraceTimeSeconds()
-            beginSourceCoverageModule(path, g_coverageCli == 1)
-            prepareCompilerModuleFunctionIdentity(resolvedInput, path)
-            // Lowering's declaration registry is populated even when the
-            // large-graph semantic gate runs in its isolated coordinator.
-            installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
-            prepareGenericAggregateModuleForLowering(frontend.program, path, language)
-            prepareConsumingExtractionsForLowering(frontend.program, path)
-            let irWritten =
-                generator.generateSingleToFileWithInitializationIndex(
-                    frontend.program, moduleIndex,
-                    globalInitializationRanks[moduleIndex], llFile)
-            let codegenEndTime = getTraceTimeSeconds()
-            if g_compilerVerbose == 1 {
-                println("    [" + moduleIndex.toString() + "] Codegen done in " + (codegenEndTime - codegenStartTime).toString() + "s")
-            }
-            if not irWritten {
-                println("[irgen] Failed to write IR: " + llFile)
-                return 1
-            }
-            if g_emitLlvm {
-                let emitDst = outputFile + ".module" + moduleIndex.toString() + ".ll"
-                let emitCp: CommandResult = runCommand("cp " +
-                    mainCompilerShellQuote(llFile) + " " +
-                    mainCompilerShellQuote(emitDst))
-                if not commandWasSuccessful(emitCp) {
-                    println("[irgen] Failed to emit LLVM IR: " + emitDst)
-                    return 1
-                }
-            }
-            let moduleEndTime = getTraceTimeSeconds()
-            if g_compilerVerbose == 1 {
-                println("    [" + moduleIndex.toString() + "] Module IR ready in " + (moduleEndTime - moduleStartTime).toString() + "s")
-            }
-            llFiles.push(llFile)
-            uncachedIdxStrs.push(moduleIndex.toString())
-            uncachedSrcPaths.push(path)
-            uncachedIrKeys.push(irCacheKey)
-            buildTraceEmit("module ir serial", "ok",
-                moduleEndTime - moduleStartTime,
-                "module=" + moduleIndex.toString())
-        } else {
-            ///
-            Fork a child to generate IR for this module in parallel.
-            Child gets a copy-on-write snapshot of the parent's registry from Pass 1.
-            ///
-            if g_generatedTestMainMode == 0 {
-                printCompileProgress("Pass 2", "queued IR",
-                    moduleIndex + 1, modulePaths.length(), path)
-            }
-            let pid = processFork()
-            if pid < 0 and g_noFork == 1 and
-                forkPids.length() == forkWaitCursor {
-
-                // Nothing is outstanding; redo this module in-process.
-                println("    Note: IR worker fork unavailable; generating in-process")
-                pass2IrRunsParallel = false
-                continue
-            }
-            if pid < 0 {
-                println("    Error: fork() failed for module " + moduleIndex.toString())
-                return 1
-            } else {
-                if pid == 0 {
-                    // === CHILD: generate IR, write .ll file, then exit ===
-                    let llFile = moduleTempPathInt(compileTempDir,
-                        moduleIndex, ".ll")
-                    let statusFile = childStatusTempPath(compileTempDir,
-                        moduleIndex.toString())
-                    if g_generatedTestMainMode == 0 {
-                        writeText(statusFile, "parse_start\n" + path)
-                    }
-                    let frontend = parseModule(path, language)
-                    if not frontend.success {
-                        if g_generatedTestMainMode == 0 {
-                            writeText(statusFile, "parse_failed\n" + path)
-                        }
-                        printFrontendDiagnostics(frontend)
-                        println("[irgen child] Parse failed: " + path)
-                        processExit(1)
-                    }
-                    printFrontendWarningsForCompilePath(frontend, path)
-                    if g_generatedTestMainMode == 0 {
-                        writeText(statusFile, "parse_done\n" + path)
-                        writeText(statusFile, "codegen_start\n" + path)
-                    }
-                    beginSourceCoverageModule(path, g_coverageCli == 1)
-                    prepareCompilerModuleFunctionIdentity(resolvedInput, path)
-                    installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
-                    prepareGenericAggregateModuleForLowering(frontend.program, path, language)
-                    prepareConsumingExtractionsForLowering(frontend.program, path)
-                    let irWritten =
-                        generator.generateSingleToFileWithInitializationIndex(
-                            frontend.program, moduleIndex,
-                            globalInitializationRanks[moduleIndex], llFile)
-                    if g_generatedTestMainMode == 0 {
-                        writeText(statusFile, "codegen_done\n" + path)
-                    }
-                    if not irWritten {
-                        if g_generatedTestMainMode == 0 {
-                            writeText(statusFile, "write_failed\n" + llFile)
-                        }
-                        println("[irgen child] Failed to write IR: " + llFile)
-                        processExit(1)
-                    }
-                    // --emit-llvm: save IR alongside output for debugging
-                    if g_emitLlvm {
-                        let emitDst = outputFile + ".module" + moduleIndex.toString() + ".ll"
-                        let emitCp: CommandResult = runCommand("cp " +
-                            mainCompilerShellQuote(llFile) + " " +
-                            mainCompilerShellQuote(emitDst))
-                        if not commandWasSuccessful(emitCp) {
-                            if g_generatedTestMainMode == 0 {
-                                writeText(statusFile, "emit_failed\n" + emitDst)
-                            }
-                            println("[irgen child] Failed to emit LLVM IR: " + emitDst)
-                            processExit(1)
-                        }
-                    }
-                    if g_stopAfterIr == 0 and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
-                        let objFile = moduleTempPathInt(compileTempDir,
-                            moduleIndex, ".o")
-                        let childObjCmd = llvmLlcTool +
-                            " -filetype=obj -O0 -relocation-model=pic " +
-                            mainCompilerShellQuote(llFile) + " -o " +
-                            mainCompilerShellQuote(objFile)
-                        let childObjResult: CommandResult = runCommand(childObjCmd)
-                        if not commandWasSuccessful(childObjResult) {
-                            if g_generatedTestMainMode == 0 {
-                                writeText(statusFile, "object_failed\n" + objFile)
-                            }
-                            println("    Error: object emission failed for module " +
-                                moduleIndex.toString() + ": " + path)
-                            println("    IR file: " + llFile)
-                            processExit(1)
-                        }
-                        if moduleCacheEnabled and generatedTestObjectCacheKey != "" {
-                            storeGeneratedTestObjectInCache(generatedTestObjectCacheKey, objFile)
-                        }
-                    }
-                    if g_generatedTestMainMode == 0 {
-                        writeText(statusFile, "wrote_ir\n" + llFile)
-                    }
-                    processExit(0)
-                } else {
-                    // === PARENT: record child PID for later waitpid ===
-                    forkPids.push(pid)
-                    forkModuleIdxStrs.push(moduleIndex.toString())
-                    forkIrKeys.push(irCacheKey)
-                    forkSrcPaths.push(path)
-                    if boundedLargeProjectWorkers > 0 {
-                        var activeChildren = forkPids.length() - forkWaitCursor
-                        while activeChildren >= boundedLargeProjectWorkers {
-
-                            let throttledEc = waitPid(forkPids[forkWaitCursor])
-                            let throttledIdx = forkModuleIdxStrs[
-                                forkWaitCursor]
-                            let throttledStatusFile = childStatusTempPath(
-                                compileTempDir, throttledIdx)
-                            if throttledEc != 0 {
-                                if g_generatedTestMainMode == 0 {
-                                    writeText(throttledStatusFile,
-                                        "exit_failed\n" +
-                                        throttledEc.toString())
-                                }
-                                println("    Error: IR gen failed (exit " +
-                                    throttledEc.toString() + ") for module " +
-                                    throttledIdx + ": " +
-                                    forkSrcPaths[forkWaitCursor])
-                                forkFailed = 1
-                            } else {
-                                if g_generatedTestMainMode == 0 {
-                                    writeText(throttledStatusFile,
-                                        "exit_ok\n" + throttledIdx)
-                                    printCompileProgress("Pass 2",
-                                        "IR complete",
-                                        forkWaitCursor + 1,
-                                        modulePaths.length(),
-                                        forkSrcPaths[forkWaitCursor])
-                                }
-                            }
-                            forkWaitCursor = forkWaitCursor + 1
-                            if forkFailed == 1 {
-                                return 1
-                            }
-                            activeChildren = forkPids.length() - forkWaitCursor
-                        }
-                    }
-                }
-            }
-        }
-
-        moduleIndex = moduleIndex + 1
-    }
-
-    // Wait for all forked children to complete
-    var waitIdx = forkWaitCursor
-    while waitIdx < forkPids.length() {
-        let ec = waitPid(forkPids[waitIdx])
-        let statusFile = childStatusTempPath(compileTempDir,
-            forkModuleIdxStrs[waitIdx])
-        if ec != 0 {
-            if g_generatedTestMainMode == 0 {
-                writeText(statusFile, "exit_failed\n" + ec.toString())
-            }
-            println("    Error: IR gen failed (exit " + ec.toString() +
-                ") for module " + forkModuleIdxStrs[waitIdx] + ": " +
-                forkSrcPaths[waitIdx])
-            forkFailed = 1
-        } else {
-            if g_generatedTestMainMode == 0 {
-                writeText(statusFile, "exit_ok\n" + forkModuleIdxStrs[waitIdx])
-                printCompileProgress("Pass 2", "IR complete",
-                    waitIdx + 1, modulePaths.length(), forkSrcPaths[waitIdx])
-            }
-        }
-        waitIdx = waitIdx + 1
-    }
-    if forkFailed == 1 {
+    let pass2IrStatus = compilePass2IrGenPhase(
+        resolvedInput, outputFile, language, cacheSignature, registryHash,
+        normalizedCrossTarget, compileTempDir, llvmLlcTool,
+        moduleCacheEnabled, cacheValid, boundedLargeProjectWorkers,
+        pass2Start, generator, modulePaths, moduleCacheKeys,
+        globalInitializationRanks, objectFiles, objectSourcePaths, llFiles,
+        uncachedIdxStrs, uncachedSrcPaths, uncachedIrKeys)
+    if pass2IrStatus == -1 {
         return 1
     }
-
-    // Register all forked modules for Pass 2B parallel optimization
-    var forkReg = 0
-    while forkReg < forkModuleIdxStrs.length() {
-        let midxStr = forkModuleIdxStrs[forkReg]
-        let llFile = moduleTempPath(compileTempDir, midxStr, ".ll")
-        if g_stopAfterIr == 0 and g_generatedTestMainMode == 1 and normalizedCrossTarget != "android-arm64" {
-            let objFile = moduleTempPath(compileTempDir, midxStr, ".o")
-            let checkObj: CommandResult = runCommand("test -f " +
-                mainCompilerShellQuote(objFile))
-            if not commandWasSuccessful(checkObj) {
-                println("    Error: generated test main object missing for module " + midxStr)
-                return 1
-            }
-            objectFiles.push(objFile)
-            objectSourcePaths.push(forkSrcPaths[forkReg])
-        } else {
-            llFiles.push(llFile)
-            uncachedIdxStrs.push(midxStr)
-            uncachedSrcPaths.push(forkSrcPaths[forkReg])
-            uncachedIrKeys.push(forkIrKeys[forkReg])
-        }
-        forkReg = forkReg + 1
-    }
-
-    // All serial/forked IR generation has succeeded and children are joined.
-    // Stop before optimizers, generated-main objects, runtime objects or links.
-    if g_stopAfterIr == 1 {
-        if g_emitModuleIrDir == "" {
-            println("    Error: --stop-after-ir requires --emit-module-ir-dir <dir>")
-            return 1
-        }
-        if not publishModuleIrArtifacts(compileTempDir, g_emitModuleIrDir) {
-            println("    Error: failed to emit module IR directory: " + g_emitModuleIrDir)
-            buildTraceEmit("module ir export", "failed", 0,
-                "dir=" + g_emitModuleIrDir)
-            return 1
-        }
-        buildTraceFinish("ir generation", pass2Start, "ok",
-            "modules=" + modulePaths.length().toString())
-        println("  Emitted module IR directory: " + g_emitModuleIrDir)
-        buildTraceEmit("module ir export", "ok", 0,
-            "dir=" + g_emitModuleIrDir + " modules=" + llFiles.length().toString())
-        println("  [3] Stopping after module IR emission")
+    if pass2IrStatus == -2 {
         return 0
     }
+    let cachedCount = pass2IrStatus
 
     ///
     =====================================================
@@ -19256,261 +19624,26 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
             return 1
         }
     }
-    ///
-    Detect host platform before any native object emission so release builds
-    can avoid inheriting unsupported ISA features from the build host.
-    ///
-    let unameS: CommandResult = runCommand("uname -s")
-    var hostOS = "Linux"
-    if commandWasSuccessful(unameS) {
-        if unameS.output.contains("Darwin") {
-            hostOS = "Darwin"
-        }
+    let hostTargetInfo = Array<String>()
+    compileResolveHostTargetCpuPhase(
+        targetCpu, simdPolicy, normalizedCrossTarget, effectiveTarget,
+        hostTargetInfo)
+    let hostOS = hostTargetInfo[0]
+    let clangMarch = hostTargetInfo[1]
+    let llvmLlcCpu = hostTargetInfo[2]
+
+    let mergedObjectOut = Array<String>()
+    let releaseMergeStatus = compileReleaseMergePhase(
+        outputFile, cacheSignature, registryHash, normalizedCrossTarget,
+        pgoMode, pgoPath, llvmOptTool, llvmLlcTool, llvmLinkTool, llvmLlcCpu,
+        compileTempDir, modulePaths, llFiles, mergedObjectOut)
+    if releaseMergeStatus != 0 {
+        return releaseMergeStatus
     }
-    let unameM: CommandResult = runCommand("uname -m")
-    var hostArch = "x86_64"
-    if commandWasSuccessful(unameM) {
-        if unameM.output.contains("arm64") {
-            hostArch = "arm64"
-        }
-        if unameM.output.contains("aarch64") {
-            hostArch = "arm64"
-        }
-    }
-
-    ///
-    Build CPU flags from --target-cpu / --simd. Developer builds still
-    default to native; release scripts pass --target-cpu explicitly.
-    ///
-    var clangMarch = "-march=native"
-    var llvmLlcCpu = "native"
-    if hostArch == "arm64" {
-        if targetCpu == "x86-64-v3" or targetCpu == "x86-64-v4" or targetCpu == "x86-64" {
-            clangMarch = "-march=native"
-        } else {
-            if targetCpu != "" and targetCpu != "native" {
-                clangMarch = "-mcpu=" + targetCpu
-                llvmLlcCpu = targetCpu
-            }
-        }
-        if simdPolicy == "none" {
-            clangMarch = "-mcpu=generic"
-            llvmLlcCpu = "generic"
-        }
-    } else {
-        if targetCpu == "x86-64" {
-            clangMarch = "-march=x86-64"
-            llvmLlcCpu = "x86-64"
-        } else {
-            if targetCpu == "x86-64-v3" {
-                clangMarch = "-march=x86-64-v3"
-                llvmLlcCpu = "x86-64-v3"
-            } else {
-                if targetCpu == "x86-64-v4" {
-                    clangMarch = "-march=x86-64-v4"
-                    llvmLlcCpu = "x86-64-v4"
-                } else {
-                    if targetCpu != "" {
-                        if targetCpu != "native" {
-                            clangMarch = "-march=" + targetCpu
-                            llvmLlcCpu = targetCpu
-                        }
-                    }
-                }
-            }
-        }
-        if simdPolicy == "none" {
-            clangMarch = "-march=x86-64"
-            llvmLlcCpu = "x86-64"
-        }
-    }
-    if normalizedCrossTarget != "" {
-        if effectiveTarget == "linux-x86_64" or effectiveTarget == "macos-x86_64" or effectiveTarget == "windows-x86_64" {
-            clangMarch = "-march=x86-64"
-            llvmLlcCpu = "x86-64"
-        } else if effectiveTarget == "linux-riscv64" {
-            clangMarch = ""
-            llvmLlcCpu = "generic-rv64"
-        } else {
-            clangMarch = ""
-        }
-    }
-
-    ///
-    =====================================================
-        RELEASE MODE: Cross-module LTO merge
-    =====================================================
-        Why a separate release path? Full module merging unlocks whole-program
-    optimization and keeps release performance strong, but it loads every
-    module into one LLVM module. Memory-constrained callers select --lto=thin
-    to stay on the bounded per-module ThinLTO path.
-    ///
-    if g_releaseMode {
-        if g_ltoMode == "thin" {
-            buildTraceEmit("release lto mode", "thin", 0,
-                "mode=thin explicit=1")
-        } else {
-            if normalizedCrossTarget != "" or g_objectManifestPath != "" or
-                sourcesContainExportDecorator(modulePaths) {
-
-                println("Error: [core.rel.003.invalid] full LTO is ineligible for cross-target, object-manifest, or exported-module builds")
-                return 1
-            }
-            if modulePaths.length() <= 1 {
-                // This is already a complete program. Emit native code with
-                // the resolved CPU instead of sending post-link profile flags
-                // through ThinLTO a second time. Never link the old bitcode if
-                // native emission fails.
-                if llvmLlcTool == "" {
-                    println("Error: [core.rel.003.platform] full LTO requires llc")
-                    return 1
-                }
-                let completeIr = moduleTempPathInt(compileTempDir, 0, ".opt.ll")
-                let completeObj = compileTempDir + "/seen_single_release.o"
-                let completeCmd = llvmLlcTool +
-                    " -filetype=obj -O3 -relocation-model=pic -mcpu=" +
-                    llvmLlcCpu + " " + mainCompilerShellQuote(completeIr) +
-                    " -o " + mainCompilerShellQuote(completeObj)
-                let completeResult: CommandResult = runCommand(completeCmd)
-                if not commandWasSuccessful(completeResult) or
-                    not exists(completeObj) {
-
-                    println("Error: [core.rel.003.invalid] full LTO native object emission failed")
-                    println(completeResult.output)
-                    return 1
-                }
-                objectFiles = Array<String>()
-                objectFiles.push(completeObj)
-                expectedLinkObjects = 1
-                buildTraceEmit("release lto mode", "merged", 0,
-                    "mode=full single_module=1")
-            }
-        }
-    }
-    if g_releaseMode and g_ltoMode == "full" and
-        modulePaths.length() > 1 and normalizedCrossTarget == "" and
-        g_objectManifestPath == "" and not sourcesContainExportDecorator(modulePaths) {
-
-        if llFiles.length() != modulePaths.length() {
-            println("Error: [core.rel.003.invalid] full LTO requires every raw module IR input")
-            return 1
-        } else {
-            if llvmLinkTool == "" or llvmLlcTool == "" {
-                println("Error: [core.rel.003.platform] full LTO requires llvm-link and llc")
-                return 1
-            } else {
-                println("  [2.5] Release mode: cross-module LTO merge (" + llFiles.length().toString() + " modules)...")
-                let releaseMergeStart = getTraceTimeSeconds()
-                let releaseCacheKey = releaseLtoCacheKey(cacheSignature,
-                    registryHash, llFiles, llvmLlcCpu)
-                let releaseCacheObj = releaseLtoCacheObjectPath(releaseCacheKey)
-                let releaseCacheIdentity =
-                    "seen-release-lto-cache-record-v1\nkey=" +
-                    releaseCacheKey + "\n" + cacheSignature
-                if releaseCacheObj != "" and cachedObjectIsFresh(
-                    releaseCacheObj, releaseCacheIdentity) {
-
-                    let cachedObj = compileTempDir + "/seen_merged_release.cached.o"
-                    let cacheCopy: CommandResult = runCommand("cp " +
-                        mainCompilerShellQuote(releaseCacheObj) + " " +
-                        mainCompilerShellQuote(cachedObj))
-                    if commandWasSuccessful(cacheCopy) {
-                        objectFiles = Array<String>()
-                        objectFiles.push(cachedObj)
-                        expectedLinkObjects = 1
-                        println("    Cross-module LTO: reused cached merged object")
-                        buildTraceEmit("release lto mode", "merged", 0,
-                            "mode=merged cache=hit modules=" +
-                            llFiles.length().toString())
-                    }
-                }
-                if expectedLinkObjects != 1 {
-                    var llLinkCmd = llvmLinkTool + " -S "
-                    var lli = 0
-                    while lli < llFiles.length() {
-                        llLinkCmd = llLinkCmd +
-                            mainCompilerShellQuote(llFiles[lli]) + " "
-                        lli = lli + 1
-                    }
-                    let mergedLl = compileTempDir + "/seen_merged_release.ll"
-                    llLinkCmd = llLinkCmd + "-o " +
-                        mainCompilerShellQuote(mergedLl)
-                    let llLinkResult: CommandResult = runCommand(llLinkCmd)
-                    if commandWasSuccessful(llLinkResult) {
-                        // Try Polly pre-pass for polyhedral loop optimization (best-effort)
-                        let pollyOut = compileTempDir + "/seen_merged_polly.ll"
-                        let pollyCmd = llvmOptTool +
-                            " -passes='polly-canonicalize,polly' -S " +
-                            mainCompilerShellQuote(mergedLl) + " -o " +
-                            mainCompilerShellQuote(pollyOut) +
-                            " 2>/dev/null"
-                        let pollyResult: CommandResult = runCommand(pollyCmd)
-                        var mergedInput = mergedLl
-                        if commandWasSuccessful(pollyResult) {
-                            mergedInput = pollyOut
-                            println("    Polly: polyhedral loop optimization applied")
-                        }
-                        // Run opt with internalize on merged module (enables cross-module inlining)
-                        let mergedOpt = compileTempDir + "/seen_merged_release.opt.ll"
-                        let mergedOptCmd = llvmOptTool +
-                            " -passes='function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," +
-                            buildPgoOptPasses(pgoMode) +
-                            "internalize,default<O3>,function(loop-unroll-and-jam)' -internalize-public-api-list=main -inline-threshold=2000 -S " +
-                            mainCompilerShellQuote(mergedInput) + " -o " +
-                            mainCompilerShellQuote(mergedOpt) +
-                            buildPgoOptFlags(pgoMode, pgoPath)
-                        let mergedOptResult: CommandResult = runCommand(mergedOptCmd)
-                        if commandWasSuccessful(mergedOptResult) {
-                            // Compile merged optimized IR to single object file
-                            let mergedObj = compileTempDir + "/seen_merged_release.o"
-                            let mergedLlcCmd = llvmLlcTool +
-                                " -filetype=obj -O3 -relocation-model=pic -enable-misched -enable-post-misched -enable-shrink-wrap" + fpContractLlcOption() + " -mcpu=" +
-                                llvmLlcCpu + " " +
-                                mainCompilerShellQuote(mergedOpt) + " -o " +
-                                mainCompilerShellQuote(mergedObj)
-                            let mergedLlcResult: CommandResult = runCommand(mergedLlcCmd)
-                            if commandWasSuccessful(mergedLlcResult) {
-                                // Replace all per-module object files with single merged object
-                                objectFiles = Array<String>()
-                                objectFiles.push(mergedObj)
-                                expectedLinkObjects = 1
-                                if releaseCacheObj != "" {
-                                    let _ = storeCachedObjectAtomically(
-                                        mergedObj, releaseCacheObj,
-                                        releaseCacheIdentity)
-                                }
-                                println("    Cross-module LTO: merged " + llFiles.length().toString() + " modules into 1")
-                                buildTraceEmit("release lto mode", "merged", 0,
-                                    "mode=merged cache=miss modules=" +
-                                    llFiles.length().toString())
-                            } else {
-                                println("Error: [core.rel.003.tool] full LTO object emission failed")
-                                println(mergedLlcResult.output)
-                                return 1
-                            }
-                        } else {
-                            println("Error: [core.rel.003.tool] full LTO optimization failed")
-                            println(mergedOptResult.output)
-                            return 1
-                        }
-                        // --emit-llvm: save merged IR for debugging
-                        if g_emitLlvm {
-                            let emitMerge: CommandResult = runCommand("cp " +
-                                mainCompilerShellQuote(mergedOpt) + " " +
-                                mainCompilerShellQuote(outputFile +
-                                    ".merged.opt.ll"))
-                            println("    Emitted merged IR: " + outputFile + ".merged.opt.ll")
-                        }
-                    } else {
-                        println("Error: [core.rel.003.tool] full LTO module merge failed")
-                        println(llLinkResult.output)
-                        return 1
-                    }
-                }
-                buildTraceFinish("release merge lto", releaseMergeStart,
-                    "ok", "modules=" + llFiles.length().toString())
-            }
-        }
+    if mergedObjectOut.length() == 1 {
+        objectFiles = Array<String>()
+        objectFiles.push(mergedObjectOut[0])
+        expectedLinkObjects = 1
     }
 
     ///

@@ -21,7 +21,7 @@ die() { printf 'macOS release build: %s\n' "$*" >&2; exit 1; }
 if [[ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" != 1 ]]; then
     exec "$script_dir/run_with_project_artifacts.sh" macos-arm64-release --keep-on-failure -- \
         "$script_dir/run_in_hard_memory_scope.sh" \
-        --label 'macOS arm64 release cross-build' --timeout-secs 2400 -- \
+        --label 'macOS arm64 release cross-build' --timeout-secs 5400 -- \
         "$0" "$@"
 fi
 "$script_dir/run_in_hard_memory_scope.sh" --verify-only >/dev/null ||

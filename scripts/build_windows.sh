@@ -49,7 +49,7 @@ SEEN_WINDOWS_OBJECT_BACKEND="${SEEN_WINDOWS_OBJECT_BACKEND:-clang}"
 SEEN_WINDOWS_CLANG_OPT="${SEEN_WINDOWS_CLANG_OPT:--O2}"
 read -r -a SEEN_WINDOWS_CLANG_WARN_FLAGS <<< "${SEEN_WINDOWS_CLANG_WARN_FLAGS:--Wno-pass-failed}"
 SEEN_WINDOWS_LLC_OPT="${SEEN_WINDOWS_LLC_OPT:--O2}"
-read -r -a SEEN_WINDOWS_LINK_FLAGS <<< "${SEEN_WINDOWS_LINK_FLAGS:--Wl,--allow-multiple-definition}"
+read -r -a SEEN_WINDOWS_LINK_FLAGS <<< "${SEEN_WINDOWS_LINK_FLAGS:--Wl,--allow-multiple-definition -Wl,--gc-sections}"
 
 # Check prerequisites
 MISSING=""
@@ -139,7 +139,7 @@ compile_runtime() {
         fi
     else
         echo "  Compiling runtime for Windows..."
-        $MINGW_GCC -c -O2 -DNDEBUG -D_WIN32 \
+        $MINGW_GCC -c -O2 -ffunction-sections -fdata-sections -DNDEBUG -D_WIN32 \
             "$RUNTIME_DIR/seen_runtime.c" \
             -o "$OUTPUT_DIR/seen_runtime_win.o" \
             -I"$RUNTIME_DIR"
@@ -273,13 +273,13 @@ cross_compile() {
         python3 "$ABI_SCRIPT" "$ll" "$win_ll"
 
         if [ "$SEEN_WINDOWS_OBJECT_BACKEND" = "clang" ]; then
-            "$CLANG" -target x86_64-w64-windows-gnu -c "$win_ll" -o "$win_obj" "$SEEN_WINDOWS_CLANG_OPT" "${SEEN_WINDOWS_CLANG_WARN_FLAGS[@]}" 2>&1
+            "$CLANG" -target x86_64-w64-windows-gnu -c "$win_ll" -o "$win_obj" "$SEEN_WINDOWS_CLANG_OPT" -ffunction-sections -fdata-sections "${SEEN_WINDOWS_CLANG_WARN_FLAGS[@]}" 2>&1
             object_cache_tmp="${object_cache_obj}.tmp.$$"
             cp "$win_obj" "$object_cache_tmp"
             mv -f "$object_cache_tmp" "$object_cache_obj"
             WIN_LINK_INPUTS="$WIN_LINK_INPUTS $object_cache_obj"
         else
-            $LLC "$win_ll" -o "$win_asm" -mtriple=x86_64-w64-mingw32 "$SEEN_WINDOWS_LLC_OPT" --filetype=asm 2>&1
+            $LLC "$win_ll" -o "$win_asm" -mtriple=x86_64-w64-mingw32 "$SEEN_WINDOWS_LLC_OPT" -function-sections -data-sections --filetype=asm 2>&1
             # Remove LLVM directives that GNU assembler doesn't understand
             sed -i \
                 -e '/.addrsig/d' \

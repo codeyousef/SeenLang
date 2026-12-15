@@ -575,7 +575,8 @@ TOML
         for ((summary_round=0; summary_round<3; summary_round++)); do
             summary_pids=()
             for summary_job in 0 1; do
-                run_compiler check "$SUMMARY_PROJECT/src/main.seen" \
+                timeout --foreground --kill-after=10s 900s \
+                    bash "$ATTESTED_SEEN" "$COMPILER" check "$SUMMARY_PROJECT/src/main.seen" \
                     >"$WORK_DIR/summary-concurrent-$summary_round-$summary_job.log" 2>&1 &
                 summary_pids+=("$!")
             done

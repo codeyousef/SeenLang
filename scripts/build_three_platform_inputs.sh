@@ -34,7 +34,7 @@ command -v zip >/dev/null && command -v unzip >/dev/null &&
 if [[ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" != 1 ]]; then
     exec "$script_dir/run_with_project_artifacts.sh" three-platform-release-inputs \
         --keep-on-failure -- "$script_dir/run_in_hard_memory_scope.sh" \
-        --label 'three-platform cross-build inputs' --timeout-secs 5400 -- "$0" "$@"
+        --label 'three-platform cross-build inputs' --timeout-secs 10800 -- "$0" "$@"
 fi
 "$script_dir/run_in_hard_memory_scope.sh" --verify-only >/dev/null || exit 1
 [[ "${SEEN_JOBS:-1}" == 1 && "${SEEN_OPT_JOBS:-1}" == 1 ]] || {

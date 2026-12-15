@@ -39,7 +39,23 @@ case "${SEEN_PREPARE_FINITE_TSAN_SDK:-0}" in
     1) finite_tsan_packages=("llvm-20-dev=$llvm_package_version" cmake ninja-build gnupg patch) ;;
     *) fail "SEEN_PREPARE_FINITE_TSAN_SDK must be 0 or 1" ;;
 esac
-sudo -n apt-get update
+# Remove unrelated preinstalled third-party apt sources (e.g. packages.microsoft.com)
+# whose transient 403/5xx responses can abort apt-get update even though none of
+# the pinned Ubuntu/LLVM toolchain packages come from them.
+sudo -n rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+    /etc/apt/sources.list.d/microsoft-prod.sources
+apt_update_ok=0
+for apt_attempt in 1 2 3; do
+    if sudo -n apt-get update; then
+        apt_update_ok=1
+        break
+    fi
+    if [ "$apt_attempt" -lt 3 ]; then
+        echo "ci-host-provision: retrying apt-get update (attempt $((apt_attempt + 1))/3)" >&2
+        sleep 5
+    fi
+done
+[ "$apt_update_ok" = 1 ] || fail "apt-get update failed after retries"
 sudo -n apt-get install --yes --no-install-recommends \
     bubblewrap ripgrep strace libvulkan-dev mesa-vulkan-drivers libc6-dev-arm64-cross \
     "llvm-20=$llvm_package_version" "clang-20=$llvm_package_version" "lld-20=$llvm_package_version" \

@@ -130,11 +130,16 @@ def transform_ll_for_win64(content):
     param_counter = [0]
 
     for line in lines:
-        if pending_param_loads and re.match(r'^[A-Za-z$._-][-\w.$]*:\s*(?:;.*)?$', line):
-            new_lines.append(line)
-            new_lines.extend(pending_param_loads)
-            pending_param_loads = []
-            continue
+        if pending_param_loads:
+            if re.match(r'^[A-Za-z$._-][-\w.$]*:\s*(?:;.*)?$', line):
+                new_lines.append(line)
+                new_lines.extend(pending_param_loads)
+                pending_param_loads = []
+                continue
+            if line.strip() and not line.lstrip().startswith(';'):
+                if not re.match(r'^\}', line):
+                    new_lines.extend(pending_param_loads)
+                pending_param_loads = []
 
         # Handle declare/define lines
         decl_match = re.match(r'^(declare|define)\s+(.*)', line)
@@ -150,8 +155,10 @@ def transform_ll_for_win64(content):
             if signature:
                 ret_type, func_name, params, attrs = signature
 
-            # Check if return type is a byval struct
-            ret_struct_type = ret_type.split()[-1] if ret_type else ""
+            # Check if return type is a byval struct (preserve linkage/visibility prefix)
+            ret_tokens = ret_type.split() if ret_type else []
+            ret_struct_type = ret_tokens[-1] if ret_tokens else ""
+            ret_prefix = " ".join(ret_tokens[:-1])
             if signature and ret_struct_type in byval_types:
                 ret_type = ret_struct_type
                 sret_functions.add(func_name)
@@ -185,7 +192,8 @@ def transform_ll_for_win64(content):
                         ]
                     if transformed_params:
                         new_params += ', ' + ', '.join(transformed_params)
-                new_line = f'{keyword} void {func_name}({new_params}){attrs}'
+                prefix_str = f'{ret_prefix} ' if ret_prefix else ''
+                new_line = f'{keyword} {prefix_str}void {func_name}({new_params}){attrs}'
                 new_lines.append(new_line)
                 continue
 
