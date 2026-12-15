@@ -242,6 +242,8 @@ def prepare(args: argparse.Namespace) -> None:
                     ignore=ignore_generated)
     shutil.copytree(repo / "seen_runtime", checkout / "seen_runtime",
                     ignore=ignore_generated)
+    shutil.copytree(repo / "languages", checkout / "languages",
+                    ignore=ignore_generated)
     installed = session / "installed-b"
     (installed / "bin").mkdir(parents=True)
     (installed / "lib/seen").mkdir(parents=True)
@@ -256,6 +258,8 @@ def prepare(args: argparse.Namespace) -> None:
     shutil.copytree(repo / "seen_std/src", installed / "lib/seen/std",
                     ignore=ignore_generated)
     shutil.copytree(repo / "seen_runtime", installed / "lib/seen/runtime",
+                    ignore=ignore_generated)
+    shutil.copytree(repo / "languages", installed / "share/seen/languages",
                     ignore=ignore_generated)
     for path in sorted(installed.rglob("*"), reverse=True):
         path.chmod(path.stat().st_mode & ~0o222)

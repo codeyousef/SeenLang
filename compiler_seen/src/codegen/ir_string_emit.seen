@@ -5,6 +5,7 @@ Extracted from llvm_ir_gen.seen to keep string literal IR emission thin.
 
 import str.string.{StringBuilder}
 import io.file.{readText, exists}
+import codegen.ir_comptime_target.{getComptimeTargetName}
 import codegen.ir_string_collect.{ensureStringConstCache, findCachedStringConstIndex, cacheStringConstUnchecked}
 import typechecker.safety_mode.{dropModeEnabled}
 
@@ -23,9 +24,24 @@ fun stringConstantDefinitionImpl(name: String, escaped: String,
     }
     let headerName = "@.strh." + name.substring(6, name.length())
     let headerType = "<{ i64, " + arrayType + " }>"
-    return headerName + " = private unnamed_addr constant " + headerType +
+    let targetName = getComptimeTargetName()
+    let isDarwinTarget = targetName == "macos-arm64" or
+        targetName == "macos-x86_64" or
+        targetName == "ios-arm64" or
+        targetName == "ios-sim-arm64"
+    // Mach-O places 16-byte unnamed_addr constants in __TEXT,__literal16,
+    // where an alias at +8 bytes causes an unsupported relocation on LLVM 20
+    // x86_64 Mach-O and breaks literal merging on Mach-O linkers. Keep Darwin
+    // string headers in __TEXT,__const while preserving ELF/COFF emission.
+    var headerLinkage = "private unnamed_addr constant "
+    var aliasLinkage = "private unnamed_addr alias "
+    if isDarwinTarget {
+        headerLinkage = "private constant "
+        aliasLinkage = "private alias "
+    }
+    return headerName + " = " + headerLinkage + headerType +
         " <{ i64 -9223372036854775808, " + bytes + " }>, align 8\n" +
-        name + " = private unnamed_addr alias " + arrayType +
+        name + " = " + aliasLinkage + arrayType +
         ", getelementptr inbounds (" + headerType + ", ptr " + headerName +
         ", i32 0, i32 1)\n"
 }

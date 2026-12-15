@@ -33,11 +33,13 @@ cleanup() {
 }
 trap cleanup EXIT
 prefix="$WORK_DIR/prefix"
-mkdir -p "$prefix/bin" "$prefix/lib/seen/std" "$prefix/lib/seen/runtime" "$WORK_DIR/empty"
+mkdir -p "$prefix/bin" "$prefix/lib/seen/std" "$prefix/lib/seen/runtime" \
+    "$prefix/share/seen/languages" "$WORK_DIR/empty"
 cp -- "$COMPILER" "$prefix/bin/seen"
 cp -- "$PACKAGE_CLIENT" "$prefix/bin/seen-pkg"
 cp -- "$ROOT_DIR/releases/compatibility-manifest.json" "$prefix/bin/compatibility-manifest.json"
 cp -r -- "$ROOT_DIR/seen_std/src/." "$prefix/lib/seen/std/"
+cp -r -- "$ROOT_DIR/languages/." "$prefix/share/seen/languages/"
 while IFS= read -r -d '' runtime_file; do
     case "$runtime_file" in *.o|*.sig|*.a) continue ;; esac
     [ -f "$ROOT_DIR/$runtime_file" ] && [ ! -L "$ROOT_DIR/$runtime_file" ] || exit 1

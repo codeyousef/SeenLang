@@ -311,10 +311,13 @@ if [ "$NATIVE_ARM_ASAN" = 1 ]; then
         python3 "$arm_admission" --target-root "$canonical_target_root" \
         --compile-log "$canonical_compile_log" -- "$canonical_binary" "$@"
 fi
-if [ "$shadow_label" = TSan ]; then
-    # ThreadSanitizer (LLVM 20+) re-execs itself whenever RLIMIT_AS is finite,
-    # however large, and that re-exec fails under a finite hard limit. Its
-    # memory stays bounded by the hard cgroup read back above.
+if [ "$shadow_label" = TSan ] &&
+    ! grep -aFq 'finite address-space limit must cover' "$canonical_binary" 2>/dev/null; then
+    # Stock unpatched ThreadSanitizer (LLVM 20+) re-execs itself whenever
+    # RLIMIT_AS is finite, however large, and that re-exec fails under a finite
+    # hard limit. Binaries linked against Seen's finite TSan SDK carry the
+    # patched finite-limit runtime and keep the exact 128 TiB RLIMIT_AS below.
+    # Physical memory always stays bounded by the hard cgroup read back above.
     [ "$hard_vmem_kb" = unlimited ] ||
         fail "TSan needs an unlimited inherited hard virtual-memory limit; the hard cgroup bounds its memory"
     ulimit -S -v unlimited 2>/dev/null ||

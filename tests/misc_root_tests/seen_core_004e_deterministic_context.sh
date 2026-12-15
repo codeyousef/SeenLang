@@ -106,6 +106,7 @@ trap cleanup EXIT
 
 mkdir -p "$WORK_DIR/source/determinism" "$WORK_DIR/prefix/bin" \
     "$WORK_DIR/prefix/lib/seen/std" "$WORK_DIR/prefix/lib/seen/runtime" \
+    "$WORK_DIR/prefix/share/seen/languages" \
     "$WORK_DIR/consumer/.seen/agent-tools" "$WORK_DIR/path-root/child" \
     "$WORK_DIR/path-root-sibling" "$WORK_DIR/path-outside"
 ln -s "$WORK_DIR/path-outside" "$WORK_DIR/path-root/escape"
@@ -127,6 +128,7 @@ language = "en"
 modules = ["main.seen"]
 TOML
 cp -r "$ROOT_DIR/seen_std/src/"* "$WORK_DIR/prefix/lib/seen/std/"
+cp -r "$ROOT_DIR/languages/"* "$WORK_DIR/prefix/share/seen/languages/"
 while IFS= read -r -d '' runtime_file; do
     case "$runtime_file" in *.o|*.sig|*.a) continue ;; esac
     relative=${runtime_file#seen_runtime/}

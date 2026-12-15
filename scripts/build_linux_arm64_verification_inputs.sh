@@ -68,12 +68,21 @@ export SEEN_PACKAGE_CLIENT_VMEM_KB
 
 work="$(mktemp -d "$SEEN_ARTIFACT_ROOT/linux-arm64-inputs.XXXXXXXX")"
 mkdir "$work/build" "$work/proof"
-# Each proof/log file is bounded; a full log fails the build rather than hiding errors.
-ulimit -S -f 65536
+# Bound temporary compiler IR and proof/log files; main_compiler's optimized
+# textual IR exceeds 64 MiB, so cap single files at 512 MiB instead of 64 MiB.
+ulimit -S -f 524288
 cleanup() {
     local status=$?
     trap - EXIT
     printf '%s\n' "$status" > "$work/proof/exit-status"
+    if [ "$status" -ne 0 ]; then
+        for log_name in compiler.log client.log link-c.log link-cpp.log; do
+            if [ -s "$work/proof/$log_name" ]; then
+                printf '=== ARM cross-build %s tail ===\n' "$log_name" >&2
+                tail -n 60 "$work/proof/$log_name" >&2 || true
+            fi
+        done
+    fi
     rm -rf -- "$work/build"
     printf 'ARM cross-build proof (not native qualification): %s\n' "$work/proof" >&2
     exit "$status"
