@@ -1041,6 +1041,37 @@ memory-safety work is complete.
 
 ### Fixed
 
+- Cross-package generic class specializations with `@repr(C)` value-struct
+  fields (`DependencyOuter<CallerRecord>`) now resolve qualified `@repr(C)`
+  field types via their base type name during struct layout registration and
+  field access, preventing layout mismatches with emitted LLVM struct types.
+- Shadowed bare class names across modules (`caller_types::Text` vs.
+  `support::Text`) resolve to their exact canonical layout row in code
+  generation, and unknown field lookups fail closed with
+  `E_CODEGEN_UNKNOWN_FIELD` rather than emitting an arbitrary slot offset.
+- Source coverage builds (`--coverage`) skip heuristic `alwaysinline` /
+  `inlinehint` attributes so LLVM optimization stays within bounded memory
+  without exponential IR growth.
+- Runtime command, JSON, deterministic, and TEE string producers now return
+  reference-count-headed strings compatible with automatic string release;
+  temporary collection `Result.expect()` values release cleanly; and `ref`
+  `data struct` parameters preserve pointer inout ABI across call boundaries.
+- Builtin method contracts are validated by the checker (rejecting unknown
+  methods and wrong arities, including on scalar aliases) and missing builtin
+  methods (`Array.reverse()`, `Vec.tryWithCapacity`, `StringHashMap` fallible
+  `tryInsert`/`tryReserve`, and module-qualified native collections) lower
+  directly to their native runtime calls.
+- Declaring-module resolution now governs call-result, field, and signature
+  parameter classes across packages; `@unsafe` class fields are rejected from
+  safe code; owned globals drop their previous value on overwrite; enum
+  `toString` results are tracked as fresh owned strings; bootstrap type tables
+  apply only to compiler/stdlib types; and `TypeNode` uses the memberwise
+  value drop protocol.
+- GPU frontend owner strings are sealed as views and selected GPU kernels
+  lower in place without cloning; `import-c` wraps generated bitfield helper
+  bodies in `unsafe`; `extern` calls returning function values preserve plain
+  function bindings in the borrow checker; and determinism graph analysis
+  models `T?` and mutating `Array` methods.
 - Standard library string code no longer runs a UTF-8 byte index
   (`length()`, `indexOf()`) through `charAt()`, which counts code points. On
   non-ASCII text this gave wrong results and, where `charAt()` is checked,
