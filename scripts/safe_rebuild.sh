@@ -4099,6 +4099,14 @@ echo ""
 rm -f /tmp/seen_module_*.ll /tmp/seen_module_*.o /tmp/seen_module_*.opt.ll
 rm -f /tmp/seen_module_*.opt.status /tmp/seen_module_*.opt.log
 
+FROZEN_OBJECT_CACHE_ABI=$(python3 -c \
+    'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["components"]["compiler"]["object_cache_abi"])' \
+    "$REPO_ROOT/bootstrap/stage1_frozen.compatibility-manifest.json")
+FROZEN_COMPAT_ENV_ARGS=(-u SEEN_FROZEN_IR_COMPAT)
+if [ "$FROZEN_OBJECT_CACHE_ABI" = "seen-object-cache-abi-v2" ]; then
+    FROZEN_COMPAT_ENV_ARGS=("SEEN_FROZEN_IR_COMPAT=1")
+fi
+
 if [ "$HOST_OS" = "Darwin" ]; then
     # macOS: PATH already set via export above; use --no-cache
     # The frozen compiler may fail at its internal link step (e.g., internal globals
@@ -4106,8 +4114,8 @@ if [ "$HOST_OS" = "Darwin" ]; then
     if run_with_progress "S1→S2" /tmp/safe_rebuild_stage2.log \
         bash -c 'cd "$1" || exit 1; shift; exec "$@"' bash "$BOOTSTRAP_SOURCE_ROOT" \
         env -u SEEN_FORK_SERIALIZER_ROOT_PID \
+            "${FROZEN_COMPAT_ENV_ARGS[@]}" \
             SEEN_PACKAGE_CLIENT="$FROZEN_PACKAGE_CLIENT" \
-            SEEN_FROZEN_IR_COMPAT=1 \
             LD_PRELOAD="$FORK_SERIALIZER_SO" \
             SEEN_FORK_SERIALIZER_TARGET="$FROZEN_ABS" \
             SEEN_COMPILER_SOURCE_ROOT="$BOOTSTRAP_SOURCE_ROOT" \
@@ -4136,8 +4144,8 @@ else
     rm -rf "$SNAPSHOT_DIR"
 
     FROZEN_COMPILE_ENV=(env -u SEEN_FORK_SERIALIZER_ROOT_PID \
+        "${FROZEN_COMPAT_ENV_ARGS[@]}" \
         "SEEN_PACKAGE_CLIENT=$FROZEN_PACKAGE_CLIENT" \
-        "SEEN_FROZEN_IR_COMPAT=1" \
         "PATH=$OPT_WRAPPER_DIR:$PATH" \
         "SEEN_COMPILER_SOURCE_ROOT=$BOOTSTRAP_SOURCE_ROOT")
     if [ -n "$FORK_SERIALIZER_SO" ]; then
