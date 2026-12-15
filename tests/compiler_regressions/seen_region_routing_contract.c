@@ -335,6 +335,7 @@ bool HashMap_insert_str(void* map, SeenString key, int64_t value);
 void* BTreeMap_new(void);
 bool BTreeMap_insert(void* map, int64_t key, int64_t value);
 int64_t BTreeMap_getUnchecked(void* map, int64_t key);
+bool BTreeMap_containsKey(void* map, int64_t key);
 void* LinkedList_new(void);
 void LinkedList_pushBack(void* list, int64_t value);
 int64_t LinkedList_size(void* list);
@@ -496,11 +497,26 @@ static void test_container_routing(void) {
     seen_region_outside_end(token);
     containers_verify(&inner, 2 * N);
 
-    // Destroying a region container is a no-op and leaves the budget alone.
+    // Destroying a region container leaves region-owned storage and the budget
+    // alone; containers that own entry payloads (Vec<String>, HashMap,
+    // BTreeMap) clear their entries before returning.
     int64_t used_inside = seen_memory_used_bytes();
     containers_free(&inner);
     CHECK(seen_memory_used_bytes() == used_inside);
-    containers_verify(&inner, 2 * N);
+    containers_storage(&inner, storage);
+    for (int i = 0; i < 10; i++) CHECK(seen_region_owns(storage[i]) == 1);
+    CHECK(HashMap_size(inner.hash) == 0);
+    CHECK(!BTreeMap_containsKey(inner.btree, 0));
+    CHECK(Vec_len(inner.vec_str) == 0);
+    CHECK(Vec_len(inner.vec) == 2 * N);
+    CHECK(LinkedList_size(inner.list) == 2 * N);
+    for (int64_t i = 0; i < 2 * N; i += 97) {
+        CHECK(Vec_get(inner.vec, i) == i * 3);
+        CHECK(Map_get(inner.map, make_key(i)) == i * 7);
+        CHECK(seen_small_vec_get_i64(inner.small, i) == i);
+        CHECK(seen_byte_array_get(inner.bytes, i) == (i & 255));
+        CHECK(seen_i64_buffer_get(inner.ints, i) == i * 11);
+    }
     seen_region_scope_exit(region);
 
     // Heap containers are intact after the region and free exactly.
@@ -516,14 +532,18 @@ static void test_container_routing(void) {
 // --- link segments and the memory budget -----------------------------------
 
 // Link segments are charged to the Seen memory budget when mapped and a
-// reclaimed unit is credited back exactly.
+// reclaimed unit is credited back exactly; live objects count in used bytes
+// while idle segment capacity counts in reserved bytes.
 static void test_link_budget(void) {
     const int64_t size = 1016;                      // stride 1024, fresh class
+    const int64_t stride = 1024;
     seen_link_free(seen_link_alloc(8));             // create this thread's heap
     int64_t used_before = seen_memory_used_bytes();
+    int64_t total_before = used_before + seen_memory_reserved_bytes();
     void* objects[12];
     for (int i = 0; i < 12; i++) objects[i] = seen_link_alloc(size);
-    CHECK(seen_memory_used_bytes() == used_before + (256 << 10));
+    CHECK(seen_memory_used_bytes() == used_before + 12 * stride);
+    CHECK(seen_memory_used_bytes() + seen_memory_reserved_bytes() == total_before + (256 << 10));
     // Inside a routed region link objects still come from the link allocator.
     void* region = seen_region_scope_enter(0, 0);
     void* inside = seen_link_alloc(size);
@@ -543,10 +563,13 @@ static void test_link_budget(void) {
         }
     }
     CHECK(seen_link_reclaimed_bytes() == reclaimed_before + 4096);
-    CHECK(seen_memory_used_bytes() == used_before + (256 << 10) - 4096);
+    CHECK(seen_memory_used_bytes() == used_before + 7 * stride);
+    CHECK(seen_memory_used_bytes() + seen_memory_reserved_bytes() ==
+        total_before + (256 << 10) - 4096);
     for (int i = 0; i < 12; i++) {
         if (i < 3 || i > 7) seen_link_free(objects[i]);
     }
+    CHECK(seen_memory_used_bytes() == used_before);
 }
 
 int main(int argc, char** argv) {

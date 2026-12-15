@@ -296,6 +296,10 @@ static int64_t worker_entry(int64_t payload) {
     assert(!seen_executor_current_task());
     assert(!seen_executor_context_current((int64_t)(uintptr_t)&context,
         payload, 2, 17, 0));
+    /* Complete the leased-worker start handshake before waiting for cancel;
+       without holding the lease lock, wait returns SEEN_SYNC_INVALID. */
+    assert(seen_executor_core_lease_wait((int64_t)(uintptr_t)&wrapper, bound,
+        payload, 0) == SEEN_SYNC_INVALID);
     assert(seen_executor_core_release_bound(&bound,
         (int64_t)(uintptr_t)&wrapper, payload) == SEEN_SYNC_OK && !bound);
     while (!atomic_load(&probe->cancelled)) { }

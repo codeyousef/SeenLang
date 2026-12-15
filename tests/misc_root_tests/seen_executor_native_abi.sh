@@ -57,7 +57,8 @@ for sanitizer in '' undefined address; do
     run_probe threads "$sanitizer" -Wall -Wextra -Werror \
         -DSEEN_EXECUTOR_THREAD_SLOTS=4 \
         "$ROOT_DIR/tests/compiler_regressions/executor_abi_contract.c" \
-        "$ROOT_DIR/seen_runtime/src/executor_abi.c" -Wl,--wrap=pthread_create
+        "$ROOT_DIR/seen_runtime/src/executor_abi.c" \
+        "$ROOT_DIR/seen_runtime/sync_abi.c" -Wl,--wrap=pthread_create
     run_probe core-leases "$sanitizer" -Wall -Wextra \
         -DSEEN_EXECUTOR_CORE_SLOTS=4 -DSEEN_EXECUTOR_MAX_CORE_REFS=8 \
         -DSEEN_EXECUTOR_CORE_LEASE_SLOTS=4 -DSEEN_EXECUTOR_LEASE_TEST_METRICS=1 \
@@ -67,6 +68,7 @@ for sanitizer in '' undefined address; do
     run_probe placement "$sanitizer" -Wall -Wextra -Werror \
         "$ROOT_DIR/tests/compiler_regressions/executor_placement_contract.c" \
         "$ROOT_DIR/seen_runtime/src/executor_abi.c" \
+        "$ROOT_DIR/seen_runtime/sync_abi.c" \
         -Wl,--wrap=sched_getaffinity -Wl,--wrap=sched_setaffinity -Wl,--wrap=syscall
     run_probe datagrams "$sanitizer" -Wall -Wextra -Werror \
         "$ROOT_DIR/tests/compiler_regressions/executor_datagram_contract.c" \

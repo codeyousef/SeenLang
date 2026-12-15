@@ -347,7 +347,7 @@ static void test_builder_owner_lifetime(void) {
             StringBuilder* sb = (StringBuilder*)seen_pool_alloc(sizeof(StringBuilder));
             sb->parts = seen_arr_new_str_ptr();
             sb->totalLength = 0;
-            seen_arr_push_str_fast(sb->parts, original);
+            seen_arr_push_str(sb->parts, original);
             if (round & 1) {
                 // Adoption releases the old stored String count, but not the
                 // caller's original count, before switching to byte storage.
