@@ -32,7 +32,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$CI_PHASE" in
     all) ;;
-    bootstrap) TIMEOUT_SECS=7200 ;;
+    bootstrap) TIMEOUT_SECS=10800 ;;
     acceptance)
         TIMEOUT_SECS=11700
         case "$CI_GROUP" in

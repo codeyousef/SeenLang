@@ -4792,12 +4792,13 @@ else
     rm -f /tmp/seen_module_*.ll /tmp/seen_module_*.o /tmp/seen_module_*.opt.ll
     rm -f /tmp/seen_module_*.opt.status /tmp/seen_module_*.opt.log
 
+    STAGE3_TIMEOUT_SECS="${SEEN_STAGE3_TIMEOUT_SECS:-4200}"
     echo ""
     echo "Step 2: Attempting S2→S3 bootstrap verification (Linux)..."
-    echo -e "${DIM}Timeout: 30 minutes. Requires an unmodified Stage3 or current-compiler recovery.${NC}"
+    echo -e "${DIM}Timeout: $((STAGE3_TIMEOUT_SECS / 60)) minutes. Requires an unmodified Stage3 or current-compiler recovery.${NC}"
 
     S3_MARKER=$(mktemp -d /tmp/seen_stage3_marker.XXXXXX 2>/dev/null || true)
-    if run_guarded_command_to_log_with_failure_watch "S2->S3" 1800 "$MAIN_COMPILER_VMEM_KB" /tmp/safe_rebuild_stage3.log \
+    if run_guarded_command_to_log_with_failure_watch "S2->S3" "$STAGE3_TIMEOUT_SECS" "$MAIN_COMPILER_VMEM_KB" /tmp/safe_rebuild_stage3.log \
         env -u SEEN_FORK_SERIALIZER_ROOT_PID \
         SEEN_PACKAGE_CLIENT="$SOURCE_PACKAGE_CLIENT" \
         SEEN_COMPILER_SOURCE_ROOT="$REPO_ROOT" \

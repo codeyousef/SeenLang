@@ -7846,6 +7846,57 @@ fun sourceContainsOutsideTripleSlashBlockBodies(source: String,
     return false
 }
 
+fun sourceLineStartsWithOutsideTripleSlashBlockBodies(source: String,
+    prefix: String) r: Bool {
+
+    if prefix == "" {
+        return true
+    }
+    var insideBlock = false
+    var previousLineWasTripleSlash = false
+    var lineStart = 0
+    var pos = 0
+    while pos <= source.length() {
+        var atEnd = 0
+        if pos == source.length() {
+            atEnd = 1
+        }
+        var isNewline = 0
+        if atEnd == 0 {
+            if source.byteAt(pos) == 10 {
+                isNewline = 1
+            }
+        }
+        if isNewline == 1 or atEnd == 1 {
+            let line = source.substring(lineStart, pos)
+            if mainCompilerRawScanIsTripleSlashDelimiterLine(line) {
+                if insideBlock {
+                    insideBlock = false
+                } else {
+                    if not previousLineWasTripleSlash and not
+                        mainCompilerRawScanNextLineStartsWithTripleSlash(
+                            source, pos) {
+
+                        insideBlock = true
+                    }
+                }
+            } else {
+                if not insideBlock {
+                    let trimmed = line.trim()
+                    if trimmed.startsWith(prefix) {
+                        return true
+                    }
+                }
+            }
+            previousLineWasTripleSlash =
+                mainCompilerRawScanLineStartsWithTripleSlash(line)
+            lineStart = pos + 1
+        }
+        pos = pos + 1
+    }
+    return false
+}
+
 fun sourceImportBodyFromLine(line: String) r: String {
     let trimmed = line.trim()
     if trimmed.startsWith("pub import ") {
@@ -15801,6 +15852,12 @@ fun sourcesNeedLinuxPlatformEvdevShim(modulePaths: Array<String>) r: Bool {
 }
 
 fun sourcesNeedSdl3Link(modulePaths: Array<String>) r: Bool {
+    // Split the needle literals so self-hosting compilation never self-matches
+    // this scanner, and require a leading extern declaration line.
+    let sdlExtern = "extern " + "fun SDL_"
+    let sdlExternC = "extern " + "\"C\" fun SDL_"
+    let pubSdlExtern = "pub " + sdlExtern
+    let pubSdlExternC = "pub " + sdlExternC
     var mi = 0
     while mi < modulePaths.length() {
         let modulePath = modulePaths[mi]
@@ -15808,9 +15865,10 @@ fun sourcesNeedSdl3Link(modulePaths: Array<String>) r: Bool {
             return true
         }
         let sourceText = readText(modulePath)
-        if sourceContainsOutsideTripleSlashBlockBodies(sourceText,
-            "extern fun SDL_") or sourceContainsOutsideTripleSlashBlockBodies(
-            sourceText, "extern \"C\" fun SDL_") {
+        if sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, sdlExtern) or
+            sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, sdlExternC) or
+            sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, pubSdlExtern) or
+            sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, pubSdlExternC) {
 
             return true
         }
@@ -15830,6 +15888,9 @@ fun appendHostPkgOrFallbackLinkFlag(linkLibs: String, pkg: String,
 }
 
 fun sourcesNeedTeeHardwareRuntime(modulePaths: Array<String>) r: Bool {
+    let enclaveNeedle = "@" + "enclave"
+    let sealNeedle = "@" + "seal("
+    let attestationNeedle = "@" + "attestation("
     var mi = 0
     while mi < modulePaths.length() {
         let modulePath = modulePaths[mi]
@@ -15838,9 +15899,9 @@ fun sourcesNeedTeeHardwareRuntime(modulePaths: Array<String>) r: Bool {
         }
         let sourceText = readText(modulePath)
         if sourceContainsOutsideTripleSlashBlockBodies(sourceText,
-            "@enclave") or sourceContainsOutsideTripleSlashBlockBodies(
-            sourceText, "@seal(") or sourceContainsOutsideTripleSlashBlockBodies(
-            sourceText, "@attestation(") {
+            enclaveNeedle) or sourceContainsOutsideTripleSlashBlockBodies(
+            sourceText, sealNeedle) or sourceContainsOutsideTripleSlashBlockBodies(
+            sourceText, attestationNeedle) {
 
             return true
         }
