@@ -1492,6 +1492,37 @@ prepare_bootstrap_source_overlay() {
         return 0
     fi
 
+    # A frozen compiler must validate against the exact compatibility contract
+    # it was built with, even while it is compiling a checkout that advances a
+    # breaking alpha ABI. Verify that contract up front; when it already matches
+    # the live release manifest and the compiler/stdlib trees are symlink-free,
+    # compile S1->S2 directly from REPO_ROOT so @__seen_bounds_src embeds the
+    # same source root in Stage 2 and Stage 3 for fixed-point equality.
+    local frozen_compatibility
+    frozen_compatibility="$REPO_ROOT/bootstrap/stage1_frozen.compatibility-manifest.json"
+    local frozen_compatibility_hash
+    frozen_compatibility_hash="$REPO_ROOT/bootstrap/stage1_frozen.compatibility-manifest.sha256"
+    [ -f "$frozen_compatibility" ] && [ ! -L "$frozen_compatibility" ] || {
+        echo -e "${RED}ERROR: missing frozen compatibility manifest.${NC}" >&2
+        return 1
+    }
+    [ -f "$frozen_compatibility_hash" ] &&
+        [ ! -L "$frozen_compatibility_hash" ] &&
+        verify_hash "$frozen_compatibility_hash" || {
+
+        echo -e "${RED}ERROR: frozen compatibility manifest integrity check failed.${NC}" >&2
+        return 1
+    }
+    if [ -f "$REPO_ROOT/releases/compatibility-manifest.json" ] &&
+        [ ! -L "$REPO_ROOT/releases/compatibility-manifest.json" ] &&
+        cmp -s "$frozen_compatibility" "$REPO_ROOT/releases/compatibility-manifest.json" &&
+        ! find "$REPO_ROOT/compiler_seen/src" "$REPO_ROOT/seen_std" -type l -print -quit 2>/dev/null | grep -q .; then
+
+        BOOTSTRAP_SOURCE_ROOT="$REPO_ROOT"
+        echo -e "${YELLOW}Bootstrap source view matches checkout manifest: building S1->S2 from checkout root.${NC}"
+        return 0
+    fi
+
     BOOTSTRAP_SOURCE_ROOT=$(mktemp -d /tmp/seen_bootstrap_source.XXXXXX)
     for entry in "$REPO_ROOT"/*; do
         local base
@@ -1545,25 +1576,6 @@ prepare_bootstrap_source_overlay() {
     # layout that a published package archive contains.
     copy_bootstrap_seen_tree "$REPO_ROOT/seen_std" "$BOOTSTRAP_SOURCE_ROOT/seen_std"
 
-    # A frozen compiler must validate against the exact compatibility contract
-    # it was built with, even while it is compiling a checkout that advances a
-    # breaking alpha ABI. Keep that immutable contract separate from the live
-    # release manifest; produced compilers use the live checkout root.
-    local frozen_compatibility
-    frozen_compatibility="$REPO_ROOT/bootstrap/stage1_frozen.compatibility-manifest.json"
-    local frozen_compatibility_hash
-    frozen_compatibility_hash="$REPO_ROOT/bootstrap/stage1_frozen.compatibility-manifest.sha256"
-    [ -f "$frozen_compatibility" ] && [ ! -L "$frozen_compatibility" ] || {
-        echo -e "${RED}ERROR: missing frozen compatibility manifest.${NC}" >&2
-        return 1
-    }
-    [ -f "$frozen_compatibility_hash" ] &&
-        [ ! -L "$frozen_compatibility_hash" ] &&
-        verify_hash "$frozen_compatibility_hash" || {
-
-        echo -e "${RED}ERROR: frozen compatibility manifest integrity check failed.${NC}" >&2
-        return 1
-    }
     mkdir -p "$BOOTSTRAP_SOURCE_ROOT/releases"
     for entry in "$REPO_ROOT/releases"/*; do
         [ -e "$entry" ] || continue
