@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <pthread.h>
 
-#define THREADS 8
+#define THREADS 4
 #define ROUNDS 25
 
 static pthread_barrier_t g_start;
@@ -33,7 +33,7 @@ static void run_round(void* (*worker)(void*)) {
     pthread_t threads[THREADS];
     pthread_barrier_init(&g_start, NULL, THREADS);
     for (int i = 0; i < THREADS; i++) {
-        pthread_create(&threads[i], NULL, worker, (void*)(intptr_t)i);
+        assert(pthread_create(&threads[i], NULL, worker, (void*)(intptr_t)i) == 0);
     }
     for (int i = 0; i < THREADS; i++) pthread_join(threads[i], NULL);
     pthread_barrier_destroy(&g_start);

@@ -21,6 +21,9 @@ if ! printf '#include <vulkan/vulkan.h>\nint main(void){return vkCreateInstance=
 fi
 echo "GPU init race evidence: $WORK"
 ulimit -c 0
+# Bound Mesa Lavapipe worker threads so software Vulkan stays within the
+# verified pids.max=24 task ceiling alongside the racing init/shutdown threads.
+export LP_NUM_THREADS=1
 for mode in plain undefined; do
     flags=()
     if [ "$mode" != plain ]; then flags=(-fsanitize="$mode" -fno-sanitize-recover=all); fi
