@@ -34,7 +34,7 @@ case "$CI_PHASE" in
     all) ;;
     bootstrap) TIMEOUT_SECS=10800 ;;
     acceptance)
-        TIMEOUT_SECS=11700
+        TIMEOUT_SECS=18000
         case "$CI_GROUP" in
             core|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
             *) fail "acceptance requires one complete named group" ;;

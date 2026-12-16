@@ -95,7 +95,7 @@ done
 
 llvm_root="$RUNNER_TEMP/seen-llvm-20/bin"
 mkdir -p -- "$llvm_root"
-for llvm_tool in clang clang++ opt llvm-as llvm-link llc llvm-profdata \
+for llvm_tool in clang clang++ opt llvm-as llvm-link llc lli llvm-profdata \
     llvm-cov llvm-nm llvm-ar llvm-dis llvm-objdump ld.lld lld wasm-ld; do
     versioned_tool="/usr/bin/${llvm_tool}-20"
     [ -x "$versioned_tool" ] || fail "pinned LLVM 20 tool is unavailable: $versioned_tool"
