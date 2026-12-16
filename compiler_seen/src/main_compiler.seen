@@ -16518,10 +16518,20 @@ fun compileOptimizeModulesPhase(
             var moduleObjCmd = llvmOptScriptTool + " --thinlto-bc " +
                 mainCompilerShellQuote(optFile) + " -o " +
                 mainCompilerShellQuote(objFile)
+            let fastArm64Llc = normalizedCrossTarget == "linux-arm64" or
+                normalizedCrossTarget == "macos-arm64" or
+                normalizedCrossTarget == "ios-arm64" or
+                normalizedCrossTarget == "ios-sim-arm64" or
+                (normalizedCrossTarget == "" and
+                    (detectHostTargetName() == "linux-arm64" or
+                        detectHostTargetName() == "macos-arm64"))
             if g_picMode == 1 and normalizedCrossTarget != "android-arm64" and normalizedCrossTarget != "linux-riscv64" {
                 var picLlcOptLevel = "-O3"
                 if g_fastMode == 1 {
                     picLlcOptLevel = "-O1"
+                    if fastArm64Llc {
+                        picLlcOptLevel = "-O0"
+                    }
                 } else {
                     if g_O2Mode == 1 {
                         picLlcOptLevel = "-O2"
@@ -16534,8 +16544,13 @@ fun compileOptimizeModulesPhase(
                     mainCompilerShellQuote(objFile)
             }
             if g_fastMode == 1 and normalizedCrossTarget != "android-arm64" and normalizedCrossTarget != "linux-riscv64" {
+                var fastLlcOptLevel = "-O1"
+                if fastArm64Llc {
+                    fastLlcOptLevel = "-O0"
+                }
                 moduleObjCmd = llvmLlcTool +
-                    " -filetype=obj -O1 -function-sections -data-sections" +
+                    " -filetype=obj " + fastLlcOptLevel +
+                    " -function-sections -data-sections" +
                     " -relocation-model=pic " +
                     mainCompilerShellQuote(optFile) + " -o " +
                     mainCompilerShellQuote(objFile)

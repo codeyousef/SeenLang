@@ -88,18 +88,12 @@ if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ ! -L "$TMPDIR" ] &&
     [ -w "$TMPDIR" ] && command -v flock >/dev/null 2>&1; then
     ATTESTED_CLASSIFY_LOCK="$TMPDIR/.seen-attested-classify.lock"
 fi
-if [ -n "$ATTESTED_CLASSIFY_LOCK" ] &&
-    exec 9>>"$ATTESTED_CLASSIFY_LOCK" 2>/dev/null; then
-    flock 9 || {
-        exec 9>&-
-        fail "could not acquire compiler containment verification lock"
-    }
-    CAPABILITY=$(bash "$CAPPED_ENTRY" --classify-active "$SCOPE" \
-        --compiler "$COMPILER") || {
-        exec 9>&-
-        fail "compiler containment verification failed"
-    }
-    exec 9>&-
+if [ -n "$ATTESTED_CLASSIFY_LOCK" ]; then
+    {
+        flock 9 || fail "could not acquire compiler containment verification lock"
+        CAPABILITY=$(bash "$CAPPED_ENTRY" --classify-active "$SCOPE" \
+            --compiler "$COMPILER") || fail "compiler containment verification failed"
+    } 9>>"$ATTESTED_CLASSIFY_LOCK"
 else
     CAPABILITY=$(bash "$CAPPED_ENTRY" --classify-active "$SCOPE" \
         --compiler "$COMPILER") || fail "compiler containment verification failed"

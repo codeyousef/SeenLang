@@ -105,7 +105,7 @@ done
 # Include scheduler clients: synchronization owners and nested joins exercise
 # the same executor implementation, so their profiles belong to this scope.
 EXECUTOR_COMPILE_FLAGS=(--coverage)
-coverage_sources=(async-002a async-002a-adverse async-002b async-002b-adverse async-002c async-002f async-002g)
+coverage_sources=(async-002a async-002a-adverse async-002b async-002b-adverse async-002c async-002c-adverse async-002f async-002f-adverse async-002g)
 coverage_arguments=()
 for name in "${coverage_sources[@]}"; do
     export LLVM_PROFILE_FILE="$TMP_DIR/$name.profraw"
