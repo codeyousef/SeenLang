@@ -72,7 +72,7 @@ def verify_inputs(root, work):
     manifest = io.read_file(work / "inputs/native-candidate.json", 1024 * 1024)
     require(hashlib.sha256(manifest).hexdigest() == saved["native_manifest_sha256"],
             "native manifest changed during execution")
-    archive = io.read_file(Path(saved["archive"]), 64 * 1024 * 1024)
+    archive = io.read_file(Path(saved["archive"]), inputs.TOTAL_MAX)
     require(hashlib.sha256(archive).hexdigest() == saved["archive_sha256"],
             "input archive changed during execution")
     return io.decode(manifest)
@@ -87,7 +87,7 @@ def prepare(args):
             pass
         else:
             raise ValueError("native-arm64: report must be a new file")
-    payload = io.read_file(archive, 64 * 1024 * 1024)
+    payload = io.read_file(archive, inputs.TOTAL_MAX)
     subprocess.run([sys.executable, str(args.root / "scripts/ci_linux_arm64_inputs.py"),
                     "unpack", "--root", str(args.root), "--candidate", str(candidate),
                     "--archive", str(archive), "--output", str(args.work / "inputs")], check=True)

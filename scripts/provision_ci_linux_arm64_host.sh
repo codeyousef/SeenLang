@@ -57,7 +57,23 @@ done
 apt_options=(-o APT::Get::AllowUnauthenticated=false
     -o Acquire::AllowInsecureRepositories=false
     -o Acquire::AllowDowngradeToInsecureRepositories=false)
-sudo -n apt-get "${apt_options[@]}" update
+# Remove unrelated preinstalled third-party apt sources (e.g. packages.microsoft.com)
+# whose transient 403/5xx responses can abort apt-get update even though none of
+# the pinned Ubuntu/LLVM toolchain packages come from them.
+sudo -n rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+    /etc/apt/sources.list.d/microsoft-prod.sources
+apt_update_ok=0
+for apt_attempt in 1 2 3; do
+    if sudo -n apt-get "${apt_options[@]}" update; then
+        apt_update_ok=1
+        break
+    fi
+    if [ "$apt_attempt" -lt 3 ]; then
+        echo "ci-arm64-host-provision: retrying apt-get update (attempt $((apt_attempt + 1))/3)" >&2
+        sleep 5
+    fi
+done
+[ "$apt_update_ok" = 1 ] || fail "apt-get update failed after retries"
 sudo -n apt-get "${apt_options[@]}" install --yes --no-install-recommends \
     bubblewrap ripgrep strace apparmor python3 build-essential binutils \
     libc6-dev pkg-config procps util-linux coreutils git
