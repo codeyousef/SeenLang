@@ -43,7 +43,7 @@ class HostedBudget(unittest.TestCase):
     def test_all_hosted_phases_subtract_setup_reserve_and_rounding(self):
         if self.now() < 192:
             self.skipTest("requires at least 192s host uptime")
-        for phase, limit in (("bootstrap", 10800), ("acceptance", 18000),
+        for phase, limit in (("bootstrap", 10800), ("acceptance", 21300),
                              ("native-arm-inputs", 8700), ("native-arm", 3000),
                              ("native-windows-inputs", 3000), ("finalize", 1800)):
             result = self.preflight(phase, self.now() - 192)

@@ -14,6 +14,7 @@ ATTESTED="${SEEN_ATTESTED_COMPILER_RUNNER:?}"
 ROOT_DIR="$ROOT"
 TMP_DIR="$(mktemp -d "$SEEN_ARTIFACT_ROOT/value-call-boxing.XXXXXX")"
 FIXTURE_ARTIFACT_PREFIX=value-call-boxing
+FIXTURE_REUSE_OBJECTS=1
 ATTESTED_SEEN="$ATTESTED"
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 export SEEN_COMPILER_SOURCE_ROOT="$ROOT" SEEN_DATA_PATH="$ROOT/languages"
@@ -127,6 +128,8 @@ grep -Fxq 'PASS: inherited descriptors preserve canonical body and concrete clea
 compile_case fast bound-method-identity "$ROOT/compiler_seen/tests/bound_method_identity.seen"
 grep -Fxq 'PASS: generic methods resolve exact definition-scoped trait bounds' "$TMP_DIR/bound-method-identity-fast.log"
 
+# construction-entry inspects fresh module IR below, so disable object cache reuse only here.
+FIXTURE_REUSE_OBJECTS=0
 for profile in fast release undefined address; do
     compile_case "$profile" construction-entry "$ROOT/tests/fixtures/construction-temp-entry/main.seen"
     grep -Fxq 'PASS: construction entry spills scale and preserve early-exit cleanup' "$TMP_DIR/construction-entry-$profile.log"
