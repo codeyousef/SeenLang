@@ -14,7 +14,7 @@ MAX_RUNS = 20
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?")
-ACCEPTANCE_GROUPS = ("core", "io-simd", "gpu-emitter", "gpu-runtime", "async", "regressions")
+ACCEPTANCE_GROUPS = ("core-1", "core-2", "core-3", "io-simd", "gpu-emitter", "gpu-runtime", "async", "regressions")
 EXPECTED_JOBS = {"bootstrap", "native-arm-inputs", "native-arm",
                  "native-windows-inputs", "native-windows", "required",
                  *(f"acceptance ({group})" for group in ACCEPTANCE_GROUPS)}

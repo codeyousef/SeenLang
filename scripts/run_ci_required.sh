@@ -36,7 +36,7 @@ case "$CI_PHASE" in
     acceptance)
         TIMEOUT_SECS=21300
         case "$CI_GROUP" in
-            core|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
+            core|core-1|core-2|core-3|io-simd|gpu-emitter|gpu-runtime|async|regressions) ;;
             *) fail "acceptance requires one complete named group" ;;
         esac
         ;;

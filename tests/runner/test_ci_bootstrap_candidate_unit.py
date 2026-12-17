@@ -266,7 +266,7 @@ class Tests(unittest.TestCase):
 
     def test_missing_receipt_blocks_install_and_preserves_old_certification(self):
         self.journal_all()
-        for group in ("core", "gpu-runtime", "async"):
+        for group in ("core-1", "gpu-runtime", "async"):
             with self.subTest(group=group):
                 path = self.receipts / (group + ".json")
                 original = path.read_bytes()
@@ -276,7 +276,7 @@ class Tests(unittest.TestCase):
 
     def test_extra_receipt_blocks_install(self):
         self.journal_all()
-        (self.receipts / "extra.json").write_bytes((self.receipts / "core.json").read_bytes())
+        (self.receipts / "extra.json").write_bytes((self.receipts / "core-1.json").read_bytes())
         self.reject_finalize()
 
     def test_obsolete_combined_receipt_cannot_replace_required_completion(self):
@@ -304,7 +304,7 @@ class Tests(unittest.TestCase):
             path = self.receipts / (group + ".json")
             original = json.loads(path.read_bytes())
             for field, replacement in (
-                ("group", "io-simd" if group == "core" else "core"),
+                ("group", "io-simd" if group == "core-1" else "core-1"),
                 ("source_tree", "c" * 40), ("candidate_manifest_sha256", "d" * 64),
                 ("compiler_sha256", "e" * 64),
             ):
@@ -316,15 +316,15 @@ class Tests(unittest.TestCase):
                         candidate.finalize(self.root, self.output, self.receipts)
                     self.assert_unchanged(files)
             path.write_bytes(candidate.encode(original))
-        path = self.receipts / "core.json"
-        path.write_bytes(path.read_bytes().replace(b'"group":"core"', b'"group":"core","group":"core"'))
+        path = self.receipts / "core-1.json"
+        path.write_bytes(path.read_bytes().replace(b'"group":"core-1"', b'"group":"core-1","group":"core-1"'))
         with self.assertRaises(candidate.ArtifactError):
             candidate.finalize(self.root, self.output, self.receipts)
         self.assert_unchanged(files)
 
     def test_receipt_symlink_and_oversize_are_rejected(self):
         self.journal_all()
-        path = self.receipts / "core.json"
+        path = self.receipts / "core-1.json"
         original = path.read_bytes()
         path.unlink()
         path.symlink_to(self.receipts / "io-simd.json")
@@ -336,7 +336,7 @@ class Tests(unittest.TestCase):
 
     def test_invalid_scope_receipts_block_install(self):
         self.journal_all()
-        path = self.receipts / "core.json"
+        path = self.receipts / "core-1.json"
         original = json.loads(path.read_bytes())
         files = self.previous_install()
         for field, replacement in (
@@ -365,10 +365,10 @@ class Tests(unittest.TestCase):
         self.reject_finalize()
 
     def test_recording_outside_actual_scope_never_creates_receipt(self):
-        output = self.receipts / "core.json"
+        output = self.receipts / "core-1.json"
         with patch.dict(os.environ, {"SEEN_MEMORY_GUARD_IN_SCOPE": "0"}):
             with self.assertRaises(candidate.ArtifactError):
-                candidate.record_group(self.root, self.output, "core", output)
+                candidate.record_group(self.root, self.output, "core-1", output)
         self.assertFalse(output.exists())
 
     def test_finalize_installs_only_after_all_groups_and_removes_obsolete_stamp(self):
@@ -526,12 +526,12 @@ class Tests(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_record_group_rejects_duplicate_and_mismatched_receipt_names(self):
-        output = self.receipts / "core.json"
+        output = self.receipts / "core-1.json"
         with patch.object(candidate, "live_scope", return_value=observed_scope()):
-            candidate.record_group(self.root, self.output, "core", output)
+            candidate.record_group(self.root, self.output, "core-1", output)
             original = output.read_bytes()
             with self.assertRaises(FileExistsError):
-                candidate.record_group(self.root, self.output, "core", output)
+                candidate.record_group(self.root, self.output, "core-1", output)
             self.assertEqual(output.read_bytes(), original)
             with self.assertRaises(candidate.ArtifactError):
                 candidate.record_group(self.root, self.output, "io-simd", output)
