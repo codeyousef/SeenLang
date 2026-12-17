@@ -16237,6 +16237,10 @@ fun compileCommandWithOptions(inputFile: String, outputFile: String, profile: St
 var g_releaseMode: Bool = false
 // Release LTO policy is explicit after CLI normalization: full or thin.
 var g_ltoMode: String = ""
+// 1 when this release build hands the merged program and the core C runtime
+// to the linker as one full-LTO unit (see releaseFullRuntimeLtoEligible).
+// Set per compile before the release merge; Int, not Bool -- Stage1 limitation.
+var g_releaseRuntimeFullLto = 0
 // Emit LLVM IR flag: saves .ll files alongside output for debugging
 var g_emitLlvm: Bool = false
 // Emit per-module raw IR to a directory for downstream packaging/cross-build tools.
@@ -16841,7 +16845,8 @@ fun compileCoreRuntimeObjectsPhase(
     }
     if normalizedCrossTarget == "" and sanitizePolicy == "" {
         let runtimeSig = runtimeObjectBuildSignature("seen_runtime",
-            runtimeSrc, clangMarch, picCompileFlag, sanitizerClangFlags,
+            runtimeSrc, nativeCoreRuntimeSignatureMarch(clangMarch),
+            picCompileFlag, sanitizerClangFlags,
             pgoRuntimeSignatureFlags, effectiveTarget, teeRuntimeCompileFlags,
             runtimeSourcesSignature)
         let runtimeObjForSig = runtimeObjectCachePath("seen_runtime",
@@ -16854,7 +16859,7 @@ fun compileCoreRuntimeObjectsPhase(
         if not runtimeObjectIsFresh(runtimeObj, runtimeSig) {
             println("  [3a] Pre-compiling runtime...")
             let runtimeCompileCommand = nativeRuntimeCompilePrefix +
-                " -O3 -flto=thin " + clangMarch +
+                " -O3" + nativeCoreRuntimeLtoFlag() + clangMarch +
                 " -ffunction-sections -fdata-sections -pthread" +
                 sanitizerClangFlags + pgoClangFlags + picCompileFlag +
                 " -c" + nativeRuntimeIncludeFlags + " " +
@@ -17475,8 +17480,16 @@ fun compileLinkPhase(
             println("    Skipping region runtime for " + effectiveTarget + " (no supported target-specific implementation yet)")
         }
     } else {
+        // Sanitized links use a plain -O3 runtime; only the default native
+        // path changes LTO flavor with the release program unit.
+        var regionMarchSig = clangMarch
+        var regionLtoFlag = " -flto=thin "
+        if sanitizePolicy == "" {
+            regionMarchSig = nativeCoreRuntimeSignatureMarch(clangMarch)
+            regionLtoFlag = nativeCoreRuntimeLtoFlag()
+        }
         let regionSig = runtimeObjectBuildSignature("seen_region",
-            regionSrc, clangMarch, picCompileFlag, sanitizerClangFlags,
+            regionSrc, regionMarchSig, picCompileFlag, sanitizerClangFlags,
             pgoRuntimeSignatureFlags, effectiveTarget, "",
             runtimeSourcesSignature)
         regionObj = runtimeObjectCachePath("seen_region", regionSig)
@@ -17486,7 +17499,7 @@ fun compileLinkPhase(
         }
         if not runtimeObjectIsFresh(regionObj, regionSig) {
             let hostRegionCommand = nativeRuntimeCompilePrefix +
-                " -O3 -flto=thin " + clangMarch +
+                " -O3" + regionLtoFlag + clangMarch +
                 " -ffunction-sections -fdata-sections" + picCompileFlag +
                 sanitizerClangFlags + pgoClangFlags +
                 " -c" + nativeRuntimeIncludeFlags + " " +
@@ -18614,10 +18627,11 @@ fun compileReleaseMergePhase(
                 return 1
             }
             if modulePaths.length() <= 1 {
-                // This is already a complete program. Emit native code with
-                // the resolved CPU instead of sending post-link profile flags
-                // through ThinLTO a second time. Never link the old bitcode if
-                // native emission fails.
+                // This is already a complete program. Either hand it to the
+                // linker as full-LTO bitcode next to the runtime, or emit
+                // native code with the resolved CPU instead of sending
+                // post-link profile flags through ThinLTO a second time.
+                // Never link the old bitcode if emission fails.
                 if llvmLlcTool == "" {
                     println("Error: [core.rel.003.platform] full LTO requires llc")
                     return 1
@@ -18628,7 +18642,8 @@ fun compileReleaseMergePhase(
                     " -filetype=obj -O3 -relocation-model=pic -mcpu=" +
                     llvmLlcCpu + " " + mainCompilerShellQuote(completeIr) +
                     " -o " + mainCompilerShellQuote(completeObj)
-                let completeResult: CommandResult = runCommand(completeCmd)
+                let completeResult: CommandResult = emitReleaseProgramObject(
+                    llvmOptTool, completeCmd, completeIr, completeObj)
                 if not commandWasSuccessful(completeResult) or
                     not exists(completeObj) {
 
@@ -18656,11 +18671,20 @@ fun compileReleaseMergePhase(
             } else {
                 println("  [2.5] Release mode: cross-module LTO merge (" + llFiles.length().toString() + " modules)...")
                 let releaseMergeStart = getTraceTimeSeconds()
+                // The cached unit is either full-LTO bitcode or a native
+                // object; the mode is part of both key and identity so one is
+                // never linked where the other is expected.
+                var releaseUnitMode = "native-object"
+                if g_releaseRuntimeFullLto == 1 {
+                    releaseUnitMode = "full-lto-bitcode"
+                }
                 let releaseCacheKey = releaseLtoCacheKey(cacheSignature,
-                    registryHash, llFiles, llvmLlcCpu)
+                    registryHash, llFiles, llvmLlcCpu + "|unit=" +
+                    releaseUnitMode)
                 let releaseCacheObj = releaseLtoCacheObjectPath(releaseCacheKey)
                 let releaseCacheIdentity =
-                    "seen-release-lto-cache-record-v1\nkey=" +
+                    "seen-release-lto-cache-record-v2\nunit=" +
+                    releaseUnitMode + "\nkey=" +
                     releaseCacheKey + "\n" + cacheSignature
                 if releaseCacheObj != "" and cachedObjectIsFresh(
                     releaseCacheObj, releaseCacheIdentity) {
@@ -18708,7 +18732,8 @@ fun compileReleaseMergePhase(
                         let mergedOptCmd = llvmOptTool +
                             " -passes='function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," +
                             buildPgoOptPasses(pgoMode) +
-                            "internalize,default<O3>,function(loop-unroll-and-jam)' -internalize-public-api-list=main -inline-threshold=2000 -S " +
+                            "internalize,default<O3>,function(loop-unroll-and-jam)' -internalize-public-api-list=main -inline-threshold=2000 -mcpu=" +
+                            llvmLlcCpu + " -S " +
                             mainCompilerShellQuote(mergedInput) + " -o " +
                             mainCompilerShellQuote(mergedOpt) +
                             buildPgoOptFlags(pgoMode, pgoPath)
@@ -18721,7 +18746,9 @@ fun compileReleaseMergePhase(
                                 llvmLlcCpu + " " +
                                 mainCompilerShellQuote(mergedOpt) + " -o " +
                                 mainCompilerShellQuote(mergedObj)
-                            let mergedLlcResult: CommandResult = runCommand(mergedLlcCmd)
+                            let mergedLlcResult: CommandResult =
+                                emitReleaseProgramObject(llvmOptTool,
+                                    mergedLlcCmd, mergedOpt, mergedObj)
                             if commandWasSuccessful(mergedLlcResult) {
                                 // Replace all per-module object files with single merged object
                                 mergedObjectOut.push(mergedObj)
@@ -18764,6 +18791,55 @@ fun compileReleaseMergePhase(
         }
     }
     return 0
+}
+
+///
+Native Linux --release builds with --lto=full link the merged program and the
+core C runtime (seen_runtime.c, seen_region.c) as one full-LTO unit, so the
+optimizer can inline allocator, string and collection fast paths into user
+code. Lowering the program to a native object first (the old path) hid every
+runtime body from the program; ThinLTO import was measured slower than both
+because it splits runtime helpers from the static callees they inline.
+Every other mode keeps its native-object or ThinLTO path: cross targets,
+sanitizers/coverage, PGO, PIC, object manifests, exported modules, and macOS
+(ld64 LTO is not exercised here).
+///
+fun releaseFullRuntimeLtoEligible(normalizedCrossTarget: String,
+    hostOS: String, sanitizePolicy: String, instrumentationFlags: String,
+    pgoMode: String, modulePaths: Array<String>) r: Bool {
+
+    if not g_releaseMode or g_ltoMode != "full" { return false }
+    if normalizedCrossTarget != "" or hostOS != "Linux" { return false }
+    if sanitizePolicy != "" or instrumentationFlags != "" { return false }
+    if pgoMode != "" or g_picMode != 0 or g_fastMode != 0 { return false }
+    if g_objectManifestPath != "" or g_generatedTestMainMode != 0 { return false }
+    if sourcesContainExportDecorator(modulePaths) { return false }
+    return true
+}
+
+// LTO flavor of the native core runtime objects (seen_runtime.c and
+// seen_region.c). The flavor is part of their cache signature as well.
+fun nativeCoreRuntimeLtoFlag() r: String {
+    if g_releaseRuntimeFullLto == 1 { return " -flto=full " }
+    return " -flto=thin "
+}
+
+fun nativeCoreRuntimeSignatureMarch(clangMarch: String) r: String {
+    if g_releaseRuntimeFullLto == 1 { return clangMarch + "|lto=full" }
+    return clangMarch
+}
+
+// Emits the program unit for the final link: full-LTO bitcode when the
+// runtime joins the same LTO unit, otherwise a native object from llc.
+fun emitReleaseProgramObject(llvmOptTool: String, llcCommand: String,
+    optimizedIr: String, objectPath: String) r: CommandResult {
+
+    if g_releaseRuntimeFullLto == 1 {
+        return runCommand(llvmOptTool + " " +
+            mainCompilerShellQuote(optimizedIr) + " -o " +
+            mainCompilerShellQuote(objectPath))
+    }
+    return runCommand(llcCommand)
 }
 
 fun configureCompileCrossTargetTriple(normalizedCrossTarget: String, crossTarget: String) r: Void {
@@ -19647,6 +19723,12 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     let clangMarch = hostTargetInfo[1]
     let llvmLlcCpu = hostTargetInfo[2]
 
+    g_releaseRuntimeFullLto = 0
+    if releaseFullRuntimeLtoEligible(normalizedCrossTarget, hostOS,
+        sanitizePolicy, moduleInstrumentationFlags, pgoMode, modulePaths) {
+
+        g_releaseRuntimeFullLto = 1
+    }
     let mergedObjectOut = Array<String>()
     let releaseMergeStatus = compileReleaseMergePhase(
         outputFile, cacheSignature, registryHash, normalizedCrossTarget,
