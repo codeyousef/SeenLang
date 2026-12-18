@@ -3,8 +3,8 @@
 # seen/sdl3, seen/gamepad, seen/window, seen/audio) compile and run their
 # contracts against the real system libraries, headless: OpenAL Soft's null
 # output, SDL3's dummy video/audio drivers and an SDL virtual gamepad.
-# seen/steam is verified to LLVM IR only (Steamworks is proprietary and not
-# installed on test hosts). A missing system library is a failure, not a skip.
+# seen/steam is verified to LLVM IR and run against a stand-in library
+# (Steamworks is proprietary and not installed on test hosts). A missing system library is a failure, not a skip.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -137,6 +137,33 @@ for symbol in SteamAPI_Init SteamAPI_RunCallbacks SteamAPI_Shutdown SteamAPI_IsS
     }
 done
 echo "PASS: seen/steam emits verified IR against the SteamAPI C ABI"
+
+# The same package run against a stand-in library with that C ABI.
+mkdir -p "$TMP_DIR/steam-lib"
+clang++ -O1 -shared -fPIC -Wall -Werror \
+    "$ROOT_DIR/packages/seen_steam/tests/steam_api_stub.cpp" \
+    -o "$TMP_DIR/steam-lib/libsteam_api.so"
+LIBRARY_PATH="$TMP_DIR/steam-lib${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+    compile_package_test seen_steam tests/steam_abi_contract.seen "$TMP_DIR/steam-abi"
+cat >"$TMP_DIR/steam.want" <<'EOF'
+false false false true
+false false true true true true false
+0.25 true 3.5 false
+-7 true 12
+false false true false false 4096 true
+false true false
+EOF
+LD_LIBRARY_PATH="$TMP_DIR/steam-lib" timeout --foreground --kill-after=5s 120s \
+    "$TMP_DIR/steam-abi" >"$TMP_DIR/steam.got" 2>&1 || {
+    tail -c 4096 "$TMP_DIR/steam.got" >&2
+    echo "FAIL: seen/steam contract exited non-zero" >&2
+    exit 1
+}
+diff -u "$TMP_DIR/steam.want" "$TMP_DIR/steam.got" || {
+    echo "FAIL: seen/steam reads C bool or float values wrongly" >&2
+    exit 1
+}
+echo "PASS: seen/steam reads one-byte bools and 32-bit floats"
 
 # seen/platform-linux: ALSA null PCM, PipeWire, libevdev; X11 on a private Xvfb.
 compile_package_test seen_platform_linux tests/platform_linux_contract.seen "$TMP_DIR/platform-linux"
