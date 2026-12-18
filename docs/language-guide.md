@@ -151,6 +151,9 @@ passed for a nullable parameter. Named arguments are judged against the
 parameter they name, constructor arguments against the fields they
 initialize, and the arguments of a function value against its type. A
 function parameter takes a function or a lambda with exactly its parameters.
+The same rule holds wherever else a value meets a declared type (a `return`,
+an annotated `let`/`var`, an assignment, a field); there it is `E_VALUE_TYPE`,
+except that a number may flow into a `Bool` and means `value != 0`.
 
 ### Trailing lambdas
 

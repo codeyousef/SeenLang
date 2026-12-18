@@ -120,7 +120,8 @@ require(limits["memory.swap.max"] == 0, "report observed enabled cgroup swap")
 with Path(sys.argv[2]).open("rb") as source:
     digest = hashlib.file_digest(source, "sha256").hexdigest()
 source_root = Path(sys.argv[3])
-source_paths = sorted((source_root / "seen_std/src/compute").glob("*.seen"))
+source_paths = sorted(path for package in ("seen_compute", "seen_vulkan_compute", "seen_cuda")
+                      for path in (source_root / "packages" / package / "src").glob("*.seen"))
 source_paths.extend(source_root / "tests/production_gpu_runtime" / name for name in (
     "vulkan_trace_contract.seen", "vulkan_trace_fault_driver.c", "vulkan_recovery_fault_driver.c",
     "vulkan_graph_fault_driver.c", "vulkan_fault_driver.c", "vulkan_abi_oracle.c"))

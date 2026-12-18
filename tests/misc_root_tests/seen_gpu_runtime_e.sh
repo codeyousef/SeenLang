@@ -143,12 +143,12 @@ seen_verify_source_coverage "$TMP_DIR/pipeline" \
     --fixture "$TMP_DIR/artifact-adverse-coverage-fast" "$TMP_DIR/artifact-adverse.profraw" \
     --fixture "$TMP_DIR/cache-adverse-coverage-fast" "$TMP_DIR/cache-adverse.profdata" \
     --fixture "$TMP_DIR/pipeline-fault-coverage-fast" "$TMP_DIR/pipeline-fault.profdata" \
-    --source seen_std/src/compute/vulkan_pipeline_artifact.seen \
-    --source seen_std/src/compute/vulkan_pipeline_cache.seen \
-    --source seen_std/src/compute/vulkan_pipeline_cache_file.seen \
-    --source seen_std/src/compute/vulkan_pipeline_device.seen \
-    --source seen_std/src/compute/vulkan_pipeline.seen \
-    --source seen_std/src/compute/vulkan_pipeline_dispatch.seen || coverage_status=$?
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_artifact.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_cache.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_cache_file.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_device.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_dispatch.seen || coverage_status=$?
 python3 - "$TMP_DIR/pipeline-coverage.json" "$TMP_DIR/pipeline-coverage-branches.json" <<'PY'
 import json,pathlib,sys
 report=json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -161,10 +161,10 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps({'files':files},separators=(',',
 PY
 [ "$coverage_status" = 0 ] || exit "$coverage_status"
 python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$TMP_DIR/pipeline-coverage.json" \
-    --source seen_std/src/compute/vulkan_pipeline_artifact.seen --min-lines 90 --min-branches 90 \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_artifact.seen --min-lines 90 --min-branches 90 \
     > "$TMP_DIR/artifact-parser-coverage-summary.json"
 python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$TMP_DIR/pipeline-coverage.json" \
-    --source seen_std/src/compute/vulkan_pipeline_cache.seen --min-lines 90 --min-branches 90 \
+    --source packages/seen_vulkan_compute/src/vulkan_pipeline_cache.seen --min-lines 90 --min-branches 90 \
     > "$TMP_DIR/cache-parser-coverage-summary.json"
 # Real hardware is never a fallback for a missing software class, nor the reverse.
 if [ "${SEEN_VULKAN_PIPELINE_HARDWARE:-}" = rtx4090 ]; then

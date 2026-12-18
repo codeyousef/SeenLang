@@ -118,7 +118,7 @@ if limits["memory.swap.max"] != 0:
     raise SystemExit("FAIL: quantized report observed enabled cgroup swap")
 with compiler.open("rb") as source:
     digest = hashlib.file_digest(source, "sha256").hexdigest()
-paths = ("seen_std/src/simd/quantized_decode.seen", "seen_std/src/inference/quantized_formats.seen",
+paths = ("packages/seen_inference/src/simd_decode.seen", "packages/seen_inference/src/quantized_formats.seen",
          "tests/inference_simd/quantized_benchmark.seen", "tests/inference_simd/quantized_fixture_support.seen",
          "tests/misc_root_tests/seen_inf_simd_f.sh")
 model = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()

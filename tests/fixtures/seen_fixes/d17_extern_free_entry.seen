@@ -1,0 +1,33 @@
+// D17: a program's `extern "C" fun free` stays a C function and never turns
+// the compiler's own `x.free()` (Option.intoSome's `this.free()` in
+// core/option.seen) into a call to it: that was reported as E009
+// "unresolved function `free`" at core/option.seen. The libc allocator
+// externs also link: the runtime's own unused declarations of them made
+// each an invalid redefinition.
+extern "C" fun malloc(size: Int) r: *Void
+extern "C" fun realloc(ptr: *Void, size: Int) r: *Void
+extern "C" fun free(ptr: *Void) r: Void
+
+class Cell { var n: Int }
+
+fun find(k: Int) r: Cell? {
+    if k > 0 { return Cell{n: k} }
+    return null
+}
+
+fun main() r: Int {
+    unsafe {
+        let raw = malloc(16)
+        let grown = realloc(raw, 64)
+        if grown == null { abort("D17: realloc failed") }
+        free(grown)
+    }
+    let found = find(3)
+    if found == null or found.n != 3 { abort("D17: wrong lookup") }
+    let some: Option<Int> = Some(4)
+    if some.unwrap() != 4 { abort("D17: wrong payload") }
+    let cell = Cell{n: 5}
+    cell.free()
+    println("PASS: D17 extern free beside the compiler's free()")
+    return 0
+}

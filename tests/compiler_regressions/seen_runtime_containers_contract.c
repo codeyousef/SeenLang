@@ -34,6 +34,9 @@ int64_t HashMap_getOrDefault(void* map, int64_t key, int64_t fallback);
 bool HashMap_containsKey(void* map, int64_t key);
 int64_t HashMap_removeOrDefault(void* map, int64_t key, int64_t fallback);
 int64_t HashMap_size(void* map);
+void HashMap_clear(void* map);
+void HashMap_setDropCallbacks(void* map, void (*drop_key)(int64_t),
+    void (*drop_value)(int64_t));
 void* HashMap_new_str(void);
 bool HashMap_insert_str(void* map, SeenString key, int64_t value);
 int64_t HashMap_getOrDefault_str(void* map, SeenString key, int64_t fallback);
@@ -470,6 +473,81 @@ static void test_map_steady_state(void) {
     free(ring);
     // Releasing the header (what compiled map.free() does) releases the table.
     seen_pool_free(map, 48);
+    CHECK(seen_memory_used_bytes() == used_before);
+}
+
+// HashMap(n) holds n entries without growing: filling a presized map never
+// rehashes, and only the entry past n grows the table (0.24 WP-5).
+static void test_map_presized_never_rehashes(void) {
+    static const int64_t sizes[] = {1, 11, 12, 1000, 5735, 100000};
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        int64_t n = sizes[s];
+        int64_t used_before = seen_memory_used_bytes();
+        void* map = HashMap_new_with_capacity(n);
+        int64_t used_sized = seen_memory_used_bytes();
+        for (int64_t i = 0; i < n; i++) {
+            CHECK(HashMap_insert(map, (i * 2654435761ll) % 1099511627776ll, i));
+            CHECK(seen_memory_used_bytes() == used_sized);
+        }
+        CHECK(HashMap_size(map) == n);
+        for (int64_t i = 0; i < n; i++) {
+            CHECK(HashMap_getOrDefault(map,
+                (i * 2654435761ll) % 1099511627776ll, -1) == i);
+        }
+        // Re-inserting a present key replaces in place, never grows.
+        CHECK(!HashMap_insert(map, 0, -7));
+        CHECK(HashMap_getOrDefault(map, 0, -1) == -7);
+        CHECK(seen_memory_used_bytes() == used_sized);
+        // Keep inserting: the table must grow once its load limit is hit.
+        int64_t extra = 0;
+        while (seen_memory_used_bytes() == used_sized) {
+            CHECK(extra < n + 32);
+            CHECK(HashMap_insert(map, -1 - extra, extra));
+            extra++;
+        }
+        CHECK(HashMap_size(map) == n + extra);
+        for (int64_t i = 0; i < extra; i++) {
+            CHECK(HashMap_getOrDefault(map, -1 - i, -1) == i);
+        }
+        seen_pool_free(map, 48);
+        CHECK(seen_memory_used_bytes() == used_before);
+    }
+}
+
+static int64_t map_drops;
+static void map_count_drop(int64_t value) { (void)value; map_drops++; }
+
+// Clearing a word map empties every slot (the fast path skips the slot visit)
+// and keeps the table; a map with drop callbacks still drops each entry.
+static void test_map_clear(void) {
+    int64_t used_before = seen_memory_used_bytes();
+    void* map = HashMap_new_with_capacity(4000);
+    int64_t used_sized = seen_memory_used_bytes();
+    for (int round = 0; round < 3; round++) {
+        for (int64_t i = 0; i < 4000; i++) {
+            CHECK(HashMap_insert(map, i * 7 + round, i + round));
+        }
+        CHECK(HashMap_size(map) == 4000);
+        HashMap_clear(map);
+        CHECK(HashMap_size(map) == 0);
+        for (int64_t i = 0; i < 4000; i++) {
+            CHECK(!HashMap_containsKey(map, i * 7 + round));
+            CHECK(HashMap_getOrDefault(map, i * 7 + round, -1) == -1);
+        }
+        CHECK(seen_memory_used_bytes() == used_sized);
+    }
+    seen_pool_free(map, 48);
+    CHECK(seen_memory_used_bytes() == used_before);
+
+    void* owned = HashMap_new();
+    HashMap_setDropCallbacks(owned, NULL, map_count_drop);
+    for (int64_t i = 1; i <= 500; i++) CHECK(HashMap_insert(owned, i, i));
+    map_drops = 0;
+    HashMap_clear(owned);
+    CHECK(map_drops == 500);
+    CHECK(HashMap_size(owned) == 0);
+    CHECK(HashMap_getOrDefault(owned, 1, -1) == -1);
+    seen_pool_free(owned, 48);
     CHECK(seen_memory_used_bytes() == used_before);
 }
 
@@ -931,6 +1009,8 @@ int main(int argc, char** argv) {
     CHECK(child_panics(builder_store_out_of_bounds, "index -1 out of bounds"));
 
     test_map_steady_state();
+    test_map_presized_never_rehashes();
+    test_map_clear();
     test_map_model();
     test_map_string_keys();
     test_owner_releases_maps_once();

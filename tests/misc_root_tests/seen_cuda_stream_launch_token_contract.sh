@@ -25,7 +25,7 @@ timeout --kill-after=5s 30s "$BUILD_DIR/header-contract"
     exit 1
 }
 (
-    cd "$ROOT_DIR/seen_std"
+    cd "$ROOT_DIR/packages/seen_cuda"
     bash "$ATTESTED_SEEN" "$SEEN_BIN" check tests/cuda_stream_launch_token_api.seen
 )
 

@@ -59,6 +59,37 @@ for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined";
         "$WORK_DIR/run$label.log" || fail "view_reads did not pass ($flags)"
 done
 
+# 1b. A let-bound view is not copied, but every consumer that keeps the
+#     String (field, owning parameter, array, var, returned clone) holds its
+#     own copy after the builder is reused (0.24 WP-4A), in the fast build
+#     and under ASan/UBSan.
+for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined"; do
+    label=$(printf '%s' "$flags" | tr -c 'a-z' '_')
+    binary="$WORK_DIR/view_binding$label"
+    # shellcheck disable=SC2086
+    seen compile "$FIXTURES/happy/view_binding_escapes.seen" "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
+        >"$WORK_DIR/compile_binding$label.log" 2>&1 ||
+        { tail -n 30 "$WORK_DIR/compile_binding$label.log" >&2; fail "view_binding_escapes did not compile ($flags)"; }
+    timeout --foreground --kill-after=5s 120s "$binary" \
+        >"$WORK_DIR/run_binding$label.log" 2>&1 ||
+        { tail -n 30 "$WORK_DIR/run_binding$label.log" >&2; fail "view_binding_escapes failed at run time ($flags)"; }
+    grep -Fxq "PASS: a let-bound builder view copies only where it escapes" \
+        "$WORK_DIR/run_binding$label.log" || fail "view_binding_escapes did not pass ($flags)"
+done
+# The binding itself takes no copy: viewLength's IR has no String take.
+ir_dir="$WORK_DIR/view_binding_ir"
+mkdir -p "$ir_dir"
+seen compile "$FIXTURES/happy/view_binding_escapes.seen" "$WORK_DIR/view_binding_ir.bin" \
+    --fast --no-cache --emit-module-ir-dir "$ir_dir" --stop-after-ir \
+    >"$WORK_DIR/compile_binding_ir.log" 2>&1 ||
+    { tail -n 30 "$WORK_DIR/compile_binding_ir.log" >&2; fail "view_binding_escapes IR did not compile"; }
+body=$(awk '/^define .*@viewLength\(/{p=1} p{print} p&&/^}/{exit}' "$ir_dir"/*.ll)
+[ -n "$body" ] || fail "viewLength was not found in the emitted IR"
+if printf '%s\n' "$body" | grep -Eq '@__seen_str_take|@seen_str_own_view'; then
+    printf '%s\n' "$body" >&2
+    fail "a let-bound builder view was copied"
+fi
+
 # 2. Mutating the builder while a view is live is rejected.
 log="$WORK_DIR/mutate_while_view_live.log"
 if seen check "$FIXTURES/invalid/mutate_while_view_live.seen" >"$log" 2>&1; then
@@ -67,4 +98,4 @@ fi
 grep -Fq E_BORROW_CONFLICT "$log" ||
     { tail -n 30 "$log" >&2; fail "mutate_while_view_live was rejected without E_BORROW_CONFLICT"; }
 
-echo "PASS: StringBuilder.view() reads in place; mutation under a live view is rejected"
+echo "PASS: StringBuilder.view() reads in place; let-bound views copy only on escape; mutation under a live view is rejected"

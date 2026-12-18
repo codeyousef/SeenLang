@@ -5,6 +5,41 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - Unreleased
+
+### Added
+
+- `Seen.settings.toml` with `include-builds`: a composite build, as in Gradle.
+  A dependency whose package is an included build uses that local source in
+  place of the registry release. It replaces path + version dependencies.
+- Debug info for Seen source (`-g`): line table, parameters and locals, and
+  `scripts/seen-gdb` with printers for strings, arrays and classes.
+- `E_VALUE_TYPE`: a returned, bound, assigned or field value whose type is
+  unrelated to the declared one is rejected. The checker accepted it and the
+  program then read one class with the layout of another.
+- `E_MISSING_RETURN`: a function with a result type must return on every path.
+- `seen/*` packages for the compute, CUDA, Vulkan compute, inference,
+  safetensors, vdom, uww, hot reload, enclave, audio, gamepad, Lua, OpenAL,
+  SDL3, Steam, window and platform modules, split out of `seen_std`.
+
+### Changed
+
+- `C?` of a concrete class is the object's handle, 0 for null, with no Option
+  box. `T??`, generic parameters and every other payload keep the box.
+- `HashMap.withCapacity(n)` holds `n` entries without growing. It counted
+  buckets before, so a map filled to its capacity still rehashed.
+- Empty pool slabs and parked region chunks give their pages back to the OS.
+
+### Fixed
+
+- Fresh objects that 0.23 leaked are dropped when their statement ends: the
+  receiver and default of `unwrapOr`, an object literal used in place
+  (`Box{..}.value`), and either side of `?:`, also on arrays and after `?.`.
+- `let x = find(k) ?: make(k)` owns and drops its object.
+- A package-level `extern "C" fun free` no longer breaks `Option`.
+- `static fun new(..) r: Result<C, E>` keeps its declared result type.
+- Adjacent `///` blocks no longer make later ones lex as code.
+
 ## [0.23.0] - Unreleased
 
 This release contains milestone **00 — Gate 0 Toolchain and Accelerator

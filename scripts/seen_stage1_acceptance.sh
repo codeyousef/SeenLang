@@ -1115,6 +1115,12 @@ if [ "$TIER" = "verify" ]; then
     "$REPO_ROOT/tests/misc_root_tests/seen_lines_linear_contract.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_fs_contract.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_tokenizers_a.sh"
+    # 0.24 first-party packages extracted from the standard library.
+    COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp10_pure_packages.sh"
+    COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp11_media_packages.sh"
+    COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp12_compute_packages.sh"
+    # Source-level debugging: Seen DWARF read back through gdb.
+    COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_debug_info_gdb.sh"
 fi
 
 SEEN_EXPECTED_VERSION="$EXPECTED_VERSION" \
@@ -1205,7 +1211,7 @@ run_fixture asynchronous-byte-streams \
 run_fixture asynchronous-byte-streams-example \
     "$REPO_ROOT/seen_std/examples/async_byte_streams.seen"
 run_fixture qwen-prerequisites \
-    "$REPO_ROOT/seen_std/tests/qwen_prerequisites.seen"
+    "$REPO_ROOT/tests/fixtures/qwen-prerequisites/qwen_prerequisites.seen"
 run_fixture send-share-compiler-contract \
     "$REPO_ROOT/compiler_seen/tests/send_share_contract.seen"
 run_fixture parallel-capture-codegen \

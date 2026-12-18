@@ -490,7 +490,7 @@ fallback. Forbidden fallback also marks the task failed as
 A second fallback report returns `async.limit`; recording never grows an
 unbounded list. Backend identity is a typed `TaskBackend` enum.
 
-`TaskBackend` and `compute.backend.GpuBackend` are distinct enum identities.
+`TaskBackend` and `seen_compute.backend.GpuBackend` are distinct enum identities.
 Same-spelled `Cuda`, `Vulkan` and `Metal` members retain their owning enum's
 tags and inferred types when both APIs are imported; a qualified GPU Vulkan
 member must not become `GpuBackend.CpuOnly` through an async diagnostic import.

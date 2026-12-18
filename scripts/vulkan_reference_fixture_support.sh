@@ -13,6 +13,12 @@ seen_prepare_vulkan_fixture_project() {
         mkdir -- "$project" || return
         printf '%s\n' 'manifest-version = 1' '[project]' \
             'name = "vulkan_native_fixture"' 'version = "0.23.0"' 'language = "en"' \
+            '[dependencies]' \
+            "seen_compute = { path = \"$ROOT_DIR/packages/seen_compute\", allow = [\"unsafe\"] }" \
+            "seen_inference = { path = \"$ROOT_DIR/packages/seen_inference\", allow = [\"unsafe\"] }" \
+            "seen_vulkan_compute = { path = \"$ROOT_DIR/packages/seen_vulkan_compute\", allow = [\"ffi\", \"unsafe\", \"file\"] }" \
+            '[package-grants]' '"seen/compute" = ["unsafe"]' '"seen/inference" = ["unsafe"]' \
+            '"seen/vulkan-compute" = ["ffi", "file", "unsafe"]' \
             '[native.dependencies]' 'vulkan = {}' > "$project/Seen.toml" || return
         cp -- "$fixtures/"*_fixture_support.seen "$fixtures/resource_assertions.seen" "$project/" || return
     fi

@@ -163,6 +163,51 @@ cases, including unreachable statements, unused locals or parameters, unused
 private top-level functions, and unused imports. Warning codes are reported as
 warnings in editor clients rather than promoted to errors.
 
+## Debugging Seen Programs
+
+`-g` (`--debug`) gives a program Seen source-level debug information: every
+Seen function, method and `main` has a DWARF subprogram, every instruction a
+Seen file/line/column, and parameters and locals of the described types are
+visible to the debugger. With `--fast -g` the program is built at `-O0` and no
+function is force-inlined, so every line and binding stays observable.
+
+```bash
+seen compile app.seen app --fast -g
+scripts/seen-gdb ./app
+(gdb) break app.seen:42
+(gdb) break describe
+(gdb) run
+(gdb) info args
+(gdb) print label
+(gdb) backtrace
+```
+
+`scripts/seen-gdb` starts gdb with `tools/gdb/seen.py` loaded (or run
+`source tools/gdb/seen.py` in your own session). The printers show:
+
+| Seen type | gdb shows |
+|---|---|
+| `Int`, `Float`, `Bool`, `Char`, sized integers | the value |
+| `String` | its text, e.g. `"item seen"` |
+| `Array<T>` | `Array<Int> of length 2 = {4, 5}` (first 200 elements) |
+| a class | `Name@0x...` (its fields are not described yet) |
+
+Nullable values, closures and generic instantiations carry line information
+through their callers but are not described as variables yet.
+
+To debug the compiler itself, build a debug-info compiler beside the
+developer one (it is never installed as `seen-dev`):
+
+```bash
+./scripts/safe_rebuild.sh --tier quick --debug-info
+scripts/seen-gdb --args compiler_seen/target/seen-debug compile app.seen app --fast --no-fork
+(gdb) break generateStatementState
+(gdb) run
+```
+
+`--no-fork` keeps module lowering in the debugged process; without it, IR
+generation runs in forked workers that the breakpoint never sees.
+
 ## Debugging Compiler Output
 
 Useful environment-variable tracing:

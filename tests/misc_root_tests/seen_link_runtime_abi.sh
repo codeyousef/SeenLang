@@ -82,10 +82,50 @@ routing_probe() {
     run_probe "$label" "$sanitizer"
 }
 
+# 3. Whole runtime: freed pool slabs and parked region chunks go back to the
+#    operating system, survivors of a sparse release keep their contents, and
+#    concurrent bursts stay intact. ASan keeps poisoned pages and never purges,
+#    so this probe runs uninstrumented, under UBSan and under TSan.
+reclaim_probe() {
+    local sanitizer=$1 label="reclaim-$1" flags=()
+    [ "$sanitizer" = none ] || flags=(-fsanitize="$sanitizer" -fno-sanitize-recover=all)
+    (
+        set -x
+        clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -pthread "${flags[@]}" \
+            -I "$RUNTIME_DIR" -c "$TEST_DIR/seen_pool_reclaim_contract.c" \
+            -o "$WORK_DIR/$label.o"
+        clang -O1 -g -pthread "${flags[@]}" \
+            -I "$RUNTIME_DIR" "$WORK_DIR/$label.o" \
+            "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
+            -o "$WORK_DIR/$label" -lm -ldl
+    ) >"$WORK_DIR/$label.compile.log" 2>&1
+    timeout --foreground --kill-after=5s 300s "$WORK_DIR/$label"
+}
+
+# RLIMIT_AS exhaustion is incompatible with sanitizer shadow mappings, so
+# the allocation-failure backtrace contract runs uninstrumented only.
+oom_backtrace_probe() {
+    local label=oom-backtrace
+    (
+        set -x
+        clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -pthread \
+            -I "$RUNTIME_DIR" -c "$TEST_DIR/seen_oom_backtrace_contract.c" \
+            -o "$WORK_DIR/$label.o"
+        clang -O1 -g -pthread -I "$RUNTIME_DIR" "$WORK_DIR/$label.o" \
+            "$RUNTIME_DIR/seen_runtime.c" "$RUNTIME_DIR/seen_region.c" \
+            -o "$WORK_DIR/$label" -lm -ldl
+    ) >"$WORK_DIR/$label.compile.log" 2>&1
+    timeout --foreground --kill-after=5s 120s "$WORK_DIR/$label"
+}
+
 for sanitizer in undefined address; do
     link_probe "$sanitizer"
     routing_probe "$sanitizer"
 done
+for sanitizer in none undefined thread; do
+    reclaim_probe "$sanitizer"
+done
+oom_backtrace_probe
 
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
@@ -93,4 +133,4 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
         -o "$WORK_DIR/link-windows.o"
 fi
 
-echo "PASS: link runtime ABI contract (FEL-3126, FEL-3120)"
+echo "PASS: link runtime ABI contract (FEL-3126, FEL-3120, 0.24 WP-2 reclaim, WP-5 backtrace reserve)"

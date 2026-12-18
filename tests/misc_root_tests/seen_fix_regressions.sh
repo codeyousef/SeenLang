@@ -26,6 +26,13 @@ C13_GLOBAL_CLASS_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c13_module_level_class
 C13_GLOBAL_GAME_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c13_module_level_game_entry.seen"
 C13_HELPER_GLOBAL_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c13_imported_helper_global_state_entry.seen"
 C13_MODULE_CONST_BIND_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c13_module_const_local_bind_entry.seen"
+D16_STATIC_NEW_RESULT_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d16_static_new_result_entry.seen"
+D17_EXTERN_FREE_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d17_extern_free_entry.seen"
+D18_ADJACENT_DOC_BLOCKS_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d18_adjacent_doc_blocks_entry.seen"
+D19_MISSING_RETURN_NEW_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d19_missing_return_new.seen"
+D19_MISSING_RETURN_TRAILING_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d19_missing_return_trailing.seen"
+D19_RETURNS_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/d19_returns_on_every_path.seen"
+D20_DIR="$ROOT_DIR/tests/fixtures/seen_fixes"
 PACKAGE_LOCAL_DUP_CONST_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/package_local_duplicate_const_entry.seen"
 C12_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c12_direct_entry_missing_user_decl.seen"
 C12_HELPER_GLOBAL_SRC="$ROOT_DIR/tests/fixtures/seen_fixes/c12_helper_global_state.seen"
@@ -67,7 +74,7 @@ UINT32_GLOBAL_INIT_SRC="$ROOT_DIR/tests/codegen/test_uint32_global_init_regressi
 HIGH_ARITY_PARAMS_SRC="$ROOT_DIR/tests/codegen/test_high_arity_params_regression.seen"
 NESTED_CONTINUE_HIGH_ARITY_SRC="$ROOT_DIR/tests/codegen/test_nested_continue_high_arity_regression.seen"
 FEL66_EMIT_LLVM_MANIFEST_SRC="$ROOT_DIR/tests/codegen/test_fel66_emit_llvm_export_manifest.seen"
-FEL67_HOTRELOAD_INLINE_CAST_SRC="$ROOT_DIR/tests/codegen/test_fel67_hotreload_inline_literal_cast.seen"
+FEL67_HOTRELOAD_INLINE_CAST_SRC="$ROOT_DIR/packages/seen_hot_reload/tests/fel67_inline_literal_cast.seen"
 FEL68_STATIC_NEW_HANDLE_SRC="$ROOT_DIR/tests/codegen/test_fel68_static_new_handle_regression.seen"
 FEL646_RESULT_POINTER_PAYLOAD_SRC="$ROOT_DIR/tests/codegen/test_fel646_result_pointer_payload_regression.seen"
 
@@ -2022,6 +2029,17 @@ echo "=== Seen fix regression checks ==="
 
 run_success_case "D15 empty-class import" "$D15_EMPTY_SRC" "$TMP_ROOT/d15_empty_class_import" "$TMP_ROOT/d15_empty_class_import.log"
 run_success_case "D15 function-only control" "$D15_FUNCTION_SRC" "$TMP_ROOT/d15_function_only_import" "$TMP_ROOT/d15_function_only_import.log"
+run_success_case "D16 static new with a declared Result" "$D16_STATIC_NEW_RESULT_SRC" "$TMP_ROOT/d16_static_new_result" "$TMP_ROOT/d16_static_new_result.log"
+run_success_case "D17 extern free beside the compiler's free()" "$D17_EXTERN_FREE_SRC" "$TMP_ROOT/d17_extern_free" "$TMP_ROOT/d17_extern_free.log"
+run_success_case "D18 adjacent /// block comments" "$D18_ADJACENT_DOC_BLOCKS_SRC" "$TMP_ROOT/d18_adjacent_doc_blocks" "$TMP_ROOT/d18_adjacent_doc_blocks.log"
+run_check_failure_case "D19 fun new that only assigns fields" "$D19_MISSING_RETURN_NEW_SRC" "$TMP_ROOT/d19_missing_return_new.log" 'E_MISSING_RETURN'
+run_check_failure_case "D19 trailing expression is not a result" "$D19_MISSING_RETURN_TRAILING_SRC" "$TMP_ROOT/d19_missing_return_trailing.log" 'E_MISSING_RETURN'
+run_success_case "D19 bodies that return on every path" "$D19_RETURNS_SRC" "$TMP_ROOT/d19_returns" "$TMP_ROOT/d19_returns.log"
+run_check_failure_case "D20 unrelated class (return)" "$D20_DIR/d20_value_type_return.seen" "$TMP_ROOT/d20_return.log" 'E_VALUE_TYPE'
+run_check_failure_case "D20 unrelated class (let)" "$D20_DIR/d20_value_type_let.seen" "$TMP_ROOT/d20_let.log" 'E_VALUE_TYPE'
+run_check_failure_case "D20 unrelated class (assign)" "$D20_DIR/d20_value_type_assign.seen" "$TMP_ROOT/d20_assign.log" 'E_VALUE_TYPE'
+run_check_failure_case "D20 unrelated class (field)" "$D20_DIR/d20_value_type_field.seen" "$TMP_ROOT/d20_field.log" 'E_VALUE_TYPE'
+run_success_case "D20 accepted conversions" "$D20_DIR/d20_value_type_accepted.seen" "$TMP_ROOT/d20_accepted" "$TMP_ROOT/d20_accepted.log"
 run_success_case "C13 imported generic store" "$C13_GENERIC_SRC" "$TMP_ROOT/c13_imported_generic_store" "$TMP_ROOT/c13_imported_generic_store.log"
 run_success_case "C13 cross-module engine" "$C13_ENGINE_SRC" "$TMP_ROOT/c13_cross_module_engine" "$TMP_ROOT/c13_cross_module_engine.log"
 run_success_case "C13 imported game engine" "$C13_IMPORTED_GAME_ENGINE_SRC" "$TMP_ROOT/c13_imported_game_engine" "$TMP_ROOT/c13_imported_game_engine.log"

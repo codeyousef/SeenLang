@@ -10,28 +10,28 @@ reproducibly generated Unicode 16.0.0 classification tables, deterministic GPT
 byte-level BPE, validated decoding, and explicit special-token policies. Its
 byte-offset and Unicode-codepoint APIs are intentionally distinct.
 
+Since 0.24 the GPU runtime (`seen/compute`, `seen/vulkan-compute`,
+`seen/cuda`), inference foundations (`seen/inference`), `seen/safetensors`,
+the VDOM/UI framework (`seen/vdom`), hot reload (`seen/hot-reload`),
+TEE/enclave helpers (`seen/enclave`), `seen/uww`, and the media and platform
+bindings (see [Platform](platform.md)) are first-party packages under
+`packages/`, not standard-library modules.
+
 ## Module Families
 
 | Family | Purpose |
 |--------|---------|
 | `(root)` | Facades re-exporting `core` error, operation-context, ownership, and secret types |
-| `accelerator` | Low-level accelerator bindings |
 | `async` | Structured tasks, executor pools, readiness and async I/O helpers |
-| `audio` | Audio backend/device wrappers |
 | `collections` | Collection types, buffers, maps, sets, pools |
-| `compute` | Accelerator providers, memory resources, staging and transfers |
 | `core` | Core types, conversion, reflection, binary helpers |
 | `crypto` | Hashing utilities |
 | `determinism` | Bounded execution-context inputs and capability policy |
 | `env` | Environment helpers |
 | `ffi` | C type and interop helpers |
-| `formats` | Bounded binary format readers |
-| `framework` | Component, routing, middleware, store, VDOM, hot reload |
 | `fs` | Raw paths, move-only files, directories, links, durability, and traversal |
 | `graphics` | GPU resource and shader helpers |
 | `hash` | Hash helpers |
-| `inference` | Quantized formats, scalar and span helpers |
-| `input` | Gamepad/input abstractions |
 | `io` | File, buffered, and stdio helpers |
 | `json` | JSON values, parser, builder |
 | `math` | Math helpers |
@@ -40,15 +40,12 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 | `process` | Process execution helpers |
 | `random` | Random number generators |
 | `reactor` | Readiness reactor primitives |
-| `scripting` | Lua integration |
-| `security` | TEE/enclave helpers |
 | `simd` | SIMD vector/math helpers |
 | `str` | Character, escape, and string utilities |
 | `sync` | Mutexes, atomics, channels, queues, barriers |
 | `testing` | Source-level test policy and category contracts |
 | `thread` | Threads, affinity, worker pools |
 | `time` | Time and duration helpers |
-| `uww` | Deterministic UWW/fixed-point helpers |
 
 ## Modules
 
@@ -58,11 +55,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 - `operation_context`
 - `ownership`
 - `secret`
-
-### `accelerator`
-
-- `accelerator/cuda/error`
-- `accelerator/cuda/mod`
 
 ### `async`
 
@@ -96,10 +88,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 - `async/task_group`
 - `async/wait_group`
 
-### `audio`
-
-- `audio/openal`
-
 ### `collections`
 
 - `collections/algorithms`
@@ -119,59 +107,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 - `collections/string_hash_map`
 - `collections/vec`
 - `collections/vecdeque`
-
-### `compute`
-
-- `compute/allocator`
-- `compute/backend`
-- `compute/buffer`
-- `compute/buffer_region`
-- `compute/capabilities`
-- `compute/context_lease`
-- `compute/cuda_device_transfer`
-- `compute/cuda_peer`
-- `compute/cuda_staging`
-- `compute/device`
-- `compute/device_info`
-- `compute/discovery`
-- `compute/error`
-- `compute/fallback`
-- `compute/limits`
-- `compute/memory_kind`
-- `compute/operation`
-- `compute/provider`
-- `compute/resource_arena_core`
-- `compute/resource_geometry`
-- `compute/resource_provider`
-- `compute/resource_ranges`
-- `compute/resource_stats`
-- `compute/staging_ring`
-- `compute/vulkan_abi`
-- `compute/vulkan_buffer_abi`
-- `compute/vulkan_error`
-- `compute/vulkan_graph`
-- `compute/vulkan_host_transfer`
-- `compute/vulkan_instance`
-- `compute/vulkan_mapping`
-- `compute/vulkan_memory`
-- `compute/vulkan_memory_info`
-- `compute/vulkan_native`
-- `compute/vulkan_pipeline`
-- `compute/vulkan_pipeline_abi`
-- `compute/vulkan_pipeline_artifact`
-- `compute/vulkan_pipeline_cache`
-- `compute/vulkan_pipeline_cache_file`
-- `compute/vulkan_pipeline_device`
-- `compute/vulkan_pipeline_dispatch`
-- `compute/vulkan_properties`
-- `compute/vulkan_provider`
-- `compute/vulkan_queue`
-- `compute/vulkan_staging`
-- `compute/vulkan_stream`
-- `compute/vulkan_timeline`
-- `compute/vulkan_timestamps`
-- `compute/vulkan_transfer`
-- `compute/vulkan_transfer_abi`
 
 ### `core`
 
@@ -213,21 +148,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 - `ffi/c_types`
 - `ffi/cinterop`
 
-### `formats`
-
-- `formats/safetensors`
-
-### `framework`
-
-- `framework/component`
-- `framework/executor`
-- `framework/hotreload`
-- `framework/middleware`
-- `framework/routing`
-- `framework/store`
-- `framework/vdom`
-- `framework/vdom_lite`
-
 ### `fs`
 
 - `fs/file`
@@ -244,17 +164,6 @@ byte-offset and Unicode-codepoint APIs are intentionally distinct.
 ### `hash`
 
 - `hash/mod`
-
-### `inference`
-
-- `inference/iq3_xxs_codebook`
-- `inference/quantized_formats`
-- `inference/scalars`
-- `inference/span`
-
-### `input`
-
-- `input/gamepad_unified`
 
 ### `io`
 
@@ -334,22 +243,8 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 - `platform/darwin/coreaudio`
 - `platform/darwin/gamecontroller`
 - `platform/darwin/metal`
-- `platform/darwin/sdl3`
-- `platform/darwin/window`
-- `platform/linux/alsa`
-- `platform/linux/evdev`
-- `platform/linux/libinput`
-- `platform/linux/pipewire`
-- `platform/linux/sdl3`
-- `platform/linux/steam`
-- `platform/linux/steam_wrapper`
 - `platform/linux/vulkan`
-- `platform/linux/wayland`
-- `platform/linux/window`
-- `platform/linux/x11`
 - `platform/web/webgpu`
-- `platform/windows/win32`
-- `platform/windows/xinput`
 
 ### `process`
 
@@ -364,14 +259,6 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 - `reactor/mod`
 - `reactor/reactor`
 
-### `scripting`
-
-- `scripting/lua`
-
-### `security`
-
-- `security/enclave`
-
 ### `simd`
 
 - `simd/arm_blocks`
@@ -382,9 +269,7 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 - `simd/dot_contract`
 - `simd/dot_scalar`
 - `simd/ir_types`
-- `simd/memory_operations`
 - `simd/operation_types`
-- `simd/quantized_decode`
 - `simd/simd_math`
 - `simd/simd_types`
 - `simd/x86_blocks`
@@ -424,7 +309,3 @@ direct-ready memory streams are distinct from OS completion-queue adapters.
 - `time/time`
 - `time/timer`
 
-### `uww`
-
-- `uww/fixed`
-- `uww/mod`

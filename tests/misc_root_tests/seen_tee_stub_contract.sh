@@ -17,8 +17,8 @@ FIXTURE_ARTIFACT_PREFIX=tee-stub-contract
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 
 # Exercise both sides of the runtime opt-in contract in separate processes.
-compile_fixture fast availability "$ROOT_DIR/tests/codegen/test_tee_availability_gate.seen"
+compile_fixture fast availability "$ROOT_DIR/packages/seen_enclave/tests/tee_availability_gate.seen"
 SEEN_TEE_ALLOW_STUB=0 run_fixture fast availability
-compile_fixture fast roundtrip "$ROOT_DIR/tests/codegen/test_tee_stub_roundtrip.seen"
+compile_fixture fast roundtrip "$ROOT_DIR/packages/seen_enclave/tests/tee_stub_roundtrip.seen"
 SEEN_TEE_ALLOW_STUB=1 run_fixture fast roundtrip
 echo 'PASS: TEE stub requires opt-in and preserves sealed data and attestation'

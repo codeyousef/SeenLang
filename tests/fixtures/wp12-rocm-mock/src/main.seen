@@ -1,0 +1,130 @@
+// A mock AMD ROCm (HIP) backend implemented outside seen/compute: it registers
+// through the GpuDeviceProvider trait and the discovery catalog exactly as a
+// real third-party backend package would, and seen/compute is unchanged.
+import seen_compute.backend.{GpuBackend, gpuBackendName, gpuBackendFromName}
+import seen_compute.capabilities.{GpuCapabilities, GPU_FEATURE_COMPUTE}
+import seen_compute.device.{GpuDevice, GpuContext}
+import seen_compute.device_info.{GpuDeviceInfo, GpuDeviceIdentity, GpuDeviceKind}
+import seen_compute.discovery.{GpuDeviceCatalog}
+import seen_compute.error.{GpuError, gpuFailure}
+import seen_compute.limits.{GpuLimits}
+import seen_compute.resource_provider.{GpuResourceProviderHandle}
+import json.builder.{seen_string_clone_owned}
+import core.operation_context.{OperationContext, OperationLimits}
+import core.option.{Some}
+import core.result.{Result, Ok, Err}
+import core.error.{AsciiString}
+
+let ROCM_PROVIDER_ID: UInt64 = 0x524F434D
+
+class RocmCounts {
+    var created: Int
+    var destroyed: Int
+    var live: Int
+    var released: Int
+    var next: UInt64
+}
+
+// What a ROCm package would back with hipCtxCreate/hipCtxDestroy.
+@move
+class RocmMockProvider {
+    var counts: Link<RocmCounts>
+    fun backend() r: GpuBackend { return GpuBackend.Hip }
+    fun identity() r: UInt64 { return ROCM_PROVIDER_ID }
+    fun createContext(ordinal: Int) r: Result<UInt64, GpuError> {
+        if ordinal != 1 { return Err<UInt64, GpuError>(gpuFailure("gpu.invalid", "rocm.context", "unknown HIP device")) }
+        this.counts.created = this.counts.created + 1
+        this.counts.live = this.counts.live + 1
+        this.counts.next = this.counts.next + (1 as UInt64)
+        return Ok<UInt64, GpuError>(0x48495000 as UInt64 + this.counts.next)
+    }
+    fun destroyContext(native: UInt64) r: Result<Bool, GpuError> {
+        if native <= (0x48495000 as UInt64) or this.counts.live <= 0 { abort("ROCm mock destroyed an unowned context") }
+        this.counts.live = this.counts.live - 1
+        this.counts.destroyed = this.counts.destroyed + 1
+        return Ok<Bool, GpuError>(true)
+    }
+    fun resources(native: UInt64, ordinal: Int) r: Result<GpuResourceProviderHandle, GpuError> {
+        return Err<GpuResourceProviderHandle, GpuError>(gpuFailure("gpu.unsupported_capability", "rocm.resources", "mock backend allocates no device memory"))
+    }
+    fun release() r: Void {
+        if this.counts.live != 0 { abort("ROCm mock released before its contexts") }
+        this.counts.released = this.counts.released + 1
+        this.free()
+    }
+}
+
+fun rocmReport() r: GpuDeviceInfo { unsafe {
+    return GpuDeviceInfo{identity: GpuDeviceIdentity{backend: GpuBackend.Hip, ordinal: 1,
+        providerId: ROCM_PROVIDER_ID, uuid: seen_string_clone_owned("rocm-gfx1100-1")},
+        kind: GpuDeviceKind.Discrete, name: seen_string_clone_owned("Mock Radeon gfx1100"),
+        driverVersion: seen_string_clone_owned("rocm-mock-6.0"),
+        capabilities: GpuCapabilities{features: GPU_FEATURE_COMPUTE, totalBytes: 17179869184 as UInt64,
+            maxWorkgroupX: 1024 as UInt64, maxWorkgroupY: 1024 as UInt64, maxWorkgroupZ: 1024 as UInt64,
+            maxThreads: 1024 as UInt64, maxSharedBytes: 65536 as UInt64, subgroupWidth: 64},
+        freeBytes: Some<UInt64>(8589934592 as UInt64)}
+} }
+
+fun operation() r: OperationContext {
+    return OperationContext{cancellation: false,
+        monotonicDeadline: 9223372036854775807 as Int64,
+        limits: OperationLimits{maxTargets: 8, maxIdentityBytes: 128,
+            maxVersionBytes: 128, maxManifestBytes: 4096, maxPathBytes: 4095,
+            maxGraphModules: 8, maxGraphEdges: 16, maxGraphDepth: 4},
+        traceId: AsciiString{value: "rocm-mock"}}
+}
+
+fun releaseOperation(value: OperationContext) r: Void {
+    value.traceId.free(); value.limits.free(); value.free()
+}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/compute ROCm mock backend: " + message) }
+}
+
+@noinline
+fun run() r: Void {
+    require(gpuBackendName(GpuBackend.Hip) == "hip", "backend identity")
+    let parsed = gpuBackendFromName("hip")
+    require(parsed.isOkay() and parsed.intoOk() == GpuBackend.Hip, "backend from name")
+    let limits = GpuLimits.bounded(2, 2, 16, 4096 as UInt64)
+
+    // Discovery: the ROCm provider's report enters the neutral catalog.
+    let catalogResult = GpuDeviceCatalog.create(GpuBackend.Hip, ROCM_PROVIDER_ID, limits)
+    require(catalogResult.isOkay(), "catalog for an external backend")
+    let catalog = catalogResult.intoOk()
+    require(catalog.admit(rocmReport()).isOkay(), "admit a ROCm device report")
+    let snapshot = catalog.snapshot(0)
+    require(snapshot.isOkay(), "snapshot the ROCm device")
+    let info = snapshot.intoOk()
+    require(info.identity.backend == GpuBackend.Hip and info.capabilities.subgroupWidth == 64, "snapshot contents")
+    catalog.release()
+
+    // Device and context lifecycle through the provider trait.
+    let counts = RocmCounts{created: 0, destroyed: 0, live: 0, released: 0, next: 0 as UInt64}
+    let context = operation()
+    let opened = GpuDevice.open(RocmMockProvider{counts: link(counts)}, info, limits)
+    require(opened.isOkay(), "open a device on the ROCm provider")
+    let device = opened.intoOk()
+    let first = device.createContext(context)
+    let second = device.createContext(context)
+    require(first.isOkay() and second.isOkay(), "create two HIP contexts")
+    let a = first.intoOk()
+    let b = second.intoOk()
+    require(a.valid() and b.valid() and counts.live == 2, "both contexts are live")
+    require(a.close().isOkay() and counts.live == 1 and not a.valid(), "close one context")
+    require(b.release().isOkay(), "release the other context")
+    require(a.release().isOkay(), "release the closed context")
+    require(device.close().isOkay(), "close the device")
+    require(device.release().isOkay(), "release the device")
+    require(counts.created == 2 and counts.destroyed == 2 and counts.live == 0 and counts.released == 1,
+        "provider saw every native call exactly once")
+    limits.release()
+    releaseOperation(context)
+}
+
+fun main() r: Int {
+    run()
+    println("PASS: an external ROCm backend registers against seen/compute without editing it")
+    return 0
+}

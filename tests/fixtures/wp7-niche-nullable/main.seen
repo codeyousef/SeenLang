@@ -1,0 +1,145 @@
+// 0.24 WP-7: a nullable heap class `C?` is the class handle itself, 0 for
+// null (the null-pointer niche): no Option box is allocated for a field,
+// local, argument or result, and every nullable operation reads the word.
+extern "C" fun seen_memory_used_bytes() r: Int
+
+var nodeDrops: Int = 0
+
+class TreeNode {
+    var left: TreeNode?
+    var right: TreeNode?
+    var value: Int
+    fun drop() r: Void { nodeDrops = nodeDrops + 1 }
+}
+
+class Holder<T> {
+    var item: T?
+}
+
+fun usedBytes() r: Int {
+    unsafe { return seen_memory_used_bytes() }
+}
+
+fun leaf(value: Int) r: TreeNode {
+    return TreeNode{left: null, right: null, value: value}
+}
+
+fun build(depth: Int) r: TreeNode {
+    if depth == 0 { return leaf(1) }
+    return TreeNode{left: build(depth - 1), right: build(depth - 1), value: depth}
+}
+
+// Smart cast after the null test reads the fields through the bare handle.
+fun count(node: TreeNode?) r: Int {
+    if node == null { return 0 }
+    return 1 + count(node.left) + count(node.right)
+}
+
+fun sumLeft(node: TreeNode) r: Int {
+    var total = node.value
+    if let next = node.left { total = total + sumLeft(next) }
+    return total
+}
+
+fun present<T>(value: T?) r: Bool {
+    return value != null
+}
+
+// A tree costs one allocation per node: no Option box per child field.
+@noinline
+fun treeRound() r: Void {
+    let dropsBefore = nodeDrops
+    let before = usedBytes()
+    let root = build(10)
+    let nodes = count(root)
+    if nodes != 2047 { abort("tree count lost a nullable child") }
+    let perNode = (usedBytes() - before) / nodes
+    if perNode > 32 { abort("a nullable class field allocated an Option box: " + perNode.toString() + " bytes per node") }
+    if sumLeft(root) != 56 { abort("if let did not bind the niche payload") }
+    root.free()
+    if nodeDrops != dropsBefore + nodes { abort("tree drop did not release every node exactly once") }
+}
+
+fun maybeLeaf(present: Bool, value: Int) r: TreeNode? {
+    if not present { return null }
+    return leaf(value)
+}
+
+// `?: abort(..)` ends its fallback arm: the found handle (owned, fresh) is
+// the result and must reach the caller undropped.
+fun leafOrAbort(value: Int) r: TreeNode {
+    return maybeLeaf(true, value) ?: abort("maybeLeaf lost its node")
+}
+
+fun countOrAbort(value: Int?) r: Int {
+    return value ?: abort("missing count")
+}
+
+@noinline
+fun operationsRound() r: Void {
+    let dropsBefore = nodeDrops
+    let some: TreeNode? = leaf(7)
+    let none: TreeNode? = null
+    if some == null or none != null { abort("null comparison read a box") }
+    if not some.isSome() or not none.isNone() { abort("isSome/isNone read a box") }
+    if some!!.value != 7 { abort("!! did not return the handle") }
+    if (some?.value ?: -1) != 7 or (none?.value ?: -1) != -1 { abort("?. on a niche value") }
+    if not present(some) or present(none) { abort("generic T? test disagreed with the niche") }
+    let fallback = none ?: leaf(9)
+    if fallback.value != 9 { abort("?: did not select the fallback") }
+    let required = leafOrAbort(13)
+    if required.value != 13 { abort("?: abort did not return the found handle") }
+    if countOrAbort(5) != 5 { abort("?: abort on Int? lost its value") }
+    let holder = Holder<TreeNode>{item: leaf(11)}
+    if holder.item == null or holder.item!!.value != 11 { abort("generic class field lost its class payload") }
+    let taken = take(holder.item)
+    if holder.item != null or taken == null or taken!!.value != 11 { abort("take() did not move the handle out") }
+    holder.free()
+    taken.free()
+    some.free()
+    // `fallback` and `required` are dropped when they leave scope (the
+    // rounds' leak check).
+    if nodeDrops != dropsBefore + 2 { abort("nullable owners were not dropped exactly once") }
+}
+
+@noinline
+fun collectionsRound() r: Void {
+    let dropsBefore = nodeDrops
+    let index = HashMap<String, TreeNode>()
+    index.insert("a", leaf(21))
+    index.insert("b", leaf(22))
+    var seen = 0
+    if let found = index.get("a") { seen = found.value }
+    if seen != 21 { abort("map lookup did not yield the stored handle") }
+    if index.get("zz") != null { abort("a missing key was not null") }
+    if nodeDrops != dropsBefore { abort("a borrowed lookup dropped the stored value") }
+    let removed = index.remove("b")
+    if removed == null or removed!!.value != 22 { abort("map remove lost its owner") }
+    removed.free()
+    if nodeDrops != dropsBefore + 1 { abort("a removed owner was not dropped exactly once") }
+    let list = LinkedList<TreeNode>()
+    list.pushBack(leaf(31))
+    let front = list.popFront()
+    if front == null or front!!.value != 31 or list.popFront() != null { abort("list pop lost its owner") }
+    front.free()
+    list.free()
+    index.free()
+    if nodeDrops != dropsBefore + 3 { abort("collection owners were not dropped exactly once") }
+}
+
+fun main() r: Int {
+    treeRound()
+    operationsRound()
+    collectionsRound()
+    let baseline = usedBytes()
+    var i = 0
+    while i < 20 {
+        treeRound()
+        operationsRound()
+        collectionsRound()
+        i = i + 1
+    }
+    if usedBytes() != baseline { abort("niche nullable rounds leaked") }
+    println("PASS: a nullable class is its handle with 0 for null")
+    return 0
+}

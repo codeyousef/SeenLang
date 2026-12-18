@@ -33,7 +33,7 @@ for profile in ('fast', 'release', 'undefined', 'address'):
                               ('GenericSpanProbe_mutableLengthOf', 'MutableSpan')]:
         # Span<UInt8> may be its own concrete class (Span's methods return
         # Result<Span<T>, ...>); that class is named by its hosted identity.
-        hosted = '__seen_module_' + ('hosted/aggregate/seen_std.src.inference.span::' + aggregate + '<UInt8>').encode().hex() + '_'
+        hosted = '__seen_module_' + ('hosted/aggregate/seen.inference.src.span::' + aggregate + '<UInt8>').encode().hex() + '_'
         spelled = '(?:' + aggregate + '|' + re.escape(hosted) + ')'
         assert re.search(r'define[^\n]*@' + method + r'\(ptr[^,]*, %' + spelled + r' ', definitions), method
         assert re.search(r'call[^\n]*@' + method + r'\(ptr[^,]*, %' + spelled + r' ', definitions), method

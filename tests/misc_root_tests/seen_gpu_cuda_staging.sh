@@ -128,7 +128,7 @@ for mode in "${staging_modes[@]}"; do profiles+=("$TMP_DIR/coverage-fast-$mode.p
 seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
     "${profiles[@]}" -o "$TMP_DIR/combined.profdata"
 seen_verify_source_coverage "$TMP_DIR/staging" --fixture "$TMP_DIR/coverage-fast" "$TMP_DIR/combined.profdata" \
-    --source seen_std/src/compute/cuda_staging.seen
+    --source packages/seen_cuda/src/cuda_staging.seen
 FIXTURE_COMPILE_FLAGS=()
 for profile in fast release undefined address; do
     (cd "$fixture"; compile_fixture "$profile" staging src/main.seen)

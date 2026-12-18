@@ -1,0 +1,85 @@
+// A fluent builder (`fun withX() r: Cfg { ...; return this }`) returns a
+// borrow of its receiver. Called on a fresh receiver (`Cfg.new("t")
+// .withHidden(true)`), the result is that receiver itself, so whatever
+// receives it owns it: a `let`, the next link of a chain, an expression
+// statement, a return or a field. A builder called on a named owner stays a
+// borrow of that owner. Every round drops each Cfg exactly once and returns
+// the allocator to its baseline; AddressSanitizer catches a double drop.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var drops: Int = 0
+
+class Cfg {
+    var title: String
+    var hidden: Bool
+    var size: Int
+
+    static fun new(title: String) r: Cfg { return Cfg{title: title, hidden: false, size: 0} }
+    fun withHidden(hidden: Bool) r: Cfg { this.hidden = hidden; return this }
+    fun withSize(size: Int) r: Cfg {
+        if size < 0 { return this }
+        this.size = size
+        return this
+    }
+    fun flag() r: Int {
+        if this.hidden { return 1 }
+        return 0
+    }
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Holder {
+    var cfg: Cfg
+}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: fluent builder drops: " + message) }
+}
+
+fun made(size: Int) r: Cfg { return Cfg.new("made").withHidden(true).withSize(size) }
+
+@noinline
+fun round() r: Void {
+    let before = drops
+    // A let owns the chain's fresh receiver.
+    let one = Cfg.new("one").withHidden(true)
+    require(one.hidden and one.flag() == 1, "let binding reads the built value")
+    let two = Cfg.new("two").withHidden(true).withSize(3).withSize(-1)
+    require(two.size == 3 and two.title == "two", "chained builders keep one object")
+    // Discarded and nested results are statement temporaries.
+    Cfg.new("discarded").withHidden(true)
+    require(Cfg.new("nested").withHidden(true).withSize(4).flag() == 1, "nested chain")
+    // A returned chain is the caller's.
+    let returned = made(5)
+    require(returned.size == 5 and returned.hidden, "returned chain")
+    // A chain stored in a field is the holder's.
+    let holder = Holder{cfg: Cfg.new("held").withSize(6)}
+    require(holder.cfg.size == 6, "field holds the built value")
+    // On a named owner the builder result stays a borrow of it.
+    let owner = Cfg.new("owner")
+    let alias = owner.withHidden(true).withSize(7)
+    require(alias.size == 7, "alias of a named owner")
+    require(owner.hidden and owner.size == 7, "the builder changed the named owner")
+    // Only the discarded and nested statement temporaries are gone; every
+    // bound, returned or held Cfg lives until the round ends.
+    require(drops == before + 2, "temporaries drop at their statement, owners at scope end")
+}
+
+fun main() r: Int {
+    round()
+    let afterFirst = drops
+    require(afterFirst == 7, "each round drops seven Cfgs, not " + afterFirst.toString())
+    var baseline = 0 as Int64
+    unsafe { baseline = seen_memory_used_bytes() }
+    var n = 0
+    while n < 20 {
+        round()
+        n = n + 1
+    }
+    var after = 0 as Int64
+    unsafe { after = seen_memory_used_bytes() }
+    require(drops == afterFirst * 21, "every Cfg is dropped exactly once")
+    require(after == baseline, "builder rounds leaked " + (after - baseline).toString() + " bytes")
+    println("PASS: fluent builders hand a fresh receiver to the result's owner and drop it once")
+    return 0
+}

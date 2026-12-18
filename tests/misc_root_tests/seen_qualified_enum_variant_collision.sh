@@ -16,6 +16,6 @@ FIXTURE_REUSE_OBJECTS=1
 FIXTURE_ARTIFACT_PREFIX=qualified-enum-collision
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 for profile in fast release undefined address; do
-    compile_case "$profile" backend "$ROOT_DIR/tests/compiler_regressions/qualified_enum_variant_collision.seen"
+    compile_case "$profile" backend "$ROOT_DIR/packages/seen_compute/tests/qualified_enum_variant_collision.seen"
 done
 echo 'PASS: qualified enum identity in fast, ThinLTO, UBSan and ASan native execution'

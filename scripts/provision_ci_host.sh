@@ -57,7 +57,7 @@ for apt_attempt in 1 2 3; do
 done
 [ "$apt_update_ok" = 1 ] || fail "apt-get update failed after retries"
 sudo -n apt-get install --yes --no-install-recommends \
-    bubblewrap ripgrep strace libvulkan-dev mesa-vulkan-drivers libc6-dev-arm64-cross \
+    bubblewrap ripgrep strace gdb libvulkan-dev mesa-vulkan-drivers libc6-dev-arm64-cross \
     "llvm-20=$llvm_package_version" "clang-20=$llvm_package_version" "lld-20=$llvm_package_version" \
     "libllvm20=$llvm_package_version" "libclang-rt-20-dev=$llvm_package_version" "spirv-tools=$spirv_package_version" \
     "${finite_tsan_packages[@]}"
@@ -72,6 +72,7 @@ printf 'SEEN_PTXAS=%s\n' "$ptx_root/ptxas" >> "$GITHUB_ENV"
 [ -x /usr/bin/bwrap ] || fail "Bubblewrap was not installed"
 [ "$(command -v rg || true)" = "/usr/bin/rg" ] || fail "ripgrep was not installed"
 [ -x /usr/bin/strace ] || fail "strace SDK-discovery observer was not installed"
+[ -x /usr/bin/gdb ] || fail "gdb for the source-level debugging regression was not installed"
 [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so ] ||
     fail "Vulkan development linker input was not installed"
 [ -x /usr/sbin/apparmor_parser ] || fail "AppArmor parser is unavailable"

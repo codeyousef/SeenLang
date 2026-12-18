@@ -48,7 +48,7 @@ Common options:
 | `--backend=<name>` / `--backend <name>` | Backend selector; the compiler supports LLVM |
 | `--deterministic` | Enable the deterministic semantic profile and force `--simd=none` |
 | `--sanitize=<policy>` | Sanitizer policy: `address`, `undefined`, `thread`, `memory` |
-| `-g` / `--debug` | Emit debug information for modules, runtime and ABI shims |
+| `-g` / `--debug` | Emit Seen source-level debug information (functions, lines, parameters, locals) for modules, runtime and ABI shims; with `--fast`, build at `-O0` without forced inlining. See [Debugging Seen Programs](tooling.md#debugging-seen-programs) |
 | `--coverage` | Emit LLVM coverage instrumentation |
 | `--instrumentation-report <path>` | Write canonical source/compile/hardware evidence JSON |
 | `--pgo-generate` | Build with profile-generation instrumentation |

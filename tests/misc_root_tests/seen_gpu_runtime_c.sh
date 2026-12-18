@@ -85,11 +85,11 @@ seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
     "$TMP_DIR"/fault-coverage-timeline_fault-*.profraw -o "$TMP_DIR/fault.profdata"
 coverage+=(--fixture "$TMP_DIR/coverage-timeline_fault-fast" "$TMP_DIR/fault.profdata")
 seen_verify_source_coverage "$TMP_DIR/foundations" "${coverage[@]}" \
-    --source seen_std/src/compute/staging_ring.seen \
-    --source seen_std/src/compute/buffer_region.seen \
-    --source seen_std/src/compute/vulkan_timeline.seen
+    --source packages/seen_compute/src/staging_ring.seen \
+    --source packages/seen_compute/src/buffer_region.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_timeline.seen
 python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$TMP_DIR/foundations-coverage.json" \
-    --source seen_std/src/compute/vulkan_timeline.seen --min-lines 90 --min-branches 90 \
+    --source packages/seen_vulkan_compute/src/vulkan_timeline.seen --min-lines 90 --min-branches 90 \
     > "$TMP_DIR/timeline-parser-coverage-summary.json"
 unset LLVM_PROFILE_FILE
 FIXTURE_COMPILE_FLAGS=()

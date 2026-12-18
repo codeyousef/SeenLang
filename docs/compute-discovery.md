@@ -3,7 +3,7 @@
 The `compute` modules provide explicit backend identities and bounded, owning
 device reports. Importing the backend, catalog and lifecycle modules does not
 load a GPU driver, select a device, link a vendor SDK, or change the CPU default.
-The explicitly imported `compute.vulkan_provider` module links the Vulkan loader
+The explicitly imported `seen_vulkan_compute.vulkan_provider` module links the Vulkan loader
 through its direct vendor ABI. No new runtime ABI exports are introduced.
 
 These additions belong to the standard-library component in the upcoming 0.23.0

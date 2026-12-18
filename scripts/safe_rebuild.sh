@@ -64,6 +64,7 @@ SOURCE_PACKAGE_CLIENT_VERSION=""
 BUILDER_PACKAGE_CLIENT=""
 REBUILD_SCOPE_EVIDENCE_FILE=""
 BOOTSTRAP_CANDIDATE_ONLY=0
+DEBUG_INFO_BUILD=0
 CANDIDATE_STAGE2_SMOKE_OK=0
 CANDIDATE_STAGE3_SMOKE_OK=0
 
@@ -86,6 +87,8 @@ safe_rebuild_usage() {
     echo "  verify  Cache-enabled production rebuild; targeted checks; install after verification."
     echo "  full    Cold staged bootstrap verification. This is the default for compatibility."
     echo "  --regression-script PATH  Run a focused repository script with a verified exact-version builder and scope-attested serializer; no compiler installation or bootstrap certification."
+    echo "  --debug-info  Quick tier only: build the compiler with Seen DWARF (-g, O0) to"
+    echo "                compiler_seen/target/seen-debug for gdb/lldb; never installed as seen-dev."
     echo "  --bootstrap-candidate  Export a fresh portable Linux Stage3 candidate without acceptance, installation or release certification; full tier only."
     echo ""
     echo "Artifacts default to <repository>/.seen/agent-tools. Set SEEN_ARTIFACT_ROOT"
@@ -119,6 +122,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --artifact-preflight)
             ARTIFACT_PREFLIGHT_ONLY=1
+            shift
+            ;;
+        --debug-info)
+            DEBUG_INFO_BUILD=1
             shift
             ;;
         --bootstrap-candidate)
@@ -156,6 +163,11 @@ case "$REBUILD_TIER" in
         exit 1
         ;;
 esac
+
+if [ "$DEBUG_INFO_BUILD" = 1 ] && { [ "$REBUILD_TIER" != quick ] || [ -n "$REGRESSION_SCRIPT" ]; }; then
+    echo "ERROR: --debug-info builds a quick-tier diagnosis compiler only" >&2
+    exit 2
+fi
 
 if [ "$BOOTSTRAP_CANDIDATE_ONLY" = 1 ]; then
     if [ "$REBUILD_TIER" != full ] || [ -n "$REGRESSION_SCRIPT" ] ||
@@ -3186,6 +3198,9 @@ run_tiered_rebuild() {
     echo "  Selected builder: $candidate"
     compile_status=0
     compile_flags=(--fast)
+    if [ "$DEBUG_INFO_BUILD" = "1" ]; then
+        compile_flags+=(--debug)
+    fi
     if [ -n "${RELEASE_TARGET_CPU_FLAG:-}" ]; then
         compile_flags+=("$RELEASE_TARGET_CPU_FLAG")
     fi
@@ -3244,6 +3259,14 @@ run_tiered_rebuild() {
         return 1
     fi
 
+    if [ "$DEBUG_INFO_BUILD" = "1" ]; then
+        # A debug-info compiler is a diagnosis tool: smoke-tested, kept beside
+        # the developer compiler, never installed in its place.
+        safe_rebuild_install_checkout_file "$output_path" \
+            compiler_seen/target/seen-debug || return 1
+        echo -e "${GREEN}Debug-info compiler: compiler_seen/target/seen-debug${NC}"
+        return 0
+    fi
     if [ "$REBUILD_TIER" = "quick" ] && [ "${SEEN_SKIP_STAGE1_ACCEPTANCE:-0}" = "1" ]; then
         # Development iterations: keep the smoke-tested compiler for targeted
         # checks without the hours-long Stage-1 acceptance. It is never

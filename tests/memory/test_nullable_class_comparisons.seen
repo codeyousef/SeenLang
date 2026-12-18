@@ -1,0 +1,151 @@
+// Reading a nullable class without keeping it: `==` and `!=` (null, identity
+// and a declared operator==), `is`, text, `?.` chains and fields of a `?:`.
+// Every answer is checked, every fresh object is dropped by the end of its
+// statement and a round leaves no memory behind.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var made: Int = 0
+var drops: Int = 0
+
+class Tag {
+    var id: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Box {
+    var value: Int
+    var tag: Tag
+    fun toString() r: String { return "box" + this.value.toString() }
+    fun twice() r: Int { return this.value * 2 }
+}
+
+class Key {
+    var id: Int
+    var tag: Tag
+    fun operator==(other: Key) r: Bool { return this.id == other.id }
+}
+
+class Holder {
+    var b: Box?
+}
+
+fun make(k: Int) r: Box {
+    made = made + 1
+    return Box{value: k, tag: Tag{id: k}}
+}
+
+fun find(k: Int) r: Box? {
+    if k % 2 == 0 { return null }
+    return make(k)
+}
+
+fun makeKey(k: Int) r: Key {
+    made = made + 1
+    return Key{id: k, tag: Tag{id: k}}
+}
+
+fun findKey(k: Int) r: Key? {
+    if k % 2 == 0 { return null }
+    return makeKey(k)
+}
+
+fun hold(k: Int) r: Holder { return Holder{b: find(k)} }
+
+fun valueOf(b: Box) r: Int { return b.value }
+
+fun expect(ok: Bool, what: String, i: Int) r: Void {
+    if not ok { abort(what + " is wrong for " + i.toString()) }
+}
+
+fun nullTests(i: Int, odd: Bool) r: Void {
+    expect((find(i) == null) == not odd, "find == null", i)
+    expect((null != find(i)) == odd, "null != find", i)
+    expect((findKey(i) == null) == not odd, "a null test of a declared operator==", i)
+    let named = find(i)
+    expect(((named ?: find(i + 1)) == null) == false, "a mixed ?: == null", i)
+    expect((hold(i).b == null) == not odd, "a temporary's field == null", i)
+    expect(find(i).isSome() == odd, "isSome", i)
+    expect(find(i).isNone() == not odd, "isNone", i)
+    var steps = 0
+    while find(i + steps) == null { steps = steps + 1 }
+    expect((steps == 0) == odd, "while find == null", i)
+    expect((find(i) is Box) == odd, "is Box", i)
+}
+
+fun identityTests(i: Int, odd: Bool) r: Void {
+    let holder = hold(i)
+    expect(holder.b == holder.b, "an object equals itself", i)
+    // Two nulls are equal, two objects are not the same one.
+    expect((find(i) == find(i)) == not odd, "find == find", i)
+    let other = make(i)
+    expect(find(i) != other, "a fresh object differs from a named one", i)
+    expect((make(i) == make(i)) == false, "make == make", i)
+}
+
+fun operatorTests(i: Int, odd: Bool) r: Void {
+    let a = findKey(i)
+    let b = findKey(i)
+    let key = makeKey(i)
+    expect(a == b, "named keys by operator==", i)
+    expect((a != b) == false, "named keys by !=", i)
+    expect(findKey(i) == findKey(i), "fresh keys", i)
+    expect((findKey(i) == findKey(i + 2)) == not odd, "different fresh keys", i)
+    expect((findKey(i) == key) == odd, "a nullable key and a key", i)
+    expect((key == findKey(i)) == odd, "a key and a nullable key", i)
+    expect((key != findKey(i)) == not odd, "a key != a nullable key", i)
+}
+
+fun readTests(i: Int, odd: Bool) r: Void {
+    var text = "null"
+    if odd { text = "box" + i.toString() }
+    let named = find(i)
+    expect("{named}" == text, "the text of a named value", i)
+    expect("{find(i)}" == text, "the text of a fresh value", i)
+    var id = -1
+    if odd { id = i }
+    expect((find(i)?.tag?.id ?: -1) == id, "a ?. chain", i)
+    expect((find(i) ?: make(i)).value == i, "a field of ?:", i)
+    expect((find(i) ?: make(i)).twice() == 2 * i, "a method of ?:", i)
+    expect(valueOf(find(i) ?: make(i)) == i, "?: as an argument", i)
+    let chained = named ?: find(i) ?: make(i)
+    expect(chained.value == i, "a named ?: chain", i)
+}
+
+fun used() r: Int64 {
+    var bytes: Int64 = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+
+fun settled(what: String) r: Void {
+    if made != drops {
+        abort(what + ": made " + made.toString() + " dropped " + drops.toString())
+    }
+}
+
+fun run(rounds: Int) r: Void {
+    var i = 0
+    while i < rounds {
+        let odd = i % 2 == 1
+        nullTests(i, odd)
+        settled("null tests")
+        identityTests(i, odd)
+        settled("identity tests")
+        operatorTests(i, odd)
+        settled("operator tests")
+        readTests(i, odd)
+        settled("read tests")
+        i = i + 1
+    }
+}
+
+fun main() r: Int {
+    run(20)
+    let before = used()
+    run(40)
+    let leaked = used() - before
+    if leaked != 0 { abort("leaked " + leaked.toString() + " bytes") }
+    println("PASS: nullable classes compare, test and print by value and drop their temporaries")
+    return 0
+}

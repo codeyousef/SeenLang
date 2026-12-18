@@ -67,7 +67,7 @@ for index in $(seq 0 21); do
             echo 'import collections.byte_buffer.{ByteBuffer}'
             echo 'import core.result.{Result}'
             echo 'import crypto.sha256.{sha256}'
-            echo 'import formats.safetensors.{SafeTensorFile}'
+            echo 'import seen_safetensors.safetensors.{SafeTensorFile}'
             echo 'import math.math.{sqrt}'
             for dependency in $(seq 1 8); do
                 printf 'import recursive_fixture.graph.module_%02d.{value%02d,\n' \

@@ -1,0 +1,74 @@
+// EXPECT-OUTPUT: PASS: a let-bound builder view copies only where it escapes
+// `let text = sb.view()` binds the builder's bytes without copying them
+// (0.24 WP-4A). Every consumer that keeps the String past the view - a class
+// field, an owning parameter, an array element, a `var`, a returned clone -
+// must still hold its own copy, unchanged when the builder is cleared and
+// reused afterwards.
+class Holder {
+    var text: String = ""
+}
+
+fun keep(holder: Holder, text: String) {
+    holder.text = text
+}
+
+fun viewLength(sb: StringBuilder) r: Int {
+    let text = sb.view()
+    return text.length()
+}
+
+fun cloned(sb: StringBuilder) r: String {
+    let text = sb.view()
+    return text.clone()
+}
+
+fun check(label: String, ok: Bool) r: Int {
+    if ok { return 0 }
+    println("FAIL: " + label)
+    return 1
+}
+
+fun main() r: Int {
+    var failures = 0
+    let sb = StringBuilder.new()
+    let holder = Holder()
+    let kept = Array<String>()
+
+    sb.append("first-")
+    sb.appendInt(1)
+    let a = sb.view()
+    keep(holder, a)
+    kept.push(a)
+    var copied = a
+    let returned = cloned(sb)
+
+    // Reuse the builder: every kept copy must keep the old bytes.
+    sb.clear()
+    sb.append("second-value-that-is-longer")
+    failures = failures + check("field copy", holder.text == "first-1")
+    failures = failures + check("array copy", kept[0] == "first-1")
+    failures = failures + check("var copy", copied == "first-1")
+    failures = failures + check("returned clone", returned == "first-1")
+    failures = failures + check("new view", sb.view() == "second-value-that-is-longer")
+    copied = copied + "!"
+    failures = failures + check("var copy mutable", copied == "first-1!")
+
+    // A view binding in a loop owns nothing: no copy to leak, no double free.
+    var total = 0
+    var i = 0
+    while i < 100000 {
+        sb.clear()
+        sb.append("row-")
+        sb.appendInt(i)
+        let text = sb.view()
+        total = total + text.length()
+        i = i + 1
+    }
+    failures = failures + check("loop total", total == 888890)
+    failures = failures + check("helper length", viewLength(sb) == 9)
+
+    if failures == 0 {
+        println("PASS: a let-bound builder view copies only where it escapes")
+    }
+    return failures
+}

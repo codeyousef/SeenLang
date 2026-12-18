@@ -64,7 +64,7 @@ seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
     "$TMP_DIR"/fault-coverage-stream-fault-*.profraw -o "$TMP_DIR/fault.profdata"
 coverage+=(--fixture "$TMP_DIR/coverage-stream-fault-fast" "$TMP_DIR/fault.profdata")
 seen_verify_source_coverage "$TMP_DIR/streams" "${coverage[@]}" \
-    --source seen_std/src/compute/vulkan_stream.seen
+    --source packages/seen_vulkan_compute/src/vulkan_stream.seen
 FIXTURE_COMPILE_FLAGS=(); unset LLVM_PROFILE_FILE
 for purpose in move share; do
     expected=E_OWNERSHIP_USE_AFTER_MOVE

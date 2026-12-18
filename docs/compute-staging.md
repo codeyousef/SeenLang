@@ -8,7 +8,7 @@ submit copies.
 
 ## Native host mappings
 
-`compute.vulkan_mapping.gpuVkMapBuffer(buffer, offset, bytes, write, operation)`
+`seen_vulkan_compute.vulkan_mapping.gpuVkMapBuffer(buffer, offset, bytes, write, operation)`
 maps an explicitly selected host-visible Vulkan buffer. It returns a move-only
 `GpuVulkanMappedRegion` with checked `readByte`/`writeByte` access. Bytes remain
 bytes; no floating-point conversion is involved. The buffer, allocator and native
@@ -44,7 +44,7 @@ This is software-reference evidence, not physical-device certification.
 
 ## Native asynchronous byte copies
 
-`compute.vulkan_transfer.GpuVulkanCopyQueue.open(allocator, slots, operation)`
+`seen_vulkan_compute.vulkan_transfer.GpuVulkanCopyQueue.open(allocator, slots, operation)`
 borrows the explicitly selected Vulkan context and preallocates a command pool,
 up to 256 command buffers (also bounded by the context limit), and one private
 timeline semaphore. The selected queue family comes from device discovery,
@@ -92,7 +92,7 @@ benchmark and other-platform certification are separate evidence.
 
 ## Native timeline streams and events
 
-`compute.vulkan_stream.GpuVulkanStream.open(allocator, slots, operation)`
+`seen_vulkan_compute.vulkan_stream.GpuVulkanStream.open(allocator, slots, operation)`
 borrows an explicitly selected Vulkan context, creates one timeline semaphore
 and prepares up to 256 submission records within the context resource ceiling.
 Owners are move-only and creator-confined. Stream creation does not select a
@@ -129,7 +129,7 @@ Software-reference execution is not physical-device or performance certification
 
 ## Owned Vulkan staging
 
-`compute.vulkan_staging.GpuVulkanStagingRing.open(context, blockBytes,
+`seen_vulkan_compute.vulkan_staging.GpuVulkanStagingRing.open(context, blockBytes,
 slotBytes, count, operation)` composes fixed host-coherent backing, bounded
 metadata and a private preallocated copy queue. Slots can share a native arena
 block but own disjoint byte ranges. Counts, bytes, context quotas and metadata
@@ -170,7 +170,7 @@ distinct from physical hardware, pinning, throughput and other-platform evidence
 
 ## CUDA completion primitive
 
-The existing opt-in `accelerator.cuda.mod` resource family includes
+The existing opt-in `seen_cuda.mod` resource family includes
 `CudaEvent.poll()`. It returns `Ok(false)` while the recorded event is pending,
 `Ok(true)` after native completion, or the existing typed `CudaError` without
 granting completion. The owner must retain the event and submitted resources
@@ -195,7 +195,7 @@ not by itself provide that ring or certify unrelated backends.
 
 ## Experimental owned CUDA staging
 
-`compute.cuda_staging.GpuCudaStagingRing.prepare(slotBytes, count, maxBytes)`
+`seen_cuda.cuda_staging.GpuCudaStagingRing.prepare(slotBytes, count, maxBytes)`
 creates the move-only cleanup owner and fixed metadata before acquiring native
 resources. `maxBytes` bounds pinned plus device payload, not just one side;
 count is at most 256. `ring.open(deviceOrdinal, operation)` explicitly selects

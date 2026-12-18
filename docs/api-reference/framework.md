@@ -1,8 +1,10 @@
 # Framework
 
-Modules: `framework/component`, `framework/executor`, `framework/hotreload`,
-`framework/middleware`, `framework/routing`, `framework/store`,
-`framework/vdom`, `framework/vdom_lite`
+Since 0.24 these are packages: hot reload is `seen/hot-reload`
+(`packages/seen_hot_reload`), and the component, executor, middleware,
+routing, store and VDOM modules are the `seen/vdom` package (`packages/seen_vdom`, imported as `seen_vdom.vdom`,
+`seen_vdom.routing` and so on); the package requests only the `unsafe`
+capability.
 
 The framework modules are application-facing building blocks for component
 registries, simple task execution, middleware/routing, state stores, virtual DOM

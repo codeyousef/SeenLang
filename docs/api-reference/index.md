@@ -37,7 +37,7 @@ The standard library is written in Seen and provides high-level abstractions.
 | [Scripting](scripting.md) | Lua integration |
 | [Security](security.md) | TEE/enclave helpers |
 | [SIMD](simd.md) | SIMD vector and math helpers |
-| [UWW](uww.md) | Deterministic UWW and fixed-point helpers |
+| [UWW](uww.md) | Deterministic UWW and fixed-point helpers (the `seen/uww` package) |
 | [Framework](framework.md) | Components, routing, middleware, store, and VDOM |
 | [Hot Reload](hotreload.md) | Dynamic shared-module loading and typed entrypoint calls |
 | [Full Module Index](stdlib-modules.md) | All `seen_std/src` modules grouped by family |

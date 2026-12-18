@@ -1,0 +1,127 @@
+// `?:` on nullable classes hands each object to exactly one owner, whichever
+// arm ran: a binding that is returned (`let kept = find(k) ?: named`), a
+// non-null result (`find(k) ?: make(k)`, `find(k) ?: abort(..)`), a chain of
+// `?:`, and containers that take the result. Every object made in a round is
+// dropped once by its end and the round leaves no memory behind.
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+var made: Int = 0
+var drops: Int = 0
+
+class Tag {
+    var id: Int
+    fun drop() r: Void { drops = drops + 1 }
+}
+
+class Box {
+    var value: Int
+    var tag: Tag
+}
+
+class Holder {
+    var b: Box?
+    var n: Int
+}
+
+fun make(k: Int) r: Box {
+    made = made + 1
+    return Box{value: k, tag: Tag{id: k}}
+}
+
+fun find(k: Int) r: Box? {
+    if k % 2 == 0 { return null }
+    return make(k)
+}
+
+fun findItems(k: Int) r: Array<Int>? {
+    if k % 2 == 0 { return null }
+    return items(k)
+}
+
+fun items(k: Int) r: Array<Int> {
+    let values = Array<Int>()
+    values.push(k)
+    return values
+}
+
+fun read(b: Box?) r: Int { return b?.value ?: -1 }
+
+// The first odd of k, k + 1.
+fun odd(k: Int) r: Int { return k + 1 - k % 2 }
+
+fun keptNamedFallback(k: Int) r: Box? {
+    let named = find(k)
+    let kept = find(k + 1) ?: named
+    return kept
+}
+
+fun keptNamedFound(k: Int) r: Box? {
+    let named = find(k)
+    let kept = named ?: find(k + 1)
+    return kept
+}
+
+fun keptFresh(k: Int) r: Box {
+    let kept = find(k) ?: make(k)
+    return kept
+}
+
+fun round(i: Int) r: Int {
+    let first = find(i)
+    let fallback = read(keptNamedFallback(i))
+    let found = read(keptNamedFound(i))
+    let fresh = keptFresh(i)
+    let plain = find(i) ?: make(i)
+    var changing = find(i) ?: make(i)
+    changing = find(i) ?: make(i)
+    let present = find(2 * i + 1) ?: abort("find(odd) is never null")
+    let chained = find(i) ?: find(i) ?: make(i)
+    let held = find(i)
+    let nested = held ?: find(i) ?: make(i)
+    let spare = make(i)
+    let moved = find(i) ?: spare
+    let values = findItems(i) ?: items(i)
+    let list = Array<Box?>()
+    list.push(first ?: find(i + 1))
+    list[0] = find(i) ?: find(i + 1)
+    let holder = Holder{b: find(i) ?: find(i + 1), n: i}
+    holder.b = find(i + 1) ?: find(i)
+    return fallback + found + fresh.value + plain.value + changing.value +
+        present.value + chained.value + nested.value + moved.value + values[0] + read(list[0]) + read(holder.b)
+}
+
+fun expected(i: Int) r: Int { return 4 * odd(i) + 7 * i + (2 * i + 1) }
+
+fun used() r: Int64 {
+    var bytes: Int64 = 0
+    unsafe { bytes = seen_memory_used_bytes() }
+    return bytes
+}
+
+fun run(rounds: Int) r: Void {
+    var i = 0
+    while i < rounds {
+        let madeBefore = made
+        let dropsBefore = drops
+        let sum = round(i)
+        if sum != expected(i) {
+            abort("round " + i.toString() + ": sum " + sum.toString() + " expected " + expected(i).toString())
+        }
+        if made - madeBefore != drops - dropsBefore {
+            abort("round " + i.toString() + ": made " + (made - madeBefore).toString() +
+                " dropped " + (drops - dropsBefore).toString())
+        }
+        i = i + 1
+    }
+}
+
+fun main() r: Int {
+    run(20)
+    let before = used()
+    run(40)
+    let leaked = used() - before
+    if leaked != 0 { abort("leaked " + leaked.toString() + " bytes") }
+    println("PASS: ?: on nullable classes gives every object one owner")
+    return 0
+}

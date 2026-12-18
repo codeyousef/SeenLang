@@ -1287,7 +1287,9 @@ terminate_guarded_command() {
 # Arm signal containment before the child can complete its ready handshake.
 # Otherwise a fast child could expose a brief default-HUP window and outlive
 # the supervisor.
-trap 'terminate_guarded_command 143; exit 143' HUP TERM INT
+trap 'echo "memory_guard[$LABEL]: stopping command; the supervisor received SIGHUP" >&2; terminate_guarded_command 143; exit 143' HUP
+trap 'echo "memory_guard[$LABEL]: stopping command; the supervisor received SIGTERM" >&2; terminate_guarded_command 143; exit 143' TERM
+trap 'echo "memory_guard[$LABEL]: stopping command; the supervisor received SIGINT" >&2; terminate_guarded_command 143; exit 143' INT
 
 ready_attempt=0
 while [ ! -s "$ready_file" ] && kill -0 "$child_pid" 2>/dev/null && [ "$ready_attempt" -lt 100 ]; do

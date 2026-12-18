@@ -4,10 +4,25 @@ The typed GPU frontend validates actual parsed `@compute` bodies and explicit
 resource access. Kernel lowering and the experimental Vulkan runtime are separate
 capabilities. Frontend validation does not certify GPU execution.
 
-Native Vulkan execution requires an explicit linker dependency in the nearest
-`Seen.toml`:
+The GPU runtime ships as first-party packages, not in the standard library
+(0.24): `seen/compute` is the vendor-neutral core (devices, contexts,
+allocators, buffers, staging, fallback policy and the `GpuDeviceProvider`
+trait), and `seen/vulkan-compute` and `seen/cuda` are backends built on it. A
+backend registers by implementing `GpuDeviceProvider`; adding one never edits
+`seen/compute`. Native Vulkan execution also requires an explicit linker
+dependency in the nearest `Seen.toml`:
 
 ```toml
+[dependencies]
+seen_compute = { path = "packages/seen_compute", allow = ["unsafe"] }
+seen_inference = { path = "packages/seen_inference", allow = ["unsafe"] }
+seen_vulkan_compute = { path = "packages/seen_vulkan_compute", allow = ["ffi", "unsafe", "file"] }
+
+[package-grants]
+"seen/compute" = ["unsafe"]
+"seen/inference" = ["unsafe"]
+"seen/vulkan-compute" = ["ffi", "file", "unsafe"]
+
 [native.dependencies]
 vulkan = {}
 ```
@@ -480,7 +495,7 @@ See [device discovery](../compute-discovery.md),
 [owned resources](../compute-resources.md) and
 [mapping, transfers and timeline streams](../compute-staging.md).
 
-`compute.vulkan_stream.GpuVulkanStream` owns a native timeline and fixed
+`seen_vulkan_compute.vulkan_stream.GpuVulkanStream` owns a native timeline and fixed
 submission records. `signal`, `event`, `wait` and zero-timeout `poll` retain
 events and foreign dependencies through accepted work. Closing rejects pending
 work, active events and prepared-command borrowers.
@@ -512,11 +527,11 @@ The reflected compute interfaces are:
 | `dispatch.submit` / `submitAfter` | Check geometry and admit recorded work through the retained stream, preserving ownership after uncertain acceptance |
 | `dispatch.poll` | Observe native completion without blocking; a checked shader fault returns sticky `gpu.kernel_fault` with native fault bits and the completed timeline sequence in `progress` |
 
-The implementation modules are `compute.vulkan_pipeline_artifact`,
-`compute.vulkan_pipeline_device`, `compute.vulkan_pipeline`,
-`compute.vulkan_pipeline_dispatch`, `compute.vulkan_pipeline_cache` and
-`compute.vulkan_pipeline_cache_file`; vendor structures and calls live in
-`compute.vulkan_pipeline_abi`. Returned errors and successful owners must be
+The implementation modules are `seen_vulkan_compute.vulkan_pipeline_artifact`,
+`seen_vulkan_compute.vulkan_pipeline_device`, `seen_vulkan_compute.vulkan_pipeline`,
+`seen_vulkan_compute.vulkan_pipeline_dispatch`, `seen_vulkan_compute.vulkan_pipeline_cache` and
+`seen_vulkan_compute.vulkan_pipeline_cache_file`; vendor structures and calls live in
+`seen_vulkan_compute.vulkan_pipeline_abi`. Returned errors and successful owners must be
 released explicitly. A pipeline cannot close while a prepared dispatch borrows
 it, and a pending dispatch cannot release its commands or buffer regions.
 
@@ -606,7 +621,7 @@ or silently fall back when the chosen SDK fails.
 
 ### Persistent command graphs and timestamp profiling
 
-`compute.vulkan_graph` provides `GpuVulkanGraphNode` and
+`seen_vulkan_compute.vulkan_graph` provides `GpuVulkanGraphNode` and
 `GpuVulkanCommandGraph`. A graph owns its unique byte regions once, so an
 exclusive intermediate write lease can serve a producer output and a dependent
 consumer input without acquiring conflicting second leases.
@@ -639,7 +654,7 @@ idle, rebuild a pipeline/cache or rerecord commands. Nodes cannot close after
 ownership transfers to a graph, and retained pipelines/streams cannot close
 while graph borrowers remain.
 
-`compute.vulkan_timestamps.GpuVulkanTimestampPool.open(allocator, stream,
+`seen_vulkan_compute.vulkan_timestamps.GpuVulkanTimestampPool.open(allocator, stream,
 physical, operation)` creates one two-query pool and fixed result scratch using
 the selected native queue's timestamp-valid bits and physical timestamp period.
 Unsupported clocks return `gpu.unsupported_capability`, without disabling
@@ -657,7 +672,7 @@ cannot be inferred. Cancellation/deadlines reject admission, but do not prevent
 nonblocking retirement of admitted work. Device-loss retirement never validates
 outputs. Release the graph before its borrowed pool.
 
-`compute.vulkan_host_transfer.gpuVkHostTransfer(destinationMapping,
+`seen_vulkan_compute.vulkan_host_transfer.gpuVkHostTransfer(destinationMapping,
 destinationOffset, sourceMapping, sourceOffset, bytes, operation)` is an
 **explicit host-mediated** transport between distinct native Vulkan devices,
 not peer DMA or a silently selected fallback. It borrows both live mappings,
@@ -770,7 +785,7 @@ incompatible host hard limit rather than raising it.
 
 ## Explicit caller-policy CPU fallback
 
-`compute.fallback` owns policy and outcome accounting, not an executor, native
+`seen_compute.fallback` owns policy and outcome accounting, not an executor, native
 adapter or device selector. CPU-only behavior remains the default. Acceleration
 and any fallback must be explicitly requested by the caller.
 
@@ -817,7 +832,7 @@ The CPU-only policy fixture does not discover or link an accelerator SDK.
 
 ## Experimental CUDA peer transport
 
-`compute.cuda_peer.GpuCudaPeerCapability.query(sourceOrdinal,
+`seen_cuda.cuda_peer.GpuCudaPeerCapability.query(sourceOrdinal,
 destinationOrdinal, operation)` explicitly queries native CUDA device count and
 destination-to-source peer access. The owned result distinguishes same-device
 memory from actual peer support; release the primitive capability wrapper with
@@ -835,7 +850,7 @@ succeed. `cleanupRequired` separately retains uncertain activation/disable
 ownership; such an owner is cleanup-only, never transfer capability. Transfer
 start revalidates confirmed activation and device ordinals before native copy.
 
-`compute.cuda_device_transfer.GpuCudaDeviceTransfer.prepare(destinationTicket,
+`seen_cuda.cuda_device_transfer.GpuCudaDeviceTransfer.prepare(destinationTicket,
 sourceTicket, sourceOffset, linkOption, operation)` borrows a completed valid
 source and reserved destination from distinct staging rings. It borrows the
 `Option` too: the caller keeps owning the container and its link payload.

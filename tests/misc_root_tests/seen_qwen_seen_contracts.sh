@@ -26,7 +26,7 @@ compile_and_run() {
     bash "$ATTESTED_SEEN" "$SEEN_BIN" compile "$source" "$output" --fast ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"}
     timeout --kill-after=5s 120s "$output"
 }
-compile_and_run "$ROOT_DIR/seen_std/tests/qwen_prerequisites.seen" \
+compile_and_run "$ROOT_DIR/tests/fixtures/qwen-prerequisites/qwen_prerequisites.seen" \
     "$COMPILE_DIR/stdlib-prerequisites"
 compile_and_run "$ROOT_DIR/projects/seen_ml/qwen38/tests/prerequisites.seen" \
     "$COMPILE_DIR/project-prerequisites"

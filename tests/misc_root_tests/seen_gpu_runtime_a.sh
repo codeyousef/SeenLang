@@ -37,16 +37,16 @@ for name in "${fixtures[@]}"; do
 done
 source "$ROOT_DIR/scripts/source_coverage_fixture_support.sh"
 seen_verify_source_coverage "$TMP_DIR/foundations" "${coverage[@]}" \
-    --source seen_std/src/compute/backend.seen \
-    --source seen_std/src/compute/error.seen \
-    --source seen_std/src/compute/limits.seen \
-    --source seen_std/src/compute/capabilities.seen \
-    --source seen_std/src/compute/device_info.seen \
-    --source seen_std/src/compute/discovery.seen \
-    --source seen_std/src/compute/operation.seen \
-    --source seen_std/src/compute/provider.seen \
-    --source seen_std/src/compute/device.seen \
-    --source seen_std/src/compute/context_lease.seen
+    --source packages/seen_compute/src/backend.seen \
+    --source packages/seen_compute/src/error.seen \
+    --source packages/seen_compute/src/limits.seen \
+    --source packages/seen_compute/src/capabilities.seen \
+    --source packages/seen_compute/src/device_info.seen \
+    --source packages/seen_compute/src/discovery.seen \
+    --source packages/seen_compute/src/operation.seen \
+    --source packages/seen_compute/src/provider.seen \
+    --source packages/seen_compute/src/device.seen \
+    --source packages/seen_compute/src/context_lease.seen
 for name in device context context_lease; do
     # Every rule on: the fixture's callee really consumes its argument.
     if bash "$ATTESTED_SEEN" "$COMPILER" check "$ROOT_DIR/tests/production_gpu_runtime/${name}_move_rejected.seen" > "$TMP_DIR/$name-move.log" 2>&1; then

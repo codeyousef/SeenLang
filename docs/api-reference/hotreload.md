@@ -1,9 +1,12 @@
 # Hot Reload
 
-The `framework.hotreload` module wraps dynamic shared-module loading and reload bookkeeping.
+The `seen/hot-reload` package (`packages/seen_hot_reload`) wraps dynamic
+shared-module loading and reload bookkeeping. It requests the `file`,
+`dynamic-load` and `ffi` capabilities; the compiler links the hot-reload
+runtime when a program declares the `__seen_hotreload_*` entry points.
 
 ```seen
-import framework.hotreload
+import seen_hot_reload.hotreload.{HotModule, HotReloadWatcher}
 ```
 
 ## HotModule

@@ -13,6 +13,9 @@ import tempfile
 from pathlib import Path
 
 SCAN_ROOTS = ("compiler_seen/src", "seen_std/src")
+# First-party packages keep their native boundaries inventoried: the source
+# tree of every packages/<name>/src is scanned (package tests are not).
+PACKAGES_ROOT = "packages"
 MAX_FILES_HARD = 8192
 MAX_BYTES_HARD = 64 * 1024 * 1024
 MAX_SYMBOLS_HARD = 8192
@@ -42,7 +45,13 @@ def backend_name(class_prefix: str) -> str:
 
 def safe_files(root: Path, maximum: int) -> list[Path]:
     files: list[Path] = []
-    for relative_root in SCAN_ROOTS:
+    roots = list(SCAN_ROOTS)
+    packages = root / PACKAGES_ROOT
+    if packages.is_dir() and not packages.is_symlink():
+        for package in sorted(packages.iterdir()):
+            if (package / "src").is_dir():
+                roots.append(f"{PACKAGES_ROOT}/{package.name}/src")
+    for relative_root in roots:
         directory = root / relative_root
         if not directory.is_dir() or directory.is_symlink():
             fail(f"missing or unsafe scan root: {relative_root}")

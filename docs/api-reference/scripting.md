@@ -1,11 +1,8 @@
 # Scripting
 
-Module: `scripting/lua`
-
-The scripting module provides Lua integration wrappers.
+Lua is not part of `seen_std`. The `seen/lua` package (`packages/seen_lua`,
+module `seen_lua.lua`) binds the Lua 5.4 C API of `liblua5.4` directly.
 
 | Type | Purpose |
 |------|---------|
-| `LuaState` | Lua runtime state wrapper |
-The primary public type is `LuaState`, an opaque wrapper around the Lua runtime
-state and helper operations.
+| `LuaState` | Owns one `lua_State`: run code (`doString`, `doFile`, `pcall`), move values across the stack, read and write globals and tables |

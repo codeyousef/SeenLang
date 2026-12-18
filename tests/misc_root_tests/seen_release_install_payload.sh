@@ -65,7 +65,9 @@ stage_project() {
     cp -- "$ROOT_DIR/tests/misc_root_tests/seen_release_payload_api.seen" "$project/main.seen"
     cp -- "$ROOT_DIR/tests/fixtures/result-string-unwrap/packaged_readtext.seen" "$project/readtext.seen"
     printf '{}' > "$project/input.json"
-    printf 'manifest-version = 1\n[project]\nname = "installed_payload_fixture"\nversion = "0.0.0"\nlanguage = "en"\n[dependencies]\n' > "$project/Seen.toml"
+    # The CUDA and BFloat16 surfaces are the seen/cuda and seen/inference packages (0.24), consumed from the
+    # checkout as an installed compiler's user would consume a path package.
+    printf 'manifest-version = 1\n[project]\nname = "installed_payload_fixture"\nversion = "0.0.0"\nlanguage = "en"\n[dependencies]\nseen_compute = { path = "%s/packages/seen_compute", allow = ["unsafe"] }\nseen_inference = { path = "%s/packages/seen_inference", allow = ["unsafe"] }\nseen_cuda = { path = "%s/packages/seen_cuda", allow = ["ffi", "unsafe"] }\n[package-grants]\n"seen/compute" = ["unsafe"]\n"seen/inference" = ["unsafe"]\n"seen/cuda" = ["ffi", "unsafe"]\n' "$ROOT_DIR" "$ROOT_DIR" "$ROOT_DIR" > "$project/Seen.toml"
 }
 run_worker() {
     local selected_prefix=$1 project=$2 mode=$3

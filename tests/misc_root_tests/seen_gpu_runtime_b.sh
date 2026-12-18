@@ -103,19 +103,19 @@ seen_source_coverage_tool llvm-profdata merge -sparse --num-threads=1 \
     "$TMP_DIR"/fault-coverage-vulkan_resource_fault-*.profraw -o "$TMP_DIR/fault.profdata"
 coverage+=(--fixture "$TMP_DIR/coverage-vulkan_resource_fault-fast" "$TMP_DIR/fault.profdata")
 seen_verify_source_coverage "$TMP_DIR/resources" "${coverage[@]}" \
-    --source seen_std/src/compute/memory_kind.seen \
-    --source seen_std/src/compute/resource_stats.seen \
-    --source seen_std/src/compute/resource_geometry.seen \
-    --source seen_std/src/compute/resource_ranges.seen \
-    --source seen_std/src/compute/resource_provider.seen \
-    --source seen_std/src/compute/resource_arena_core.seen \
-    --source seen_std/src/compute/allocator.seen \
-    --source seen_std/src/compute/buffer.seen \
-    --source seen_std/src/compute/vulkan_buffer_abi.seen \
-    --source seen_std/src/compute/vulkan_memory_info.seen \
-    --source seen_std/src/compute/vulkan_memory.seen
+    --source packages/seen_compute/src/memory_kind.seen \
+    --source packages/seen_compute/src/resource_stats.seen \
+    --source packages/seen_compute/src/resource_geometry.seen \
+    --source packages/seen_compute/src/resource_ranges.seen \
+    --source packages/seen_compute/src/resource_provider.seen \
+    --source packages/seen_compute/src/resource_arena_core.seen \
+    --source packages/seen_compute/src/allocator.seen \
+    --source packages/seen_compute/src/buffer.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_buffer_abi.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_memory_info.seen \
+    --source packages/seen_vulkan_compute/src/vulkan_memory.seen
 python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$TMP_DIR/resources-coverage.json" \
-    --source seen_std/src/compute/vulkan_memory_info.seen --min-lines 90 --min-branches 90 \
+    --source packages/seen_vulkan_compute/src/vulkan_memory_info.seen --min-lines 90 --min-branches 90 \
     > "$TMP_DIR/memory-parser-coverage-summary.json"
 FIXTURE_COMPILE_FLAGS=()
 unset LLVM_PROFILE_FILE

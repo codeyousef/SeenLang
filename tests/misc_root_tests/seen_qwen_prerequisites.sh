@@ -27,17 +27,28 @@ fi
 "$ROOT_DIR/tests/misc_root_tests/seen_cuda_stream_launch_token_contract.sh"
 
 for source in \
-    "$ROOT_DIR/seen_std/src/inference/scalars.seen" \
-    "$ROOT_DIR/seen_std/src/inference/span.seen" \
+    "$ROOT_DIR/packages/seen_inference/src/scalars.seen" \
+    "$ROOT_DIR/packages/seen_inference/src/span.seen" \
     "$ROOT_DIR/seen_std/src/memory/aligned_buffer.seen" \
     "$ROOT_DIR/seen_std/src/memory/mapped_file.seen" \
     "$ROOT_DIR/seen_std/src/crypto/sha256.seen" \
     "$ROOT_DIR/seen_std/src/json/strict.seen" \
     "$ROOT_DIR/seen_std/src/json/canonical.seen" \
-    "$ROOT_DIR/seen_std/src/formats/safetensors.seen" \
-    "$ROOT_DIR/seen_std/src/accelerator/cuda/mod.seen"; do
-    grep -Fq "${source#"$ROOT_DIR/seen_std/"}" "$ROOT_DIR/seen_std/Seen.toml" || {
-        echo "FAIL: standard-library manifest omits ${source#"$ROOT_DIR/"}" >&2
+    "$ROOT_DIR/packages/seen_safetensors/src/safetensors.seen" \
+    "$ROOT_DIR/packages/seen_cuda/src/mod.seen"; do
+    # Standard-library modules are listed by seen_std; the inference,
+    # safetensors and CUDA foundations are first-party packages (0.24).
+    case "$source" in
+        "$ROOT_DIR"/packages/*)
+            package_root="${source%/src/*}"
+            manifest="$package_root/Seen.toml"
+            entry="src/${source#"$package_root/src/"}" ;;
+        *)
+            manifest="$ROOT_DIR/seen_std/Seen.toml"
+            entry="${source#"$ROOT_DIR/seen_std/"}" ;;
+    esac
+    grep -Fq "\"$entry\"" "$manifest" || {
+        echo "FAIL: ${manifest#"$ROOT_DIR/"} omits ${source#"$ROOT_DIR/"}" >&2
         exit 1
     }
 done

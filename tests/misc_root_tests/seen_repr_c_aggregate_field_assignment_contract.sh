@@ -17,7 +17,7 @@ FIXTURE_ARTIFACT_PREFIX=repr-c-field
 run_compiler() { bash "$ATTESTED_SEEN" "$COMPILER" "$@"; }
 source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 aggregate="$ROOT_DIR/tests/fixtures/fel-1574/aggregate_field_assignment.seen"
-local_store="$ROOT_DIR/tests/codegen/test_repr_c_local_field_store.seen"
+local_store="$ROOT_DIR/packages/seen_vulkan_compute/tests/repr_c_local_field_store.seen"
 run_compiler check "$aggregate" > "$TMP_DIR/check-aggregate.log" 2>&1
 run_compiler check "$local_store" > "$TMP_DIR/check-local.log" 2>&1
 for profile in fast release undefined address; do

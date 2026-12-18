@@ -280,8 +280,9 @@ its mock provider is never hardware or performance evidence.
 
 ### Portable memory and lane operations
 
-The standard library 0.9.0 adds `simd.memory_operations` and
-`simd.operation_types`. Runtime ABI remains v9; these operations add no native
+The standard library 0.9.0 adds `simd.operation_types` and the packed memory
+operations, which live in `inference.simd_memory` since 0.24 (they read
+inference packed views, so `simd` keeps no dependency on `inference`). Runtime ABI remains v9; these operations add no native
 symbols or foreign kernels. The compiler uses the same closed operation metadata
 for arity, return types, argument shapes, and lowering.
 
@@ -403,7 +404,8 @@ verification steps; source/IR inspection alone is compile-only evidence.
 ## Quantized block decode corpus
 
 Standard library 0.10.0 adds `inference.quantized_formats.QuantizedFormat` and
-`simd.quantized_decode.decodeQuantizedBlock`. The explicit layouts are GGML
+`inference.simd_decode.decodeQuantizedBlock` (named
+`simd.quantized_decode` before 0.24). The explicit layouts are GGML
 Q8_0 (32 values / 34 bytes), Q4_0 (32 / 18), Q4_K grouped Q4 (256 / 144),
 Q2_K (256 / 84), IQ3_XXS (256 / 98), MXFP4 (32 / 17), and finite E4M3FN
 (1 / 1). Q4 and MXFP4 payloads contain the low-half lanes before high-half

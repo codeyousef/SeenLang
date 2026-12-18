@@ -1,0 +1,23 @@
+// D16: a declared result types `C.new(..)`, as it types any static call: a
+// `static fun new(..) r: Result<C, E>` was typed as C, so `.unwrap()` on it
+// fell back to Int and codegen stopped with E_CODEGEN_RECEIVER_TYPE. Same
+// module and imported class.
+import d16_static_new_result_module.{Thing}
+
+class Local {
+    var n: Int
+    static fun new(n: Int) r: Result<Local, String> {
+        if n < 0 { return Err<Local, String>("negative") }
+        return Ok(Local{n: n})
+    }
+}
+
+fun main() r: Int {
+    let imported = Thing.new(4)
+    let thing = imported.unwrap()
+    let local = Local.new(5).unwrap()
+    if thing.get() != 4 or local.n != 5 { abort("D16: wrong values") }
+    if Thing.new(-1).isOk() { abort("D16: negative accepted") }
+    println("PASS: D16 static new with a declared Result")
+    return 0
+}
