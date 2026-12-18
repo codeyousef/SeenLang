@@ -229,6 +229,7 @@ typedef struct PoolSlab {
     uint32_t span;         // request sizes slot - span + 1 .. slot use this class
     struct PoolSlab *next;
     struct PoolSlab *prev;
+    uint32_t trim_live;    // live count at the last sparse trim (0: none)
 } PoolSlab;
 
 _Static_assert(sizeof(PoolSlab) <= POOL_SLAB_HEADER, "pool slab header size");
@@ -276,6 +277,18 @@ static inline PoolSlab *pool_slab_of(const void *pointer) {
         pool_slab_root[address >> (POOL_SLAB_SHIFT + POOL_LEAF_BITS)];
     if (__builtin_expect(leaf == NULL, 0)) return NULL;
     return leaf[(address >> POOL_SLAB_SHIFT) & ((1u << POOL_LEAF_BITS) - 1)];
+}
+
+/* The live region of this thread that owns `pointer`, or NULL. Region chunks
+ * come from the raw heap and never from pool slabs, so an address the slab
+ * table knows is answered without walking the thread's region chunks. Values
+ * built with a lifetime independent of the region (Copy objects created
+ * inside it) and ordinary pool objects released inside a region take this
+ * path on every release. */
+static inline SeenRouteRegion *seen_route_owner_unpooled(const void *pointer) {
+    if (__builtin_expect(seen_route_all_tls == NULL, 1)) return NULL;
+    if (pool_slab_of(pointer) != NULL) return NULL;
+    return seen_route_owner_slow(pointer);
 }
 
 static int pool_slab_register(void *base, PoolSlab *slab) {
@@ -355,6 +368,24 @@ static inline void pool_list_push(PoolSlab *slab) {
     slab->listed = 1;
 }
 
+/* A full slab that a release gave room again. It goes behind the head, not
+ * in front: allocation keeps draining the slab it is working on instead of
+ * taking this slab's one free slot, finding it full again and unlinking it
+ * on the next round (which also made the listed test unpredictable under
+ * random churn; 0.24 WP-6). */
+static inline void pool_list_requeue(PoolSlab *slab) {
+    PoolSlab *head = pool_available[slab->cls];
+    if (!head) {
+        pool_list_push(slab);
+        return;
+    }
+    slab->prev = head;
+    slab->next = head->next;
+    if (head->next) head->next->prev = slab;
+    head->next = slab;
+    slab->listed = 1;
+}
+
 static inline void pool_list_remove(PoolSlab *slab) {
     if (slab->prev) slab->prev->next = slab->next;
     else pool_available[slab->cls] = slab->next;
@@ -407,6 +438,117 @@ static inline void *seen_pool_read_link(void *slot) {
 #define seen_pool_read_link(slot) (*(void **)(slot))
 #endif
 
+/* Returning memory after a burst. An empty slab keeps its address range,
+ * registration and budget charge, but its dirty payload pages go back to the
+ * operating system (page 0 holds the header and stays). Purging is not done on
+ * every emptying: allocate/release churn would fault the same pages back in.
+ * It runs only when the pool as a whole is mostly idle -- live slots under
+ * 1/8 of committed slab bytes and at least POOL_TRIM_MIN_IDLE idle bytes --
+ * which is the state right after a large structure was released. ASan builds
+ * keep their poisoned pages untouched. */
+#define POOL_TRIM_MIN_IDLE ((int64_t)1 << 20)
+/* Emptying a sole slab used past this takes the cold path, where a trim may
+ * run; smaller ping-pong stays on the fast path. */
+#define POOL_TRIM_SOLE_SLAB_USED 65536
+#if !defined(SEEN_POOL_ASAN) && defined(__linux__) && defined(MADV_DONTNEED)
+static size_t pool_page_size(void) {
+    static size_t page_size = 0;
+    if (!page_size) {
+        long ps = sysconf(_SC_PAGESIZE);
+        page_size = ps > 0 && (size_t)ps <= POOL_SLAB_SIZE
+            ? (size_t)ps : 4096;
+    }
+    return page_size;
+}
+#endif
+
+static void pool_slab_purge_pages(PoolSlab *slab) {
+#if !defined(SEEN_POOL_ASAN) && defined(__linux__) && defined(MADV_DONTNEED)
+    size_t page_size = pool_page_size();
+    size_t end = ((size_t)slab->used + page_size - 1) & ~(page_size - 1);
+    if (end > slab->capacity) end = slab->capacity & ~(page_size - 1);
+    if (end > page_size)
+        (void)madvise((char *)slab + page_size, end - page_size, MADV_DONTNEED);
+#endif
+    /* Empty either way: the next allocation bump-starts on clean pages. */
+    slab->free = NULL;
+    slab->used = POOL_SLAB_HEADER;
+    slab->trim_live = 0;
+}
+
+/* A slab that still holds a few live slots: purge the pages that hold none.
+ * Free slots on purged pages leave the free list (writing their links would
+ * fault the pages back in); they come back when the slab empties and restarts
+ * from its header. Runs again on a slab only after half of the live slots it
+ * kept have gone, so a release storm scans each slab a bounded number of
+ * times. */
+static void pool_slab_purge_sparse(PoolSlab *slab) {
+#if !defined(SEEN_POOL_ASAN) && defined(__linux__) && defined(MADV_DONTNEED)
+    uint32_t slot = slab->slot;
+    uint32_t live = slab->live;
+    if (slab->trim_live != 0 && live * 2 > slab->trim_live) return;
+    uint64_t span_bytes = (uint64_t)slab->used - POOL_SLAB_HEADER;
+    if ((uint64_t)live * slot * 4 > span_bytes) return;
+    size_t page_size = pool_page_size();
+    uint32_t slots = (uint32_t)(span_bytes / slot);
+    size_t words = ((size_t)slots + 63) / 64;
+    /* Allocator metadata, released before returning. */
+    uint64_t *free_bits = (uint64_t *)calloc(words, sizeof(uint64_t));
+    if (!free_bits) return;
+    for (void *p = slab->free; p; p = *(void **)p) {
+        uint32_t index = (uint32_t)(((uintptr_t)p - (uintptr_t)slab -
+            POOL_SLAB_HEADER) / slot);
+        free_bits[index >> 6] |= (uint64_t)1 << (index & 63);
+    }
+    /* A page is purgeable when every slot touching it is free. */
+    size_t pages = ((size_t)slab->used + page_size - 1) / page_size;
+    uint8_t *purge = (uint8_t *)calloc(pages, 1);
+    if (!purge) { free(free_bits); return; }
+    for (size_t page = 1; page < pages; page++) {
+        uintptr_t start = page * page_size, end = start + page_size;
+        if (end > slab->used) end = slab->used;
+        if (start < POOL_SLAB_HEADER) continue;
+        uint32_t first = (uint32_t)((start - POOL_SLAB_HEADER) / slot);
+        uint32_t last = (uint32_t)((end - 1 - POOL_SLAB_HEADER) / slot);
+        int all_free = 1;
+        for (uint32_t i = first; i <= last && i < slots; i++) {
+            if (!(free_bits[i >> 6] & ((uint64_t)1 << (i & 63)))) { all_free = 0; break; }
+        }
+        /* Only whole pages below `used` go; the partial tail page keeps the
+           bump region's first slot intact. */
+        purge[page] = (uint8_t)(all_free && end - start == page_size);
+    }
+    /* Rebuild the free list from slots off purged pages, lowest first. */
+    void *head = NULL;
+    void **link = &head;
+    for (uint32_t i = 0; i < slots; i++) {
+        if (!(free_bits[i >> 6] & ((uint64_t)1 << (i & 63)))) continue;
+        uintptr_t off = POOL_SLAB_HEADER + (uintptr_t)i * slot;
+        size_t pa = off / page_size, pb = (off + slot - 1) / page_size;
+        if (purge[pa] || (pb < pages && purge[pb])) continue;
+        void *p = (char *)slab + off;
+        *link = p;
+        link = (void **)p;
+    }
+    *link = NULL;
+    slab->free = head;
+    size_t page = 1;
+    while (page < pages) {
+        if (!purge[page]) { page++; continue; }
+        size_t run = page;
+        while (run < pages && purge[run]) run++;
+        (void)madvise((char *)slab + page * page_size,
+                      (run - page) * page_size, MADV_DONTNEED);
+        page = run;
+    }
+    slab->trim_live = live ? live : 1;
+    free(purge);
+    free(free_bits);
+#else
+    (void)slab;
+#endif
+}
+
 static void pool_slab_release(PoolSlab *slab) {
     size_t capacity = slab->capacity;
     SEEN_POOL_UNPOISON(slab, capacity);
@@ -443,6 +585,7 @@ static PoolSlab *pool_slab_acquire(unsigned cls) {
     slab->free = NULL;
     slab->used = POOL_SLAB_HEADER;
     slab->live = 0;
+    slab->trim_live = 0;
     slab->cls = (uint16_t)cls;
     slab->slot = (uint32_t)slot;
     /* ceil(2^32 / slot): exact quotients for offsets below the slab size. */
@@ -468,12 +611,35 @@ static void pool_slab_retire(PoolSlab *slab) {
     if (slab->listed) pool_list_remove(slab);
     if (slab->capacity == POOL_SLAB_SIZE &&
         pool_empty_cached < POOL_EMPTY_CACHE_MAX) {
+        /* `used` keeps the dirty extent until a trim purges it; acquisition
+           resets the slab when it is taken back. */
         slab->free = NULL;
-        slab->used = POOL_SLAB_HEADER;
         pool_empty_cache[pool_empty_cached++] = slab;
         return;
     }
     pool_slab_release(slab);
+}
+
+/* Purge every empty slab: the cached ones and each class's sole slab with no
+ * live slot. Called on the cold emptying path only. */
+__attribute__((cold, noinline))
+static void pool_trim_if_idle(void) {
+    int64_t idle = pool_committed_bytes - pool_live_bytes;
+    if (idle < POOL_TRIM_MIN_IDLE || pool_live_bytes * 8 > pool_committed_bytes)
+        return;
+    for (int i = 0; i < pool_empty_cached; i++) {
+        if (pool_empty_cache[i]->used > POOL_SLAB_HEADER)
+            pool_slab_purge_pages(pool_empty_cache[i]);
+    }
+    for (unsigned cls = 0; cls < POOL_TOTAL_CLASSES; cls++) {
+        for (PoolSlab *slab = pool_available[cls]; slab; slab = slab->next) {
+            if (slab->live == 0) {
+                if (slab->used > POOL_SLAB_HEADER) pool_slab_purge_pages(slab);
+            } else if (cls < POOL_NUM_CLASSES) {
+                pool_slab_purge_sparse(slab);
+            }
+        }
+    }
 }
 
 /* The head slab of class `cls` has no slot left: unlink full slabs until one
@@ -571,7 +737,8 @@ static void *seen_pool_alloc_observed(int64_t size) {
     return pointer;
 }
 
-void *seen_pool_alloc(int64_t size) {
+__attribute__((cold, noinline))
+static void *seen_pool_alloc_slow(int64_t size) {
     if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
         /* Inside a routed region: bump-allocate from it (design rule R1). */
         /* Same alignment the heap pool gives: a size that is a multiple of
@@ -590,6 +757,46 @@ void *seen_pool_alloc(int64_t size) {
     if (__builtin_expect(!pointer, 0))
         seen_oom_abort("pool allocation", size > 0 ? size : 1);
     return pointer;
+}
+
+/* The common allocation, small enough to inline: a routed request goes
+ * straight to its region; an unobserved, single-threaded request of at most
+ * 80 bytes pops its class's current slab free list or bumps into the slab.
+ * Everything else, including slab refill and acquisition, takes the general
+ * path (0.24 WP-6). */
+__attribute__((hot, malloc))
+void *seen_pool_alloc(int64_t size) {
+    SeenRouteRegion *target = seen_route_target_tls;
+    if (__builtin_expect(target != NULL, 0)) {
+        /* Inside a routed region: bump-allocate from it (design rule R1),
+         * with the heap pool's alignment (see seen_pool_alloc_slow). */
+        void *routed = seen_route_alloc(target, size, (size & 15) == 0 ? 16 : 8);
+        if (!routed) seen_oom_abort("pool allocation in region", size > 0 ? size : 1);
+        return routed;
+    }
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0 &&
+                         seen_allocation_observer == NULL &&
+                         (uint64_t)(size - 1) < 80, 1)) {
+        unsigned cls = (unsigned)(size - 1) >> 3;
+        uint32_t slot = (uint32_t)(cls + 1) * 8;
+        PoolSlab *slab = pool_available[cls];
+        if (__builtin_expect(slab != NULL, 1)) {
+            void *p = slab->free;
+            if (__builtin_expect(p != NULL, 1)) {
+                slab->free = seen_pool_read_link(p);
+            } else if (__builtin_expect(slab->used + slot <= slab->capacity, 1)) {
+                p = (char *)slab + slab->used;
+                slab->used += slot;
+            } else {
+                return seen_pool_alloc_slow(size);
+            }
+            pool_live_bytes += (int64_t)slot;
+            slab->live++;
+            SEEN_POOL_UNPOISON(p, slot);
+            return p;
+        }
+    }
+    return seen_pool_alloc_slow(size);
 }
 
 /* Generic class cleanup also receives malloc-backed native headers. A size
@@ -650,11 +857,12 @@ static void seen_pool_free_general(void *ptr, int64_t size) {
     if (live == 0) {
         /* The class's only slab with room stays where it is, so an
            allocate/release pair never leaves the fast path. */
-        if (pool_available[cls] == slab && slab->next == NULL) return;
-        pool_slab_retire(slab);
+        if (pool_available[cls] != slab || slab->next != NULL)
+            pool_slab_retire(slab);
+        pool_trim_if_idle();
         return;
     }
-    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
+    if (__builtin_expect(!slab->listed, 0)) pool_list_requeue(slab);
 }
 
 /* The common release, with no call on its way: a valid slot of the stated
@@ -679,7 +887,8 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
                          live == 0 || slab->cls >= POOL_NUM_CLASSES, 0) ||
         /* Emptying a slab is a plain release only for the class's one slab
            with room, which stays where it is. */
-        (live == 1 && (pool_available[slab->cls] != slab || slab->next != NULL))) {
+        (live == 1 && (pool_available[slab->cls] != slab || slab->next != NULL ||
+                       slab->used > POOL_TRIM_SOLE_SLAB_USED))) {
         seen_pool_free_general(ptr, size);
         return;
     }
@@ -691,17 +900,17 @@ static inline void seen_pool_free_body(void *ptr, int64_t size) {
     slab->free = ptr;
     slab->live = live - 1;
     /* A slab that allocation found full has room again. */
-    if (__builtin_expect(!slab->listed, 0)) pool_list_push(slab);
+    if (__builtin_expect(!slab->listed, 0)) pool_list_requeue(slab);
 }
 
 extern uint64_t seen_unit_singleton;
 
-__attribute__((hot))
-void seen_pool_free(void *ptr, int64_t size) {
+__attribute__((cold, noinline))
+static void seen_pool_free_slow(void *ptr, int64_t size) {
     if (__builtin_expect(ptr == (void*)&seen_unit_singleton, 0)) return;
     /* A region-owned slot is released with its region, never individually. */
     if (__builtin_expect(seen_route_all_tls != NULL, 0) && ptr &&
-        seen_route_owner_slow(ptr)) return;
+        seen_route_owner_unpooled(ptr)) return;
     if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() != 0, 1)) {
         seen_pool_free_body(ptr, size);
         return;
@@ -710,34 +919,59 @@ void seen_pool_free(void *ptr, int64_t size) {
     seen_pool_free_body(ptr, size);
 }
 
-/* Unsafe owned-handle extraction for the established nullable class ABI.
- * The caller supplies the address of an exclusively owned nullable slot, not
- * a borrowed view, String, scalar, inline aggregate, or JsonParseResult layout.
- * Only the 24-byte Option header is released; its class payload is transferred.
- * Regional headers follow the same deferred release authority as generated
- * seen_pool_free(box, 24) calls. */
-/* Detach the payload through the established header ABI. The header remains
- * a valid None owned by the caller; no containing source layout is assumed. */
-int64_t seen_option_detach_owned_handle(int64_t address) {
-    static const char invalid[] =
-        "seen_option_detach_owned_handle requires an owned Some class handle\n";
-    if (!address) {
-        fputs(invalid, stderr);
-        abort();
+/* The common release, small enough to inline, under exactly the checks of
+ * seen_pool_free_body: a valid slot boundary of a slab that has live slots,
+ * a size of the slab's class, and a slab that keeps other live slots or is
+ * its class's one slab with room. Region-owned slots are skipped first, as
+ * before. Null, the unit singleton and foreign pointers are not in any slab;
+ * they, multi-threaded and observed releases, and every failed check take
+ * the general path, which repeats each check before acting (0.24 WP-6). */
+__attribute__((hot))
+void seen_pool_free(void *ptr, int64_t size) {
+    PoolSlab *slab;
+    if (__builtin_expect(seen_route_all_tls != NULL, 0)) {
+        if (ptr == (void*)&seen_unit_singleton) return;
+        /* A region-owned slot is released with its region, never individually. */
+        if (ptr && seen_route_owner_unpooled(ptr)) return;
     }
-    uint8_t *header = (uint8_t *)(uintptr_t)address;
-    int64_t payload;
-    memcpy(&payload, header + 8, sizeof(payload));
-    if (header[0] != 1 || !payload) {
-        fputs(invalid, stderr);
-        abort();
+    if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() == 0 ||
+                         seen_allocation_observer != NULL ||
+                         seen_route_external_inline_count_tls != 0 ||
+                         (slab = pool_slab_of(ptr)) == NULL, 0)) {
+        seen_pool_free_slow(ptr, size);
+        return;
     }
-    int64_t empty = 0;
-    memcpy(header + 8, &empty, sizeof(empty));
-    header[0] = 0;
-    return payload;
+    uint32_t slot = slab->slot;
+    uint32_t relative = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab) -
+        POOL_SLAB_HEADER;
+    uint32_t index = (uint32_t)(((uint64_t)relative * slab->reciprocal) >> 32);
+    uint32_t live = slab->live;
+    if (__builtin_expect(relative >= slab->used - POOL_SLAB_HEADER ||
+                         index * slot != relative ||
+                         (uint64_t)((int64_t)slot - size) >= slab->span ||
+                         live == 0 || slab->cls >= POOL_NUM_CLASSES, 0) ||
+        /* Emptying a slab is a plain release only for the class's one slab
+           with room, which stays where it is. */
+        (live == 1 && (pool_available[slab->cls] != slab || slab->next != NULL ||
+                       slab->used > POOL_TRIM_SOLE_SLAB_USED))) {
+        seen_pool_free_slow(ptr, size);
+        return;
+    }
+    pool_live_bytes -= (int64_t)slot;
+    *(void **)ptr = slab->free;
+    SEEN_POOL_POISON_RELEASED(ptr, slot);
+    slab->free = ptr;
+    slab->live = live - 1;
+    /* A slab that allocation found full has room again. */
+    if (__builtin_expect(!slab->listed, 0)) pool_list_requeue(slab);
 }
 
+/* Unsafe owned-handle extraction for the nullable class ABI. The caller
+ * supplies the address of an exclusively owned class `C?` slot, not a
+ * borrowed view, String, scalar, inline aggregate, or boxed `T?`. Since 0.24
+ * (WP-7) such a slot holds the class handle itself, 0 for null (the
+ * null-pointer niche): there is no Option header to release. The handle is
+ * transferred and the slot is left null. */
 int64_t seen_option_take_owned_handle(int64_t *slot) {
     static const char invalid[] =
         "seen_option_take_owned_handle requires an owned Some class handle\n";
@@ -745,18 +979,8 @@ int64_t seen_option_take_owned_handle(int64_t *slot) {
         fputs(invalid, stderr);
         abort();
     }
-    uint8_t *header = (uint8_t *)(uintptr_t)*slot;
-    int64_t payload;
-    memcpy(&payload, header + 8, sizeof(payload));
-    if (header[0] != 1 || !payload) {
-        fputs(invalid, stderr);
-        abort();
-    }
-    int64_t empty = 0;
-    memcpy(header + 8, &empty, sizeof(empty));
-    header[0] = 0;
+    int64_t payload = *slot;
     *slot = 0;
-    seen_pool_free(header, 24);
     return payload;
 }
 
@@ -1325,8 +1549,32 @@ static void seen_allocation_failure_exit(void) {
     _Exit(134);
 }
 
+#if !defined(_WIN32) && !defined(__ANDROID__)
+/* glibc's backtrace() dlopens the unwinder (libgcc_s) on first use. Loading
+ * it at startup made every program map and touch ~400 KB it almost never
+ * needs. Instead startup reserves address space that is never touched (no
+ * RSS, no commit), and an allocation failure returns it just before the
+ * first backtrace, so the unwinder still loads when RLIMIT_AS is exhausted. */
+#define SEEN_BACKTRACE_RESERVE_BYTES ((size_t)4 << 20)
+static void* seen_backtrace_reserve;
+
+static void seen_runtime_reserve_backtrace(void) {
+    if (seen_backtrace_reserve) return;
+    void* reserve = mmap(NULL, SEEN_BACKTRACE_RESERVE_BYTES, PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (reserve != MAP_FAILED) seen_backtrace_reserve = reserve;
+}
+
+static void seen_runtime_release_backtrace_reserve(void) {
+    void* reserve = __atomic_exchange_n(&seen_backtrace_reserve, NULL,
+        __ATOMIC_ACQ_REL);
+    if (reserve) munmap(reserve, SEEN_BACKTRACE_RESERVE_BYTES);
+}
+#endif
+
 static void seen_runtime_print_backtrace(void) {
 #if !defined(_WIN32) && !defined(__ANDROID__)
+    seen_runtime_release_backtrace_reserve();
     void* frames[32];
     int count = backtrace(frames, 32);
     fprintf(stderr, "Seen runtime backtrace (%d frames):\n", count);
@@ -1337,14 +1585,6 @@ static void seen_runtime_print_backtrace(void) {
 #endif
 }
 
-// glibc loads the unwinder on the first backtrace() call. Do that at startup;
-// at an allocation failure the load itself fails and yields zero frames.
-static void seen_runtime_prime_backtrace(void) {
-#if !defined(_WIN32) && !defined(__ANDROID__)
-    void* frame[1];
-    (void)backtrace(frame, 1);
-#endif
-}
 
 static int64_t seen_aligned_accounted_size(int64_t size, int64_t alignment) {
     if (alignment <= 0) alignment = 32;
@@ -1716,7 +1956,7 @@ void* seen_value_alloc_owned(int64_t bytes, int64_t alignment) {
 
 void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
     if (!payload || !destroy_fields) return;
-    SeenRouteRegion* region = seen_route_owner(payload);
+    SeenRouteRegion* region = seen_route_owner_unpooled(payload);
     if (region) seen_route_value_finalizer(region, payload, destroy_fields);
 }
 
@@ -1768,7 +2008,7 @@ void seen_value_free(void* payload, int64_t bytes, int64_t alignment) {
     if (!payload) return;
     if (alignment < 8) alignment = 8;
     void* raw = (char*)payload - alignment;
-    if (seen_route_owner(raw)) return;
+    if (seen_route_owner_unpooled(raw)) return;
     int64_t total = (bytes + alignment + alignment - 1) & ~(alignment - 1);
     if (alignment <= 16) seen_pool_free(raw, total);
     else seen_aligned_buffer_free(raw, total, alignment);
@@ -1823,7 +2063,9 @@ void seen_runtime_init(int argc, char** argv) {
     // Memory policy is read only after a valid snapshot exists. Deterministic
     // programs therefore never perform a second ambient-environment read.
     seen_memory_init_from_env_once();
-    seen_runtime_prime_backtrace();
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    seen_runtime_reserve_backtrace();
+#endif
 }
 
 // ============================================================================
@@ -6209,6 +6451,7 @@ SeenString seen_str_concat_ss(SeenString a, SeenString b) {
         fprintf(stderr, "  b.len=%" PRId64 ", b.data=%p\n", b.len, b.data);
         fflush(stderr);
 #if !defined(_WIN32) && !defined(__ANDROID__)
+        seen_runtime_release_backtrace_reserve();
         void* bt[20];
         int nptrs = backtrace(bt, 20);
         backtrace_symbols_fd(bt, nptrs, 2);
@@ -6227,12 +6470,14 @@ SeenString seen_str_concat_ss(SeenString a, SeenString b) {
     return result;
 }
 
+/* Two digits per division through a 200-byte pair table (defined with the
+ * StringBuilder formatters below); INT64_MIN is formatted without overflow. */
+static inline int seen_sb_format_i64(char* out, int64_t value);
+
 SeenString seen_int_to_string(int64_t n) {
     char local[32];
-    int length = snprintf(local, sizeof(local), "%" PRId64, n);
-    if (length < 0 || length >= (int)sizeof(local)) {
-        seen_oom_abort("seen_int_to_string formatting", length);
-    }
+    int length = seen_sb_format_i64(local, n);
+    local[length] = '\0';
     char* buf = seen_runtime_alloc_pool_chars(length, "seen_int_to_string");
     memcpy(buf, local, (size_t)length + 1);
     SeenString result = { length, buf };
@@ -9663,6 +9908,18 @@ static int64_t BTreeMap_make_none(void) {
     return (int64_t)opt;
 }
 
+/* 0.24 WP-7: a native lookup or removal returns an Option box; for a niche
+ * `C?` element the compiler takes the payload out (0 for None) and releases
+ * the box here, where its 24-byte pool size is known. */
+int64_t seen_option_box_into_niche(int64_t box) {
+    if (!box) return 0;
+    uint8_t* opt = (uint8_t*)(uintptr_t)box;
+    int64_t payload = 0;
+    if (opt[0] == 1) memcpy(&payload, opt + 8, sizeof(payload));
+    seen_pool_free(opt, 24);
+    return payload;
+}
+
 void BTreeMap_clear(void* mapPtr);
 void BTreeMap_clear_str(void* mapPtr);
 void BTreeMap_clear_str_str(void* mapPtr);
@@ -12855,6 +13112,13 @@ static void hashmap_clear_owned(void* pointer, size_t key_size,
     SeenHashMapCallbacks callbacks = *metadata;
     map->length = 0;
     map->tombstones = 0;
+    /* Word keys and values without drop callbacks own nothing: marking every
+     * slot empty is the whole clear, and the slots need no visit. */
+    if (key_size != sizeof(SeenString) && value_size != sizeof(SeenString) &&
+        !callbacks.drop_key && !callbacks.drop_value) {
+        memset(map->states, 0, (size_t)map->capacity);
+        return;
+    }
     for (int64_t i = 0; i < map->capacity; ++i) {
         if (map->states[i] != 1) continue;
         map->states[i] = 0;
@@ -12882,6 +13146,8 @@ static int hashmap_try_put_raw(void*, int64_t, int64_t, SeenMapDrop, SeenMapDrop
 static int hashmap_try_put_raw_str(void*, SeenString, int64_t, SeenMapDrop, SeenMapDrop, int64_t*);
 static int hashmap_try_put_raw_str_str(void*, SeenString, SeenString, SeenMapDrop, SeenMapDrop, int64_t*);
 static int hashmap_try_put_raw_int_str(void*, int64_t, SeenString, SeenMapDrop, SeenMapDrop, int64_t*);
+
+static inline int64_t hashmap_max_entries(int64_t capacity);
 
 static uint64_t hashmap_hash_int(int64_t key) {
     uint64_t h = (uint64_t)key;
@@ -13799,7 +14065,7 @@ void HashMap_clear_int_str(void* mapPtr) {
  * allocation failure. Storage follows the header's region and is invisible
  * to allocation observers, exactly like ordinary HashMap storage. */
 static bool hashmap_int_eq(int64_t left, int64_t right) { return left == right; }
-static int64_t hashmap_max_entries(int64_t capacity) {
+static inline int64_t hashmap_max_entries(int64_t capacity) {
     return (capacity / 10) * 7 + ((capacity % 10) * 7) / 10;
 }
 static bool hashmap_try_geometry(int64_t entries, int64_t capacity,
@@ -13857,10 +14123,14 @@ static void hashmap_discard_str(SeenString value, SeenMapDrop drop) {
 
 /* Capacity constructors reserve buckets, not the later entry-count budget.
  * Validate the complete geometry before touching pool or routed storage. */
-static bool hashmap_try_constructor_geometry(int64_t buckets, size_t key_size,
+/* `entries` is how many entries the map must hold without growing
+ * (HashMap(n), withCapacity(n), Rust's with_capacity): the table is the
+ * smallest power of two whose load limit admits them, so filling a presized
+ * map never rehashes (0.24 WP-5; rehashing at 70% doubled peak memory). */
+static bool hashmap_try_constructor_geometry(int64_t entries, size_t key_size,
     size_t value_size, int64_t* capacity, int64_t* requested) {
     int64_t next = 16;
-    while (next < buckets) {
+    while (hashmap_max_entries(next) < entries) {
         if (next > INT64_MAX / 2) goto invalid;
         next *= 2;
     }
@@ -14008,6 +14278,21 @@ static int hashmap_try_put_raw##SUFFIX(void* pointer, KEY key, VALUE value,    \
             return 2;                                                        \
         }                                                                     \
         index = (index + 1) & (map->capacity - 1);                            \
+    }                                                                         \
+    if (map->length < hashmap_max_entries(map->capacity)) {                   \
+        /* Room under the load limit: the probe already found the slot, so \
+         * no geometry check, resize or second probe (0.24 WP-5). */        \
+        KEY kept_key; VALUE kept_value;                                     \
+        if (!hashmap_keep_##KOWN(map, key, &kept_key, requested))              \
+            goto failed_inputs;                                              \
+        if (!hashmap_keep_##VOWN(map, value, &kept_value, requested)) {         \
+            hashmap_drop_##KOWN(kept_key, NULL);                              \
+            goto failed_inputs;                                              \
+        }                                                                     \
+        HashMap_setDropCallbacks(map, drop_key, drop_value);                   \
+        map->keys[index] = kept_key; map->values[index] = kept_value;         \
+        map->states[index] = 1; map->length++;                                \
+        return 1;                                                            \
     }                                                                         \
     int64_t next = 0;                                                        \
     if (map->length == INT64_MAX || !hashmap_try_geometry(map->length + 1,     \
@@ -14570,6 +14855,7 @@ void __panic(int64_t len, char* data) {
     fprintf(stderr, "PANIC: %.*s\n", (int)len, data);
 #if !defined(_WIN32) && !defined(__ANDROID__)
     // Print stack trace (backtrace not available on Windows/mingw)
+    seen_runtime_release_backtrace_reserve();
     void* bt_buf[64];
     int bt_size = backtrace(bt_buf, 64);
     if (bt_size > 0) {
@@ -16999,7 +17285,7 @@ void seen_json_key_int(int64_t jb_handle, SeenString key, int64_t val) {
     SeenJsonBuilder* jb = (SeenJsonBuilder*)(uintptr_t)jb_handle;
     jb_write_key(jb, key);
     char buf[32];
-    int len = snprintf(buf, sizeof(buf), "%lld", (long long)val);
+    int len = seen_sb_format_i64(buf, val);
     jb_append(jb, buf, len);
 }
 

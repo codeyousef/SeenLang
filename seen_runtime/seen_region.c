@@ -161,16 +161,30 @@ static void seen_region_panic_stale(SeenRegionHandle handle, const char* reason)
 void __seen_region_init(void) {
     seen_region_lock();
     if (!g_region_initialized) {
+        // The handle table is zero-initialised static storage. The global
+        // default region is created on first use (seen_region_global_lazy):
+        // a program that only makes its own regions never reserves it.
         g_region_initialized = 1;
-        // The handle table is zero-initialised static storage.
-        // Create global default region
-        g_global_region = __seen_region_create_named(
+    }
+    seen_region_unlock();
+}
+
+static SeenRegion* seen_region_global_lazy(void) {
+    SeenRegion* existing = __atomic_load_n(&g_global_region, __ATOMIC_ACQUIRE);
+    if (existing) return existing;
+    __seen_region_init();
+    seen_region_lock();
+    if (!g_global_region) {
+        SeenRegion* created = __seen_region_create_named(
             SEEN_GLOBAL_REGION_SIZE,
             SEEN_REGION_BUMP,
             "global"
         );
+        __atomic_store_n(&g_global_region, created, __ATOMIC_RELEASE);
     }
+    SeenRegion* region = g_global_region;
     seen_region_unlock();
+    return region;
 }
 
 // ============================================================================
@@ -382,7 +396,7 @@ static void* seen_region_alloc_unlocked(SeenRegion* region, int64_t size, int64_
 
 void* __seen_region_alloc(SeenRegion* region, int64_t size, int64_t alignment) {
     if (!region) return NULL;
-    if (region != g_global_region) {
+    if (region != __atomic_load_n(&g_global_region, __ATOMIC_ACQUIRE)) {
         return seen_region_alloc_unlocked(region, size, alignment);
     }
     // The global default region is shared by every thread. Its capacity
@@ -494,15 +508,14 @@ SeenRegion* __seen_region_pop(void) {
 
 SeenRegion* __seen_region_current(void) {
     if (g_region_stack_depth <= 0) {
-        return g_global_region;
+        return seen_region_global_lazy();
     }
 
     return g_region_stack[g_region_stack_depth - 1];
 }
 
 SeenRegion* __seen_region_global(void) {
-    __seen_region_init();
-    return g_global_region;
+    return seen_region_global_lazy();
 }
 
 // ============================================================================

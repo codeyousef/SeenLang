@@ -65,13 +65,12 @@ SeenArray* BTreeMap_values_int_str(void* map);
  * 3 native free notification, 4 pool free (nonzero callback consumes it).
  * Kinds: 0 budgeted malloc, 1 pool, 2 unbudgeted C string; a negative kind
  * carries the alignment of a budgeted aligned allocation. */
-/* Unsafe: slot exclusively owns a Some box containing a nonnull class handle.
- * Consumes/clears the slot and releases only its 24-byte nullable header.
- * Not valid for borrowed payload views, Strings, scalars or inline aggregates. */
+/* Unsafe: slot is an exclusively owned class `C?` holding a nonnull class
+ * handle (the null-pointer niche: no Option header). Returns the handle and
+ * clears the slot. Not valid for borrowed views, Strings, scalars, inline
+ * aggregates or boxed `T?` payloads. */
 int64_t seen_option_take_owned_handle(int64_t *slot);
-/* Unsafe: exclusively owned Some class header. Transfers its payload and
- * leaves this same header as a valid empty None for its owner to release. */
-int64_t seen_option_detach_owned_handle(int64_t address);
+int64_t seen_option_box_into_niche(int64_t box);
 
 int64_t seen_allocation_observer_install(void *context, uint64_t entry);
 int64_t seen_allocation_observer_remove(void *context);

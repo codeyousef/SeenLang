@@ -1047,6 +1047,25 @@ static inline int seen_route_valid_alignment(int64_t alignment) {
 static _Thread_local SeenRouteChunk* seen_route_cache_tls;
 static _Thread_local size_t seen_route_cache_bytes_tls;
 static _Thread_local int seen_route_cache_count_tls;
+// Set when a chunk is parked; cleared once parked pages are purged.
+// Whether parked chunks are purged (not under AddressSanitizer, which
+// tracks the pages itself); only then is the dirty flag kept.
+#if defined(__SANITIZE_ADDRESS__)
+#define SEEN_ROUTE_CACHE_PURGE 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SEEN_ROUTE_CACHE_PURGE 0
+#endif
+#endif
+#if !defined(SEEN_ROUTE_CACHE_PURGE) && defined(__linux__) && defined(MADV_DONTNEED)
+#define SEEN_ROUTE_CACHE_PURGE 1
+#endif
+#ifndef SEEN_ROUTE_CACHE_PURGE
+#define SEEN_ROUTE_CACHE_PURGE 0
+#endif
+#if SEEN_ROUTE_CACHE_PURGE
+static _Thread_local int seen_route_cache_dirty_tls;
+#endif
 static pthread_key_t seen_route_cache_key;
 static pthread_once_t seen_route_cache_key_once = PTHREAD_ONCE_INIT;
 
@@ -1089,7 +1108,31 @@ static int seen_route_cache_put(SeenRouteChunk* chunk) {
     seen_route_cache_tls = chunk;
     seen_route_cache_bytes_tls += chunk->bytes;
     seen_route_cache_count_tls++;
+#if SEEN_ROUTE_CACHE_PURGE
+    seen_route_cache_dirty_tls = 1;
+#endif
     return 1;
+}
+
+// Parked chunks keep their address range but, once the thread has left its
+// outermost region, not their physical pages: the payload past the chunk
+// header page is handed back with MADV_DONTNEED. Nested regions reuse warm
+// chunks; a program that finished its regions keeps no resident cache.
+static void seen_route_cache_purge(void) {
+#if SEEN_ROUTE_CACHE_PURGE
+    if (!seen_route_cache_dirty_tls) return;
+    seen_route_cache_dirty_tls = 0;
+    static size_t page = 0;
+    if (!page) {
+        long ps = sysconf(_SC_PAGESIZE);
+        page = ps > 0 ? (size_t)ps : 4096;
+    }
+    for (SeenRouteChunk* chunk = seen_route_cache_tls; chunk; chunk = chunk->older) {
+        uintptr_t start = ((uintptr_t)(chunk + 1) + page - 1) & ~(uintptr_t)(page - 1);
+        uintptr_t end = ((uintptr_t)chunk + chunk->bytes) & ~(uintptr_t)(page - 1);
+        if (end > start) (void)madvise((void*)start, end - start, MADV_DONTNEED);
+    }
+#endif
 }
 
 // Take a parked chunk of at least `need` and at most 4 * `want` bytes.
@@ -1107,6 +1150,7 @@ static SeenRouteChunk* seen_route_cache_take(size_t need, size_t want) {
 }
 #else
 static int seen_route_cache_put(SeenRouteChunk* chunk) { (void)chunk; return 0; }
+static void seen_route_cache_purge(void) {}
 static SeenRouteChunk* seen_route_cache_take(size_t need, size_t want) {
     (void)need; (void)want; return NULL;
 }
@@ -1375,6 +1419,7 @@ void seen_region_scope_exit(void* handle) {
         chunk = older;
     }
     seen_link_raw_free(region, region->first.bytes);
+    if (!seen_route_live_tls) seen_route_cache_purge();
 }
 
 int64_t seen_region_outside_begin(void) {
