@@ -6,7 +6,9 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg, isDataTypeReg, getDataTypeSizeReg, getTypeSizeReg}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl, computeStructSizeFromLayoutImpl}
-import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol}
+import codegen.ir_drop_glue.{dropActiveImmutableValueClass, dropValueFieldsSymbol, dropSplitList}
+import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_stmt_gen.{regionKeepsValuesImpl}
 import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl, emitTypedInlineStorageAllocImpl, emitLlvmAllocationSizeImpl}
 import codegen.ir_link_gen.{isLinkableClassName, emitLinkableAllocation}
 import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructSizes, codegenStructLayouts, codegenStructFieldNames, codegenStructFieldTypes}
@@ -34,7 +36,8 @@ fun resolveClassConstructorStructSizeImpl(structIdx: Int,
 // Prepared Value allocation path. Both payload size and alignment come
 // from LLVM's concrete layout, including nested aggregates and vectors.
 // Existing class allocation remains unchanged until retain/drop consumers
-// are enabled together. fieldsRelease is an address-ABI callback symbol.
+// are enabled together. fieldsRelease is an address-ABI callback symbol; ""
+// puts the object in the current region.
 fun emitImmutableValueAllocationImpl(output: StringBuilder,
     llvmLayout: String, fieldsRelease: String) r: String {
 
@@ -45,12 +48,20 @@ fun emitImmutableValueAllocationImpl(output: StringBuilder,
     let aligned = getNextRegFn(codegenRegBox())
     let alignment = getNextRegFn(codegenRegBox())
     let payload = getNextRegFn(codegenRegBox())
+    // No cleanup: nothing in the object owns anything.
+    let regional = fieldsRelease == ""
     output.append("  " + end + " = getelementptr " + llvmLayout +
         ", ptr null, i32 1\n")
     output.append("  " + rawSize + " = ptrtoint ptr " + end + " to i64\n")
     output.append("  " + small + " = icmp ult i64 " + rawSize + ", 8\n")
     output.append("  " + size + " = select i1 " + small + ", i64 8, i64 " +
         rawSize + "\n")
+    if regional {
+        output.append("  " + payload + " = call ptr @seen_region_value_alloc(i64 " + size + ")\n")
+        output.append("  call void @llvm.memset.p0.i64(ptr " + payload +
+            ", i8 0, i64 " + size + ", i1 false)\n")
+        return payload
+    }
     output.append("  " + aligned + " = getelementptr { i8, " + llvmLayout +
         " }, ptr null, i32 0, i32 1\n")
     output.append("  " + alignment + " = ptrtoint ptr " + aligned + " to i64\n")
@@ -58,11 +69,23 @@ fun emitImmutableValueAllocationImpl(output: StringBuilder,
         size + ", i64 " + alignment + ")\n")
     output.append("  call void @llvm.memset.p0.i64(ptr " + payload +
         ", i8 0, i64 " + size + ", i1 false)\n")
-    if fieldsRelease != "" {
-        output.append("  call void @seen_value_region_cleanup(ptr " +
-            payload + ", ptr " + fieldsRelease + ")\n")
-    }
+    output.append("  call void @seen_value_region_cleanup(ptr " +
+        payload + ", ptr " + fieldsRelease + ")\n")
     return payload
+}
+
+// An immutable class of plain numbers: its object owns nothing and needs no
+// more than 8-byte alignment.
+fun classHoldsOnlyScalarsImpl(structIdx: Int) r: Bool {
+    let types = dropSplitList(codegenStructFieldTypes()[structIdx], "|")
+    var i = 0
+    while i < types.length() {
+        if not "|Int|UInt|Float|Bool|Char|".contains("|" + types[i] + "|") and
+            getFixedWidthScalarLlvmTypeImpl(types[i]) == "" { return false }
+        if types[i].endsWith("?") { return false }
+        i = i + 1
+    }
+    return types.length() > 0
 }
 
 fun emitClassHeapAllocationImpl(output: StringBuilder,
@@ -78,9 +101,11 @@ fun emitClassHeapAllocationImpl(output: StringBuilder,
         classLayout = codegenStructLayouts()[structIdx]
     }
     if structIdx >= 0 and dropActiveImmutableValueClass(className) {
-        return emitImmutableValueAllocationImpl(output,
-            classLayout,
-            dropValueFieldsSymbol(className, false))
+        var fieldsRelease: String = dropValueFieldsSymbol(className, false)
+        if regionKeepsValuesImpl() and classHoldsOnlyScalarsImpl(structIdx) {
+            fieldsRelease = ""
+        }
+        return emitImmutableValueAllocationImpl(output, classLayout, fieldsRelease)
     }
     if structIdx >= 0 and isLinkableClassName(className) {
         // @linkable objects live in the link allocator: type-stable slots

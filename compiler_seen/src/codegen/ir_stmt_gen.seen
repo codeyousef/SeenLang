@@ -268,7 +268,8 @@ fun encodeRegionStrategyImpl(strategy: String) r: String {
 // emits the frame's exit call, so a region is released on every path.
 // Frame kinds: 1 routed region (seen_region_scope_enter/exit), 2 unrouted
 // region of a module on the temporary unmigrated list (create/push, then
-// pop/destroy), 3 outside block (seen_region_outside_begin/end).
+// pop/destroy), 3 outside block (seen_region_outside_begin/end), 4 routed
+// region that the immutable objects made in it do not leave.
 // The base index hides the frames of an enclosing function while a nested
 // function body (parallel_for body, closure) is lowered.
 var g_regionFrameRegs: Array<String> = Array<String>()
@@ -310,6 +311,12 @@ fun regionFrameActiveCountImpl() r: Int {
     return g_regionFrameCount - g_regionFrameBase
 }
 
+// Whether an immutable object made here may live in the innermost region.
+fun regionKeepsValuesImpl() r: Bool {
+    return regionFrameActiveCountImpl() > 0 and
+        g_regionFrameKinds[g_regionFrameCount - 1] == 4
+}
+
 // A nested function body starts with no open frames of its own.
 fun regionFramesEnterNestedFunctionImpl() r: Void {
     if g_regionFrameSavedBaseCount < g_regionFrameSavedBases.length() {
@@ -340,7 +347,7 @@ fun emitRegionFrameExitImpl(output: StringBuilder,
 
     let kind = g_regionFrameKinds[frameIndex]
     let reg = g_regionFrameRegs[frameIndex]
-    if kind == 1 {
+    if kind == 1 or kind == 4 {
         output.append("  call void @seen_region_scope_exit(ptr " + reg + ")\n")
         return
     }
@@ -386,8 +393,8 @@ fun emitRegionFramesExitLoopImpl(output: StringBuilder,
 // every exit edge of the block, so no stack slot is needed (an alloca here
 // would grow the stack on every iteration of an enclosing loop).
 fun emitRegionStatementEnterImpl(output: StringBuilder, regBox: Array<Int>,
-    strategy: String, regionName: String, routed: Bool, loopLabel: String)
-    r: Void {
+    strategy: String, regionName: String, routed: Bool, keepsValues: Bool,
+    loopLabel: String) r: Void {
 
     let strategyInt = encodeRegionStrategyImpl(strategy)
     output.append("  ; region block")
@@ -402,7 +409,11 @@ fun emitRegionStatementEnterImpl(output: StringBuilder, regBox: Array<Int>,
         output.append("  " + regionReg +
             " = call ptr @seen_region_scope_enter(i64 65536, i64 " +
             strategyInt + ")\n")
-        regionFramePushImpl(1, regionReg, loopLabel)
+        if keepsValues {
+            regionFramePushImpl(4, regionReg, loopLabel)
+        } else {
+            regionFramePushImpl(1, regionReg, loopLabel)
+        }
         return
     }
     output.append("  " + regionReg +

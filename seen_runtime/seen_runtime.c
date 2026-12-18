@@ -1954,6 +1954,25 @@ void* seen_value_alloc_owned(int64_t bytes, int64_t alignment) {
     return value;
 }
 
+/* A value object proven to stay in the current region, with 8-byte aligned
+ * fields that own nothing. Its count word is never touched. */
+void* seen_region_value_alloc(int64_t bytes) {
+    SeenRouteRegion* region = seen_route_target_tls;
+    if (__builtin_expect(region != NULL && bytes > 0 && bytes <= 4096, 1)) {
+        SeenRouteChunk* chunk = region->chunk;
+        char* block = (char*)seen_route_align_up((uintptr_t)chunk->cursor, 8);
+        const int64_t total = ((bytes + 7) & ~(int64_t)7) + 8;
+        if (__builtin_expect(block <= chunk->end && total <= chunk->end - block, 1)) {
+            chunk->cursor = block + total;
+            region->last_block = block;
+            region->used += total;
+            *(int64_t*)(void*)block = SEEN_RC_HEADER_REGION;
+            return block + 8;
+        }
+    }
+    return seen_value_alloc(bytes, 8);
+}
+
 void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
     if (!payload || !destroy_fields) return;
     SeenRouteRegion* region = seen_route_owner_unpooled(payload);

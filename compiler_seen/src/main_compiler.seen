@@ -242,7 +242,7 @@ import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.local_types.{LocalTypeTable, localIsNumericIdentity, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, localModuleNeedsNativeMapAllocation, normalizeImportedReceiverCalls}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
-import typechecker.region_checker.{checkRegionsModule as _seedCheckRegionsModule}
+import typechecker.region_checker.{regionsKeepingValues, markRegionValues, checkRegionsModule as _seedCheckRegionsModule}
 import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
 import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
@@ -8970,6 +8970,7 @@ fun prepareGenericAggregateClasses(inputFile: String,
         let path = modulePaths[i]
         let frontend = parseModuleDeclarations(path, language)
         if not frontend.success { printFrontendDiagnostics(frontend); return false }
+        prepareRegionValuesForLowering(frontend.program, path)
         prepareGenericAggregateModuleForLowering(frontend.program, path, language)
         prepareCompilerModuleFunctionIdentity(inputFile, path)
         installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
@@ -9708,6 +9709,16 @@ fun prepareConsumingExtractionsForLowering(program: ProgramNode,
     let _ = resolveLocalTypesWithConsumingExtractions(program,
         lexicalSemanticModuleIdentity(path), path, registry)
     restoreModuleFunctionBindingRegistryImpl(registry)
+}
+
+// Which regions keep the immutable objects made in them (region_checker.seen).
+fun prepareRegionValuesForLowering(program: ProgramNode, path: String) r: Void {
+    if not safetyModuleGetsAllRules(path) { return }
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    let places: Array<Int> = regionsKeepingValues(program,
+        lexicalSemanticModuleIdentity(path), registry)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+    markRegionValues(program, places)
 }
 
 // A prepared graph takes the binding registry out of its global for each
@@ -18272,6 +18283,7 @@ fun compilePass2IrGenPhase(
             // Lowering's declaration registry is populated even when the
             // large-graph semantic gate runs in its isolated coordinator.
             installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+            prepareRegionValuesForLowering(frontend.program, path)
             prepareGenericAggregateModuleForLowering(frontend.program, path, language)
             prepareConsumingExtractionsForLowering(frontend.program, path)
             let irWritten =
@@ -18356,6 +18368,7 @@ fun compilePass2IrGenPhase(
                     beginDebugInfoModule(path, getOrDefault("PWD", "."), g_debugInfoCli == 1)
                     prepareCompilerModuleFunctionIdentity(resolvedInput, path)
                     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+                    prepareRegionValuesForLowering(frontend.program, path)
                     prepareGenericAggregateModuleForLowering(frontend.program, path, language)
                     prepareConsumingExtractionsForLowering(frontend.program, path)
                     let irWritten =
@@ -20237,6 +20250,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         beginDebugInfoModule(path, ".", false)
         prepareCompilerModuleFunctionIdentity(jitInput, path)
         installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
+        prepareRegionValuesForLowering(frontend.program, path)
         prepareGenericAggregateModuleForLowering(frontend.program, path, language)
         prepareConsumingExtractionsForLowering(frontend.program, path)
         if not generator.generateSingleToFileWithInitializationIndex(

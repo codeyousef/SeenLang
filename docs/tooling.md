@@ -190,10 +190,13 @@ scripts/seen-gdb ./app
 | `Int`, `Float`, `Bool`, `Char`, sized integers | the value |
 | `String` | its text, e.g. `"item seen"` |
 | `Array<T>` | `Array<Int> of length 2 = {4, 5}` (first 200 elements) |
-| a class | `Name@0x...` (its fields are not described yet) |
+| a class, generic ones included | `Name@0x... = {id = 7, next = Name@0x...}`; `print node->next->id` follows references |
+| a `data struct` | `{x = 1, y = 2.5}` |
+| an enum | the variant's name |
+| `T?` | the value, or `null` |
+| `fn(Int) -> Int` | the function's name |
 
-Nullable values, closures and generic instantiations carry line information
-through their callers but are not described as variables yet.
+Inside a closure's own body no line or variable is described yet.
 
 To debug the compiler itself, build a debug-info compiler beside the
 developer one (it is never installed as `seen-dev`):

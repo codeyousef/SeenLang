@@ -34,6 +34,13 @@ import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOper
 // The checker is intraprocedural and signature-driven: calls are judged by
 // the parameter conventions of the callee, never by its body.
 //
+// Region values. A Copy object (an immutable class) is reference-counted and
+// may leave a region, so it normally lives outside. markRegionValues walks a
+// function a second time with the question turned round: which regions does no
+// such object leave, nor reach code this walk cannot see? Anything it does not
+// know counts as leaving. Code generation keeps the objects made in a region
+// that passes inside it, where the count is never touched.
+//
 // Query for the ownership and borrow checkers: resolveRegionBindings returns
 // a RegionBindingTable; table.isRegionBound(owner, name, line, column) answers
 // "is this binding region-allocated?" with the same key LocalTypeTable uses.
@@ -131,6 +138,12 @@ class RegionCheckContext {
     var returnsCopy: Int
     var returnRegionFloor: Int
     var patternLevel: Int
+    // markRegionValues: Copy objects must stay, and where each region stands.
+    var valuesStay: Bool
+    var openRegions: Array<Int>
+    var regionLines: Array<Int>
+    var regionColumns: Array<Int>
+    var regionLeaks: Array<Bool>
 
     static fun new(moduleName: String, file: String) r: RegionCheckContext {
 
@@ -155,11 +168,24 @@ class RegionCheckContext {
             regionsSeen: 0,
             returnsCopy: 0,
             returnRegionFloor: 0,
-            patternLevel: 0
+            patternLevel: 0,
+            valuesStay: false,
+            openRegions: Array<Int>(),
+            regionLines: Array<Int>(),
+            regionColumns: Array<Int>(),
+            regionLeaks: Array<Bool>()
         }
     }
 
     fun report(code: String, message: String) r: Void {
+        if this.valuesStay {
+            var open = 0
+            while open < this.openRegions.length() {
+                this.regionLeaks[this.openRegions[open]] = true
+                open = open + 1
+            }
+            return
+        }
         // One diagnostic per code and statement keeps the output readable
         // when several rules fire on the same expression.
         var i = 0
@@ -198,6 +224,21 @@ class RegionCheckContext {
             this.table.record(this.functionOwner, name, this.line,
                 this.column, valueLevel)
         }
+    }
+
+    fun openRegion(line: Int, column: Int) r: Void {
+        var i = 0
+        while i < this.regionLines.length() {
+            if this.regionLines[i] == line and this.regionColumns[i] == column {
+                this.openRegions.push(i)
+                return
+            }
+            i = i + 1
+        }
+        this.regionLines.push(line)
+        this.regionColumns.push(column)
+        this.regionLeaks.push(false)
+        this.openRegions.push(i)
     }
 
     fun lookup(name: String) r: Int {
@@ -429,13 +470,56 @@ fun regionTypeIsCopy(ctx: RegionCheckContext, registry: SemanticDeclarationRegis
     if kind == "Enum" { return 1 }
     if kind == "Class" or kind == "Struct" {
         if registry.lifecycleIdentityPropertyState("", canonical,
-            "Copy") == 1 {
+            "Copy") == 1 and not ctx.valuesStay {
 
             return 1
         }
         return 0
     }
     return -1
+}
+
+// Whether something of this type may lead to a region value, for
+// markRegionValues. Unknown types may.
+fun regionTypeMayHoldValue(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, rawType: String, depth: Int) r: Bool {
+
+    var typeName = regionStripTypeDecoration(rawType)
+    if typeName.endsWith("?") { typeName = typeName.substring(0, typeName.length() - 1) }
+    if typeName == "" or depth > 4 { return true }
+    let base = regionTypeBase(typeName)
+    if base == "String" or base == "StringBuilder" or base == "Range" { return false }
+    if base != typeName {
+        if semanticBuiltinGenericArity(base) < 0 and not regionTypeIsRuntimeContainer(base) {
+            return true
+        }
+        var index = 0
+        while regionTypeArgument(typeName, index) != "" {
+            if regionTypeMayHoldValue(ctx, registry, program,
+                regionTypeArgument(typeName, index), depth + 1) { return true }
+            index = index + 1
+        }
+        return index == 0
+    }
+    if semanticBuiltinGenericArity(base) >= 0 or regionTypeIsRuntimeContainer(base) { return true }
+    if semanticIsBuiltinType(base) { return base == "Any" }
+    let canonical = regionCanonicalType(ctx, registry, program, base)
+    let row = registry.findCanonical(canonical)
+    if canonical == "" or row < 0 { return true }
+    if registry.kinds[row] == "Enum" { return false }
+    if registry.kinds[row] != "Class" and registry.kinds[row] != "Struct" { return true }
+    if registry.lifecycleIdentityPropertyState("", canonical, "Copy") == 1 { return true }
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldOwners[i] == canonical {
+            let fieldType: String = registry.lifecycleFieldTypeNames[i]
+            if regionTypeMayHoldValue(ctx, registry, program, fieldType, depth + 1) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
 }
 
 // Reason the type cannot be created region-bound (R5), or "".
@@ -1207,6 +1291,112 @@ fun regionReportOuterMutation(ctx: RegionCheckContext, program: ProgramNode, wha
 }
 
 // ---------------------------------------------------------------------------
+// markRegionValues: what a region value may be used for
+// ---------------------------------------------------------------------------
+
+fun regionMayHoldValue(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, expression: ParserExpressionNode) r: Bool {
+    if regionLevelOf(ctx, registry, program, expression) == 0 { return false }
+    let typeName = regionTypeOf(ctx, registry, program, expression)
+    return regionTypeMayHoldValue(ctx, registry, program, typeName, 0)
+}
+
+// The methods of Array that run no code of the program.
+fun regionIsPlainArrayMethod(name: String) r: Bool {
+    return "|push|set|get|pop|clear|length|size|isEmpty|".contains("|" + name + "|")
+}
+
+// Forms that only move a reference, judged by the rules below, pass. A region
+// value in any other form may reach an operator, a toString or a callback of
+// the program, which may keep it.
+fun regionValueUse(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, expression: ParserExpressionNode) r: Void {
+
+    let kind = expression.kind
+    if kind == "Closure" or kind == "ArrayBuilder" or kind == "UiCallback" or
+        kind == "IfBlockExpression" or kind == "WhenExpression" or
+        kind == "DeclarationBody" or kind == "TryPropagate" {
+        ctx.report("E_REGION_ESCAPE", "")
+        return
+    }
+    if kind == "Call" or kind == "MethodCall" {
+        regionValueCall(ctx, registry, program, expression)
+        return
+    }
+    if kind == "MemberAccess" {
+        if regionReceiverIsTypeName(ctx, registry, program, expression) or
+            regionReceiverLevelOf(ctx, registry, program, expression) == 0 { return }
+        let owner = regionReceiverTypeOf(ctx, registry, program, expression)
+        if regionTypeBase(owner) != "Array" and
+            regionTypeMayHoldValue(ctx, registry, program, owner, 0) and
+            regionFieldType(ctx, registry, program, owner, expression.variableName) == "" {
+            // A computed member runs its own code.
+            ctx.report("E_REGION_ESCAPE", "")
+        }
+        return
+    }
+    if "|Variable|VarExpr|IndexAccess|StructLiteral|StructField|ArrayLiteral|IfExpression|ReturnExpr|Assignment|MemberAssignment|IndexAssignment|".contains("|" + kind + "|") {
+        return
+    }
+    var i = 0
+    while i < expression.operands.length() {
+        if regionMayHoldValue(ctx, registry, program, expression.operands[i]) {
+            ctx.report("E_REGION_ESCAPE", "")
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if regionMayHoldValue(ctx, registry, program, expression.arguments[i]) {
+            ctx.report("E_REGION_ESCAPE", "")
+        }
+        i = i + 1
+    }
+}
+
+fun regionValueCall(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, expression: ParserExpressionNode) r: Void {
+
+    if expression.kind == "MethodCall" and
+        not regionReceiverIsTypeName(ctx, registry, program, expression) {
+
+        let owner = regionReceiverTypeOf(ctx, registry, program, expression)
+        if regionTypeBase(regionStripTypeDecoration(owner)) == "Array" and
+            not owner.endsWith("?") and regionIsPlainArrayMethod(expression.callee) {
+            // An element stored or read: the ordinary rules judge its level.
+            return
+        }
+        if regionReceiverLevelOf(ctx, registry, program, expression) > 0 and
+            regionTypeMayHoldValue(ctx, registry, program, owner, 0) {
+            ctx.report("E_REGION_ESCAPE", "")
+        }
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        if regionMayHoldValue(ctx, registry, program, expression.arguments[i]) {
+            ctx.report("E_REGION_ESCAPE", "")
+        }
+        i = i + 1
+    }
+}
+
+fun regionValueStatement(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, statement: StatementNode) r: Void {
+
+    if statement.bindingKind == "ref" or
+        not "|Region|Outside|Let|Var|Return|If|IfLet|While|ForIn|Expression|Break|Continue|".contains(
+            "|" + statement.kind + "|") {
+        ctx.report("E_REGION_ESCAPE", "")
+        return
+    }
+    if statement.kind == "ForIn" and
+        regionMayHoldValue(ctx, registry, program, statement.expression) and
+        regionTypeBase(regionTypeOf(ctx, registry, program, statement.expression)) != "Array" {
+        ctx.report("E_REGION_ESCAPE", "")
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Rules on expressions
 // ---------------------------------------------------------------------------
 
@@ -1650,7 +1840,13 @@ fun regionCheckExpression(ctx: RegionCheckContext, registry: SemanticDeclaration
 
     let kind = expression.kind
     if kind == "None" or kind == "" or kind == "Literal" { return }
-    if depth > 200 { return }
+    if depth > 200 {
+        if ctx.valuesStay { ctx.report("E_REGION_ESCAPE", "") }
+        return
+    }
+    if ctx.valuesStay and ctx.openRegions.length() > 0 {
+        regionValueUse(ctx, registry, program, expression)
+    }
     if kind == "Closure" {
         regionCheckClosure(ctx, registry, program, expression, depth, false)
         return
@@ -1867,7 +2063,11 @@ fun regionCheckStatement(ctx: RegionCheckContext, registry: SemanticDeclarationR
         ctx.line = statement.line
         ctx.column = statement.column
     }
+    if ctx.valuesStay and ctx.openRegions.length() > 0 {
+        regionValueStatement(ctx, registry, program, statement)
+    }
     if kind == "Region" {
+        if ctx.valuesStay { ctx.openRegion(statement.line, statement.column) }
         ctx.regionsSeen = ctx.regionsSeen + 1
         let savedAlloc = ctx.allocLevel
         ctx.lexDepth = ctx.lexDepth + 1
@@ -1875,6 +2075,7 @@ fun regionCheckStatement(ctx: RegionCheckContext, registry: SemanticDeclarationR
         regionCheckBlock(ctx, registry, program, statement.thenBranch)
         ctx.lexDepth = ctx.lexDepth - 1
         ctx.allocLevel = savedAlloc
+        if ctx.valuesStay { ctx.openRegions.pop() }
         return
     }
     if kind == "Outside" {
@@ -2123,4 +2324,64 @@ fun resolveRegionBindings(program: ProgramNode, moduleName: String,
     let ctx = RegionCheckContext.new(moduleName, file)
     regionCheckProgram(ctx, registry, program)
     return ctx.table
+}
+
+// What `region { }` carries in bindingKind when the immutable objects made in
+// it stay in it. Set by markRegionValues, read by code generation.
+fun regionKeepsValuesMark() r: String { return "values" }
+
+// Line and column of every region of the program that keeps its values.
+fun regionsKeepingValues(program: ProgramNode, moduleName: String,
+    registry: SemanticDeclarationRegistry) r: Array<Int> {
+
+    let ctx = RegionCheckContext.new(moduleName, "")
+    ctx.valuesStay = true
+    regionCheckProgram(ctx, registry, program)
+    let places = Array<Int>()
+    var i = 0
+    while i < ctx.regionLines.length() {
+        if not ctx.regionLeaks[i] {
+            places.push(ctx.regionLines[i])
+            places.push(ctx.regionColumns[i])
+        }
+        i = i + 1
+    }
+    return places
+}
+
+fun regionMarkBlock(places: Array<Int>, block: BlockNode) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        if block.statements[i].kind == "Region" {
+            var at = 0
+            while at + 1 < places.length() {
+                if places[at] == block.statements[i].line and
+                    places[at + 1] == block.statements[i].column {
+                    block.statements[i].bindingKind = regionKeepsValuesMark()
+                }
+                at = at + 2
+            }
+        }
+        regionMarkBlock(places, block.statements[i].thenBranch)
+        regionMarkBlock(places, block.statements[i].elseBranch)
+        regionMarkBlock(places, block.statements[i].loopBody)
+        i = i + 1
+    }
+}
+
+fun markRegionValues(program: ProgramNode, places: Array<Int>) r: Void {
+    if places.length() == 0 { return }
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            regionMarkBlock(places, program.items[i].function.body)
+        } else if program.items[i].itemType == "Class" {
+            var method = 0
+            while method < program.items[i].classNode.methods.length() {
+                regionMarkBlock(places, program.items[i].classNode.methods[method].body)
+                method = method + 1
+            }
+        }
+        i = i + 1
+    }
 }

@@ -1,0 +1,152 @@
+// Immutable objects made in a region stay in it when nothing keeps them, and
+// outlive it whenever something might: every function but the first few hands
+// a value out of its region in another way, and main reads them all after
+// later regions have reused the memory.
+class Cell(let id: Int, let weight: Float, let prev: Int)
+class Named(let id: Int, let name: String)
+class Holder { var cell: Cell?; var cells: Array<Cell> }
+data struct Pair { let left: Cell; let right: Cell }
+
+var globalCells: Array<Cell> = Array<Cell>()
+
+fun remember(cell: Cell) { globalCells.push(cell) }
+fun rememberFirst(cells: Array<Cell>) { globalCells.push(cells[0]) }
+fun Cell.keep() { globalCells.push(this) }
+fun pick(cells: Array<Cell>, at: Int) r: Cell { return cells[at] }
+
+fun walk(n: Int) r: Int {
+    var sum = 0
+    region bump {
+        let cells = Array<Cell>()
+        var i = 0
+        while i < n { cells.push(Cell(i, i.toFloat() * 0.5, i - 1)); i = i + 1 }
+        var at = n - 1
+        while at >= 0 {
+            let cell = cells[at]
+            sum = sum + cell.id + (cell.weight * 2.0).toInt()
+            at = cell.prev
+        }
+        for cell in cells { sum = sum + cell.id }
+    }
+    return sum
+}
+
+fun grid(n: Int) r: Int {
+    var sum = 0
+    region {
+        let rows = Array<Array<Cell>>()
+        var y = 0
+        while y < n {
+            let row = Array<Cell>()
+            region { let scratch = [Cell(y, 1.0, y), Cell(y, 2.0, y)]; sum = sum + scratch[1].id }
+            row.push(Cell(y, 0.0, 0))
+            row.push(row[0])
+            rows.push(row)
+            y = y + 1
+        }
+        sum = sum + rows[n - 1][1].id
+    }
+    return sum
+}
+
+fun returned(n: Int) r: Cell {
+    region { let cell = Cell(n, 1.5, 0); return cell }
+}
+fun assigned(n: Int) r: Cell {
+    var out = Cell(0, 0.0, 0)
+    region { out = Cell(n, 1.5, 0) }
+    return out
+}
+fun assignedElement(n: Int) r: Cell {
+    var out = Cell(0, 0.0, 0)
+    region { let cells = [Cell(n, 1.5, 0), Cell(n + 1, 1.5, 0)]; out = cells[1] }
+    return out
+}
+fun throughCall(n: Int) { region { remember(Cell(n, 1.5, 0)) } }
+fun throughArray(n: Int) { region { let cells = [Cell(n, 1.5, 0)]; rememberFirst(cells) } }
+fun throughMethod(n: Int) { region { let cell = Cell(n, 1.5, 0); cell.keep() } }
+fun throughResult(n: Int) r: Cell {
+    var out = Cell(0, 0.0, 0)
+    region { let cells = [Cell(n, 1.5, 0)]; out = pick(cells, 0) }
+    return out
+}
+fun throughGlobal(n: Int) {
+    region { let cell = Cell(n, 1.5, 0); outside { globalCells.push(cell) } }
+}
+fun throughPair(n: Int) r: Pair {
+    var out = Pair { left: Cell(0, 0.0, 0), right: Cell(0, 0.0, 0) }
+    region { out = Pair { left: Cell(n, 1.5, 0), right: Cell(n + 1, 2.5, 0) } }
+    return out
+}
+fun throughClosure(n: Int) {
+    region { let cell = Cell(n, 1.5, 0); let put: fn(Int) -> Int = |x| { remember(cell); return x }; let _ = put(1) }
+}
+fun throughWhen(n: Int) r: Cell {
+    var out = Cell(0, 0.0, 0)
+    region { let cell = Cell(n, 1.5, 0); out = when n { 0 -> Cell(0, 0.0, 0) else -> cell } }
+    return out
+}
+fun throughOuterRegion(n: Int) r: Int {
+    var sum = 0
+    region {
+        var kept = Cell(0, 0.0, 0)
+        region { kept = Cell(n, 1.5, 0) }
+        region { let other = [Cell(1, 1.0, 1), Cell(2, 2.0, 2)]; sum = sum + other[0].id }
+        sum = sum + kept.id
+    }
+    return sum
+}
+fun named(n: Int) r: Int {
+    var size = 0
+    region {
+        let names = Array<Named>()
+        var i = 0
+        while i < n { names.push(Named(i, "a name that needs the heap " + i.toString())); i = i + 1 }
+        size = names[n - 1].name.length()
+    }
+    return size
+}
+fun early(n: Int) r: Int {
+    var i = 0
+    while i < n {
+        region {
+            let cell = Cell(i, 0.5, i)
+            i = i + 1
+            if cell.id == 3 { continue }
+            if cell.id == 7 { return cell.prev }
+        }
+    }
+    return -1
+}
+
+fun all() r: String {
+    globalCells.clear()
+    let one = returned(11)
+    let two = assigned(12)
+    let three = assignedElement(13)
+    throughCall(21)
+    throughArray(22)
+    throughMethod(23)
+    let four = throughResult(14)
+    throughGlobal(24)
+    let pair = throughPair(15)
+    throughClosure(25)
+    let five = throughWhen(17)
+    let sum = walk(1000) + grid(50)
+    var text = one.id.toString() + " " + two.id.toString() + " " + three.id.toString() + " " +
+        four.id.toString() + " " + pair.left.id.toString() + " " + pair.right.id.toString() + " " + five.id.toString() + ":"
+    for cell in globalCells { text = text + " " + cell.id.toString() + "/" + cell.weight.toString() }
+    globalCells.clear()
+    return text + ": " + sum.toString() + " " + throughOuterRegion(31).toString() + " " +
+        named(20).toString() + " " + early(20).toString()
+}
+
+extern fun seen_memory_used_bytes() r: Int
+
+fun main() {
+    println(all())
+    var before = 0
+    unsafe { before = seen_memory_used_bytes() }
+    println(all())
+    unsafe { println("kept " + (seen_memory_used_bytes() - before).toString()) }
+}

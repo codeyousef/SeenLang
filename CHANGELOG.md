@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A dependency whose package is an included build uses that local source in
   place of the registry release. It replaces path + version dependencies.
 - Debug info for Seen source (`-g`): line table, parameters and locals, and
-  `scripts/seen-gdb` with printers for strings, arrays and classes.
+  `scripts/seen-gdb` with printers for strings, arrays, classes and their
+  fields, nullables, enums and function values.
 - `E_VALUE_TYPE`: a returned, bound, assigned or field value whose type is
   unrelated to the declared one is rejected. The checker accepted it and the
   program then read one class with the layout of another.
@@ -41,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `extern` functions still receive length and address; C code that reads a
   `String` from an array, a struct or a callback uses `seen_str_len` and
   `seen_str_ptr` (docs/ffi.md).
+- Objects of an immutable class of plain numbers live in the `region` they are
+  made in when none of them can leave it, and are not reference-counted.
 - Inside a class, `name(args)` means the class's own method also when a
   function of that name exists. It called the function before, even a private
   one of a file that was never imported.
