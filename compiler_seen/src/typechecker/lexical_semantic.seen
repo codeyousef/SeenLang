@@ -50,7 +50,7 @@ import typechecker.ownership_rules.{ownershipIntrinsicCandidate, functionTypePar
 import typechecker.ownership_rules.{callerViewConventionFor,
     conventionTransfersOwnership, functionTypeParameterConvention}
 import typechecker.local_types.{LocalTypeTable, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, normalizeImportedReceiverCalls}
-import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable, localBuiltinMethodArity}
+import typechecker.local_types.{LocalTypeEnv, localTypeOfExpression, localElementTypeOf, localBuiltinStringMethodKnown, localBuiltinStringMethodType, localStringBuilderMethodResult, localTypeIsRawNullable, localBuiltinMethodArity}
 import typechecker.local_types.{localMethodOwner}
 import typechecker.ownership_checker.{checkOwnershipModule}
 import typechecker.borrow_checker.{checkBorrowsModule}
@@ -1818,8 +1818,32 @@ fun semNullSignatureParamSpelled(registry: SemanticDeclarationRegistry,
 }
 
 // Static type of an expression as far as null safety needs it: "null" for
-// the literal, "" when unknown.
+// the literal, "" when unknown. An element that may be null stays unknown:
+// a test of `a[i]` narrows no later `a[i]`, and a null one stops the program
+// where it is used.
 fun semNullTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+    let declared = semNullDeclaredTypeOf(result, registry, expression, bindings, moduleName)
+    if declared != "" and declared != "Unknown" { return declared }
+    let element = semNullElementTypeOf(registry, expression, bindings, moduleName)
+    if semNullIsNullable(element) { return "" }
+    return element
+}
+
+// Type of an array element, or of a member reached through one.
+fun semNullElementTypeOf(registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+    if expression.safeCall or expression.safeLink { return "" }
+    if expression.kind != "IndexAccess" and expression.kind != "MemberAccess" and
+        expression.kind != "MethodCall" and expression.kind != "ArrayLiteral" { return "" }
+    let typed = semanticEngineIdentity(registry, expression, bindings, moduleName)
+    if typed == "Null" or typed == "Void" { return "" }
+    return typed
+}
+
+fun semNullDeclaredTypeOf(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String) r: String {
 
@@ -2306,13 +2330,7 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     moduleName: String, file: String, line: Int, column: Int) r: Void {
     let method = expression.callee
     if method == "" { return }
-    var receiver = ""
-    if expression.operands.length() > 0 {
-        receiver = semanticExpressionBindingIdentity(result, registry,
-            expression.operands[0], bindings, moduleName)
-    } else if expression.literalValue != "" {
-        receiver = bindings.lookup(expression.literalValue)
-    }
+    var receiver = semanticReceiverIdentity(result, registry, expression, bindings, moduleName)
     if expression.operator == "!!" {
         // A field's declared type (a checked field still needs `!!`).
         if receiver == "" and expression.operands.length() > 0 and
@@ -2748,10 +2766,14 @@ fun semNullCheckDeclaration(result: LexicalSemanticResult, registry: SemanticDec
         inferred = semNullTypeOf(result, registry, statement.initializer, bindings,
             moduleName)
     }
-    if inferred != "" and inferred != "Unknown" {
-        g_semInferredNames.push(statement.variableName)
-        g_semInferredTypes.push(inferred)
+    if inferred == "" or inferred == "Unknown" {
+        inferred = semNullElementTypeOf(registry, statement.initializer, bindings, moduleName)
     }
+    // Record an unknown type too: the name hides an outer one.
+    if inferred == "" { inferred = bindings.lookup(statement.variableName) }
+    if inferred == "" { inferred = "Unknown" }
+    g_semInferredNames.push(statement.variableName)
+    g_semInferredTypes.push(inferred)
 }
 
 fun semNullCheckReturn(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry, statement: StatementNode,
@@ -2771,7 +2793,16 @@ fun semNullPathOf(expression: ParserExpressionNode) r: String {
 }
 
 fun semNullCallables(bindings: ScopedBindings) r: Array<String> {
-    return nullableGuardCallables(bindings.names, bindings.typeIdentities, bindings.names.length())
+    // A type known only from the initializer still rules a callable out.
+    let types = Array<String>()
+    var i = 0
+    while i < bindings.names.length() {
+        var known = bindings.typeIdentities[i]
+        if known == "Unknown" { known = semNullBindingSpelled(bindings, bindings.names[i]) }
+        types.push(known)
+        i = i + 1
+    }
+    return nullableGuardCallables(bindings.names, types, bindings.names.length())
 }
 
 fun semNullNamesWhenTrue(condition: ParserExpressionNode, bindings: ScopedBindings) r: Array<String> {
@@ -3493,6 +3524,14 @@ fun semanticCallResultIdentity(result: LexicalSemanticResult, registry: Semantic
     if expression.kind != "Call" and expression.kind != "MethodCall" {
         return ""
     }
+    return semanticEngineIdentity(registry, expression, bindings, moduleName)
+}
+
+// Type of any expression from the local type engine; "" when it depends on
+// something unknown here.
+fun semanticEngineIdentity(registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
     if g_semanticTypingEnv.length() == 0 or g_semanticTypingModule != moduleName {
         while g_semanticTypingEnv.length() > 0 { g_semanticTypingEnv.pop() }
         g_semanticTypingEnv.push(LocalTypeEnv.new(moduleName, ""))
@@ -3505,7 +3544,8 @@ fun semanticCallResultIdentity(result: LexicalSemanticResult, registry: Semantic
         bindings.lookup("this"))
     var i = 0
     while i < bindings.names.length() {
-        let known = bindings.typeIdentities[i]
+        var known = bindings.typeIdentities[i]
+        if known == "Unknown" { known = semNullBindingSpelled(bindings, bindings.names[i]) }
         if known != "" and known != "Unknown" {
             env.define(bindings.names[i], known)
         }
@@ -3515,6 +3555,26 @@ fun semanticCallResultIdentity(result: LexicalSemanticResult, registry: Semantic
     g_semanticTypingEnv.push(env)
     if typed == "Unknown" or typed.contains("Unknown") { return "" }
     return typed
+}
+
+// Type of a member expression's receiver. An array element, a field or a
+// variable bound from one is typed by the local type engine: without it an
+// unknown member, or a field of an `@unsafe class`, passed unchecked.
+fun semanticReceiverIdentity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String) r: String {
+    var receiver = ""
+    if expression.operands.length() > 0 {
+        receiver = semanticExpressionBindingIdentity(result, registry,
+            expression.operands[0], bindings, moduleName)
+        if receiver == "" or receiver == "Unknown" {
+            receiver = semanticEngineIdentity(registry, expression.operands[0], bindings, moduleName)
+        }
+    } else if expression.literalValue != "" {
+        receiver = bindings.lookup(expression.literalValue)
+        if receiver == "Unknown" { receiver = semNullBindingSpelled(bindings, expression.literalValue) }
+    }
+    return receiver
 }
 
 fun semanticBindingIsMoveOnly(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
@@ -3802,14 +3862,8 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult, registry: SemanticDec
             return
         }
     } else {
-        var receiver = ""
-        if expression.operands.length() > 0 {
-            receiver = semanticExpressionBindingIdentity(result, registry,
-                expression.operands[0], bindings, moduleName)
-        } else if expression.literalValue != "" {
-            receiver = bindings.lookup(expression.literalValue)
-            if receiver == "" { receiver = expression.literalValue }
-        }
+        var receiver = semanticReceiverIdentity(result, registry, expression, bindings, moduleName)
+        if receiver == "" and expression.operands.length() == 0 { receiver = expression.literalValue }
         if receiver == "" or receiver == "Unknown" { return }
         // A receiver typed by the enclosing function's own type parameter
         // (`value: T`) calls the method its bound declares, unsafe included.
@@ -4549,13 +4603,7 @@ fun semanticCheckCallArity(result: LexicalSemanticResult, registry: SemanticDecl
             name + "." + method, file, line, column)
         return
     }
-    var receiver = ""
-    if expression.operands.length() > 0 {
-        receiver = semanticExpressionBindingIdentity(result, registry,
-            expression.operands[0], bindings, moduleName)
-    } else if expression.literalValue != "" {
-        receiver = bindings.lookup(expression.literalValue)
-    }
+    var receiver = semanticReceiverIdentity(result, registry, expression, bindings, moduleName)
     if receiver == "" or receiver == "Unknown" { return }
     if receiver.endsWith("?") or receiver.startsWith("*") or
         receiver.startsWith("(") { return }
@@ -5384,10 +5432,19 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
                     bindings, moduleName, ownerType, genericOwner, file)
             }
             bindings.beginScope()
+            let inferredBeforeLoop = g_semInferredNames.length()
+            var elementIdentity: String = "Unknown"
+            if statement.kind == "ForIn" {
+                elementIdentity = localElementTypeOf(semanticEngineIdentity(registry,
+                    statement.expression, bindings, moduleName))
+            }
             bindings.define(statement.variableName, "Unknown", false, file,
                 statement.line, statement.column)
+            g_semInferredNames.push(statement.variableName)
+            g_semInferredTypes.push(elementIdentity)
             semanticCheckBlock(result, registry, statement.loopBody, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
+            semNullTruncateInferred(inferredBeforeLoop)
             bindings.endScope()
         } else if statement.kind == "TryCatch" {
             semanticCheckBlock(result, registry, statement.thenBranch, bindings,
@@ -6199,6 +6256,33 @@ fun checkMissingReturnInFunction(diagnostics: Array<SemanticDiagnostic>,
         file, func.line, func.column))
 }
 
+// The compiler gives these names a fixed representation wherever they are
+// written, so a declaration of one can never be what the name means.
+fun semanticPrimitiveTypeName(name: String) r: Bool {
+    return name == "Int" or name == "Float" or name == "Bool" or name == "Char" or
+        name == "String" or name == "Void" or name == "Ptr" or name == "Never" or
+        name == "Int8" or name == "Int16" or name == "Int32" or name == "Int64" or
+        name == "UInt8" or name == "UInt16" or name == "UInt32" or name == "UInt64" or
+        name == "Float32" or name == "Float64"
+}
+
+fun checkPrimitiveTypeNames(program: ProgramNode, file: String)
+    r: Array<SemanticDiagnostic> {
+    let diagnostics = Array<SemanticDiagnostic>()
+    var itemIdx = 0
+    while itemIdx < program.items.length() {
+        let item = program.items[itemIdx]
+        if item.itemType == "Class" and semanticPrimitiveTypeName(item.classNode.name) {
+            diagnostics.push(SemanticDiagnostic.new("E_RESERVED_TYPE_NAME",
+                "`" + item.classNode.name + "` is a built-in type and cannot be declared; " +
+                    "give this type another name",
+                file, item.line, item.column))
+        }
+        itemIdx = itemIdx + 1
+    }
+    return diagnostics
+}
+
 fun checkMissingReturnModule(program: ProgramNode, file: String)
     r: Array<SemanticDiagnostic> {
     let diagnostics = Array<SemanticDiagnostic>()
@@ -6248,6 +6332,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     checkSemanticDeclarations(result, registry, program, moduleName, file,
         Array<String>())
     g_semanticUnsafePolicy = 0
+    semanticAppendSafetyDiagnostics(result, checkPrimitiveTypeNames(program, file))
     semanticAppendSafetyDiagnostics(result, checkMissingReturnModule(program, file))
     if not moduleOnUnmigratedList(moduleName) {
         let localTypes = resolveLocalTypesWithConsumingExtractions(program,

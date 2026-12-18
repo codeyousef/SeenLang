@@ -31,7 +31,7 @@ import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, BlockNode,
 import parser.real_parser.{ParserExpressionNode, TypeNode, ParamNode, closureHasBlock, getClosureBlock, prependCallArgument}
 import parser.real_parser.{cloneParserExpression, getUiCallArgName, parserClosureIsTrailingLambda}
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, takeUiSlotBlock, restoreUiSlotBlock}
-import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
+import typechecker.type_ref.{typeRefEraseCallArguments, TypeRef, parseTypeRef, typeRefSubstitute, typeRefNullableSpelling}
 import typechecker.type_ref.{typeRefDisplayText, typeRefDisplayAgainst}
 import typechecker.semantic_registry.{SemanticDiagnostic}
 import typechecker.semantic_registry.{SemanticDeclarationRegistry}
@@ -247,6 +247,10 @@ class LocalTypeEnv {
     var scopeStarts: Array<Int>
     var importedReceiverNames: Array<String>
     var importedReceiverTargets: Array<Int>
+    // Names of methods of this module's classes that are also the name of a
+    // free function somewhere in the program (localNormalizeOwnMethodCall).
+    var ownMethodNames: Array<String>
+    var ownStaticMethods: Array<String>
     var keepImportSpelling: Bool
     // Result of the last localReceiverType call: 0 value, 1 type name
     // (static member or enum variant), 2 module alias or unknown name.
@@ -277,6 +281,8 @@ class LocalTypeEnv {
             scopeStarts: Array<Int>(),
             importedReceiverNames: Array<String>(),
             importedReceiverTargets: Array<Int>(),
+            ownMethodNames: Array<String>(),
+            ownStaticMethods: Array<String>(),
             keepImportSpelling: false,
             receiverKind: 0,
             canonicalCache: LocalCache.new(),
@@ -1239,6 +1245,15 @@ fun localElementType(env: LocalTypeEnv, collectionIdentity: String,
         forIteration)
     env.typeCache.add(key, 0, identity)
     return identity
+}
+
+// Type of the variable of `for x in collection`, or "Unknown".
+fun localElementTypeOf(collectionIdentity: String) r: String {
+    if collectionIdentity == "" { return "Unknown" }
+    let env = LocalTypeEnv.new("", "")
+    let element = localElementTypeUncached(env, collectionIdentity, true)
+    if element == "" { return "Unknown" }
+    return element
 }
 
 fun localElementTypeUncached(env: LocalTypeEnv, collectionIdentity: String,
@@ -6177,6 +6192,9 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
     if expression.kind == "MethodCall" and resolver.env.importedReceiverNames.length() > 0 {
         localNormalizeImportedReceiver(resolver.env, registry, expression)
     }
+    if expression.kind == "Call" and resolver.env.ownMethodNames.length() > 0 {
+        localNormalizeOwnMethodCall(resolver.env, registry, expression)
+    }
     let kind = expression.kind
     if resolver.collectingNativeReturns and kind == "MethodCall" and
         localNativeReturnMethod(expression.callee) {
@@ -6451,7 +6469,7 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
         }
         i = i + 1
     }
-    if resolver.env.importedReceiverNames.length() > 0 {
+    if resolver.env.importedReceiverNames.length() > 0 or resolver.env.ownMethodNames.length() > 0 {
         i = 0
         while i < getUiSlotCount(expression) {
             resolver.env.beginScope()
@@ -8196,13 +8214,115 @@ fun importedReceiverCandidates(program: ProgramNode) r: Array<String> {
     return candidates
 }
 
+// Names of the program's free functions, extended as the registry grows.
+var g_freeFunctionNames: Array<LocalCache> = Array<LocalCache>()
+var g_freeFunctionRows: Int = 0
+var g_freeFunctionFirst: String = ""
+var g_freeFunctionLast: String = ""
+
+fun localFreeFunctionExists(registry: SemanticDeclarationRegistry, name: String) r: Bool {
+    let rows = registry.names.length()
+    if rows == 0 { return false }
+    if g_freeFunctionNames.length() == 0 or rows < g_freeFunctionRows or
+        registry.canonicalNames[0] != g_freeFunctionFirst or
+        registry.canonicalNames[g_freeFunctionRows - 1] != g_freeFunctionLast {
+        while g_freeFunctionNames.length() > 0 { let _ = g_freeFunctionNames.pop() }
+        g_freeFunctionNames.push(LocalCache.new())
+        g_freeFunctionRows = 0
+    }
+    while g_freeFunctionRows < rows {
+        if registry.kinds[g_freeFunctionRows] == "Function" {
+            let spelled = registry.names[g_freeFunctionRows]
+            if g_freeFunctionNames[0].find(spelled) < 0 { g_freeFunctionNames[0].add(spelled, 0, "") }
+        }
+        g_freeFunctionRows = g_freeFunctionRows + 1
+    }
+    g_freeFunctionFirst = registry.canonicalNames[0]
+    g_freeFunctionLast = registry.canonicalNames[rows - 1]
+    return g_freeFunctionNames[0].find(name) >= 0
+}
+
+// Methods of this module's classes, inherited ones included, that share
+// their name with a free function.
+fun localOwnMethodNames(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, moduleName: String) r: Array<String> {
+    let names = Array<String>()
+    let calls = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" {
+            let owner = semanticCanonicalDeclaration(moduleName, item.classNode.name)
+            while calls.length() > 0 { let _ = calls.pop() }
+            var method = 0
+            while method < item.classNode.methods.length() {
+                localCollectBlockNames(item.classNode.methods[method].body, calls)
+                if item.classNode.methods[method].isStatic {
+                    env.ownStaticMethods.push(owner + "." + item.classNode.methods[method].name)
+                }
+                method = method + 1
+            }
+            var call = 0
+            while call < calls.length() {
+                let name = typeRefEraseCallArguments(calls[call])
+                if name != "" and not localNameListHas(names, name) and localFreeFunctionExists(registry, name) and
+                    localFindMethodIndex(env, registry, owner, name) >= 0 { names.push(name) }
+                call = call + 1
+            }
+        }
+        i = i + 1
+    }
+    return names
+}
+
+fun localNameListHas(names: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Inside a class, `name(args)` is the class's own method before any free
+// function (Kotlin: the innermost scope wins). Each pass resolved the name
+// for itself, and a function of a file that was never imported could take
+// the call. Writing the receiver out here gives all of them one answer. A
+// call with more arguments than the method takes still means the function.
+fun localNormalizeOwnMethodCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode) r: Void {
+    let name = typeRefEraseCallArguments(expression.callee)
+    if env.classOwner == "" or not localNameListHas(env.ownMethodNames, name) or
+        env.lookupIndex(name) >= 0 { return }
+    let owner = env.classOwner
+    let index = localFindMethodIndex(env, registry, owner, name)
+    if index < 0 or registry.kinds[index] != "Method" { return }
+    let passed = expression.arguments.length()
+    let taken = registry.callableArgumentParameterCount(index)
+    if passed > taken or not ownershipImplicitMethodCaptures(name, passed, taken) { return }
+    let canonical = registry.canonicalNames[index]
+    if not localNameListHas(env.ownStaticMethods, canonical) {
+        // A static method has no receiver to call an instance method on.
+        if env.thisType == "" { return }
+        let receiver = ParserExpressionNode.new()
+        receiver.kind = "VarExpr"
+        receiver.variableName = "this"
+        expression.operands.push(receiver)
+    } else {
+        expression.literalValue = localLeafName(localMethodOwner(canonical))
+    }
+    expression.kind = "MethodCall"
+}
+
 // Preflight still resolves source names against parsed FunctionNodes. The
 // typed and lowering passes use the canonical target, so a lexical callable
 // or builtin with the same name cannot intercept the resolved declaration.
 fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
     file: String, registry: SemanticDeclarationRegistry, keepImportSpelling: Bool = false) r: Void {
+    let env = LocalTypeEnv.new(moduleName, file)
+    env.ownMethodNames = localOwnMethodNames(env, registry, program, moduleName)
     let candidates = importedReceiverCandidates(program)
-    if candidates.length() == 0 { candidates.free(); return }
+    if candidates.length() == 0 and env.ownMethodNames.length() == 0 { candidates.free(); return }
     let names = Array<String>()
     let targets = Array<Int>()
     var i = 0
@@ -8218,8 +8338,7 @@ fun normalizeImportedReceiverCalls(program: ProgramNode, moduleName: String,
         i = i + 1
     }
     candidates.free()
-    if names.length() == 0 { names.free(); targets.free(); return }
-    let env = LocalTypeEnv.new(moduleName, file)
+    if names.length() == 0 and env.ownMethodNames.length() == 0 { names.free(); targets.free(); return }
     env.importedReceiverNames = names
     env.importedReceiverTargets = targets
     env.keepImportSpelling = keepImportSpelling
