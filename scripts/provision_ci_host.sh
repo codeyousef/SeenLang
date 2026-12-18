@@ -39,6 +39,15 @@ case "${SEEN_PREPARE_FINITE_TSAN_SDK:-0}" in
     1) finite_tsan_packages=("llvm-20-dev=$llvm_package_version" cmake ninja-build gnupg patch) ;;
     *) fail "SEEN_PREPARE_FINITE_TSAN_SDK must be 0 or 1" ;;
 esac
+# The WP-11 package contracts (core-3) run against the real system libraries.
+media_packages=()
+case "${SEEN_PREPARE_MEDIA_SDK:-0}" in
+    0) ;;
+    1) media_packages=(liblua5.4-dev libopenal-dev libxcb1-dev libasound2-dev libpipewire-0.3-dev
+        libevdev-dev libinput-dev libwayland-dev libwayland-bin wayland-protocols pkg-config xvfb
+        gcc-mingw-w64-x86-64 curl cmake ninja-build) ;;
+    *) fail "SEEN_PREPARE_MEDIA_SDK must be 0 or 1" ;;
+esac
 # Remove unrelated preinstalled third-party apt sources (e.g. packages.microsoft.com)
 # whose transient 403/5xx responses can abort apt-get update even though none of
 # the pinned Ubuntu/LLVM toolchain packages come from them.
@@ -60,7 +69,7 @@ sudo -n apt-get install --yes --no-install-recommends \
     bubblewrap ripgrep strace gdb libvulkan-dev mesa-vulkan-drivers libc6-dev-arm64-cross \
     "llvm-20=$llvm_package_version" "clang-20=$llvm_package_version" "lld-20=$llvm_package_version" \
     "libllvm20=$llvm_package_version" "libclang-rt-20-dev=$llvm_package_version" "spirv-tools=$spirv_package_version" \
-    "${finite_tsan_packages[@]}"
+    "${finite_tsan_packages[@]}" "${media_packages[@]}"
 python3 scripts/check_gpu_amdgpu_toolchain.py >/dev/null || fail "pinned LLVM AMDGPU toolchain identity differs"
 [ -x /usr/bin/spirv-val ] || fail "SPIR-V validator was not installed"
 python3 scripts/check_gpu_spirv_toolchain.py >/dev/null || fail "pinned SPIR-V toolchain identity differs"
@@ -117,6 +126,16 @@ trap cleanup EXIT
 
 
 bash "$ROOT_DIR/scripts/ci_linux_namespace_preflight.sh" "$work_root"
+
+if [ "${SEEN_PREPARE_MEDIA_SDK:-0}" = 1 ]; then
+    sdl_root="$work_root/sdl3"
+    mkdir -- "$sdl_root"
+    SEEN_MEMORY_GUARD_RSS_KB=2097152 bash scripts/run_capped_regression.sh --platform seen-ci-sdl3 -- \
+        timeout --kill-after=5s 600s bash scripts/build_ci_sdl3.sh "$sdl_root" ||
+        fail "pinned SDL3 build failed"
+    sudo -n cp -a -- "$sdl_root"/lib/libSDL3.so* /usr/lib/x86_64-linux-gnu/
+    sudo -n ldconfig
+fi
 
 # SDK compilation and the conditional loader-only bridge must not precede
 # aggregate containment. The platform runner freshly admits this 2 GiB ceiling,

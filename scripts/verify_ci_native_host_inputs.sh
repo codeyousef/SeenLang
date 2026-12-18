@@ -75,6 +75,8 @@ for frozen in "$ROOT_DIR/bootstrap/stage1_frozen" "$ROOT_DIR/bootstrap/stage1_fr
     fi
     frozen_index=$((frozen_index + 1))
 done
+# The bridge would hide an installed SDL3 from the package contracts.
+[ ! -e /usr/lib/x86_64-linux-gnu/libSDL3.so.0 ] || needs_sdl3_bridge=0
 if [ "$needs_sdl3_bridge" -eq 1 ]; then
     printf '%s\n' 'void seen_ci_sdl3_loader_bridge(void) {}' |
         cc -x c -shared -Wl,-soname,libSDL3.so.0 - -o "$COMPAT_ROOT/libSDL3.so.0" ||

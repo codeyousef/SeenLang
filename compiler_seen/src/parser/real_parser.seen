@@ -2356,6 +2356,7 @@ class RealParser {
     var blockStackDepth: Int
     var lastParsedTypeName: String
     var lastParsedTypeNullable: Bool
+    var parsingCastType: Bool
     var pendingFunctionReturnTypeName: String
     var pendingFunctionReturnTypeNullable: Bool
     var pendingFunctionParamTypeNames: Array<String>
@@ -3924,6 +3925,8 @@ class RealParser {
                 depth = depth - 2
             } else {
                 var valid = kind == SeenTokenType.Identifier.toString()
+                // A callback type's convention words: fn(ref Int) -> Int.
+                if parentheses > 0 and conventionWordAt(offset) != "" { valid = true }
                 if kind == SeenTokenType.IntegerLiteral.toString() { valid = true }
                 if kind == SeenTokenType.Comma.toString() { valid = true }
                 if kind == SeenTokenType.Dot.toString() { valid = true }
@@ -3950,6 +3953,15 @@ class RealParser {
             offset = offset + 1
         }
         return -1
+    }
+
+    // In `value as Int < limit` the `<` compares. It opens type arguments only
+    // after a type that can have them, and when their `>` follows.
+    fun castTypeEndsBeforeLessThan(name: String) r: Bool {
+        if not this.parsingCastType or not checkToken(SeenTokenType.LessThan) { return false }
+        if "|Int|Int8|Int16|Int32|Int64|UInt|UInt8|UInt16|UInt32|UInt64|Float|Float32|Float64|Bool|Char|String|Void|".contains(
+            "|" + name + "|") { return true }
+        return genericArgumentsEndOffset() < 0
     }
 
     fun receiverTypeArgumentsFollowedByDot() r: Bool {
@@ -7603,7 +7615,8 @@ class RealParser {
                     }
                 }
                 // Parse generic parameters <...> and include them in the name
-                if matchTokenStr(SeenTokenType.LessThan) {
+                if not castTypeEndsBeforeLessThan(name) and
+                    matchTokenStr(SeenTokenType.LessThan) {
                     name = name + "<"
                     var depth = 1
                     while depth > 0 and not isAtEnd() {
@@ -7770,6 +7783,12 @@ class RealParser {
         // class Option<T> have distinct physical storage and ownership.
         if matchTokenStr(SeenTokenType.Question) {
             this.lastParsedTypeNullable = true
+        }
+
+        // After a cast, `!` and `|` are operators: `flags as Int | 4`.
+        if this.parsingCastType {
+            this.lastParsedTypeName = typeName
+            return
         }
 
         // : T ! ErrorType → Result<T, ErrorType>
@@ -10671,7 +10690,9 @@ class RealParser {
                 checkToken(SeenTokenType.KeywordAs) {
 
                 advance()
+                this.parsingCastType = true
                 let castType = parseTypeNode()
+                this.parsingCastType = false
                 let castExpr = ParserExpressionNode.new()
                 castExpr.kind = "Cast"
                 castExpr.operands.push(expr)
@@ -12322,6 +12343,7 @@ class RealParser {
             blockStackDepth: 0,
             lastParsedTypeName: "Unknown",
             lastParsedTypeNullable: false,
+            parsingCastType: false,
             pendingFunctionReturnTypeName: "Unknown",
             pendingFunctionReturnTypeNullable: false,
             pendingFunctionParamTypeNames: Array<String>(),

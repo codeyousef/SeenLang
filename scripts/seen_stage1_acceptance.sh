@@ -937,6 +937,8 @@ COMPILER="$REAL_COMPILER" bash \
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_region_values.sh"
 COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_cast_operators.sh"
+COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_native_names.sh"
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_member_checks.sh"

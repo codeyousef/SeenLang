@@ -4,7 +4,9 @@
 # contracts against the real system libraries, headless: OpenAL Soft's null
 # output, SDL3's dummy video/audio drivers and an SDL virtual gamepad.
 # seen/steam is verified to LLVM IR and run against a stand-in library
-# (Steamworks is proprietary and not installed on test hosts). A missing system library is a failure, not a skip.
+# (Steamworks is proprietary and not installed on test hosts). X11 and Wayland
+# run on private servers without a screen. A missing system library is a
+# failure, not a skip.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -190,6 +192,46 @@ if ! run_contract x11 "PASS: seen/platform-linux X11 drives libxcb directly" \
     exit 1
 fi
 stop_xvfb
+
+# Wayland: the package against a private compositor that has no screen.
+XDG_SHELL="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
+wayland-scanner server-header "$XDG_SHELL" "$TMP_DIR/xdg-shell-server.h"
+wayland-scanner private-code "$XDG_SHELL" "$TMP_DIR/xdg-shell.c"
+read -ra WAYLAND_FLAGS <<<"$(pkg-config --cflags --libs wayland-server)"
+clang -O1 -Wall -Wextra -Wno-unused-parameter -Werror -I"$TMP_DIR" \
+    "$ROOT_DIR/packages/seen_platform_linux/tests/wayland_compositor.c" "$TMP_DIR/xdg-shell.c" \
+    -o "$TMP_DIR/compositor" "${WAYLAND_FLAGS[@]}"
+compile_package_test seen_platform_linux tests/wayland_contract.seen "$TMP_DIR/wayland"
+# A socket path has room for 107 characters, so the directory must be short.
+WAYLAND_RUNTIME="$(mktemp -d /tmp/seen-wl.XXXXXX)"
+XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" timeout --foreground --kill-after=5s 60s \
+    "$TMP_DIR/compositor" seen-test >"$TMP_DIR/compositor.got" 2>"$TMP_DIR/compositor.err" &
+COMPOSITOR_PID=$!
+for _ in $(seq 1 100); do
+    [ -S "$WAYLAND_RUNTIME/seen-test" ] && break
+    sleep 0.05
+done
+wayland_status=0
+( run_contract wayland "PASS: seen/platform-linux Wayland drives libwayland-client directly" \
+    XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" WAYLAND_DISPLAY= SEEN_WAYLAND_TEST_DISPLAY=seen-test ) ||
+    wayland_status=$?
+if [ "$wayland_status" = 0 ]; then
+    # The compositor ends when its client leaves.
+    wait "$COMPOSITOR_PID" || wayland_status=$?
+else
+    kill "$COMPOSITOR_PID" 2>/dev/null || true
+    wait "$COMPOSITOR_PID" 2>/dev/null || true
+fi
+rm -rf -- "${WAYLAND_RUNTIME:?}"
+[ "$wayland_status" = 0 ] || {
+    cat "$TMP_DIR/compositor.err" >&2
+    echo "FAIL: the Wayland contract or its compositor failed" >&2
+    exit 1
+}
+diff -u "$ROOT_DIR/packages/seen_platform_linux/tests/wayland_requests.txt" "$TMP_DIR/compositor.got" || {
+    echo "FAIL: the compositor saw other requests" >&2
+    exit 1
+}
 
 # seen/platform-windows: cross-compiled for Windows x64 (executed on Windows CI;
 # Wine needs more than the verified 24-task scope).

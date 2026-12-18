@@ -141,6 +141,10 @@ fun add(a: Int, b: Int) r: Int {
 }
 ```
 
+An `@export` function is also a C callback: pass its name where the C
+function takes a function pointer, or write `add as *Void` for its address.
+C calls it with C types, so declare `Int32` for `int`, `*Void` for a pointer.
+
 From C:
 
 ```c

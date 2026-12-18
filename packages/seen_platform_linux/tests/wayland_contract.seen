@@ -1,0 +1,73 @@
+// seen/platform-linux Wayland on libwayland-client, against the private
+// compositor the runner starts (tests/wayland_compositor.c, which has no
+// screen; never the user's desktop).
+import seen_platform_linux.wayland.{WaylandWindow, WL_WINDOW_CONFIGURE, WL_WINDOW_CLOSE,
+    WL_POINTER_ENTER, WL_POINTER_LEAVE, WL_POINTER_MOTION, WL_POINTER_BUTTON, WL_POINTER_AXIS,
+    WL_KEYBOARD_ENTER, WL_KEYBOARD_LEAVE, WL_KEYBOARD_KEY, WL_KEYBOARD_MODIFIERS, WL_BTN_LEFT,
+    XDG_TOPLEVEL_STATE_ACTIVATED, XDG_TOPLEVEL_STATE_MAXIMIZED}
+import env.env.{getOrDefault}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/platform-linux wayland: " + message) }
+}
+
+// The next event must have this type.
+fun next(win: WaylandWindow, type: Int, what: String) r: Void {
+    let got = win.waitEvent(5000)
+    require(got == type, what + ": got event " + got.toString())
+}
+
+fun main() {
+    let display = getOrDefault("SEEN_WAYLAND_TEST_DISPLAY", "")
+    require(display != "", "SEEN_WAYLAND_TEST_DISPLAY is not set")
+    require(WaylandWindow.createOn("no-such-compositor", "x", 1, 1).isValid() == 0,
+        "no window without a compositor")
+
+    let win = WaylandWindow.createOn(display, "seen wayland", 320, 200)
+    require(win.isValid() == 1 and win.isRunning() == 1, "window on " + display)
+    require(win.width == 320 and win.height == 200, "the size asked for")
+    require(win.getFd() > 2, "connection fd")
+    require(win.displayHandle() != null and win.surfaceHandle() != null, "handles for Vulkan")
+    next(win, WL_WINDOW_CONFIGURE, "first configure")
+    require(win.pollEvents() == 0, "nothing more until the window has content")
+    win.setTitle("renamed ✓")
+    win.setMinSize(100, 80)
+    win.setMaxSize(1000, 900)
+    win.setMaximized(true)
+    win.setMaximized(false)
+    win.setFullscreen(true)
+    win.setFullscreen(false)
+    win.minimize()
+
+    require(win.fill(0xFF336699), "first content")
+    next(win, WL_WINDOW_CONFIGURE, "second configure")
+    require(win.width == 500 and win.height == 400 and win.lastEvent.x == 500.0, "configured size")
+    require(win.hasState(XDG_TOPLEVEL_STATE_ACTIVATED) and
+        not win.hasState(XDG_TOPLEVEL_STATE_MAXIMIZED), "window states")
+    next(win, WL_POINTER_ENTER, "pointer enter")
+    require(win.lastEvent.x == 10.5 and win.lastEvent.y == -2.25, "pointer position")
+    next(win, WL_POINTER_MOTION, "pointer motion")
+    require(win.lastEvent.x == 64.0 and win.lastEvent.y == 48.0, "pointer motion position")
+    next(win, WL_POINTER_BUTTON, "button press")
+    require(win.lastEvent.detail == WL_BTN_LEFT and win.lastEvent.state == 1, "left button pressed")
+    next(win, WL_POINTER_BUTTON, "button release")
+    require(win.lastEvent.state == 0, "left button released")
+    next(win, WL_POINTER_AXIS, "scroll")
+    require(win.lastEvent.y == -15.0 and win.lastEvent.x == 0.0, "vertical scroll")
+    next(win, WL_KEYBOARD_ENTER, "keyboard focus")
+    next(win, WL_KEYBOARD_KEY, "key press")
+    require(win.lastEvent.detail == 30 and win.lastEvent.state == 1, "key A pressed")
+    next(win, WL_KEYBOARD_MODIFIERS, "modifiers")
+    require(win.lastEvent.detail == 5, "shift and control")
+    next(win, WL_KEYBOARD_LEAVE, "keyboard focus lost")
+    next(win, WL_POINTER_LEAVE, "pointer leave")
+
+    win.resize(40, 30)
+    require(win.fill(0x80FF0000), "second content")
+    next(win, WL_WINDOW_CLOSE, "close button")
+    require(win.isRunning() == 0, "the close button ends the window")
+    win.close()
+    win.close()
+    require(win.isValid() == 0 and win.pollEvents() == 0 and win.getFd() == -1, "closed window")
+    println("PASS: seen/platform-linux Wayland drives libwayland-client directly")
+}

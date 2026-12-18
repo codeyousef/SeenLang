@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `seen/*` packages for the compute, CUDA, Vulkan compute, inference,
   safetensors, vdom, uww, hot reload, enclave, audio, gamepad, Lua, OpenAL,
   SDL3, Steam, window and platform modules, split out of `seen_std`.
+- `seen/platform-linux` opens Wayland windows directly on `libwayland-client`.
 
 ### Changed
 
@@ -56,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/` and `%` of a negative `Int` by a literal power of two rounded down
   (`-3 / 2` was `-2`, `-3 % 8` was `5`); they now truncate as for every other
   divisor. `x / x` and `x % x` stop the program when `x` is zero.
+- An operator after a cast applies to the cast value: in `x as Int < limit`
+  the `<` was read as the start of type arguments, which dropped the
+  comparison and the code after it, and in `x as Int | 4` the `|` as a type.
 - `for x in` over an array of data structs, `Bool`, `UInt8` or another narrow
   element read eight bytes per element: wrong values or a crash.
 - `for x in` over a class with `iter()` works for every item type, not only
