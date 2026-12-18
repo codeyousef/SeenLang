@@ -2193,6 +2193,16 @@ fun dropInlineStorageHasReferences(typeName: String, depth: Int) r: Bool {
     return false
 }
 
+// Must dropping an array visit its elements of this type? An inline struct
+// that owns nothing and has no drop of its own is released with the buffer.
+fun dropArrayElementsNeedWalk(elementType: String) r: Bool {
+    let kind = dropTypeKind(elementType)
+    if kind != 9 { return kind != 0 }
+    let canonical = dropCanonicalType(elementType)
+    return dropInlineUserCleanupType(canonical) or
+        dropInlineStorageHasReferences(canonical, 0)
+}
+
 fun dropValueFieldsSymbol(typeName: String, retaining: Bool) r: String {
     var suffix = ".__value_fields_release"
     if retaining { suffix = ".__value_fields_retain" }
@@ -3208,7 +3218,8 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
     elementType: String, pending: Array<String>) r: Void {
 
     output.append(dropGlueHeader(typeName))
-    if dropTypeKind(elementType) == 9 {
+    let walksElements = dropArrayElementsNeedWalk(elementType)
+    if walksElements and dropTypeKind(elementType) == 9 {
         let element = dropCanonicalType(elementType)
         output.append("  %end = getelementptr %" + dropPhysicalType(element) +
             ", ptr null, i32 1\n")
@@ -3217,7 +3228,7 @@ fun dropAppendArrayGlue(output: StringBuilder, typeName: String,
             element + ".__drop\")\n")
         pending.push(element)
     } else {
-    if dropTypeKind(elementType) != 0 {
+    if walksElements {
         // D2: elements by ascending index. Handles are 8-byte elements;
         // any other element width is left to the buffer release.
         output.append("  %len = load i64, ptr %p\n")

@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrelated to the declared one is rejected. The checker accepted it and the
   program then read one class with the layout of another.
 - `E_MISSING_RETURN`: a function with a result type must return on every path.
+- `Array<T>.withCapacity(n)`, an empty array with room for `n` elements.
+- `E_RESERVED_TYPE_NAME`: a type cannot be named `Int`, `String` or another
+  scalar. A class may be named `List` or `Array`.
 - `seen/*` packages for the compute, CUDA, Vulkan compute, inference,
   safetensors, vdom, uww, hot reload, enclave, audio, gamepad, Lua, OpenAL,
   SDL3, Steam, window and platform modules, split out of `seen_std`.
@@ -32,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loops that add into an array element run the reduction outside when a test
   proves it safe, and nests of counting loops get one range test up front.
   Results keep every bit and a failing index still stops at its own line.
+- Arrays of a `data struct` write and read their elements in place: filling
+  and reading 10 million 24-byte records takes a quarter of the time.
+- Inside a class, `name(args)` means the class's own method also when a
+  function of that name exists. It called the function before, even a private
+  one of a file that was never imported.
+- Type arguments and enums are compared when values are checked: an
+  `Array<Int>` is not an `Array<String>`, an enum is not an `Int`.
 - Optimized x86-64 Linux builds with `--fast-math` use glibc's vector math.
 
 ### Fixed
@@ -39,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/` and `%` of a negative `Int` by a literal power of two rounded down
   (`-3 / 2` was `-2`, `-3 % 8` was `5`); they now truncate as for every other
   divisor. `x / x` and `x % x` stop the program when `x` is zero.
+- `for x in` over an array of data structs, `Bool`, `UInt8` or another narrow
+  element read eight bytes per element: wrong values or a crash.
+- `for x in` over a class with `iter()` works for every item type, not only
+  `Int`, and drops each item.
+- Two loops in one function may reuse a variable name for different types.
+- `Array<T>(0)`, an empty filled array, and negative or huge sizes corrupted
+  the heap when pushed to. Empty arrays grow; impossible sizes stop.
+- Unknown members and fields of an `@unsafe class` are reported on array
+  elements, loop variables and values bound from them.
+- `let x = named ?: make()` owns its object whichever side it takes.
 - `Bitfield64` reads and writes fields that include the top bit correctly.
 - A range test before a loop no longer divides by zero when the loop would
   not have run.

@@ -5,6 +5,8 @@ import parser.real_parser.{ClassNode}
 import codegen.ir_declarations.{addStringConstantImpl, registerStructMethodImpl}
 import codegen.ir_optimization.{pipeGet, parseIntManual}
 import codegen.type_registry_core.{getTypeSizeReg}
+import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
+import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl, getFixedWidthScalarSizeImpl}
 import typechecker.semantic_registry.{semanticSynthesizedMethodResult}
 
 fun generateBinarySerializerImpl(output: StringBuilder, classNode: ClassNode, structNames: Array<String>, structMethodNames: Array<String>, structMethodRetTypes: Array<String>, funcNames: Array<String>, funcRetTypes: Array<String>, binaryClassNames: String, binaryVersions: String, binaryEndianness: String, binaryClassCount: Int) r: Void {
@@ -236,6 +238,17 @@ fun generateJsonDeserializeImpl(output: StringBuilder, classNode: ClassNode, str
             }
             if elemType == "String" {
                 output.append("  %init_arr_" + initFis + " = call ptr @seen_arr_new_str_ptr()\n")
+            } else if isFixedWidthScalarTypeImpl(elemType) {
+                output.append("  %init_arr_" + initFis + " = call ptr @seen_arr_new_with_size_ptr(i64 " +
+                    getFixedWidthScalarSizeImpl(elemType).toString() + ")\n")
+            } else if isDataTypeState(elemType) {
+                let elemLlvm = mapTypeState(elemType)
+                output.append("  %init_end_" + initFis + " = getelementptr " + elemLlvm + ", ptr null, i32 1\n")
+                output.append("  %init_size_" + initFis + " = ptrtoint ptr %init_end_" + initFis + " to i64\n")
+                output.append("  %init_at_" + initFis + " = getelementptr { i8, " + elemLlvm + " }, ptr null, i32 0, i32 1\n")
+                output.append("  %init_align_" + initFis + " = ptrtoint ptr %init_at_" + initFis + " to i64\n")
+                output.append("  %init_arr_" + initFis + " = call ptr @seen_arr_new_typed_ptr(i64 %init_size_" + initFis +
+                    ", i64 %init_align_" + initFis + ")\n")
             } else {
                 output.append("  %init_arr_" + initFis + " = call ptr @seen_arr_new_ptr_ptr()\n")
             }

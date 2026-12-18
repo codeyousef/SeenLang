@@ -20,6 +20,7 @@ import codegen.ir_member_access.{prepareExpressionMemberReceiverImpl, prepareVar
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_assignment_coerce.{coerceAssignmentStoreValueCoreImpl, coerceMethodCallHandleAssignmentCoreImpl, coerceOptionStoreValueCoreImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
+import codegen.ir_value_coercion.{emitInlineElementAddressImpl}
 import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
 import codegen.type_registry_core.{getFieldInfoReg}
 import str.string.{StringBuilder}
@@ -514,6 +515,26 @@ fun emitPreparedIndexAssignmentStoreImpl(output: StringBuilder,
     emitNullPointerCheckImpl(output, arrayReg, 3)
     if emitPrimitiveIndexAssignmentStoreImpl(output, arrayReg,
         indexReg, valueReg, elementType, valueSeenType, structNames) == 1 {
+        return
+    }
+    if boundsSiteChecksEnabled() and llvmElementType.startsWith("%") and
+        isDataTypeState(elementType) and
+        isClassTypeImpl(elementType, structNames) != 1 {
+        // An inline struct is stored in its slot. A literal's storage still
+        // belongs to the caller, as with Array_set.
+        var storedValueReg: String = valueReg
+        if valueIsStructLiteral == 1 {
+            storedValueReg = getNextRegFn(codegenRegBox())
+            output.append("  " + storedValueReg + " = load " + llvmElementType +
+                ", ptr " + valueReg + "\n")
+        } else {
+            storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
+                llvmElementType, valueSeenType, valueReg, structNames)
+        }
+        let elementAddress = emitInlineElementAddressImpl(output, arrayReg,
+            indexReg, llvmElementType)
+        output.append("  store " + llvmElementType + " " + storedValueReg +
+            ", ptr " + elementAddress + "\n")
         return
     }
     emitGenericIndexAssignmentStoreImpl(output, arrayReg, indexReg,

@@ -931,6 +931,10 @@ COMPILER="$REAL_COMPILER" bash \
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_integer_division_and_reduction_swap.sh"
 COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_inline_struct_arrays.sh"
+COMPILER="$REAL_COMPILER" bash \
+    "$REPO_ROOT/tests/misc_root_tests/seen_member_checks.sh"
+COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_float_strict_contract.sh"
 COMPILER="$REAL_COMPILER" bash \
     "$REPO_ROOT/tests/misc_root_tests/seen_bounds_default_contract.sh"

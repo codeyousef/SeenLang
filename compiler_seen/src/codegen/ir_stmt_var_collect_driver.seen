@@ -6,7 +6,7 @@ import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpression
 
 import parser.real_parser.{BlockNode, StatementNode, ParserExpressionNode}
 import trace.{traceGen}
-import codegen.ir_codegen_global_state.{registerNarrowDataPayloadImpl, findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl, narrowTextPayloadImpl, narrowSlotSeenTypeImpl}
+import codegen.ir_codegen_global_state.{registerNarrowDataPayloadImpl, findStructWithGlobalStateImpl, getGlobalStructFieldNamesImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, appendCollectedDeclarationWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl, narrowTextPayloadImpl, narrowSlotSeenTypeImpl}
 import codegen.ir_codegen_type_state.{isClassTypeState, isInlineDataStructState, mapTypeState, isDataTypeState}
 import codegen.ir_optimization.{narrowRewriteExprImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowRewriteStatementsImpl, safetySmartCastModuleImpl, resetNarrowPayloadRewritesImpl, narrowPayloadRewritesImpl, narrowIsNullLiteralImpl, narrowSimpleNameImpl, narrowOptionMemberImpl}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
@@ -20,6 +20,8 @@ import codegen.ir_path_expr.{buildChainedPathExprImpl}
 import codegen.ir_autofree_state.{dropElvisOwnerSlotNameState, dropDefaultOwnerSlotNameState, dropDefaultAssignedSlotNameState, dropLetInitializerMapDefaultCallsState}
 import typechecker.ownership_rules.{ownershipAssignsMapDefaultLater}
 import codegen.ir_drop_glue.{dropOwnedInlineType, dropScopedClassOwnerType, dropScopedClassInlineType, dropInlineUserCleanupType, dropInlineUserCleanupLayoutsPresent, dropInlineValueType, dropInlinePlaceFieldTypes, dropGlueActive}
+import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
+import codegen.ir_loop_plan.{iteratorProtocolFunctionNameImpl}
 import codegen.ir_stmt_decl.{reserveInlinePlaceFlagKeyImpl, reserveInlinePlaceFlagSlotImpl, shouldInferDeclarationInitializerTypeImpl, resolveDeclarationBaseTypeImpl, resolveLetStatementTypeImpl, classifyCollectedStatementKindImpl, shouldTraceCollectedDeclarationTypeImpl, resolveCollectedForInElementTypeImpl, buildForInPrivateSlotNameImpl}
 
 fun inferDeclarationInitializerTypeState(expr: ParserExpressionNode,
@@ -141,6 +143,40 @@ fun collectVariableDeclarationsState(block: BlockNode, varNames: Array<String>,
 // The Var statement being collected is later assigned getOrDefault results
 // (ownershipAssignsMapDefaultLater): it reserves an assigned-default slot.
 var g_collectAssignsMapDefaultLater: Bool = false
+
+// The iterator class of `for x in bag` when bag's class has iter(), or "".
+fun forInIteratorTypeState(iterableType: String) r: String {
+    if iterableType == "" or iterableType.startsWith("Array<") or iterableType == "String" { return "" }
+    let iteratorType = getFunctionReturnTypeStateImpl(
+        iteratorProtocolFunctionNameImpl(iterableType),
+        getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl())
+    if iteratorType == "" or mapTypeState(iteratorType) != "i64" { return "" }
+    return iteratorType
+}
+
+// An iterator loop keeps the iterator in its own loop slot and starts the
+// body with `let x = <iterator>.next()`: the item has the type and the
+// ownership of any other method result. A second collection of the same
+// tree finds the loop already in this form.
+fun bindIteratorLoopItemState(stmt: StatementNode) r: Void {
+    if stmt.variableName.startsWith("@iterator:") { return }
+    let iteratorName = "@iterator:" + stmt.line.toString() + ":" + stmt.column.toString()
+    let iterator = ParserExpressionNode.new()
+    iterator.kind = "Variable"
+    iterator.literalValue = iteratorName
+    let next = ParserExpressionNode.new()
+    next.kind = "MethodCall"
+    next.callee = "next"
+    next.operands.push(iterator)
+    let item = StatementNode.new()
+    item.kind = "Let"
+    item.variableName = stmt.variableName
+    item.initializer = next
+    item.line = stmt.line
+    item.column = stmt.column
+    stmt.loopBody.statements.insert(0, item)
+    stmt.variableName = iteratorName
+}
 
 fun collectVariableDeclarationsCoreState(block: BlockNode, varNames: Array<String>,
     varTypes: Array<String>, stringConstants: Array<String>, callables: Array<String>) r: Void {
@@ -594,8 +630,13 @@ fun collectStmtVarsState(stmt: StatementNode, varNames: Array<String>,
                         stringConstants)
                 }
             }
-            let forInElemType = resolveCollectedForInElementTypeImpl(
+            var forInElemType = resolveCollectedForInElementTypeImpl(
                 forInExprKind, forInIterType, forInFirstElementType)
+            let iteratorType = forInIteratorTypeState(forInIterType)
+            if iteratorType != "" {
+                bindIteratorLoopItemState(stmt)
+                forInElemType = iteratorType
+            }
             if safetySmartCastModuleImpl() { nullableGuardDeclare(callables, stmt.variableName, forInElemType) }
             let loopDeclarationIndex = getPreAllocatedVarsWithGlobalStateImpl().length()
             appendCollectedDeclarationWithGlobalStateImpl(stmt.variableName,

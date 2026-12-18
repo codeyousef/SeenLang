@@ -1,0 +1,156 @@
+// `for x in` reads each element with its own width and type, whatever else
+// in the function is called x, and an iterator's items are owned by the loop.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+enum Color { Red  Green }
+
+data struct Pair {
+    a: Int
+    b: Int
+}
+
+data struct Named {
+    name: String
+    tag: Int
+}
+
+class Box {
+    var id: Int
+    var label: String
+}
+
+fun label(i: Int) r: String { return "a label that does not fit inline " + i.toString() }
+
+class WordIter {
+    var at: Int
+    fun hasNext() r: Bool { return at < 5 }
+    fun next() r: String {
+        at = at + 1
+        return label(at)
+    }
+}
+class Words {
+    var n: Int
+    fun iter() r: WordIter { return WordIter { at: 0 } }
+}
+
+class PairIter {
+    var at: Int
+    fun hasNext() r: Bool { return at < 3 }
+    fun next() r: Pair {
+        at = at + 1
+        return Pair { a: at, b: at * 10 }
+    }
+}
+class Pairs {
+    var n: Int
+    fun iter() r: PairIter { return PairIter { at: 0 } }
+}
+
+class BoxIter {
+    var at: Int
+    fun hasNext() r: Bool { return at < 6 }
+    fun next() r: Box {
+        at = at + 1
+        return Box { id: at, label: label(at) }
+    }
+}
+class Boxes {
+    var n: Int
+    fun iter() r: BoxIter { return BoxIter { at: 0 } }
+}
+
+class HalfIter {
+    var at: Int
+    fun hasNext() r: Bool { return at < 3 }
+    fun next() r: Float {
+        at = at + 1
+        return at.toFloat() * 0.5
+    }
+}
+class Halves {
+    var n: Int
+    fun iter() r: HalfIter { return HalfIter { at: 0 } }
+}
+
+fun widths() {
+    let bytes = Array<UInt8>()
+    let flags = Array<Bool>()
+    let halves = Array<Float32>()
+    let colors = Array<Color>()
+    let rows = Array<Array<Int>>()
+    var i = 0
+    while i < 4 {
+        bytes.push((250 + i) as UInt8)
+        flags.push(i % 2 == 0)
+        halves.push((i.toFloat() * 0.5) as Float32)
+        colors.push(Color.Green)
+        rows.push([i, 2])
+        i = i + 1
+    }
+    var t = ""
+    for x in bytes { t = t + (x as Int).toString() + "," }
+    for x in flags { t = t + x.toString() + "," }
+    for x in halves { t = t + (x as Float).toString() + "," }
+    for x in colors { if x == Color.Green { t = t + "G" } }
+    for x in rows { t = t + x[0].toString() }
+    println("widths " + t)
+}
+
+// One name, several element types, beside a local and a parameter of it.
+fun sameName(x: Int) {
+    let pairs = [Pair { a: 1, b: 2 }, Pair { a: 3, b: 4 }]
+    let names = [Named { name: label(7), tag: 5 }, Named { name: label(8), tag: 6 }]
+    var t = x.toString() + " "
+    for x in pairs { t = t + x.b.toString() + "," }
+    for x in names { t = t + x.tag.toString() + x.name.substring(0, 7) + "," }
+    for x in "ab" { t = t + (x as Int).toString() + "," }
+    for x in 0..2 { t = t + (x + 1).toString() + "," }
+    println("names " + t + x.toString())
+}
+
+fun iterators() {
+    var t = ""
+    for x in (Words { n: 1 }) {
+        if x.endsWith("2") { continue }
+        if x.endsWith("5") { break }
+        t = t + x.substring(x.length() - 1, x.length())
+    }
+    for x in (Pairs { n: 1 }) { t = t + " " + (x.a + x.b).toString() }
+    for x in (Halves { n: 1 }) { t = t + " " + x.toString() }
+    let kept = Array<String>()
+    for x in (Boxes { n: 1 }) {
+        if x.id == 2 { continue }
+        if x.id == 5 { break }
+        for y in (Boxes { n: 1 }) {
+            if y.id > x.id { break }
+            kept.push(y.label.clone())
+        }
+    }
+    println("iterators " + t + " " + kept.length().toString() + " " + kept[7])
+}
+
+fun firstLong(limit: Int) r: String {
+    for x in (Words { n: 1 }) {
+        if x.length() > limit { return x.clone() }
+    }
+    return "none"
+}
+
+fun used() r: Int {
+    unsafe { return seen_memory_used_bytes() as Int }
+}
+
+fun round() {
+    widths()
+    sameName(9)
+    iterators()
+    println(firstLong(3) + " " + firstLong(300))
+}
+
+fun main() {
+    round()
+    let before = used()
+    round()
+    println("kept " + (used() - before).toString())
+}

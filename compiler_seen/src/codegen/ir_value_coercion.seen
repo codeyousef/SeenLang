@@ -1,10 +1,11 @@
 // ir_value_coercion.seen - shared LLVM value coercion emitters.
 
 import str.string.{StringBuilder}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import process.process.{processExit}
-import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_state.{codegenRegBox, codegenBlockBox}
 
 // Native word containers implement scalars/handles and an explicit String
 // slot. A concrete inline aggregate cannot be truncated, cast or retained
@@ -203,6 +204,71 @@ fun emitTypedArrayAllocationImpl(output: StringBuilder,
     output.append("  " + array + " = call ptr @seen_arr_new_typed_ptr(i64 " +
         size + ", i64 " + alignment + ")\n")
     return array
+}
+
+
+// Address of element `index` of an Array whose elements are stored inline.
+// Every such array is created with the stride of its LLVM element type, so a
+// typed getelementptr addresses the slot. Builds without index checks keep
+// the runtime helper, which answers null for a bad index.
+fun emitInlineElementAddressImpl(output: StringBuilder, arrayReg: String,
+    indexReg: String, llvmType: String) r: String {
+    if not boundsSiteChecksEnabled() or not llvmType.startsWith("%") {
+        let helped = getNextRegFn(codegenRegBox())
+        output.append("  " + helped + " = call ptr @seen_arr_get_element_ptr(ptr " +
+            arrayReg + ", i64 " + indexReg + ")\n")
+        return helped
+    }
+    let slot = getNextRegFn(codegenRegBox())
+    output.append("  " + slot + " = getelementptr inbounds %SeenArray, ptr " +
+        arrayReg + ", i32 0, i32 3\n")
+    let data = getNextRegFn(codegenRegBox())
+    output.append("  " + data + " = load ptr, ptr " + slot + ", !tbaa !104\n")
+    let address = getNextRegFn(codegenRegBox())
+    output.append("  " + address + " = getelementptr inbounds nuw " + llvmType +
+        ", ptr " + data + ", i64 " + indexReg + "\n")
+    return address
+}
+
+// Append one inline element: grow through the runtime when full, then store
+// the value in its slot. Returns the new length.
+fun emitInlineElementPushImpl(output: StringBuilder, arrayReg: String,
+    value: String, llvmType: String) r: String {
+    let lenPtr = getNextRegFn(codegenRegBox())
+    output.append("  " + lenPtr + " = getelementptr inbounds %SeenArray, ptr " +
+        arrayReg + ", i32 0, i32 0\n")
+    let length = getNextRegFn(codegenRegBox())
+    output.append("  " + length + " = load i64, ptr " + lenPtr + ", !tbaa !108, !range !188\n")
+    let capPtr = getNextRegFn(codegenRegBox())
+    output.append("  " + capPtr + " = getelementptr inbounds %SeenArray, ptr " +
+        arrayReg + ", i32 0, i32 1\n")
+    let capacity = getNextRegFn(codegenRegBox())
+    output.append("  " + capacity + " = load i64, ptr " + capPtr + ", !tbaa !108, !range !188\n")
+    let full = getNextRegFn(codegenRegBox())
+    output.append("  " + full + " = icmp sge i64 " + length + ", " + capacity + "\n")
+    let growLabel = getNextBlockFn(codegenBlockBox())
+    let storeLabel = getNextBlockFn(codegenBlockBox())
+    output.append("  br i1 " + full + ", label %" + growLabel + ", label %" +
+        storeLabel + ", !prof !197\n")
+    output.append(growLabel + ":\n")
+    let alignment = emitLlvmTypeAlignmentImpl(output, llvmType)
+    output.append("  call void @seen_arr_reserve_typed(ptr " + arrayReg +
+        ", i64 1, i64 " + alignment + ")\n")
+    output.append("  br label %" + storeLabel + "\n")
+    output.append(storeLabel + ":\n")
+    let dataPtr = getNextRegFn(codegenRegBox())
+    output.append("  " + dataPtr + " = getelementptr inbounds %SeenArray, ptr " +
+        arrayReg + ", i32 0, i32 3\n")
+    let data = getNextRegFn(codegenRegBox())
+    output.append("  " + data + " = load ptr, ptr " + dataPtr + ", !tbaa !104\n")
+    let address = getNextRegFn(codegenRegBox())
+    output.append("  " + address + " = getelementptr inbounds nuw " + llvmType +
+        ", ptr " + data + ", i64 " + length + "\n")
+    output.append("  store " + llvmType + " " + value + ", ptr " + address + "\n")
+    let grown = getNextRegFn(codegenRegBox())
+    output.append("  " + grown + " = add nsw i64 " + length + ", 1\n")
+    output.append("  store i64 " + grown + ", ptr " + lenPtr + ", !tbaa !108\n")
+    return grown
 }
 
 fun emitLlvmAllocationSizeImpl(output: StringBuilder,

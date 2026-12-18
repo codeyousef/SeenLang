@@ -1,0 +1,144 @@
+// Arrays of data structs hold their elements inline. Every operation must
+// keep the elements, and the Strings they own, intact.
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+data struct Point {
+    x: Float
+    y: Float
+    id: Int
+}
+
+data struct Small {
+    flag: Bool
+    byte: UInt8
+}
+
+data struct Named {
+    name: String
+    tag: Int
+}
+
+data struct Segment {
+    from: Point
+    to: Point
+    label: String
+}
+
+fun point(i: Int) r: Point {
+    return Point { x: i.toFloat(), y: i.toFloat() * 0.5, id: i }
+}
+
+fun named(i: Int) r: Named {
+    return Named { name: "a name long enough to live on the heap " + i.toString(), tag: i }
+}
+
+fun points() {
+    let a = Array<Point>()
+    var i = 0
+    while i < 1000 {
+        a.push(point(i))
+        a.push(Point { x: 1.5, y: 2.5, id: 0 - i })
+        i = i + 1
+    }
+    a[7] = Point { x: 9.0, y: 8.0, id: 77 }
+    a[8] = a[7]
+    let copy = a[7]
+    a[7] = point(3)
+    var sum = 0
+    for p in a { sum = sum + p.id }
+    println("points " + a.length().toString() + " " + sum.toString() + " " +
+        copy.id.toString() + " " + a[7].id.toString() + " " + a[8].y.toString() + " " +
+        a.get(999).x.toString())
+}
+
+// The pushed value is an element of the array that the push reallocates.
+fun selfPush() {
+    let a = Array<Named>()
+    a.push(named(5))
+    var i = 0
+    while i < 100 {
+        a.push(a[i])
+        i = i + 1
+    }
+    println("self " + a.length().toString() + " " + a[100].name)
+}
+
+fun strings() {
+    let a = Array<Named>.withCapacity(3)
+    var i = 0
+    while i < 40 {
+        a.push(named(i))
+        i = i + 1
+    }
+    a[2] = named(200)
+    a[3] = a[2]
+    let removed = a.remove(0)
+    a.insert(1, named(100))
+    let last = a.pop()
+    a.truncate(10)
+    var text = ""
+    for n in a { text = text + n.tag.toString() + "," }
+    println("strings " + text + " " + removed.tag.toString() + " " + last.name + " " + a[2].name)
+    a.clear()
+    a.push(named(6))
+    println("cleared " + a.length().toString() + " " + a[0].name)
+}
+
+fun nested() {
+    let a = Array<Segment>()
+    var i = 0
+    while i < 20 {
+        a.push(Segment { from: point(i), to: point(i + 1), label: "segment number " + i.toString() })
+        i = i + 1
+    }
+    a[4] = Segment { from: a[5].to, to: a[5].from, label: a[6].label }
+    println("nested " + a[4].from.id.toString() + " " + a[4].to.id.toString() + " " +
+        a[4].label + " " + a[19].to.y.toString())
+}
+
+fun small() {
+    let a = Array<Small>()
+    var i = 0
+    while i < 300 {
+        a.push(Small { flag: i % 3 == 0, byte: (i % 256) as UInt8 })
+        i = i + 1
+    }
+    var flags = 0
+    var bytes = 0
+    for s in a {
+        if s.flag { flags = flags + 1 }
+        bytes = bytes + (s.byte as Int)
+    }
+    println("small " + flags.toString() + " " + bytes.toString())
+}
+
+fun literal() {
+    let a = [point(1), Point { x: 4.0, y: 5.0, id: 6 }, point(2)]
+    a.push(point(8))
+    let b = Array<Point>(4, point(9))
+    b.push(a[1])
+    let c = Array<Point>.withLength(2)
+    c.push(a[3])
+    println("literal " + a[1].id.toString() + " " + a[3].id.toString() + " " + b.length().toString() +
+        " " + b[3].id.toString() + " " + b[4].id.toString() + " " + c[1].id.toString() + " " + c[2].id.toString())
+}
+
+fun used() r: Int {
+    unsafe { return seen_memory_used_bytes() as Int }
+}
+
+fun round() {
+    points()
+    selfPush()
+    strings()
+    nested()
+    small()
+    literal()
+}
+
+fun main() {
+    round()
+    let before = used()
+    round()
+    println("kept " + (used() - before).toString())
+}

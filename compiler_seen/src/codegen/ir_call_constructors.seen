@@ -392,16 +392,15 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     if isFixedWidthScalarTypeImpl(elementType) {
         bulkElemSz = getFixedWidthScalarSizeImpl(elementType)
         bulkElemLlvm = getFixedWidthScalarLlvmTypeImpl(elementType)
-        output.append("  call void @seen_bounds_check(i64 " + countReg + ", i64 " +
-            (9223372036854775807 / bulkElemSz).toString() + ")\n")
     }
+    let bulkCapacity = emitArrayCapacityImpl(output, regBox, countReg, bulkElemSz)
     let arrReg = getNextRegFn(regBox)
     output.append("  " + arrReg + " = call noalias ptr @seen_checked_malloc(i64 32)\n")
     let byteSizeReg = getNextRegFn(regBox)
     if bulkElemSz == 8 {
-        output.append("  " + byteSizeReg + " = shl i64 " + countReg + ", 3\n")
+        output.append("  " + byteSizeReg + " = shl i64 " + bulkCapacity + ", 3\n")
     } else {
-        output.append("  " + byteSizeReg + " = mul i64 " + countReg + ", " + bulkElemSz.toString() + "\n")
+        output.append("  " + byteSizeReg + " = mul i64 " + bulkCapacity + ", " + bulkElemSz.toString() + "\n")
     }
     let dataReg = getNextRegFn(regBox)
     if alignToVal > 0 {
@@ -414,7 +413,7 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     output.append("  store i64 " + countReg + ", ptr " + lenPtr + ", align 8\n")
     let capPtr = getNextRegFn(regBox)
     output.append("  " + capPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 1\n")
-    output.append("  store i64 " + countReg + ", ptr " + capPtr + ", align 8\n")
+    output.append("  store i64 " + bulkCapacity + ", ptr " + capPtr + ", align 8\n")
     let szPtr = getNextRegFn(regBox)
     output.append("  " + szPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 2\n")
     output.append("  store i64 " + bulkElemSz.toString() + ", ptr " + szPtr + ", align 8\n")
@@ -452,11 +451,26 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     return arrReg
 }
 
+// Checked room for `countReg` elements: aborts on a negative count or one
+// whose byte size does not fit, and never returns less than the eight slots
+// a push may assume.
+fun emitArrayCapacityImpl(output: StringBuilder, regBox: Array<Int>,
+    countReg: String, elemSize: Int) r: String {
+    output.append("  call void @seen_bounds_check(i64 " + countReg + ", i64 " +
+        (9223372036854775807 / elemSize).toString() + ")\n")
+    let small = getNextRegFn(regBox)
+    output.append("  " + small + " = icmp ult i64 " + countReg + ", 8\n")
+    let capacity = getNextRegFn(regBox)
+    output.append("  " + capacity + " = select i1 " + small + ", i64 8, i64 " + countReg + "\n")
+    return capacity
+}
+
 ///
 emitArrayPreallocImpl — Array<T>(capacity) pre-allocation with given capacity
 elemSize: pre-computed element size (8 for Int, 16 for String, etc.)
 ///
-fun emitArrayPreallocImpl(output: StringBuilder, regBox: Array<Int>, capReg: String, elemSize: Int) r: String {
+fun emitArrayPreallocImpl(output: StringBuilder, regBox: Array<Int>, countReg: String, elemSize: Int) r: String {
+    let capReg = emitArrayCapacityImpl(output, regBox, countReg, elemSize)
     let arrReg = getNextRegFn(regBox)
     output.append("  " + arrReg + " = call noalias ptr @seen_checked_malloc(i64 32)\n")
     let byteSizeReg = getNextRegFn(regBox)

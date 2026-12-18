@@ -10,12 +10,17 @@ fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
     // seen_pool_alloc), never libc's malloc, realloc, aligned_alloc or free:
     // declaring those here only made a program's own `extern "C" fun free`
     // an invalid redefinition.
-    output.append("declare ptr @seen_inline_storage_alloc(i64, i64) nounwind\n")
+    // A literal's temporary storage: the attributes let LLVM delete the pair
+    // once the value has been copied out, so `a.push(P { .. })` writes the
+    // element directly. Sizes and alignments are compile-time constants.
+    output.append("declare noalias ptr @seen_inline_storage_alloc(i64, i64 allocalign) nounwind " +
+        "allockind(\"alloc,uninitialized,aligned\") allocsize(0) \"alloc-family\"=\"seen_inline_storage\"\n")
     output.append("declare ptr @seen_inline_storage_alloc_owned(i64, i64) nounwind\n")
     output.append("declare void @seen_async_context_enter(ptr) nounwind\n")
     output.append("declare void @seen_async_context_suspend(ptr) nounwind\n")
     output.append("declare void @seen_async_context_resume(ptr) nounwind\n")
-    output.append("declare void @seen_inline_storage_free(ptr, i64, i64) nounwind\n")
+    output.append("declare void @seen_inline_storage_free(ptr allocptr nocapture, i64, i64) nounwind " +
+        "allockind(\"free\") \"alloc-family\"=\"seen_inline_storage\"\n")
     output.append("declare void @seen_drop_frames_run(i64, ptr, i64) nounwind\n")
     output.append("declare void @seen_drop_frames_push(ptr, i64, ptr, i64) nounwind\n")
     output.append("declare void @seen_drop_frames_finish(ptr) nounwind\n")

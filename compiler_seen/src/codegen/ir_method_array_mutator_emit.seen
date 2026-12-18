@@ -20,7 +20,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{isClassHandleLikeTypeState,
     isClassTypeState, isDataTypeState, getDataTypeSizeState, mapTypeState}
 import codegen.ir_assignment_coerce.{optionStoreInnerTypeCoreImpl, prepareOwnedValueStoreCoreImpl}
-import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl}
+import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWordImpl, coerceValueForLlvmTargetImpl, loadOwnedLiteralValueImpl, emitInlineElementAddressImpl, emitInlineElementPushImpl, releaseTypedLiteralStorageImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl}
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
@@ -160,8 +160,14 @@ fun emitArrayPushMutationImpl(output: StringBuilder,
             ", label %" + fastLabel + ", !prof !197\n")
 
         output.append(slowLabel + ":\n")
+        // An array created with no room still grows to the usual minimum.
+        let emptyReg = getNextRegFn(codegenRegBox())
+        output.append("  " + emptyReg + " = icmp slt i64 " + capReg + ", 4\n")
+        let doubledReg = getNextRegFn(codegenRegBox())
+        output.append("  " + doubledReg + " = shl i64 " + capReg + ", 1\n")
         let newCapReg = getNextRegFn(codegenRegBox())
-        output.append("  " + newCapReg + " = shl i64 " + capReg + ", 1\n")
+        output.append("  " + newCapReg + " = select i1 " + emptyReg + ", i64 8, i64 " +
+            doubledReg + "\n")
         output.append("  store i64 " + newCapReg + ", ptr " + capPtrReg +
             ", !tbaa !108\n")
         let newByteSizeReg = getNextRegFn(codegenRegBox())
@@ -235,6 +241,18 @@ fun emitArrayPushMutationImpl(output: StringBuilder,
     if pushElemType != "String" and pushElemType != "Int" and
         pushElemType != "Float" and receiverType != "Array<Int>" and
         receiverType != "Array<Float>" {
+        if isDataTypeState(pushElemType) and not isClassTypeState(pushElemType) {
+            let elementLlvmType = mapTypeState(pushElemType)
+            if elementLlvmType.startsWith("%") {
+                var elementValue = argReg
+                if argIsStructLiteral {
+                    elementValue = loadOwnedLiteralValueImpl(output, elementLlvmType,
+                        argReg, getDataTypeSizeState(pushElemType))
+                }
+                return emitInlineElementPushImpl(output, arrayPtrReg,
+                    elementValue, elementLlvmType)
+            }
+        }
         if isDataTypeState(pushElemType) {
             let stackMarkerReg = getNextRegFn(codegenRegBox())
             output.append("  " + stackMarkerReg +
@@ -937,9 +955,10 @@ fun emitPreparedArrayRelocationMutatorMethodStateImpl(output: StringBuilder,
         }
         stored = coerceValueForLlvmTargetImpl(output,
             storageType, valueType, mapTypeState(valueType), stored)
-        let destination = getNextRegFn(codegenRegBox())
-        output.append("  " + destination + " = call ptr @seen_arr_get_element_ptr(ptr " +
-            array + ", i64 " + index + ")\n")
+        var inlineElementLlvm: String = ""
+        if isDataTypeState(elementType) { inlineElementLlvm = storageType }
+        let destination = emitInlineElementAddressImpl(output, array, index,
+            inlineElementLlvm)
         if dropUsesMemberwiseCopyState(elementType) {
             var oldValue = destination
             var inlineAddress = true

@@ -281,6 +281,9 @@ for item in items {
 }
 ```
 
+A class can be looped over too: `iter()` returns an object with
+`hasNext() r: Bool` and `next() r: T`, and the loop variable is each `T`.
+
 ### Range-based for
 
 ```seen
@@ -471,6 +474,12 @@ class Point {
     }
 }
 ```
+
+Inside a class, an unqualified call `name(args)` means the class's own method
+`name`, also when a function of that name exists elsewhere. A call with more
+arguments than the method takes means the function. A class may be called
+`List` or `Array`, but not `Int`, `String` or another scalar type name
+(`E_RESERVED_TYPE_NAME`).
 
 ### Class headers (primary constructors)
 
@@ -1011,8 +1020,14 @@ let len = arr.length()
 ```seen
 let zeros = Array<Int>.withLength(100)
 let buffer = Array<Int>(100)          // empty, capacity 100
+let points = Array<Point>.withCapacity(100)   // the same, named
+points.reserve(50)                    // room for 50 more
 let filled = Array<Int>(100, 0)       // 100 zeros
 ```
+
+A negative size, or one whose bytes do not fit the address space, stops the
+program. An `Array` of a `data struct` stores the structs side by side in one
+buffer, as in C++ or Rust; an `Array` of a class stores one handle per object.
 
 ### Sized array builder
 

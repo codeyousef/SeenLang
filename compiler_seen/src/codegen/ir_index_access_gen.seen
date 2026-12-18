@@ -3,7 +3,7 @@
 import str.string.{StringBuilder}
 import codegen.ir_bounds_proof_state.{nestAccessTag}
 import codegen.ir_optimization.{getNextRegFn, emitNullPointerCheckImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, isClassTypeState}
 import codegen.ir_field_layout.{emitSeenArrayLengthLoadImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuard, boundsSiteChecksEnabled}
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
@@ -147,6 +147,11 @@ fun arrayInlineElementLlvmTypeImpl(arrayType: String) r: String {
     if not boundsSiteChecksEnabled() { return "" }
     if element == "Char" or element == "Bool" { return "i64" }
     if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
+    // Inline structs: the array's stride is the struct's LLVM size.
+    if isDataTypeState(element) and not isClassTypeState(element) {
+        let mapped = mapTypeState(element)
+        if mapped.startsWith("%") { return mapped }
+    }
     return ""
 }
 
@@ -169,6 +174,11 @@ fun emitArrayElementLoadAtDataImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " +
         dataPtrReg + ", i64 " + indexReg + "\n")
     let resultReg = getNextRegFn(regBox)
+    if elementLlvm.startsWith("%") {
+        output.append("  " + resultReg + " = load " + elementLlvm + ", ptr " + elemPtrReg +
+            nestAccessTag(dataPtrReg) + "\n")
+        return resultReg
+    }
     output.append("  " + resultReg + " = load " + elementLlvm + ", ptr " + elemPtrReg +
         ", align " + arrayInlineElementAlignImpl(elementLlvm) + tbaa + nestAccessTag(dataPtrReg) + "\n")
     if arrayType == "Array<Bool>" {

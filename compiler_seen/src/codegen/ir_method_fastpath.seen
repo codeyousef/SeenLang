@@ -9,12 +9,13 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_drop_glue.{dropGenericArguments, dropSpellingHasStringKey, dropSpellingHasStringValue}
 import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
-import codegen.ir_value_coercion.{emitLlvmTypeSizeImpl, emitLlvmTypeAlignmentImpl}
+import codegen.ir_value_coercion.{emitLlvmTypeSizeImpl, emitLlvmTypeAlignmentImpl, emitTypedArrayAllocationImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructSizesImpl}
 import codegen.ir_receiver_method_emit.{emitOptionMethodImpl, emitJsonValueMethodImpl, emitStringMethodImpl}
 import codegen.ir_string_builder_cast_emit.{emitStringBuilderMethodImpl}
 import codegen.ir_method_gen.{emitToStringMethodImpl, emitToIntMethodImpl, emitToFloatMethodImpl, emitNumericMethodImpl, emitLengthSizeMethodImpl}
 import codegen.ir_call_dispatch.{simpleMapType, emitCStrConversionImpl, emitDynTraitVtableCallImpl, emitGenericStaticCallImpl, emitStringBuilderNewCallImpl, emitStringFromCharCodeCallImpl, emitSimdReductionVarImpl}
-import codegen.ir_call_constructors.{emitStaticCollectionNewImpl, emitArrayWithLengthImpl}
+import codegen.ir_call_constructors.{emitStaticCollectionNewImpl, emitArrayWithLengthImpl, emitArrayPreallocImpl, resolveArrayConstructorElementTypeImpl, resolveArrayConstructorElementSizeImpl}
 import codegen.ir_collection_dispatch.{dispatchCollectionMethodImpl}
 import codegen.ir_variable_gen.{emitModuleConstantLoadImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, normalizeExplicitMethodReceiverTypeImpl, fallbackModuleConstantMethodReceiverTypeImpl, convertReceiverToPtrImpl}
@@ -479,6 +480,25 @@ fun tryGenerateStaticFactoryMethodCallImpl(output: StringBuilder,
         output.append("  " + resultReg + " = call i64 @HashMap_tryWithCapacity" +
             suffix + "(i64 " + firstArgReg + ")\n")
         return resultReg
+    }
+
+    if potentialClassName == "Array" and methodName == "withCapacity" and
+        argCount > 0 {
+        // The same empty array with room as Array<T>(n).
+        let element = resolveArrayConstructorElementTypeImpl(fullClassName)
+        if isDataTypeState(element) {
+            let llvmType = mapTypeState(element)
+            let typedArray = emitTypedArrayAllocationImpl(output, llvmType)
+            output.append("  call void @seen_bounds_check(i64 " + firstArgReg +
+                ", i64 9223372036854775807)\n")
+            let alignment = emitLlvmTypeAlignmentImpl(output, llvmType)
+            output.append("  call void @seen_arr_reserve_typed(ptr " + typedArray +
+                ", i64 " + firstArgReg + ", i64 " + alignment + ")\n")
+            return typedArray
+        }
+        return emitArrayPreallocImpl(output, codegenRegBox(), firstArgReg,
+            resolveArrayConstructorElementSizeImpl(fullClassName, element,
+                getGlobalStructNamesImpl(), getGlobalStructSizesImpl()))
     }
 
     if potentialClassName == "Array" and methodName == "withLength" and

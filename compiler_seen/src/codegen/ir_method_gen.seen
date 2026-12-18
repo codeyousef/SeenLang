@@ -8,7 +8,7 @@ import codegen.ir_array_scalar_emit.{emitArrayTypedPopImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
 import codegen.ir_module_function_identity.{moduleNativeArrayElementImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl}
-import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl, coerceValueForLlvmTargetImpl}
+import codegen.ir_value_coercion.{reifyErasedWordImpl, emitLlvmTypeAlignmentImpl, emitInlineElementAddressImpl, coerceValueForLlvmTargetImpl}
 import codegen.ir_method_builtin_type_infer.{builtinValueMethodResultImpl}
 import codegen.source_coverage_state.{emitBoundsSiteArrayGuardCall}
 import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, fpFlagsImpl, safetyPanicOnOverflowImpl, emitOverflowTrapImpl}
@@ -358,9 +358,10 @@ fun emitArrayBasicMethodImpl(output: StringBuilder,
         let valueType = mapTypeState(element)
         var storageType = valueType
         if element == "Bool" { storageType = "i64" }
-        let address = getNextRegFn(codegenRegBox())
-        output.append("  " + address + " = call ptr @seen_arr_get_element_ptr(ptr " +
-            receiverReg + ", i64 " + arg0Reg + ")\n")
+        var inlineElementLlvm: String = ""
+        if isDataTypeState(element) { inlineElementLlvm = storageType }
+        let address = emitInlineElementAddressImpl(output, receiverReg, arg0Reg,
+            inlineElementLlvm)
         let value = getNextRegFn(codegenRegBox())
         output.append("  " + value + " = load " + storageType + ", ptr " + address + "\n")
         if element == "Bool" {

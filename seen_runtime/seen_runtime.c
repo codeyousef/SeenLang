@@ -6186,10 +6186,10 @@ SeenArray* seen_arr_new_filled_i64(int64_t count, int64_t value) {
     SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_filled_i64 header", sizeof(SeenArray));
     arr->len = count;
-    arr->cap = count;
+    arr->cap = count < 8 ? 8 : count;
     arr->element_size = sizeof(int64_t);
     size_t sz = (size_t)count * sizeof(int64_t);
-    arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
+    arr->data = seen_owner_try_alloc(arr, arr->cap * (int64_t)sizeof(int64_t), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_i64 data", (int64_t)sz);
     int64_t* data = (int64_t*)arr->data;
     if (value == 0) {
@@ -6207,10 +6207,10 @@ SeenArray* seen_arr_new_filled_double(int64_t count, double value) {
     SeenArray* arr = (SeenArray*)seen_value_try_malloc(sizeof(SeenArray));
     if (!arr) seen_oom_abort("seen_arr_new_filled_double header", sizeof(SeenArray));
     arr->len = count;
-    arr->cap = count;
+    arr->cap = count < 8 ? 8 : count;
     arr->element_size = sizeof(double);
     size_t sz = (size_t)count * sizeof(double);
-    arr->data = seen_owner_try_alloc(arr, (int64_t)(sz ? sz : 32), 32);
+    arr->data = seen_owner_try_alloc(arr, arr->cap * (int64_t)sizeof(double), 32);
     if (!arr->data) seen_oom_abort("seen_arr_new_filled_double data", (int64_t)sz);
     double* data = (double*)arr->data;
     uint64_t value_bits;

@@ -2,6 +2,8 @@
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
+import codegen.ir_codegen_type_state.{isDataTypeState, isClassTypeState, mapDataElementTypeState}
+import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl}
 
 fun emitStringForInElementImpl(output: StringBuilder, regBox: Array<Int>,
     arrReg: String, loadIdx: String, loopVarReg: String) r: Void {
@@ -73,6 +75,17 @@ fun emitForInElementFetchImpl(output: StringBuilder, regBox: Array<Int>,
         return
     }
 
+    // Fixed-width scalars and inline structs have their own stride; every
+    // other element is one word (a Bool word narrows to its i1 slot).
+    var slotType: String = "i64"
+    var tag: String = ", align 8, !tbaa !105"
+    if isFixedWidthScalarTypeImpl(elementType) {
+        slotType = getFixedWidthScalarLlvmTypeImpl(elementType)
+        tag = ""
+    } else if isDataTypeState(elementType) and not isClassTypeState(elementType) {
+        slotType = mapDataElementTypeState(elementType)
+        tag = ""
+    }
     let fiDataPtrPtr = getNextRegFn(regBox)
     output.append("  " + fiDataPtrPtr +
         " = getelementptr inbounds %SeenArray, ptr " + arrReg +
@@ -81,14 +94,19 @@ fun emitForInElementFetchImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  " + fiDataPtr + " = load ptr, ptr " + fiDataPtrPtr +
         ", !tbaa !104\n")
     let fiElemPtr = getNextRegFn(regBox)
-    output.append("  " + fiElemPtr +
-        " = getelementptr inbounds nuw i64, ptr " + fiDataPtr + ", i64 " +
-        loadIdxReg + "\n")
+    output.append("  " + fiElemPtr + " = getelementptr inbounds nuw " +
+        slotType + ", ptr " + fiDataPtr + ", i64 " + loadIdxReg + "\n")
     let elemReg = getNextRegFn(regBox)
-    output.append("  " + elemReg + " = load i64, ptr " + fiElemPtr +
-        ", align 8, !tbaa !105\n")
-    output.append("  store i64 " + elemReg + ", ptr " + loopVarReg +
-        ", align 8\n")
+    output.append("  " + elemReg + " = load " + slotType + ", ptr " +
+        fiElemPtr + tag + "\n")
+    if elementType == "Bool" {
+        let boolReg = getNextRegFn(regBox)
+        output.append("  " + boolReg + " = icmp ne i64 " + elemReg + ", 0\n")
+        output.append("  store i1 " + boolReg + ", ptr " + loopVarReg + "\n")
+        return
+    }
+    output.append("  store " + slotType + " " + elemReg + ", ptr " +
+        loopVarReg + "\n")
 }
 
 fun emitForInPrefetchImpl(output: StringBuilder, regBox: Array<Int>,
@@ -118,7 +136,7 @@ fun emitForInPrefetchImpl(output: StringBuilder, regBox: Array<Int>,
         pfDataPtrPtr + ", !tbaa !104\n")
     let pfElemPtr = getNextRegFn(regBox)
     output.append("  " + pfElemPtr +
-        " = getelementptr inbounds nuw i64, ptr " + pfDataPtr + ", i64 " +
+        " = getelementptr i64, ptr " + pfDataPtr + ", i64 " +
         pfIdxReg + "\n")
     output.append("  call void @llvm.prefetch.p0(ptr " + pfElemPtr +
         ", i32 0, i32 3, i32 1) ; prefetch i+8\n")
