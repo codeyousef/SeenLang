@@ -13,10 +13,10 @@ import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_autofree_state.{dropFunctionValueTypeState}
 import codegen.ir_codegen_state.{codegenRegBox, getSharedCodegenState}
 import codegen.ir_codegen_type_state.{isDataTypeState, mapTypeState}
-import codegen.ir_drop_glue.{dropCanonicalType, dropSourceOptionIdentity, dropSourceOptionPayload, dropSplitList}
+import codegen.ir_drop_glue.{dropNicheNullableClassType, dropCanonicalType, dropSourceOptionIdentity, dropSourceOptionPayload, dropSplitList}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
-import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl, emitBoxedOptionNullComparisonImpl}
+import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, reifyErasedWordImpl}
 
 class BinaryTailResult {
@@ -185,6 +185,9 @@ fun nullableComparisonLayerState(seenType: String) r: String {
             dropFunctionValueTypeState(inner) { return inner }
         return inner + "?"
     }
+    // A niche `C?` (0.24 WP-7) holds C in the handle word itself.
+    let nichePayload = dropNicheNullableClassType(seenType)
+    if nichePayload != "" { return nichePayload }
     if not isBoxedOptionSeenTypeImpl(seenType) { return "" }
     var payload: String = ""
     if seenType.endsWith("?") {
@@ -199,6 +202,19 @@ fun nullableComparisonLayerState(seenType: String) r: String {
     return payload
 }
 
+// Whether the nullable word `reg` of `seenType` holds a value: a niche `C?`
+// (0.24 WP-7) is its handle, null when zero; any other is an Option box.
+fun emitNullableHasValueState(output: StringBuilder, reg: String,
+    seenType: String) r: String {
+    let has = getNextRegFn(codegenRegBox())
+    if dropNicheNullableClassType(seenType) != "" {
+        output.append("  " + has + " = icmp ne i64 " + reg + ", 0\n")
+    } else {
+        output.append("  " + has + " = call i1 @__seen_opt_has(i64 " + reg + ")\n")
+    }
+    return has
+}
+
 // The value one nullable layer holds, read from a box known to hold one.
 // Layouts match the Some constructor and the unwrap helpers: String at
 // { i1, %SeenString }, Bool at { i1, i1 }, Float at { i1, double }, data
@@ -206,6 +222,7 @@ fun nullableComparisonLayerState(seenType: String) r: String {
 fun emitNullableLayerLoadState(output: StringBuilder, boxReg: String,
     seenType: String, layerType: String) r: String {
 
+    if dropNicheNullableClassType(seenType) != "" { return boxReg }
     let boxPtr = getNextRegFn(codegenRegBox())
     output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
     if dropSourceOptionIdentity(seenType) != "" {
@@ -291,6 +308,17 @@ fun isOrderingOperatorState(operator: String) r: Bool {
 fun emitOrderedNullableOperandState(output: StringBuilder, boxReg: String,
     seenType: String, layerType: String) r: String {
 
+    if dropNicheNullableClassType(seenType) != "" {
+        let has = emitNullableHasValueState(output, boxReg, seenType)
+        let present = getNextBlockFn(getFeatureBlockBoxImpl())
+        let missing = getNextBlockFn(getFeatureBlockBoxImpl())
+        output.append("  br i1 " + has + ", label %" + present + ", label %" +
+            missing + "\n" + missing + ":\n")
+        output.append("  " + getNextRegFn(codegenRegBox()) +
+            " = call i64 @__seen_nullable_unwrap_boxed(ptr null)\n  unreachable\n" +
+            present + ":\n")
+        return boxReg
+    }
     let boxPtr = getNextRegFn(codegenRegBox())
     output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
     let checked = getNextRegFn(codegenRegBox())
@@ -344,16 +372,18 @@ fun emitNullableComparisonState(ctx: CodegenLoweringContext,
     if leftType == "Null" or rightType == "Null" {
         // `x == null`: no box, or a box without a value.
         var boxReg = leftReg
-        if leftLayer == "" { boxReg = rightReg }
-        equal = emitBoxedOptionNullComparisonImpl(getSharedCodegenState().output, boxReg, true)
+        var nullableType = leftType
+        if leftLayer == "" {
+            boxReg = rightReg
+            nullableType = rightType
+        }
+        let hasValue = emitNullableHasValueState(getSharedCodegenState().output,
+            boxReg, nullableType)
+        equal = emitBoolNotState(getSharedCodegenState().output, hasValue)
     } else if leftLayer != "" and rightLayer != "" {
         let labels = openNullableGuardState(getSharedCodegenState().output)
-        let leftHas = getNextRegFn(codegenRegBox())
-        getSharedCodegenState().output.append("  " + leftHas + " = call i1 @__seen_opt_has(i64 " +
-            leftReg + ")\n")
-        let rightHas = getNextRegFn(codegenRegBox())
-        getSharedCodegenState().output.append("  " + rightHas + " = call i1 @__seen_opt_has(i64 " +
-            rightReg + ")\n")
+        let leftHas = emitNullableHasValueState(getSharedCodegenState().output, leftReg, leftType)
+        let rightHas = emitNullableHasValueState(getSharedCodegenState().output, rightReg, rightType)
         let both = getNextRegFn(codegenRegBox())
         getSharedCodegenState().output.append("  " + both + " = and i1 " + leftHas + ", " + rightHas + "\n")
         let either = getNextRegFn(codegenRegBox())
@@ -387,9 +417,7 @@ fun emitNullableComparisonState(ctx: CodegenLoweringContext,
             plainLiteral = leftLiteral
         }
         let labels = openNullableGuardState(getSharedCodegenState().output)
-        let has = getNextRegFn(codegenRegBox())
-        getSharedCodegenState().output.append("  " + has + " = call i1 @__seen_opt_has(i64 " + boxReg +
-            ")\n")
+        let has = emitNullableHasValueState(getSharedCodegenState().output, boxReg, boxType)
         enterNullableGuardState(getSharedCodegenState().output, labels, has)
         let value = emitNullableLayerLoadState(getSharedCodegenState().output, boxReg, boxType, layer)
         var payloadEqual: String = ""

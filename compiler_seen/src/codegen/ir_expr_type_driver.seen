@@ -38,6 +38,7 @@ import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
 import typechecker.ownership_rules.{ownershipOperationCallKind, ownershipImplicitMethodCaptures, disjointCopyExpression}
 import codegen.ir_decl_registry.{ownershipOperationOfSymbolImpl, hasConventionMarkImpl}
 import codegen.ir_link_gen.{linkLoweringActive, isLinkTypeName, linkTargetTypeName, isLinkDerefNode, makeLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName}
+import codegen.ir_drop_glue.{dropNullableDirectWordType}
 
 var g_genericCallInferenceDepth = 0
 // Methods of the class whose method body is being lowered, with the
@@ -721,6 +722,8 @@ fun inferTryPropagateExprTypeLocalState(expr: ParserExpressionNode,
 // Shared by inference and lowering (generateSafeNavigationState).
 fun safeNavigationPayloadTypeState(receiverType: String) r: String {
     if isLinkTypeName(receiverType) { return "" }
+    // A niche `C?` (0.24 WP-7) is the handle itself, not a box.
+    if dropNullableDirectWordType(receiverType) { return "" }
     let payload = narrowPayloadTypeImpl(receiverType)
     if payload == "" or mapTypeState(receiverType) != "i64" { return "" }
     let payloadLlvm = mapTypeState(payload)

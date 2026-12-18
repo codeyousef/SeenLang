@@ -9,7 +9,7 @@ import codegen.ir_infer_type.{inferMethodCallBoolSuffixImpl}
 
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import parser.real_parser.{ProgramNode, ClassNode, FunctionNode, StatementNode, ParserExpressionNode}
-import codegen.ir_drop_glue.{dropStringRcEnableCall, dropPhysicalType}
+import codegen.ir_drop_glue.{dropStringRcEnableCall, dropPhysicalType, dropNicheNullableClassType}
 import codegen.ir_generic_call_type.{resetGenericCallTypesImpl}
 import codegen.ir_codegen_target_state.{resetForeignScalarAbiImpl}
 import str.string.{StringBuilder}
@@ -1120,7 +1120,13 @@ fun bindNarrowedNamesWithGlobalStateImpl(output: StringBuilder,
                     output.append("  " + boxReg + " = load i64, ptr " +
                         varRegs[idx] + "\n")
                     let valueReg = getNextRegFn(regBox)
-                    if narrowTextPayloadImpl(payload) {
+                    if dropNicheNullableClassType(varTypes[idx]) != "" {
+                        // A niche `C?` (0.24 WP-7) already is the handle.
+                        output.append("  " + valueReg + " = add i64 " + boxReg +
+                            ", 0\n")
+                        output.append("  store i64 " + valueReg + ", ptr " +
+                            slotReg + "\n")
+                    } else if narrowTextPayloadImpl(payload) {
                         let boxPtr = valueReg
                         output.append("  " + boxPtr + " = inttoptr i64 " +
                             boxReg + " to ptr\n")

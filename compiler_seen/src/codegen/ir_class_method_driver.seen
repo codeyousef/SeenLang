@@ -1,5 +1,6 @@
 import codegen.ir_autofree_state.{dropHasCanonicalUserDestructorState, dropClassDestructorUsesFlagFrameState, dropBindClassDestructorFrameState, dropEnsureGlueState}
 import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCoverageFunction}
+import codegen.debug_info_state.{beginDebugInfoFunction, finishDebugInfoFunction, debugInfoActive}
 // ir_class_method_driver.seen - recursive class method lowering.
 
 import parser.real_parser.{FunctionNode}
@@ -99,9 +100,20 @@ fun generateClassMethodFromListState(ctx: CodegenLoweringContext,
         quotedMethodArgNames)
     prepareClassMethodVariableCollectionFromState(ctx, className, methods,
         methodIdx, normalizedMethodParamTypes)
+    beginDebugInfoFunction(getSharedCodegenState())
     generateClassMethodBodyFromState(ctx, className, methods,
         methodIdx, normalizedMethodParamTypes,
         mappedMethodParamTypes, quotedMethodArgNames)
+    let debugParams = Array<String>()
+    if debugInfoActive() {
+        var debugParam = 0
+        while debugParam < methods[methodIdx].params.length() {
+            debugParams.push(methods[methodIdx].params[debugParam].name)
+            debugParam = debugParam + 1
+        }
+    }
+    finishDebugInfoFunction(getSharedCodegenState(),
+        className + "." + methods[methodIdx].name, methods[methodIdx].line, debugParams)
 }
 
 fun prepareClassMethodVariableCollectionFromState(

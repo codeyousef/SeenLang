@@ -9,7 +9,7 @@ import codegen.ir_binary_membership.{inferDeclaredMembershipElementTypeImpl, sho
 import codegen.ir_binary_operand_driver.{lowerBinaryOperandState, generateFlattenedStringConcatState}
 import codegen.ir_binary_plan.{shouldTryPointerArithmeticBinaryImpl, shouldTrySimdBinaryGateImpl, shouldUseIntPeepholeGateImpl, shouldUseFloatPeepholeGateImpl, shortCircuitBinaryActionImpl}
 import codegen.ir_binary_short_circuit_driver.{generateShortCircuitState}
-import codegen.ir_binary_tail_driver.{emitBoolNotState, emitPreparedBinaryTailState, nullableComparisonLayerState, emitNullableComparisonState, emitValueEqualityState, emitNullableLayerLoadState, openNullableGuardState, enterNullableGuardState, closeNullableGuardState, isOrderingOperatorState}
+import codegen.ir_binary_tail_driver.{emitBoolNotState, emitPreparedBinaryTailState, nullableComparisonLayerState, emitNullableComparisonState, emitValueEqualityState, emitNullableHasValueState, emitNullableLayerLoadState, openNullableGuardState, enterNullableGuardState, closeNullableGuardState, isOrderingOperatorState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
@@ -26,7 +26,7 @@ import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl}
 import codegen.ir_optimization.{foldIntConstants, foldIntComparison, exprCost, getNextRegFn, getNextBlockFn, emitNullPointerCheckImpl}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl}
 import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl}
-import codegen.ir_autofree_state.{dropFreshNullableBoxState, dropParkTemporaryReceiverState, dropNullableElvisMixedState}
+import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropNullableElvisResultState, dropFreshNullableBoxState, dropParkTemporaryReceiverState, dropNullableElvisMixedState}
 import codegen.ir_drop_glue.{dropGlueActive}
 
 class BinaryDriverResult {
@@ -122,21 +122,27 @@ fun lowerComparisonOperandState(ctx: CodegenLoweringContext,
 
 // A comparison, a membership test or a `when` subject only reads its
 // operand: a fresh `T?` box (`find(k) == null`, `a?.n == 3`,
-// `(find(a) ?: find(b)) == x`) is dropped when the statement ends.
+// `(find(a) ?: find(b)) == x`) or a fresh class object (`make() == x`) is
+// dropped when the statement ends.
 fun parkFreshNullableComparisonOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, valueReg: String, valueType: String) r: Void {
     if not valueReg.startsWith("%") { return }
-    if dropFreshNullableBoxState(ctx, expr, valueType) {
+    if dropFreshNullableBoxState(ctx, expr, valueType) or
+        dropFreshFieldReceiverState(ctx, expr, valueType) {
         dropParkTemporaryReceiverState(valueReg, valueType)
     }
 }
 
 // lowerComparisonOperandState for an operand read only within the
 // statement; a nullable `?:` with one fresh arm parks that arm itself
-// (dropLowerReadOnlyOperandState), any other fresh `T?` is parked here.
+// (dropLowerReadOnlyOperandState), a non-null `?:` parks its fresh arms and
+// a field read its fresh object; any other fresh `T?` is parked here.
 fun lowerReadOnlyComparisonOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, operandType: String) r: String {
-    let saved = setBorrowedExpressionRequest(dropNullableElvisMixedState(ctx, expr))
+    let plainElvis = (expr.kind == "Elvis" or expr.kind == "NullCoalesce") and
+        not dropNullableElvisResultState(ctx, expr)
+    let saved = setBorrowedExpressionRequest(dropGlueActive() and
+        (plainElvis or expr.kind == "MemberAccess" or dropNullableElvisMixedState(ctx, expr)))
     let reg = lowerComparisonOperandState(ctx, expr, operandType)
     setBorrowedExpressionRequest(saved)
     parkFreshNullableComparisonOperandState(ctx, expr, reg, operandType)
@@ -188,9 +194,7 @@ fun generateRangeMembershipState(ctx: CodegenLoweringContext,
     var valueType = needleType
     if layer != "" {
         labels = openNullableGuardState(getSharedCodegenState().output)
-        let has = getNextRegFn(getFeatureRegBoxImpl())
-        getSharedCodegenState().output.append("  " + has + " = call i1 @__seen_opt_has(i64 " +
-            needleReg + ")\n")
+        let has = emitNullableHasValueState(getSharedCodegenState().output, needleReg, needleType)
         enterNullableGuardState(getSharedCodegenState().output, labels, has)
         valueReg = emitNullableLayerLoadState(getSharedCodegenState().output, needleReg, needleType, layer)
         valueType = layer
@@ -396,6 +400,22 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
     if declaredOperatorNullTest != "" {
         return BinaryDriverResult.new(declaredOperatorNullTest,
             boundsCheckLabelCount, 0, 0)
+    }
+
+    // `make(a) == make(b)`: fresh class objects are dropped when the
+    // statement ends.
+    if (expr.operator == "==" or expr.operator == "!=") and
+        not isNullLiteralExpressionImpl(leftExpr) and not isNullLiteralExpressionImpl(rightExpr) and
+        (dropFreshFieldReceiverState(ctx, leftExpr, leftType) or
+            dropFreshFieldReceiverState(ctx, rightExpr, rightType)) {
+        let freshLeftReg = lowerReadOnlyComparisonOperandState(ctx, leftExpr, leftType)
+        let freshRightReg = lowerReadOnlyComparisonOperandState(ctx, rightExpr, rightType)
+        let freshTail = emitPreparedBinaryTailState(ctx, expr.operator, freshLeftReg,
+            freshRightReg, leftType, rightType, leftExpr.kind,
+            leftExpr.literalValue, "", rightExpr.kind, rightExpr.literalValue,
+            boundsCheckLabelCount, panicOnOverflow, "")
+        return BinaryDriverResult.new(freshTail.resultReg,
+            freshTail.boundsCheckLabelCount, 0, 0)
     }
 
     if expr.operator == "+" and isStringConcatTypePairImpl(leftType,

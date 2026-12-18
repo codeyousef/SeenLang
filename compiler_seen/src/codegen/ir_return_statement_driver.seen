@@ -27,7 +27,7 @@ import codegen.ir_string_emit.{getStringConstantIndexImpl}
 import codegen.ir_function_body.{beginFunctionBodyReturnDeferCleanupImpl, beginFunctionBodyVoidErrdeferCleanupImpl, beginFunctionBodyValueErrdeferCleanupImpl, finishFunctionBodyValueErrdeferCleanupImpl}
 import codegen.ir_autofree_state.{dropStringBoxedReturnPayloadState, emitOwnedCResourceCleanupState, dropDetachReturnedFieldState, dropStringReturnValueState, dropStringTakeValueState, dropMoveOutOfExprState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropCurrentFunctionReturnsBorrowState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState, dropKindOfTypeState, dropCompleteConstructorReturnState, emitDynViewBoxState}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
-import codegen.ir_drop_glue.{dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType, dropStringSlotsReady}
+import codegen.ir_drop_glue.{dropNicheNullableClassType, dropGlueActive, dropValueAliasGroupTemp, dropInlineValueType, dropStringSlotsReady}
 import codegen.ir_variable_gen.{getExprVariableNameImpl, findActiveVariableIndexImpl}
 import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, modulePhysicalClassNameForIdentityImpl}
@@ -267,7 +267,16 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     }
     // Without drop mode nothing tracks the header: it is returned directly.
     var parked = header
-    if dropGlueActive() { parked = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, header) }
+    var tracked = false
+    if dropGlueActive() {
+        // An untracked header (a niche `C?` view is the bare handle, 0.24
+        // WP-7) is not parked: the park returns "" and the header is returned.
+        let parkedHeader = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, header)
+        if parkedHeader != "" {
+            parked = parkedHeader
+            tracked = true
+        }
+    }
     emitPendingReturnDefersState(ctx, deferCount)
     if isLoweringBlockTerminated(ctx) { return errdeferTempAlloca }
     var profileStringIndex = -1
@@ -277,7 +286,7 @@ fun emitNullablePayloadViewReturnState(ctx: CodegenLoweringContext,
     emitReturnRegionAndProfileCleanupImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
         currentFunctionRegionSizeBytesImpl(currentLoweringFunctionOptions(ctx)),
         getCurrentFunctionEmissionStateImpl().profiledFlag, profileStringIndex)
-    if dropGlueActive() { commitOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, parked) }
+    if tracked { commitOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, descriptor, parked) }
     emitOwnedCResourceCleanupState(getSharedCodegenState().output, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, "")
     emitLinkPinReleasesForReturn(getSharedCodegenState().output)
     emitFinalReturnStatementValueImpl(getSharedCodegenState().output,
@@ -528,7 +537,13 @@ fun generateReturnExpressionState(ctx: CodegenLoweringContext,
                 returnValue.literalValue)
             let boxIndex = findActiveVariableIndexImpl(getSharedCodegenState().varNames,
                 getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames), boxName)
-            if boxIndex >= 0 {
+            if boxIndex >= 0 and
+                dropNicheNullableClassType(getSharedCodegenState().varTypes[boxIndex]) != "" {
+                // A niche `C?` (0.24 WP-7) is the payload's handle itself:
+                // the whole owner moves to the caller.
+                getSharedCodegenState().output.append("  store i64 0, ptr " +
+                    getSharedCodegenState().varRegs[boxIndex] + " ; niche payload moved to the caller\n")
+            } else if boxIndex >= 0 {
                 let boxWord = getNextRegFn(getFeatureRegBoxImpl())
                 getSharedCodegenState().output.append("  " + boxWord + " = load i64, ptr " +
                     getSharedCodegenState().varRegs[boxIndex] + "\n")

@@ -176,6 +176,27 @@ fun valueTypeDeclarationIndexImpl(typeName: String) r: Int {
     return index
 }
 
+// A declared, non-generic heap `class` (not data/struct/enum/alias, not an
+// immutable value class), from the
+// declaration registry every module of a build shares. The null-pointer
+// niche keys on this instead of a module's struct table, so the codegen
+// helpers that hold the struct table borrowed may still ask (0.24 WP-7).
+fun isDeclaredNonGenericClassImpl(typeName: String) r: Bool {
+    let index = valueTypeDeclarationIndexImpl(typeName)
+    if index < 0 { return false }
+    let registry = genericAggregateRegistryImpl()
+    if registry.kinds[index] != "Class" { return false }
+    let canonical = registry.canonicalNames[index]
+    var g = 0
+    while g < registry.genericOwners.length() {
+        if registry.genericOwners[g] == canonical { return false }
+        g = g + 1
+    }
+    // An immutable value class is copied by value semantics, not a handle.
+    return registry.lifecycleIdentityPropertyState(canonical, canonical,
+        "Value") != 1
+}
+
 fun isDeclaredDataStructImpl(typeName: String) r: Bool {
     let index = valueTypeDeclarationIndexImpl(typeName)
     if index < 0 { return false }

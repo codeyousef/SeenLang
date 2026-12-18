@@ -1,11 +1,12 @@
-import codegen.ir_module_function_identity.{moduleMethodResultLentImpl, moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
+import codegen.ir_module_function_identity.{moduleMethodResultLentImpl, moduleMethodResultSpellingImpl, moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
+import typechecker.ownership_rules.{conventionResultIsWholeReceiver}
 import codegen.ir_binary_expr.{operatorMethodCallState}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleNameShadowsPreludeConstructorImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, modulePhysicalClassCanonicalImpl, moduleCallIsHostedSomeInstanceImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
-import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl}
-import codegen.ir_drop_glue.{dropSourceOptionIdentity}
+import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl, emitSourceOptionHeaderImpl}
+import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropNicheNullableClassType}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType, dropGlueSymbol}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
@@ -703,7 +704,9 @@ fun dropTrackValueGlobalState(output: StringBuilder, typeName: String,
     globalName: String, globalIndex: Int) r: Void {
 
     if not dropGlueActive() { return }
-    if typeName.endsWith("?") and dropKindOfTypeState(typeName) == 4 {
+    // A niche `C?` global (0.24 WP-7) is finalized at exit like a boxed one.
+    if typeName.endsWith("?") and (dropKindOfTypeState(typeName) == 4 or
+        dropNicheNullableClassType(typeName) != "") {
         dropEnsureGlueState(typeName)
     } else if dropUsesMemberwiseCopyState(typeName) {
         dropEnsureValueLifetimeState(typeName)
@@ -1185,10 +1188,16 @@ fun dropElvisFlaggedOwnerState(ctx: CodegenLoweringContext,
     let foundIsHeader = (foundOwner >= 0 and
         ownershipNullableHeaderPayload(dropOwnerType(foundOwner)) != "") or
         dropOwnsNullableViewHeaderState(ctx, initializer.operands[0])
-    if not foundIsHeader and dropInitializerShapeState(ctx,
-        initializer.operands[0]) != 0 { return false }
+    // A named owner local as the found arm (`owned ?: fresh`) keeps its own
+    // value and drops it at its scope exit: like a borrow, it hands the
+    // binding nothing to own, so the slot still owns the fallback.
+    let foundShape = dropInitializerShapeState(ctx, initializer.operands[0])
+    let foundNamedOwner = foundShape == 2 and
+        (initializer.operands[0].kind == "Variable" or initializer.operands[0].kind == "VarExpr")
+    if not foundIsHeader and foundShape != 0 and not foundNamedOwner { return false }
     let fallbackShape = dropInitializerShapeState(ctx, initializer.operands[1])
-    if fallbackShape != 1 and fallbackShape != 2 { return false }
+    if fallbackShape != 1 and fallbackShape != 2 and
+        not dropElvisOwnsFreshPayloadState(ctx, initializer.operands[1]) { return false }
     let fallbackType = inferLoweredExpressionType(ctx, initializer.operands[1])
     let kind = dropKindOfTypeState(fallbackType)
     return kind != 0 and dropSlotLlvmType(kind, fallbackType) == "i64" and
@@ -1472,6 +1481,30 @@ fun dropOwnNativeMapDefaultState(output: StringBuilder, policy: Int,
     g_dropDefaultOwnerSlotTypes[claimed] = defaultType
 }
 
+// The fresh default of `found.unwrapOr(default)`: owned like a getOrDefault
+// default, an Array (a pointer) included. The let's slot holds its word.
+fun dropOwnUnwrapOrDefaultState(policy: Int, defaultReg: String,
+    defaultType: String) r: Void {
+    if mapTypeState(defaultType) != "ptr" or dropKindOfTypeState(defaultType) != 2 {
+        dropOwnNativeMapDefaultState(getSharedCodegenState().output, policy, true,
+            defaultReg, defaultType)
+        return
+    }
+    if not dropGlueActive() or policy == 0 or policy == 3 or
+        not defaultReg.startsWith("%") { return }
+    if policy == 1 {
+        dropParkTemporaryReceiverState(defaultReg, defaultType)
+        return
+    }
+    let claimed = policy - 10
+    if claimed < 0 or claimed >= g_dropDefaultOwnerSlots.length() { return }
+    dropEnsureGlueState(defaultType)
+    getSharedCodegenState().output.append("  store ptr " + defaultReg + ", ptr " +
+        g_dropDefaultOwnerSlots[claimed] +
+        " ; unwrapOr default owned until the binding's scope ends\n")
+    g_dropDefaultOwnerSlotTypes[claimed] = defaultType
+}
+
 // The let requests its hidden owners before its initializer is lowered:
 // every slot starts empty, so a call that does not run (a short-circuit, a
 // branch) leaves nothing to drop, also on a later loop iteration.
@@ -1613,6 +1646,12 @@ fun dropMoveNarrowedBoxPayloadState(output: StringBuilder,
 
     let entry = dropOwnerEntryOfExprState(boxExpr, varNames)
     if entry < 0 { return false }
+    // A niche `C?` (0.24 WP-7) is the payload's handle itself: taking the
+    // payload moves the whole owner, so its scope-exit drop must see 0.
+    if dropNicheNullableClassType(dropOwnerType(entry)) != "" {
+        output.append("  store i64 0, ptr " + dropOwnerReg(entry) + " ; niche payload moved out\n")
+        return true
+    }
     if dropTypeKind(dropOwnerType(entry)) != 4 { return false }
     let boxWord = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + boxWord + " = load i64, ptr " + dropOwnerReg(entry) + "\n")
@@ -2280,6 +2319,15 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
     if structIndex < 0 {
         return false
     }
+    // A fluent builder (every return is `return this`) called on a fresh
+    // receiver hands back that receiver: the caller owns it, as `let c =
+    // Config.new().withX()` and a chain's next receiver do. Left a borrow,
+    // nothing owned the fresh object and every chain leaked it.
+    if expr.operands.length() > 0 and
+        conventionResultIsWholeReceiver(moduleReceiverMethodIdentityImpl(receiverType, methodName)) and
+        dropInitializerShapeTypedState(ctx, expr.operands[0], bindings) == 1 {
+        return true
+    }
     // A method returning a borrow of its receiver never yields an owner.
     if dropCalleeReturnsBorrowState(receiverBase + "_" + methodName) { return false }
     // A generic instance hosted in another module may spell the receiver
@@ -2305,8 +2353,11 @@ fun dropStaticMethodReturnsBorrowState(owner: String, methodName: String) r: Boo
 // `r: borrow T` / `r: ref T`, or inferred (conventionForResult).
 fun dropMethodIdentityReturnsBorrowState(identity: String) r: Bool {
     // As the "rh!" mark: a borrowed nullable payload still hands out an
-    // owned header.
-    return moduleMethodResultLentImpl(identity, false)
+    // owned header, unless it is a niche `C?` (0.24 WP-7): the bare handle.
+    if moduleMethodResultLentImpl(identity, false) { return true }
+    return functionResultHasBorrowedNullablePayload(identity) and
+        dropNicheNullableClassType(moduleMethodResultSpellingImpl(identity)) != "" and
+        moduleMethodResultLentImpl(identity, true)
 }
 
 // Design table 3.9, decided from the initialiser alone:
@@ -2362,6 +2413,10 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, bindingTypes: Bool, depth: Int) r: Bool {
     if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
     if ownershipCastReadsAddress(expr) { return false }
+    // A niche `C?` (0.24 WP-7) borrows as its bare handle: no header.
+    if dropNicheNullableClassType(inferLoweredExpressionType(ctx, expr)) != "" {
+        return false
+    }
     let viewKind = expr.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
@@ -2521,8 +2576,11 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
         }
         return emitSourceOptionBorrowedSnapshotImpl(output,
             sourceReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
-            isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload))
+            isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload) or
+                dropNicheNullableClassType(physicalPayload + "?") != "")
     }
+    // A niche `C?` view (0.24 WP-7) is the borrowed handle word itself.
+    if dropNicheNullableClassType(payload + "?") != "" { return sourceReg }
     return emitBorrowedNullableHeaderSnapshotCoreImpl(output,
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
@@ -2538,6 +2596,33 @@ fun dropClaimProducedNullableHeaderState(ctx: CodegenLoweringContext,
         dropNullableHeaderDescriptorState(ctx, expr)) { return }
 }
 
+fun dropWrapNativeHeaderAsSourceOptionState(output: StringBuilder,
+    descriptor: String, sourceReg: String) r: String {
+    var payload = ownershipNullableHeaderPayload(descriptor)
+    if payload == "" { abort("error[E_NULLABLE_HEADER_LAYOUT]: missing payload layout") }
+    if isTopLevelNullableTypeImpl(payload) {
+        let reference = parseTypeRef(payload, 0, 0, "")
+        reference.nullable = false
+        payload = reference.canonical()
+        reference.free()
+    }
+    let inner = dropSnapshotNullableHeaderState(output, ownershipNullableHeaderTypeFor(payload), sourceReg)
+    var present = ""
+    if inner == sourceReg or dropNicheNullableClassType(payload + "?") != "" {
+        // A niche handle (0.24 WP-7) is present exactly when it is not 0.
+        present = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + present + " = icmp ne i64 " + inner + ", 0\n")
+    } else {
+        // The snapshot is always a box whose first byte is its tag. Number
+        // the box before the load that defines `present`.
+        let box = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + box + " = inttoptr i64 " + inner + " to ptr\n")
+        present = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + present + " = load i1, ptr " + box + "\n")
+    }
+    return emitSourceOptionHeaderImpl(output, inner, present)
+}
+
 // A native header descriptor must read the layout the value really has. A
 // Source Option object (a stdlib `Some(..)` result or an Option<T> value)
 // keeps its payload in an inner native `T?` box: a fresh Some result hands
@@ -2545,6 +2630,13 @@ fun dropClaimProducedNullableHeaderState(ctx: CodegenLoweringContext,
 fun dropSnapshotNullableHeaderFromState(output: StringBuilder,
     descriptor: String, sourceReg: String, sourceType: String,
     freshSourceOption: Bool) r: String {
+    // A native `T?` box (a native map lookup) becoming a Source Option<T>:
+    // the object's inner box is a snapshot of the native box itself, not of
+    // a word inside it (the String payload sits inline at +8).
+    if ownershipIsSourceNullableHeader(descriptor) and not freshSourceOption and
+        dropSourceOptionIdentity(sourceType) == "" {
+        return dropWrapNativeHeaderAsSourceOptionState(output, descriptor, sourceReg)
+    }
     if ownershipIsSourceNullableHeader(descriptor) or
         (not freshSourceOption and dropSourceOptionIdentity(sourceType) == "") {
         return dropSnapshotNullableHeaderState(output, descriptor, sourceReg)
@@ -2843,6 +2935,44 @@ fun dropStatementDeclaredWithVarState(stmt: StatementNode) r: Bool {
     return stmt.kind == "Var" or stmt.kind == "UiState"
 }
 
+// `let text = builder.view()` keeps the non-owning view instead of copying
+// its bytes (0.24 WP-4A). The borrow checker treats the view as a borrow of
+// a local builder (borrow_checker.bcMethodReturnsView): it cannot outlive the
+// builder, cannot be stored or returned, and the builder cannot change while
+// it is live. A consumer that keeps the String (field, owning parameter,
+// capture, another binding) still copies it through __seen_str_take, which
+// recognises the view header. The binding owns nothing, so it is not
+// registered for release: its scope may end after the builder's.
+// Only an immutable binding of a named local builder qualifies.
+fun dropLetBindsBuilderViewState(ctx: CodegenLoweringContext,
+    stmt: StatementNode) r: Bool {
+
+    if not dropGlueActive() { return false }
+    if stmt.kind != "Let" or stmt.bindingKind == "ref" { return false }
+    let expr = stmt.initializer
+    if expr.kind != "MethodCall" or expr.callee != "view" { return false }
+    if expr.arguments.length() != 0 { return false }
+    if expr.operands.length() > 0 {
+        return dropReceiverIsLocalBuilderState(ctx, expr.operands[0])
+    }
+    if expr.literalValue == "" { return false }
+    let built = buildChainedPathExprImpl(expr.literalValue)
+    return dropReceiverIsLocalBuilderState(ctx, built)
+}
+
+// The receiver names an active local whose type is StringBuilder.
+fun dropReceiverIsLocalBuilderState(ctx: CodegenLoweringContext,
+    receiver: ParserExpressionNode) r: Bool {
+
+    let receiverName = dropExprVariableName(receiver)
+    if receiverName == "" { return false }
+    if findActiveVariableIndexWithGlobalStateImpl(getSharedCodegenState().varNames,
+        receiverName) < 0 { return false }
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    return receiverType == "StringBuilder" or
+        receiverType.endsWith(".StringBuilder")
+}
+
 // A cast of an address word to a class handle is a view, never an owner,
 // for let, var, store and argument positions alike.
 fun dropCastIsHandleViewState(ctx: CodegenLoweringContext,
@@ -2893,6 +3023,8 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     if varType == "String" {
         // A String binding always owns one count: its initialiser was
         // claimed or retained when it was stored (dropStringTakeValueState).
+        // A builder view binding owns nothing (dropLetBindsBuilderViewState).
+        if dropLetBindsBuilderViewState(ctx, stmt) { return }
         if llvmType == "%SeenString" and slotReg.startsWith("%") {
             let stringIndex = findActiveVariableIndexWithGlobalStateImpl(
                 getSharedCodegenState().varNames, stmt.variableName)
@@ -2945,7 +3077,8 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     }
     // `let x = named ?: find(k)`: lowered as an owning consumer, a named arm
     // moved into the binding (emitLetStatementInitializerState).
-    if shape == 0 and dropNullableElvisOwnsArmsState(ctx, stmt.initializer) { shape = 1 }
+    if shape == 0 and (dropNullableElvisOwnsArmsState(ctx, stmt.initializer) or
+        dropElvisOwnsFreshPayloadState(ctx, stmt.initializer)) { shape = 1 }
     // A plain value or a String stored into a `T?` slot is boxed by the
     // store (coerceOptionStoreValueCoreImpl); the let driver gave a String
     // its own count first. The binding owns that fresh box and its payload.
@@ -4118,7 +4251,10 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
     let boxesValue = isTopLevelNullableTypeImpl(placeType) and valueType != "" and
         valueType != "Unknown" and not isTopLevelNullableTypeImpl(valueType) and
         dropSourceOptionIdentity(valueType) == "" and not isLinkTypeName(valueType) and
-        not dropFunctionValueTypeState(valueType)
+        not dropFunctionValueTypeState(valueType) and
+        // A niche `C?` place (0.24 WP-7) stores the handle unboxed: it
+        // follows the ownership rules of a C place.
+        dropNicheNullableClassType(placeType) == ""
     if not dropUsesMemberwiseCopyState(placeType) and not boxesValue and
         not dropValueReplacesOwnerState(ctx, valueExpr, 0) {
         return ""
@@ -4383,6 +4519,7 @@ fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
     if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
     if receiverType.startsWith("dyn ") { return false }
     if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
+        receiverExpr.kind != "StructLiteral" and
         not dropIsOperatorCallState(ctx, receiverExpr) { return false }
     // A link dereference (`__seen_link_deref`) and other internal calls
     // yield a borrowed view of an existing owner.
@@ -4391,6 +4528,22 @@ fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
     if dropUsesMemberwiseCopyState(receiverType) or isInlineDataStructState(receiverType) { return false }
     if dropKindOfTypeState(receiverType) != 1 { return false }
     return dropInitializerShapeState(ctx, receiverExpr) == 1
+}
+
+// The fallback of a `?:` whose result is only read within the statement, when
+// it is a fresh class object, Array or native collection of its own.
+fun dropFreshFallbackState(ctx: CodegenLoweringContext,
+    fallback: ParserExpressionNode, fallbackType: String) r: Bool {
+    if dropFreshFieldReceiverState(ctx, fallback, fallbackType) { return true }
+    if not dropGlueActive() or fallbackType == "" or fallbackType.endsWith("?") or
+        fallbackType.startsWith("dyn ") { return false }
+    if fallback.kind != "Call" and fallback.kind != "MethodCall" and
+        fallback.kind != "ArrayLiteral" { return false }
+    if fallback.callee.startsWith("__") or dropUsesMemberwiseCopyState(fallbackType) or
+        isInlineDataStructState(fallbackType) { return false }
+    let kind = dropKindOfTypeState(fallbackType)
+    if kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
+    return dropInitializerShapeState(ctx, fallback) == 1
 }
 
 // `make(k)?.n`: a fresh owned `T?` (an Option box of a heap class) whose
@@ -4420,7 +4573,9 @@ fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
         not dropNullableElvisResultState(ctx, receiverExpr) { return false }
     if receiverExpr.callee.startsWith("__") { return false }
     if dropOwnsNullableViewHeaderState(ctx, receiverExpr) { return false }
-    if dropKindOfTypeState(receiverType) != 4 { return false }
+    // A fresh niche `C?` (0.24 WP-7) owns its handle word directly.
+    if dropKindOfTypeState(receiverType) != 4 and
+        dropNicheNullableClassType(receiverType) == "" { return false }
     let payload = receiverType.substring(0, receiverType.length() - 1)
     if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
     let payloadKind = dropKindOfTypeState(payload)
@@ -4466,6 +4621,8 @@ fun dropNullableElvisArmHandsOverState(ctx: CodegenLoweringContext,
     let entry = dropOwnerEntryOfExprState(arm, getSharedCodegenState().varNames)
     if entry < 0 { return false }
     let ownerType = dropOwnerType(entry)
+    // A niche `C?` owner (0.24 WP-7) hands over its handle word.
+    if dropNicheNullableClassType(ownerType) != "" { return true }
     return dropKindOfTypeState(ownerType) == 4 and
         ownershipNullableHeaderPayload(ownerType) == "" and
         not dropUsesMemberwiseCopyState(ownerType)
@@ -4480,6 +4637,32 @@ fun dropNullableElvisOwnsArmsState(ctx: CodegenLoweringContext,
     if not dropGlueActive() or not dropNullableElvisResultState(ctx, expr) { return false }
     return dropNullableElvisArmHandsOverState(ctx, expr.operands[0]) and
         dropNullableElvisArmHandsOverState(ctx, expr.operands[1])
+}
+
+// `let x = find(k) ?: make(k)` (or `?: named`, `?: abort("..")`) on a class
+// or Array payload: a fresh found box and a fallback that is an owner (or
+// never returns) make the binding the owner of either arm, as the checker
+// merges them. The let lowers the `?:` as an owning consumer, so the found
+// payload leaves its box. A named found owner keeps the flagged slot
+// (dropElvisFlaggedOwnerState).
+fun dropElvisOwnsFreshPayloadState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    if not dropGlueActive() { return false }
+    if expr.kind != "Elvis" and expr.kind != "NullCoalesce" { return false }
+    if expr.operands.length() != 2 { return false }
+    let found = expr.operands[0]
+    if found.kind != "Call" and found.kind != "MethodCall" and
+        found.kind != "Elvis" and found.kind != "NullCoalesce" { return false }
+    if dropNullableElvisResultState(ctx, expr) { return false }
+    if not dropElvisMovesPayloadState(ctx, found, inferLoweredExpressionType(ctx, found)) {
+        return false
+    }
+    let fallback = expr.operands[1]
+    if fallback.kind == "Call" and (fallback.callee == "abort" or
+        fallback.callee == "panic") { return true }
+    if dropElvisOwnsFreshPayloadState(ctx, fallback) { return true }
+    let fallbackShape = dropInitializerShapeState(ctx, fallback)
+    return fallbackShape == 1 or fallbackShape == 2
 }
 
 // A nullable `?:` with one fresh arm and one borrowed or named arm
@@ -4512,15 +4695,23 @@ fun dropNullableElvisMixedState(ctx: CodegenLoweringContext,
 fun dropElvisMovesPayloadState(ctx: CodegenLoweringContext,
     operand: ParserExpressionNode, operandType: String) r: Bool {
     if not dropGlueActive() or not operandType.endsWith("?") { return false }
-    if dropKindOfTypeState(operandType) != 4 { return false }
+    // A niche `C?` (0.24 WP-7) owns C directly: moving the payload detaches
+    // the operand's owner instead of emptying a box.
+    let niche = dropNicheNullableClassType(operandType) != ""
+    if dropKindOfTypeState(operandType) != 4 and not niche { return false }
     if dropOwnsNullableViewHeaderState(ctx, operand) { return false }
     let payload = operandType.substring(0, operandType.length() - 1)
     if not dropElvisPayloadIsOwnerState(payload) { return false }
     if operand.kind == "Variable" or operand.kind == "VarExpr" {
         let entry = dropOwnerEntryOfExprState(operand, getSharedCodegenState().varNames)
-        return entry >= 0 and dropKindOfTypeState(dropOwnerType(entry)) == 4
+        if entry < 0 { return false }
+        let ownerType = dropOwnerType(entry)
+        return dropKindOfTypeState(ownerType) == 4 or
+            dropNicheNullableClassType(ownerType) != ""
     }
-    if operand.kind == "Call" or operand.kind == "MethodCall" {
+    // `find(a) ?: find(b) ?: make(c)`: the inner `?:` is a fresh box too.
+    if operand.kind == "Call" or operand.kind == "MethodCall" or
+        operand.kind == "Elvis" or operand.kind == "NullCoalesce" {
         return dropFreshNullableBoxState(ctx, operand, operandType)
     }
     if operand.kind == "MemberAccess" {
@@ -4570,7 +4761,8 @@ fun dropBorrowedRequestReachesState(expr: ParserExpressionNode) r: Bool {
 // a `T?` (a consuming extraction is renamed intoSome by the checker).
 fun dropPayloadExtractionCallState(expr: ParserExpressionNode) r: Bool {
     return expr.kind == "MethodCall" and not expr.safeCall and not expr.safeLink and
-        (expr.callee == "unwrap" or expr.callee == "expect") and
+        (expr.callee == "unwrap" or expr.callee == "expect" or
+            (expr.callee == "unwrapOr" and expr.arguments.length() == 1)) and
         expr.operands.length() == 1
 }
 
@@ -5169,6 +5361,11 @@ fun dropTryManualFreeReceiverState(ctx: CodegenLoweringContext,
                 dropOwnerType(entry), dropOwnerReg(entry))
             return 1
         }
+        // An inferred nullable view of a niche `C?` (0.24 WP-7): the checker
+        // accepted it as an owned header, and the header is now the borrowed
+        // handle itself, so releasing it releases nothing. (Explicit borrows
+        // are rejected by the checker before lowering.)
+        if dropNicheNullableClassType(receiverType) != "" and expr.callee == "free" { return 1 }
         if getFeatureInsideUnsafeImpl() > 0 or dropInsideUnsafe() { return 0 }
         dropRejectNotOwner(receiverName,
             "'" + receiverName + "' is a borrow, not an owner")
@@ -5629,7 +5826,9 @@ fun dropStringMethodReceiverIsFresh(ctx: CodegenLoweringContext,
     if receiverName != "" and
         findActiveVariableIndexWithGlobalStateImpl(getSharedCodegenState().varNames,
             receiverName) < 0 {
-        if receiverName == "String" { return methodName == "fromCharCode" }
+        // fromCString copies C memory into a counted String (rc mode), so
+        // its result is fresh like fromCharCode's.
+        if receiverName == "String" { return methodName == "fromCharCode" or methodName == "fromCString" }
         if dropStringClassHasSeenMethods(receiverName) { return true }
     }
     let receiverType = genericAggregateNativeReceiverSpellingImpl(

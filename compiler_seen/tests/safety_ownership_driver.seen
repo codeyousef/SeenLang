@@ -75,7 +75,7 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
         optionModule)
     registry.registerResolvedImportModule(moduleName, "core.result",
         resultModule)
-    // A fixture's other standard-library imports (compute.vulkan_graph)
+    // A fixture's other standard-library or package imports
     // contribute their declarations, as the compiler loads them, so an
     // imported owner type keeps its declared ownership. Their own imports
     // are not followed (the passes below check only the fixture), except
@@ -87,14 +87,24 @@ fun driverCheckFile(path: String, showTypes: Bool, repeats: Int,
         importIndex = importIndex + 1
         if item.itemType != "Import" or item.name == "core.option" or
             item.name == "core.result" { continue }
-        let importPath = root + "/seen_std/src/" + item.name.replace(".", "/") + ".seen"
+        var importPath = root + "/seen_std/src/" + item.name.replace(".", "/") + ".seen"
+        var importedModule = "seen_std.src." + item.name
+        // A first-party package module (seen_vulkan_compute.vulkan_graph)
+        // lives in packages/<package>/src.
+        let packageDot = item.name.indexOf(".")
+        if not exists(importPath) and packageDot > 0 {
+            let packageName = item.name.substring(0, packageDot)
+            let packageModule = item.name.substring(packageDot + 1, item.name.length())
+            importPath = root + "/packages/" + packageName + "/src/" +
+                packageModule.replace(".", "/") + ".seen"
+            importedModule = "packages." + item.name
+        }
         if not exists(importPath) { continue }
         let imported = run_frontend(readText(importPath), importPath, "en")
         if imported.hasErrors() {
             println("PARSE-ERROR " + importPath)
             return 1
         }
-        let importedModule = "seen_std.src." + item.name
         registry.registerResolvedImportModule(importedModule, "core.option",
             optionModule)
         registry.registerResolvedImportModule(importedModule, "core.result",

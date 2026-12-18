@@ -6100,6 +6100,129 @@ fun semanticAppendSafetyDiagnostics(result: LexicalSemanticResult,
     }
 }
 
+// A block-bodied function with a result must leave every path through a
+// `return`, a `throw` or a call that never returns, as in Kotlin: a body
+// that falls off its end was lowered as a zero result (a `fun new(..) r: T`
+// that only assigned fields returned an all-zero T), and a trailing
+// expression is not the result. Statement kinds this walk does not know
+// count as leaving, so it never rejects a body it cannot read.
+fun missingReturnBlockExits(block: BlockNode, depth: Int) r: Bool {
+    if depth > 128 { return true }
+    var i = 0
+    while i < block.statements.length() {
+        if missingReturnStatementExits(block.statements[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun missingReturnStatementExits(stmt: StatementNode, depth: Int) r: Bool {
+    let kind = stmt.kind
+    if kind == "Return" or kind == "Throw" { return true }
+    if kind == "If" or kind == "IfLet" or kind == "ComptimeIf" or kind == "TryCatch" {
+        return missingReturnBlockExits(stmt.thenBranch, depth) and
+            missingReturnBlockExits(stmt.elseBranch, depth)
+    }
+    if kind == "Unsafe" or kind == "Region" or kind == "Block" {
+        return missingReturnBlockExits(stmt.thenBranch, depth)
+    }
+    if kind == "While" {
+        return missingReturnLiteralTrue(stmt.loopCondition) and
+            not missingReturnBlockBreaks(stmt.loopBody, depth)
+    }
+    if kind == "Expression" or kind == "Expr" {
+        let expr = stmt.expression
+        if expr.kind == "Call" {
+            var callee = expr.callee
+            if callee.contains("<") { callee = callee.substring(0, callee.indexOf("<")) }
+            return callee == "abort" or callee == "panic" or callee == "exit" or
+                callee == "unreachable" or callee == "todo"
+        }
+        // Only expressions that plainly continue fall through; a `when`,
+        // an `if` expression or a `return` expression is not walked here.
+        let ek = expr.kind
+        return not (ek == "MethodCall" or ek == "Binary" or ek == "Unary" or
+            ek == "Literal" or ek == "VarExpr" or ek == "MemberAccess" or
+            ek == "Assignment" or ek == "StructLiteral" or
+            ek == "StringInterpolation" or ek == "SafeNavigation" or
+            ek == "Range" or ek == "IsExpression" or ek == "Await" or
+            ek == "Closure" or ek == "Index" or ek == "Cast")
+    }
+    if kind == "Let" or kind == "Var" or kind == "Assignment" or
+        kind == "MemberAssignment" or kind == "IndexAssignment" or
+        kind == "ForIn" or kind == "For" or kind == "ParallelFor" or
+        kind == "Defer" or kind == "Errdefer" or kind == "Break" or
+        kind == "Continue" or kind == "ComptimeAssert" {
+        return false
+    }
+    return true
+}
+
+fun missingReturnLiteralTrue(expr: ParserExpressionNode) r: Bool {
+    if expr.literalValue != "true" { return false }
+    return expr.kind == "BoolLiteral" or expr.literalType == "Bool" or
+        expr.literalType == "Boolean"
+}
+
+// A `break` of this loop: one inside a nested loop leaves only that loop.
+fun missingReturnBlockBreaks(block: BlockNode, depth: Int) r: Bool {
+    if depth > 128 { return true }
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        if stmt.kind == "Break" { return true }
+        if stmt.kind != "While" and stmt.kind != "ForIn" and stmt.kind != "For" and
+            stmt.kind != "ParallelFor" {
+            if missingReturnBlockBreaks(stmt.thenBranch, depth + 1) or
+                missingReturnBlockBreaks(stmt.elseBranch, depth + 1) { return true }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun missingReturnResultType(typeName: String) r: Bool {
+    // A function without `r: T` is recorded as Unknown: it has no result.
+    return typeName != "" and typeName != "Unknown" and typeName != "Void" and typeName != "Unit" and
+        typeName != "Nothing" and typeName != "Never"
+}
+
+fun checkMissingReturnInFunction(diagnostics: Array<SemanticDiagnostic>,
+    file: String, func: FunctionNode, displayName: String) r: Void {
+    if func.isExtern or func.body.statements.length() == 0 { return }
+    if not missingReturnResultType(func.returnType.typeName) { return }
+    if missingReturnBlockExits(func.body, 0) { return }
+    diagnostics.push(SemanticDiagnostic.new("E_MISSING_RETURN",
+        "`" + displayName + "` declares the result `" + func.returnType.typeName +
+            "` but its body can end without a `return`; end every path with " +
+            "`return <value>` (a trailing expression is not the result)",
+        file, func.line, func.column))
+}
+
+fun checkMissingReturnModule(program: ProgramNode, file: String)
+    r: Array<SemanticDiagnostic> {
+    let diagnostics = Array<SemanticDiagnostic>()
+    var itemIdx = 0
+    while itemIdx < program.items.length() {
+        let item = program.items[itemIdx]
+        if item.itemType == "Function" {
+            checkMissingReturnInFunction(diagnostics, file, item.function,
+                item.function.name)
+        } else if item.itemType == "Class" {
+            let cls = item.classNode
+            var methodIdx = 0
+            while methodIdx < cls.methods.length() {
+                checkMissingReturnInFunction(diagnostics, file,
+                    cls.methods[methodIdx], cls.name + "." + cls.methods[methodIdx].name)
+                methodIdx = methodIdx + 1
+            }
+        }
+        itemIdx = itemIdx + 1
+    }
+    return diagnostics
+}
+
+
 ///
 Pass 1b API: validate the semantics this foundation can prove using the complete
 cross-module registry. Later passes remain responsible for exhaustive call
@@ -6125,6 +6248,7 @@ fun checkLexicalSemanticModule(program: ProgramNode, moduleName: String,
     checkSemanticDeclarations(result, registry, program, moduleName, file,
         Array<String>())
     g_semanticUnsafePolicy = 0
+    semanticAppendSafetyDiagnostics(result, checkMissingReturnModule(program, file))
     if not moduleOnUnmigratedList(moduleName) {
         let localTypes = resolveLocalTypesWithConsumingExtractions(program,
             moduleName, file,

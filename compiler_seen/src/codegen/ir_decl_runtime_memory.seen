@@ -6,9 +6,10 @@ import codegen.ir_drop_glue.{dropGlueActive}
 import codegen.ir_link_gen.{emitLinkRuntimeDecls}
 
 fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
-    // Memory allocation — allockind attributes enable heap-to-stack promotion and DSE
-    output.append("declare noalias ptr @malloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0)\n")
-    output.append("declare void @free(ptr nocapture) nounwind allockind(\"free\")\n")
+    // Generated code allocates through the runtime (seen_checked_malloc,
+    // seen_pool_alloc), never libc's malloc, realloc, aligned_alloc or free:
+    // declaring those here only made a program's own `extern "C" fun free`
+    // an invalid redefinition.
     output.append("declare ptr @seen_inline_storage_alloc(i64, i64) nounwind\n")
     output.append("declare ptr @seen_inline_storage_alloc_owned(i64, i64) nounwind\n")
     output.append("declare void @seen_async_context_enter(ptr) nounwind\n")
@@ -45,8 +46,6 @@ fun emitMemoryRuntimeDecls(output: StringBuilder) r: Void {
         output.append("declare void @LinkedList_free(ptr) nounwind\n")
         output.append("declare void @LinkedList_free_str(ptr) nounwind\n")
     }
-    output.append("declare noalias ptr @realloc(ptr nocapture, i64) nounwind allockind(\"realloc\") allocsize(1)\n")
-    output.append("declare noalias ptr @aligned_alloc(i64, i64) nounwind allockind(\"alloc,uninitialized,aligned\") allocsize(1)\n")
     // Both allocators abort instead of returning NULL. Saying so lets LLVM
     // fold the null test of a drop that directly follows an allocation. Only
     // in drop mode, so other programs keep today's declarations.

@@ -9,7 +9,7 @@ import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateI
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
-import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase}
+import codegen.ir_drop_glue.{dropSlotIsOwner, dropGlueActive, dropOwnerCount, dropOwnerBase, dropNicheNullableClassType}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl, narrowNamesWhenFalseImpl, narrowNamesAfterIfImpl, narrowSlotNameImpl, narrowReceiverNameImpl, narrowPathExprImpl}
@@ -265,6 +265,13 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
             }
         }
     }
+    // A niche `C?` (0.24 WP-7) is C's handle or 0: test it like a Link
+    // and bind the same word as a C.
+    if linkSubjectType == "" {
+        let nicheSubjectType = inferLoweredExpressionType(ctx, stmt.condition)
+        let nichePayload = dropNicheNullableClassType(nicheSubjectType)
+        if nichePayload != "" { linkSubjectType = nichePayload }
+    }
     // `if let x = e` on a `T?` (an Option box handle): test the box and
     // bind its payload as a T. The payload stays owned by the box; the
     // binding only reads it.
@@ -419,8 +426,14 @@ fun bindNarrowedPathsState(ctx: CodegenLoweringContext, names: Array<String>, li
                 }
                 let boxReg = lowerExpression(ctx, narrowPathExprImpl(place))
                 let valueReg = getNextRegFn(getFeatureRegBoxImpl())
-                getSharedCodegenState().output.append("  " + valueReg +
-                    " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
+                if payload != "" and dropNicheNullableClassType(payload + "?") != "" {
+                    // A niche `C?` field (0.24 WP-7) already is the handle.
+                    getSharedCodegenState().output.append("  " + valueReg +
+                        " = add i64 " + boxReg + ", 0\n")
+                } else {
+                    getSharedCodegenState().output.append("  " + valueReg +
+                        " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
+                }
                 getSharedCodegenState().output.append("  store i64 " + valueReg + ", ptr " + slotReg +
                     "\n")
                 let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(

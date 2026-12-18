@@ -5,14 +5,14 @@ import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl
 import codegen.ir_assignment_driver.{resolveMemberwiseValuePlaceState}
 import codegen.ir_drop_glue.{dropRegisterBorrowedCountSlot}
 import codegen.ir_link_gen.{linkMarkReceiverSpine, linkLoweringActive}
-import codegen.ir_autofree_state.{dropElvisFlaggedOwnerState, dropElvisOwnerSlotRegState, dropRequestElvisOwnerState, dropNoteElvisOwnerState}
+import codegen.ir_autofree_state.{dropElvisOwnsFreshPayloadState, dropElvisFlaggedOwnerState, dropElvisOwnerSlotRegState, dropRequestElvisOwnerState, dropNoteElvisOwnerState}
 import codegen.ir_autofree_state.{dropDefaultOwnerSlotRegsState, dropDefaultAssignedSlotRegState, dropRequestLetDefaultOwnerState, dropNoteLetDefaultOwnerState, dropNoteLetAssignedDefaultOwnerState}
 import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState, dropNullableHeaderDescriptorState, dropTakeNullableHeaderBindingState, dropLegacyNullableHeaderBindingState}
 // ir_let_statement_driver.seen - let/var statement lowering.
 
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
-import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState, dropStringTakeValueState, dropStatementDeclaredWithVarState, dropCastIsHandleViewState, dropNullableElvisOwnsArmsState}
+import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState, dropLetBindsBuilderViewState, dropStringTakeValueState, dropStatementDeclaredWithVarState, dropCastIsHandleViewState, dropNullableElvisOwnsArmsState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
@@ -85,7 +85,8 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         // arm moves into the binding.
         if (dropStatementDeclaredWithVarState(stmt) and not dropCastIsHandleViewState(ctx, stmt.initializer)) or
             stmt.initializer.kind == "Closure" or
-            dropNullableElvisOwnsArmsState(ctx, stmt.initializer) { valueReg = lowerOwningExpression(ctx, stmt.initializer) }
+            dropNullableElvisOwnsArmsState(ctx, stmt.initializer) or
+            dropElvisOwnsFreshPayloadState(ctx, stmt.initializer) { valueReg = lowerOwningExpression(ctx, stmt.initializer) }
         else { valueReg = lowerExpression(ctx, stmt.initializer) }
         initializerType = inferLoweredExpressionType(ctx, stmt.initializer)
     }
@@ -151,7 +152,8 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     }
     emitDeclarationInitializerStoreImpl(getSharedCodegenState().output, llvmType, storedValueReg,
         reg)
-    if varType == "String" and llvmType == "%SeenString" {
+    if varType == "String" and llvmType == "%SeenString" and
+        not dropLetBindsBuilderViewState(ctx, stmt) {
         // The binding owns one count (E6): claim a temporary or copy.
         let ownedReg = dropStringTakeValueState(getSharedCodegenState().output, stmt.initializer,
             storedValueReg)

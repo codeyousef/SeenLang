@@ -6,7 +6,7 @@ extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 extern "C" fun seen_sb_append_slice(bytes: Array<UInt8>, text: String,
     start: Int, end: Int) r: Int
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
-import typechecker.ownership_rules.{conventionResultOnlyReceiver}
+import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionResultIsWholeReceiver}
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
@@ -3362,6 +3362,20 @@ fun bcConsumesNullableFieldOfOwner(bc: BorrowCheck, registry: SemanticDeclaratio
     return ownershipTypeIsCopy(registry, bc.functionCanonical, payload) != 1
 }
 
+fun bcFluentCallOnFreshReceiver(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, expression: ParserExpressionNode, callee: BorrowCallee) r: Bool {
+    if expression.kind != "MethodCall" or expression.operands.length() == 0 { return false }
+    if callee.result != "borrow" and callee.result != "ref" { return false }
+    if not conventionResultIsWholeReceiver(callee.canonical) { return false }
+    let receiver = expression.operands[0]
+    if receiver.kind == "StructLiteral" { return true }
+    if receiver.kind != "Call" and receiver.kind != "MethodCall" { return false }
+    // The receiver call itself yields an owned value (a constructor, a
+    // factory, or another fluent call on a fresh receiver).
+    let inner = bcResolveCall(bc, registry, program, receiver)
+    return inner.result == "" and not inner.viewResult
+}
+
 fun bcResolveCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode)
     r: BorrowCallee {
 
@@ -3379,6 +3393,12 @@ fun bcResolveCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progra
         }
     }
     bcApplyOptionMethodRule(bc, registry, program, expression, resolved)
+    // A fluent builder (every return is `return this`) on a fresh receiver
+    // returns that receiver: an owned value, as Kotlin's
+    // `return Builder().a().b()` is. On a named owner it stays a borrow.
+    if bcFluentCallOnFreshReceiver(bc, registry, program, expression, resolved) {
+        resolved.result = ""
+    }
     // Consuming extraction from a raw-nullable field of an owned value
     // (`this.value.unwrap()` with an own receiver) moves the field out
     // (rule O7): the receiver is taken and the result is owned.
@@ -4553,7 +4573,7 @@ fun bcMapDefaultIsTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegist
     expression: ParserExpressionNode) r: Bool {
 
     if not ownershipIsMapDefaultCall(expression) { return false }
-    let fallback = expression.arguments[1]
+    let fallback = expression.arguments[expression.arguments.length() - 1]
     if fallback.kind == "Literal" or fallback.kind == "None" { return false }
     if (fallback.kind == "VarExpr" or fallback.kind == "Variable") and
         fallback.variableName == "null" { return false }
@@ -9481,7 +9501,7 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
         if bcHasMapDefaultTemporary(bc, registry, program, value) {
             let defaultMessage = "cannot return " + bcQuote(text) + " as a `" +
                 bc.returnConvention + "` result: it may be the default of " +
-                "a getOrDefault call, a temporary of " + bcQuote(bc.functionName) +
+                "a getOrDefault or unwrapOr call, a temporary of " + bcQuote(bc.functionName) +
                 bcNote(bcQuote(bc.functionName) + " declares `r: " +
                     bc.returnConvention + " " + bc.returnType + "`") +
                 bcNote("returned value, " + bcPosition(bc.currentLine,
@@ -10240,7 +10260,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         ownershipAssignsMapDefaultLater(block, bc.curIndex + 1, name)) {
         let defaultOwner = bcDeclare(bc, localTypes, "default_of_" + name, 1, false,
             typeName, -1, bcFlagInitialised(),
-            "the getOrDefault defaults that " + bcQuote(name) + " may borrow")
+            "the getOrDefault or unwrapOr defaults that " + bcQuote(name) + " may borrow")
         if borrowsDefault {
             paths.push(bc.bTokens[defaultOwner])
             exclusives.push(0)
@@ -10798,7 +10818,7 @@ fun bcReportOwnerOutlived(bc: BorrowCheck, loan: Int, holder: Int,
     var declared = owner
     if ownerName.startsWith("default_of_") {
         declared = bcQuote(ownerName.substring(11, ownerName.length()))
-        owner = "the getOrDefault default of " + declared
+        owner = "the getOrDefault or unwrapOr default of " + declared
     } else if ownerName.startsWith("fallback_of_") {
         declared = bcQuote(ownerName.substring(12, ownerName.length()))
         owner = "the fallback of " + declared

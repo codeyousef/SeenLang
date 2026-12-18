@@ -19,7 +19,7 @@ import codegen.ir_string_collect.{getBaseTypeNameImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, isClassHandleLikeTypeState, getDataTypeSizeState}
 import codegen.ir_decl_registry.{LateUserDeclareState, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_infer_type.{extractResultInnerType, extractResultErrorType}
-import codegen.ir_drop_glue.{dropTypeKind}
+import codegen.ir_drop_glue.{dropTypeKind, dropNullableDirectWordType}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropFunctionValueTypeState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapFallibleMethodImpl}
@@ -605,7 +605,9 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         // A nullable Link or function value is its direct word (null when
         // absent), never a header.
         let functionPayload = dropFunctionValueTypeState(innerType)
-        if isLinkTypeName(innerType) or functionPayload {
+        // A niche `C?` (0.24 WP-7) is likewise C's handle or 0.
+        if isLinkTypeName(innerType) or functionPayload or
+            dropNullableDirectWordType(receiverType) {
             var word = receiverReg
             if receiverLlvmType != "i64" {
                 word = getNextRegFn(codegenRegBox())

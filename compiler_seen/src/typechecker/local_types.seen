@@ -5063,6 +5063,55 @@ fun localCheckDistinctFlow(resolver: LocalTypeResolver, registry: SemanticDeclar
         resolver.env.file, line, column))
 }
 
+// E_VALUE_TYPE: the rule of E_ARGUMENT_TYPE (localArgumentKind) for a value
+// that meets a declared type anywhere else: a `return`, an annotated let/var,
+// an assignment, a struct literal field, an if/when branch. `return a` with
+// an unrelated class compiled and read the object with the other layout. The
+// branches of if/when and the arms of `?:` are judged on their own, and
+// kinds this rule does not judge (generic, trait, function, pointer, builtin
+// collection, enum) are left alone, as for arguments.
+fun localValueFlowMismatch(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, expected: String) r: String {
+    let kind = expression.kind
+    if kind == "" or kind == "None" or kind == "IfExpression" or kind == "WhenExpression" or
+        kind == "Elvis" or kind == "NullCoalesce" or kind == "Closure" or
+        kind == "UiCallback" or kind == "ReturnExpr" or kind == "StructField" or
+        kind == "Sentinel" or expected == "" or expected.contains("generic:") or
+        expected.contains("Unknown") or localArgumentIsUntypedDefault(expression) { return "" }
+    let declared = parseTypeRef(expected, 0, 0, "")
+    if not declared.valid or declared.kind != "named" { return "" }
+    let spelling = localTypeOfExpression(resolver.env, registry, expression)
+    if spelling == "" or spelling.contains("generic:") or spelling.contains("Unknown") { return "" }
+    let found = parseTypeRef(spelling, 0, 0, "")
+    if not found.valid or found.kind != "named" { return "" }
+    let emptyNames = Array<String>()
+    let emptyValues = Array<TypeRef>()
+    let remaining = [1048576]
+    let formal = localCallUnificationType(resolver.env, registry,
+        typeRefSubstitute(declared, emptyNames, emptyValues), 0, remaining)
+    let actual = localCallUnificationType(resolver.env, registry,
+        typeRefSubstitute(found, emptyNames, emptyValues), 0, remaining)
+    let formalClass = Array<String>()
+    let actualClass = Array<String>()
+    let formalKind = localArgumentKind(registry, formal, formalClass)
+    let actualKind = localArgumentKind(registry, actual, actualClass)
+    if formalKind == "" or actualKind == "" { return "" }
+    // A number flows into a Bool as `value != 0` (a predicate written with an
+    // Int result); lowering converts it.
+    if formalKind == "bool" and actualKind == "number" { return "" }
+    if formalKind == actualKind and (formalKind != "class" or
+        localClassDescendsFrom(registry, actualClass[0], formalClass[0])) { return "" }
+    return "a value of type '" + localTypeShownAgainst(actual, formal) + "' is used where '" +
+        localTypeShownAgainst(formal, actual) + "' is expected"
+}
+
+fun localReportValueFlow(resolver: LocalTypeResolver, message: String, line: Int,
+    column: Int) r: Void {
+    if message == "" { return }
+    resolver.table.diagnostics.push(SemanticDiagnostic.new("E_VALUE_TYPE", message,
+        resolver.env.file, line, column))
+}
+
 // Arithmetic and ordering operands of different distinct types (or of a
 // distinct type and another typed value): E_DISTINCT_TYPE for arithmetic,
 // E012 for `<`, `<=`, `>`, `>=` (`==`/`!=`: localEqualityOperandMismatch).
@@ -6053,6 +6102,8 @@ fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclaration
     // An argument of a declared callee is judged with its parameter's name.
     let argumentOfDeclared = g_localDistinctArgumentWalk
     g_localDistinctArgumentWalk = false
+    let callArgument = g_localCallArgumentWalk
+    g_localCallArgumentWalk = false
     if g_localConsumingExtractions == 1 and not resolver.replaying and expected != "" {
         localInsertImplicitLink(resolver, registry, expression, expected, line, column)
     }
@@ -6062,11 +6113,19 @@ fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclaration
     resolver.expectedType = saved
     if not resolver.replaying and expected != "" and not argumentOfDeclared {
         localCheckDistinctFlow(resolver, registry, expression, expected, line, column)
+        if not callArgument {
+            let mismatch = localValueFlowMismatch(resolver, registry, expression, expected)
+            localReportValueFlow(resolver, mismatch, line, column)
+        }
     }
 }
 
 // Set for one localWalkExpected of an argument whose callee is declared.
 var g_localDistinctArgumentWalk: Bool = false
+
+// Set for one localWalkExpected of any call argument: the call judges it
+// (E_ARGUMENT_TYPE, or E_VALUE_TYPE when the callee has no declaration row).
+var g_localCallArgumentWalk: Bool = false
 
 fun localFunctionItemSourceSpelling(expression: ParserExpressionNode) r: String {
     if expression.kind == "Call" { return "C:" + expression.callee }
@@ -6379,7 +6438,16 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
                 expected = localFieldType(resolver.env, registry, literalType,
                     expression.arguments[i].variableName)
             }
+            let isCall = kind == "Call" or kind == "MethodCall"
+            g_localCallArgumentWalk = isCall
             localWalkExpected(resolver, registry, expression.arguments[i], expected, line, column)
+            if isCall and expected != "" {
+                // A native sequence's push/insert has no declaration row.
+                let mismatch = localValueFlowMismatch(resolver, registry, expression.arguments[i], expected)
+                if mismatch != "" and localCalleeIndex(resolver.env, registry, expression) < 0 {
+                    localReportValueFlow(resolver, mismatch, line, column)
+                }
+            }
         }
         i = i + 1
     }

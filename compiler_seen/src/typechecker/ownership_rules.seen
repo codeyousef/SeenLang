@@ -1537,6 +1537,14 @@ fun conventionGlobalResultRoots(canonical: String) r: String {
     return conventionTableWord(canonical, -4)
 }
 
+// Every return of the method is `return this` (a fluent builder): its
+// borrowed result is the receiver object itself (slot -13, metadata).
+fun conventionResultIsWholeReceiver(canonical: String) r: Bool {
+    let result = conventionTableWord(canonical, -2)
+    return canonical != "" and conventionTableWord(canonical, -13) == "whole-receiver" and
+        (result == "borrow" or result == "ref")
+}
+
 // Every proved returned root is the receiver. Missing/opaque summaries keep
 // the conservative all-input contract; this private proof changes no ABI.
 fun conventionResultOnlyReceiver(canonical: String) r: Bool {
@@ -1886,12 +1894,13 @@ fun builtinMethodYieldsOwner(methodName: String) r: Bool {
         methodName == "removeUnchecked"
 }
 
-// `recv.getOrDefault(key, default)`, the shape whose default the call only
-// borrows and may return (the temporary-default ownership rules below).
+// `recv.getOrDefault(key, default)` and `found.unwrapOr(default)`, the shapes
+// whose default (the last argument) the call only borrows and may return
+// (the temporary-default ownership rules below).
 fun ownershipIsMapDefaultCall(expression: ParserExpressionNode) r: Bool {
     return expression.kind == "MethodCall" and
-        expression.callee == "getOrDefault" and
-        expression.arguments.length() == 2
+        ((expression.callee == "getOrDefault" and expression.arguments.length() == 2) or
+            (expression.callee == "unwrapOr" and expression.arguments.length() == 1))
 }
 
 // Number of getOrDefault calls in an expression, outside closures: a let

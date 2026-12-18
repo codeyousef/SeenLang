@@ -6,7 +6,7 @@ import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, gen
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner, moduleMethodReceiverAliasImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import codegen.ir_option_aggregate.{emitOptionIntoSomeImpl, emitSourceOptionIntoSomeImpl, setOptionIntoSomeFailMessageImpl, optionIntoSomeFailMessageImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
-import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp, dropSourceOptionIdentity, dropSourceOptionPayload}
+import codegen.ir_drop_glue.{dropGlueActive, dropClaimOwnedHandleTemp, dropSourceOptionIdentity, dropSourceOptionPayload, dropNicheNullableClassType}
 // ir_method_call_driver.seen - recursive method-call lowering driver.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -16,7 +16,8 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureReprCCl
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getGlobalCurrentClassNameImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl, findActiveVariableIndexWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
-import codegen.ir_autofree_state.{dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState, dropExtractionBoxIsTemporaryState, dropPayloadExtractionCallState}
+import typechecker.ownership_rules.{ownershipIsMapDefaultCall}
+import codegen.ir_autofree_state.{dropOwnUnwrapOrDefaultState, dropFreshNullableBoxState, dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState, dropExtractionBoxIsTemporaryState, dropPayloadExtractionCallState}
 import codegen.ir_lowering_context_bridge.{loweringNodeIdentity}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
@@ -71,8 +72,37 @@ fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
         let argType = inferLoweredExpressionType(ctx, args[argIdx])
         argRegs.push(argReg)
         argTypes.push(mapTypeState(argType))
+        if methodName == "unwrapOr" and receiverType.endsWith("?") {
+            // The result may be the fresh default itself.
+            dropOwnUnwrapOrDefaultState(takeUnwrapOrDefaultPolicyState(args[argIdx]),
+                argReg, argType)
+        }
         argIdx = argIdx + 1
     }
+}
+
+// The owner policies (dropTakeDefaultOwnerPolicyState) of the fresh defaults
+// of `found.unwrapOr(default)` calls being lowered, keyed by the default's
+// node: taken where the call lowers its argument.
+var g_unwrapOrDefaultNodes: Array<Int> = Array<Int>()
+var g_unwrapOrDefaultPolicies: Array<Int> = Array<Int>()
+
+fun takeUnwrapOrDefaultPolicyState(defaultArgument: ParserExpressionNode) r: Int {
+    let node = loweringNodeIdentity(defaultArgument)
+    var i = g_unwrapOrDefaultNodes.length() - 1
+    while i >= 0 {
+        if g_unwrapOrDefaultNodes[i] == node {
+            let policy = g_unwrapOrDefaultPolicies[i]
+            // Entries above it belong to calls that were lowered elsewhere.
+            while g_unwrapOrDefaultNodes.length() > i {
+                g_unwrapOrDefaultNodes.pop()
+                g_unwrapOrDefaultPolicies.pop()
+            }
+            return policy
+        }
+        i = i - 1
+    }
+    return 0
 }
 
 // The builtin value methods with one shared result table
@@ -127,11 +157,15 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
         isLinkTypeName(sourceType.substring(0, sourceType.length() - 1)) {
         payloadType = sourceType.substring(0, sourceType.length() - 1)
     }
+    // A niche `C?` (0.24 WP-7) is the owning handle word itself.
+    let nichePayload = dropNicheNullableClassType(sourceType)
+    if payloadType == "" and nichePayload != "" { payloadType = nichePayload }
     if payloadType == "" {
         payloadType = genericAggregateOwnedOptionPayloadImpl(sourceType, g_moduleFunctionOwner)
     }
     if payloadType != "" {
         let directLink = sourceType.endsWith("?") and isLinkTypeName(payloadType)
+        let directWord = directLink or nichePayload != ""
         // A raw nullable Link word has no header: extracting the Copy handle
         // from a borrowed one copies the word and consumes nothing.
         if not directLink and dropOwnsNullableViewHeaderState(ctx, source) {
@@ -161,12 +195,13 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
                 sourceWord, mapTypeState(payloadType), payloadBytes,
                 // A function value, like a Link, is stored as its direct
                 // word in the Source Option's `T?` field, with no header.
-                boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType),
+                boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType) or
+                    dropNicheNullableClassType(payloadType + "?") != "",
                 isTopLevelNullableTypeImpl(payloadType))
         }
         return emitOptionIntoSomeImpl(getSharedCodegenState().output,
             sourceWord, mapTypeState(payloadType), payloadBytes,
-            boxedPayload, directLink)
+            boxedPayload, directWord)
     }
     return ""
 }
@@ -217,11 +252,15 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     // Owner of a native getOrDefault's fresh default, decided before the
     // receiver or arguments lower another getOrDefault.
     var defaultOwnerPolicy = 0
-    if methodName == "getOrDefault" and expr.arguments.length() == 2 {
+    if ownershipIsMapDefaultCall(expr) {
+        let defaultArgument = expr.arguments[expr.arguments.length() - 1]
         defaultOwnerPolicy = dropTakeDefaultOwnerPolicyState()
-        if defaultOwnerPolicy != 0 and dropInitializerShapeState(ctx,
-            expr.arguments[1]) != 1 {
+        if defaultOwnerPolicy != 0 and dropInitializerShapeState(ctx, defaultArgument) != 1 {
             defaultOwnerPolicy = 0
+        }
+        if methodName == "unwrapOr" and defaultOwnerPolicy != 0 {
+            g_unwrapOrDefaultNodes.push(loweringNodeIdentity(defaultArgument))
+            g_unwrapOrDefaultPolicies.push(defaultOwnerPolicy)
         }
     }
     if dropTryExplicitArrayFieldFreeState(ctx, expr) { return "0" }
@@ -303,7 +342,13 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
             dropInitializerShapeState(ctx, expr.operands[0]) == 1 {
             dropParkTemporaryReceiverState(receiverReg, receiverType)
         } else if dropGlueActive() and
+            (methodName == "isSome" or methodName == "isNone") and
+            dropFreshNullableBoxState(ctx, expr.operands[0], receiverType) {
+            // `find(k).isSome()` only tests the fresh value.
+            dropParkTemporaryReceiverState(receiverReg, receiverType)
+        } else if dropGlueActive() and
             (expr.operands[0].kind == "Call" or expr.operands[0].kind == "MethodCall" or
+                expr.operands[0].kind == "StructLiteral" or
                 dropIsOperatorCallState(ctx, expr.operands[0])) and
             // A link dereference (`__seen_link_deref`) and other internal
             // calls yield a borrowed view of an existing owner. A method

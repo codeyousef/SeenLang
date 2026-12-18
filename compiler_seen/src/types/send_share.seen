@@ -50,6 +50,29 @@ fun sendShareCanonicalType(base: String, moduleName: String,
 }
 
 ///
+/// A type declared by a first-party package: `seen/inference` with module
+/// `src.span` names `seen.inference.src.span::Span` when the package is a
+/// path dependency, and `hosted.<origin>.seen.inference.<version>.<archive>.src.span::Span`
+/// when it comes from a registry.
+///
+fun sendSharePackageType(base: String, packageIdentity: String,
+    modulePath: String, typeName: String) r: Bool {
+
+    let dotted = packageIdentity.replace("/", ".")
+    let tail = "." + modulePath + "::" + typeName
+    if base == dotted + tail { return true }
+    // hosted.<64-hex origin digest>.<owner>.<name>.<version>.<archive digest><tail>
+    let hostedPrefixLength = 7 + 64
+    if not base.startsWith("hosted.") or not base.endsWith(tail) or
+        base.length() <= hostedPrefixLength {
+
+        return false
+    }
+    return base.substring(hostedPrefixLength, base.length()).startsWith(
+        "." + dotted + ".")
+}
+
+///
 /// Classify public foundation types. User declarations are resolved through
 /// SemanticDeclarationRegistry and therefore deliberately remain unproven
 /// here rather than being guessed from spelling.
@@ -60,11 +83,11 @@ fun sendShareFoundationContract(typeName: String) r: SendShareContract {
         return sendShareContract(SEND_SHARE_PROVED, SEND_SHARE_PROVED,
             false, false, "immutable foundation value")
     }
-    if sendShareCanonicalType(base, "seen_std.src.inference.span", "Span") {
+    if sendSharePackageType(base, "seen/inference", "src.span", "Span") {
         return sendShareContract(SEND_SHARE_UNPROVEN, SEND_SHARE_UNPROVEN,
             false, true, "a Span requires a proved shared owner")
     }
-    if sendShareCanonicalType(base, "seen_std.src.inference.span",
+    if sendSharePackageType(base, "seen/inference", "src.span",
         "MutableSpan") {
 
         return sendShareContract(SEND_SHARE_REJECTED, SEND_SHARE_REJECTED,
@@ -74,12 +97,9 @@ fun sendShareFoundationContract(typeName: String) r: SendShareContract {
             "OwnedBuffer") or
         sendShareCanonicalType(base, "seen_std.src.reactor.reactor",
             "OwnedHandle") or
-        sendShareCanonicalType(base, "seen_std.src.accelerator.cuda.mod",
-            "CudaAllocation") or
-        sendShareCanonicalType(base, "seen_std.src.accelerator.cuda.mod",
-            "CudaStream") or
-        sendShareCanonicalType(base, "seen_std.src.accelerator.cuda.mod",
-            "CudaEvent") or
+        sendSharePackageType(base, "seen/cuda", "src.mod", "CudaAllocation") or
+        sendSharePackageType(base, "seen/cuda", "src.mod", "CudaStream") or
+        sendSharePackageType(base, "seen/cuda", "src.mod", "CudaEvent") or
         sendShareCanonicalType(base, "seen_std.src.graphics.gpu",
             "GpuBuffer") {
 

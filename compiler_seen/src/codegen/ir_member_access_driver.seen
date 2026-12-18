@@ -2,7 +2,7 @@
 
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovePlanState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState, dropPayloadExtractionCallState}
-import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_drop_glue.{dropGlueActive, dropNicheNullableClassType}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureUnionTypesImpl, getFeatureTypeAliasNamesImpl, getFeatureTypeAliasTargetsImpl, getFeatureTypeAliasCountImpl, getFeatureEnumTypeNamesImpl, getFeatureRegBoxImpl, getFeatureBitfieldKeysImpl, getFeatureBitfieldWidthsImpl, getFeatureBitfieldCountImpl}
@@ -454,8 +454,13 @@ fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
     r: Int {
     if not dropGlueActive() or expr.operands.length() == 0 { return 0 }
     let receiverKind = expr.operands[0].kind
+    // `(find(k) ?: make(k)).n` read within the statement: the `?:` drops its
+    // fresh arms at the statement end.
+    if (receiverKind == "Elvis" or receiverKind == "NullCoalesce") and
+        not isTopLevelNullableTypeImpl(inferLoweredExpressionType(ctx, expr.operands[0])) and
+        (borrowedResult or dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr))) { return 1 }
     if receiverKind != "Call" and receiverKind != "MethodCall" and
-        receiverKind != "MemberAccess" { return 0 }
+        receiverKind != "StructLiteral" and receiverKind != "MemberAccess" { return 0 }
     if borrowedResult or
         dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr)) { return 1 }
     if owningResult and dropTemporaryFieldMovePlanState(ctx, expr) == 1 { return 2 }
@@ -586,7 +591,8 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
         // statement temporary, dropExtractionBoxIsTemporaryState).
         let savedBorrow = setBorrowedExpressionRequest((temporaryUse != 0 and
             receiverExpr.kind == "MemberAccess") or
-            (temporaryUse == 1 and dropPayloadExtractionCallState(receiverExpr)))
+            (temporaryUse == 1 and (dropPayloadExtractionCallState(receiverExpr) or
+                receiverExpr.kind == "Elvis" or receiverExpr.kind == "NullCoalesce")))
         var receiverReg = lowerExpression(ctx, receiverExpr)
         setBorrowedExpressionRequest(savedBorrow)
         var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
@@ -598,10 +604,13 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
         if isTopLevelNullableTypeImpl(receiverType) {
             let payloadType = receiverType.substring(0, receiverType.length() - 1)
             if getFieldInfoState(payloadType, fieldName) >= 0 {
-                let payload = getNextRegFn(getFeatureRegBoxImpl())
-                getSharedCodegenState().output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
-                    receiverReg + ")\n")
-                receiverReg = payload
+                // A niche `C?` (0.24 WP-7) already is the C handle.
+                if dropNicheNullableClassType(receiverType) == "" {
+                    let payload = getNextRegFn(getFeatureRegBoxImpl())
+                    getSharedCodegenState().output.append("  " + payload + " = call i64 @__seen_opt_val(i64 " +
+                        receiverReg + ")\n")
+                    receiverReg = payload
+                }
                 receiverType = payloadType
             }
         }

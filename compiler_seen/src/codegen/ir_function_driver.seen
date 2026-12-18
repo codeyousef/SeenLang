@@ -1,4 +1,6 @@
 import codegen.source_coverage_state.{beginSourceCoverageFunction, endSourceCoverageFunction}
+import codegen.ir_function_snapshots.{FunctionGenerationIdentitySnapshot}
+import codegen.debug_info_state.{beginDebugInfoFunction, finishDebugInfoFunction}
 // ir_function_driver.seen - recursive top-level function lowering.
 
 import parser.real_parser.{FunctionNode}
@@ -89,7 +91,24 @@ fun generateFunctionFromCodegenState(ctx: CodegenLoweringContext,
     if functionStart.shouldReturn {
         return
     }
-    let functionIdentity = functionStart.identity
+    beginDebugInfoFunction(getSharedCodegenState())
+    generateStartedFunctionState(ctx, fn, functionStart.identity)
+    finishDebugInfoFunction(getSharedCodegenState(), fn.name, fn.line,
+        debugInfoParamNames(fn))
+}
+
+fun debugInfoParamNames(fn: FunctionNode) r: Array<String> {
+    let names = Array<String>()
+    var i = 0
+    while i < fn.params.length() {
+        names.push(fn.params[i].name)
+        i = i + 1
+    }
+    return names
+}
+
+fun generateStartedFunctionState(ctx: CodegenLoweringContext, fn: FunctionNode,
+    functionIdentity: FunctionGenerationIdentitySnapshot) r: Void {
 
     let returnTypeBox = Array<String>()
     returnTypeBox.push("")

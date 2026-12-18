@@ -90,6 +90,8 @@ fun emitCoreRuntimeDecls(output: StringBuilder, runtimeDeclsLoaded: Bool, define
         output.append("declare %SeenString @__seen_nullable_unwrap_string(ptr) nounwind\n")
         output.append("declare double @__seen_nullable_unwrap_float(ptr) nounwind\n")
         output.append("declare i64 @__seen_nullable_unwrap_boxed(ptr) nounwind\n")
+        // A native collection's Option box taken apart into a niche `C?` word.
+        output.append("declare i64 @seen_option_box_into_niche(i64) nounwind\n")
         // Reserved nullable unwrap returns a word in generated IR. Source
         // Option methods retain their own symbols and cannot replace it.
         if not isFuncDefinedInModule("__seen_nullable_unwrap", definedFuncs) {
@@ -136,7 +138,7 @@ fun emitCoreRuntimeDecls(output: StringBuilder, runtimeDeclsLoaded: Bool, define
             output.append("declare i1 @HashMap_insert(ptr, i64, i64) nounwind\n")
         }
         if not isFuncDefinedInModule("HashMap_get", definedFuncs) {
-            output.append("declare i64 @HashMap_get(ptr, i64) nounwind readonly\n")
+            output.append("declare i64 @HashMap_get(ptr, i64) nounwind\n")
         }
         if not isFuncDefinedInModule("HashMap_getOrDefault", definedFuncs) {
             output.append("declare i64 @HashMap_getOrDefault(ptr, i64, i64) nounwind readonly\n")
@@ -198,7 +200,7 @@ fun emitCoreRuntimeDecls(output: StringBuilder, runtimeDeclsLoaded: Bool, define
             output.append("declare i1 @HashMap_insert_str(ptr, %SeenString, i64) nounwind\n")
         }
         if not isFuncDefinedInModule("HashMap_get_str", definedFuncs) {
-            output.append("declare i64 @HashMap_get_str(ptr, %SeenString) nounwind readonly\n")
+            output.append("declare i64 @HashMap_get_str(ptr, %SeenString) nounwind\n")
         }
         if not isFuncDefinedInModule("HashMap_getOrDefault_str", definedFuncs) {
             output.append("declare i64 @HashMap_getOrDefault_str(ptr, %SeenString, i64) nounwind readonly\n")
@@ -375,10 +377,10 @@ fun emitCoreRuntimeDecls(output: StringBuilder, runtimeDeclsLoaded: Bool, define
             output.append("declare i64 @LinkedList_popBack(ptr) nounwind\n")
         }
         if not isFuncDefinedInModule("LinkedList_peekFront", definedFuncs) {
-            output.append("declare i64 @LinkedList_peekFront(ptr) nounwind readonly\n")
+            output.append("declare i64 @LinkedList_peekFront(ptr) nounwind\n")
         }
         if not isFuncDefinedInModule("LinkedList_peekBack", definedFuncs) {
-            output.append("declare i64 @LinkedList_peekBack(ptr) nounwind readonly\n")
+            output.append("declare i64 @LinkedList_peekBack(ptr) nounwind\n")
         }
         if not isFuncDefinedInModule("LinkedList_size", definedFuncs) {
             output.append("declare i64 @LinkedList_size(ptr) nounwind readonly\n")
@@ -423,85 +425,6 @@ fun emitCoreRuntimeDecls(output: StringBuilder, runtimeDeclsLoaded: Bool, define
         }
         if not isFuncDefinedInModule("LinkedList_clear_str", definedFuncs) {
             output.append("declare void @LinkedList_clear_str(ptr) nounwind\n")
-        }
-
-        // VDOM factory functions return class instances as ptr.
-        // Signatures come from seen_std/src/framework/vdom.seen.
-        if not isFuncDefinedInModule("createElement", definedFuncs) {
-            output.append("declare ptr @createElement(%SeenString, ptr, ptr) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createEmptyElement", definedFuncs) {
-            output.append("declare ptr @createEmptyElement(%SeenString) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createText", definedFuncs) {
-            output.append("declare ptr @createText(%SeenString) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createKeyedElement", definedFuncs) {
-            output.append("declare ptr @createKeyedElement(%SeenString, %SeenString, ptr, ptr) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createFragment", definedFuncs) {
-            output.append("declare ptr @createFragment(ptr) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createComponent", definedFuncs) {
-            output.append("declare ptr @createComponent(%SeenString, ptr) nounwind\n")
-        }
-        if not isFuncDefinedInModule("createDiffer", definedFuncs) {
-            output.append("declare ptr @createDiffer() nounwind\n")
-        }
-        if not isFuncDefinedInModule("createPatcher", definedFuncs) {
-            output.append("declare ptr @createPatcher() nounwind\n")
-        }
-        // VDOM utility functions
-        if not isFuncDefinedInModule("vdomNodeCount", definedFuncs) {
-            output.append("declare i64 @vdomNodeCount(i64) nounwind readonly\n")
-        }
-        if not isFuncDefinedInModule("vdomEqual", definedFuncs) {
-            output.append("declare i1 @vdomEqual(i64, i64) nounwind readonly\n")
-        }
-        if not isFuncDefinedInModule("initVDOM", definedFuncs) {
-            output.append("declare void @initVDOM() nounwind\n")
-        }
-        if not isFuncDefinedInModule("vdomMount", definedFuncs) {
-            output.append("declare void @vdomMount(i64) nounwind\n")
-        }
-        if not isFuncDefinedInModule("vdomUpdate", definedFuncs) {
-            output.append("declare i64 @vdomUpdate(i64) nounwind\n")
-        }
-        if not isFuncDefinedInModule("vdomGetTree", definedFuncs) {
-            output.append("declare i64 @vdomGetTree() nounwind\n")
-        }
-        if not isFuncDefinedInModule("vdomUnmount", definedFuncs) {
-            output.append("declare void @vdomUnmount() nounwind\n")
-        }
-        // VNode methods
-        if not isFuncDefinedInModule("VNode_hasKey", definedFuncs) {
-            output.append("declare i1 @VNode_hasKey(ptr) nounwind readonly\n")
-        }
-        if not isFuncDefinedInModule("VNode_isSameType", definedFuncs) {
-            output.append("declare i1 @VNode_isSameType(ptr, i64) nounwind readonly\n")
-        }
-        if not isFuncDefinedInModule("VNode_clone", definedFuncs) {
-            output.append("declare i64 @VNode_clone(ptr) nounwind\n")
-        }
-        if not isFuncDefinedInModule("VNode_addChild", definedFuncs) {
-            output.append("declare void @VNode_addChild(ptr, i64) nounwind\n")
-        }
-        if not isFuncDefinedInModule("VNode_setAttribute", definedFuncs) {
-            output.append("declare void @VNode_setAttribute(ptr, %SeenString, %SeenString) nounwind\n")
-        }
-        if not isFuncDefinedInModule("VNode_getAttribute", definedFuncs) {
-            output.append("declare i64 @VNode_getAttribute(ptr, %SeenString) nounwind readonly\n")
-        }
-        if not isFuncDefinedInModule("VNode_addEventHandler", definedFuncs) {
-            output.append("declare void @VNode_addEventHandler(ptr, %SeenString) nounwind\n")
-        }
-        // VDOMDiffer methods
-        if not isFuncDefinedInModule("VDOMDiffer_diff", definedFuncs) {
-            output.append("declare i64 @VDOMDiffer_diff(ptr, i64, i64) nounwind\n")
-        }
-        // VDOMPatcher methods
-        if not isFuncDefinedInModule("VDOMPatcher_applyPatches", definedFuncs) {
-            output.append("declare i64 @VDOMPatcher_applyPatches(ptr, i64, i64) nounwind\n")
         }
 
         emitMemoryRuntimeDecls(output)

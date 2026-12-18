@@ -52,10 +52,10 @@ import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNul
 import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
-import codegen.ir_type_mapping.{isDataTypeImpl}
-import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes, codegenRegBox}
+import codegen.ir_type_mapping.{isDataTypeImpl, isDeclaredNonGenericClassImpl}
+import codegen.ir_codegen_state.{codegenReprCClassNames, codegenStructNames, codegenStructLayouts, codegenStructFieldTypes, codegenStructSizes, codegenStructMethodNames, codegenStructMethodRetTypes, codegenRegBox}
 import codegen.ir_type_layout.{computeStructFieldOffsetFromLayoutImpl}
-import codegen.ir_string_collect.{extractStructFieldTypesImpl}
+import codegen.ir_string_collect.{extractStructFieldTypesImpl, typeNameListContainsImpl}
 import codegen.ir_link_gen.{isLinkableClassName}
 
 // The class tables are the codegen registry's (ir_codegen_state owns them).
@@ -500,6 +500,10 @@ fun dropCanonicalType(typeName: String) r: String {
     if dropRawNullableLinkType(trimmed) { return trimmed }
     if dropFunctionValueType(trimmed) { return dropFunctionValueIdentity() }
     if dropDynTraitType(trimmed) { return dropDynBoxIdentity() }
+    // A niche `C?` is C's handle or 0: C's own glue, which skips a null
+    // word, owns it (0.24 WP-7).
+    let niche = dropNicheNullableClassType(trimmed)
+    if niche != "" { return niche }
     if trimmed.endsWith("?") {
         let reference = parseTypeRef(trimmed, 0, 0, "")
         defer { reference.free() }
@@ -696,6 +700,57 @@ fun dropRawNullableLinkType(typeName: String) r: Bool {
     if dropGenericBase(payload) != "Link" { return false }
     let arguments = dropGenericArguments(payload)
     return arguments.length() == 1
+}
+
+// The one representation rule for the null-pointer niche (0.24 WP-7):
+// `C?` is the class handle itself (0 for null, no Option box) when C is a
+// concrete, non-generic, registered heap class. Everything else keeps the
+// boxed Option: `T??`, generic parameters and generic instances (an erased
+// body may hold a scalar where 0 is Some(0)), data/struct/repr(C) values,
+// immutable value classes, String/Array/collections, enums, dyn and Link.
+// The answer depends only on the declared spelling and the class registry,
+// which every module of a build shares, so caller and callee agree.
+// Returns the payload class name, or "" when `typeName` keeps the box.
+fun dropNicheNullableClassType(typeName: String) r: String {
+    let spelling = dropTrim(typeName)
+    if not spelling.endsWith("?") {
+        // An alias of a nullable class (`type MaybeHolder = Holder?`) is that
+        // nullable: every site, the caller's argument included, must agree.
+        let aliased = moduleMethodReceiverAliasImpl(spelling)
+        if aliased != "" and aliased != spelling and dropTrim(aliased).endsWith("?") {
+            return dropNicheNullableClassType(aliased)
+        }
+        return ""
+    }
+    let declared = dropTrim(spelling.substring(0, spelling.length() - 1))
+    if declared == "" or declared.endsWith("?") { return "" }
+    // One identity for every spelling of the class (module-qualified,
+    // aliased), so two modules naming it differently still agree.
+    let payload = dropCanonicalType(declared)
+    if payload == "" or payload.endsWith("?") { return "" }
+    if payload.contains("<") or payload.contains(" ") or
+        payload.contains("[") or payload.contains("(") { return "" }
+    if payload == "Option" or payload == "Optional" or payload == "Result" or
+        payload == "Unit" or payload == "String" or payload == "Array" or
+        payload == "List" { return "" }
+    // `Link<T>` was excluded above by its arguments: a bare `Link` is the
+    // program's own class.
+    // The shared declaration registry, not a module's struct table or the
+    // bound drop view: the rule must not change between phases or modules.
+    if not isDeclaredNonGenericClassImpl(payload) { return "" }
+    if isDataTypeImpl(payload) == 1 { return "" }
+    if typeNameListContainsImpl(codegenReprCClassNames(), payload) {
+        return ""
+    }
+    return payload
+}
+
+// A nullable whose word is its value with 0 for null: `Link<T>?` (not
+// owning) or a niche `C?` (owning). Never an Option box.
+fun dropNullableDirectWordType(typeName: String) r: Bool {
+    let spelling = dropTrim(typeName)
+    if spelling.startsWith("Link<") and spelling.endsWith(">?") { return true }
+    return dropNicheNullableClassType(spelling) != ""
 }
 
 // Bind the generic parameter names of every Seen class: names[i] is a
@@ -986,7 +1041,15 @@ fun dropTypeKind(typeName: String) r: Int {
     // inline Value above: legacyInlineValueRowState.)
     if isDataTypeImpl(typeName) == 1 { return 0 }
     if dropArrayElementType(typeName) != "" { return 2 }
-    if ownershipNullableHeaderPayload(typeName) != "" { return 4 }
+    if ownershipNullableHeaderPayload(typeName) != "" {
+        // A plain view of a niche `C?` (0.24 WP-7) is the borrowed word:
+        // it owns no header.
+        if not ownershipIsSourceNullableHeader(typeName) and
+            dropNicheNullableClassType(ownershipNullableHeaderPayload(typeName) + "?") != "" {
+            return 0
+        }
+        return 4
+    }
     if dropOptionPayloadType(typeName) != "" { return 4 }
     let mapArguments = dropHashMapArguments(typeName)
     if mapArguments.length() == 2 { return 5 }
@@ -1700,6 +1763,23 @@ fun dropClaimOwnedHandleTemp(output: StringBuilder, valueReg: String,
     return dropValueClaimHandleTemp(output, valueReg, "@owner:" + typeName)
 }
 
+// A consumer that frees this value itself (a niche conversion releasing a
+// fresh Option box or `Some` object, 0.24 WP-7) takes it out of whatever
+// owner slot holds it, so the statement end does not drop it again.
+fun dropClaimAnyOwnedHandleTemp(output: StringBuilder, valueReg: String) r: Bool {
+    var i = g_strTempDepth - 1
+    while i >= g_strTempFloor {
+        if g_strTempRegs[i] == valueReg and g_strTempTypes[i].startsWith("@owner:") {
+            output.append("  store %SeenString zeroinitializer, ptr " +
+                dropStringSlotName(i - g_strTempFloor) + "\n")
+            g_strTempRegs[i] = ""
+            return true
+        }
+        i = i - 1
+    }
+    return false
+}
+
 // A consumer keeps this value: take it out of its slot. False when the
 // value is not a registered temporary.
 fun dropClaimCleanupTemp(output: StringBuilder, valueReg: String,
@@ -2274,7 +2354,8 @@ fun dropValueClassReleaseDefinitionsFor(typeName: String) r: String {
 fun dropValueGlobalSlotDefinitionsFor(symbol: String, typeName: String)
     r: String {
 
-    let rawNullable = typeName.endsWith("?") and dropTypeKind(typeName) == 4
+    let rawNullable = typeName.endsWith("?") and
+        (dropTypeKind(typeName) == 4 or dropNicheNullableClassType(typeName) != "")
     if not rawNullable and not dropActiveImmutableValueClass(typeName) and
         not dropActiveInlineValueType(typeName) { return "" }
     let marker = "#value-global-slot:" + symbol
@@ -3036,7 +3117,8 @@ fun dropAppendNullableViewGlue(output: StringBuilder, typeName: String,
             reference.nullable = false
             physicalPayload = reference.canonical()
         }
-        if not dropRawNullableLinkType(physicalPayload + "?") {
+        if not dropRawNullableLinkType(physicalPayload + "?") and
+            dropNicheNullableClassType(physicalPayload + "?") == "" {
             let innerDescriptor = ownershipNullableHeaderTypeFor(physicalPayload)
             output.append("  %inner.slot = getelementptr { i1, i64 }, ptr %p, i32 0, i32 1\n")
             output.append("  %inner = load i64, ptr %inner.slot\n")

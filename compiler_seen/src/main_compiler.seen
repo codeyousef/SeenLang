@@ -1,4 +1,5 @@
 import typechecker.ownership_rules.{conventionRequiresConcreteBoundBodies}
+import codegen.debug_info_state.{beginDebugInfoModule}
 import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled,
     setBoundsSiteSourcePath}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
@@ -288,7 +289,7 @@ import codegen.ir_codegen_target_state.{detectHostPlatform, overrideTargetTriple
 import codegen.ir_generator_config_driver.{setGeneratorTypeHeaderPathState}
 import codegen.ir_codegen_global_state.{moduleConstantNames, moduleConstantTypes, getModuleConstantTypeWithGlobalStateImpl}
 import codegen.ir_codegen_module_state.{g_xmDeclareNames, g_xmDeclareCount, resetModuleConstantGenerationState, resetLateUserDeclareState, resetIrgenFieldLookupCaches, findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, isModuleConstMutableWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
-import codegen.ir_codegen_feature_state.{getEnabledFeaturesStateImpl, g_panicOnOverflow, g_asyncFuncNames, g_reprCClassNames, g_typeAliasNames, g_enumTypeNames, prepareFunctionPreBodyWithFeatureStateImpl}
+import codegen.ir_codegen_feature_state.{getEnabledFeaturesStateImpl, g_panicOnOverflow, g_asyncFuncNames, g_typeAliasNames, g_enumTypeNames, prepareFunctionPreBodyWithFeatureStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, mapTypeForParameterState}
 import codegen.ir_method_builtin_type_infer.{tryInferBuiltinReceiverMethodCallTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -13951,6 +13952,10 @@ fun shouldDiagnoseUnimportedExtensionMethod(modulePath: String,
 
     let methodName = stripCallGenericArguments(expr.callee)
     if methodName == "" { return false }
+    // `x.free()` is the compiler's release of any owner (Option.intoSome's
+    // `this.free()` included): a free function named `free`, such as a
+    // package's `extern "C" fun free`, never makes it an extension call.
+    if methodName == "free" and expr.arguments.length() == 0 { return false }
     let discovered = findFunctionInAnyParsedModule(validationPaths,
         validationFrontends, methodName)
     if discovered.name == "" { return false }
@@ -15684,13 +15689,7 @@ fun sourcesNeedGpuRuntime(modulePaths: Array<String>, language: String) r: Bool 
 fun sourcesNeedHotReloadRuntime(modulePaths: Array<String>) r: Bool {
     var mi = 0
     while mi < modulePaths.length() {
-        let modulePath = modulePaths[mi]
-        if modulePath.endsWith("/seen_std/src/framework/hotreload.seen") or
-            modulePath.endsWith("seen_std/src/framework/hotreload.seen") {
-
-            return true
-        }
-        let sourceText = readText(modulePath)
+        let sourceText = readText(modulePaths[mi])
         if sourceContainsOutsideTripleSlashBlockBodies(sourceText,
             "__seen_hotreload_") {
 
@@ -15824,39 +15823,6 @@ fun sourcesNeedLinuxPlatformVulkanShim(modulePaths: Array<String>) r: Bool {
     return false
 }
 
-fun sourcesNeedLinuxPlatformAlsaShim(modulePaths: Array<String>) r: Bool {
-    var mi = 0
-    while mi < modulePaths.length() {
-        if modulePaths[mi].endsWith("/seen_std/src/platform/linux/alsa.seen") {
-            return true
-        }
-        mi = mi + 1
-    }
-    return false
-}
-
-fun sourcesNeedLinuxPlatformPipewireShim(modulePaths: Array<String>) r: Bool {
-    var mi = 0
-    while mi < modulePaths.length() {
-        if modulePaths[mi].endsWith("/seen_std/src/platform/linux/pipewire.seen") {
-            return true
-        }
-        mi = mi + 1
-    }
-    return false
-}
-
-fun sourcesNeedLinuxPlatformEvdevShim(modulePaths: Array<String>) r: Bool {
-    var mi = 0
-    while mi < modulePaths.length() {
-        if modulePaths[mi].endsWith("/seen_std/src/platform/linux/evdev.seen") {
-            return true
-        }
-        mi = mi + 1
-    }
-    return false
-}
-
 fun sourcesNeedSdl3Link(modulePaths: Array<String>) r: Bool {
     // Split the needle literals so self-hosting compilation never self-matches
     // this scanner, and require a leading extern declaration line.
@@ -15866,11 +15832,7 @@ fun sourcesNeedSdl3Link(modulePaths: Array<String>) r: Bool {
     let pubSdlExternC = "pub " + sdlExternC
     var mi = 0
     while mi < modulePaths.length() {
-        let modulePath = modulePaths[mi]
-        if modulePath.contains("/seen_window/src/") {
-            return true
-        }
-        let sourceText = readText(modulePath)
+        let sourceText = readText(modulePaths[mi])
         if sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, sdlExtern) or
             sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, sdlExternC) or
             sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, pubSdlExtern) or
@@ -15897,14 +15859,17 @@ fun sourcesNeedTeeHardwareRuntime(modulePaths: Array<String>) r: Bool {
     let enclaveNeedle = "@" + "enclave"
     let sealNeedle = "@" + "seal("
     let attestationNeedle = "@" + "attestation("
+    // The seen/enclave package declares the TEE runtime entry points, wherever
+    // the package lives. Only a declaration line counts (split literals keep
+    // this scanner and the compiler's own IR text from matching).
+    let teeExtern = "extern " + "fun __seen" + "_tee_"
+    let teeExternC = "extern " + "\"C\" fun __seen" + "_tee_"
     var mi = 0
     while mi < modulePaths.length() {
-        let modulePath = modulePaths[mi]
-        if modulePath.endsWith("/seen_std/src/security/enclave.seen") {
-            return true
-        }
-        let sourceText = readText(modulePath)
-        if sourceContainsOutsideTripleSlashBlockBodies(sourceText,
+        let sourceText = readText(modulePaths[mi])
+        if sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, teeExtern) or
+            sourceLineStartsWithOutsideTripleSlashBlockBodies(sourceText, teeExternC) or
+            sourceContainsOutsideTripleSlashBlockBodies(sourceText,
             enclaveNeedle) or sourceContainsOutsideTripleSlashBlockBodies(
             sourceText, sealNeedle) or sourceContainsOutsideTripleSlashBlockBodies(
             sourceText, attestationNeedle) {
@@ -16420,6 +16385,8 @@ fun compileOptimizeModulesPhase(
             optThreshold = "250"
         } else if g_fastMode == 1 {
             optPasses = pgoPasses + moduleDefaultPipeline + "<O1>"
+            // A fast debug build keeps every source binding and statement.
+            if g_debugInfoCli == 1 { optPasses = pgoPasses + "default<O0>" }
             optThreshold = "250"
         } else {
             if g_O2Mode == 1 {
@@ -16549,7 +16516,7 @@ fun compileOptimizeModulesPhase(
             }
             if g_fastMode == 1 and normalizedCrossTarget != "android-arm64" and normalizedCrossTarget != "linux-riscv64" {
                 var fastLlcOptLevel = "-O1"
-                if fastArm64Llc {
+                if fastArm64Llc or g_debugInfoCli == 1 {
                     fastLlcOptLevel = "-O0"
                 }
                 moduleObjCmd = llvmLlcTool +
@@ -16571,8 +16538,10 @@ fun compileOptimizeModulesPhase(
                 if g_picMode == 1 {
                     instrumentedModulePicFlag = " -fPIC"
                 }
-                moduleObjCmd = targetClangDriver +
-                    " -O1 -ffunction-sections -fdata-sections -Wno-unused-command-line-argument -c -x ir " +
+                var instrumentedModuleOptLevel = " -O1"
+                if g_fastMode == 1 and g_debugInfoCli == 1 { instrumentedModuleOptLevel = " -O0" }
+                moduleObjCmd = targetClangDriver + instrumentedModuleOptLevel +
+                    " -ffunction-sections -fdata-sections -Wno-unused-command-line-argument -c -x ir " +
                     targetClangArgs + moduleInstrumentationFlags +
                     instrumentedModulePicFlag + " " +
                     mainCompilerShellQuote(optFile) + " -o " +
@@ -17683,10 +17652,7 @@ fun compileLinkPhase(
     var platformShimArg = ""
     var platformShimLinkFlags = ""
     let needsLinuxVulkanShim = sourcesNeedLinuxPlatformVulkanShim(modulePaths)
-    let needsLinuxAlsaShim = sourcesNeedLinuxPlatformAlsaShim(modulePaths)
-    let needsLinuxPipewireShim = sourcesNeedLinuxPlatformPipewireShim(modulePaths)
-    let needsLinuxEvdevShim = sourcesNeedLinuxPlatformEvdevShim(modulePaths)
-    if needsLinuxVulkanShim or needsLinuxAlsaShim or needsLinuxPipewireShim or needsLinuxEvdevShim {
+    if needsLinuxVulkanShim {
         let hostTarget = detectHostTargetName()
         let hostIsLinux = hostTarget == "linux-x86_64" or hostTarget == "linux-arm64"
         if not hostIsLinux or effectiveTarget != hostTarget {
@@ -17707,51 +17673,6 @@ fun compileLinkPhase(
             let vulkanLibs = pkgConfigOutput("--libs", "vulkan")
             if vulkanLibs != "" {
                 platformShimLinkFlags = platformShimLinkFlags + " " + vulkanLibs
-            }
-        }
-        if needsLinuxAlsaShim {
-            if not pkgConfigExists("alsa") {
-                println("    Error: missing pkg-config package 'alsa' required by platform.linux.alsa")
-                return 1
-            }
-            platformShimFlags = platformShimFlags + " -DSEEN_USE_ALSA"
-            let alsaCflags = pkgConfigOutput("--cflags", "alsa")
-            if alsaCflags != "" {
-                platformShimFlags = platformShimFlags + " " + alsaCflags
-            }
-            let alsaLibs = pkgConfigOutput("--libs", "alsa")
-            if alsaLibs != "" {
-                platformShimLinkFlags = platformShimLinkFlags + " " + alsaLibs
-            }
-        }
-        if needsLinuxPipewireShim {
-            if not pkgConfigExists("libpipewire-0.3") {
-                println("    Error: missing pkg-config package 'libpipewire-0.3' required by platform.linux.pipewire")
-                return 1
-            }
-            platformShimFlags = platformShimFlags + " -DSEEN_USE_PIPEWIRE"
-            let pipewireCflags = pkgConfigOutput("--cflags", "libpipewire-0.3")
-            if pipewireCflags != "" {
-                platformShimFlags = platformShimFlags + " " + pipewireCflags
-            }
-            let pipewireLibs = pkgConfigOutput("--libs", "libpipewire-0.3")
-            if pipewireLibs != "" {
-                platformShimLinkFlags = platformShimLinkFlags + " " + pipewireLibs
-            }
-        }
-        if needsLinuxEvdevShim {
-            if not pkgConfigExists("libevdev") {
-                println("    Error: missing pkg-config package 'libevdev' required by platform.linux.evdev")
-                return 1
-            }
-            platformShimFlags = platformShimFlags + " -DSEEN_USE_EVDEV"
-            let evdevCflags = pkgConfigOutput("--cflags", "libevdev")
-            if evdevCflags != "" {
-                platformShimFlags = platformShimFlags + " " + evdevCflags
-            }
-            let evdevLibs = pkgConfigOutput("--libs", "libevdev")
-            if evdevLibs != "" {
-                platformShimLinkFlags = platformShimLinkFlags + " " + evdevLibs
             }
         }
         let platformShimSrc = compilerStdlibBasePath() +
@@ -18322,6 +18243,7 @@ fun compilePass2IrGenPhase(
             }
             let codegenStartTime = getTraceTimeSeconds()
             beginSourceCoverageModule(path, g_coverageCli == 1)
+            beginDebugInfoModule(path, getOrDefault("PWD", "."), g_debugInfoCli == 1)
             prepareCompilerModuleFunctionIdentity(resolvedInput, path)
             // Lowering's declaration registry is populated even when the
             // large-graph semantic gate runs in its isolated coordinator.
@@ -18407,6 +18329,7 @@ fun compilePass2IrGenPhase(
                         writeText(statusFile, "codegen_start\n" + path)
                     }
                     beginSourceCoverageModule(path, g_coverageCli == 1)
+                    beginDebugInfoModule(path, getOrDefault("PWD", "."), g_debugInfoCli == 1)
                     prepareCompilerModuleFunctionIdentity(resolvedInput, path)
                     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
                     prepareGenericAggregateModuleForLowering(frontend.program, path, language)
@@ -18935,7 +18858,13 @@ fun compileReadSeenTomlPhase(
                         // Parse key = value
                         var tomlEqPos = tomlLineTrimmed.indexOf("=", 0)
                         if tomlEqPos > 0 {
-                            let tomlKey = tomlLineTrimmed.substring(0, tomlEqPos).trim()
+                            var tomlKey = tomlLineTrimmed.substring(0, tomlEqPos).trim()
+                            // A quoted key names a library whose name has a dot
+                            // ("lua5.4" = {} links -llua5.4), as TOML spells it.
+                            if tomlKey.length() >= 2 and tomlKey.startsWith("\"") and
+                                tomlKey.endsWith("\"") {
+                                tomlKey = tomlKey.substring(1, tomlKey.length() - 1)
+                            }
                             let tomlVal = tomlLineTrimmed.substring(tomlEqPos + 1, tomlLineTrimmed.length()).trim()
                             // [native.dependencies] (and legacy [dependencies] system=true) → native link flags
                             if tomlSection == "native.dependencies" or tomlSection == "dependencies" {
@@ -20281,6 +20210,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         let llFile = jitWorkRoot + "/seen_jit_module_" +
             moduleIndex.toString() + ".ll"
         beginSourceCoverageModule(path, false)
+        beginDebugInfoModule(path, ".", false)
         prepareCompilerModuleFunctionIdentity(jitInput, path)
         installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
         prepareGenericAggregateModuleForLowering(frontend.program, path, language)

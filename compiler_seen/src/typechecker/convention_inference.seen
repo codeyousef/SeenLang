@@ -190,6 +190,9 @@ class ConventionWalk {
     // Result inference: returns seen, and whether every one returned a
     // projection of a tracked or borrow root (rootsText lists slots).
     var returnCount: Int
+    // Returns of exactly `this` (a fluent builder); all of them when it
+    // equals returnCount.
+    var wholeReceiverReturns: Int
     // 0: not a borrowed result; 1: place result; 2: includes a read-only
     // payload query, so even a ref root only yields a shared result.
     var returnsProjection: Int
@@ -231,6 +234,7 @@ class ConventionWalk {
             scopeMarks: Array<Int>(),
             ownerMarks: Array<Int>(),
             returnCount: 0,
+            wholeReceiverReturns: 0,
             returnsProjection: 1,
             returnRoots: "",
             returnReason: "",
@@ -1525,6 +1529,9 @@ fun cwConsumesNullableFieldOfSlot(w: ConventionWalk, registry: SemanticDeclarati
 // Record one return path for result inference.
 fun cwNoteReturn(w: ConventionWalk, registry: SemanticDeclarationRegistry, program: ProgramNode, value: ParserExpressionNode) r: Void {
     w.returnCount = w.returnCount + 1
+    if (value.kind == "VarExpr" or value.kind == "Variable") and value.variableName == "this" {
+        w.wholeReceiverReturns = w.wholeReceiverReturns + 1
+    }
     // `return null` is compatible with returned places (section 10.1 rule
     // 1, F6b): the result is a borrowed nullable.
     if (value.kind == "Literal" and value.literalValue == "null" and
@@ -2417,6 +2424,7 @@ fun cwFunction(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTy
     w.resultCandidate = false
     w.returnsForwarded = false
     w.returnCount = 0
+    w.wholeReceiverReturns = 0
     w.returnsProjection = 1
     w.returnRoots = ""
     w.returnReason = ""
@@ -2733,6 +2741,11 @@ fun cwFunction(w: ConventionWalk, registry: SemanticDeclarationRegistry, localTy
             "\t" + w.returnsProjection.toString() + "\t" +
             functionReturnConvention(function) + "\t" +
             cwNullableResultHeaderWord(w, registry, function))
+        // Every return is `return this`: the borrowed result is the receiver
+        // object itself, so a fresh receiver's owner is the result's.
+        if w.wholeReceiverReturns == w.returnCount and w.bc.hasReceiver {
+            w.out.push("Y\t" + w.functionCanonical)
+        }
     }
 }
 
@@ -3791,6 +3804,8 @@ fun solveConventionsOnce(summaries: Array<String>, captures: Array<String>) r: V
                         } else {
                             resultReceiverWords.push("")
                         }
+                    } else if tag == "Y" and fields.length() >= 2 {
+                        conventionTableSet(fields[1], -13, "whole-receiver", "every return is `return this`")
                     } else if tag == "B" and fields.length() >= 2 {
                         conventionTableSet(fields[1], -11, "concrete_bound_body", "declared trait-bound method use")
                     } else if tag == "L" and fields.length() >= 2 {
@@ -4352,7 +4367,7 @@ fun inferredSnapshotText(moduleName: String) r: String {
             not key.endsWith("#-6") and not key.endsWith("#-7") and
             not key.endsWith("#-8") and not key.endsWith("#-9") and
             not key.endsWith("#-10") and not key.endsWith("#-11") and
-            not key.endsWith("#-12") {
+            not key.endsWith("#-12") and not key.endsWith("#-13") {
             text.append(key)
             text.append("=")
             text.append(conventionTableWordAt(i))

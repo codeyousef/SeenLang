@@ -1,4 +1,5 @@
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
+import typechecker.ownership_rules.{conventionResultIsWholeReceiver}
 import typechecker.ownership_rules.{ownershipCastIsHandleView}
 import typechecker.type_ref.{parseTypeRef, typeRefDisplayText}
 import typechecker.local_types.{localTypeIsRawNullable}
@@ -1268,10 +1269,26 @@ fun ownOwnsNullableViewHeaderImpl(c: OwnChecker, registry: SemanticDeclarationRe
         ownIsBorrowedValue(c, registry, expression.arguments[0])
 }
 
+// A fluent builder (every return is `return this`) on a fresh receiver
+// hands back that receiver, an owned value (borrow_checker agrees,
+// bcFluentCallOnFreshReceiver).
+fun ownFluentCallOnFreshReceiver(c: OwnChecker, registry: SemanticDeclarationRegistry,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "MethodCall" or call.operands.length() == 0 { return false }
+    let declarationIndex = localCalleeIndex(c.env, registry, call)
+    if declarationIndex < 0 { return false }
+    if not conventionResultIsWholeReceiver(registry.canonicalNames[declarationIndex]) { return false }
+    let receiver = call.operands[0]
+    if receiver.kind == "StructLiteral" { return true }
+    if receiver.kind != "Call" and receiver.kind != "MethodCall" { return false }
+    return not ownIsBorrowedValue(c, registry, receiver)
+}
+
 fun ownCallResultIsBorrowed(c: OwnChecker, registry: SemanticDeclarationRegistry, call: ParserExpressionNode)
     r: Bool {
 
     if ownOwnsNullableViewHeader(c, registry, call) { return false }
+    if ownFluentCallOnFreshReceiver(c, registry, call) { return false }
     let receiverIdentity = localReceiverType(c.env, registry, call)
     let receiverKind = c.env.receiverKind
     let declarationIndex = localCalleeIndex(c.env, registry, call)

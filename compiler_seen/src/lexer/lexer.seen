@@ -132,6 +132,11 @@ Fields:
   line/column — current source location (1-based) for error reporting
   tokens      — output: accumulated token array built during tokenize()
 ///
+// The start of the line after the last `///` block comment's closing
+// delimiter (-1 before any): a bare `///` there opens the next block, even
+// though the line above it is a `///` line (handleTripleSlashBlockComment).
+var g_lexerTripleSlashCloseNextLine: Int = -1
+
 class SeenLexer {
     let source: String
     let fileId: Int
@@ -166,6 +171,7 @@ class SeenLexer {
     ///
     fun tokenize() r: Array<Token> {
         // Reset state
+        g_lexerTripleSlashCloseNextLine = -1
         this.position = 0
         this.line = 1
         this.column = 1
@@ -697,7 +703,10 @@ class SeenLexer {
         // Conventional documentation commonly uses a bare `///` as a visual
         // separator among adjacent `/// text` lines. Such a line is still a
         // line comment; only an isolated bare marker opens a block comment.
-        return not previousLineStartsWithTripleSlash() and
+        // The closing delimiter of the block just above is not such a
+        // separator: two blocks may follow each other directly.
+        let afterBlock = currentLineStartOffset() == g_lexerTripleSlashCloseNextLine
+        return (afterBlock or not previousLineStartsWithTripleSlash()) and
             not nextLineStartsWithTripleSlash()
     }
 
@@ -718,6 +727,7 @@ class SeenLexer {
                 peekChar(2) == '/' and isTripleSlashBlockDelimiterLine() {
 
                 consumeCurrentLine()
+                g_lexerTripleSlashCloseNextLine = this.position
                 return
             }
             advance()

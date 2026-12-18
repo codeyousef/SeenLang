@@ -801,7 +801,7 @@ fun genericAggregateResolveTypeImpl(typeRef: TypeRef, moduleName: String,
             typeRef.base != "Optional" {
             // No declaration or import of that name in this module: the
             // prelude supplies core.option.Option / core.result.Result, as it
-            // does for the module's own code (framework.hotreload has none).
+            // does for the module's own code (seen_hot_reload.hotreload has none).
             var preludeOwner = "seen_std.src.core.option::Option"
             if typeRef.base == "Result" { preludeOwner = "seen_std.src.core.result::Result" }
             declared = g_moduleFunctionBindingRegistry.findCanonical(preludeOwner)
@@ -931,6 +931,33 @@ fun genericAggregateValueTypeImpl(typeRef: TypeRef, moduleName: String,
         g_moduleFunctionBindingRegistry.hasDecorator(owner, "repr")
 }
 
+// A non-nullable, non-generic class declaration (an alias resolved to its
+// target). Value, data, struct and repr declarations are reported by
+// genericAggregateValueTypeImpl; this answers only for reference classes.
+fun genericAggregateHeapClassActualImpl(typeRef: TypeRef, moduleName: String,
+    depth: Int) r: Bool {
+    if depth > 128 {
+        rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] alias representation nesting exceeds lowering limit")
+    }
+    if typeRef.nullable or typeRef.kind != "named" { return false }
+    if typeRef.arguments.length() > 0 { return false }
+    var index = -1
+    if typeRef.identityBase != "" {
+        index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase)
+    } else {
+        index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base)
+    }
+    if index < 0 { return false }
+    let owner = g_moduleFunctionBindingRegistry.canonicalNames[index]
+    if g_moduleFunctionBindingRegistry.hasDecorator(owner, "type_alias") {
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
+        let aliasModule = genericAggregateRegistryImpl().modules[index]
+        genericAggregateResolveTypeImpl(target, aliasModule, depth + 1)
+        return genericAggregateHeapClassActualImpl(target, aliasModule, depth + 1)
+    }
+    return genericAggregateRegistryImpl().kinds[index] == "Class"
+}
+
 // A concrete ABI or ownership operation must see the actual type. Scalar,
 // enum and Link word values retain the erased ABI; aggregates, retained values
 // and types with actual drop behavior require a typed source body.
@@ -940,6 +967,11 @@ fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] specialization type nesting limit exceeded")
     }
     if genericAggregateValueTypeImpl(reference, moduleName, depth) { return true }
+    // A heap class actual: its `T?` is the class handle with 0 for null
+    // (the 0.24 WP-7 niche), never the erased body's Option box, so the
+    // instance needs its typed body. This covers every class the niche
+    // rule (dropNicheNullableClassType) can select.
+    if genericAggregateHeapClassActualImpl(reference, moduleName, depth) { return true }
     let identity = reference.canonicalIdentity()
     if genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Value") == 1 or
         genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Drop") == 1 {

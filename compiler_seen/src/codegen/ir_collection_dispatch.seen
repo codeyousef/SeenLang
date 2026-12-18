@@ -1,4 +1,4 @@
-import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue, dropGenericArguments}
+import codegen.ir_drop_glue.{dropSpellingHasStringKey, dropSpellingHasStringValue, dropGenericArguments, dropNicheNullableClassType}
 // ir_collection_dispatch.seen - Top-level collection method dispatch.
 
 import str.string.{StringBuilder}
@@ -46,6 +46,44 @@ Collection method dispatch: Vec, BTreeMap, HashMap, StringHashMap, LinkedList
 Consolidates duplicated dispatch logic from complex and simple receiver paths
 ///
 fun dispatchCollectionMethodImpl(output: StringBuilder,
+    methodName: String, receiverReg: String, sourceReceiver: String,
+    arg0: String, arg1: String, arg0LlvmType: String,
+    arg1LlvmType: String) r: String {
+
+    let result = dispatchCollectionMethodBoxedImpl(output, methodName,
+        receiverReg, sourceReceiver, arg0, arg1, arg0LlvmType, arg1LlvmType)
+    if result == "" or not nativeCollectionReturnsOptionBoxImpl(methodName) { return result }
+    // Only the map and list families box their results; Vec.get and
+    // Vec.remove return the element itself.
+    let boxingFamily = genericAggregateNativeCollectionBaseImpl(sourceReceiver, moduleFunctionOwnerImpl())
+    if boxingFamily != "HashMap" and boxingFamily != "Map" and boxingFamily != "StringHashMap" and
+        boxingFamily != "BTreeMap" and boxingFamily != "LinkedList" { return result }
+    // The runtime hands a lookup or removal back as an Option box. A niche
+    // `C?` element (0.24 WP-7) is the bare handle with 0 for null: take the
+    // payload out and release the box here, once, where the box is made.
+    var spelling = sourceReceiver
+    var arguments = dropGenericArguments(spelling)
+    if arguments.length() == 0 {
+        let family = genericAggregateNativeCollectionBaseImpl(sourceReceiver, moduleFunctionOwnerImpl())
+        spelling = genericAggregateNativeReturnShapeImpl(sourceReceiver, moduleFunctionOwnerImpl(), family)
+        if spelling == "" { return result }
+        arguments = dropGenericArguments(spelling)
+        if arguments.length() == 0 { return result }
+    }
+    if dropNicheNullableClassType(arguments[arguments.length() - 1] + "?") == "" { return result }
+    let handle = getNextRegFn(codegenRegBox())
+    output.append("  " + handle + " = call i64 @seen_option_box_into_niche(i64 " + result + ")\n")
+    return handle
+}
+
+// Native collection operations whose runtime result is an Option box.
+fun nativeCollectionReturnsOptionBoxImpl(methodName: String) r: Bool {
+    return methodName == "get" or methodName == "remove" or
+        methodName == "popFront" or methodName == "popBack" or
+        methodName == "peekFront" or methodName == "peekBack"
+}
+
+fun dispatchCollectionMethodBoxedImpl(output: StringBuilder,
     methodName: String, receiverReg: String, sourceReceiver: String,
     arg0: String, arg1: String, arg0LlvmType: String,
     arg1LlvmType: String) r: String {

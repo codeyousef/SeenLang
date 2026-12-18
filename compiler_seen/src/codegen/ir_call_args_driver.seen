@@ -1,7 +1,7 @@
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, moduleFunctionBindingRegistryImpl, moduleFunctionLookupCallableIndexImpl}
-import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp}
+import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp, dropNicheNullableClassType}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl, isDataTypeImpl}
@@ -382,8 +382,11 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         if parameterPayload == "" {
             parameterPayload = genericAggregateOwnedOptionPayloadImpl(nullableParameterIdentity, g_moduleFunctionOwner)
         }
+        // A niche `C?` parameter (0.24 WP-7) takes the C handle word as is:
+        // no owner box and no borrowed-view header.
         let paramIsOption = parameterPayload != "" and
-            not isLinkTypeName(nullableParameterIdentity)
+            not isLinkTypeName(nullableParameterIdentity) and
+            dropNicheNullableClassType(nullableParameterIdentity) == ""
         let readOnlyNullableParameter = not dropCalleeIsConstructorState(funcName) and
             not dropCalleeOwnsArgumentState(funcName, parameterSlot) and
             not hasConventionMarkImpl("!" + funcName + ":" + parameterSlot.toString()) and
@@ -579,7 +582,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             dropCalleeIsConstructorState(funcName)
         if dropGlueActive() and not activeValue {
             if nullableViewType != "" {
-                argReg = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, nullableViewType, argReg)
+                // An untracked view (a niche `C?`, 0.24 WP-7) is not parked
+                // ("" back) and is passed as it is.
+                let parkedView = parkOrdinaryCallArgumentCoreImpl(getSharedCodegenState().output, nullableViewType, argReg)
+                if parkedView != "" { argReg = parkedView }
                 ordinaryPrepared = true
             } else if argType == "String" and actualArgumentOwns {
                 // Preserve the existing String acquisition/view rule, then

@@ -1025,7 +1025,7 @@ fun moduleStaticMethodWrapperResultImpl(className: String, method: String)
     r: String {
     var methodIndex = moduleStaticMethodDeclarationImpl(className, method)
     if methodIndex < 0 and className != "" and not className.contains("<") {
-        // A class reached through a module import (`import framework::hotreload`
+        // A class reached through a module import (`import seen_hot_reload.hotreload`
         // then HotModule.loadNamed) is not a lexical binding of the caller;
         // its recorded physical identity names the one declaration.
         var owner = ""
@@ -1699,6 +1699,18 @@ fun moduleMethodResultLentImpl(identity: String, payloadLent: Bool) r: Bool {
     if spelling.startsWith("borrow:") or spelling.startsWith("ref:") { return true }
     let convention = conventionForResult(identity, "")
     return convention == "borrow" or convention == "ref"
+}
+
+// The declared result spelling of a method identity, without its borrow/ref
+// prefix, or "" when the identity is not a registered method.
+fun moduleMethodResultSpellingImpl(identity: String) r: String {
+    if identity == "" or g_moduleFunctionBindingsActive == 0 { return "" }
+    let index = g_moduleFunctionBindingRegistry.findCanonical(identity)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Method" { return "" }
+    let spelling = g_moduleFunctionBindingRegistry.callableReturnTypeName(index)
+    if spelling.startsWith("borrow:") { return spelling.substring(7, spelling.length()) }
+    if spelling.startsWith("ref:") { return spelling.substring(4, spelling.length()) }
+    return spelling
 }
 
 fun moduleReceiverMethodIdentityImpl(receiverType: String, method: String)
