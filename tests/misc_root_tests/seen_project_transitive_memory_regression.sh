@@ -42,7 +42,14 @@ mkdir -p "$PROJECT/src/graph" "$PROJECT/tests"
     echo 'profile = "release"'
     echo
     echo '[dependencies]'
+    echo 'seen_safetensors = { path = "vendor/seen_safetensors" }'
+    echo
+    echo '[package-grants]'
+    echo '"seen/safetensors" = ["file", "unsafe"]'
 } >"$PROJECT/Seen.toml"
+mkdir -p "$PROJECT/vendor"
+cp -R "$ROOT/packages/seen_safetensors" "$PROJECT/vendor/seen_safetensors"
+rm -rf "$PROJECT/vendor/seen_safetensors/.seen"
 
 for index in $(seq 0 21); do
     next=$((index + 1))
