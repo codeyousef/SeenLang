@@ -217,6 +217,15 @@ func (backend *ProductionBackend) resolve(ctx context.Context, command string, a
 	if err != nil {
 		return err
 	}
+	// Registry dependencies an included build provides resolve from its
+	// checkout, so the signed resolver never sees them.
+	builds, err := loadIncludedBuilds(projectRoot)
+	if err != nil {
+		return err
+	}
+	if parsed.Dependencies, err = applyIncludedBuilds(builds, projectRoot, parsed.Dependencies); err != nil {
+		return err
+	}
 	root, manifestDigest := manifest.Root(parsed), manifest.Digest(parsed.Raw)
 	lockPath := filepath.Join(projectRoot, "Seen.lock")
 	var existing *model.Lock

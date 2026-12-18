@@ -162,6 +162,10 @@ type Dependency struct {
 	Path           string
 	Artifact       string
 	Allow          []Capability
+	// LocalPath is the included build (Seen.settings.toml include-builds)
+	// that substitutes this registry dependency in local builds. It is
+	// never read from a manifest, so packed manifests never carry it.
+	LocalPath string
 }
 
 type Project struct {

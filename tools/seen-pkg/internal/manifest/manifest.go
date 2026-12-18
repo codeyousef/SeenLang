@@ -455,7 +455,9 @@ func Root(manifest *model.Manifest) model.Root {
 		root.Grants[identity] = append([]model.Capability(nil), values...)
 	}
 	for _, dependency := range manifest.Dependencies {
-		if dependency.Kind != model.DependencyRegistry {
+		// An included build (Seen.settings.toml) is resolved locally, never
+		// by the signed resolver.
+		if dependency.Kind != model.DependencyRegistry || dependency.LocalPath != "" {
 			continue
 		}
 		root.Dependencies = append(root.Dependencies, model.Edge{

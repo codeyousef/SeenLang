@@ -97,6 +97,38 @@ eligible version using deterministic graph and backtracking order. Stable,
 prerelease, yanked, quarantined, cycle, diamond, and build-metadata behavior is
 defined by the executable v1 contract.
 
+### Composite Builds
+
+Packages that are developed together form a composite build, like Gradle's
+`includeBuild`. A `Seen.settings.toml` at the top of the tree lists the
+package checkouts it includes:
+
+```toml
+include-builds = ["packages/*"]
+```
+
+Each package's manifest names only registry coordinates:
+
+```toml
+[dependencies]
+seen_compute = { package = "seen/compute", version = "^0.1.0", allow = ["unsafe"] }
+```
+
+The package client looks for the nearest `Seen.settings.toml` at or above
+the project. When an included checkout's `[package].identity` matches a
+registry dependency, the dependency builds from that checkout (an immutable
+local view, as a `path` dependency does), with no hosted download and no lock
+entry. This holds for the included packages' own registry dependencies too.
+The checkout's `[project].version` must satisfy the requirement; otherwise
+the fetch fails rather than falling back to the registry. Two checkouts that
+provide one identity are an error, and `include-builds` entries must stay
+inside the settings directory.
+
+Outside the tree, the same manifest resolves `seen/compute ^0.1.0` from the
+registry, so `seen pkg pack` publishes it unchanged. A `path` key beside
+`package` and `version` is rejected, and a plain `{ path = ".." }` dependency
+cannot be packed.
+
 ## Lockfiles and Resolution Modes
 
 `seen pkg fetch` resolves the normal graph, reuses a valid locked candidate when

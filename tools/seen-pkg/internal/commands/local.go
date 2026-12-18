@@ -42,6 +42,7 @@ type localSnapshot struct {
 type localMaterializer struct {
 	ctx         context.Context
 	projectRoot string
+	builds      map[string]includedBuild
 	snapshots   map[string]localSnapshot
 	expanded    map[string]bool
 	rows        map[PackageMapRow]struct{}
@@ -52,9 +53,18 @@ type localMaterializer struct {
 // immutable project-local views, so a mixed hosted/local graph never points
 // the compiler at mutable source outside the project package state.
 func materializeLocalDependencies(ctx context.Context, projectRoot string, dependencies []model.Dependency) ([]PackageMapRow, error) {
+	builds, err := loadIncludedBuilds(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	dependencies, err = applyIncludedBuilds(builds, projectRoot, dependencies)
+	if err != nil {
+		return nil, err
+	}
 	materializer := &localMaterializer{
 		ctx:         ctx,
 		projectRoot: projectRoot,
+		builds:      builds,
 		snapshots:   map[string]localSnapshot{},
 		expanded:    map[string]bool{},
 		rows:        map[PackageMapRow]struct{}{},
@@ -70,6 +80,12 @@ func materializeLocalDependencies(ctx context.Context, projectRoot string, depen
 				return nil, fmt.Errorf("dependency %q: %w", dependency.Alias, err)
 			}
 		case model.DependencyRegistry, model.DependencySystem:
+			if dependency.Kind == model.DependencyRegistry && dependency.LocalPath != "" {
+				if _, err := materializer.addPathEdge(projectRoot, projectRoot, localCheckoutEdge(dependency)); err != nil {
+					return nil, fmt.Errorf("dependency %q: %w", dependency.Alias, err)
+				}
+				continue
+			}
 			// Hosted packages are handled by the signed resolver. System paths
 			// are linker configuration, not source-package import edges.
 		default:
@@ -117,6 +133,12 @@ func (materializer *localMaterializer) addPathEdge(sourceBase, requesterView str
 		if err != nil {
 			return "", err
 		}
+		// The included builds of the root's composite build substitute
+		// this package's registry dependencies as they do the root's.
+		parsed.Dependencies, err = applyIncludedBuilds(materializer.builds, sourceRoot, parsed.Dependencies)
+		if err != nil {
+			return "", fmt.Errorf("local package %s: %w", sourceRoot, err)
+		}
 		snapshot = localSnapshot{sourceRoot: sourceRoot, viewRoot: viewRoot, manifest: parsed}
 		materializer.snapshots[sourceRoot] = snapshot
 	}
@@ -152,6 +174,12 @@ func (materializer *localMaterializer) addPathEdge(sourceBase, requesterView str
 				return "", fmt.Errorf("local package %s dependency %q is not preserved by its immutable view: %w", sourceRoot, child.Alias, err)
 			}
 		case model.DependencyRegistry:
+			if child.LocalPath != "" {
+				if _, err := materializer.addPathEdge(sourceRoot, snapshot.viewRoot, localCheckoutEdge(child)); err != nil {
+					return "", fmt.Errorf("local package %s dependency %q: %w", sourceRoot, child.Alias, err)
+				}
+				continue
+			}
 			return "", fmt.Errorf("local package %s dependency %q: hosted dependencies must be declared by the root project in Seen 0.10", sourceRoot, child.Alias)
 		case model.DependencySystem:
 			// System dependencies are not package-map import edges.
@@ -160,6 +188,12 @@ func (materializer *localMaterializer) addPathEdge(sourceBase, requesterView str
 		}
 	}
 	return snapshot.viewRoot, nil
+}
+
+// localCheckoutEdge is the path edge for a registry dependency that an
+// included build substitutes.
+func localCheckoutEdge(dependency model.Dependency) model.Dependency {
+	return model.Dependency{Alias: dependency.Alias, Kind: model.DependencyPath, Path: dependency.LocalPath}
 }
 
 func resolveLocalDirectory(base, value string) (string, error) {
