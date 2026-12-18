@@ -1,5 +1,7 @@
 import codegen.ir_bounds_proof.{planLoopArraySnapshot, LoopSnapshotPlan}
-import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, boundsSnapshotLen, pushBoundsSnapshot, popBoundsSnapshots, boundsPredicateMark, pushBoundsPredicate, popBoundsPredicates}
+import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, boundsSnapshotLen, pushBoundsSnapshot, popBoundsSnapshots, boundsPredicateMark, pushBoundsPredicate, popBoundsPredicates, boundsPredicateProved}
+import codegen.ir_reduction_swap.{emitReductionSwapState}
+import codegen.ir_nest_version.{emitLoopNestVersionState, leaveLoopNestVersion}
 import codegen.source_coverage_state.{coverSourceBranch, sourceCoverageActive}
 import codegen.ir_codegen_feature_state.{noteLoopDeferBaseImpl}
 import codegen.simd_report.{appendBoundsLoopRecord}
@@ -433,6 +435,11 @@ fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
     plan: LoopSnapshotPlan) r: Void {
 
     if plan.induction == "" or plan.predArrays.length() == 0 { return }
+    // A version of the enclosing nest already proved every access.
+    var provedCount = 0
+    while provedCount < plan.predArrays.length() and
+        boundsPredicateProved(plan.predArrays[provedCount], plan.predKeys[provedCount]) { provedCount = provedCount + 1 }
+    if provedCount == plan.predArrays.length() { return }
     let active = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     let inductionIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, plan.induction)
     if inductionIdx < 0 { return }
@@ -525,6 +532,8 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     mlUnrollThreshold: Int, mlVectorizeThreshold: Int)
     r: LoopStatementDriverResult {
 
+    let nestLabel: String = emitLoopNestVersionState(ctx, stmt)
+    let swappedLabel: String = emitReductionSwapState(ctx, stmt)
     let loopContext = beginFunctionBodyLoopContextImpl(getFeatureBlockBoxImpl(),
         getCurrentLoopCondLabelWithGlobalStateImpl(),
         getCurrentLoopEndLabelWithGlobalStateImpl())
@@ -623,6 +632,13 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
             ", !llvm.loop !" + loopContext.loopMetaIdStr + "\n")
     }
     emitFunctionBodyLoopEndLabelImpl(getSharedCodegenState().output, loopContext.endLabel)
+    if swappedLabel != "" {
+        getSharedCodegenState().output.append("  br label %" + swappedLabel + "\n" + swappedLabel + ":\n")
+    }
+    if nestLabel != "" {
+        leaveLoopNestVersion()
+        getSharedCodegenState().output.append("  br label %" + nestLabel + "\n" + nestLabel + ":\n")
+    }
     popBoundsSnapshots(snapshotMark)
     popBoundsPredicates(predicateMark)
     cseClear()

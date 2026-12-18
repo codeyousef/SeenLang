@@ -1,0 +1,35 @@
+// `/` truncates toward zero and `%` takes the dividend's sign for every
+// divisor, literal powers of two included; bitfields read any bit pattern.
+import core.bitfield.{Bitfield8, Bitfield64}
+
+fun half(x: Int) r: Int { return x / 2 }
+fun by(x: Int, d: Int) r: Int { return x / d }
+fun modulo(x: Int, d: Int) r: Int { return x % d }
+fun halfUnsigned(x: UInt64) r: UInt64 { return x / 2 }
+
+fun main() r: Int {
+    var bad = 0
+    var x = -2050
+    while x <= 2050 {
+        if x / 2 != by(x, 2) or x / 4 != by(x, 4) or x / 8 != by(x, 8) or x / 16 != by(x, 16) or
+            x / 32 != by(x, 32) or x / 64 != by(x, 64) or x / 128 != by(x, 128) or x / 256 != by(x, 256) or
+            x / 512 != by(x, 512) or x / 1024 != by(x, 1024) { bad = bad + 1 }
+        if x % 2 != modulo(x, 2) or x % 4 != modulo(x, 4) or x % 8 != modulo(x, 8) or x % 16 != modulo(x, 16) or
+            x % 32 != modulo(x, 32) or x % 64 != modulo(x, 64) or x % 128 != modulo(x, 128) or
+            x % 256 != modulo(x, 256) or x % 512 != modulo(x, 512) or x % 1024 != modulo(x, 1024) { bad = bad + 1 }
+        x = x + 1
+    }
+    if bad != 0 { println("FAIL literal divisors: {bad}"); return 1 }
+    if half(-3) != -1 or half(-1) != 0 or -3 % 8 != -3 { println("FAIL truncation"); return 2 }
+    if halfUnsigned(18446744073709551615 as UInt64) != (9223372036854775807 as UInt64) { println("FAIL unsigned"); return 3 }
+    let ones = Bitfield64.new(-1)
+    if not ones.getBit(63) or ones.countOnes() != 64 or ones.getField(60, 4) != 15 or ones.getField(0, 64) != -1 or
+        ones.shiftRight(60).toInt() != 15 or ones.toHexString() != "FFFFFFFFFFFFFFFF" or
+        ones.getWord32(1) != 4294967295 { println("FAIL bitfield64"); return 4 }
+    ones.setField(56, 8, 1)
+    if ones.getField(56, 8) != 1 or ones.getField(0, 56) != 72057594037927935 { println("FAIL setField"); return 5 }
+    let small = Bitfield8.new(-2)
+    if small.toInt() != 254 or small.getBit(0) or not small.getBit(7) { println("FAIL bitfield8"); return 6 }
+    println("PASS: integer division truncates for every divisor")
+    return 0
+}

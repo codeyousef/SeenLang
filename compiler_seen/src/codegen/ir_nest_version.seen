@@ -1,0 +1,355 @@
+/// Loop nest versions. A nest of counting loops over numeric arrays that
+/// cannot resize or rebind any of them keeps one length and one data pointer
+/// per array. When every index is the counter of an enclosing loop (or fixed
+/// for the whole nest), one test before the nest decides whether every access
+/// is in range and every array written is a different array from the others.
+/// If so a copy without checks runs, whose accesses say which arrays they
+/// touch; otherwise the nest runs as written, every check in its place.
+/// An array owns its element storage, so different data pointers mean
+/// separate storage.
+import parser.real_parser.{StatementNode, ParserExpressionNode}
+import codegen.ir_bounds_proof.{LoopSnapshotScan, snapshotExpression, snapshotStatements, snapshotListHas, snapshotCount, boundsProofVariableName, boundsExprKey, rangeInvariant, rangeIsIncrement}
+import codegen.ir_bounds_proof_state.{pushBoundsSnapshot, popBoundsSnapshots, boundsSnapshotMark, pushBoundsPredicate, popBoundsPredicates, boundsPredicateMark, pushNestAccessTag, clearNestAccessTags}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, declarationOrdinalsWithGlobalStateImpl, restoreDeclarationOrdinalsWithGlobalStateImpl}
+import codegen.ir_codegen_metrics_state.{cseClear}
+import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerStatement}
+import codegen.ir_optimization.{getNextRegFn, safetyPanicOnOverflowImpl}
+import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl, findActiveVariableTypeImpl}
+import codegen.debug_info_state.{debugInfoActive}
+import codegen.source_coverage_state.{sourceCoverageActive}
+import typechecker.ownership_rules.{disjointCopyExpression}
+
+// Set while either version of a nest is being lowered: loops inside it are
+// part of that version and are not split again.
+var g_nestVersionActive: Bool = false
+
+class NestPlan {
+    var ok: Bool
+    var root: String
+    var counters: Array<String>
+    var ends: Array<ParserExpressionNode>
+    // Loop-invariant starts and indexes, tested to be >= 0.
+    var fixed: Array<ParserExpressionNode>
+    var arrays: Array<String>
+    var written: Array<String>
+    // Each access: array, index key, and the counter (or fixed index) row.
+    var accessArrays: Array<String>
+    var accessKeys: Array<String>
+    var accessCounters: Array<Int>
+    var accessFixed: Array<Int>
+    var nested: Bool
+}
+
+fun nestCounterRow(plan: NestPlan, open: Array<Int>, name: String) r: Int {
+    var i = open.length() - 1
+    while i >= 0 {
+        if plan.counters[open[i]] == name { return open[i] }
+        i = i - 1
+    }
+    return -1
+}
+
+fun nestRecordAccess(borrow access: ParserExpressionNode, plan: NestPlan, scan: LoopSnapshotScan,
+    open: Array<Int>, names: Array<String>, types: Array<String>, active: Int) r: Bool {
+    if access.operands.length() != 2 { return false }
+    let array = boundsProofVariableName(access.operands[0])
+    if array == "" or snapshotListHas(scan.shadowed, array) { return false }
+    let key = boundsExprKey(access.operands[1], 0)
+    let row = nestCounterRow(plan, open, boundsProofVariableName(access.operands[1]))
+    var i = 0
+    while i < plan.accessArrays.length() {
+        if plan.accessArrays[i] == array and plan.accessKeys[i] == key and plan.accessCounters[i] == row { return true }
+        i = i + 1
+    }
+    if plan.accessArrays.length() >= 48 { return false }
+    var fixedRow = -1
+    if row < 0 {
+        if not rangeInvariant(access.operands[1], scan, "", names, types, active, 0) { return false }
+        fixedRow = plan.fixed.length()
+        plan.fixed.push(disjointCopyExpression(access.operands[1]))
+    }
+    plan.accessArrays.push(array)
+    plan.accessKeys.push(key)
+    plan.accessCounters.push(row)
+    plan.accessFixed.push(fixedRow)
+    return true
+}
+
+fun nestExpression(borrow expression: ParserExpressionNode, plan: NestPlan, scan: LoopSnapshotScan,
+    open: Array<Int>, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
+    if depth > 48 { return false }
+    if expression.kind == "IndexAccess" and
+        not nestRecordAccess(expression, plan, scan, open, names, types, active) { return false }
+    if expression.kind == "IndexAssignment" and expression.operands.length() == 2 and
+        expression.operands[0].operands.length() == 2 {
+        let target = boundsProofVariableName(expression.operands[0].operands[0])
+        if not snapshotListHas(plan.written, target) { plan.written.push(target) }
+    }
+    // swap() checks its own two indexes.
+    if expression.kind == "MethodCall" and expression.callee == "swap" { return false }
+    var i = 0
+    while i < expression.operands.length() {
+        if not nestExpression(expression.operands[i], plan, scan, open, names, types, active, depth + 1) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < expression.arguments.length() {
+        if not nestExpression(expression.arguments[i], plan, scan, open, names, types, active, depth + 1) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// A counter start that cannot be negative: a literal, an enclosing counter,
+// or such a counter plus a literal. A start fixed for the nest is tested.
+fun nestStart(borrow start: ParserExpressionNode, plan: NestPlan, scan: LoopSnapshotScan, open: Array<Int>,
+    names: Array<String>, types: Array<String>, active: Int) r: Bool {
+    if start.kind == "Literal" {
+        return start.literalType == "Int" and not start.literalValue.startsWith("-")
+    }
+    if nestCounterRow(plan, open, boundsProofVariableName(start)) >= 0 { return true }
+    if start.kind == "Binary" and start.operator == "+" and start.operands.length() == 2 and
+        nestCounterRow(plan, open, boundsProofVariableName(start.operands[0])) >= 0 and
+        start.operands[1].kind == "Literal" and start.operands[1].literalType == "Int" and
+        not start.operands[1].literalValue.startsWith("-") and start.operands[1].literalValue.length() < 10 {
+        return true
+    }
+    if not rangeInvariant(start, scan, "", names, types, active, 0) { return false }
+    plan.fixed.push(disjointCopyExpression(start))
+    return true
+}
+
+fun nestLoop(borrow loop: StatementNode, plan: NestPlan, scan: LoopSnapshotScan, open: Array<Int>,
+    names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
+    let count = loop.loopBody.statements.length()
+    if depth > 6 or count == 0 or loop.loopCondition.kind != "Binary" or loop.loopCondition.operator != "<" or
+        loop.loopCondition.operands.length() != 2 { return false }
+    let counter = boundsProofVariableName(loop.loopCondition.operands[0])
+    if counter == "" or snapshotCount(scan.assigned, counter) != 1 or
+        not rangeIsIncrement(loop.loopBody.statements[count - 1], counter) or
+        not rangeInvariant(loop.loopCondition.operands[1], scan, "", names, types, active, 0) { return false }
+    open.push(plan.counters.length())
+    plan.counters.push(counter)
+    plan.ends.push(disjointCopyExpression(loop.loopCondition.operands[1]))
+    let covered = nestBlock(loop.loopBody.statements, plan, scan, open, names, types, active, depth)
+    let _ = open.pop()
+    return covered
+}
+
+fun nestBlock(borrow statements: Array<StatementNode>, plan: NestPlan, scan: LoopSnapshotScan,
+    open: Array<Int>, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
+    var i = 0
+    while i < statements.length() {
+        if statements[i].kind == "While" {
+            plan.nested = true
+            // The counter is declared by an earlier statement of this block.
+            if statements[i].loopCondition.operands.length() != 2 { return false }
+            let counter = boundsProofVariableName(statements[i].loopCondition.operands[0])
+            var declaredAt = i - 1
+            while declaredAt >= 0 and (statements[declaredAt].kind != "Var" or
+                statements[declaredAt].variableName != counter) { declaredAt = declaredAt - 1 }
+            if declaredAt < 0 or counter == "" or
+                not nestStart(statements[declaredAt].initializer, plan, scan, open, names, types, active) or
+                not nestLoop(statements[i], plan, scan, open, names, types, active, depth + 1) { return false }
+        } else {
+            // A local of the body that hides a counter is not that counter.
+            if (statements[i].kind == "Let" or statements[i].kind == "Var") and
+                nestCounterRow(plan, open, statements[i].variableName) >= 0 { return false }
+            if not nestExpression(statements[i].initializer, plan, scan, open, names, types, active, 0) or
+                not nestExpression(statements[i].expression, plan, scan, open, names, types, active, 0) or
+                not nestExpression(statements[i].condition, plan, scan, open, names, types, active, 0) or
+                not nestExpression(statements[i].returnValue, plan, scan, open, names, types, active, 0) or
+                not nestBlock(statements[i].thenBranch.statements, plan, scan, open, names, types, active, depth + 1) or
+                not nestBlock(statements[i].elseBranch.statements, plan, scan, open, names, types, active, depth + 1) {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun planLoopNest(borrow statement: StatementNode, names: Array<String>, types: Array<String>,
+    active: Int) r: NestPlan {
+    let plan = NestPlan{ok: false, root: "", counters: Array<String>(), ends: Array<ParserExpressionNode>(),
+        fixed: Array<ParserExpressionNode>(), arrays: Array<String>(), written: Array<String>(),
+        accessArrays: Array<String>(), accessKeys: Array<String>(), accessCounters: Array<Int>(),
+        accessFixed: Array<Int>(), nested: false}
+    if statement.kind != "While" { return plan }
+    let scan = LoopSnapshotScan{known: Array<String>(), shadowed: Array<String>(),
+        assigned: Array<String>(), arrays: Array<String>(), visited: 0}
+    if not snapshotExpression(statement.loopCondition, scan, names, types, active, 0) or
+        not snapshotStatements(statement.loopBody.statements, scan, names, types, active, 0) or
+        scan.visited > 600 or scan.arrays.length() == 0 or scan.arrays.length() > 8 { return plan }
+    plan.root = boundsProofVariableName(statement.loopCondition.operands[0])
+    if plan.root == "" or snapshotListHas(scan.shadowed, plan.root) or
+        findActiveVariableTypeImpl(names, types, active, plan.root) != "Int" { return plan }
+    // A name declared twice in the nest could start from either declaration.
+    let open = Array<Int>()
+    if not nestLoop(statement, plan, scan, open, names, types, active, 0) or not plan.nested { return plan }
+    var i = 0
+    while i < scan.arrays.length() {
+        if snapshotListHas(scan.shadowed, scan.arrays[i]) { return plan }
+        plan.arrays.push(scan.arrays[i])
+        i = i + 1
+    }
+    plan.ok = plan.accessArrays.length() > 0
+    return plan
+}
+
+fun nestEmit(operation: String) r: String {
+    let reg = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + reg + " = " + operation + "\n")
+    return reg
+}
+
+fun nestAnd(left: String, right: String) r: String { return nestEmit("and i1 " + left + ", " + right) }
+
+fun nestRow(names: Array<String>, name: String) r: Int {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+///
+Emit the test and the copy without checks of `stmt`. Returns "" when the
+nest does not qualify; otherwise the block now open runs `stmt` as written,
+the caller branches from its end to the returned label and then calls
+leaveLoopNestVersion.
+///
+fun emitLoopNestVersionState(ctx: CodegenLoweringContext, stmt: StatementNode) r: String {
+    if g_nestVersionActive or getFeatureBoundsCheckEnabledImpl() == 0 or debugInfoActive() or
+        sourceCoverageActive() or safetyPanicOnOverflowImpl() { return "" }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
+    let plan = planLoopNest(stmt, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, active)
+    if not plan.ok { return "" }
+    let slots = Array<String>()
+    var i = 0
+    while i < plan.arrays.length() {
+        let index = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, plan.arrays[i])
+        if index < 0 or mapTypeState(getSharedCodegenState().varTypes[index]) != "ptr" { return "" }
+        slots.push(getSharedCodegenState().varRegs[index])
+        i = i + 1
+    }
+    let rootIndex = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, plan.root)
+    if rootIndex < 0 { return "" }
+
+    let start = emitLocalVariableLoadImpl(getSharedCodegenState().output, "i64",
+        getSharedCodegenState().varRegs[rootIndex])
+    let suffix = start.substring(1, start.length())
+    var all: String = nestEmit("icmp sge i64 " + start + ", 0")
+    let lengths = Array<String>()
+    let datas = Array<String>()
+    i = 0
+    while i < slots.length() {
+        let header = emitLocalVariableLoadImpl(getSharedCodegenState().output, "ptr", slots[i])
+        let missing = nestEmit("icmp eq ptr " + header + ", null")
+        let tag = missing.substring(1, missing.length())
+        getSharedCodegenState().output.append("  br i1 " + missing + ", label %nest_none_" + tag +
+            ", label %nest_some_" + tag + "\nnest_some_" + tag + ":\n")
+        let lengthSlot = nestEmit("getelementptr inbounds %SeenArray, ptr " + header + ", i32 0, i32 0")
+        let someLength = nestEmit("load i64, ptr " + lengthSlot + ", !tbaa !108, !range !187")
+        let dataSlot = nestEmit("getelementptr inbounds %SeenArray, ptr " + header + ", i32 0, i32 3")
+        let someData = nestEmit("load ptr, ptr " + dataSlot + ", !tbaa !104")
+        getSharedCodegenState().output.append("  br label %nest_have_" + tag + "\nnest_none_" + tag +
+            ":\n  br label %nest_have_" + tag + "\nnest_have_" + tag + ":\n")
+        let length = nestEmit("phi i64 [ " + someLength + ", %nest_some_" + tag + " ], [ 0, %nest_none_" + tag + " ]")
+        let data = nestEmit("phi ptr [ " + someData + ", %nest_some_" + tag + " ], [ null, %nest_none_" + tag + " ]")
+        lengths.push(length)
+        datas.push(data)
+        i = i + 1
+    }
+    let ends = Array<String>()
+    i = 0
+    while i < plan.ends.length() {
+        ends.push(lowerExpression(ctx, plan.ends[i]))
+        i = i + 1
+    }
+    let fixed = Array<String>()
+    i = 0
+    while i < plan.fixed.length() {
+        let value = lowerExpression(ctx, plan.fixed[i])
+        let low = nestEmit("icmp sge i64 " + value + ", 0")
+        all = nestAnd(all, low)
+        fixed.push(value)
+        i = i + 1
+    }
+    i = 0
+    while i < plan.accessArrays.length() {
+        let row = nestRow(plan.arrays, plan.accessArrays[i])
+        var inside: String = ""
+        if plan.accessCounters[i] >= 0 {
+            inside = nestEmit("icmp sle i64 " + ends[plan.accessCounters[i]] + ", " + lengths[row])
+        } else {
+            inside = nestEmit("icmp slt i64 " + fixed[plan.accessFixed[i]] + ", " + lengths[row])
+        }
+        all = nestAnd(all, inside)
+        i = i + 1
+    }
+    i = 0
+    while i < plan.arrays.length() {
+        var other = i + 1
+        while other < plan.arrays.length() {
+            if snapshotListHas(plan.written, plan.arrays[i]) or snapshotListHas(plan.written, plan.arrays[other]) {
+                let apart = nestEmit("icmp ne ptr " + datas[i] + ", " + datas[other])
+                all = nestAnd(all, apart)
+            }
+            other = other + 1
+        }
+        i = i + 1
+    }
+    getSharedCodegenState().output.append("  ; loop-nest-version: " + plan.root + "\n  br i1 " + all +
+        ", label %nest_fast_" + suffix + ", label %nest_plain_" + suffix + "\nnest_fast_" + suffix + ":\n")
+
+    let snapshotMark = boundsSnapshotMark()
+    let predicateMark = boundsPredicateMark()
+    let domain = "!{!\"nest." + suffix + "\"}"
+    i = 0
+    while i < plan.arrays.length() {
+        pushBoundsSnapshot(plan.arrays[i], lengths[i], datas[i])
+        let scope = "!{!\"nest." + suffix + "." + i.toString() + "\", " + domain + "}"
+        var others = ""
+        var other = 0
+        while other < plan.arrays.length() {
+            if other != i and (snapshotListHas(plan.written, plan.arrays[i]) or
+                snapshotListHas(plan.written, plan.arrays[other])) {
+                if others != "" { others = others + ", " }
+                others = others + "!{!\"nest." + suffix + "." + other.toString() + "\", " + domain + "}"
+            }
+            other = other + 1
+        }
+        if others != "" {
+            getSharedCodegenState().output.append(
+                "  call void @llvm.experimental.noalias.scope.decl(metadata !{" + scope + "})\n")
+            pushNestAccessTag(datas[i], ", !alias.scope !{" + scope + "}, !noalias !{" + others + "}")
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < plan.accessArrays.length() {
+        pushBoundsPredicate(plan.accessArrays[i], plan.accessKeys[i], "true")
+        i = i + 1
+    }
+    let ordinals = declarationOrdinalsWithGlobalStateImpl()
+    g_nestVersionActive = true
+    cseClear()
+    lowerStatement(ctx, stmt)
+    getSharedCodegenState().output.append("  br label %nest_done_" + suffix + "\nnest_plain_" + suffix + ":\n")
+    popBoundsSnapshots(snapshotMark)
+    popBoundsPredicates(predicateMark)
+    clearNestAccessTags()
+    // The nest as written declares the same locals, in the same slots.
+    setActiveVarCountWithGlobalStateImpl(active)
+    restoreDeclarationOrdinalsWithGlobalStateImpl(ordinals)
+    setBlockTerminatedWithGlobalStateImpl(false)
+    cseClear()
+    return "nest_done_" + suffix
+}
+
+fun leaveLoopNestVersion() r: Void { g_nestVersionActive = false }

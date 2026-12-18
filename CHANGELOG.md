@@ -29,9 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HashMap.withCapacity(n)` holds `n` entries without growing. It counted
   buckets before, so a map filled to its capacity still rehashed.
 - Empty pool slabs and parked region chunks give their pages back to the OS.
+- Loops that add into an array element run the reduction outside when a test
+  proves it safe, and nests of counting loops get one range test up front.
+  Results keep every bit and a failing index still stops at its own line.
+- Optimized x86-64 Linux builds with `--fast-math` use glibc's vector math.
 
 ### Fixed
 
+- `/` and `%` of a negative `Int` by a literal power of two rounded down
+  (`-3 / 2` was `-2`, `-3 % 8` was `5`); they now truncate as for every other
+  divisor. `x / x` and `x % x` stop the program when `x` is zero.
+- `Bitfield64` reads and writes fields that include the top bit correctly.
+- A range test before a loop no longer divides by zero when the loop would
+  not have run.
 - Fresh objects that 0.23 leaked are dropped when their statement ends: the
   receiver and default of `unwrapOr`, an object literal used in place
   (`Box{..}.value`), and either side of `?:`, also on arrays and after `?.`.

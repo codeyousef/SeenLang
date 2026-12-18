@@ -9,8 +9,8 @@ All bitfield types provide:
 - Endianness conversion via toBigEndian/toLittleEndian
 - Raw value access for serialization
 
-NOTE: Implementation uses arithmetic operations (division, modulo, multiplication)
-to simulate bitwise operations since Seen doesn't have bitwise operators.
+Fields are read with shifts and masks, so every bit pattern works, including
+64-bit values whose top bit makes the Int negative.
 ///
 
 ///
@@ -29,6 +29,19 @@ fun pow2(n: Int) r: Int {
     return result
 }
 
+// The lowest `width` bits set; all 64 from width 64 on.
+fun lowBits(width: Int) r: Int {
+    if width >= 64 { return -1 }
+    return (1 << width) - 1
+}
+
+// Shift right filling with zeros, also when the top bit is set.
+fun logicalShiftRight(value: Int, count: Int) r: Int {
+    if count <= 0 { return value }
+    if count >= 64 { return 0 }
+    return (value >> count) & lowBits(64 - count)
+}
+
 ///
 ============================================================================
 Bitfield8 - 8-bit packed bit field
@@ -39,10 +52,7 @@ class Bitfield8 {
 
     // Constructor from raw value
     static fun new(value: Int) r: Bitfield8 {
-        var masked = value % 256
-        if masked < 0 {
-            masked = masked + 256
-        }
+        var masked = value & 255
         return Bitfield8{raw: masked}
     }
 
@@ -71,11 +81,7 @@ class Bitfield8 {
         if pos < 0 or pos > 7 {
             return false
         }
-        // (raw / 2^pos) % 2 == 1
-        let divisor = pow2(pos)
-        let shifted = raw / divisor
-        let bit = shifted % 2
-        return bit == 1
+        return ((raw >> pos) & 1) == 1
     }
 
     // Set a single bit (0-7)
@@ -97,10 +103,7 @@ class Bitfield8 {
         if start < 0 or width <= 0 or start + width > 8 {
             return 0
         }
-        let divisor = pow2(start)
-        let mask = pow2(width)
-        let shifted = raw / divisor
-        return shifted % mask
+        return (raw >> start) & lowBits(width)
     }
 
     // Set a multi-bit field
@@ -111,8 +114,7 @@ class Bitfield8 {
         let currentValue = getField(start, width)
         let bitStart = pow2(start)
         let fieldContribution = currentValue * bitStart
-        let mask = pow2(width)
-        let newValue = value % mask
+        let newValue = value & lowBits(width)
         let newContribution = newValue * bitStart
         raw = raw - fieldContribution + newContribution
     }
@@ -132,7 +134,7 @@ class Bitfield8 {
     }
 
     fun toUnsigned() r: Int {
-        var result = raw % 256
+        var result = raw & 255
         if result < 0 {
             result = result + 256
         }
@@ -189,15 +191,12 @@ class Bitfield8 {
 
     fun shiftLeft(count: Int) r: Bitfield8 {
         let shifted = raw * pow2(count)
-        var masked = shifted % 256
-        if masked < 0 {
-            masked = masked + 256
-        }
+        var masked = shifted & 255
         return Bitfield8{raw: masked}
     }
 
     fun shiftRight(count: Int) r: Bitfield8 {
-        let shifted = raw / pow2(count)
+        let shifted = logicalShiftRight(raw, count)
         return Bitfield8{raw: shifted}
     }
 
@@ -263,8 +262,8 @@ class Bitfield8 {
 
     fun toHexString() r: String {
         let hexChars = "0123456789ABCDEF"
-        let hi = raw / 16
-        let lo = raw % 16
+        let hi = raw >> 4
+        let lo = raw & 15
         return hexChars.substring(hi, hi + 1) + hexChars.substring(lo, lo + 1)
     }
 
@@ -282,10 +281,7 @@ class Bitfield16 {
     var raw: Int  // Stores 16-bit value (masked to 0-65535)
 
     static fun new(value: Int) r: Bitfield16 {
-        var masked = value % 65536
-        if masked < 0 {
-            masked = masked + 65536
-        }
+        var masked = value & 65535
         return Bitfield16{raw: masked}
     }
 
@@ -295,8 +291,8 @@ class Bitfield16 {
 
     // Create from two bytes (big-endian: hi is MSB)
     static fun fromBytes(hi: Int, lo: Int) r: Bitfield16 {
-        let hiMasked = hi % 256
-        let loMasked = lo % 256
+        let hiMasked = hi & 255
+        let loMasked = lo & 255
         return Bitfield16{raw: (hiMasked * 256) + loMasked}
     }
 
@@ -305,10 +301,7 @@ class Bitfield16 {
         if pos < 0 or pos > 15 {
             return false
         }
-        let divisor = pow2(pos)
-        let shifted = raw / divisor
-        let bit = shifted % 2
-        return bit == 1
+        return ((raw >> pos) & 1) == 1
     }
 
     // Set a single bit (0-15)
@@ -330,10 +323,7 @@ class Bitfield16 {
         if start < 0 or width <= 0 or start + width > 16 {
             return 0
         }
-        let divisor = pow2(start)
-        let mask = pow2(width)
-        let shifted = raw / divisor
-        return shifted % mask
+        return (raw >> start) & lowBits(width)
     }
 
     // Set a multi-bit field
@@ -344,37 +334,36 @@ class Bitfield16 {
         let currentValue = getField(start, width)
         let bitStart = pow2(start)
         let fieldContribution = currentValue * bitStart
-        let mask = pow2(width)
-        let newValue = value % mask
+        let newValue = value & lowBits(width)
         let newContribution = newValue * bitStart
         raw = raw - fieldContribution + newContribution
     }
 
     // Byte access
     fun getHighByte() r: Int {
-        return raw / 256
+        return raw >> 8
     }
 
     fun getLowByte() r: Int {
-        return raw % 256
+        return raw & 255
     }
 
     fun setHighByte(value: Int) r: Void {
-        let lo = raw % 256
-        let hi = value % 256
+        let lo = raw & 255
+        let hi = value & 255
         raw = (hi * 256) + lo
     }
 
     fun setLowByte(value: Int) r: Void {
-        let hi = raw / 256
-        let lo = value % 256
+        let hi = raw >> 8
+        let lo = value & 255
         raw = (hi * 256) + lo
     }
 
     // Endianness conversion (byte swap)
     fun toBigEndian() r: Int {
-        let hi = raw / 256
-        let lo = raw % 256
+        let hi = raw >> 8
+        let lo = raw & 255
         return (lo * 256) + hi
     }
 
@@ -383,8 +372,8 @@ class Bitfield16 {
     }
 
     fun swapBytes() r: Bitfield16 {
-        let hi = raw / 256
-        let lo = raw % 256
+        let hi = raw >> 8
+        let lo = raw & 255
         return Bitfield16{raw: (lo * 256) + hi}
     }
 
@@ -394,7 +383,7 @@ class Bitfield16 {
     }
 
     fun toUnsigned() r: Int {
-        var result = raw % 65536
+        var result = raw & 65535
         if result < 0 {
             result = result + 65536
         }
@@ -451,15 +440,12 @@ class Bitfield16 {
 
     fun shiftLeft(count: Int) r: Bitfield16 {
         let shifted = raw * pow2(count)
-        var masked = shifted % 65536
-        if masked < 0 {
-            masked = masked + 65536
-        }
+        var masked = shifted & 65535
         return Bitfield16{raw: masked}
     }
 
     fun shiftRight(count: Int) r: Bitfield16 {
-        let shifted = raw / pow2(count)
+        let shifted = logicalShiftRight(raw, count)
         return Bitfield16{raw: shifted}
     }
 
@@ -528,7 +514,7 @@ class Bitfield16 {
         var result = ""
         var shift = 12
         while shift >= 0 {
-            let nibble = (raw / pow2(shift)) % 16
+            let nibble = (raw >> shift) & 15
             result = result + hexChars.substring(nibble, nibble + 1)
             shift = shift - 4
         }
@@ -552,10 +538,7 @@ class Bitfield32 {
     static let MASK32: Int = 4294967295  // 0xFFFFFFFF
 
     static fun new(value: Int) r: Bitfield32 {
-        var masked = value % 4294967296
-        if masked < 0 {
-            masked = masked + 4294967296
-        }
+        var masked = value & 4294967295
         return Bitfield32{raw: masked}
     }
 
@@ -565,8 +548,8 @@ class Bitfield32 {
 
     // Create from two 16-bit words
     static fun fromWords(hi: Int, lo: Int) r: Bitfield32 {
-        let hiMasked = hi % 65536
-        let loMasked = lo % 65536
+        let hiMasked = hi & 65535
+        let loMasked = lo & 65535
         return Bitfield32{raw: (hiMasked * 65536) + loMasked}
     }
 
@@ -575,10 +558,7 @@ class Bitfield32 {
         if pos < 0 or pos > 31 {
             return false
         }
-        let divisor = pow2(pos)
-        let shifted = raw / divisor
-        let bit = shifted % 2
-        return bit == 1
+        return ((raw >> pos) & 1) == 1
     }
 
     // Set a single bit (0-31)
@@ -600,10 +580,7 @@ class Bitfield32 {
         if start < 0 or width <= 0 or start + width > 32 {
             return 0
         }
-        let divisor = pow2(start)
-        let mask = pow2(width)
-        let shifted = raw / divisor
-        return shifted % mask
+        return (raw >> start) & lowBits(width)
     }
 
     // Set a multi-bit field
@@ -614,8 +591,7 @@ class Bitfield32 {
         let currentValue = getField(start, width)
         let bitStart = pow2(start)
         let fieldContribution = currentValue * bitStart
-        let mask = pow2(width)
-        let newValue = value % mask
+        let newValue = value & lowBits(width)
         let newContribution = newValue * bitStart
         raw = raw - fieldContribution + newContribution
     }
@@ -623,30 +599,30 @@ class Bitfield32 {
     // Word access (0=low, 1=high)
     fun getWord(index: Int) r: Int {
         if index == 0 {
-            return raw % 65536
+            return raw & 65535
         } else if index == 1 {
-            return (raw / 65536) % 65536
+            return (raw >> 16) & 65535
         }
         return 0
     }
 
     fun setWord(index: Int, value: Int) r: Void {
-        let valueMasked = value % 65536
+        let valueMasked = value & 65535
         if index == 0 {
-            let hi = raw / 65536
+            let hi = raw >> 16
             raw = (hi * 65536) + valueMasked
         } else if index == 1 {
-            let lo = raw % 65536
+            let lo = raw & 65535
             raw = (valueMasked * 65536) + lo
         }
     }
 
     // Endianness conversion (byte swap)
     fun toBigEndian() r: Int {
-        let b0 = raw % 256
-        let b1 = (raw / 256) % 256
-        let b2 = (raw / 65536) % 256
-        let b3 = (raw / 16777216) % 256
+        let b0 = raw & 255
+        let b1 = (raw >> 8) & 255
+        let b2 = (raw >> 16) & 255
+        let b3 = (raw >> 24) & 255
         return (b0 * 16777216) + (b1 * 65536) + (b2 * 256) + b3
     }
 
@@ -713,15 +689,12 @@ class Bitfield32 {
 
     fun shiftLeft(count: Int) r: Bitfield32 {
         let shifted = raw * pow2(count)
-        var masked = shifted % 4294967296
-        if masked < 0 {
-            masked = masked + 4294967296
-        }
+        var masked = shifted & 4294967295
         return Bitfield32{raw: masked}
     }
 
     fun shiftRight(count: Int) r: Bitfield32 {
-        let shifted = raw / pow2(count)
+        let shifted = logicalShiftRight(raw, count)
         return Bitfield32{raw: shifted}
     }
 
@@ -790,7 +763,7 @@ class Bitfield32 {
         var result = ""
         var shift = 28
         while shift >= 0 {
-            let nibble = (raw / pow2(shift)) % 16
+            let nibble = (raw >> shift) & 15
             result = result + hexChars.substring(nibble, nibble + 1)
             shift = shift - 4
         }
@@ -822,7 +795,7 @@ class Bitfield64 {
     static fun fromWords(hi: Int, lo: Int) r: Bitfield64 {
         // hi << 32 | lo = hi * 2^32 + lo
         let hiContrib = hi * 4294967296
-        let loMasked = lo % 4294967296
+        let loMasked = lo & 4294967295
         return Bitfield64{raw: hiContrib + loMasked}
     }
 
@@ -831,10 +804,7 @@ class Bitfield64 {
         if pos < 0 or pos > 63 {
             return false
         }
-        let divisor = pow2(pos)
-        let shifted = raw / divisor
-        let bit = shifted % 2
-        return bit == 1
+        return ((raw >> pos) & 1) == 1
     }
 
     // Set a single bit (0-63)
@@ -856,14 +826,7 @@ class Bitfield64 {
         if start < 0 or width <= 0 or start + width > 64 {
             return 0
         }
-        let divisor = pow2(start)
-        var mask = pow2(width)
-        // Handle full 64-bit width specially
-        if width == 64 {
-            mask = -1  // All bits set
-        }
-        let shifted = raw / divisor
-        return shifted % mask
+        return (raw >> start) & lowBits(width)
     }
 
     // Set a multi-bit field
@@ -874,11 +837,7 @@ class Bitfield64 {
         let currentValue = getField(start, width)
         let bitStart = pow2(start)
         let fieldContribution = currentValue * bitStart
-        var mask = pow2(width)
-        if width == 64 {
-            mask = -1
-        }
-        let newValue = value % mask
+        let newValue = value & lowBits(width)
         let newContribution = newValue * bitStart
         raw = raw - fieldContribution + newContribution
     }
@@ -886,34 +845,34 @@ class Bitfield64 {
     // Word access (32-bit words, 0=low, 1=high)
     fun getWord32(index: Int) r: Int {
         if index == 0 {
-            return raw % 4294967296
+            return raw & 4294967295
         } else if index == 1 {
-            return (raw / 4294967296) % 4294967296
+            return (raw >> 32) & 4294967295
         }
         return 0
     }
 
     fun setWord32(index: Int, value: Int) r: Void {
-        let valueMasked = value % 4294967296
+        let valueMasked = value & 4294967295
         if index == 0 {
-            let hi = raw / 4294967296
+            let hi = raw >> 32
             raw = (hi * 4294967296) + valueMasked
         } else if index == 1 {
-            let lo = raw % 4294967296
+            let lo = raw & 4294967295
             raw = (valueMasked * 4294967296) + lo
         }
     }
 
     // Endianness conversion (byte swap)
     fun toBigEndian() r: Int {
-        let b0 = raw % 256
-        let b1 = (raw / 256) % 256
-        let b2 = (raw / 65536) % 256
-        let b3 = (raw / 16777216) % 256
-        let b4 = (raw / 4294967296) % 256
-        let b5 = (raw / 1099511627776) % 256
-        let b6 = (raw / 281474976710656) % 256
-        let b7 = (raw / 72057594037927936) % 256
+        let b0 = raw & 255
+        let b1 = (raw >> 8) & 255
+        let b2 = (raw >> 16) & 255
+        let b3 = (raw >> 24) & 255
+        let b4 = (raw >> 32) & 255
+        let b5 = (raw >> 40) & 255
+        let b6 = (raw >> 48) & 255
+        let b7 = (raw >> 56) & 255
         let hi = (b0 * 16777216) + (b1 * 65536) + (b2 * 256) + b3
         let lo = (b4 * 16777216) + (b5 * 65536) + (b6 * 256) + b7
         return (hi * 4294967296) + lo
@@ -986,7 +945,7 @@ class Bitfield64 {
     }
 
     fun shiftRight(count: Int) r: Bitfield64 {
-        let shifted = raw / pow2(count)
+        let shifted = logicalShiftRight(raw, count)
         return Bitfield64{raw: shifted}
     }
 
@@ -1055,7 +1014,7 @@ class Bitfield64 {
         var result = ""
         var shift = 60
         while shift >= 0 {
-            let nibble = (raw / pow2(shift)) % 16
+            let nibble = (raw >> shift) & 15
             result = result + hexChars.substring(nibble, nibble + 1)
             shift = shift - 4
         }

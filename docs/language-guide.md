@@ -1091,7 +1091,8 @@ Integer arithmetic is defined for every input. `+`, `-`, `*`, unary `-` and
 `9223372036854775807 + 1` is `-9223372036854775808`. Division and remainder by
 zero stop the program (`PANIC: integer division by zero at file.seen:LINE`),
 and the one overflowing quotient, the minimum integer divided by `-1`, wraps to
-the minimum integer with remainder `0`.
+the minimum integer with remainder `0`. A quotient is rounded toward zero and a
+remainder has the sign of the dividend: `-3 / 2` is `-1` and `-3 % 8` is `-3`.
 
 Shift counts are reduced to the operand width (`x << 70` on an `Int` shifts
 by 6), so a shift never has an undefined result.
@@ -1127,8 +1128,10 @@ fun dot(a: Array<Float>, b: Array<Float>) r: Float {
 }
 ```
 
-`--fast-math` applies the same relaxation to a whole program. Neither changes
-memory safety; both change numeric results.
+`--fast-math` applies the same relaxation to a whole program, and on x86-64
+Linux lets vectorized loops call the C library's vector `sin`, `cos`, `exp`,
+`log` and `pow`, whose last digits can differ from the scalar ones. Neither
+changes memory safety; both change numeric results.
 
 ### Comparison
 

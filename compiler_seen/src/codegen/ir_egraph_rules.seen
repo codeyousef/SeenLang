@@ -12,8 +12,6 @@ Returns an action string for integer binary operations:
   "shl_add:N" = emit (x << N) + x
   "shl_sub:N" = emit (x << N) - x
   "neg" = emit sub 0, x
-  "and:N" = emit and x, N
-  "ashr:N" = emit ashr x, N
 ///
 fun egraphLookup(op: String, leftLitVal: String, rightLitVal: String, leftIsLit: Bool, rightIsLit: Bool) r: String {
     // Addition identity: x + 0 -> x, 0 + x -> x
@@ -56,34 +54,11 @@ fun egraphLookup(op: String, leftLitVal: String, rightLitVal: String, leftIsLit:
         if rightIsLit and rightLitVal == "10" { return "shl_add2:3,1" }
         if rightIsLit and rightLitVal == "12" { return "shl_add2:3,2" }
     }
-    // Division rules
+    // Division truncates toward zero and traps on a zero divisor, so neither
+    // `x / 2^N` -> shift nor `x % 2^N` -> mask holds for a negative x, and
+    // `0 / x` is not a constant. LLVM picks the shift when x is known >= 0.
     if op == "/" {
         if rightIsLit and rightLitVal == "1" { return "identity_left" }
-        if leftIsLit and leftLitVal == "0" { return "const:0" }
-        if rightIsLit and rightLitVal == "2" { return "ashr:1" }
-        if rightIsLit and rightLitVal == "4" { return "ashr:2" }
-        if rightIsLit and rightLitVal == "8" { return "ashr:3" }
-        if rightIsLit and rightLitVal == "16" { return "ashr:4" }
-        if rightIsLit and rightLitVal == "32" { return "ashr:5" }
-        if rightIsLit and rightLitVal == "64" { return "ashr:6" }
-        if rightIsLit and rightLitVal == "128" { return "ashr:7" }
-        if rightIsLit and rightLitVal == "256" { return "ashr:8" }
-        if rightIsLit and rightLitVal == "512" { return "ashr:9" }
-        if rightIsLit and rightLitVal == "1024" { return "ashr:10" }
-    }
-    // Modulo -> bitwise AND for power-of-2: x % 2^N -> x & (2^N - 1)
-    if op == "%" {
-        if leftIsLit and leftLitVal == "0" { return "const:0" }
-        if rightIsLit and rightLitVal == "2" { return "and:1" }
-        if rightIsLit and rightLitVal == "4" { return "and:3" }
-        if rightIsLit and rightLitVal == "8" { return "and:7" }
-        if rightIsLit and rightLitVal == "16" { return "and:15" }
-        if rightIsLit and rightLitVal == "32" { return "and:31" }
-        if rightIsLit and rightLitVal == "64" { return "and:63" }
-        if rightIsLit and rightLitVal == "128" { return "and:127" }
-        if rightIsLit and rightLitVal == "256" { return "and:255" }
-        if rightIsLit and rightLitVal == "512" { return "and:511" }
-        if rightIsLit and rightLitVal == "1024" { return "and:1023" }
     }
     // Bitwise AND rules
     if op == "&" {
@@ -136,8 +111,7 @@ Returns action string: "" = no opt, "const:N" or "identity_left" etc.
 ///
 fun egraphSelfComparison(op: String) r: String {
     if op == "-" { return "const:0" }
-    if op == "/" { return "const:1" }
-    if op == "%" { return "const:0" }
+    // `x / x` and `x % x` stay: both trap when x is zero.
     if op == "&" { return "identity_left" }
     if op == "|" { return "identity_left" }
     if op == "^" { return "const:0" }

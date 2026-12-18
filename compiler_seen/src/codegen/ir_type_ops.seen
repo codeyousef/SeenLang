@@ -427,35 +427,15 @@ fun emitBinaryOpImpl(output: StringBuilder, boundsLabelBox: Array<Int>,
                 return fRemRes
             }
         } else {
-            var modHandled = false
-            // FEL-1553: unsigned remainder for UInt64 (and the power-of-two
-            // and-mask shortcuts are sign-agnostic, so they stay shared).
+            // FEL-1553: unsigned remainder for UInt64.
             var remOp = "srem"
             if leftType == "UInt64" or rightType == "UInt64" {
                 remOp = "urem"
             }
-            if rightReg == "2" {
-                output.append("  " + resultReg + " = and i64 " + leftReg + ", 1 ; srem %x, 2 -> and %x, 1\n")
-                modHandled = true
-            }
-            if not modHandled and rightReg == "4" {
-                output.append("  " + resultReg + " = and i64 " + leftReg + ", 3 ; srem %x, 4 -> and %x, 3\n")
-                modHandled = true
-            }
-            if not modHandled and rightReg == "8" {
-                output.append("  " + resultReg + " = and i64 " + leftReg + ", 7 ; srem %x, 8 -> and %x, 7\n")
-                modHandled = true
-            }
-            if not modHandled and rightReg == "16" {
-                output.append("  " + resultReg + " = and i64 " + leftReg + ", 15 ; srem %x, 16 -> and %x, 15\n")
-                modHandled = true
-            }
-            if not modHandled {
-                if integerDivisorNeedsCheckImpl(rightExprKind, rightReg) {
-                    output.append("  " + resultReg + " = call i64 @__seen_" + remOp + "(i64 " + leftReg + ", i64 " + rightReg + ", i64 " + safetyLineImpl().toString() + ")\n")
-                } else {
-                    output.append("  " + resultReg + " = " + remOp + " i64 " + leftReg + ", " + rightReg + "\n")
-                }
+            if integerDivisorNeedsCheckImpl(rightExprKind, rightReg) {
+                output.append("  " + resultReg + " = call i64 @__seen_" + remOp + "(i64 " + leftReg + ", i64 " + rightReg + ", i64 " + safetyLineImpl().toString() + ")\n")
+            } else {
+                output.append("  " + resultReg + " = " + remOp + " i64 " + leftReg + ", " + rightReg + "\n")
             }
         }
         opHandled = true

@@ -1,0 +1,118 @@
+// One test before the nest, then a copy without checks: same results as the
+// checked copy for arrays swapped between calls, hidden counters and starts
+// that depend on an outer counter.
+fun pairs(x: Array<Float>, v: Array<Float>, m: Array<Float>, n: Int) r: Void {
+    var i = 0
+    while i < n {
+        var j = i + 1
+        while j < n {
+            let d = x[i] - x[j]
+            let pull = d / (d * d + 0.5)
+            v[i] = v[i] - pull * m[j]
+            v[j] = v[j] + pull * m[i]
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+fun pairsPlain(x: Array<Float>, v: Array<Float>, m: Array<Float>, n: Int) r: Void {
+    var i = 0
+    while i < n {
+        var j = i + 1
+        while j < n {
+            let d = x[i + 0 * j] - x[j + 0 * i]
+            let pull = d / (d * d + 0.5)
+            v[i + 0 * j] = v[i + 0 * j] - pull * m[j + 0 * i]
+            v[j + 0 * i] = v[j + 0 * i] + pull * m[i + 0 * j]
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+// Each step reads what the previous one wrote through the other name.
+fun step(from: Array<Float>, to: Array<Float>, n: Int) r: Void {
+    var pass = 0
+    while pass < 2 {
+        var i = 0
+        while i < n {
+            to[i] = from[i] * 0.5 + to[i]
+            i = i + 1
+        }
+        pass = pass + 1
+    }
+}
+fun pingPong(n: Int, rounds: Int) r: Float {
+    var a = Array<Float>(n, 1.0)
+    var b = Array<Float>(n, 0.25)
+    var round = 0
+    while round < rounds {
+        step(a, b, n)
+        let t = a
+        a = b
+        b = t
+        round = round + 1
+    }
+    return a[0] + b[n - 1]
+}
+fun pingPongScalar(rounds: Int) r: Float {
+    var a = 1.0
+    var b = 0.25
+    var round = 0
+    while round < rounds {
+        b = a * 0.5 + b
+        b = a * 0.5 + b
+        let t = a
+        a = b
+        b = t
+        round = round + 1
+    }
+    return a + b
+}
+fun hidden(a: Array<Int>, n: Int) r: Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        var j = 0
+        while j < n {
+            if j == 0 {
+                let i = 3
+                total = total + a[i]
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return total
+}
+fun main() r: Int {
+    var n = 2
+    while n < 24 {
+        let x = Array<Float>(n, 0.0)
+        let m = Array<Float>(n, 0.0)
+        let v = Array<Float>(n, 0.125)
+        let w = Array<Float>(n, 0.125)
+        var i = 0
+        while i < n {
+            x[i] = (i * i % 7).toFloat() * 1.75 - 3.0
+            m[i] = 1.0 / (i + 1).toFloat()
+            i = i + 1
+        }
+        var round = 0
+        while round < 5 {
+            pairs(x, v, m, n)
+            pairsPlain(x, w, m, n)
+            round = round + 1
+        }
+        i = 0
+        while i < n {
+            if v[i] != w[i] { println("FAIL pairs {n} {i}"); return 1 }
+            i = i + 1
+        }
+        n = n + 1
+    }
+    if pingPong(16, 9) != pingPongScalar(9) or pingPong(3, 4) != pingPongScalar(4) { println("FAIL ping pong"); return 2 }
+    let a = [10, 20, 30, 40]
+    if hidden(a, 2) != 80 { println("FAIL hidden counter"); return 3 }
+    println("PASS: loop nest versions agree")
+    return 0
+}

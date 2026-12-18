@@ -12019,6 +12019,8 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("codegen.ir_generic_aggregate_visit")
         modules.push("codegen.ir_bounds_proof")
         modules.push("codegen.ir_bounds_proof_state")
+        modules.push("codegen.ir_reduction_swap")
+        modules.push("codegen.ir_nest_version")
         modules.push("codegen.simd_report")
         modules.push("codegen.ir_struct_gen")
         modules.push("codegen.ir_struct_literal_driver")
@@ -15881,8 +15883,27 @@ fun sourcesNeedTeeHardwareRuntime(modulePaths: Array<String>) r: Bool {
     return false
 }
 
+// glibc's vector sin, cos, exp, log and pow round differently from the scalar
+// ones (up to a few units in the last place), so loops call them only under
+// --fast-math, in optimized native builds for x86-64 Linux with libmvec.
+var g_vectorMathProbe: Int = -1
+fun vectorMathLibraryEnabled(target: String) r: Bool {
+    if g_fastMathCli != 1 or g_fastMode == 1 { return false }
+    if target != "" and target != "linux-x86_64" { return false }
+    if g_vectorMathProbe < 0 {
+        g_vectorMathProbe = 0
+        let machine: CommandResult = runCommand("uname -sm")
+        let library: CommandResult = runCommand("clang -print-file-name=libmvec.so")
+        // clang prints the bare name back when it has no such library.
+        if commandWasSuccessful(machine) and machine.output.contains("Linux x86_64") and
+            commandWasSuccessful(library) and library.output.contains("/") { g_vectorMathProbe = 1 }
+    }
+    return g_vectorMathProbe == 1
+}
+
 fun buildTargetLinkLibraries(target: String, hasGpuRuntime: Bool) r: String {
     var libs = " -lm -lpthread"
+    if vectorMathLibraryEnabled(target) { libs = " -lmvec -lm -lpthread" }
     if target == "windows-x86_64" {
         libs = " -ladvapi32"
     } else {
@@ -16372,8 +16393,11 @@ fun compileOptimizeModulesPhase(
         // profile flags: LLD produces those at its own post-link phase.
         // The per-module optimizer sees the same CPU as code generation, so
         // its unrolling and the later ThinLTO SLP pass see real vector costs.
-        let moduleOptCpuFlag = moduleOptCpuOption(targetCpu, simdPolicy,
+        var moduleOptCpuFlag = moduleOptCpuOption(targetCpu, simdPolicy,
             normalizedCrossTarget)
+        if simdPolicy != "none" and vectorMathLibraryEnabled(normalizedCrossTarget) {
+            moduleOptCpuFlag = moduleOptCpuFlag + " -vector-library=LIBMVEC"
+        }
         var moduleDefaultPipeline = "default"
         if pgoMode != "" and g_ltoMode == "thin" and g_fastMode == 0 and
             g_picMode == 0 and moduleInstrumentationFlags == "" {

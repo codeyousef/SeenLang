@@ -1,0 +1,603 @@
+/// Reduction loop swap. Strict IEEE addition is not associative, so
+///
+///     while j < jEnd {
+///         var sum = start
+///         var k = kStart
+///         while k < kEnd { sum = sum + f(j, k); k = k + 1 }
+///         out[j] = sum
+///         j = j + 1
+///     }
+///
+/// runs one addition at a time. Keeping the sums in `out` and running k
+/// outside adds the same terms to each out[j] in the same order, so the result
+/// is bit-for-bit the same, and all lanes of j advance at once. A guard checks
+/// first that nothing can tell the two apart: every access of the nest is in
+/// range and `out` shares no storage with an array that is read. When it does
+/// not hold, the loop runs as written, with every check where it was.
+import parser.real_parser.{StatementNode, ParserExpressionNode, BlockNode, FunctionNode, ProgramNode}
+import codegen.ir_bounds_proof.{boundsProofVariableName, boundsExprKey, rangeIsIncrement}
+import codegen.ir_bounds_proof_state.{pushBoundsSnapshot, popBoundsSnapshots, boundsSnapshotMark, pushBoundsPredicate, popBoundsPredicates, boundsPredicateMark}
+import codegen.ir_call_runtime_plan.{isMathRuntimeCallPlanImpl}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getGlobalCurrentClassNameImpl, declarationOrdinalsWithGlobalStateImpl, restoreDeclarationOrdinalsWithGlobalStateImpl}
+import codegen.ir_codegen_metrics_state.{cseClear}
+import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerStatement}
+import codegen.ir_optimization.{getNextRegFn, safetyPanicOnOverflowImpl}
+import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl}
+import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl, findActiveVariableTypeImpl}
+import codegen.debug_info_state.{debugInfoActive}
+import codegen.source_coverage_state.{sourceCoverageActive}
+import typechecker.ownership_rules.{disjointCopyExpression}
+
+// Functions of the module being lowered that only compute a number from their
+// numeric parameters: no memory, no trap, no other call. A name declared
+// twice is not recorded.
+var g_pureScalarNames: Array<String> = Array<String>()
+var g_moduleFunctionNames: Array<String> = Array<String>()
+
+fun swapHas(names: Array<String>, name: String) r: Bool {
+    var i = 0
+    while i < names.length() {
+        if names[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun swapScalarType(typeName: String) r: Bool {
+    return typeName == "Int" or typeName == "Float"
+}
+
+fun swapNonzeroLiteral(borrow expression: ParserExpressionNode) r: Bool {
+    return expression.kind == "Literal" and expression.literalType == "Int" and
+        expression.literalValue != "0" and expression.literalValue != ""
+}
+
+// Type ("Int"/"Float") of an expression that computes a number without memory
+// access, trap or effect, or "" for anything else. `names`/`types` are the
+// scalars in scope.
+fun pureScalarExpressionType(borrow expression: ParserExpressionNode, names: Array<String>,
+    types: Array<String>, depth: Int) r: String {
+    if depth > 32 { return "" }
+    if expression.kind == "Literal" {
+        if swapScalarType(expression.literalType) { return expression.literalType }
+        return ""
+    }
+    let variable = boundsProofVariableName(expression)
+    if variable != "" {
+        var i = names.length() - 1
+        while i >= 0 {
+            if names[i] == variable { return types[i] }
+            i = i - 1
+        }
+        return ""
+    }
+    if expression.kind == "Unary" and expression.operator == "-" and expression.operands.length() == 1 {
+        return pureScalarExpressionType(expression.operands[0], names, types, depth + 1)
+    }
+    if expression.kind == "Binary" and expression.operands.length() == 2 {
+        let op = expression.operator
+        if op != "+" and op != "-" and op != "*" and op != "/" and op != "%" { return "" }
+        let left = pureScalarExpressionType(expression.operands[0], names, types, depth + 1)
+        let right = pureScalarExpressionType(expression.operands[1], names, types, depth + 1)
+        if left == "" or left != right { return "" }
+        if left == "Int" and (op == "/" or op == "%") and not swapNonzeroLiteral(expression.operands[1]) { return "" }
+        return left
+    }
+    if expression.kind == "MethodCall" and expression.callee == "toFloat" and
+        expression.operands.length() == 0 and expression.arguments.length() == 0 {
+        var i = names.length() - 1
+        while i >= 0 {
+            if names[i] == expression.literalValue {
+                if types[i] == "Int" { return "Float" }
+                return ""
+            }
+            i = i - 1
+        }
+        return ""
+    }
+    if expression.kind == "Call" and expression.callee.startsWith("__") and
+        isMathRuntimeCallPlanImpl(expression.callee) and expression.arguments.length() > 0 {
+        var i = 0
+        while i < expression.arguments.length() {
+            if pureScalarExpressionType(expression.arguments[i], names, types, depth + 1) != "Float" { return "" }
+            i = i + 1
+        }
+        return "Float"
+    }
+    return ""
+}
+
+fun isPureScalarFunction(borrow function: FunctionNode) r: Bool {
+    if function.isAsync or function.isExtern or function.decorators.length() != 0 { return false }
+    if not swapScalarType(normalizeDeclaredTypeNodeImpl(function.returnType)) { return false }
+    let names = Array<String>()
+    let types = Array<String>()
+    var i = 0
+    while i < function.params.length() {
+        let typeName = normalizeDeclaredTypeNodeImpl(function.params[i].paramType)
+        if not swapScalarType(typeName) { return false }
+        names.push(function.params[i].name)
+        types.push(typeName)
+        i = i + 1
+    }
+    let count = function.body.statements.length()
+    if count == 0 or count > 32 { return false }
+    i = 0
+    while i < count {
+        let statement = function.body.statements[i]
+        if statement.kind == "Return" {
+            return i == count - 1 and pureScalarExpressionType(statement.returnValue, names, types, 0) ==
+                normalizeDeclaredTypeNodeImpl(function.returnType)
+        }
+        if statement.kind != "Let" or statement.variableName == "" { return false }
+        let typeName = pureScalarExpressionType(statement.initializer, names, types, 0)
+        if typeName == "" { return false }
+        let declared = normalizeDeclaredTypeNodeImpl(statement.variableType)
+        if declared != "" and declared != typeName { return false }
+        names.push(statement.variableName)
+        types.push(typeName)
+        i = i + 1
+    }
+    return false
+}
+
+fun resetPureScalarFunctions() r: Void {
+    g_pureScalarNames = Array<String>()
+    g_moduleFunctionNames = Array<String>()
+}
+
+fun addPureScalarFunctions(program: ProgramNode) r: Void {
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            let name = program.items[i].function.name
+            let seen = swapHas(g_moduleFunctionNames, name)
+            g_moduleFunctionNames.push(name)
+            if not seen and isPureScalarFunction(program.items[i].function) {
+                g_pureScalarNames.push(name)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun pureScalarFunctionNamed(name: String) r: Bool {
+    if not swapHas(g_pureScalarNames, name) { return false }
+    var count = 0
+    var i = 0
+    while i < g_moduleFunctionNames.length() {
+        if g_moduleFunctionNames[i] == name { count = count + 1 }
+        i = i + 1
+    }
+    return count == 1
+}
+
+// array[jStride * j + kStride * k + offsets...]; a stride kind is 0 (absent),
+// 1 (the variable itself) or 2 (times a loop-invariant factor).
+class SwapAccess {
+    var array: String
+    var index: ParserExpressionNode
+    var jKind: Int
+    var jFactor: ParserExpressionNode
+    var kKind: Int
+    var kFactor: ParserExpressionNode
+    var offsets: Array<ParserExpressionNode>
+}
+
+class ReductionSwapPlan {
+    var ok: Bool
+    var lane: String
+    var step: String
+    var total: String
+    var element: String
+    var laneEnd: ParserExpressionNode
+    var stepStart: ParserExpressionNode
+    var stepEnd: ParserExpressionNode
+    var start: ParserExpressionNode
+    var resumes: Bool
+    var accesses: Array<SwapAccess>
+}
+
+fun emptyReductionSwapPlan() r: ReductionSwapPlan {
+    return ReductionSwapPlan{ok: false, lane: "", step: "", total: "", element: "",
+        laneEnd: ParserExpressionNode.new(), stepStart: ParserExpressionNode.new(),
+        stepEnd: ParserExpressionNode.new(), start: ParserExpressionNode.new(), resumes: false,
+        accesses: Array<SwapAccess>()}
+}
+
+fun swapIsLoopName(plan: ReductionSwapPlan, name: String) r: Bool {
+    return name == plan.lane or name == plan.step or name == plan.total
+}
+
+// An Int that no statement of the nest can change; evaluating it has no effect.
+fun swapInvariant(borrow expression: ParserExpressionNode, plan: ReductionSwapPlan, names: Array<String>,
+    types: Array<String>, active: Int, depth: Int) r: Bool {
+    if depth > 16 { return false }
+    if expression.kind == "Literal" { return expression.literalType == "Int" }
+    let variable = boundsProofVariableName(expression)
+    if variable != "" {
+        return not swapIsLoopName(plan, variable) and
+            findActiveVariableTypeImpl(names, types, active, variable) == "Int"
+    }
+    if expression.kind == "Binary" and expression.operands.length() == 2 {
+        let op = expression.operator
+        if op != "+" and op != "-" and op != "*" { return false }
+        return swapInvariant(expression.operands[0], plan, names, types, active, depth + 1) and
+            swapInvariant(expression.operands[1], plan, names, types, active, depth + 1)
+    }
+    return false
+}
+
+fun swapAddTerm(borrow term: ParserExpressionNode, access: SwapAccess, plan: ReductionSwapPlan,
+    names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Bool {
+    if depth > 8 { return false }
+    if swapInvariant(term, plan, names, types, active, 0) {
+        access.offsets.push(disjointCopyExpression(term))
+        return access.offsets.length() <= 2
+    }
+    if term.kind == "Binary" and term.operator == "+" and term.operands.length() == 2 {
+        return swapAddTerm(term.operands[0], access, plan, names, types, active, depth + 1) and
+            swapAddTerm(term.operands[1], access, plan, names, types, active, depth + 1)
+    }
+    var name = boundsProofVariableName(term)
+    var kind = 1
+    var factor = ParserExpressionNode.new()
+    if name == "" and term.kind == "Binary" and term.operator == "*" and term.operands.length() == 2 {
+        kind = 2
+        name = boundsProofVariableName(term.operands[0])
+        if (name == plan.lane or name == plan.step) and name != "" {
+            if not swapInvariant(term.operands[1], plan, names, types, active, 0) { return false }
+            factor = disjointCopyExpression(term.operands[1])
+        } else {
+            name = boundsProofVariableName(term.operands[1])
+            if not swapInvariant(term.operands[0], plan, names, types, active, 0) { return false }
+            factor = disjointCopyExpression(term.operands[0])
+        }
+    }
+    if name == "" { return false }
+    if name == plan.lane and access.jKind == 0 {
+        access.jKind = kind
+        access.jFactor = factor
+        return true
+    }
+    if name == plan.step and access.kKind == 0 {
+        access.kKind = kind
+        access.kFactor = factor
+        return true
+    }
+    return false
+}
+
+// Records array[index]; lanes must be adjacent (or all the same element), or
+// the swap would turn a sequential walk into a strided one.
+fun swapRecordAccess(borrow access: ParserExpressionNode, plan: ReductionSwapPlan, names: Array<String>,
+    types: Array<String>, active: Int) r: Bool {
+    if access.kind != "IndexAccess" or access.operands.length() != 2 { return false }
+    let array = boundsProofVariableName(access.operands[0])
+    if array == "" or plan.accesses.length() >= 8 or
+        findActiveVariableTypeImpl(names, types, active, array) != "Array<" + plan.element + ">" { return false }
+    let record = SwapAccess{array: array, index: disjointCopyExpression(access.operands[1]), jKind: 0,
+        jFactor: ParserExpressionNode.new(), kKind: 0, kFactor: ParserExpressionNode.new(),
+        offsets: Array<ParserExpressionNode>()}
+    if not swapAddTerm(access.operands[1], record, plan, names, types, active, 0) { return false }
+    if record.jKind == 2 { return false }
+    plan.accesses.push(record)
+    return true
+}
+
+// A value computed from array elements, numbers and pure functions of them.
+fun swapValueType(borrow expression: ParserExpressionNode, plan: ReductionSwapPlan, names: Array<String>,
+    types: Array<String>, active: Int, depth: Int) r: String {
+    if depth > 24 { return "" }
+    if expression.kind == "Literal" {
+        if swapScalarType(expression.literalType) { return expression.literalType }
+        return ""
+    }
+    let variable = boundsProofVariableName(expression)
+    if variable != "" {
+        if variable == plan.total { return "" }
+        if variable == plan.step { return "Int" }
+        let typeName = findActiveVariableTypeImpl(names, types, active, variable)
+        if swapScalarType(typeName) { return typeName }
+        return ""
+    }
+    if expression.kind == "IndexAccess" {
+        if not swapRecordAccess(expression, plan, names, types, active) { return "" }
+        return plan.element
+    }
+    if expression.kind == "Binary" and expression.operands.length() == 2 {
+        let op = expression.operator
+        if op != "+" and op != "-" and op != "*" and op != "/" { return "" }
+        let left = swapValueType(expression.operands[0], plan, names, types, active, depth + 1)
+        let right = swapValueType(expression.operands[1], plan, names, types, active, depth + 1)
+        if left == "" or left != right { return "" }
+        if left == "Int" and op == "/" and not swapNonzeroLiteral(expression.operands[1]) { return "" }
+        return left
+    }
+    if expression.kind == "Call" and expression.arguments.length() > 0 {
+        if getGlobalCurrentClassNameImpl() != "" or
+            findActiveVariableTypeImpl(names, types, active, expression.callee) != "" or
+            not pureScalarFunctionNamed(expression.callee) { return "" }
+        var i = 0
+        while i < expression.arguments.length() {
+            if swapValueType(expression.arguments[i], plan, names, types, active, depth + 1) == "" { return "" }
+            i = i + 1
+        }
+        // The checker already matched the arguments; a pure function returns
+        // the one element type this nest adds up.
+        return plan.element
+    }
+    return ""
+}
+
+fun swapAssignmentValue(borrow statement: StatementNode, target: String) r: ParserExpressionNode {
+    if statement.kind == "Assignment" and statement.variableName == target {
+        return disjointCopyExpression(statement.initializer)
+    }
+    if statement.kind == "Expression" and statement.expression.kind == "Assignment" and
+        statement.expression.variableName == target and statement.expression.operands.length() == 1 {
+        return disjointCopyExpression(statement.expression.operands[0])
+    }
+    return ParserExpressionNode.new()
+}
+
+fun swapLoopVariable(borrow condition: ParserExpressionNode) r: String {
+    if condition.kind != "Binary" or condition.operator != "<" or condition.operands.length() != 2 { return "" }
+    return boundsProofVariableName(condition.operands[0])
+}
+
+fun planReductionSwap(borrow statement: StatementNode, names: Array<String>, types: Array<String>,
+    active: Int) r: ReductionSwapPlan {
+    let plan = emptyReductionSwapPlan()
+    if statement.kind != "While" or statement.loopBody.statements.length() != 5 { return plan }
+    if statement.loopBody.statements[0].kind != "Var" or statement.loopBody.statements[1].kind != "Var" or
+        statement.loopBody.statements[2].kind != "While" or
+        statement.loopBody.statements[2].loopBody.statements.length() != 2 or
+        statement.loopBody.statements[3].kind != "Expression" { return plan }
+    plan.lane = swapLoopVariable(statement.loopCondition)
+    plan.step = swapLoopVariable(statement.loopBody.statements[2].loopCondition)
+    if plan.lane == "" or plan.step == "" or plan.lane == plan.step { return plan }
+    // The two declarations come in either order.
+    var totalAt = 0
+    if statement.loopBody.statements[0].variableName == plan.step { totalAt = 1 }
+    if statement.loopBody.statements[1 - totalAt].variableName != plan.step { return plan }
+    plan.total = statement.loopBody.statements[totalAt].variableName
+    if plan.total == "" or plan.total == plan.lane or plan.total == plan.step or
+        findActiveVariableTypeImpl(names, types, active, plan.lane) != "Int" { return plan }
+    if not rangeIsIncrement(statement.loopBody.statements[4], plan.lane) or
+        not rangeIsIncrement(statement.loopBody.statements[2].loopBody.statements[1], plan.step) { return plan }
+    plan.laneEnd = disjointCopyExpression(statement.loopCondition.operands[1])
+    plan.stepEnd = disjointCopyExpression(statement.loopBody.statements[2].loopCondition.operands[1])
+    plan.stepStart = disjointCopyExpression(statement.loopBody.statements[1 - totalAt].initializer)
+    plan.start = disjointCopyExpression(statement.loopBody.statements[totalAt].initializer)
+    if not swapInvariant(plan.laneEnd, plan, names, types, active, 0) or
+        not swapInvariant(plan.stepEnd, plan, names, types, active, 0) or
+        not swapInvariant(plan.stepStart, plan, names, types, active, 0) { return plan }
+
+    // out[...] = sum
+    let store = statement.loopBody.statements[3].expression
+    if store.kind != "IndexAssignment" or store.operands.length() != 2 or
+        boundsProofVariableName(store.operands[1]) != plan.total or store.operands[0].kind != "IndexAccess" or
+        store.operands[0].operands.length() != 2 { return plan }
+    let outType = findActiveVariableTypeImpl(names, types, active,
+        boundsProofVariableName(store.operands[0].operands[0]))
+    if outType == "Array<Float>" { plan.element = "Float" }
+    if outType == "Array<Int>" { plan.element = "Int" }
+    // A narrower declared type would round each partial sum.
+    let declaredTotal = normalizeDeclaredTypeNodeImpl(statement.loopBody.statements[totalAt].variableType)
+    let declaredStep = normalizeDeclaredTypeNodeImpl(statement.loopBody.statements[1 - totalAt].variableType)
+    if (declaredTotal != "" and declaredTotal != plan.element) or
+        (declaredStep != "" and declaredStep != "Int") { return plan }
+    if plan.element == "" or not swapRecordAccess(store.operands[0], plan, names, types, active) { return plan }
+    if plan.accesses[0].jKind != 1 or plan.accesses[0].kKind != 0 { return plan }
+
+    // sum starts from a number, or from the element it is stored back to.
+    if plan.start.kind == "IndexAccess" {
+        if boundsExprKey(plan.start, 0) != boundsExprKey(store.operands[0], 0) { return plan }
+        plan.resumes = true
+    } else if plan.start.kind != "Literal" or plan.start.literalType != plan.element {
+        return plan
+    }
+
+    let sumValue = swapAssignmentValue(statement.loopBody.statements[2].loopBody.statements[0], plan.total)
+    if sumValue.kind != "Binary" or sumValue.operator != "+" or sumValue.operands.length() != 2 or
+        boundsProofVariableName(sumValue.operands[0]) != plan.total { return plan }
+    if swapValueType(sumValue.operands[1], plan, names, types, active, 0) != plan.element { return plan }
+    var i = 1
+    while i < plan.accesses.length() {
+        if plan.accesses[i].array == plan.accesses[0].array { return plan }
+        i = i + 1
+    }
+    plan.ok = true
+    return plan
+}
+
+fun swapEmit(operation: String) r: String {
+    let reg = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + reg + " = " + operation + "\n")
+    return reg
+}
+
+fun swapAnd(left: String, right: String) r: String { return swapEmit("and i1 " + left + ", " + right) }
+
+// 0 <= value < 2^31, so the sums and one product below cannot overflow.
+fun swapSmall(all: String, value: String) r: String {
+    let small = swapEmit("icmp ult i64 " + value + ", 2147483648")
+    return swapAnd(all, small)
+}
+
+fun swapCopyStatement(borrow statement: StatementNode) r: StatementNode {
+    let copy = StatementNode.new()
+    copy.kind = statement.kind
+    copy.variableName = statement.variableName
+    copy.initializer = disjointCopyExpression(statement.initializer)
+    copy.expression = disjointCopyExpression(statement.expression)
+    copy.line = statement.line
+    copy.column = statement.column
+    return copy
+}
+
+// `while lane < laneEnd { out[..] = value; lane = lane + 1 }`
+fun swapLaneLoop(borrow statement: StatementNode, value: ParserExpressionNode) r: StatementNode {
+    let loop = StatementNode.new()
+    loop.kind = "While"
+    loop.line = statement.line
+    loop.column = statement.column
+    loop.loopCondition = disjointCopyExpression(statement.loopCondition)
+    let store = swapCopyStatement(statement.loopBody.statements[3])
+    store.expression.operands[1] = value
+    loop.loopBody.statements.push(store)
+    loop.loopBody.statements.push(swapCopyStatement(statement.loopBody.statements[4]))
+    return loop
+}
+
+fun swapLocalRegister(name: String) r: String {
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
+    let index = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, name)
+    if index < 0 { return "" }
+    return getSharedCodegenState().varRegs[index]
+}
+
+///
+Emit the guard and the swapped nest before `stmt`. Returns "" when the nest
+does not have the shape; otherwise the block now open is the one that runs
+`stmt` as written, and the caller branches from its end to the returned label.
+///
+fun emitReductionSwapState(ctx: CodegenLoweringContext, stmt: StatementNode) r: String {
+    if debugInfoActive() or sourceCoverageActive() or safetyPanicOnOverflowImpl() { return "" }
+    let active = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
+    let plan = planReductionSwap(stmt, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, active)
+    if not plan.ok { return "" }
+    // The lane variable must be a plain local slot this function owns.
+    let laneSlot = swapLocalRegister(plan.lane)
+    if laneSlot == "" or not swapHas(getPreAllocatedRegsWithGlobalStateImpl(), laneSlot) { return "" }
+    var i = 0
+    while i < plan.accesses.length() {
+        if swapLocalRegister(plan.accesses[i].array) == "" or
+            mapTypeState("Array<" + plan.element + ">") != "ptr" { return "" }
+        i = i + 1
+    }
+
+    let laneStart = emitLocalVariableLoadImpl(getSharedCodegenState().output, "i64", laneSlot)
+    let laneEnd = lowerExpression(ctx, plan.laneEnd)
+    let stepStart = lowerExpression(ctx, plan.stepStart)
+    let stepEnd = lowerExpression(ctx, plan.stepEnd)
+    let suffix = laneStart.substring(1, laneStart.length())
+    var all: String = swapEmit("icmp slt i64 " + stepStart + ", " + stepEnd)
+    all = swapSmall(all, laneStart)
+    all = swapSmall(all, laneEnd)
+    all = swapSmall(all, stepStart)
+    all = swapSmall(all, stepEnd)
+    // Worth it for a few vectors of lanes whose sums stay in cache.
+    let lanes = swapEmit("sub i64 " + laneEnd + ", " + laneStart)
+    let enough = swapEmit("icmp sge i64 " + lanes + ", 8")
+    all = swapAnd(all, enough)
+    let cached = swapEmit("icmp sle i64 " + lanes + ", 16384")
+    all = swapAnd(all, cached)
+    let lastLane = swapEmit("sub i64 " + laneEnd + ", 1")
+    let lastStep = swapEmit("sub i64 " + stepEnd + ", 1")
+
+    let lengths = Array<String>()
+    let datas = Array<String>()
+    i = 0
+    while i < plan.accesses.length() {
+        let access = plan.accesses[i]
+        let header = emitLocalVariableLoadImpl(getSharedCodegenState().output, "ptr", swapLocalRegister(access.array))
+        let missing = swapEmit("icmp eq ptr " + header + ", null")
+        let tag = missing.substring(1, missing.length())
+        getSharedCodegenState().output.append("  br i1 " + missing + ", label %swap_none_" + tag +
+            ", label %swap_some_" + tag + "\nswap_some_" + tag + ":\n")
+        let lengthSlot = swapEmit("getelementptr inbounds %SeenArray, ptr " + header + ", i32 0, i32 0")
+        let someLength = swapEmit("load i64, ptr " + lengthSlot + ", !tbaa !108, !range !187")
+        let dataSlot = swapEmit("getelementptr inbounds %SeenArray, ptr " + header + ", i32 0, i32 3")
+        let someData = swapEmit("load ptr, ptr " + dataSlot + ", !tbaa !104")
+        getSharedCodegenState().output.append("  br label %swap_have_" + tag + "\nswap_none_" + tag +
+            ":\n  br label %swap_have_" + tag + "\nswap_have_" + tag + ":\n")
+        let length = swapEmit("phi i64 [ " + someLength + ", %swap_some_" + tag + " ], [ 0, %swap_none_" + tag + " ]")
+        let data = swapEmit("phi ptr [ " + someData + ", %swap_some_" + tag + " ], [ null, %swap_none_" + tag + " ]")
+        lengths.push(length)
+        datas.push(data)
+        var last: String = "0"
+        var offsetAt = 0
+        while offsetAt < access.offsets.length() {
+            let offset = lowerExpression(ctx, access.offsets[offsetAt])
+            all = swapSmall(all, offset)
+            last = swapEmit("add i64 " + last + ", " + offset)
+            offsetAt = offsetAt + 1
+        }
+        if access.jKind == 1 { last = swapEmit("add i64 " + last + ", " + lastLane) }
+        if access.kKind == 1 { last = swapEmit("add i64 " + last + ", " + lastStep) }
+        if access.kKind == 2 {
+            let factor = lowerExpression(ctx, access.kFactor)
+            all = swapSmall(all, factor)
+            let walked = swapEmit("mul i64 " + lastStep + ", " + factor)
+            last = swapEmit("add i64 " + last + ", " + walked)
+        }
+        let inside = swapEmit("icmp slt i64 " + last + ", " + length)
+        all = swapAnd(all, inside)
+        i = i + 1
+    }
+    let outFrom = swapEmit("ptrtoint ptr " + datas[0] + " to i64")
+    let outBytes = swapEmit("shl i64 " + lengths[0] + ", 3")
+    let outTo = swapEmit("add i64 " + outFrom + ", " + outBytes)
+    i = 1
+    while i < plan.accesses.length() {
+        let readFrom = swapEmit("ptrtoint ptr " + datas[i] + " to i64")
+        let readBytes = swapEmit("shl i64 " + lengths[i] + ", 3")
+        let readTo = swapEmit("add i64 " + readFrom + ", " + readBytes)
+        let after = swapEmit("icmp ule i64 " + outTo + ", " + readFrom)
+        let before = swapEmit("icmp ule i64 " + readTo + ", " + outFrom)
+        let apart = swapEmit("or i1 " + after + ", " + before)
+        all = swapAnd(all, apart)
+        i = i + 1
+    }
+    getSharedCodegenState().output.append("  ; reduction-swap: " + plan.lane + " <-> " + plan.step + "\n  br i1 " +
+        all + ", label %swap_fast_" + suffix + ", label %swap_plain_" + suffix + "\nswap_fast_" + suffix + ":\n")
+
+    // The guard proved every access of the nest in range.
+    let snapshotMark = boundsSnapshotMark()
+    let predicateMark = boundsPredicateMark()
+    i = 0
+    while i < plan.accesses.length() {
+        pushBoundsSnapshot(plan.accesses[i].array, lengths[i], datas[i])
+        pushBoundsPredicate(plan.accesses[i].array, boundsExprKey(plan.accesses[i].index, 0), "true")
+        i = i + 1
+    }
+    let ordinals = declarationOrdinalsWithGlobalStateImpl()
+    cseClear()
+    if not plan.resumes {
+        lowerStatement(ctx, swapLaneLoop(stmt, disjointCopyExpression(plan.start)))
+    }
+    // `var step = stepStart`, found by name: the two declarations come in
+    // either order.
+    var stepAt = 0
+    if stmt.loopBody.statements[1].variableName == plan.step { stepAt = 1 }
+    lowerStatement(ctx, stmt.loopBody.statements[stepAt])
+    let stepSlot = swapLocalRegister(plan.step)
+    getSharedCodegenState().output.append("  br label %swap_head_" + suffix + "\nswap_head_" + suffix + ":\n")
+    cseClear()
+    let stepNow = emitLocalVariableLoadImpl(getSharedCodegenState().output, "i64", stepSlot)
+    let more = swapEmit("icmp slt i64 " + stepNow + ", " + stepEnd)
+    getSharedCodegenState().output.append("  br i1 " + more + ", label %swap_body_" + suffix + ", label %swap_end_" +
+        suffix + "\nswap_body_" + suffix + ":\n  store i64 " + laneStart + ", ptr " + laneSlot + "\n")
+    cseClear()
+    // out[..] = out[..] + f(j, k)
+    let value = swapAssignmentValue(stmt.loopBody.statements[2].loopBody.statements[0], plan.total)
+    value.operands[0] = disjointCopyExpression(stmt.loopBody.statements[3].expression.operands[0])
+    lowerStatement(ctx, swapLaneLoop(stmt, value))
+    lowerStatement(ctx, stmt.loopBody.statements[2].loopBody.statements[1])
+    getSharedCodegenState().output.append("  br label %swap_head_" + suffix + "\nswap_end_" + suffix +
+        ":\n  store i64 " + laneEnd + ", ptr " + laneSlot + "\n  br label %swap_done_" + suffix +
+        "\nswap_plain_" + suffix + ":\n")
+    popBoundsSnapshots(snapshotMark)
+    popBoundsPredicates(predicateMark)
+    // `stmt` declares `step` again, in the same slot.
+    setActiveVarCountWithGlobalStateImpl(active)
+    restoreDeclarationOrdinalsWithGlobalStateImpl(ordinals)
+    setBlockTerminatedWithGlobalStateImpl(false)
+    cseClear()
+    return "swap_done_" + suffix
+}
