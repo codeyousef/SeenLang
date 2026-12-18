@@ -1,0 +1,108 @@
+///
+RIFF/WAVE PCM decoding to normalized float samples (from Hearton's
+seen_audio). 8-bit unsigned and 16-bit signed PCM are supported; anything
+else, or a malformed file, gives `WavData.empty()` (check `isValid()`).
+///
+
+import io.file.{readBytes}
+
+class WavData {
+    var samples: Array<Float>
+    var sampleRate: Int
+    var channels: Int
+    var bitsPerSample: Int
+
+    static fun new(samples: Array<Float>, sampleRate: Int, channels: Int, bitsPerSample: Int) r: WavData {
+        return WavData{samples: samples, sampleRate: sampleRate, channels: channels,
+            bitsPerSample: bitsPerSample}
+    }
+
+    static fun empty() r: WavData {
+        return WavData{samples: Array<Float>(), sampleRate: 44100, channels: 1, bitsPerSample: 16}
+    }
+
+    static fun load(path: String) r: WavData { return WavData.parse(readBytes(path)) }
+
+    // `bytes` holds one byte (0..255) per element, as io.file.readBytes returns.
+    static fun parse(bytes: Array<Int>) r: WavData {
+        let total = bytes.length()
+        if total < 44 { return WavData.empty() }
+        // "RIFF" .... "WAVE"
+        if bytes[0] != 82 or bytes[1] != 73 or bytes[2] != 70 or bytes[3] != 70 {
+            return WavData.empty()
+        }
+        if bytes[8] != 87 or bytes[9] != 65 or bytes[10] != 86 or bytes[11] != 69 {
+            return WavData.empty()
+        }
+        // Walk the chunks after the RIFF header: "fmt " then "data".
+        var offset = 12
+        var haveFormat = false
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
+        while offset + 8 <= total {
+            let size = wavU32(bytes, offset + 4)
+            let body = offset + 8
+            if size < 0 or body + size > total { return WavData.empty() }
+            if wavTag(bytes, offset, 102, 109, 116, 32) {
+                if size < 16 or wavU16(bytes, body) != 1 { return WavData.empty() }
+                channels = wavU16(bytes, body + 2)
+                sampleRate = wavU32(bytes, body + 4)
+                bitsPerSample = wavU16(bytes, body + 14)
+                haveFormat = true
+            } else if wavTag(bytes, offset, 100, 97, 116, 97) {
+                if not haveFormat or channels < 1 or sampleRate < 1 { return WavData.empty() }
+                let samples = Array<Float>()
+                if bitsPerSample == 16 {
+                    var i = 0
+                    while i + 1 < size {
+                        samples.push((wavI16(bytes, body + i) as Float) / 32768.0)
+                        i = i + 2
+                    }
+                } else if bitsPerSample == 8 {
+                    var i = 0
+                    while i < size {
+                        samples.push(((bytes[body + i] as Float) - 128.0) / 128.0)
+                        i = i + 1
+                    }
+                } else {
+                    return WavData.empty()
+                }
+                return WavData.new(samples, sampleRate, channels, bitsPerSample)
+            }
+            // Chunks are padded to an even size.
+            offset = body + size + (size % 2)
+        }
+        return WavData.empty()
+    }
+
+    fun isValid() r: Bool { return this.samples.length() > 0 }
+
+    fun sampleCount() r: Int { return this.samples.length() }
+
+    fun durationSeconds() r: Float {
+        if this.sampleRate == 0 or this.channels == 0 { return 0.0 }
+        let frames = this.samples.length() / this.channels
+        return (frames as Float) / (this.sampleRate as Float)
+    }
+}
+
+fun wavTag(bytes: Array<Int>, offset: Int, a: Int, b: Int, c: Int, d: Int) r: Bool {
+    return bytes[offset] == a and bytes[offset + 1] == b and bytes[offset + 2] == c and
+        bytes[offset + 3] == d
+}
+
+fun wavU16(bytes: Array<Int>, offset: Int) r: Int {
+    return bytes[offset] + bytes[offset + 1] * 256
+}
+
+fun wavI16(bytes: Array<Int>, offset: Int) r: Int {
+    let value = wavU16(bytes, offset)
+    if value >= 32768 { return value - 65536 }
+    return value
+}
+
+fun wavU32(bytes: Array<Int>, offset: Int) r: Int {
+    return bytes[offset] + bytes[offset + 1] * 256 + bytes[offset + 2] * 65536 +
+        bytes[offset + 3] * 16777216
+}

@@ -1,0 +1,250 @@
+///
+OpenAL bindings for Seen, called directly through the OpenAL 1.1 C API of
+`libopenal` (OpenAL Soft; no C shim). `OpenALDevice` owns one device and its
+current context; buffers and sources are OpenAL names (UInt32 as Int).
+
+Example:
+  let audio = OpenALDevice.open("")
+  let buffer = audio.createBuffer()
+  audio.bufferPcm16(buffer, AL_FORMAT_MONO16, samples, 44100)
+  let source = audio.createSource()
+  audio.setSourceBuffer(source, buffer)
+  audio.play(source)
+  audio.shutdown()
+///
+
+extern "C" fun seen_cstr_free(value: *Void) r: Void
+
+// Buffer formats.
+let AL_FORMAT_MONO8: Int = 0x1100
+let AL_FORMAT_MONO16: Int = 0x1101
+let AL_FORMAT_STEREO8: Int = 0x1102
+let AL_FORMAT_STEREO16: Int = 0x1103
+
+// Source parameters and states.
+let AL_PITCH: Int = 0x1003
+let AL_POSITION: Int = 0x1004
+let AL_DIRECTION: Int = 0x1005
+let AL_VELOCITY: Int = 0x1006
+let AL_LOOPING: Int = 0x1007
+let AL_BUFFER: Int = 0x1009
+let AL_GAIN: Int = 0x100A
+let AL_MIN_GAIN: Int = 0x100D
+let AL_MAX_GAIN: Int = 0x100E
+let AL_ORIENTATION: Int = 0x100F
+let AL_SOURCE_STATE: Int = 0x1010
+let AL_INITIAL: Int = 0x1011
+let AL_PLAYING: Int = 0x1012
+let AL_PAUSED: Int = 0x1013
+let AL_STOPPED: Int = 0x1014
+let AL_REFERENCE_DISTANCE: Int = 0x1020
+let AL_ROLLOFF_FACTOR: Int = 0x1021
+let AL_CONE_OUTER_GAIN: Int = 0x1022
+let AL_MAX_DISTANCE: Int = 0x1023
+let AL_FREQUENCY: Int = 0x2001
+let AL_SIZE: Int = 0x2004
+
+// Distance models.
+let AL_NONE: Int = 0
+let AL_INVERSE_DISTANCE: Int = 0xD001
+let AL_INVERSE_DISTANCE_CLAMPED: Int = 0xD002
+let AL_LINEAR_DISTANCE: Int = 0xD003
+let AL_LINEAR_DISTANCE_CLAMPED: Int = 0xD004
+let AL_EXPONENT_DISTANCE: Int = 0xD005
+let AL_EXPONENT_DISTANCE_CLAMPED: Int = 0xD006
+
+let AL_FALSE: Int = 0
+let AL_TRUE: Int = 1
+
+// Errors.
+let AL_NO_ERROR: Int = 0
+let AL_INVALID_NAME: Int = 0xA001
+let AL_INVALID_ENUM: Int = 0xA002
+let AL_INVALID_VALUE: Int = 0xA003
+let AL_INVALID_OPERATION: Int = 0xA004
+let AL_OUT_OF_MEMORY: Int = 0xA005
+
+// ---- OpenAL 1.1 C API (al.h, alc.h) ----------------------------------------
+extern "C" fun alcOpenDevice(devicename: *Char) r: *Void
+extern "C" fun alcCloseDevice(device: *Void) r: UInt8
+extern "C" fun alcCreateContext(device: *Void, attrlist: *Int32) r: *Void
+extern "C" fun alcMakeContextCurrent(context: *Void) r: UInt8
+extern "C" fun alcDestroyContext(context: *Void) r: Void
+extern "C" fun alcGetError(device: *Void) r: Int32
+extern "C" fun alGetError() r: Int32
+extern "C" fun alGenBuffers(n: Int32, buffers: *UInt32) r: Void
+extern "C" fun alDeleteBuffers(n: Int32, buffers: *UInt32) r: Void
+extern "C" fun alBufferData(buffer: UInt32, format: Int32, data: *Void, size: Int32, freq: Int32) r: Void
+extern "C" fun alGetBufferi(buffer: UInt32, param: Int32, value: *Int32) r: Void
+extern "C" fun alGenSources(n: Int32, sources: *UInt32) r: Void
+extern "C" fun alDeleteSources(n: Int32, sources: *UInt32) r: Void
+extern "C" fun alSourcei(source: UInt32, param: Int32, value: Int32) r: Void
+extern "C" fun alSourcef(source: UInt32, param: Int32, value: Float32) r: Void
+extern "C" fun alSource3f(source: UInt32, param: Int32, x: Float32, y: Float32, z: Float32) r: Void
+extern "C" fun alGetSourcei(source: UInt32, param: Int32, value: *Int32) r: Void
+extern "C" fun alGetSourcef(source: UInt32, param: Int32, value: *Float32) r: Void
+extern "C" fun alSourcePlay(source: UInt32) r: Void
+extern "C" fun alSourcePause(source: UInt32) r: Void
+extern "C" fun alSourceStop(source: UInt32) r: Void
+extern "C" fun alSourceRewind(source: UInt32) r: Void
+extern "C" fun alListenerf(param: Int32, value: Float32) r: Void
+extern "C" fun alListener3f(param: Int32, x: Float32, y: Float32, z: Float32) r: Void
+extern "C" fun alListenerfv(param: Int32, values: *Float32) r: Void
+extern "C" fun alGetListenerf(param: Int32, value: *Float32) r: Void
+extern "C" fun alDistanceModel(model: Int32) r: Void
+
+///
+An open OpenAL device with its context made current. `open("")` selects the
+default device. `shutdown()` releases the context and the device.
+///
+class OpenALDevice {
+    var device: *Void
+    var context: *Void
+
+    static fun open(name: String) r: OpenALDevice {
+        var device: *Void = null
+        unsafe {
+            if name == "" { device = alcOpenDevice(null) }
+            else {
+                let cName = name.toCString()
+                device = alcOpenDevice(cName)
+                seen_cstr_free(cName as *Void)
+            }
+        }
+        if device == null { abort("seen/openal: alcOpenDevice found no audio device") }
+        var context: *Void = null
+        unsafe { context = alcCreateContext(device, null) }
+        if context == null {
+            unsafe { alcCloseDevice(device) }
+            abort("seen/openal: alcCreateContext failed")
+        }
+        var current: UInt8 = 0
+        unsafe { current = alcMakeContextCurrent(context) }
+        if current == (0 as UInt8) {
+            unsafe {
+                alcDestroyContext(context)
+                alcCloseDevice(device)
+            }
+            abort("seen/openal: alcMakeContextCurrent failed")
+        }
+        return OpenALDevice{device: device, context: context}
+    }
+
+    fun isOpen() r: Bool { return this.device != null }
+
+    fun requireOpen() r: Void {
+        if this.device == null { abort("seen/openal: the device is closed") }
+    }
+
+    // The pending AL error, cleared by this read (AL_NO_ERROR when none).
+    fun error() r: Int { unsafe { return alGetError() as Int } }
+
+    fun createBuffer() r: Int {
+        this.requireOpen()
+        var name: UInt32 = 0
+        unsafe { alGenBuffers(1, &name) }
+        return name as Int
+    }
+
+    fun deleteBuffer(buffer: Int) r: Void {
+        var name = buffer as UInt32
+        unsafe { alDeleteBuffers(1, &name) }
+    }
+
+    // Upload signed 16-bit PCM (mono or stereo interleaved).
+    fun bufferPcm16(buffer: Int, format: Int, samples: Array<Int16>, frequency: Int) r: Void {
+        this.requireOpen()
+        unsafe {
+            alBufferData(buffer as UInt32, format as Int32, samples.data() as *Void,
+                (samples.length() * 2) as Int32, frequency as Int32)
+        }
+    }
+
+    fun bufferInt(buffer: Int, param: Int) r: Int {
+        var value: Int32 = 0
+        unsafe { alGetBufferi(buffer as UInt32, param as Int32, &value) }
+        return value as Int
+    }
+
+    fun createSource() r: Int {
+        this.requireOpen()
+        var name: UInt32 = 0
+        unsafe { alGenSources(1, &name) }
+        return name as Int
+    }
+
+    fun deleteSource(source: Int) r: Void {
+        var name = source as UInt32
+        unsafe { alDeleteSources(1, &name) }
+    }
+
+    fun setSourceBuffer(source: Int, buffer: Int) r: Void {
+        unsafe { alSourcei(source as UInt32, AL_BUFFER as Int32, buffer as Int32) }
+    }
+    fun setSourceInt(source: Int, param: Int, value: Int) r: Void {
+        unsafe { alSourcei(source as UInt32, param as Int32, value as Int32) }
+    }
+    fun setSourceFloat(source: Int, param: Int, value: Float) r: Void {
+        unsafe { alSourcef(source as UInt32, param as Int32, value as Float32) }
+    }
+    fun setSourceVector(source: Int, param: Int, x: Float, y: Float, z: Float) r: Void {
+        unsafe {
+            alSource3f(source as UInt32, param as Int32, x as Float32, y as Float32, z as Float32)
+        }
+    }
+    fun setLooping(source: Int, looping: Bool) r: Void {
+        var flag = AL_FALSE
+        if looping { flag = AL_TRUE }
+        this.setSourceInt(source, AL_LOOPING, flag)
+    }
+    fun sourceInt(source: Int, param: Int) r: Int {
+        var value: Int32 = 0
+        unsafe { alGetSourcei(source as UInt32, param as Int32, &value) }
+        return value as Int
+    }
+    fun sourceFloat(source: Int, param: Int) r: Float {
+        var value: Float32 = 0.0 as Float32
+        unsafe { alGetSourcef(source as UInt32, param as Int32, &value) }
+        return value as Float
+    }
+    fun sourceState(source: Int) r: Int { return this.sourceInt(source, AL_SOURCE_STATE) }
+
+    fun play(source: Int) r: Void { unsafe { alSourcePlay(source as UInt32) } }
+    fun pause(source: Int) r: Void { unsafe { alSourcePause(source as UInt32) } }
+    fun stop(source: Int) r: Void { unsafe { alSourceStop(source as UInt32) } }
+    fun rewind(source: Int) r: Void { unsafe { alSourceRewind(source as UInt32) } }
+
+    fun setListenerPosition(x: Float, y: Float, z: Float) r: Void {
+        unsafe { alListener3f(AL_POSITION as Int32, x as Float32, y as Float32, z as Float32) }
+    }
+    fun setListenerVelocity(x: Float, y: Float, z: Float) r: Void {
+        unsafe { alListener3f(AL_VELOCITY as Int32, x as Float32, y as Float32, z as Float32) }
+    }
+    // Forward ("at") then up vector.
+    fun setListenerOrientation(fx: Float, fy: Float, fz: Float, ux: Float, uy: Float, uz: Float) r: Void {
+        let values = Array<Float32>()
+        values.push(fx as Float32); values.push(fy as Float32); values.push(fz as Float32)
+        values.push(ux as Float32); values.push(uy as Float32); values.push(uz as Float32)
+        unsafe { alListenerfv(AL_ORIENTATION as Int32, values.data() as *Float32) }
+    }
+    fun setMasterGain(gain: Float) r: Void {
+        unsafe { alListenerf(AL_GAIN as Int32, gain as Float32) }
+    }
+    fun masterGain() r: Float {
+        var value: Float32 = 0.0 as Float32
+        unsafe { alGetListenerf(AL_GAIN as Int32, &value) }
+        return value as Float
+    }
+    fun setDistanceModel(model: Int) r: Void { unsafe { alDistanceModel(model as Int32) } }
+
+    fun shutdown() r: Void {
+        if this.device == null { return }
+        unsafe {
+            alcMakeContextCurrent(null)
+            alcDestroyContext(this.context)
+            alcCloseDevice(this.device)
+        }
+        this.context = null
+        this.device = null
+    }
+}

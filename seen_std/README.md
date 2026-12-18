@@ -2,7 +2,7 @@
 
 The Seen standard library, written in Seen. Sources live in `src/`, grouped by
 family (`core`, `collections`, `str`, `io`, `fs`, `async`, `sync`, `memory`,
-`compute`, `simd`, and others). `Seen.modules.lock` records the module hashes.
+`simd`, `inference`, and others). `Seen.modules.lock` records the module hashes.
 
 Import a module by its path under `src/`, for example:
 

@@ -1,0 +1,285 @@
+///
+XInput gamepad bindings for Windows.
+
+Direct bindings to the XInput 1.4 C API (xinput1_4.dll), no shim.
+Provides gamepad state polling, vibration control, and capability queries
+for up to 4 Xbox-compatible controllers.
+
+Link with: -lxinput1_4
+///
+
+///
+============================================================================
+Button bitmask constants (XINPUT_GAMEPAD_*)
+============================================================================
+///
+
+let XINPUT_GAMEPAD_DPAD_UP: Int = 0x0001
+let XINPUT_GAMEPAD_DPAD_DOWN: Int = 0x0002
+let XINPUT_GAMEPAD_DPAD_LEFT: Int = 0x0004
+let XINPUT_GAMEPAD_DPAD_RIGHT: Int = 0x0008
+let XINPUT_GAMEPAD_START: Int = 0x0010
+let XINPUT_GAMEPAD_BACK: Int = 0x0020
+let XINPUT_GAMEPAD_LEFT_THUMB: Int = 0x0040
+let XINPUT_GAMEPAD_RIGHT_THUMB: Int = 0x0080
+let XINPUT_GAMEPAD_LEFT_SHOULDER: Int = 0x0100
+let XINPUT_GAMEPAD_RIGHT_SHOULDER: Int = 0x0200
+let XINPUT_GAMEPAD_A: Int = 0x1000
+let XINPUT_GAMEPAD_B: Int = 0x2000
+let XINPUT_GAMEPAD_X: Int = 0x4000
+let XINPUT_GAMEPAD_Y: Int = 0x8000
+
+///
+============================================================================
+Deadzone constants
+============================================================================
+///
+
+let XINPUT_LEFT_THUMB_DEADZONE: Int = 7849
+let XINPUT_RIGHT_THUMB_DEADZONE: Int = 8689
+let XINPUT_TRIGGER_THRESHOLD: Int = 30
+
+///
+============================================================================
+Max controllers
+============================================================================
+///
+
+let XINPUT_MAX_CONTROLLERS: Int = 4
+
+///
+============================================================================
+XInput 1.4 C API (xinput1_4.dll), called directly
+============================================================================
+///
+
+let ERROR_SUCCESS: Int = 0
+let ERROR_DEVICE_NOT_CONNECTED: Int = 1167
+
+// state: XINPUT_STATE (16 bytes): dwPacketNumber u32, then XINPUT_GAMEPAD:
+// wButtons u16, bLeftTrigger u8, bRightTrigger u8, sThumbLX/LY/RX/RY i16.
+extern "C" fun XInputGetState(userIndex: UInt32, state: *Void) r: UInt32
+// vibration: XINPUT_VIBRATION {wLeftMotorSpeed u16, wRightMotorSpeed u16}.
+extern "C" fun XInputSetState(userIndex: UInt32, vibration: *Void) r: UInt32
+// capabilities: XINPUT_CAPABILITIES (20 bytes).
+extern "C" fun XInputGetCapabilities(userIndex: UInt32, flags: UInt32, capabilities: *Void) r: UInt32
+
+fun xinputSigned16(value: Int) r: Int {
+    let raw = value & 0xFFFF
+    if raw >= 0x8000 { return raw - 0x10000 }
+    return raw
+}
+
+///
+============================================================================
+XInputGamepad wrapper class
+============================================================================
+///
+
+///
+High-level wrapper around XInput for a single gamepad.
+
+Polls state, applies deadzones, and provides button/axis queries.
+Uses var connected (0/1) instead of Bool due to codegen constraints.
+
+Example:
+  var pad = XInputGamepad.create(0)
+  pad.poll()
+  if pad.isConnected() == 1 {
+      if pad.isButtonDown(XINPUT_GAMEPAD_A) == 1 {
+          println("A pressed")
+      }
+      let lx = pad.getLeftThumbX()
+      let ly = pad.getLeftThumbY()
+  }
+///
+class XInputGamepad {
+    var userIndex: Int
+    var connected: Int
+    var buttons: Int
+    var leftThumbX: Int
+    var leftThumbY: Int
+    var rightThumbX: Int
+    var rightThumbY: Int
+    var leftTrigger: Int
+    var rightTrigger: Int
+    var lastResult: Int
+
+    ///
+    Create a gamepad wrapper for the given user index (0-3).
+    ///
+    static fun create(userIndex: Int) r: XInputGamepad {
+        return XInputGamepad {
+            userIndex: userIndex,
+            connected: 0,
+            buttons: 0,
+            leftThumbX: 0,
+            leftThumbY: 0,
+            rightThumbX: 0,
+            rightThumbY: 0,
+            leftTrigger: 0,
+            rightTrigger: 0,
+            lastResult: 0
+        }
+    }
+
+    ///
+    Poll the current state from XInput.
+    Updates all fields including connection status.
+    ///
+    fun poll() r: Void {
+        let state = Array<UInt16>()
+        var i = 0
+        while i < 8 {
+            state.push(0 as UInt16)
+            i = i + 1
+        }
+        var result = 0
+        unsafe { result = XInputGetState(this.userIndex as UInt32, state.data() as *Void) as Int }
+        this.lastResult = result
+        this.applyState(result, state)
+    }
+
+    // Decode an XINPUT_STATE (as eight UInt16 words) for status `result`.
+    fun applyState(result: Int, state: Array<UInt16>) r: Void {
+        if result == ERROR_SUCCESS {
+            this.connected = 1
+            this.buttons = state[2] as Int
+            this.leftTrigger = (state[3] as Int) & 0xFF
+            this.rightTrigger = ((state[3] as Int) >> 8) & 0xFF
+            this.leftThumbX = xinputSigned16(state[4] as Int)
+            this.leftThumbY = xinputSigned16(state[5] as Int)
+            this.rightThumbX = xinputSigned16(state[6] as Int)
+            this.rightThumbY = xinputSigned16(state[7] as Int)
+        } else {
+            this.connected = 0
+            this.buttons = 0
+            this.leftThumbX = 0
+            this.leftThumbY = 0
+            this.rightThumbX = 0
+            this.rightThumbY = 0
+            this.leftTrigger = 0
+            this.rightTrigger = 0
+        }
+    }
+
+    // True when XInputGetCapabilities reports a controller at this index.
+    fun probeCapabilities() r: Bool {
+        let caps = Array<UInt32>()
+        var i = 0
+        while i < 5 {
+            caps.push(0 as UInt32)
+            i = i + 1
+        }
+        var result = 0
+        unsafe { result = XInputGetCapabilities(this.userIndex as UInt32, 0, caps.data() as *Void) as Int }
+        this.lastResult = result
+        return result == ERROR_SUCCESS
+    }
+
+    ///
+    Returns 1 if the controller is connected, 0 otherwise.
+    ///
+    fun isConnected() r: Int {
+        return this.connected
+    }
+
+    ///
+    Check if a button (bitmask constant) is currently held.
+    Returns 1 if down, 0 if up.
+    ///
+    fun isButtonDown(button: Int) r: Int {
+        if (this.buttons & button) != 0 {
+            return 1
+        }
+        return 0
+    }
+
+    ///
+    Get left thumbstick X with deadzone applied.
+    Returns 0 if inside the deadzone, raw value otherwise.
+    ///
+    fun getLeftThumbX() r: Int {
+        if this.leftThumbX > (0 - XINPUT_LEFT_THUMB_DEADZONE) and this.leftThumbX < XINPUT_LEFT_THUMB_DEADZONE {
+            return 0
+        }
+        return this.leftThumbX
+    }
+
+    ///
+    Get left thumbstick Y with deadzone applied.
+    ///
+    fun getLeftThumbY() r: Int {
+        if this.leftThumbY > (0 - XINPUT_LEFT_THUMB_DEADZONE) and this.leftThumbY < XINPUT_LEFT_THUMB_DEADZONE {
+            return 0
+        }
+        return this.leftThumbY
+    }
+
+    ///
+    Get right thumbstick X with deadzone applied.
+    ///
+    fun getRightThumbX() r: Int {
+        if this.rightThumbX > (0 - XINPUT_RIGHT_THUMB_DEADZONE) and this.rightThumbX < XINPUT_RIGHT_THUMB_DEADZONE {
+            return 0
+        }
+        return this.rightThumbX
+    }
+
+    ///
+    Get right thumbstick Y with deadzone applied.
+    ///
+    fun getRightThumbY() r: Int {
+        if this.rightThumbY > (0 - XINPUT_RIGHT_THUMB_DEADZONE) and this.rightThumbY < XINPUT_RIGHT_THUMB_DEADZONE {
+            return 0
+        }
+        return this.rightThumbY
+    }
+
+    ///
+    Get left trigger value (0..255), 0 if below threshold.
+    ///
+    fun getLeftTrigger() r: Int {
+        if this.leftTrigger < XINPUT_TRIGGER_THRESHOLD {
+            return 0
+        }
+        return this.leftTrigger
+    }
+
+    ///
+    Get right trigger value (0..255), 0 if below threshold.
+    ///
+    fun getRightTrigger() r: Int {
+        if this.rightTrigger < XINPUT_TRIGGER_THRESHOLD {
+            return 0
+        }
+        return this.rightTrigger
+    }
+
+    ///
+    Set vibration for both motors (0..65535 each).
+    Returns 0 on success.
+    ///
+    fun setVibration(leftMotor: Int, rightMotor: Int) r: Int {
+        let speeds = Array<UInt16>()
+        speeds.push(xinputMotor(leftMotor))
+        speeds.push(xinputMotor(rightMotor))
+        var result = 0
+        unsafe { result = XInputSetState(this.userIndex as UInt32, speeds.data() as *Void) as Int }
+        this.lastResult = result
+        return result
+    }
+
+    ///
+    Stop all vibration on this controller.
+    ///
+    fun stopVibration() r: Void {
+        let _ = this.setVibration(0, 0)
+    }
+}
+
+fun xinputMotor(speed: Int) r: UInt16 {
+    if speed <= 0 { return 0 as UInt16 }
+    if speed >= 65535 { return 65535 as UInt16 }
+    return speed as UInt16
+}

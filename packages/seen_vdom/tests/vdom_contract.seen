@@ -1,0 +1,53 @@
+// seen/vdom: deterministic diffing turns one tree into another and the
+// engine tracks the patches it applied.
+import seen_vdom.vdom.{VNode, VNodeType, PatchType, VDOMEngine, createElement, createText,
+    createEmptyElement}
+import collections.btree_map.{BTreeMap}
+import collections.vec.{Vec}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/vdom: " + message) }
+}
+
+fun page(label: String, cssClass: String) r: VNode {
+    let attrs = BTreeMap<String, String>.new()
+    if cssClass != "" { attrs.insert("class", cssClass) }
+    let children = Vec<VNode>.new()
+    children.push(createText(label))
+    children.push(createEmptyElement("br"))
+    return createElement("div", attrs, children)
+}
+
+fun main() r: Int {
+    let engine = VDOMEngine.new()
+    engine.mount(page("hello", ""))
+    // Same shape: one attribute update and one text update, nothing replaced.
+    let patches = engine.update(page("world", "active"))
+    var attrs = 0
+    var texts = 0
+    var replaces = 0
+    var index = 0
+    while index < patches.len() {
+        let kind = patches.get(index).patchType
+        if kind == PatchType.UpdateAttrs { attrs = attrs + 1 }
+        if kind == PatchType.UpdateText { texts = texts + 1 }
+        if kind == PatchType.Replace { replaces = replaces + 1 }
+        index = index + 1
+    }
+    require(attrs == 1 and texts == 1 and replaces == 0,
+        "expected one attribute and one text patch, got " + patches.len().toString())
+    let tree = engine.getTree()
+    require(tree.isSome(), "the engine keeps the patched tree")
+    let root = tree.unwrap()
+    require(root.nodeType == VNodeType.Element and root.tag == "div", "root element")
+    require(root.getAttribute("class").unwrap() == "active", "patched attribute")
+    require(root.children.get(0).text == "world", "patched text")
+    // A different root tag replaces the whole tree.
+    let replaced = engine.update(createEmptyElement("section"))
+    require(replaced.len() == 1 and replaced.get(0).patchType == PatchType.Replace, "replace on new tag")
+    require(engine.getPatchCount() >= 3, "patch count")
+    engine.unmount()
+    require(engine.getTree().isNone(), "unmount clears the tree")
+    println("PASS: seen/vdom diffs, patches and tracks a tree")
+    return 0
+}

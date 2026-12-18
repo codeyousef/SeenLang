@@ -1,0 +1,361 @@
+///
+SDL3 for Seen: direct `extern "C"` bindings to `libSDL3` (no C shim).
+
+Every declaration follows the SDL 3 headers exactly: C `int` is Int32,
+`SDL_JoystickID`/`SDL_InitFlags` are UInt32, `SDL_WindowFlags` is UInt64, and
+a C `bool` result is read as UInt8 (0 false, 1 true). The helpers at the end
+turn those into Seen Bools and Strings.
+///
+
+extern "C" fun seen_cstr_free(value: *Void) r: Void
+
+// SDL_InitFlags.
+let SDL_INIT_AUDIO: Int = 0x00000010
+let SDL_INIT_VIDEO: Int = 0x00000020
+let SDL_INIT_JOYSTICK: Int = 0x00000200
+let SDL_INIT_HAPTIC: Int = 0x00001000
+let SDL_INIT_GAMEPAD: Int = 0x00002000
+let SDL_INIT_EVENTS: Int = 0x00004000
+
+// SDL_WindowFlags.
+let SDL_WINDOW_FULLSCREEN: Int = 0x0000000000000001
+let SDL_WINDOW_HIDDEN: Int = 0x0000000000000008
+let SDL_WINDOW_BORDERLESS: Int = 0x0000000000000010
+let SDL_WINDOW_RESIZABLE: Int = 0x0000000000000020
+let SDL_WINDOW_MAXIMIZED: Int = 0x0000000000000080
+let SDL_WINDOW_HIGH_PIXEL_DENSITY: Int = 0x0000000000002000
+let SDL_WINDOW_VULKAN: Int = 0x0000000010000000
+
+// SDL_EventType (subset used by seen/window and seen/gamepad).
+let SDL_EVENT_QUIT: Int = 0x100
+let SDL_EVENT_WINDOW_EXPOSED: Int = 0x204
+let SDL_EVENT_WINDOW_RESIZED: Int = 0x206
+let SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: Int = 0x207
+let SDL_EVENT_WINDOW_MINIMIZED: Int = 0x209
+let SDL_EVENT_WINDOW_RESTORED: Int = 0x20B
+let SDL_EVENT_WINDOW_FOCUS_GAINED: Int = 0x20E
+let SDL_EVENT_WINDOW_FOCUS_LOST: Int = 0x20F
+let SDL_EVENT_WINDOW_CLOSE_REQUESTED: Int = 0x210
+let SDL_EVENT_KEY_DOWN: Int = 0x300
+let SDL_EVENT_KEY_UP: Int = 0x301
+let SDL_EVENT_TEXT_INPUT: Int = 0x303
+let SDL_EVENT_MOUSE_MOTION: Int = 0x400
+let SDL_EVENT_MOUSE_BUTTON_DOWN: Int = 0x401
+let SDL_EVENT_MOUSE_BUTTON_UP: Int = 0x402
+let SDL_EVENT_MOUSE_WHEEL: Int = 0x403
+let SDL_EVENT_GAMEPAD_AXIS_MOTION: Int = 0x650
+let SDL_EVENT_GAMEPAD_BUTTON_DOWN: Int = 0x651
+let SDL_EVENT_GAMEPAD_BUTTON_UP: Int = 0x652
+let SDL_EVENT_GAMEPAD_ADDED: Int = 0x653
+let SDL_EVENT_GAMEPAD_REMOVED: Int = 0x654
+let SDL_EVENT_USER: Int = 0x8000
+
+// sizeof(SDL_Event) and the offsets shared by the event structs used here.
+let SDL_EVENT_SIZE: Int = 128
+let SDL_EVENT_TYPE_OFFSET: Int = 0
+let SDL_EVENT_DEVICE_WHICH_OFFSET: Int = 16
+
+// SDL_GamepadButton.
+let SDL_GAMEPAD_BUTTON_SOUTH: Int = 0
+let SDL_GAMEPAD_BUTTON_EAST: Int = 1
+let SDL_GAMEPAD_BUTTON_WEST: Int = 2
+let SDL_GAMEPAD_BUTTON_NORTH: Int = 3
+let SDL_GAMEPAD_BUTTON_BACK: Int = 4
+let SDL_GAMEPAD_BUTTON_GUIDE: Int = 5
+let SDL_GAMEPAD_BUTTON_START: Int = 6
+let SDL_GAMEPAD_BUTTON_LEFT_STICK: Int = 7
+let SDL_GAMEPAD_BUTTON_RIGHT_STICK: Int = 8
+let SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: Int = 9
+let SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: Int = 10
+let SDL_GAMEPAD_BUTTON_DPAD_UP: Int = 11
+let SDL_GAMEPAD_BUTTON_DPAD_DOWN: Int = 12
+let SDL_GAMEPAD_BUTTON_DPAD_LEFT: Int = 13
+let SDL_GAMEPAD_BUTTON_DPAD_RIGHT: Int = 14
+let SDL_GAMEPAD_BUTTON_COUNT: Int = 26
+
+// SDL_GamepadAxis.
+let SDL_GAMEPAD_AXIS_LEFTX: Int = 0
+let SDL_GAMEPAD_AXIS_LEFTY: Int = 1
+let SDL_GAMEPAD_AXIS_RIGHTX: Int = 2
+let SDL_GAMEPAD_AXIS_RIGHTY: Int = 3
+let SDL_GAMEPAD_AXIS_LEFT_TRIGGER: Int = 4
+let SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: Int = 5
+let SDL_GAMEPAD_AXIS_COUNT: Int = 6
+
+// SDL_JoystickType and SDL_VirtualJoystickDesc (136 bytes on 64-bit targets).
+let SDL_JOYSTICK_TYPE_GAMEPAD: Int = 1
+let SDL_VIRTUAL_JOYSTICK_DESC_SIZE: Int = 136
+
+// SDL_AudioFormat and the default playback device.
+let SDL_AUDIO_S16: Int = 0x8010
+let SDL_AUDIO_F32: Int = 0x8120
+let SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK: Int = 0xFFFFFFFF
+
+// ---- SDL_init.h, SDL_error.h, SDL_timer.h, SDL_hints.h, SDL_stdinc.h -------
+extern "C" fun SDL_Init(flags: UInt32) r: UInt8
+extern "C" fun SDL_InitSubSystem(flags: UInt32) r: UInt8
+extern "C" fun SDL_QuitSubSystem(flags: UInt32) r: Void
+extern "C" fun SDL_WasInit(flags: UInt32) r: UInt32
+extern "C" fun SDL_Quit() r: Void
+extern "C" fun SDL_GetError() r: *Char
+extern "C" fun SDL_ClearError() r: UInt8
+extern "C" fun SDL_GetTicks() r: UInt64
+extern "C" fun SDL_GetTicksNS() r: UInt64
+extern "C" fun SDL_Delay(ms: UInt32) r: Void
+extern "C" fun SDL_DelayPrecise(ns: UInt64) r: Void
+extern "C" fun SDL_GetPerformanceCounter() r: UInt64
+extern "C" fun SDL_GetPerformanceFrequency() r: UInt64
+extern "C" fun SDL_SetHint(name: *Char, value: *Char) r: UInt8
+extern "C" fun SDL_free(mem: *Void) r: Void
+
+// ---- SDL_events.h -----------------------------------------------------------
+extern "C" fun SDL_PumpEvents() r: Void
+extern "C" fun SDL_PollEvent(event: *Void) r: UInt8
+extern "C" fun SDL_PushEvent(event: *Void) r: UInt8
+extern "C" fun SDL_WaitEvent(event: *Void) r: UInt8
+extern "C" fun SDL_WaitEventTimeout(event: *Void, timeoutMs: Int32) r: UInt8
+
+// ---- SDL_keyboard.h, SDL_mouse.h --------------------------------------------
+// The keyboard state is SDL's own array of `bool` indexed by scancode.
+extern "C" fun SDL_GetKeyboardState(numkeys: *Int32) r: *UInt8
+extern "C" fun SDL_GetModState() r: UInt16
+extern "C" fun SDL_GetKeyName(key: UInt32) r: *Char
+extern "C" fun SDL_GetScancodeFromName(name: *Char) r: Int32
+extern "C" fun SDL_GetMouseState(x: *Float32, y: *Float32) r: UInt32
+extern "C" fun SDL_GetRelativeMouseState(x: *Float32, y: *Float32) r: UInt32
+extern "C" fun SDL_WarpMouseInWindow(window: *Void, x: Float32, y: Float32) r: Void
+extern "C" fun SDL_ShowCursor() r: UInt8
+extern "C" fun SDL_HideCursor() r: UInt8
+extern "C" fun SDL_CursorVisible() r: UInt8
+
+// ---- SDL_video.h, SDL_clipboard.h, SDL_vulkan.h ----------------------------
+extern "C" fun SDL_GetCurrentVideoDriver() r: *Char
+extern "C" fun SDL_CreateWindow(title: *Char, w: Int32, h: Int32, flags: UInt64) r: *Void
+extern "C" fun SDL_DestroyWindow(window: *Void) r: Void
+extern "C" fun SDL_GetWindowSize(window: *Void, w: *Int32, h: *Int32) r: UInt8
+extern "C" fun SDL_SetWindowSize(window: *Void, w: Int32, h: Int32) r: UInt8
+extern "C" fun SDL_SetWindowTitle(window: *Void, title: *Char) r: UInt8
+extern "C" fun SDL_GetWindowTitle(window: *Void) r: *Char
+extern "C" fun SDL_GetWindowFlags(window: *Void) r: UInt64
+extern "C" fun SDL_GetWindowSizeInPixels(window: *Void, w: *Int32, h: *Int32) r: UInt8
+extern "C" fun SDL_SetWindowFullscreen(window: *Void, fullscreen: UInt8) r: UInt8
+extern "C" fun SDL_SetWindowRelativeMouseMode(window: *Void, enabled: UInt8) r: UInt8
+extern "C" fun SDL_GetWindowRelativeMouseMode(window: *Void) r: UInt8
+extern "C" fun SDL_ShowWindow(window: *Void) r: UInt8
+extern "C" fun SDL_HideWindow(window: *Void) r: UInt8
+extern "C" fun SDL_RaiseWindow(window: *Void) r: UInt8
+extern "C" fun SDL_MaximizeWindow(window: *Void) r: UInt8
+extern "C" fun SDL_MinimizeWindow(window: *Void) r: UInt8
+extern "C" fun SDL_RestoreWindow(window: *Void) r: UInt8
+extern "C" fun SDL_GetWindowPosition(window: *Void, x: *Int32, y: *Int32) r: UInt8
+extern "C" fun SDL_SetWindowPosition(window: *Void, x: Int32, y: Int32) r: UInt8
+extern "C" fun SDL_GetWindowID(window: *Void) r: UInt32
+extern "C" fun SDL_StartTextInput(window: *Void) r: UInt8
+extern "C" fun SDL_StopTextInput(window: *Void) r: UInt8
+extern "C" fun SDL_SetClipboardText(text: *Char) r: UInt8
+extern "C" fun SDL_GetClipboardText() r: *Char
+extern "C" fun SDL_HasClipboardText() r: UInt8
+extern "C" fun SDL_Vulkan_GetInstanceExtensions(count: *UInt32) r: **Char
+// SDL_metal.h: a CAMetalLayer-backed view for a window (Apple platforms).
+extern "C" fun SDL_Metal_CreateView(window: *Void) r: *Void
+extern "C" fun SDL_Metal_DestroyView(view: *Void) r: Void
+extern "C" fun SDL_Metal_GetLayer(view: *Void) r: *Void
+extern "C" fun SDL_Vulkan_CreateSurface(window: *Void, instance: *Void, allocator: *Void, surface: *UInt64) r: UInt8
+
+// ---- SDL_gamepad.h, SDL_joystick.h -----------------------------------------
+extern "C" fun SDL_GetGamepads(count: *Int32) r: *UInt32
+extern "C" fun SDL_IsGamepad(instanceId: UInt32) r: UInt8
+extern "C" fun SDL_OpenGamepad(instanceId: UInt32) r: *Void
+extern "C" fun SDL_GetGamepadFromID(instanceId: UInt32) r: *Void
+extern "C" fun SDL_GetGamepadID(gamepad: *Void) r: UInt32
+extern "C" fun SDL_GetGamepadName(gamepad: *Void) r: *Char
+extern "C" fun SDL_GamepadConnected(gamepad: *Void) r: UInt8
+extern "C" fun SDL_UpdateGamepads() r: Void
+extern "C" fun SDL_GetGamepadAxis(gamepad: *Void, axis: Int32) r: Int16
+extern "C" fun SDL_GetGamepadButton(gamepad: *Void, button: Int32) r: UInt8
+extern "C" fun SDL_RumbleGamepad(gamepad: *Void, low: UInt16, high: UInt16, durationMs: UInt32) r: UInt8
+extern "C" fun SDL_CloseGamepad(gamepad: *Void) r: Void
+extern "C" fun SDL_AttachVirtualJoystick(desc: *Void) r: UInt32
+extern "C" fun SDL_DetachVirtualJoystick(instanceId: UInt32) r: UInt8
+extern "C" fun SDL_GetJoystickFromID(instanceId: UInt32) r: *Void
+extern "C" fun SDL_SetJoystickVirtualAxis(joystick: *Void, axis: Int32, value: Int16) r: UInt8
+extern "C" fun SDL_SetJoystickVirtualButton(joystick: *Void, button: Int32, down: UInt8) r: UInt8
+
+// ---- SDL_audio.h ------------------------------------------------------------
+// spec points at an SDL_AudioSpec {format: UInt32, channels: Int32, freq: Int32}.
+extern "C" fun SDL_GetCurrentAudioDriver() r: *Char
+extern "C" fun SDL_OpenAudioDeviceStream(devid: UInt32, spec: *Void, callback: *Void, userdata: *Void) r: *Void
+extern "C" fun SDL_CreateAudioStream(srcSpec: *Void, dstSpec: *Void) r: *Void
+extern "C" fun SDL_PutAudioStreamData(stream: *Void, buf: *Void, len: Int32) r: UInt8
+extern "C" fun SDL_GetAudioStreamData(stream: *Void, buf: *Void, len: Int32) r: Int32
+extern "C" fun SDL_GetAudioStreamAvailable(stream: *Void) r: Int32
+extern "C" fun SDL_GetAudioStreamQueued(stream: *Void) r: Int32
+extern "C" fun SDL_FlushAudioStream(stream: *Void) r: UInt8
+extern "C" fun SDL_ClearAudioStream(stream: *Void) r: UInt8
+extern "C" fun SDL_PauseAudioStreamDevice(stream: *Void) r: UInt8
+extern "C" fun SDL_ResumeAudioStreamDevice(stream: *Void) r: UInt8
+extern "C" fun SDL_DestroyAudioStream(stream: *Void) r: Void
+
+// ---- Helpers ----------------------------------------------------------------
+
+pub fun sdlText(text: *Char) r: String {
+    if text == null { return "" }
+    unsafe { return String.fromCString(text) }
+}
+
+pub fun sdlOk(result: UInt8) r: Bool { return result != (0 as UInt8) }
+
+pub fun sdlFlag(value: Bool) r: UInt8 {
+    if value { return 1 as UInt8 }
+    return 0 as UInt8
+}
+
+// The last SDL error message for this thread ("" when none).
+pub fun sdlError() r: String { unsafe { return sdlText(SDL_GetError()) } }
+
+pub fun sdlInit(flags: Int) r: Bool { unsafe { return sdlOk(SDL_Init(flags as UInt32)) } }
+
+pub fun sdlInitSubSystem(flags: Int) r: Bool {
+    unsafe { return sdlOk(SDL_InitSubSystem(flags as UInt32)) }
+}
+
+pub fun sdlQuitSubSystem(flags: Int) r: Void { unsafe { SDL_QuitSubSystem(flags as UInt32) } }
+
+pub fun sdlWasInit(flags: Int) r: Int { unsafe { return SDL_WasInit(flags as UInt32) as Int } }
+
+pub fun sdlQuit() r: Void { unsafe { SDL_Quit() } }
+
+fun sdlTicksMs() r: Int { unsafe { return SDL_GetTicks() as Int } }
+
+fun sdlDelay(ms: Int) r: Void { unsafe { SDL_Delay(ms as UInt32) } }
+
+pub fun sdlSetHint(name: String, value: String) r: Bool {
+    let cName = name.toCString()
+    defer { unsafe { seen_cstr_free(cName as *Void) } }
+    let cValue = value.toCString()
+    defer { unsafe { seen_cstr_free(cValue as *Void) } }
+    unsafe { return sdlOk(SDL_SetHint(cName, cValue)) }
+}
+
+fun sdlVideoDriver() r: String { unsafe { return sdlText(SDL_GetCurrentVideoDriver()) } }
+
+fun sdlAudioDriver() r: String { unsafe { return sdlText(SDL_GetCurrentAudioDriver()) } }
+
+fun sdlSetClipboard(text: String) r: Bool {
+    let cText = text.toCString()
+    defer { unsafe { seen_cstr_free(cText as *Void) } }
+    unsafe { return sdlOk(SDL_SetClipboardText(cText)) }
+}
+
+// The clipboard text; SDL allocates it and the copy here frees it.
+fun sdlClipboard() r: String {
+    unsafe {
+        let raw = SDL_GetClipboardText()
+        let text = sdlText(raw)
+        if raw != null { SDL_free(raw as *Void) }
+        return text
+    }
+}
+
+// The instance ids of the connected gamepads.
+// The mouse position in window coordinates and the held-button mask.
+fun sdlMouseState() r: Array<Float> {
+    var x: Float32 = 0.0 as Float32
+    var y: Float32 = 0.0 as Float32
+    var buttons = 0
+    unsafe { buttons = SDL_GetMouseState(&x, &y) as Int }
+    let state = Array<Float>()
+    state.push(x as Float)
+    state.push(y as Float)
+    state.push(buttons as Float)
+    return state
+}
+
+// True while the key with this scancode is held (needs pumped events).
+fun sdlScancodeHeld(scancode: Int) r: Bool {
+    var count: Int32 = 0
+    unsafe {
+        let keys = SDL_GetKeyboardState(&count)
+        if keys == null or scancode < 0 or scancode >= (count as Int) { return false }
+        return keys[scancode] != (0 as UInt8)
+    }
+}
+
+fun sdlKeyName(keycode: Int) r: String { unsafe { return sdlText(SDL_GetKeyName(keycode as UInt32)) } }
+
+fun sdlScancodeFromName(name: String) r: Int {
+    let cName = name.toCString()
+    defer { unsafe { seen_cstr_free(cName as *Void) } }
+    unsafe { return SDL_GetScancodeFromName(cName) as Int }
+}
+
+pub fun sdlGamepadIds() r: Array<Int> {
+    let ids = Array<Int>()
+    var count: Int32 = 0
+    unsafe {
+        let raw = SDL_GetGamepads(&count)
+        if raw == null { return ids }
+        var i = 0
+        while i < (count as Int) {
+            ids.push(raw[i] as Int)
+            i = i + 1
+        }
+        SDL_free(raw as *Void)
+    }
+    return ids
+}
+
+///
+One SDL_Event buffer, reused across polls. `type()` and `deviceId()` read the
+fields shared by the event structs; `byteAt`/`int32At`/`float32At` read others
+by their offset in the SDL 3 headers.
+///
+class SdlEvent {
+    var bytes: Array<UInt8>
+
+    static fun new() r: SdlEvent {
+        let bytes = Array<UInt8>()
+        var i = 0
+        while i < SDL_EVENT_SIZE {
+            bytes.push(0 as UInt8)
+            i = i + 1
+        }
+        return SdlEvent{bytes: bytes}
+    }
+
+    fun poll() r: Bool {
+        unsafe { return sdlOk(SDL_PollEvent(this.bytes.data() as *Void)) }
+    }
+
+    fun type() r: Int { return this.uint32At(SDL_EVENT_TYPE_OFFSET) }
+
+    fun deviceId() r: Int { return this.uint32At(SDL_EVENT_DEVICE_WHICH_OFFSET) }
+
+    fun byteAt(offset: Int) r: Int { return this.bytes[offset] as Int }
+
+    fun uint32At(offset: Int) r: Int {
+        return (this.bytes[offset] as Int) | ((this.bytes[offset + 1] as Int) << 8) |
+            ((this.bytes[offset + 2] as Int) << 16) | ((this.bytes[offset + 3] as Int) << 24)
+    }
+
+    fun int32At(offset: Int) r: Int {
+        let raw = this.uint32At(offset)
+        if raw >= 0x80000000 { return raw - 0x100000000 }
+        return raw
+    }
+
+    fun int16At(offset: Int) r: Int {
+        let raw = (this.bytes[offset] as Int) | ((this.bytes[offset + 1] as Int) << 8)
+        if raw >= 0x8000 { return raw - 0x10000 }
+        return raw
+    }
+
+    // Event float fields are 4-byte aligned.
+    fun float32At(offset: Int) r: Float {
+        if offset % 4 != 0 { abort("seen/sdl3: float field offset must be 4-byte aligned") }
+        unsafe {
+            let words = this.bytes.data() as *Float32
+            return words[offset / 4] as Float
+        }
+    }
+}

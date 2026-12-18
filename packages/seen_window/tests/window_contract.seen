@@ -1,0 +1,141 @@
+// seen/window on SDL3's dummy video driver: a hidden window, real resize
+// events, and key/mouse/wheel/quit events pushed through SDL's event queue
+// and decoded by Window.pollEvent().
+import seen_window.window.{Window, WindowConfig, Event, EVENT_NONE, EVENT_QUIT,
+    EVENT_KEY_DOWN, EVENT_MOUSE_MOTION, EVENT_MOUSE_WHEEL, EVENT_WINDOW_RESIZED, windowEventCode}
+import seen_window.keycodes.{KEY_W, MOD_LSHIFT}
+import seen_sdl3.sdl3.{SDL_PushEvent, SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_MOTION,
+    SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_QUIT, SDL_EVENT_SIZE, SDL_EVENT_WINDOW_CLOSE_REQUESTED,
+    sdlWasInit, sdlOk}
+
+extern "C" fun seen_memory_used_bytes() r: Int
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/window: " + message) }
+}
+
+fun rawEvent(type: Int) r: Array<UInt8> {
+    let bytes = Array<UInt8>()
+    var i = 0
+    while i < SDL_EVENT_SIZE {
+        bytes.push(0 as UInt8)
+        i = i + 1
+    }
+    setInt32(bytes, 0, type)
+    return bytes
+}
+
+fun setInt32(bytes: Array<UInt8>, offset: Int, value: Int) r: Void {
+    bytes[offset] = (value & 0xFF) as UInt8
+    bytes[offset + 1] = ((value >> 8) & 0xFF) as UInt8
+    bytes[offset + 2] = ((value >> 16) & 0xFF) as UInt8
+    bytes[offset + 3] = ((value >> 24) & 0xFF) as UInt8
+}
+
+fun setFloat32(bytes: Array<UInt8>, offset: Int, value: Float) r: Void {
+    unsafe {
+        let words = bytes.data() as *Float32
+        words[offset / 4] = value as Float32
+    }
+}
+
+fun push(bytes: Array<UInt8>) r: Void {
+    unsafe { require(sdlOk(SDL_PushEvent(bytes.data() as *Void)), "SDL_PushEvent") }
+}
+
+// SDL3's poll sentinel ends a frame: SDL_PollEvent reports an empty queue
+// once at the sentinel even if a pushed event follows it, so the next event
+// is the first one within a few polls.
+fun nextEvent(window: Window) r: Event {
+    var event = window.pollEvent()
+    var polls = 1
+    while event.eventType == EVENT_NONE and polls < 4 {
+        event = window.pollEvent()
+        polls = polls + 1
+    }
+    return event
+}
+
+fun drain(window: Window) r: Void {
+    var event = window.pollEvent()
+    while event.eventType != EVENT_NONE { event = window.pollEvent() }
+}
+
+@noinline
+fun round() r: Void {
+    let window = Window.open(WindowConfig.new("seen window", 320, 200).withHidden(true)
+        .withVideoDriver("dummy"))
+    require(window.drawableWidth() == 320 and window.drawableHeight() == 200, "initial size")
+    require(window.shouldClose() == 0 and window.id() != 0, "fresh window state")
+    require(not window.isVulkan() and window.vulkanInstanceExtensions().length() == 0 and
+        window.createVulkanSurface(null) == 0, "a non-Vulkan window has no Vulkan surface")
+    drain(window)
+    // A real resize goes through SDL and comes back as EVENT_WINDOW_RESIZED.
+    require(window.setSize(400, 300), "setSize")
+    var resized = false
+    var event = window.pollEvent()
+    while event.eventType != EVENT_NONE {
+        if event.eventType == EVENT_WINDOW_RESIZED {
+            require(event.resizeEvent.width == 400 and event.resizeEvent.height == 300, "resize size")
+            resized = true
+        }
+        event = window.pollEvent()
+    }
+    require(resized and window.drawableWidth() == 400, "no resize event")
+    // Key: scancode W, keycode 'w', left shift, repeat.
+    let key = rawEvent(SDL_EVENT_KEY_DOWN)
+    setInt32(key, 24, KEY_W)
+    setInt32(key, 28, 119)
+    key[32] = MOD_LSHIFT as UInt8
+    key[37] = 1 as UInt8
+    push(key)
+    event = nextEvent(window)
+    require(event.eventType == EVENT_KEY_DOWN and event.keyEvent.scancode == KEY_W and
+        event.keyEvent.keycode == 119 and event.keyEvent.modifiers == MOD_LSHIFT and
+        event.keyEvent.isRepeat, "key event decode")
+    // Mouse motion carries floats in SDL3.
+    let motion = rawEvent(SDL_EVENT_MOUSE_MOTION)
+    setFloat32(motion, 28, 12.5)
+    setFloat32(motion, 32, 40.0)
+    setFloat32(motion, 36, -3.0)
+    setFloat32(motion, 40, 7.0)
+    push(motion)
+    event = nextEvent(window)
+    require(event.eventType == EVENT_MOUSE_MOTION and event.mouseEvent.x == 12 and
+        event.mouseEvent.y == 40 and event.mouseEvent.deltaX == -3 and
+        event.mouseEvent.deltaY == 7, "mouse motion decode")
+    let wheel = rawEvent(SDL_EVENT_MOUSE_WHEEL)
+    setFloat32(wheel, 28, -1.5)
+    push(wheel)
+    event = nextEvent(window)
+    require(event.eventType == EVENT_MOUSE_WHEEL and event.wheelEvent.deltaY == -1.5,
+        "wheel decode")
+    push(rawEvent(SDL_EVENT_QUIT))
+    event = nextEvent(window)
+    require(event.eventType == EVENT_QUIT and window.shouldClose() == 1, "quit closes")
+    require(window.pollEvent().eventType == EVENT_NONE, "queue drained")
+    let t0 = window.getTime()
+    window.delayPreciseNs(2000000)
+    require(window.getTime() - t0 >= 0.0015, "precise delay and clock")
+    window.destroy()
+    window.destroy()
+}
+
+fun main() r: Int {
+    require(windowEventCode(SDL_EVENT_WINDOW_CLOSE_REQUESTED) == EVENT_QUIT and
+        windowEventCode(0x7777) == EVENT_NONE, "event code mapping")
+    round()
+    require(sdlWasInit(0) == 0, "destroy() did not release SDL's video subsystem")
+    var baseline = 0
+    unsafe { baseline = seen_memory_used_bytes() }
+    var n = 0
+    while n < 10 {
+        round()
+        n = n + 1
+    }
+    var after = 0
+    unsafe { after = seen_memory_used_bytes() }
+    require(after == baseline, "window rounds leaked Seen memory")
+    println("PASS: seen/window opens, resizes and decodes SDL3 events headless")
+    return 0
+}

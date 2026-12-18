@@ -1,0 +1,132 @@
+// seen/gamepad: exact deadzone/normalization/edge rules, then a real SDL3
+// poll loop against an SDL virtual gamepad (no hardware; the runner sets
+// SDL_VIDEODRIVER=dummy). Assertions use only the virtual pad's id, so a
+// real pad that happens to be connected does not change the result.
+import seen_gamepad.gamepad.{GamepadManager, GamepadState, gamepadNormalizeAxis,
+    gamepadApplyDeadzone, gamepadMotor, GAMEPAD_SOUTH, GAMEPAD_EAST, GAMEPAD_START,
+    GAMEPAD_DPAD_LEFT, GAMEPAD_AXIS_LEFT_X, GAMEPAD_AXIS_LEFT_Y,
+    GAMEPAD_AXIS_RIGHT_TRIGGER, GAMEPAD_BUTTON_COUNT, GAMEPAD_AXIS_COUNT}
+import seen_sdl3.sdl3.{SDL_AttachVirtualJoystick, SDL_DetachVirtualJoystick,
+    SDL_GetJoystickFromID, SDL_SetJoystickVirtualButton, SDL_SetJoystickVirtualAxis,
+    SDL_JOYSTICK_TYPE_GAMEPAD, SDL_VIRTUAL_JOYSTICK_DESC_SIZE, sdlInit, sdlQuit,
+    sdlError, sdlFlag}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/gamepad: " + message) }
+}
+
+fun near(a: Float, b: Float) r: Bool {
+    let d = a - b
+    return d < 0.000001 and d > -0.000001
+}
+
+fun pureRules() r: Void {
+    // Sticks reach exactly ±1 at both raw ends; 0 is rest.
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_LEFT_X, -32768), -1.0), "stick minimum")
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_LEFT_X, 32767), 1.0), "stick maximum")
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_LEFT_X, 0), 0.0), "stick rest")
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_LEFT_X, -16384), -0.5), "stick half left")
+    // Triggers map 0..32767 to [0, 1] and never go negative.
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_RIGHT_TRIGGER, -5), 0.0), "trigger floor")
+    require(near(gamepadNormalizeAxis(GAMEPAD_AXIS_RIGHT_TRIGGER, 32767), 1.0), "trigger max")
+    // Scaled deadzone: zero inside, continuous at the edge, ±1 at the ends.
+    require(near(gamepadApplyDeadzone(0.1, 0.2), 0.0), "inside the deadzone")
+    require(near(gamepadApplyDeadzone(-0.2, 0.2), 0.0), "at the deadzone edge")
+    require(near(gamepadApplyDeadzone(0.6, 0.2), 0.5), "rescaled past the deadzone")
+    require(near(gamepadApplyDeadzone(-0.6, 0.2), -0.5), "rescaled negative")
+    require(near(gamepadApplyDeadzone(1.0, 0.2), 1.0) and
+        near(gamepadApplyDeadzone(-1.0, 0.2), -1.0), "ends stay at ±1")
+    require(near(gamepadApplyDeadzone(0.3, 0.0), 0.3), "zero deadzone is identity")
+    require(gamepadMotor(0.0) as Int == 0 and gamepadMotor(1.0) as Int == 65535 and
+        gamepadMotor(0.5) as Int == 32767 and gamepadMotor(2.0) as Int == 65535, "motor scaling")
+    // Edges: pressed on the first sample held, released on the first sample up.
+    let state = GamepadState.new()
+    state.beginSample()
+    state.recordButton(GAMEPAD_SOUTH, true)
+    require(state.pressed(GAMEPAD_SOUTH) and state.held(GAMEPAD_SOUTH) and
+        not state.released(GAMEPAD_SOUTH), "press edge")
+    state.beginSample()
+    state.recordButton(GAMEPAD_SOUTH, true)
+    require(not state.pressed(GAMEPAD_SOUTH) and state.held(GAMEPAD_SOUTH), "held is not a new press")
+    state.beginSample()
+    state.recordButton(GAMEPAD_SOUTH, false)
+    require(state.released(GAMEPAD_SOUTH) and not state.held(GAMEPAD_SOUTH), "release edge")
+    state.beginSample()
+    require(not state.released(GAMEPAD_SOUTH), "a release is reported once")
+    require(not state.held(-1) and not state.pressed(GAMEPAD_BUTTON_COUNT) and
+        state.rawAxis(GAMEPAD_AXIS_COUNT) == 0, "out-of-range buttons and axes read as rest")
+    state.setDeadzone(2.0)
+    require(near(state.deadzone, 0.95), "deadzone is clamped")
+}
+
+fun virtualPadDescriptor() r: Array<UInt8> {
+    let desc = Array<UInt8>()
+    var i = 0
+    while i < SDL_VIRTUAL_JOYSTICK_DESC_SIZE {
+        desc.push(0 as UInt8)
+        i = i + 1
+    }
+    // SDL_INIT_INTERFACE: version = sizeof(SDL_VirtualJoystickDesc).
+    desc[0] = SDL_VIRTUAL_JOYSTICK_DESC_SIZE as UInt8
+    desc[4] = SDL_JOYSTICK_TYPE_GAMEPAD as UInt8    // type
+    desc[12] = 6 as UInt8                           // naxes
+    desc[14] = 15 as UInt8                          // nbuttons
+    return desc
+}
+
+@noinline
+fun sdlRound() r: Void {
+    let pads = GamepadManager.new()
+    require(pads.init(), "SDL gamepad subsystem: " + sdlError())
+    let desc = virtualPadDescriptor()
+    var id = 0
+    unsafe { id = SDL_AttachVirtualJoystick(desc.data() as *Void) as Int }
+    require(id != 0, "SDL_AttachVirtualJoystick: " + sdlError())
+    pads.poll()
+    require(pads.isConnected(id), "the hotplug event did not open the virtual pad")
+    require(pads.name(id) == "Virtual Controller", "pad name: " + pads.name(id))
+    var joystick: *Void = null
+    unsafe { joystick = SDL_GetJoystickFromID(id as UInt32) }
+    require(joystick != null, "no joystick for the virtual pad")
+    unsafe {
+        SDL_SetJoystickVirtualButton(joystick, GAMEPAD_SOUTH as Int32, sdlFlag(true))
+        SDL_SetJoystickVirtualButton(joystick, GAMEPAD_DPAD_LEFT as Int32, sdlFlag(true))
+        SDL_SetJoystickVirtualAxis(joystick, GAMEPAD_AXIS_LEFT_X as Int32, 32767 as Int16)
+        SDL_SetJoystickVirtualAxis(joystick, GAMEPAD_AXIS_LEFT_Y as Int32, 1000 as Int16)
+    }
+    pads.poll()
+    require(pads.pressed(id, GAMEPAD_SOUTH) and pads.held(id, GAMEPAD_DPAD_LEFT), "button press")
+    require(not pads.held(id, GAMEPAD_EAST) and not pads.held(id, GAMEPAD_START), "idle buttons")
+    require(pads.rawAxis(id, GAMEPAD_AXIS_LEFT_X) == 32767 and
+        near(pads.axis(id, GAMEPAD_AXIS_LEFT_X), 1.0), "full stick")
+    require(pads.rawAxis(id, GAMEPAD_AXIS_LEFT_Y) == 1000 and
+        near(pads.axis(id, GAMEPAD_AXIS_LEFT_Y), 0.0), "small stick motion inside the deadzone")
+    pads.setDeadzone(id, 0.0)
+    require(pads.axis(id, GAMEPAD_AXIS_LEFT_Y) > 0.03, "deadzone 0 passes small motion")
+    pads.poll()
+    require(pads.held(id, GAMEPAD_SOUTH) and not pads.pressed(id, GAMEPAD_SOUTH), "held, not re-pressed")
+    unsafe { SDL_SetJoystickVirtualButton(joystick, GAMEPAD_SOUTH as Int32, sdlFlag(false)) }
+    pads.poll()
+    require(pads.released(id, GAMEPAD_SOUTH) and not pads.held(id, GAMEPAD_SOUTH), "release")
+    // A virtual pad has no rumble motor: rumble reports false, no crash.
+    require(not pads.rumble(id, 0.5, 0.5, 10), "rumble on a pad without motors")
+    require(not pads.held(id + 1000, GAMEPAD_SOUTH) and not pads.rumble(id + 1000, 1.0, 1.0, 1),
+        "an unknown pad id")
+    unsafe { SDL_DetachVirtualJoystick(id as UInt32) }
+    pads.poll()
+    require(not pads.isConnected(id), "the removal event did not close the virtual pad")
+    pads.shutdown()
+}
+
+fun main() r: Int {
+    pureRules()
+    require(sdlInit(0), "SDL_Init: " + sdlError())
+    var n = 0
+    while n < 5 {
+        sdlRound()
+        n = n + 1
+    }
+    sdlQuit()
+    println("PASS: seen/gamepad normalizes, edges and polls an SDL3 gamepad")
+    return 0
+}

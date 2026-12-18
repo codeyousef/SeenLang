@@ -1,0 +1,118 @@
+// seen/platform-linux X11 on libxcb, against the private Xvfb display the
+// runner starts (SEEN_X11_TEST_DISPLAY; never the user's desktop).
+import seen_platform_linux.x11.{X11Window, XCB_CLIENT_MESSAGE, XCB_BUTTON_PRESS,
+    XCB_CONFIGURE_NOTIFY, XCB_EVENT_MASK_NO_EVENT, XCB_SIZE_HINT_P_MIN_SIZE,
+    XCB_SIZE_HINT_P_MAX_SIZE, xcb_send_event, xcb_flush}
+import env.env.{getOrDefault}
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/platform-linux x11: " + message) }
+}
+
+fun eventBytes() r: Array<UInt8> {
+    let bytes = Array<UInt8>()
+    var i = 0
+    while i < 32 {
+        bytes.push(0 as UInt8)
+        i = i + 1
+    }
+    return bytes
+}
+
+fun putU32(bytes: Array<UInt8>, offset: Int, value: Int) r: Void {
+    bytes[offset] = (value & 0xFF) as UInt8
+    bytes[offset + 1] = ((value >> 8) & 0xFF) as UInt8
+    bytes[offset + 2] = ((value >> 16) & 0xFF) as UInt8
+    bytes[offset + 3] = ((value >> 24) & 0xFF) as UInt8
+}
+
+fun putU16(bytes: Array<UInt8>, offset: Int, value: Int) r: Void {
+    bytes[offset] = (value & 0xFF) as UInt8
+    bytes[offset + 1] = ((value >> 8) & 0xFF) as UInt8
+}
+
+fun sendToSelf(win: X11Window, bytes: Array<UInt8>) r: Void {
+    unsafe {
+        let _ = xcb_send_event(win.connection(), 0 as UInt8, win.windowId() as UInt32,
+            XCB_EVENT_MASK_NO_EVENT as UInt32, bytes.data() as *Void)
+        let _ = xcb_flush(win.connection())
+    }
+}
+
+// Poll until an event of `type` arrives (the server round trip is async).
+fun awaitEvent(win: X11Window, type: Int) r: Bool {
+    var tries = 0
+    while tries < 2000 {
+        if win.pollEvents() == type { return true }
+        tries = tries + 1
+    }
+    return false
+}
+
+@noinline
+fun round(display: String) r: Void {
+    let win = X11Window.createOn(display, "seen x11", 320, 200)
+    require(win.isValid() == 1 and win.isRunning() == 1, "window on " + display)
+    require(win.getFd() > 2, "connection fd")
+    require(win.title() == "seen x11", "initial WM_NAME: " + win.title())
+    win.setTitle("renamed window")
+    require(win.title() == "renamed window", "renamed WM_NAME")
+    win.resize(400, 300)
+    let size = win.serverSize()
+    require(size[0] == 400 and size[1] == 300, "server size after resize")
+    require(awaitEvent(win, XCB_CONFIGURE_NOTIFY) and win.width == 400 and win.height == 300,
+        "ConfigureNotify after resize")
+    win.setSizeLimits(100, 80, 1000, 900)
+    let hints = win.sizeHints()
+    require(hints.length() == 18 and
+        hints[0] == (XCB_SIZE_HINT_P_MIN_SIZE | XCB_SIZE_HINT_P_MAX_SIZE) and
+        hints[5] == 100 and hints[6] == 80 and hints[7] == 1000 and hints[8] == 900,
+        "WM_NORMAL_HINTS round trip")
+    // A synthetic ButtonPress is decoded field by field.
+    let press = eventBytes()
+    press[0] = XCB_BUTTON_PRESS as UInt8
+    press[1] = 3 as UInt8                       // detail: right button
+    putU32(press, 12, win.windowId())           // event window
+    putU16(press, 24, 17)                       // event_x
+    putU16(press, 26, 0xFFFB)                   // event_y = -5
+    putU16(press, 28, 0x0104)                   // state
+    sendToSelf(win, press)
+    require(awaitEvent(win, XCB_BUTTON_PRESS), "synthetic ButtonPress")
+    let event = win.lastEvent
+    require(event.synthetic and event.detail == 3 and event.window == win.windowId() and
+        event.x == 17 and event.y == -5 and event.state == 0x0104, "ButtonPress decode")
+    // WM_DELETE_WINDOW stops the window; another ClientMessage does not.
+    let other = eventBytes()
+    other[0] = XCB_CLIENT_MESSAGE as UInt8
+    other[1] = 32 as UInt8
+    putU32(other, 4, win.windowId())
+    putU32(other, 8, win.protocolsAtom)
+    putU32(other, 12, win.closeAtom + 1)
+    sendToSelf(win, other)
+    require(awaitEvent(win, XCB_CLIENT_MESSAGE) and win.isRunning() == 1, "unrelated ClientMessage")
+    let close = eventBytes()
+    close[0] = XCB_CLIENT_MESSAGE as UInt8
+    close[1] = 32 as UInt8
+    putU32(close, 4, win.windowId())
+    putU32(close, 8, win.protocolsAtom)
+    putU32(close, 12, win.closeAtom)
+    sendToSelf(win, close)
+    require(awaitEvent(win, XCB_CLIENT_MESSAGE) and win.isRunning() == 0, "WM_DELETE_WINDOW")
+    win.close()
+    require(win.isValid() == 0, "close() keeps the connection")
+    win.close()
+}
+
+fun main() r: Int {
+    let display = getOrDefault("SEEN_X11_TEST_DISPLAY", "")
+    require(display != "", "SEEN_X11_TEST_DISPLAY is not set (the runner starts Xvfb)")
+    require(X11Window.createOn(":nonexistent-seen-display", "x", 1, 1).isValid() == 0,
+        "a missing display must fail, not crash")
+    var n = 0
+    while n < 5 {
+        round(display)
+        n = n + 1
+    }
+    println("PASS: seen/platform-linux X11 drives libxcb directly")
+    return 0
+}

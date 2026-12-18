@@ -1,0 +1,328 @@
+///
+A unified gamepad layer for Seen on SDL3's gamepad API (seen/sdl3).
+
+`GamepadManager.poll()` handles hotplug events, refreshes every open pad and
+keeps the previous button state, so `pressed`/`released` report the edges of
+the last poll. Axes are normalized: sticks to [-1, 1] with a scaled deadzone,
+triggers to [0, 1]. Buttons and axes use SDL's numbering (GAMEPAD_SOUTH is
+the bottom face button: A on Xbox, Cross on PlayStation).
+
+Example:
+  let pads = GamepadManager.new()
+  pads.init()
+  pads.poll()
+  for id in pads.ids() { if pads.pressed(id, GAMEPAD_SOUTH) { jump() } }
+///
+
+import seen_sdl3.sdl3.{SDL_INIT_GAMEPAD, SDL_EVENT_GAMEPAD_ADDED,
+    SDL_EVENT_GAMEPAD_REMOVED, SDL_OpenGamepad, SDL_CloseGamepad, SDL_GetGamepadName,
+    SDL_GetGamepadButton, SDL_GetGamepadAxis, SDL_RumbleGamepad, SDL_UpdateGamepads,
+    SDL_PumpEvents, SdlEvent, sdlInitSubSystem, sdlQuitSubSystem, sdlGamepadIds,
+    sdlText, sdlOk}
+
+// Buttons (SDL_GamepadButton).
+let GAMEPAD_SOUTH: Int = 0
+let GAMEPAD_EAST: Int = 1
+let GAMEPAD_WEST: Int = 2
+let GAMEPAD_NORTH: Int = 3
+let GAMEPAD_BACK: Int = 4
+let GAMEPAD_GUIDE: Int = 5
+let GAMEPAD_START: Int = 6
+let GAMEPAD_LEFT_STICK: Int = 7
+let GAMEPAD_RIGHT_STICK: Int = 8
+let GAMEPAD_LEFT_SHOULDER: Int = 9
+let GAMEPAD_RIGHT_SHOULDER: Int = 10
+let GAMEPAD_DPAD_UP: Int = 11
+let GAMEPAD_DPAD_DOWN: Int = 12
+let GAMEPAD_DPAD_LEFT: Int = 13
+let GAMEPAD_DPAD_RIGHT: Int = 14
+// The buttons every standard pad has; SDL's extra paddles/misc buttons are
+// not tracked.
+let GAMEPAD_BUTTON_COUNT: Int = 15
+
+// Axes (SDL_GamepadAxis).
+let GAMEPAD_AXIS_LEFT_X: Int = 0
+let GAMEPAD_AXIS_LEFT_Y: Int = 1
+let GAMEPAD_AXIS_RIGHT_X: Int = 2
+let GAMEPAD_AXIS_RIGHT_Y: Int = 3
+let GAMEPAD_AXIS_LEFT_TRIGGER: Int = 4
+let GAMEPAD_AXIS_RIGHT_TRIGGER: Int = 5
+let GAMEPAD_AXIS_COUNT: Int = 6
+
+let GAMEPAD_DEFAULT_DEADZONE: Float = 0.15
+
+// ---- Pure state: normalization, deadzone, edges ----------------------------
+
+fun gamepadIsTrigger(axis: Int) r: Bool {
+    return axis == GAMEPAD_AXIS_LEFT_TRIGGER or axis == GAMEPAD_AXIS_RIGHT_TRIGGER
+}
+
+// A raw SDL axis value (-32768..32767) as a float. Sticks map to [-1, 1]
+// (both ends reach exactly ±1); triggers, which SDL reports as 0..32767,
+// map to [0, 1].
+fun gamepadNormalizeAxis(axis: Int, raw: Int) r: Float {
+    if gamepadIsTrigger(axis) {
+        if raw <= 0 { return 0.0 }
+        if raw >= 32767 { return 1.0 }
+        return (raw as Float) / 32767.0
+    }
+    if raw <= -32768 { return -1.0 }
+    if raw >= 32767 { return 1.0 }
+    if raw < 0 { return (raw as Float) / 32768.0 }
+    return (raw as Float) / 32767.0
+}
+
+// A scaled deadzone: values within `deadzone` of rest are 0, and the rest of
+// the range is stretched so output still reaches ±1 continuously.
+fun gamepadApplyDeadzone(value: Float, deadzone: Float) r: Float {
+    if deadzone <= 0.0 { return value }
+    if deadzone >= 1.0 { return 0.0 }
+    var magnitude = value
+    var sign = 1.0
+    if value < 0.0 {
+        magnitude = 0.0 - value
+        sign = -1.0
+    }
+    if magnitude <= deadzone { return 0.0 }
+    var scaled = (magnitude - deadzone) / (1.0 - deadzone)
+    if scaled > 1.0 { scaled = 1.0 }
+    return sign * scaled
+}
+
+///
+One pad's buttons, previous buttons and raw axes. `record` stores a new
+sample and keeps the last one for edge detection.
+///
+class GamepadState {
+    var buttons: Array<Bool>
+    var previous: Array<Bool>
+    var axes: Array<Int>
+    var deadzone: Float
+
+    static fun new() r: GamepadState {
+        let buttons = Array<Bool>()
+        let previous = Array<Bool>()
+        var i = 0
+        while i < GAMEPAD_BUTTON_COUNT {
+            buttons.push(false)
+            previous.push(false)
+            i = i + 1
+        }
+        let axes = Array<Int>()
+        i = 0
+        while i < GAMEPAD_AXIS_COUNT {
+            axes.push(0)
+            i = i + 1
+        }
+        return GamepadState{buttons: buttons, previous: previous, axes: axes,
+            deadzone: GAMEPAD_DEFAULT_DEADZONE}
+    }
+
+    fun beginSample() r: Void {
+        var i = 0
+        while i < GAMEPAD_BUTTON_COUNT {
+            this.previous[i] = this.buttons[i]
+            i = i + 1
+        }
+    }
+
+    fun recordButton(button: Int, down: Bool) r: Void { this.buttons[button] = down }
+
+    fun recordAxis(axis: Int, raw: Int) r: Void { this.axes[axis] = raw }
+
+    fun held(button: Int) r: Bool {
+        if button < 0 or button >= GAMEPAD_BUTTON_COUNT { return false }
+        return this.buttons[button]
+    }
+
+    fun pressed(button: Int) r: Bool {
+        if button < 0 or button >= GAMEPAD_BUTTON_COUNT { return false }
+        return this.buttons[button] and not this.previous[button]
+    }
+
+    fun released(button: Int) r: Bool {
+        if button < 0 or button >= GAMEPAD_BUTTON_COUNT { return false }
+        return this.previous[button] and not this.buttons[button]
+    }
+
+    fun rawAxis(axis: Int) r: Int {
+        if axis < 0 or axis >= GAMEPAD_AXIS_COUNT { return 0 }
+        return this.axes[axis]
+    }
+
+    fun axis(axis: Int) r: Float {
+        if axis < 0 or axis >= GAMEPAD_AXIS_COUNT { return 0.0 }
+        return gamepadApplyDeadzone(gamepadNormalizeAxis(axis, this.axes[axis]), this.deadzone)
+    }
+
+    fun setDeadzone(deadzone: Float) r: Void {
+        if deadzone < 0.0 { this.deadzone = 0.0 }
+        else if deadzone > 0.95 { this.deadzone = 0.95 }
+        else { this.deadzone = deadzone }
+    }
+}
+
+// ---- SDL3-backed manager ------------------------------------------------------
+
+class GamepadSlot {
+    var id: Int
+    var handle: *Void
+    var name: String
+    var state: GamepadState
+}
+
+///
+The open gamepads, keyed by SDL instance id. Pads connected before `init()`
+and pads added later are opened automatically; removed pads are closed.
+///
+class GamepadManager {
+    var initialized: Bool
+    var slots: Array<GamepadSlot>
+    var event: SdlEvent
+
+    static fun new() r: GamepadManager {
+        return GamepadManager{initialized: false, slots: Array<GamepadSlot>(),
+            event: SdlEvent.new()}
+    }
+
+    // Starts SDL's gamepad subsystem; false (with sdlError()) when it cannot.
+    fun init() r: Bool {
+        if this.initialized { return true }
+        if not sdlInitSubSystem(SDL_INIT_GAMEPAD) { return false }
+        this.initialized = true
+        for id in sdlGamepadIds() { this.openPad(id) }
+        return true
+    }
+
+    fun shutdown() r: Void {
+        if not this.initialized { return }
+        for slot in this.slots {
+            unsafe { SDL_CloseGamepad(slot.handle) }
+        }
+        this.slots = Array<GamepadSlot>()
+        sdlQuitSubSystem(SDL_INIT_GAMEPAD)
+        this.initialized = false
+    }
+
+    fun slotIndex(id: Int) r: Int {
+        var i = 0
+        while i < this.slots.length() {
+            if this.slots[i].id == id { return i }
+            i = i + 1
+        }
+        return -1
+    }
+
+    fun openPad(id: Int) r: Void {
+        if this.slotIndex(id) >= 0 { return }
+        var handle: *Void = null
+        unsafe { handle = SDL_OpenGamepad(id as UInt32) }
+        if handle == null { return }
+        var name = ""
+        unsafe { name = sdlText(SDL_GetGamepadName(handle)) }
+        this.slots.push(GamepadSlot{id: id, handle: handle, name: name,
+            state: GamepadState.new()})
+    }
+
+    fun closePad(id: Int) r: Void {
+        let index = this.slotIndex(id)
+        if index < 0 { return }
+        unsafe { SDL_CloseGamepad(this.slots[index].handle) }
+        this.slots.removeAt(index)
+    }
+
+    // Handle hotplug events, then take a new sample of every open pad.
+    fun poll() r: Void {
+        if not this.initialized { abort("seen/gamepad: poll() before init()") }
+        unsafe { SDL_PumpEvents() }
+        while this.event.poll() {
+            let type = this.event.type()
+            if type == SDL_EVENT_GAMEPAD_ADDED { this.openPad(this.event.deviceId()) }
+            else if type == SDL_EVENT_GAMEPAD_REMOVED { this.closePad(this.event.deviceId()) }
+        }
+        unsafe { SDL_UpdateGamepads() }
+        for slot in this.slots {
+            slot.state.beginSample()
+            var b = 0
+            while b < GAMEPAD_BUTTON_COUNT {
+                unsafe {
+                    slot.state.recordButton(b, sdlOk(SDL_GetGamepadButton(slot.handle, b as Int32)))
+                }
+                b = b + 1
+            }
+            var a = 0
+            while a < GAMEPAD_AXIS_COUNT {
+                unsafe { slot.state.recordAxis(a, SDL_GetGamepadAxis(slot.handle, a as Int32) as Int) }
+                a = a + 1
+            }
+        }
+    }
+
+    fun count() r: Int { return this.slots.length() }
+
+    fun ids() r: Array<Int> {
+        let ids = Array<Int>()
+        for slot in this.slots { ids.push(slot.id) }
+        return ids
+    }
+
+    fun isConnected(id: Int) r: Bool { return this.slotIndex(id) >= 0 }
+
+    fun name(id: Int) r: String {
+        let index = this.slotIndex(id)
+        if index < 0 { return "" }
+        return this.slots[index].name
+    }
+
+    fun held(id: Int, button: Int) r: Bool {
+        let index = this.slotIndex(id)
+        if index < 0 { return false }
+        return this.slots[index].state.held(button)
+    }
+
+    fun pressed(id: Int, button: Int) r: Bool {
+        let index = this.slotIndex(id)
+        if index < 0 { return false }
+        return this.slots[index].state.pressed(button)
+    }
+
+    fun released(id: Int, button: Int) r: Bool {
+        let index = this.slotIndex(id)
+        if index < 0 { return false }
+        return this.slots[index].state.released(button)
+    }
+
+    fun axis(id: Int, axis: Int) r: Float {
+        let index = this.slotIndex(id)
+        if index < 0 { return 0.0 }
+        return this.slots[index].state.axis(axis)
+    }
+
+    fun rawAxis(id: Int, axis: Int) r: Int {
+        let index = this.slotIndex(id)
+        if index < 0 { return 0 }
+        return this.slots[index].state.rawAxis(axis)
+    }
+
+    fun setDeadzone(id: Int, deadzone: Float) r: Void {
+        let index = this.slotIndex(id)
+        if index >= 0 { this.slots[index].state.setDeadzone(deadzone) }
+    }
+
+    // Rumble motor strengths in [0, 1] for `durationMs`. False when the pad is
+    // unknown or has no rumble support (sdlError() says why).
+    fun rumble(id: Int, low: Float, high: Float, durationMs: Int) r: Bool {
+        let index = this.slotIndex(id)
+        if index < 0 { return false }
+        unsafe {
+            return sdlOk(SDL_RumbleGamepad(this.slots[index].handle,
+                gamepadMotor(low), gamepadMotor(high), durationMs as UInt32))
+        }
+    }
+}
+
+fun gamepadMotor(strength: Float) r: UInt16 {
+    if strength <= 0.0 { return 0 as UInt16 }
+    if strength >= 1.0 { return 65535 as UInt16 }
+    return (strength * 65535.0) as UInt16
+}

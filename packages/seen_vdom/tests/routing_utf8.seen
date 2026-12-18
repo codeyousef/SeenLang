@@ -1,0 +1,41 @@
+// seen/vdom routing gives UTF-8-correct results on non-ASCII paths (moved
+// from tests/codegen/test_utf8_string_apis.seen with the package, 0.24).
+import seen_vdom.routing.{isStaticPath, isValidPattern, splitPath, matchPath}
+
+var failures = 0
+
+fun check(condition: Bool, label: String) r: Void {
+    if not condition {
+        println("FAIL: " + label)
+        failures = failures + 1
+    }
+}
+
+fun checkRouting() r: Void {
+    check(isStaticPath("/مرحبا/é😀"), "isStaticPath non-ASCII")
+    check(not isStaticPath("/é😀/:id"), "isStaticPath dynamic after emoji")
+    check(isValidPattern("/مرحبا/:id"), "isValidPattern Arabic")
+    check(not isValidPattern("/é//x"), "isValidPattern double slash")
+    check(not isValidPattern("/😀/"), "isValidPattern trailing slash")
+    let segments = splitPath("/مرحبا/é😀/x")
+    check(segments.length() == 3, "splitPath count")
+    if segments.length() == 3 {
+        check(segments[0] == "مرحبا" and segments[1] == "é😀" and
+            segments[2] == "x", "splitPath segments")
+    }
+    let params = matchPath("/users/:name", "/users/ميسي😀")
+    check(params.length() == 2, "matchPath count")
+    if params.length() == 2 {
+        check(params[0] == "name" and params[1] == "ميسي😀", "matchPath value")
+    }
+}
+
+fun main() r: Int {
+    checkRouting()
+    if failures != 0 {
+        println("FAIL: " + failures.toString() + " routing UTF-8 checks")
+        return 1
+    }
+    println("PASS: seen/vdom routing is UTF-8-correct on non-ASCII paths")
+    return 0
+}

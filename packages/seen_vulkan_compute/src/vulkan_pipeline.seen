@@ -1,0 +1,281 @@
+/// Persistent native compute pipeline. Creation consumes its artifact on every
+/// path; prepared dispatch owners retain this pipeline and their buffer regions.
+///
+/// Cache data is never trusted. A persisted envelope or native cache that fails
+/// its identity, integrity, header (size, version, vendor, device, UUID) or
+/// driver check is never passed to vkCreatePipelineCache: the pipeline opens on
+/// an empty cache and cacheRejections records one gpu.cache_rejected diagnostic
+/// whose cause is the original failure. cacheSeedBytes is the byte count the
+/// driver actually received. Both diagnostic arrays are owned here and
+/// BORROWED by readers; close() releases them.
+import core.ownership.{Refused}
+import core.result.{Result, Ok, Err}
+import core.operation_context.{OperationContext}
+import seen_compute.error.{GpuError, gpuFailure}
+import seen_compute.capabilities.{GPU_FEATURE_SUBGROUP}
+import seen_vulkan_compute.vulkan_error.{gpuVkContextFailure}
+import seen_compute.operation.{gpuCheckOperation}
+import seen_compute.allocator.{GpuAllocator}
+import seen_vulkan_compute.vulkan_pipeline_device.{GpuVulkanPipelineDevice, gpuVkPipelineVersionSupported}
+import seen_vulkan_compute.vulkan_stream.{GpuVulkanStream, GpuVulkanStreamCore}
+import seen_vulkan_compute.vulkan_pipeline_artifact.{GpuVulkanArtifact, gpuVkPipelineIdentity, gpuVkPipelineOom}
+import seen_vulkan_compute.vulkan_abi.{gpuVkAllocate, gpuVkDrop, gpuVkU32, gpuVkU64}
+import seen_vulkan_compute.vulkan_pipeline_abi.{VulkanShaderInfo, VulkanLayoutBinding, VulkanSetLayoutInfo, VulkanPipelineLayoutInfo, VulkanPipelineStage, VulkanComputePipelineInfo, VulkanCacheInfo, vkCreateShaderModule, vkDestroyShaderModule, vkCreateDescriptorSetLayout, vkDestroyDescriptorSetLayout, vkCreatePipelineLayout, vkDestroyPipelineLayout, vkCreatePipelineCache, vkDestroyPipelineCache, vkGetPipelineCacheData, vkCreateComputePipelines, vkDestroyPipeline}
+import seen_vulkan_compute.vulkan_pipeline_cache.{GPU_VULKAN_CACHE_MAX_BYTES, GPU_VULKAN_CACHE_SCRATCH_BYTES, gpuVkSavePipelineCache, gpuVkCacheDecode, GpuVulkanCacheData, gpuVkCacheRejection, gpuVkAcceptedCacheData, gpuVkRejectedCacheData}
+import fs.types.{Path}
+import memory.aligned_buffer.{OwnedBuffer}
+import memory.allocation.{allocationBudgetAvailable}
+import json.builder.{seen_string_clone_owned, seen_string_release_owned}
+
+@move
+@linkable
+class GpuVulkanPipeline {
+    // The stream timeline, reached through a link: a pipeline used after its
+    // stream was released stops with `link.stale`.
+    var stream: Link<GpuVulkanStreamCore>
+    var artifact: GpuVulkanArtifact
+    var shader: UInt64
+    var layout: UInt64
+    var cache: UInt64
+    var pipeline: UInt64
+    var sets: Array<UInt64>
+    var cacheIdentity: String
+    /// The VkPipelineCacheHeaderVersionOne this device must produce and accept.
+    var cacheHeader: Array<Int>
+    var cacheSeedBytes: UInt64
+    /// At most one rejection of the initial cache, recorded while opening.
+    var cacheRejections: Array<GpuError>
+    /// The latest saveCache rejection; cleared by a successful save.
+    var saveRejection: Array<GpuError>
+    var borrowers: Int
+    var retained: Bool
+    var closed: Bool
+    var maxX: UInt64
+    var maxY: UInt64
+    var maxZ: UInt64
+    var storageAlignment: UInt64
+    var uniformAlignment: UInt64
+    var storageRange: UInt64
+    var queueFamily: UInt32
+    var uniformRange: UInt64
+
+    static fun open(borrow allocator: GpuAllocator, borrow stream: GpuVulkanStream, borrow physical: GpuVulkanPipelineDevice, artifact: GpuVulkanArtifact, initialEnvelope: Array<Int>, operation: OperationContext) r: Result<GpuVulkanPipeline, GpuError> { unsafe {
+        if stream.core.closed or allocator.core.closed {
+            artifact.release(); return Err<GpuVulkanPipeline, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "pipeline requires live allocator and stream owners"))
+        }
+        let owner = GpuVulkanPipeline{stream: link(stream.core), artifact: artifact, shader: 0 as UInt64, layout: 0 as UInt64, cache: 0 as UInt64, pipeline: 0 as UInt64, sets: Array<UInt64>(), cacheIdentity: seen_string_clone_owned(""), cacheHeader: Array<Int>(), cacheSeedBytes: 0 as UInt64, cacheRejections: Array<GpuError>(), saveRejection: Array<GpuError>(), borrowers: 0, retained: false, closed: false, maxX: 0 as UInt64, maxY: 0 as UInt64, maxZ: 0 as UInt64, storageAlignment: 0 as UInt64, uniformAlignment: 0 as UInt64, storageRange: 0 as UInt64, uniformRange: 0 as UInt64, queueFamily: 0 as UInt32}
+        let device = stream.core.lease.core
+        let identity = gpuVkPipelineIdentity(device.info.identity.uuid, device.info.driverVersion, owner.artifact.identity)
+        var initialCache = Array<Int>()
+        if initialEnvelope.length() > 0 {
+            let decoded = gpuVkCacheDecode(identity, initialEnvelope)
+            if decoded.isErr() {
+                let error = decoded.intoErr()
+                if error.code != "gpu.cache_invalid" {
+                    seen_string_release_owned(identity); initialCache.free()
+                    let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanPipeline, GpuError>(error)
+                }
+                // Stale (other device, driver or artifact) or corrupt envelope.
+                owner.cacheRejections.push(gpuVkCacheRejection(error, "gpu.vulkan.pipeline.open", "persistent pipeline cache was rejected; an empty cache is rebuilt"))
+            } else { initialCache.free(); initialCache = decoded.intoOk() }
+        }
+        seen_string_release_owned(identity)
+        let created = owner.prepare(allocator, physical, initialCache, operation); initialCache.free()
+        if created.isErr() { let error = created.intoErr(); let released = owner.release(); released.releaseContainer(); return Err<GpuVulkanPipeline, GpuError>(error) }
+        created.releaseContainer(); return Ok<GpuVulkanPipeline, GpuError>(owner)
+    } }
+    fun prepare(borrow allocator: GpuAllocator, borrow physical: GpuVulkanPipelineDevice, initialCache: Array<Int>, operation: OperationContext) r: Result<Bool, GpuError> { unsafe {
+        if this.closed or this.retained or this.shader != (0 as UInt64) or this.cache != (0 as UInt64) or this.layout != (0 as UInt64) or this.pipeline != (0 as UInt64) or this.sets.length() != 0 or this.stream.closed {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "native pipeline construction is single-use"))
+        }
+        let core = this.stream
+        if allocator.core.closed or core.closed or not core.lease.valid() or allocator.core.lease.core != core.lease.core or allocator.core.lease.slot != core.lease.slot or allocator.core.lease.generation != core.lease.generation or not physical.matches(core.lease.core.info) {
+            return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "pipeline requires the same live explicit Vulkan allocator, stream and physical provider"))
+        }
+        let ready = core.lease.admission("gpu.vulkan.pipeline.open")
+        if ready.isErr() { return ready }; ready.releaseContainer()
+        let a = this.artifact
+        if not gpuVkPipelineVersionSupported(physical.apiVersion, a.word(1)) {
+            return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.pipeline.open", "SPIR-V version exceeds the physical device or requested instance API"))
+        }
+        // OpCapability applies even when only another entry uses that feature.
+        // physicalValid admits only Shader and the compiler's core subgroup
+        // vocabulary; physical subgroup support cannot come from reflection.
+        var moduleOffset = 5
+        while moduleOffset < a.binary.length() / 4 {
+            let instruction = a.word(moduleOffset); let count = instruction >> 16
+            if count < 1 or count > a.binary.length() / 4 - moduleOffset { return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_abi", "gpu.vulkan.pipeline.open", "module instruction extent is invalid")) }
+            if (instruction & 65535) == 17 and count == 2 {
+                let capability = a.word(moduleOffset + 1)
+                if capability >= 61 and capability <= 65 and (core.lease.core.info.capabilities.features & GPU_FEATURE_SUBGROUP) == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.pipeline.open", "whole-module subgroup declarations exceed physical subgroup support")) }
+            }
+            moduleOffset = moduleOffset + count
+        }
+        if not allocationBudgetAvailable(131072) { return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.open")) }
+        let retained = core.retain(operation)
+        if retained.isErr() { return retained }; retained.releaseContainer(); this.retained = true
+        let properties = physical.metadata.buffers[0]
+        this.queueFamily = allocator.core.provider.queueFamily
+        // The physically derived shared allocation was matched to sharedBytes
+        // by artifact admission, before this device-limit comparison.
+        if a.groups > gpuVkU32(properties, 376 as UInt64) as Int or a.x as UInt64 > core.lease.core.info.capabilities.maxWorkgroupX or a.y as UInt64 > core.lease.core.info.capabilities.maxWorkgroupY or a.z as UInt64 > core.lease.core.info.capabilities.maxWorkgroupZ or (a.x * a.y * a.z) as UInt64 > core.lease.core.info.capabilities.maxThreads or a.sharedBytes as UInt64 > core.lease.core.info.capabilities.maxSharedBytes or (a.requiredCapabilities & 1023) != a.requiredCapabilities or ((a.requiredCapabilities & 480) != 0 and (core.lease.core.info.capabilities.features & GPU_FEATURE_SUBGROUP) == (0 as UInt64)) {
+            return Err<Bool, GpuError>(gpuFailure("gpu.unsupported_capability", "gpu.vulkan.pipeline.open", "reflected geometry or requirements exceed enabled native capabilities"))
+        }
+        var uniformCount = 0; var storageCount = 0; var index = 0
+        while index < a.bindings.length() { if a.bindings[index].descriptorType == 6 { uniformCount = uniformCount + 1 } else { storageCount = storageCount + 1 }; index = index + 1 }
+        if uniformCount > gpuVkU32(properties, 384 as UInt64) as Int or uniformCount > gpuVkU32(properties, 412 as UInt64) as Int or storageCount > gpuVkU32(properties, 388 as UInt64) as Int or storageCount > gpuVkU32(properties, 420 as UInt64) as Int {
+            return Err<Bool, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.pipeline.open", "reflected descriptor counts exceed device limits"))
+        }
+        this.maxX = gpuVkU32(properties, 532 as UInt64) as UInt64; this.maxY = gpuVkU32(properties, 536 as UInt64) as UInt64; this.maxZ = gpuVkU32(properties, 540 as UInt64) as UInt64
+        this.storageAlignment = gpuVkU64(properties, 640 as UInt64); this.uniformAlignment = gpuVkU64(properties, 632 as UInt64)
+        this.storageRange = gpuVkU32(properties, 340 as UInt64) as UInt64; this.uniformRange = gpuVkU32(properties, 336 as UInt64) as UInt64
+        if this.storageAlignment == (0 as UInt64) or this.uniformAlignment == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.open", "device descriptor alignment is invalid")) }
+        seen_string_release_owned(this.cacheIdentity); this.cacheIdentity = gpuVkPipelineIdentity(core.lease.core.info.identity.uuid, core.lease.core.info.driverVersion, a.identity)
+        // Header: size 32, version ONE, vendorID, deviceID (properties 24..31),
+        // pipelineCacheUUID (properties 292..307), all little-endian.
+        this.cacheHeader.push(32); index = 1; while index < 4 { this.cacheHeader.push(0); index = index + 1 }
+        this.cacheHeader.push(1); index = 1; while index < 4 { this.cacheHeader.push(0); index = index + 1 }
+        index = 0; while index < 8 { this.cacheHeader.push(properties.data[24 + index] as Int); index = index + 1 }
+        index = 0; while index < 16 { this.cacheHeader.push(properties.data[292 + index] as Int); index = index + 1 }
+        var seed = initialCache.length(); var rejectedReason = ""
+        if seed > 0 {
+            if seed < 32 or seed > GPU_VULKAN_CACHE_MAX_BYTES { rejectedReason = "pipeline cache size is invalid" }
+            else {
+                index = 0; while index < 4 and rejectedReason == "" { if initialCache[index] != this.cacheHeader[index] { rejectedReason = "pipeline cache header size is invalid" }; index = index + 1 }
+                while index < 32 and rejectedReason == "" { if initialCache[index] != this.cacheHeader[index] { rejectedReason = "pipeline cache device, vendor or UUID mismatch" }; index = index + 1 }
+            }
+        }
+        if rejectedReason != "" {
+            this.cacheRejections.push(gpuVkCacheRejection(gpuFailure("gpu.cache_invalid", "gpu.vulkan.pipeline.open", rejectedReason), "gpu.vulkan.pipeline.open", "native pipeline cache header was rejected; an empty cache is rebuilt"))
+            seed = 0
+        }
+        let data = OwnedBuffer<UInt8>.allocate((seed + 1) as UInt64, 1 as UInt64, 16 as UInt64)
+        if data.isErr() { data.intoErr().free(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.cache")) }
+        let bytes = data.intoOk(); index = 0; while index < seed { bytes.data[index] = initialCache[index] as UInt8; index = index + 1 }
+        let cacheInfo = VulkanCacheInfo{sType: 17 as UInt32, pNext: null as *Void, flags: 0 as UInt32, initialSize: seed as UInt64, initialData: bytes.data as *const UInt8}
+        var cache = 0 as UInt64; var cached = vkCreatePipelineCache(core.device, (&cacheInfo) as *const VulkanCacheInfo, null as *Void, &cache)
+        if cached != (0 as Int32) and seed > 0 {
+            // The driver refused data that passed our checks: never retry it.
+            if cache != (0 as UInt64) { vkDestroyPipelineCache(core.device, cache, null as *Void); cache = 0 as UInt64 }
+            this.cacheRejections.push(gpuVkCacheRejection(gpuVkContextFailure(core.lease, cached, "gpu.vulkan.pipeline.cache"), "gpu.vulkan.pipeline.open", "driver rejected the pipeline cache; an empty cache is rebuilt"))
+            seed = 0
+            let emptyInfo = VulkanCacheInfo{sType: 17 as UInt32, pNext: null as *Void, flags: 0 as UInt32, initialSize: 0 as UInt64, initialData: bytes.data as *const UInt8}
+            cached = vkCreatePipelineCache(core.device, (&emptyInfo) as *const VulkanCacheInfo, null as *Void, &cache)
+        }
+        gpuVkDrop(bytes); this.cache = cache
+        if cached != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, cached, "gpu.vulkan.pipeline.cache")) }
+        this.cacheSeedBytes = seed as UInt64
+        if cache == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.cache", "native pipeline cache identity is empty")) }
+        let code = OwnedBuffer<UInt8>.allocate(a.binary.length() as UInt64, 1 as UInt64, 16 as UInt64)
+        if code.isErr() { code.intoErr().free(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.shader")) }
+        let binary = code.intoOk(); index = 0; while index < a.binary.length() { binary.data[index] = a.binary.byteAt(index) as UInt8; index = index + 1 }
+        let shaderInfo = VulkanShaderInfo{sType: 16 as UInt32, pNext: null as *Void, flags: 0 as UInt32, codeSize: a.binary.length() as UInt64, pCode: binary.data as *const UInt32}
+        var shader = 0 as UInt64; let compiled = vkCreateShaderModule(core.device, (&shaderInfo) as *const VulkanShaderInfo, null as *Void, &shader); gpuVkDrop(binary); this.shader = shader
+        if compiled != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, compiled, "gpu.vulkan.pipeline.shader")) }
+        if shader == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.shader", "native shader identity is empty")) }
+        let scratchResult = gpuVkAllocate(4096 as UInt64)
+        if scratchResult.isErr() { scratchResult.intoErr().release(); return Err<Bool, GpuError>(gpuVkPipelineOom("gpu.vulkan.pipeline.layout")) }
+        let scratch = scratchResult.intoOk(); var group = 0
+        while group < a.groups {
+            let bindings = scratch.data as *VulkanLayoutBinding; var count = 0; index = 0
+            while index < a.bindings.length() { let binding = a.bindings[index]
+                if binding.group == group { bindings[count] = VulkanLayoutBinding{binding: binding.binding as UInt32, descriptorType: binding.descriptorType as UInt32, descriptorCount: binding.count as UInt32, stageFlags: 32 as UInt32, immutableSamplers: null as *Void}; count = count + 1 }; index = index + 1
+            }
+            let layoutInfo = VulkanSetLayoutInfo{sType: 32 as UInt32, pNext: null as *Void, flags: 0 as UInt32, bindingCount: count as UInt32, bindings: bindings as *const VulkanLayoutBinding}
+            var layout = 0 as UInt64; let created = vkCreateDescriptorSetLayout(core.device, (&layoutInfo) as *const VulkanSetLayoutInfo, null as *Void, &layout)
+            if layout != (0 as UInt64) { this.sets.push(layout) }
+            if created != (0 as Int32) { gpuVkDrop(scratch); return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, created, "gpu.vulkan.pipeline.set_layout")) }
+            if layout == (0 as UInt64) { gpuVkDrop(scratch); return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.set_layout", "native descriptor layout identity is empty")) }
+            group = group + 1
+        }
+        let sets = scratch.data as *UInt64; index = 0; while index < this.sets.length() { sets[index] = this.sets[index]; index = index + 1 }
+        let layoutInfo = VulkanPipelineLayoutInfo{sType: 30 as UInt32, pNext: null as *Void, flags: 0 as UInt32, setCount: this.sets.length() as UInt32, sets: sets as *const UInt64, pushCount: 0 as UInt32, pushRanges: null as *Void}
+        var layout = 0 as UInt64; let linked = vkCreatePipelineLayout(core.device, (&layoutInfo) as *const VulkanPipelineLayoutInfo, null as *Void, &layout); this.layout = layout; gpuVkDrop(scratch)
+        if linked != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, linked, "gpu.vulkan.pipeline.layout")) }
+        if layout == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.layout", "native pipeline layout identity is empty")) }
+        let name = a.entry.toCString()
+        let stage = VulkanPipelineStage{sType: 18 as UInt32, pNext: null as *Void, flags: 0 as UInt32, stage: 32 as UInt32, module: shader, name: name as *const Char, specialization: null as *Void}
+        let pipelineInfo = VulkanComputePipelineInfo{sType: 29 as UInt32, pNext: null as *Void, flags: 0 as UInt32, stage: stage, layout: layout, base: 0 as UInt64, baseIndex: -1 as Int32}
+        var pipeline = 0 as UInt64; let built = vkCreateComputePipelines(core.device, cache, 1 as UInt32, (&pipelineInfo) as *const VulkanComputePipelineInfo, null as *Void, &pipeline); seen_cstr_free(name as *Void); this.pipeline = pipeline
+        if built != (0 as Int32) { return Err<Bool, GpuError>(gpuVkContextFailure(core.lease, built, "gpu.vulkan.pipeline.create")) }
+        if pipeline == (0 as UInt64) { return Err<Bool, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.pipeline.create", "native pipeline identity is empty")) }
+        return Ok<Bool, GpuError>(true)
+    } }
+    /// Captures the native cache. A capture whose header is short or does not
+    /// match this device is rejected (nothing to persist), never persisted.
+    ///
+    /// Mesa lavapipe 26.2.5 (vulkan-swrast 3:26.2.5, llvmpipe on LLVM 23.1.3)
+    /// measures an empty cache as 32 bytes, then writes only 20 bytes with
+    /// VK_SUCCESS, for a 32-byte or a 4096-byte buffer alike: a truncated
+    /// VkPipelineCacheHeaderVersionOne. Reproduced without Seen by
+    /// vkCreatePipelineCache(empty) followed by two vkGetPipelineCacheData calls
+    /// (tests/production_gpu_runtime/vulkan_pipeline_cache_header_probe.c).
+    fun cacheBytes() r: Result<GpuVulkanCacheData, GpuError> { unsafe {
+        if this.closed { return Err<GpuVulkanCacheData, GpuError>(gpuFailure("gpu.invalid", "gpu.vulkan.cache", "pipeline is closed")) }
+        let ready = this.stream.lease.admission("gpu.vulkan.cache")
+        if ready.isErr() { let error = ready.intoErr(); return Err<GpuVulkanCacheData, GpuError>(error) }; ready.releaseContainer()
+        var size = 0 as UInt64; let measured = vkGetPipelineCacheData(this.stream.device, this.cache, &size, null as *UInt8)
+        if measured != (0 as Int32) { return Err<GpuVulkanCacheData, GpuError>(gpuVkContextFailure(this.stream.lease, measured, "gpu.vulkan.cache")) }
+        if size > GPU_VULKAN_CACHE_MAX_BYTES as UInt64 { return Err<GpuVulkanCacheData, GpuError>(gpuFailure("gpu.limit", "gpu.vulkan.cache", "native pipeline cache exceeds persistent byte bound")) }
+        if size < (32 as UInt64) { return Ok<GpuVulkanCacheData, GpuError>(gpuVkCaptureRejected("native pipeline cache measurement is shorter than its header")) }
+        // A doubled Array<Int> growth peak is below 24 bytes/logical byte;
+        // retain the packed native capture and typed error scratch as well.
+        if not allocationBudgetAvailable((size as Int) * 25 + GPU_VULKAN_CACHE_SCRATCH_BYTES) { return Err<GpuVulkanCacheData, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache.capture")) }
+        let allocated = OwnedBuffer<UInt8>.allocate(size, 1 as UInt64, 16 as UInt64)
+        if allocated.isErr() { allocated.intoErr().free(); return Err<GpuVulkanCacheData, GpuError>(gpuVkPipelineOom("gpu.vulkan.cache")) }
+        let bytes = allocated.intoOk(); let copied = vkGetPipelineCacheData(this.stream.device, this.cache, &size, bytes.data)
+        if copied != (0 as Int32) { gpuVkDrop(bytes); return Err<GpuVulkanCacheData, GpuError>(gpuVkContextFailure(this.stream.lease, copied, "gpu.vulkan.cache")) }
+        if size > bytes.byteLength { gpuVkDrop(bytes); return Err<GpuVulkanCacheData, GpuError>(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", "native pipeline cache capture exceeds its measured byte span")) }
+        if size < (32 as UInt64) { gpuVkDrop(bytes); return Ok<GpuVulkanCacheData, GpuError>(gpuVkCaptureRejected("native pipeline cache capture is truncated below its header")) }
+        var i = 0; var matches = true
+        while i < 32 and matches { if bytes.data[i] as Int != this.cacheHeader[i] { matches = false }; i = i + 1 }
+        if not matches { gpuVkDrop(bytes); return Ok<GpuVulkanCacheData, GpuError>(gpuVkCaptureRejected("native pipeline cache header does not match this device")) }
+        let output = Array<Int>(); i = 0; while i < size as Int { output.push(bytes.data[i] as Int); i = i + 1 }
+        gpuVkDrop(bytes); return Ok<GpuVulkanCacheData, GpuError>(gpuVkAcceptedCacheData(output))
+    } }
+    /// Ok(true) persisted the capture; Ok(false) means the driver produced
+    /// nothing persistable, nothing was written, and saveRejection says why.
+    fun saveCache(path: Path, operation: OperationContext) r: Result<Bool, GpuError> {
+        let checked = gpuCheckOperation(operation, "gpu.vulkan.cache.save")
+        if checked.isErr() { return checked }; checked.releaseContainer()
+        let captured = this.cacheBytes(); if captured.isErr() { let error = captured.intoErr(); return Err<Bool, GpuError>(error) }
+        let data = captured.intoOk()
+        while this.saveRejection.length() > 0 { this.saveRejection.pop().release() }
+        if data.rejected() {
+            while data.rejection.length() > 0 { this.saveRejection.push(data.rejection.pop()) }
+            data.release(); return Ok<Bool, GpuError>(false)
+        }
+        let bytes = data.take()
+        let saved = gpuVkSavePipelineCache(path, this.cacheIdentity, bytes, operation); bytes.free(); return saved
+    }
+    fun close() r: Result<Bool, GpuError> { unsafe {
+        if this.closed { return Ok<Bool, GpuError>(false) }
+        if this.borrowers != 0 { return Err<Bool, GpuError>(gpuFailure("gpu.busy", "gpu.vulkan.pipeline.close", "prepared dispatch owners retain this pipeline")) }
+        let device = this.stream.device
+        if this.pipeline != (0 as UInt64) { vkDestroyPipeline(device, this.pipeline, null as *Void); this.pipeline = 0 as UInt64 }
+        if this.layout != (0 as UInt64) { vkDestroyPipelineLayout(device, this.layout, null as *Void); this.layout = 0 as UInt64 }
+        var i = 0; while i < this.sets.length() { vkDestroyDescriptorSetLayout(device, this.sets[i], null as *Void); i = i + 1 }
+        while this.sets.length() > 0 { this.sets.pop() }
+        if this.shader != (0 as UInt64) { vkDestroyShaderModule(device, this.shader, null as *Void); this.shader = 0 as UInt64 }
+        if this.cache != (0 as UInt64) { vkDestroyPipelineCache(device, this.cache, null as *Void); this.cache = 0 as UInt64 }
+        if this.retained { this.stream.dropBorrow(); this.retained = false }
+        // Diagnostics, cache header, artifact and identity stay valid (and
+        // readable) until release, so a closed pipeline holds no freed storage.
+        this.closed = true; return Ok<Bool, GpuError>(true)
+    } }
+    fun release() r: Result<Bool, Refused<GpuVulkanPipeline, GpuError>> { unsafe {
+        let closed = this.close(); if closed.isErr() { return Err(Refused<GpuVulkanPipeline, GpuError>{owner: this, error: closed.intoErr()}) }; closed.releaseContainer()
+        gpuVkReleaseDiagnostics(this.cacheRejections); gpuVkReleaseDiagnostics(this.saveRejection)
+        this.cacheHeader.free(); this.sets.free(); seen_string_release_owned(this.cacheIdentity)
+        this.artifact.release(); this.free(); return Ok(true)
+    } }
+}
+/// Releases each diagnostic and the array that owns them.
+fun gpuVkReleaseDiagnostics(diagnostics: Array<GpuError>) r: Void {
+    while diagnostics.length() > 0 { diagnostics.pop().release() }
+    diagnostics.free()
+}
+private fun gpuVkCaptureRejected(reason: String) r: GpuVulkanCacheData {
+    return gpuVkRejectedCacheData(gpuFailure("gpu.cache_invalid", "gpu.vulkan.cache", reason), "gpu.vulkan.cache", "driver pipeline cache was not persisted")
+}
+extern "C" fun seen_cstr_free(value: *Void) r: Void

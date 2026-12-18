@@ -1,0 +1,102 @@
+// seen/platform-linux audio and input on their real libraries, with no
+// hardware or daemon: ALSA's "null" PCM, PipeWire's library and thread loop,
+// and libevdev with an in-memory device description.
+import seen_platform_linux.alsa.{AlsaPcm, AlsaAudioFormat, alsa_is_available, snd_strerror}
+import seen_platform_linux.pipewire.{PwThreadLoop, pipewireInit, pipewireDeinit,
+    pipewireVersion, pipewireIsAvailable}
+import seen_platform_linux.evdev.{EvdevDevice, libevdev_new, libevdev_free, libevdev_set_name,
+    libevdev_get_name, libevdev_enable_event_type, libevdev_enable_event_code,
+    libevdev_has_event_type, libevdev_has_event_code, libevdev_set_id_vendor,
+    libevdev_get_id_vendor, EV_KEY, EV_ABS, BTN_LEFT}
+
+extern "C" fun seen_memory_used_bytes() r: Int
+
+fun require(condition: Bool, message: String) r: Void {
+    if not condition { abort("FAIL: seen/platform-linux: " + message) }
+}
+
+@noinline
+fun alsaRound() r: Void {
+    require(alsa_is_available(), "the ALSA null PCM is not available")
+    let opened = AlsaPcm.openPlayback("null", AlsaAudioFormat.s16Stereo(44100))
+    require(opened.isOk(), "open the null PCM")
+    let pcm = opened.unwrap()
+    require(pcm.prepare().isOk(), "prepare")
+    let samples = Array<Int16>()
+    var i = 0
+    while i < 882 {
+        samples.push(0 as Int16)
+        i = i + 1
+    }
+    let written = pcm.writeS16(samples)
+    require(written.isOk() and written.unwrap() == 441, "441 stereo frames written")
+    let odd = Array<Int16>()
+    odd.push(1 as Int16)
+    require(pcm.writeS16(odd).isErr(), "a partial frame must be rejected")
+    require(pcm.drain().isOk(), "drain")
+    require(pcm.close().isOk(), "close")
+    var message = ""
+    unsafe { message = String.fromCString(snd_strerror(-2 as Int32)) }
+    require(message == "No such file or directory", "snd_strerror: " + message)
+    require(AlsaPcm.openPlayback("seen-no-such-pcm", AlsaAudioFormat.s16Stereo(44100)).isErr(),
+        "an unknown PCM must fail")
+}
+
+@noinline
+fun pipewireRound() r: Void {
+    pipewireInit()
+    let version = pipewireVersion()
+    require(version.length() >= 5 and version.byteAt(0) >= 48 and version.byteAt(0) <= 57,
+        "library version: " + version)
+    let created = PwThreadLoop.new("seen-test")
+    require(created.isOk(), "thread loop")
+    let loop = created.unwrap()
+    require(loop.start().isOk(), "start the thread loop")
+    loop.lock()
+    require(loop.getLoop() != null, "inner loop")
+    loop.unlock()
+    loop.stop()
+    loop.destroy()
+    pipewireDeinit()
+    require(pipewireIsAvailable(), "pipewireIsAvailable")
+    pipewireDeinit()
+}
+
+@noinline
+fun evdevRound() r: Void {
+    unsafe {
+        let dev = libevdev_new()
+        require(dev != null, "libevdev_new")
+        libevdev_set_name(dev, "seen test mouse".toCString())
+        let _ = libevdev_enable_event_type(dev, EV_KEY as UInt32)
+        let _ = libevdev_enable_event_code(dev, EV_KEY as UInt32, BTN_LEFT as UInt32, null)
+        libevdev_set_id_vendor(dev, 0x1234 as Int32)
+        require(String.fromCString(libevdev_get_name(dev)) == "seen test mouse", "device name")
+        require(libevdev_has_event_type(dev, EV_KEY as UInt32) != 0 and
+            libevdev_has_event_code(dev, EV_KEY as UInt32, BTN_LEFT as UInt32) != 0, "enabled codes")
+        require(libevdev_has_event_type(dev, EV_ABS as UInt32) == 0, "absent event type")
+        require(libevdev_get_id_vendor(dev) == 0x1234, "vendor id")
+        libevdev_free(dev)
+    }
+    require(EvdevDevice.open("/nonexistent/seen-input").isErr(), "a missing device must fail")
+}
+
+fun main() r: Int {
+    alsaRound()
+    pipewireRound()
+    evdevRound()
+    var baseline = 0
+    unsafe { baseline = seen_memory_used_bytes() }
+    var n = 0
+    while n < 10 {
+        alsaRound()
+        pipewireRound()
+        evdevRound()
+        n = n + 1
+    }
+    var after = 0
+    unsafe { after = seen_memory_used_bytes() }
+    require(after == baseline, "platform rounds leaked Seen memory")
+    println("PASS: seen/platform-linux drives ALSA, PipeWire and libevdev directly")
+    return 0
+}
