@@ -3078,7 +3078,7 @@ fun dropNoteLetBindingState(ctx: CodegenLoweringContext,
     // `let x = named ?: find(k)`: lowered as an owning consumer, a named arm
     // moved into the binding (emitLetStatementInitializerState).
     if shape == 0 and (dropNullableElvisOwnsArmsState(ctx, stmt.initializer) or
-        dropElvisOwnsFreshPayloadState(ctx, stmt.initializer)) { shape = 1 }
+        dropLetElvisOwnsState(ctx, stmt)) { shape = 1 }
     // A plain value or a String stored into a `T?` slot is boxed by the
     // store (coerceOptionStoreValueCoreImpl); the let driver gave a String
     // its own count first. The binding owns that fresh box and its payload.
@@ -4643,7 +4643,8 @@ fun dropNullableElvisOwnsArmsState(ctx: CodegenLoweringContext,
 // or Array payload: a fresh found box and a fallback that is an owner (or
 // never returns) make the binding the owner of either arm, as the checker
 // merges them. The let lowers the `?:` as an owning consumer, so the found
-// payload leaves its box. A named found owner keeps the flagged slot
+// payload leaves its box. A found owner named by a `let` moves too
+// (dropLetElvisOwnsState); under a `var` it keeps the flagged slot
 // (dropElvisFlaggedOwnerState).
 fun dropElvisOwnsFreshPayloadState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: Bool {
@@ -4658,6 +4659,24 @@ fun dropElvisOwnsFreshPayloadState(ctx: CodegenLoweringContext,
         return false
     }
     let fallback = expr.operands[1]
+    if fallback.kind == "Call" and (fallback.callee == "abort" or
+        fallback.callee == "panic") { return true }
+    if dropElvisOwnsFreshPayloadState(ctx, fallback) { return true }
+    let fallbackShape = dropInitializerShapeState(ctx, fallback)
+    return fallbackShape == 1 or fallbackShape == 2
+}
+
+// `let x = named ?: make(k)` on a class or Array payload moves the named
+// owner, as `let x = named` does, so x owns either arm. A `var` borrows it.
+fun dropLetElvisOwnsState(ctx: CodegenLoweringContext, stmt: StatementNode) r: Bool {
+    if dropElvisOwnsFreshPayloadState(ctx, stmt.initializer) { return true }
+    if not dropGlueActive() or dropStatementDeclaredWithVarState(stmt) or
+        (stmt.initializer.kind != "Elvis" and stmt.initializer.kind != "NullCoalesce") or
+        stmt.initializer.operands.length() != 2 or
+        dropNullableElvisResultState(ctx, stmt.initializer) or
+        dropExprVariableName(stmt.initializer.operands[0]) == "" or
+        not dropElvisOwnsResultState(ctx, stmt.initializer) { return false }
+    let fallback = stmt.initializer.operands[1]
     if fallback.kind == "Call" and (fallback.callee == "abort" or
         fallback.callee == "panic") { return true }
     if dropElvisOwnsFreshPayloadState(ctx, fallback) { return true }

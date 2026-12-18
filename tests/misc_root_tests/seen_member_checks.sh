@@ -16,7 +16,9 @@ bash "$ATTESTED" "$COMPILER" compile "$F/accepted.seen" "$WORK/accepted" --fast 
     >"$WORK/accepted.log" 2>&1 || { tail -n 20 "$WORK/accepted.log" >&2; fail "compile accepted.seen"; }
 [ "$("$WORK/accepted")" = "4 true 28" ] || fail "accepted.seen printed $("$WORK/accepted")"
 
-for name in rejected reserved; do
+bash "$ATTESTED" "$COMPILER" check "$F/types_accepted.seen" >"$WORK/types.log" 2>&1 ||
+    { tail -n 20 "$WORK/types.log" >&2; fail "check types_accepted.seen"; }
+for name in rejected reserved types_rejected; do
     if bash "$ATTESTED" "$COMPILER" check "$F/$name.seen" >"$WORK/$name.log" 2>&1; then
         fail "$name.seen passed the check"
     fi

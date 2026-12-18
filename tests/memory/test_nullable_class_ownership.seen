@@ -67,7 +67,29 @@ fun keptFresh(k: Int) r: Box {
     return kept
 }
 
+fun keep(move b: Box) r: Int { return b.value }
+
+// `let x = named ?: make(k)` owns either arm: it can be freed, returned and
+// handed over, for a class and for an array.
+fun letNamed(i: Int) r: Box {
+    let a = find(i)
+    let freed = a ?: make(i)
+    freed.free()
+    let b = find(i)
+    let given = b ?: make(i)
+    let value = keep(given)
+    let none = find(i)
+    let dropped = none ?: make(value)
+    let someItems = findItems(i)
+    let values = someItems ?: items(i)
+    values.push(dropped.value)
+    let c = find(i)
+    let back = c ?: make(values[1])
+    return back
+}
+
 fun round(i: Int) r: Int {
+    let named = letNamed(i)
     let first = find(i)
     let fallback = read(keptNamedFallback(i))
     let found = read(keptNamedFound(i))
@@ -87,11 +109,11 @@ fun round(i: Int) r: Int {
     list[0] = find(i) ?: find(i + 1)
     let holder = Holder{b: find(i) ?: find(i + 1), n: i}
     holder.b = find(i + 1) ?: find(i)
-    return fallback + found + fresh.value + plain.value + changing.value +
+    return named.value + fallback + found + fresh.value + plain.value + changing.value +
         present.value + chained.value + nested.value + moved.value + values[0] + read(list[0]) + read(holder.b)
 }
 
-fun expected(i: Int) r: Int { return 4 * odd(i) + 7 * i + (2 * i + 1) }
+fun expected(i: Int) r: Int { return 4 * odd(i) + 8 * i + (2 * i + 1) }
 
 fun used() r: Int64 {
     var bytes: Int64 = 0

@@ -4648,8 +4648,9 @@ fun localCheckClosedArgumentTypes(resolver: LocalTypeResolver, registry: Semanti
 // `h("text")` for an Int parameter or a `Wrong` object where a `Problem` is
 // declared compiled and reinterpreted the bits. An argument and its closed
 // parameter type must be of one kind: numbers (any scalar width and the
-// conversions the language performs, Char included), Bool, String, or a
-// class/struct that is the parameter's class or descends from it. Nullable
+// conversions the language performs, Char included), Bool, String, one enum,
+// one built-in collection, or a class/struct that is the parameter's class or
+// descends from it. Nullable
 // wrappers (T into T?, Option<X> as X?) are seen through; null safety
 // judges the nullability itself. Generic and open parameters, function
 // types, traits, links (link() is inserted), pointers, Any and anything
@@ -4672,9 +4673,18 @@ fun localArgumentKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
     if localScalarArgumentFamily(name) != "" or name == "Char" { return "number" }
     if name == "Bool" { return "bool" }
     if name == "String" { return "string" }
+    let collection = localCollectionName(name)
+    if collection != "" {
+        base.push(collection)
+        return "collection"
+    }
     let index = registry.findCanonical(name)
     if index < 0 { return "" }
     let kind = registry.kinds[index]
+    if kind == "Enum" {
+        base.push(registry.canonicalNames[index])
+        return "enum"
+    }
     if kind == "TypeAlias" {
         // A distinct type is of its target's kind (E_DISTINCT_TYPE judges
         // the distinct identity itself).
@@ -4685,6 +4695,38 @@ fun localArgumentKind(registry: SemanticDeclarationRegistry, reference: TypeRef,
     if kind != "Class" and kind != "Struct" { return "" }
     base.push(registry.canonicalNames[index])
     return "class"
+}
+
+// The built-in collection a resolved name means, imported or not, or "".
+// Map and HashMap are one native table.
+fun localCollectionName(name: String) r: String {
+    let leaf = localLeafName(name)
+    if leaf != name and not name.startsWith("seen_std.src.collections.") { return "" }
+    if leaf == "Map" or leaf == "HashMap" { return "HashMap" }
+    if leaf == "Array" or leaf == "Vec" or leaf == "BTreeMap" or leaf == "LinkedList" { return leaf }
+    return ""
+}
+
+// Whether a value of one judged kind can be used as the other.
+fun localArgumentKindsAgree(registry: SemanticDeclarationRegistry, formalKind: String,
+    formalBase: Array<String>, actualKind: String, actualBase: Array<String>) r: Bool {
+    if formalKind == "" or actualKind == "" { return true }
+    if formalKind != actualKind { return false }
+    if formalKind == "class" { return localClassDescendsFrom(registry, actualBase[0], formalBase[0]) }
+    if formalKind == "enum" or formalKind == "collection" { return actualBase[0] == formalBase[0] }
+    return true
+}
+
+// Whether the type arguments of a value agree with the declared ones
+// (localClosedTypeArgumentsAgree). A literal or a constructor takes its
+// arguments from the declared type.
+fun localValueTypeArgumentsAgree(registry: SemanticDeclarationRegistry, value: ParserExpressionNode,
+    formal: TypeRef, actual: TypeRef) r: Bool {
+    let kind = value.kind
+    if kind == "ArrayLiteral" or kind == "ArrayBuilder" or kind == "StructLiteral" { return true }
+    if kind == "Call" and (value.callee == "Ok" or value.callee == "Err" or value.callee == "Some") { return true }
+    return localClosedTypeArgumentsAgree(registry, localDistinctPayload(formal),
+        localDistinctPayload(actual), 0)
 }
 
 // True when class `actual` is class `formal` or descends from it.
@@ -4744,10 +4786,13 @@ fun localPlural(count: Int, noun: String) r: String {
 // when it can or this check does not judge the pair. `formalSpelling` is
 // resolved in `declaredModule`/`canonical`/`classOwner` unless `resolved`.
 // `label` names the parameter in the message ("argument 'x' of 'f'").
+// `typeArguments` compares type arguments too; for a declared function
+// localCheckClosedArgumentTypes does that.
 fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
     argument: ParserExpressionNode, formalSpelling: String, resolved: Bool,
     declaredModule: String, canonical: String, classOwner: String,
-    names: Array<String>, classNames: Array<String>, label: String) r: String {
+    names: Array<String>, classNames: Array<String>, label: String,
+    typeArguments: Bool = false) r: String {
     if formalSpelling == "" or localArgumentIsUntypedDefault(argument) { return "" }
     let functionFormal = localArgumentFunctionType(formalSpelling)
     if argument.kind == "Closure" or argument.kind == "UiCallback" {
@@ -4819,11 +4864,10 @@ fun localArgumentTypeMismatch(resolver: LocalTypeResolver, registry: SemanticDec
     }
     let formalClass = Array<String>()
     let formalKind = localArgumentKind(registry, semanticFormal, formalClass)
-    var agrees = formalKind == "" or actualKind == "" or formalKind == actualKind
-    if agrees and formalKind == "class" and actualKind == "class" {
-        agrees = localClassDescendsFrom(registry, actualClass[0], formalClass[0])
+    if localArgumentKindsAgree(registry, formalKind, formalClass, actualKind, actualClass) and
+        (not typeArguments or localValueTypeArgumentsAgree(registry, argument, semanticFormal, semanticActual)) {
+        return ""
     }
-    if agrees { return "" }
     return label + " has type '" + localTypeShownAgainst(semanticActual, semanticFormal) +
         "', but the parameter is '" + localTypeShownAgainst(semanticFormal, semanticActual) + "'"
 }
@@ -5083,8 +5127,8 @@ fun localCheckDistinctFlow(resolver: LocalTypeResolver, registry: SemanticDeclar
 // an assignment, a struct literal field, an if/when branch. `return a` with
 // an unrelated class compiled and read the object with the other layout. The
 // branches of if/when and the arms of `?:` are judged on their own, and
-// kinds this rule does not judge (generic, trait, function, pointer, builtin
-// collection, enum) are left alone, as for arguments.
+// kinds this rule does not judge (generic, trait, function, pointer) are left
+// alone, as for arguments.
 fun localValueFlowMismatch(resolver: LocalTypeResolver, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, expected: String) r: String {
     let kind = expression.kind
@@ -5114,8 +5158,8 @@ fun localValueFlowMismatch(resolver: LocalTypeResolver, registry: SemanticDeclar
     // A number flows into a Bool as `value != 0` (a predicate written with an
     // Int result); lowering converts it.
     if formalKind == "bool" and actualKind == "number" { return "" }
-    if formalKind == actualKind and (formalKind != "class" or
-        localClassDescendsFrom(registry, actualClass[0], formalClass[0])) { return "" }
+    if localArgumentKindsAgree(registry, formalKind, formalClass, actualKind, actualClass) and
+        localValueTypeArgumentsAgree(registry, expression, formal, actual) { return "" }
     return "a value of type '" + localTypeShownAgainst(actual, formal) + "' is used where '" +
         localTypeShownAgainst(formal, actual) + "' is expected"
 }
@@ -5521,7 +5565,7 @@ fun localCheckConstructorArgumentTypes(resolver: LocalTypeResolver,
             not localTypeBaseName(fieldType).endsWith("Link") {
             let message = localArgumentTypeMismatch(resolver, registry,
                 expression.arguments[i], fieldType, true, "", "", "", names, names,
-                "argument '" + parameter + "' of '" + shown + "'")
+                "argument '" + parameter + "' of '" + shown + "'", true)
             localReportArgumentType(resolver, message, line, column)
         }
         i = i + 1
@@ -5543,7 +5587,7 @@ fun localCheckFunctionValueArgumentTypes(resolver: LocalTypeResolver,
         let message = localArgumentTypeMismatch(resolver, registry,
             expression.arguments[i], signature.arguments[i].canonicalIdentity(), true,
             "", "", "", names, names,
-            "argument " + (i + 1).toString() + " of function value '" + expression.callee + "'")
+            "argument " + (i + 1).toString() + " of function value '" + expression.callee + "'", true)
         localReportArgumentType(resolver, message, line, column)
         i = i + 1
     }

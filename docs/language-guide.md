@@ -154,6 +154,9 @@ function parameter takes a function or a lambda with exactly its parameters.
 The same rule holds wherever else a value meets a declared type (a `return`,
 an annotated `let`/`var`, an assignment, a field); there it is `E_VALUE_TYPE`,
 except that a number may flow into a `Bool` and means `value != 0`.
+An enum is only its own type, not a number or another enum, and the type
+arguments of a generic type must be the same: an `Array<Int>` is not an
+`Array<Float>` or an `Array<Int?>`.
 
 ### Trailing lambdas
 
