@@ -1,0 +1,110 @@
+// The metadata nodes of the module being lowered with debug information:
+// numbers, quoting, the source file and a table of the types described so
+// far. debug_info_types.seen describes types with it, debug_info_state.seen
+// functions and variables.
+import str.string.{StringBuilder}
+
+// Metadata ids start high so they never meet the ids other emitters number
+// from zero (TBAA, loop metadata).
+var dbgNextId: Int = 900000
+var dbgNodes: Array<String> = Array<String>()
+var dbgFileId: Int = -1
+var dbgTypeKeys: Array<String> = Array<String>()
+var dbgTypeIds: Array<Int> = Array<Int>()
+
+fun beginDebugMetadata() r: Void {
+    dbgNodes.clear()
+    dbgTypeKeys.clear()
+    dbgTypeIds.clear()
+}
+
+fun dbgMeta(node: String) r: Void { dbgNodes.push(node) }
+
+fun dbgSetFile(id: Int) r: Void { dbgFileId = id }
+
+fun dbgFileRef() r: String { return dbgRef(dbgFileId) }
+
+fun finishDebugMetadata(output: StringBuilder) r: Void {
+    var i = 0
+    while i < dbgNodes.length() {
+        output.append(dbgNodes[i] + "\n")
+        i = i + 1
+    }
+    dbgNodes.clear()
+}
+
+fun dbgTakeId() r: Int {
+    let id = dbgNextId
+    dbgNextId = dbgNextId + 1
+    return id
+}
+
+fun dbgRef(id: Int) r: String { return "!" + id.toString() }
+
+// A metadata string literal: quotes, backslashes and control bytes escaped.
+fun dbgQuote(text: String) r: String {
+    let out = StringBuilder.new()
+    out.append("\"")
+    let hex = "0123456789ABCDEF"
+    var runStart = 0
+    var i = 0
+    while i < text.length() {
+        let b = text.byteAt(i)
+        if b == 34 or b == 92 or b < 32 or b == 127 {
+            out.append(text.substring(runStart, i))
+            out.append("\\")
+            out.append(hex.substring(b / 16, b / 16 + 1))
+            out.append(hex.substring(b % 16, b % 16 + 1))
+            runStart = i + 1
+        }
+        i = i + 1
+    }
+    out.append(text.substring(runStart, text.length()))
+    out.append("\"")
+    return out.toString()
+}
+
+fun dbgBasicType(key: String, name: String, bits: Int, encoding: String) r: Int {
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let id = dbgTakeId()
+    dbgRemember(key, id)
+    dbgMeta(dbgRef(id) + " = !DIBasicType(name: " + dbgQuote(name) + ", size: " +
+        bits.toString() + ", encoding: " + encoding + ")")
+    return id
+}
+
+fun dbgCachedType(key: String) r: Int {
+    var i = 0
+    while i < dbgTypeKeys.length() {
+        if dbgTypeKeys[i] == key { return dbgTypeIds[i] }
+        i = i + 1
+    }
+    return -1
+}
+
+fun dbgRemember(key: String, id: Int) r: Void {
+    dbgTypeKeys.push(key)
+    dbgTypeIds.push(id)
+}
+
+fun dbgPointerTo(key: String, pointee: Int) r: Int {
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let id = dbgTakeId()
+    dbgRemember(key, id)
+    var base = "null"
+    if pointee >= 0 { base = dbgRef(pointee) }
+    dbgMeta(dbgRef(id) + " = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: " +
+        base + ", size: 64)")
+    return id
+}
+
+fun dbgMember(name: String, typeId: Int, bits: Int, offset: Int, scope: Int) r: Int {
+    let id = dbgTakeId()
+    dbgMeta(dbgRef(id) + " = !DIDerivedType(tag: DW_TAG_member, name: " +
+        dbgQuote(name) + ", scope: " + dbgRef(scope) + ", file: " + dbgFileRef() +
+        ", baseType: " + dbgRef(typeId) + ", size: " + bits.toString() +
+        ", offset: " + offset.toString() + ")")
+    return id
+}

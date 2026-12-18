@@ -4,8 +4,10 @@
 # compiler describes String as a {len, data} structure named "String" (a short
 # text sits in those 16 bytes themselves, see seen_runtime.h), an
 # Array<T> as a pointer to a {len, cap, element_size, data} header named
-# "Array<T>", and a class value as a pointer to an opaque structure named
-# after the class.
+# "Array<T>", a class value as a pointer to a structure named after the class,
+# a nullable that needs a box as a pointer to a {hasValue, value} structure
+# named "T?", and a function value as a pointer to a structure named after its
+# type, such as "fn(Int) -> Int".
 import gdb
 import gdb.printing
 
@@ -85,7 +87,20 @@ class ArrayPrinter:
         return "array"
 
 
+def _is_class_pointer(value_type):
+    value_type = value_type.strip_typedefs()
+    if value_type.code != gdb.TYPE_CODE_PTR:
+        return False
+    target = value_type.target().strip_typedefs()
+    tag = _tag(target)
+    return target.code == gdb.TYPE_CODE_STRUCT and tag[:1].isalpha() and \
+        tag != "String" and not tag.startswith(("Array<", "fn(")) and not tag.endswith("?")
+
+
 class ClassPrinter:
+    """An object's address and its fields. An object a field refers to is
+    named by its address only: object graphs have cycles."""
+
     def __init__(self, value):
         self.value = value
 
@@ -95,6 +110,56 @@ class ClassPrinter:
         if address == 0:
             return "%s (null)" % name
         return "%s@0x%x" % (name, address)
+
+    def children(self):
+        if int(self.value) == 0:
+            return
+        target = self.value.type.target().strip_typedefs()
+        if not target.fields():
+            return
+        item = self.value.dereference()
+        for field in target.fields():
+            member = item[field]
+            if _is_class_pointer(member.type):
+                yield field.name, ClassPrinter(member).to_string()
+            else:
+                yield field.name, member
+
+
+class NullablePrinter:
+    def __init__(self, value):
+        self.value = value
+
+    def to_string(self):
+        if int(self.value) == 0:
+            return "null"
+        box = self.value.dereference()
+        if not bool(box["hasValue"]):
+            return "null"
+        held = box["value"]
+        target = held.type.strip_typedefs()
+        if target.code == gdb.TYPE_CODE_PTR and gdb.default_visualizer(held) is None:
+            held = held.dereference()
+        return held.format_string()
+
+
+class FunctionPrinter:
+    """A function value: the function's address, or with the lowest bit set
+    the address of a closure record that starts with it."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def to_string(self):
+        address = int(self.value)
+        name = _tag(self.value.type.target())
+        if address == 0:
+            return "%s (null)" % name
+        if address & 1:
+            word = gdb.selected_inferior().read_memory(address - 1, 8).tobytes()
+            address = int.from_bytes(word, "little")
+        symbol = gdb.execute("info symbol 0x%x" % address, to_string=True).split(" in section")[0]
+        return "%s %s" % (name, symbol.strip() if not symbol.startswith("No symbol") else hex(address))
 
 
 def seen_lookup(value):
@@ -106,8 +171,11 @@ def seen_lookup(value):
         tag = _tag(target)
         if target.code == gdb.TYPE_CODE_STRUCT and tag.startswith("Array<"):
             return ArrayPrinter(value)
-        if target.code == gdb.TYPE_CODE_STRUCT and tag and tag[0].isupper() and \
-                tag not in ("String",) and not tag.startswith("Array<"):
+        if target.code == gdb.TYPE_CODE_STRUCT and tag.startswith(("fn(", "(")):
+            return FunctionPrinter(value)
+        if target.code == gdb.TYPE_CODE_STRUCT and tag.endswith("?"):
+            return NullablePrinter(value)
+        if _is_class_pointer(value_type):
             return ClassPrinter(value)
     return None
 

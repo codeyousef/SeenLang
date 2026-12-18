@@ -1,0 +1,315 @@
+// DWARF descriptions of Seen types. The layouts come from the registry code
+// generation itself lays values out with, so a debugger reads the same bytes
+// the program does. A type this module cannot place exactly gets no
+// description instead of a wrong one.
+import codegen.debug_info_metadata.{dbgMeta, dbgTakeId, dbgRef, dbgQuote, dbgFileRef, dbgBasicType, dbgCachedType, dbgRemember, dbgPointerTo, dbgMember}
+import codegen.ir_codegen_state.{codegenStructNames, codegenStructLayouts, codegenStructFieldNames, codegenStructFieldTypes, codegenStructSizes}
+import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState}
+import codegen.ir_codegen_feature_state.{getFeatureEnumTypeNamesImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl}
+import codegen.ir_string_collect.{typeNameListContainsImpl, extractStructFieldTypesImpl}
+import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl, computeStructFieldOffsetFromLayoutImpl}
+import codegen.ir_drop_glue.{dropSplitList, dropGenericBase, dropGenericArguments, dropGenericParameterList, dropSubstituteType, dropNicheNullableClassType}
+import codegen.ir_module_function_identity.{moduleSharedClassCanonicalRowImpl, moduleNativeStringBuilderTypeImpl}
+import codegen.ir_optimization.{pipeGet}
+import codegen.type_registry_core.{findStructReg}
+
+// Objects are described this many references away from a variable; farther
+// ones are left to another unit's description of the same class.
+let DBG_OBJECT_DEPTH = 3
+// Standard collections whose storage belongs to the runtime.
+let DBG_RUNTIME_OBJECTS = "|HashMap|Map|StringHashMap|HashSet|Set|List|Vec|"
+
+// Classes and data structs referred to so far, described when the module ends.
+var dbgObjectTypes: Array<String> = Array<String>()
+var dbgObjectIds: Array<Int> = Array<Int>()
+var dbgObjectDepths: Array<Int> = Array<Int>()
+var dbgDepth: Int = 0
+var dbgInsideField: Bool = false
+
+fun dbgStringType() r: Int {
+    let cached = dbgCachedType("String")
+    if cached >= 0 { return cached }
+    let id = dbgTakeId()
+    dbgRemember("String", id)
+    let len = dbgBasicType("Int", "Int", 64, "DW_ATE_signed")
+    let byte = dbgBasicType("UInt8", "UInt8", 8, "DW_ATE_unsigned_char")
+    let data = dbgPointerTo("*UInt8", byte)
+    let elements = dbgTakeId()
+    let lenMember = dbgMember("len", len, 64, 0, id)
+    let dataMember = dbgMember("data", data, 64, 64, id)
+    dbgMeta(dbgRef(id) + " = distinct !DICompositeType(tag: DW_TAG_structure_type, name: \"String\", file: " +
+        dbgFileRef() + ", size: 128, elements: " + dbgRef(elements) + ", identifier: \"seen.String\")")
+    dbgMeta(dbgRef(elements) + " = !{" + dbgRef(lenMember) + ", " + dbgRef(dataMember) + "}")
+    return id
+}
+
+// The header an `Array<T>` value points to (len, cap, element_size, data).
+fun dbgArrayType(seenType: String, element: Int) r: Int {
+    let key = "*" + seenType
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let header = dbgTakeId()
+    let len = dbgBasicType("Int", "Int", 64, "DW_ATE_signed")
+    let data = dbgPointerTo("*" + seenType + ".data", element)
+    let elements = dbgTakeId()
+    let m0 = dbgMember("len", len, 64, 0, header)
+    let m1 = dbgMember("cap", len, 64, 64, header)
+    let m2 = dbgMember("element_size", len, 64, 128, header)
+    let m3 = dbgMember("data", data, 64, 192, header)
+    dbgMeta(dbgRef(header) + " = distinct !DICompositeType(tag: DW_TAG_structure_type, name: " +
+        dbgQuote(seenType) + ", file: " + dbgFileRef() + ", size: 256, elements: " +
+        dbgRef(elements) + ", identifier: " + dbgQuote("seen." + seenType) + ")")
+    dbgMeta(dbgRef(elements) + " = !{" + dbgRef(m0) + ", " + dbgRef(m1) + ", " +
+        dbgRef(m2) + ", " + dbgRef(m3) + "}")
+    let id = dbgPointerTo(key, header)
+    return id
+}
+
+fun dbgStructureHead(name: String) r: String {
+    return "tag: DW_TAG_structure_type, name: " + dbgQuote(name) + ", file: " + dbgFileRef()
+}
+
+fun dbgOpaqueObject(id: Int, name: String) r: Void {
+    dbgMeta(dbgRef(id) + " = !DICompositeType(" + dbgStructureHead(name) + ", flags: DIFlagFwdDecl)")
+}
+
+// A pointer to something this unit only names.
+fun dbgOpaquePointer(name: String) r: Int {
+    let key = "*opaque " + name
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let object = dbgTakeId()
+    dbgOpaqueObject(object, name)
+    return dbgPointerTo(key, object)
+}
+
+fun dbgBytes(llvmType: String) r: Int {
+    return getLlvmTypeSizeImpl(llvmType, codegenStructNames(),
+        codegenStructLayouts(), codegenStructSizes())
+}
+
+// The registry name of a class or data struct as this module spells it, or ""
+// when it has none, or when a field's type names one of several classes.
+fun dbgObjectRowName(base: String) r: String {
+    let names = codegenStructNames()
+    let row = moduleSharedClassCanonicalRowImpl(base, names)
+    if findStructReg(row, names) < 0 { return "" }
+    if row.contains("::") and not (dbgInsideField and row != base) { return row }
+    var owners = 0
+    var i = 0
+    while i < names.length() {
+        if names[i].endsWith("::" + base) { owners = owners + 1 }
+        i = i + 1
+    }
+    if owners > 1 { return "" }
+    return row
+}
+
+// The description of the object itself, filled in by finishDebugTypes.
+fun dbgObject(seenType: String) r: Int {
+    let base = dropGenericBase(seenType)
+    let row = dbgObjectRowName(base)
+    if row == "" { return -1 }
+    let name = row + seenType.substring(base.length(), seenType.length())
+    let key = "object " + name
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let id = dbgTakeId()
+    dbgRemember(key, id)
+    dbgObjectTypes.push(name)
+    dbgObjectIds.push(id)
+    dbgObjectDepths.push(dbgDepth)
+    return id
+}
+
+fun dbgClassType(seenType: String) r: Int {
+    let base = dropGenericBase(seenType)
+    if moduleNativeStringBuilderTypeImpl(seenType) or
+        (base != seenType and DBG_RUNTIME_OBJECTS.contains("|" + base + "|")) {
+        return dbgOpaquePointer(seenType)
+    }
+    let object = dbgObject(seenType)
+    if object < 0 { return -1 }
+    return dbgPointerTo("*" + object.toString(), object)
+}
+
+fun dbgEnumType(name: String) r: Int {
+    let key = "enum " + name
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let word = dbgBasicType("Int", "Int", 64, "DW_ATE_signed")
+    var refs = ""
+    var seen = "|"
+    var i = 0
+    while i < getFeatureEnumVariantCountImpl() {
+        if pipeGet(getFeatureEnumVariantParentImpl(), i) == name {
+            let variant = pipeGet(getFeatureEnumVariantNamesImpl(), i)
+            // Two enums of this name: which one is meant is not known here.
+            if seen.contains("|" + variant + "|") { return word }
+            seen = seen + variant + "|"
+            let id = dbgTakeId()
+            dbgMeta(dbgRef(id) + " = !DIEnumerator(name: " + dbgQuote(variant) +
+                ", value: " + pipeGet(getFeatureEnumVariantTagsImpl(), i) + ")")
+            if refs != "" { refs = refs + ", " }
+            refs = refs + dbgRef(id)
+        }
+        i = i + 1
+    }
+    let elements = dbgTakeId()
+    let id = dbgTakeId()
+    dbgRemember(key, id)
+    dbgMeta(dbgRef(elements) + " = !{" + refs + "}")
+    dbgMeta(dbgRef(id) + " = !DICompositeType(tag: DW_TAG_enumeration_type, name: " +
+        dbgQuote(name) + ", file: " + dbgFileRef() + ", baseType: " + dbgRef(word) +
+        ", size: 64, elements: " + dbgRef(elements) + ")")
+    return id
+}
+
+// `C?` of a concrete class is the object's address or 0. Every other nullable
+// points to a box of hasValue and value, where a data struct is held by address.
+fun dbgNullableType(seenType: String) r: Int {
+    let object = dropNicheNullableClassType(seenType)
+    if object != "" { return dbgTypeFor(object) }
+    let key = "*box " + seenType
+    let cached = dbgCachedType(key)
+    if cached >= 0 { return cached }
+    let payload = seenType.substring(0, seenType.length() - 1)
+    var value = dbgTypeFor(payload)
+    if value < 0 { return -1 }
+    let storage = mapTypeState(payload)
+    var bits = dbgBytes(storage) * 8
+    var offset = 64
+    if payload == "Bool" { offset = 8 }
+    if payload != "String" and isDataTypeState(payload) {
+        value = dbgPointerTo("*" + value.toString(), value)
+        bits = 64
+    }
+    let box = dbgTakeId()
+    let elements = dbgTakeId()
+    let present = dbgMember("hasValue", dbgBasicType("Bool", "Bool", 8, "DW_ATE_boolean"), 8, 0, box)
+    let held = dbgMember("value", value, bits, offset, box)
+    dbgMeta(dbgRef(box) + " = distinct !DICompositeType(" + dbgStructureHead(seenType) +
+        ", size: 192, elements: " + dbgRef(elements) + ")")
+    dbgMeta(dbgRef(elements) + " = !{" + dbgRef(present) + ", " + dbgRef(held) + "}")
+    return dbgPointerTo(key, box)
+}
+
+// The DWARF type of a Seen type, or -1 when this unit does not describe it.
+fun dbgTypeFor(seenType: String) r: Int {
+    let t = seenType.trim()
+    if t == "Int" or t == "Int64" { return dbgBasicType("Int", "Int", 64, "DW_ATE_signed") }
+    if t == "Int32" { return dbgBasicType("Int32", "Int32", 32, "DW_ATE_signed") }
+    if t == "Int16" { return dbgBasicType("Int16", "Int16", 16, "DW_ATE_signed") }
+    if t == "Int8" { return dbgBasicType("Int8", "Int8", 8, "DW_ATE_signed") }
+    if t == "UInt" or t == "UInt64" { return dbgBasicType("UInt64", "UInt64", 64, "DW_ATE_unsigned") }
+    if t == "UInt32" { return dbgBasicType("UInt32", "UInt32", 32, "DW_ATE_unsigned") }
+    if t == "UInt16" { return dbgBasicType("UInt16", "UInt16", 16, "DW_ATE_unsigned") }
+    if t == "UInt8" { return dbgBasicType("UInt8", "UInt8", 8, "DW_ATE_unsigned_char") }
+    if t == "Float" or t == "Float64" { return dbgBasicType("Float", "Float", 64, "DW_ATE_float") }
+    if t == "Float32" { return dbgBasicType("Float32", "Float32", 32, "DW_ATE_float") }
+    if t == "Bool" { return dbgBasicType("Bool", "Bool", 8, "DW_ATE_boolean") }
+    if t == "Char" { return dbgBasicType("Char", "Char", 32, "DW_ATE_UTF") }
+    if t == "String" { return dbgStringType() }
+    if (t.startsWith("fn(") or t.startsWith("(")) and t.contains("->") {
+        return dbgOpaquePointer(t)
+    }
+    if t == "" or t.startsWith("Link<") { return -1 }
+    if t.endsWith("?") { return dbgNullableType(t) }
+    if t.startsWith("Array<") and t.endsWith(">") {
+        return dbgArrayType(t, dbgTypeFor(t.substring(6, t.length() - 1)))
+    }
+    let first = t.byteAt(0)
+    let named = t.contains("::") or (first >= 65 and first <= 90)
+    if not named or t.contains(" ") or t.contains("[") or t.contains("(") { return -1 }
+    if typeNameListContainsImpl(getFeatureEnumTypeNamesImpl(), t) { return dbgEnumType(t) }
+    if isDataTypeState(t) { return dbgObject(t) }
+    return dbgClassType(t)
+}
+
+// How a debugger reads a value of `seenType` that code generation holds as
+// `llvmType`: the expression for its variable record, or "" for no record.
+fun dbgValueForm(seenType: String, llvmType: String) r: String {
+    let natural = mapTypeState(seenType)
+    if llvmType == natural { return "!DIExpression()" }
+    if llvmType == "ptr" {
+        let word = seenType == "Int" or seenType == "Int64" or seenType == "UInt" or
+            seenType == "UInt64" or typeNameListContainsImpl(getFeatureEnumTypeNamesImpl(), seenType)
+        // A handle kept as an address, or the address of the value.
+        if natural == "i64" and not word { return "!DIExpression()" }
+        return "!DIExpression(DW_OP_deref)"
+    }
+    if natural == "ptr" and llvmType == "i64" { return "!DIExpression()" }
+    if not llvmType.startsWith("i") or not natural.startsWith("i") { return "" }
+    if dbgBytes(llvmType) < dbgBytes(natural) { return "" }
+    return "!DIExpression()"
+}
+
+// Describe the classes and data structs the module's variables lead to.
+fun finishDebugTypes() r: Void {
+    dbgInsideField = true
+    var next = 0
+    while next < dbgObjectTypes.length() {
+        dbgDepth = dbgObjectDepths[next] + 1
+        dbgDescribeObject(dbgObjectTypes[next], dbgObjectIds[next], dbgObjectDepths[next])
+        next = next + 1
+    }
+    dbgObjectTypes.clear()
+    dbgObjectIds.clear()
+    dbgObjectDepths.clear()
+    dbgDepth = 0
+    dbgInsideField = false
+}
+
+fun dbgDescribeObject(name: String, id: Int, depth: Int) r: Void {
+    let base = dropGenericBase(name)
+    let row = findStructReg(base, codegenStructNames())
+    let byValue = isDataTypeState(base)
+    if row < 0 or (depth > DBG_OBJECT_DEPTH and not byValue) {
+        dbgOpaqueObject(id, name)
+        return
+    }
+    let layout = codegenStructLayouts()[row]
+    let names = dropSplitList(codegenStructFieldNames()[row], ",")
+    let types = dropSplitList(codegenStructFieldTypes()[row], "|")
+    let storages = extractStructFieldTypesImpl(layout)
+    let size = computeStructSizeFromLayoutImpl(layout, codegenStructNames(),
+        codegenStructLayouts(), codegenStructSizes())
+    if size <= 0 or names.length() != types.length() or names.length() != storages.length() {
+        dbgOpaqueObject(id, name)
+        return
+    }
+    let params = dropGenericParameterList(base)
+    let args = dropGenericArguments(name)
+    var refs = ""
+    var i = 0
+    while i < names.length() {
+        var member = -1
+        if not names[i].startsWith("@") {
+            var fieldType = types[i]
+            if params.length() > 0 and params.length() == args.length() {
+                fieldType = dropSubstituteType(fieldType, params, args)
+            }
+            member = dbgObjectField(names[i], fieldType, storages[i].trim(),
+                computeStructFieldOffsetFromLayoutImpl(layout, i, codegenStructNames(),
+                codegenStructLayouts(), codegenStructSizes()), id)
+        }
+        if member >= 0 {
+            if refs != "" { refs = refs + ", " }
+            refs = refs + dbgRef(member)
+        }
+        i = i + 1
+    }
+    let elements = dbgTakeId()
+    dbgMeta(dbgRef(elements) + " = !{" + refs + "}")
+    dbgMeta(dbgRef(id) + " = distinct !DICompositeType(" + dbgStructureHead(name) + ", size: " +
+        (size * 8).toString() + ", elements: " + dbgRef(elements) + ")")
+}
+
+// A field's record, or -1 when its stored form is not the one of its type.
+fun dbgObjectField(name: String, seenType: String, storage: String,
+    offset: Int, scope: Int) r: Int {
+    if offset < 0 or dbgValueForm(seenType, storage) != "!DIExpression()" { return -1 }
+    let typeId = dbgTypeFor(seenType)
+    if typeId < 0 { return -1 }
+    return dbgMember(name, typeId, dbgBytes(mapTypeState(seenType)) * 8, offset * 8, scope)
+}
